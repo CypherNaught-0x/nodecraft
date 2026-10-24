@@ -108,6 +108,11 @@ fn a_server_checkpoint_is_listed_under_its_server_and_applied_with_the_pointer()
 fn loras_are_grouped_and_shown_unavailable_with_their_reason() {
     let mut h = harness("openai-images.sunburst", None);
     search(&mut h, "detail_tweaker");
+    assert!(picker(&h).query_by_label("detail_tweaker.safetensors").is_none(), "an entry that can't be chosen is hidden by default");
+    picker(&h).get_by_label("No matching models");
+    picker(&h).get_by_label_contains("1 choice is hidden because it can't be used here.");
+    picker(&h).get_by_label("Selectable only").click();
+    h.run();
     picker(&h).get_by_label("LoRAs");
     let lora = picker(&h).get_by_label("detail_tweaker.safetensors");
     assert!(lora.accesskit_node().is_disabled());
@@ -150,6 +155,32 @@ fn the_open_picker_follows_a_refresh_and_a_new_default() {
     comfy_server_cmds::forget(&mut h.state_mut().session, "studio", true);
     h.run();
     assert!(picker(&h).query_by_label("brand_new.safetensors").is_none(), "another default's list isn't shown");
+}
+
+/// "Selectable only" belongs to the open picker, so a rebuild keeps it with the search text, and
+/// so does going back from a review.
+#[test]
+fn selectable_only_survives_a_refresh_and_a_review() {
+    let mut h = harness("openai-images.sunburst", None);
+    search(&mut h, "safetensors");
+    picker(&h).get_by_label("Selectable only").click();
+    h.run();
+    picker(&h).get_by_label("LoRAs");
+    read(&mut h.state_mut().session, 2, OBJECT_INFO);
+    h.run();
+    let choice = h.state().model_choice.as_ref().unwrap();
+    assert_eq!(choice.server_read.0, Some(2), "rebuilt from the new read");
+    let Step::Picking(rebuilt) = &choice.step else { panic!("still picking") };
+    assert_eq!((rebuilt.query(), rebuilt.selectable_only()), ("safetensors", false));
+    picker(&h).get_by_label("LoRAs");
+
+    picker(&h).get_by_label("juggernaut_xl_v9.safetensors").click();
+    h.run();
+    assert!(matches!(h.state().model_choice.as_ref().unwrap().step, Step::Review(_)));
+    h.get_by_label("Back to models").click();
+    h.run();
+    let Step::Picking(back) = &h.state().model_choice.as_ref().unwrap().step else { panic!("back to the models") };
+    assert!(!back.selectable_only(), "going back keeps the toggle");
 }
 
 #[test]

@@ -24,6 +24,8 @@ pub(super) struct ModelChoice {
     error: Option<String>,
     /// The ComfyUI server entry under review, applied with `comfy.models.use` (#970).
     server_model: Option<(String, String)>,
+    /// The picker's "Selectable only", kept through a review and a rebuild.
+    selectable_only: bool,
     /// Which read of the default ComfyUI server the picker's server section shows.
     server_read: ServerRead,
 }
@@ -142,10 +144,11 @@ impl NodeCraftApp {
             canvas,
             nodes: exact_ids,
             revision: expected_revision,
-            step: Step::Picking(Box::new(picker)),
             stale: false,
             error: None,
             server_model: None,
+            selectable_only: picker.selectable_only(),
+            step: Step::Picking(Box::new(picker)),
             server_read: self.server_read(),
         });
         self.model_frame_owned = true;
@@ -204,6 +207,9 @@ impl NodeCraftApp {
             Step::Picking(picker) => picker.query().to_owned(),
             Step::Review(_) => String::new(),
         };
+        if let Step::Picking(picker) = &choice.step {
+            choice.selectable_only = picker.selectable_only();
+        }
         let mut back = false;
         let mut apply = false;
         if choice.stale {
@@ -374,10 +380,11 @@ impl NodeCraftApp {
             ui.ctx().request_repaint();
             match self.open_model_picker(choice.canvas, choice.nodes.clone(), self.session.revision()) {
                 Ok(()) => {
-                    if let Some(ModelChoice { step: Step::Picking(picker), .. }) = &mut self.model_choice
-                        && !back
-                    {
-                        let _ = picker.set_query(&query);
+                    if let Some(ModelChoice { step: Step::Picking(picker), snapshot, .. }) = &mut self.model_choice {
+                        picker.set_selectable_only(choice.selectable_only, snapshot.run_catalog().catalog());
+                        if !back {
+                            let _ = picker.set_query(&query);
+                        }
                     }
                 }
                 Err(error) => {

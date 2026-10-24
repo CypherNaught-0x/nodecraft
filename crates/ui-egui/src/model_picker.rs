@@ -10,6 +10,10 @@ use nodecraft_catalog::{
     pricing::Unit,
 };
 use nodecraft_types::{CanvasId, Error, ErrorKind, Modality, Money, NodeId};
+use std::{
+    collections::HashMap,
+    mem::{Discriminant, discriminant},
+};
 
 const QUERY_CHARS: usize = 128;
 
@@ -29,6 +33,51 @@ enum Row {
     ServerModel(usize, usize),
     Workflows,
     Workflow(usize),
+}
+
+impl Row {
+    /// Whether this row heads a shaded group: a provider, the server's section or the workflows.
+    fn heads_group(self) -> bool {
+        matches!(self, Row::Provider(_) | Row::Server | Row::Workflows)
+    }
+    /// Whether this row is something to choose, available or not, rather than a heading or note.
+    fn is_choice(self) -> bool {
+        matches!(self, Row::Model(_) | Row::ServerModel(..) | Row::Workflow(_))
+    }
+}
+
+/// Row heights from when each row was last drawn, so a row outside the view only takes up its
+/// space: a server can list thousands of entries.
+#[derive(Default)]
+struct RowHeights {
+    /// The list width the heights were measured at.
+    width: f32,
+    rows: Vec<Option<f32>>,
+    /// The last height drawn of each kind of row, standing in for one not drawn yet.
+    kinds: HashMap<Discriminant<Row>, f32>,
+}
+
+impl RowHeights {
+    fn reset(&mut self, rows: usize) {
+        self.kinds.clear();
+        self.rows.clear();
+        self.rows.resize(rows, None);
+    }
+    fn at_width(&mut self, width: f32) {
+        if self.width != width {
+            self.width = width;
+            self.reset(self.rows.len());
+        }
+    }
+    fn get(&self, at: usize, row: Row) -> Option<f32> {
+        self.rows.get(at).copied().flatten().or_else(|| self.kinds.get(&discriminant(&row)).copied())
+    }
+    fn set(&mut self, at: usize, row: Row, height: f32) {
+        self.kinds.insert(discriminant(&row), height);
+        if let Some(known) = self.rows.get_mut(at) {
+            *known = Some(height);
+        }
+    }
 }
 
 /// One model a ComfyUI server lists (#970), as the controller read it from `comfy.models.list`,
@@ -103,6 +152,13 @@ pub struct ModelPicker {
     highlighted: Option<usize>,
     focus: bool,
     text_bytes: usize,
+    /// Hide what cannot be chosen for this target, in the catalog and on the server. On by default.
+    selectable_only: bool,
+    /// What the search found but the last refilter left out because it cannot be chosen.
+    hidden: usize,
+    heights: RowHeights,
+    /// The row to scroll to, by its index in `rows`, kept until it has been drawn.
+    reveal: Option<usize>,
     server: Option<ServerSection>,
     /// The server entries' and workflows' names in lowercase, computed once for search.
     server_search: Vec<Vec<String>>,
@@ -199,6 +255,10 @@ impl ModelPicker {
             highlighted: None,
             focus: true,
             text_bytes,
+            selectable_only: true,
+            hidden: 0,
+            heights: RowHeights::default(),
+            reveal: None,
             server: None,
             server_search: Vec::new(),
             workflow_search: Vec::new(),
@@ -223,6 +283,18 @@ impl ModelPicker {
         &self.query
     }
 
+    /// Whether only what can be chosen is listed, kept when the controller rebuilds the picker.
+    pub fn selectable_only(&self) -> bool {
+        self.selectable_only
+    }
+
+    pub fn set_selectable_only(&mut self, selectable_only: bool, catalog: &Catalog) {
+        if self.selectable_only != selectable_only {
+            self.selectable_only = selectable_only;
+            self.refilter(catalog);
+        }
+    }
+
     /// Retained ID/reason payload lengths only; excludes vector shells/capacity, the borrowed
     /// catalog, bounded query/filter scratch, egui storage and allocator/process overhead.
     pub fn retained_text_bytes(&self) -> usize {
@@ -238,6 +310,13 @@ impl ModelPicker {
     }
 
     fn refilter(&mut self, catalog: &Catalog) {
+        self.rebuild_rows(catalog);
+        self.heights.reset(self.rows.len());
+        self.reveal = None;
+    }
+
+    fn rebuild_rows(&mut self, catalog: &Catalog) {
+        self.hidden = 0;
         self.filtered.clear();
         self.rows.clear();
         let query = self.query.trim().to_lowercase();
@@ -245,6 +324,10 @@ impl ModelPicker {
         for (index, choice) in self.choices.iter().enumerate() {
             let Some(model) = catalog.get(&choice.id) else { continue };
             if !query.is_empty() && !model.id.contains(&query) && !model.provider.contains(&query) && !model.label.to_lowercase().contains(&query) {
+                continue;
+            }
+            if self.selectable_only && choice.unavailable.is_some() {
+                self.hidden = self.hidden.saturating_add(1);
                 continue;
             }
             if provider != Some(model.provider.as_str()) {
@@ -259,19 +342,29 @@ impl ModelPicker {
         self.server_highlight = None;
         let Some(server) = &self.server else { return };
         let matches = |lower: &str| query.is_empty() || lower.contains(&query);
+        let mut hidden = 0usize;
+        let mut keep = |unavailable: bool| {
+            let hide = self.selectable_only && unavailable;
+            hidden = hidden.saturating_add(usize::from(hide));
+            !hide
+        };
+        // A missing checkpoint is a warning about the card, so no filter hides it.
         let mut rows: Vec<Row> = (0..server.missing.len()).map(Row::Missing).collect();
-        for (g, group) in server.groups.iter().enumerate() {
+        for (g, group) in server.groups.iter().enumerate().filter(|_| server.shown()) {
             let names = self.server_search.get(g).map(Vec::as_slice).unwrap_or_default();
             let label = matches(&group.label.to_lowercase());
-            let entries: Vec<usize> = (0..group.entries.len()).filter(|i| label || names.get(*i).is_some_and(|name| matches(name))).collect();
+            let found = group.entries.iter().enumerate().filter(|(e, _)| label || names.get(*e).is_some_and(|name| matches(name)));
+            let entries: Vec<usize> = found.filter(|(_, entry)| keep(entry.unavailable.is_some())).map(|(e, _)| e).collect();
             if entries.is_empty() {
                 continue;
             }
             rows.push(Row::ServerGroup(g));
             rows.extend(entries.into_iter().map(|e| Row::ServerModel(g, e)));
         }
-        let workflows: Vec<usize> =
-            (0..server.workflows.len()).filter(|i| matches("workflow") || self.workflow_search.get(*i).is_some_and(|title| matches(title))).collect();
+        let found =
+            server.workflows.iter().enumerate().filter(|(w, _)| matches("workflow") || self.workflow_search.get(*w).is_some_and(|title| matches(title)));
+        let workflows: Vec<usize> = found.filter(|(_, workflow)| keep(workflow.unavailable.is_some())).map(|(w, _)| w).collect();
+        self.hidden = self.hidden.saturating_add(hidden);
         let mut section = Vec::new();
         if server.shown() {
             section.push(Row::Server);
@@ -351,7 +444,7 @@ impl ModelPicker {
         }
     }
 
-    /// Draw only visible rows. Search changes rebuild bounded indices; an idle frame does not
+    /// Lay out only rows in view. Search changes rebuild bounded indices; an idle frame does not
     /// re-evaluate compatibility or clone/flatten the catalog's model schemas.
     pub fn show(&mut self, ctx: &egui::Context, catalog: &Catalog, t: &Tokens) -> Outcome {
         self.show_with(ctx, catalog, None, t)
@@ -376,7 +469,8 @@ impl ModelPicker {
         let mut changed_catalog = false;
         // A tool the person works in, so a floating panel (#1116); its keys are read above.
         let id = egui::Id::new("model_picker157");
-        crate::floating::panel(ctx, "Choose a model", id, crate::floating::Home::CenterTop, t).open(&mut open).default_width(t.dialog_width).show(ctx, |ui| {
+        let panel = crate::floating::panel(ctx, "Choose a model", id, crate::floating::Home::CenterTop, t);
+        panel.open(&mut open).default_width(t.dialog_width).default_height(t.model_picker_height).show(ctx, |ui| {
             // The choice's own error: inline, with the error icon (#1110).
             if let Some(error) = error {
                 crate::feedback::inline_error(ui, t, error);
@@ -386,8 +480,15 @@ impl ModelPicker {
                 search.request_focus();
                 self.focus = false;
             }
-            if self.filtered_query != self.query {
+            let toggled = ui.checkbox(&mut self.selectable_only, "Selectable only").changed();
+            if toggled {
+                // Typing goes on in the search after a click on the filter.
+                search.request_focus();
+            }
+            if toggled || self.filtered_query != self.query {
                 self.refilter(catalog);
+                // Enter takes the highlighted row, so it is in view after the list changes too.
+                self.reveal = self.highlighted_row();
             }
             if up {
                 self.move_highlight(false);
@@ -395,70 +496,68 @@ impl ModelPicker {
             if down {
                 self.move_highlight(true);
             }
+            if up || down {
+                self.reveal = self.highlighted_row();
+            }
             ui.label(egui::RichText::new("Model rates only. Run quotes and budgets are checked separately.").color(t.text_muted));
             ui.label(egui::RichText::new(SELECTION_TIER_HELP).color(t.text_muted));
-            if self.rows.is_empty() {
+            if !self.rows.iter().any(|row| row.is_choice()) {
                 ui.label("No matching models");
             }
-            // One choice control and three bounded text lines, also at larger text sizes.
-            let row_height =
-                t.control_row_height.max(ui.spacing().interact_size.y) + 3.0 * (ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y);
-            let mut scroll = egui::ScrollArea::vertical().max_height(t.comments_height);
-            if (up || down)
-                && let Some(row) = self.highlighted_row()
-            {
-                scroll = scroll.vertical_scroll_offset(row as f32 * (row_height + ui.spacing().item_spacing.y));
+            if let Some(note) = hidden_note(self.hidden) {
+                ui.label(egui::RichText::new(note).color(t.text_muted));
             }
-            scroll.show_rows(ui, row_height, self.rows.len(), |ui, range| {
-                let first = range.start;
-                for (offset, row) in self.rows.get(range).into_iter().flatten().enumerate() {
-                    let at = first.saturating_add(offset);
-                    let index = match row {
-                        Row::Provider(index) | Row::Model(index) => *index,
-                        _ => {
-                            if let Some(server) = &self.server {
-                                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row_height), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                    if let Some(outcome) = server_row(ui, server, *row, self.server_highlight == Some(at), t) {
-                                        server_chosen = Some(outcome);
+            // Rows are as tall as their content, and the list takes the rest of the window.
+            egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height()).show(ui, |ui| {
+                self.heights.at_width(ui.available_width());
+                let mut next = 0usize;
+                for group in self.rows.chunk_by(|_, row| !row.heads_group()) {
+                    egui::Frame::NONE.fill(t.canvas_bg).corner_radius(t.card_radius / 2).inner_margin(t.control_gap).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        for row in group.iter().copied() {
+                            let at = next;
+                            next = next.saturating_add(1);
+                            // A row outside the view only takes up the space it had when last drawn.
+                            let (view, top) = (ui.clip_rect(), ui.cursor().top());
+                            let skipped = self.heights.get(at, row).filter(|height| top > view.bottom() || top + height < view.top());
+                            let rect = if let Some(height) = skipped {
+                                ui.allocate_space(egui::vec2(ui.available_width(), height)).1
+                            } else {
+                                let drawn = ui.scope(|ui| match row {
+                                    Row::Provider(index) | Row::Model(index) => {
+                                        let Some(choice) = self.choices.get(index) else { return };
+                                        let Some(model) = catalog.get(&choice.id) else {
+                                            changed_catalog = true;
+                                            return;
+                                        };
+                                        if matches!(row, Row::Provider(_)) {
+                                            ui.heading(&model.provider);
+                                        } else if model_row(ui, model, choice.unavailable.as_deref(), self.highlighted == Some(index), t) {
+                                            chosen = Some(index);
+                                        }
+                                    }
+                                    _ => {
+                                        if let Some(server) = &self.server
+                                            && let Some(outcome) = server_row(ui, server, row, self.server_highlight == Some(at), t)
+                                        {
+                                            server_chosen = Some(outcome);
+                                        }
                                     }
                                 });
+                                let rect = drawn.response.rect;
+                                self.heights.set(at, row, rect.height());
+                                rect
+                            };
+                            if self.reveal == Some(at) {
+                                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                                // Asked again until the row itself is drawn: its place was an estimate.
+                                if skipped.is_none() {
+                                    self.reveal = None;
+                                }
                             }
-                            continue;
-                        }
-                    };
-                    let Some(choice) = self.choices.get(index) else { continue };
-                    let Some(model) = catalog.get(&choice.id) else {
-                        changed_catalog = true;
-                        continue;
-                    };
-                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row_height), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        if matches!(row, Row::Provider(_)) {
-                            ui.heading(&model.provider);
-                            return;
-                        }
-                        let response =
-                            ui.add_enabled(choice.unavailable.is_none(), egui::Button::selectable(self.highlighted == Some(index), &model.label).truncate());
-                        ui.add(egui::Label::new(&model.description).truncate()).on_hover_text(&model.description);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!("Selection tier {}/5 · Time hint {} s", model.quality, model.latency_s)).color(t.text_muted),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text("The time hint is configured catalog metadata. Actual waiting time depends on the request and provider load.");
-                        ui.add(egui::Label::new(egui::RichText::new(price_label(model)).color(t.text_muted)).truncate());
-                        if let Some(reason) = &choice.unavailable {
-                            response.on_disabled_hover_ui(|ui| {
-                                ui.label(reason);
-                                model_details(ui, model);
-                            });
-                        } else {
-                            if response.clicked() {
-                                chosen = Some(index);
-                            }
-                            response.on_hover_ui(|ui| model_details(ui, model));
                         }
                     });
+                    ui.add_space(t.control_gap);
                 }
             });
         });
@@ -494,6 +593,35 @@ impl ModelPicker {
     }
 }
 
+/// What the "Selectable only" filter left out of the matches, and how to see it.
+fn hidden_note(hidden: usize) -> Option<String> {
+    match hidden {
+        0 => None,
+        1 => Some("1 choice is hidden because it can't be used here. Turn off \"Selectable only\" to see it with the reason.".into()),
+        n => Some(format!("{n} choices are hidden because they can't be used here. Turn off \"Selectable only\" to see them with the reason.")),
+    }
+}
+
+/// Draws one catalog model; whether it was clicked.
+fn model_row(ui: &mut egui::Ui, model: &ModelDescriptor, unavailable: Option<&str>, highlighted: bool, t: &Tokens) -> bool {
+    let muted = |text: String| egui::Label::new(egui::RichText::new(text).color(t.text_muted)).truncate();
+    let response = ui.add_enabled(unavailable.is_none(), egui::Button::selectable(highlighted, &model.label).truncate());
+    ui.add(egui::Label::new(&model.description).truncate()).on_hover_text(&model.description);
+    ui.add(muted(format!("Selection tier {}/5 · Time hint {} s", model.quality, model.latency_s)))
+        .on_hover_text("The time hint is configured catalog metadata. Actual waiting time depends on the request and provider load.");
+    ui.add(muted(price_label(model)));
+    if let Some(reason) = unavailable {
+        response.on_disabled_hover_ui(|ui| {
+            ui.label(reason);
+            model_details(ui, model);
+        });
+        return false;
+    }
+    let clicked = response.clicked();
+    response.on_hover_ui(|ui| model_details(ui, model));
+    clicked
+}
+
 /// Draws one row of the ComfyUI server section; what the person chose there, if anything.
 fn server_row(ui: &mut egui::Ui, server: &ServerSection, row: Row, highlighted: bool, t: &Tokens) -> Option<Outcome> {
     let muted = |text: &str| egui::Label::new(egui::RichText::new(text).color(t.text_muted)).truncate();
@@ -501,7 +629,7 @@ fn server_row(ui: &mut egui::Ui, server: &ServerSection, row: Row, highlighted: 
         Row::Server => {
             ui.heading(server.heading());
             if let Some(error) = &server.error {
-                // One row high, so truncated; the icon keeps colour from being the only cue.
+                // One line, so truncated; the icon keeps colour from being the only cue.
                 ui.horizontal(|ui| {
                     ui.add(crate::icons::Icon::Error.image(ui.ctx(), t.icon_size, t).tint(t.danger));
                     ui.add(egui::Label::new(egui::RichText::new(format!("Couldn't list the server's models: {error}")).color(t.danger)).truncate())
@@ -719,3 +847,6 @@ mod pika29_tests;
 
 #[cfg(test)]
 mod comfy970_tests;
+
+#[cfg(test)]
+mod list_tests;

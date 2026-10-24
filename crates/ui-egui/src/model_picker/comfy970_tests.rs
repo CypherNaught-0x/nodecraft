@@ -63,36 +63,61 @@ fn picker(catalog: &Catalog) -> ModelPicker {
     ModelPicker::for_targets(catalog, |_| Ok(())).unwrap().with_server(section(), catalog)
 }
 
+/// The picker with "Selectable only" off, so the unavailable entries show too.
+fn showing_all(catalog: &Catalog) -> ModelPicker {
+    let mut picker = picker(catalog);
+    picker.set_selectable_only(false, catalog);
+    picker
+}
+
+fn kinds(picker: &ModelPicker) -> Vec<&'static str> {
+    let kind = |row: &Row| match row {
+        Row::Provider(_) => "provider",
+        Row::Model(_) => "model",
+        Row::Server => "server",
+        Row::Missing(_) => "missing",
+        Row::ServerGroup(_) => "group",
+        Row::ServerModel(..) => "entry",
+        Row::Workflows => "workflows",
+        Row::Workflow(_) => "workflow",
+    };
+    picker.rows.iter().map(kind).collect()
+}
+
 #[test]
 fn server_rows_follow_the_catalogs_comfyui_cards() {
     let catalog = catalog();
-    let picker = picker(&catalog);
-    let kinds: Vec<&str> = picker
-        .rows
-        .iter()
-        .map(|row| match row {
-            Row::Provider(_) => "provider",
-            Row::Model(_) => "model",
-            Row::Server => "server",
-            Row::Missing(_) => "missing",
-            Row::ServerGroup(_) => "group",
-            Row::ServerModel(..) => "entry",
-            Row::Workflows => "workflows",
-            Row::Workflow(_) => "workflow",
-        })
-        .collect();
+    let picker = showing_all(&catalog);
     assert_eq!(
-        kinds,
+        kinds(&picker),
         ["provider", "model", "provider", "model", "server", "missing", "group", "entry", "group", "entry", "workflows", "workflow", "provider", "model"],
         "a, comfyui with the server's models, then z"
     );
     assert!(picker.retained_text_bytes() > "juggernaut.safetensors".len());
 }
 
+/// "Selectable only" drops the unavailable LoRA and its emptied group, never the warning about a
+/// missing checkpoint; an unavailable workflow goes the same way.
+#[test]
+fn selectable_only_covers_the_server_entries_and_workflows() {
+    let catalog = catalog();
+    let mut picker = picker(&catalog);
+    let shown = ["provider", "model", "provider", "model", "server", "missing", "group", "entry", "workflows", "workflow", "provider", "model"];
+    assert_eq!(kinds(&picker), shown);
+    assert_eq!(picker.hidden, 1);
+    picker.server.as_mut().unwrap().workflows[0].unavailable = Some("The workflow has no saved outputs.".into());
+    picker.refilter(&catalog);
+    assert_eq!(kinds(&picker), ["provider", "model", "provider", "model", "server", "missing", "group", "entry", "provider", "model"]);
+    assert_eq!(picker.hidden, 2);
+    picker.set_selectable_only(false, &catalog);
+    assert_eq!(kinds(&picker).iter().filter(|kind| ["entry", "workflow"].contains(kind)).count(), 3);
+    assert_eq!(picker.hidden, 0);
+}
+
 #[test]
 fn search_narrows_the_server_rows_too() {
     let catalog = catalog();
-    let mut picker = picker(&catalog);
+    let mut picker = showing_all(&catalog);
     picker.set_query("detail").unwrap();
     picker.refilter(&catalog);
     let entries: Vec<_> = picker.rows.iter().filter(|row| matches!(row, Row::ServerModel(..) | Row::Workflow(_))).collect();
@@ -109,7 +134,7 @@ struct View {
 /// The picker searched for `query`, so the rows it tests are in view.
 fn harness(query: &str) -> Harness<'static, View> {
     let catalog = catalog();
-    let mut picker = picker(&catalog);
+    let mut picker = showing_all(&catalog);
     picker.set_query(query).unwrap();
     let state = View { picker, catalog, outcome: Outcome::Open };
     Harness::builder().with_size(egui::vec2(900.0, 1400.0)).build_ui_state(
@@ -132,6 +157,19 @@ fn pointer_chooses_an_available_entry_and_never_an_unavailable_one() {
     h.get_by_label("detail.safetensors").click();
     h.run();
     assert_eq!(h.state().outcome, Outcome::Open, "an unavailable LoRA is never chosen");
+
+    // Hidden by default; the toggle in the window reveals it.
+    let mut h = harness("detail");
+    h.state_mut().picker.selectable_only = true;
+    h.state_mut().picker.set_query("detail.").unwrap();
+    h.run();
+    assert!(h.query_by_label("detail.safetensors").is_none() && h.query_by_label("LoRAs").is_none());
+    h.get_by_label("No matching models");
+    h.get_by_label("Missing on the server: gone.safetensors");
+    h.get_by_label("Selectable only").click();
+    h.run();
+    h.get_by_label("detail.safetensors");
+    h.get_by_label("Unavailable: A LoRA can't run on its own.");
 
     let mut h = harness("juggernaut");
     h.run();
