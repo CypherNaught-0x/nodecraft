@@ -24,7 +24,8 @@ pub(crate) const TIMEOUT_SECS: f32 = 6.0;
 /// The accessible label of each notice's close button.
 pub(crate) const DISMISS: &str = "Dismiss notice";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Ordered by severity, so the most severe of several can be picked with `max`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum NoticeKind {
     Info,
     Success,
@@ -56,6 +57,23 @@ impl NoticeKind {
             Self::Error => egui::accesskit::Live::Assertive,
             Self::Info | Self::Success | Self::Warning => egui::accesskit::Live::Polite,
         }
+    }
+}
+
+/// The kind of notice an engine run event shows, or `None` for one that shows none: the one
+/// place run events (failures, refusals such as a budget's, provider errors, a journal that
+/// can't be saved, a placed held result) map to a kind.
+pub(crate) fn kind_for(event: &nodecraft_engine::run_host::RunNotice) -> Option<NoticeKind> {
+    use nodecraft_engine::run_host::RunNotice;
+    match event {
+        RunNotice::Failed { .. } | RunNotice::Unaccounted { .. } | RunNotice::Refused { .. } | RunNotice::Unsaved { .. } => Some(NoticeKind::Error),
+        RunNotice::Placed { .. } => Some(NoticeKind::Success),
+        RunNotice::Started { .. }
+        | RunNotice::Recorded { .. }
+        | RunNotice::Cancelled { .. }
+        | RunNotice::Finished { .. }
+        | RunNotice::Estimated { .. }
+        | RunNotice::NotEstimated { .. } => None,
     }
 }
 

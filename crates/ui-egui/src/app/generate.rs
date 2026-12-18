@@ -407,8 +407,8 @@ impl NodeCraftApp {
         if (tick.ready.is_some() || tick.abandoned) && self.notice.as_deref() == Some(super::runs::SETTING_UP) {
             self.notice = None;
         }
-        if let Some(notice) = tick.notice {
-            self.notice = Some(notice);
+        if let Some((kind, notice)) = tick.notice {
+            self.notice = self.notices.notify(kind, notice);
         }
         for estimated in tick.estimated {
             self.estimated(estimated);
