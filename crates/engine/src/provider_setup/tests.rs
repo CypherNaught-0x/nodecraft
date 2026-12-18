@@ -361,7 +361,10 @@ fn google_gemini_llm_uses_the_service_account_and_the_set_location() {
     for location in ["us", "eu", "US-CENTRAL1", "us-central1.evil.example", "us-central1/../x"] {
         let settings = ProviderSettings { google_cloud_location: Some(location.into()), ..Default::default() };
         let Err(Readiness::NotSetUp(why)) = make("google-gemini-llm", &env(&keys, &http, &settings)) else { panic!("{location} must refuse") };
-        assert_eq!(why, "set google_cloud_location to global or a Google Cloud region such as us-central1", "never echoes the value");
+        assert_eq!(
+            why, "set google_cloud_location to global, or to a Google Cloud region that serves the model, such as northamerica-northeast1",
+            "never echoes the value"
+        );
     }
     for location in [None, Some(""), Some(" global "), Some("us-central1")] {
         let settings = ProviderSettings { google_cloud_location: location.map(Into::into), ..Default::default() };

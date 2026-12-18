@@ -223,6 +223,23 @@ fn call_signature(part: &Value) -> Option<&str> {
 /// What the wire sends as the signature of a call Gemini didn't sign, which Gemini 3 accepts.
 const PLACEHOLDER_SIGNATURE: &str = "skip_thought_signature_validator";
 
+/// Checks a streamed reply's events before the wire reads them: the request never asks for more
+/// than one candidate, and the wire keeps one entry per candidate index it sees (found by a linear
+/// search), so an event with another candidate, or with an index other than 0, is refused.
+fn guard() -> crate::rig_http::events::Guard {
+    Box::new(|data| {
+        let Ok(event) = serde_json::from_str::<Value>(data) else { return Ok(None) };
+        let Some(candidates) = event.get("candidates") else { return Ok(None) };
+        let Some(candidates) = candidates.as_array() else { return Err(malformed("the reply's candidates aren't a list")) };
+        let only = match candidates.as_slice() {
+            [] => true,
+            [candidate] => candidate.get("index").is_none_or(|index| index.as_u64() == Some(0)),
+            _ => false,
+        };
+        if only { Ok(None) } else { Err(malformed("the reply has more than the one candidate asked for")) }
+    })
+}
+
 fn malformed(what: &str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, what.to_owned())
 }
@@ -270,8 +287,10 @@ fn reply(response: &CompletionResponse) -> Result<ChatResponse, ProviderError> {
         match block {
             AssistantContent::Text(t) => {
                 let signed = signature(item(block));
-                if t.text.is_empty() {
-                    // An empty signed part keeps its signature, as it came.
+                if t.text.trim().is_empty() {
+                    // An empty (or blank) signed part keeps its signature, as it came: a blank
+                    // text part is dropped from a later turn, which would move its signature
+                    // onto whatever part came before it.
                     parts.extend(item(block).filter(|_| signed.is_some()).map(|p| Part::Opaque { dialect: Dialect::Gemini, block: p.clone() }));
                     continue;
                 }
@@ -356,6 +375,7 @@ impl LlmClient {
             .with_delivery(context.map(crate::SubmitContext::link))
             .with_url(self.endpoint.url(&format!("{}:{verb}", req.model)))
             .with_fix(Box::new(fix))
+            .with_guard(guard)
             .with_secret("Authorization", format!("Bearer {bearer}"));
         // The token goes with the transport, never through the crate.
         let wire = GenerateContent::new(GeminiConfig::new(String::new()).with_base_url(self.endpoint.base_url.as_str()), req.model.as_str());

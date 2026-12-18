@@ -95,7 +95,7 @@ to do, and a node routed to it is refused before planning, so no request is sent
 | `google-veo` | `google-cloud` (paste the whole service-account key file; it is stored compactly) | the Vertex AI API enabled, and the Vertex AI User role on the account's project |
 | `google-tts` | `google-cloud` (the same key as `google-veo`) | the Cloud Text-to-Speech API enabled in the account's project; Gemini voices also need the Vertex AI User role |
 | `google-gemini-images` | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project |
-| `google-gemini-llm` (chat) | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project; optional `[providers] google_cloud_location` (`global` when unset, or a region such as `us-central1`) |
+| `google-gemini-llm` (chat) | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project; optional `[providers] google_cloud_location` (`global` when unset, and recommended; or a region that serves the model, such as `northamerica-northeast1`) |
 | `comfy-cloud` | `comfy-cloud` | — |
 | `comfyui` | `comfyui:<host>:<port>`, or `comfyui:<host>` when the address names no port (optional bearer token) | `[[providers.comfyui]]` entries with `name`, `url` (such as `"http://127.0.0.1:8188"`) and optional `max_jobs` (1–16; unset, 4), and `[providers] comfyui_default` naming one (or the desktop toolbar's ComfyUI panel), and the per-install `install_salt`; an older `comfyui_url` is read as one server |
 
@@ -750,11 +750,14 @@ secret header the transport adds and never reaches the crate, logs or errors.
 
 - **Where:** `POST https://{location}-aiplatform.googleapis.com/v1beta1/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent`,
   or `:streamGenerateContent?alt=sse` when streamed. The `global` location, the default, is
-  served from `aiplatform.googleapis.com`. Set a region in settings:
+  served from `aiplatform.googleapis.com`, and is the one to use unless data must stay in a
+  region. Gemini 3.8 Flash is served at `global`, in the `us` and `eu` multi-regions, and in
+  `northamerica-northeast1` and `asia-northeast1` (its model page, read 2026-12-18); another
+  region answers every run with `NOT_FOUND`. Set a region in settings:
 
   ```toml
   [providers]
-  google_cloud_location = "us-central1"
+  google_cloud_location = "northamerica-northeast1"
   ```
 
   A location is `global` or a region code; anything else, including the `us` and `eu`

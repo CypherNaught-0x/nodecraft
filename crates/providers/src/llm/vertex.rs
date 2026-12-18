@@ -45,7 +45,12 @@ impl TokenSource for crate::google_cloud::Tokens {
 /// number. The multi-regions (`us`, `eu`) are served from other hosts and aren't taken. Errors
 /// never echo the supplied value.
 pub fn validate_vertex_location(location: &str) -> Result<(), ProviderError> {
-    let bad = || ProviderError::new(ErrorKind::UnsupportedInput, "set google_cloud_location to global or a Google Cloud region such as us-central1");
+    let bad = || {
+        ProviderError::new(
+            ErrorKind::UnsupportedInput,
+            "set google_cloud_location to global, or to a Google Cloud region that serves the model, such as northamerica-northeast1",
+        )
+    };
     if location == VERTEX_DEFAULT_LOCATION {
         return Ok(());
     }

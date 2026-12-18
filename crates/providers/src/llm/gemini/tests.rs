@@ -146,7 +146,10 @@ fn regional_locations_have_their_own_host_and_bad_ones_are_refused() {
     ] {
         let e = Endpoint::vertex(PROJECT, bad).unwrap_err();
         assert_eq!(e.kind, ErrorKind::UnsupportedInput, "{bad}");
-        assert_eq!(e.message, "set google_cloud_location to global or a Google Cloud region such as us-central1", "errors never echo the value");
+        assert_eq!(
+            e.message, "set google_cloud_location to global, or to a Google Cloud region that serves the model, such as northamerica-northeast1",
+            "errors never echo the value"
+        );
     }
     assert!(Endpoint::vertex("Bad Project", "global").is_err());
     assert!(Endpoint::vertex("a/b", "global").is_err());
@@ -337,6 +340,39 @@ fn streamed_tool_calls_and_cut_streams() {
     let (failed, _, _) = streamed_in(&[r#"{"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}"#], 9);
     let e = failed.unwrap_err();
     assert_eq!((e.kind, e.message.as_str()), (ErrorKind::Busy, "The model is overloaded."));
+}
+
+#[test]
+fn a_stream_with_other_candidates_is_refused_before_the_wire_reads_it() {
+    let text = |index: &str| format!(r#"{{"candidates":[{{"index":{index},"content":{{"role":"model","parts":[{{"text":"Hi"}}]}}}}]}}"#);
+    let stop = r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"!"}]},"finishReason":"STOP"}]}"#;
+    let (fine, _, _) = streamed_in(&[&text("0"), stop], 7);
+    assert_eq!(fine.unwrap().text, "Hi!", "candidate 0 named outright is read");
+    for hostile in [
+        text("1"),
+        text("\"0\""),
+        r#"{"candidates":[{"content":{"parts":[{"text":"a"}]}},{"index":1,"content":{"parts":[{"text":"b"}]}}]}"#.to_owned(),
+        r#"{"candidates":{"0":{}}}"#.to_owned(),
+    ] {
+        let (refused, pieces, _) = streamed_in(&[&hostile, stop], 7);
+        assert_eq!(refused.unwrap_err().kind, ErrorKind::Malformed, "{hostile}");
+        assert!(pieces.is_empty(), "nothing of {hostile} is shown");
+    }
+}
+
+#[test]
+fn a_blank_signed_part_keeps_its_signature_where_it_came() {
+    // A blank text part is dropped from a later turn; were its signature kept apart from it, the
+    // signature would then follow the call before it.
+    let reply = whole(
+        r#"{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"get_weather","args":{}}},{"text":"\n","thoughtSignature":"c2ln"}]},"finishReason":"STOP"}]}"#,
+    )
+    .unwrap();
+    let parts = &reply.message.parts;
+    assert!(matches!(parts.first(), Some(Part::ToolUse { .. })), "{parts:?}");
+    assert_eq!(parts.len(), 2, "{parts:?}");
+    let Some(Part::Opaque { dialect: Dialect::Gemini, block }) = parts.get(1) else { panic!("{parts:?}") };
+    assert_eq!(block.get("thoughtSignature").and_then(Value::as_str), Some("c2ln"), "the signature stays on its own blank part: {block}");
 }
 
 #[test]

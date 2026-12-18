@@ -138,7 +138,7 @@ pub struct ProviderSettings {
     /// environment or profiles.
     pub bedrock_region: Option<String>,
     /// Google Cloud location for Gemini chat on Vertex AI (#1151): `global` (the default when
-    /// unset) or a region such as `us-central1`. The project is the stored service account's
+    /// unset, and recommended) or a region that serves the model, such as `northamerica-northeast1`. The project is the stored service account's
     /// (keychain account `google-cloud`).
     pub google_cloud_location: Option<String>,
     /// Base URLs set in place of a provider's own API (`[providers.base_urls]`, #960), by catalog
