@@ -45,7 +45,8 @@ fn dialect(id: &str) -> RigDialect {
         MISTRAL_ID => MISTRAL,
         GROQ_ID => GROQ,
         XAI_ID => XAI,
-        _ => DIALECT,
+        // More key-only providers (#1152).
+        _ => super::keyed::dialect(id).unwrap_or(DIALECT),
     }
 }
 
@@ -58,8 +59,9 @@ pub(super) const XAI_ID: &str = "xai";
 /// Whether the endpoint's replies keep their reasoning, to send back in later turns: DeepSeek's
 /// thinking models want every earlier turn's `reasoning_content` back when the request carries
 /// tools (https://api-docs.deepseek.com/guides/thinking_mode, read 2026-11-08).
+/// Moonshot, Z.AI and MiniMax want theirs back too (see [`super::keyed::keeps_reasoning`]).
 fn keeps_reasoning(id: &str) -> bool {
-    id == DEEPSEEK_ID
+    id == DEEPSEEK_ID || super::keyed::keeps_reasoning(id)
 }
 
 /// The reasoning a reply kept, as the part that carries it to the next turn.
@@ -86,7 +88,7 @@ fn tool_name(name: &str) -> Result<ToolName, ProviderError> {
 
 /// The request in the crate's terms, and the tool calls whose arguments must go back as they came.
 /// `reasoning`: earlier turns' kept reasoning goes back as reasoning (see [`keeps_reasoning`]).
-fn request(req: &ChatRequest, completion_cap: bool, reasoning: bool) -> Result<(CompletionRequest, HashMap<String, String>), ProviderError> {
+pub(super) fn request(req: &ChatRequest, completion_cap: bool, reasoning: bool) -> Result<(CompletionRequest, HashMap<String, String>), ProviderError> {
     let mut history = Vec::new();
     if let Some(system) = &req.system {
         history.push(RigMessage::System { content: system.clone() });

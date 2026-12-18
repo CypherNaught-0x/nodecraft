@@ -38,9 +38,11 @@ pub(super) fn failure(error: &rig_core::ProviderError, exchange: Exchange, strea
         _ => {}
     }
     let malformed = |what: String| ProviderError::new(ErrorKind::Malformed, what);
-    // An error event inside a 200 reply.
+    // An error event inside a 200 reply: an `error` object, or a body that is one (Cohere's
+    // `{"id": …, "message": …}`).
     if let Some(body) = error.provider_response_body() {
-        return match serde_json::from_str::<Value>(body).ok().and_then(|v| v.get("error").cloned()) {
+        let error = |v: Value| v.get("error").cloned().or_else(|| v.get("message").is_some_and(Value::is_string).then_some(v));
+        return match serde_json::from_str::<Value>(body).ok().and_then(error) {
             Some(err) => (rules.event)(&err),
             None => malformed(format!("stream event: {}", crate::error::excerpt(body.as_bytes()))),
         };

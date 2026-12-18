@@ -4,7 +4,8 @@
 //! - [`Dialect::OpenAi`]: Chat Completions, spoken by OpenAI, Ollama, LM Studio, vLLM, OpenRouter
 //!   and LiteLLM (which also reports per-request spend);
 //! - [`Dialect::Anthropic`]: the Anthropic Messages API;
-//! - [`Dialect::Converse`]: Amazon Bedrock's native Converse API (#1150).
+//! - [`Dialect::Converse`]: Amazon Bedrock's native Converse API (#1150);
+//! - [`Dialect::Cohere`]: Cohere's native chat API (#1152).
 //!
 //! The first two are spoken through `rig-core`'s wires over our own transport (#1122): `rig_chat`
 //! sends, `openai` and `anthropic` turn requests, replies and errors to and from the crate's
@@ -20,9 +21,15 @@
 mod anthropic;
 mod azure;
 mod bedrock;
+mod cohere;
+#[cfg(test)]
+mod cohere_tests;
 mod converse;
 #[cfg(test)]
 mod custom_base_tests;
+mod keyed;
+#[cfg(test)]
+mod keyed_tests;
 mod openai;
 mod rig_chat;
 #[cfg(test)]
@@ -111,6 +118,8 @@ pub enum Dialect {
     Anthropic,
     /// Amazon Bedrock's Converse API (`bedrock-runtime`), with a Bedrock API key or SigV4.
     Converse,
+    /// Cohere's native chat API (`/v2/chat`).
+    Cohere,
 }
 
 /// Where to send chat requests.
@@ -573,6 +582,7 @@ impl LlmClient {
     fn validated(&self, req: &ChatRequest) -> Result<ChatRequest, ProviderError> {
         let mut req = req.clone();
         req.validate(self.endpoint.dialect)?;
+        keyed::check(&self.endpoint.id, &req)?;
         Ok(req)
     }
 
@@ -583,7 +593,7 @@ impl LlmClient {
     fn limits(&self, req: &ChatRequest, stream: bool) -> (usize, u64) {
         let sent_limit = match self.endpoint.dialect {
             Dialect::Anthropic => Some(req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS)),
-            Dialect::OpenAi | Dialect::Converse => req.max_tokens,
+            Dialect::OpenAi | Dialect::Converse | Dialect::Cohere => req.max_tokens,
         };
         if stream {
             let cap = match sent_limit {
@@ -598,7 +608,9 @@ impl LlmClient {
 
     fn auth(&self, mut http: HttpRequest) -> HttpRequest {
         match (self.endpoint.dialect, &self.endpoint.key) {
-            (Dialect::OpenAi | Dialect::Converse, Some(key)) => http = http.secret_header("Authorization", format!("Bearer {}", key.expose())),
+            (Dialect::OpenAi | Dialect::Converse | Dialect::Cohere, Some(key)) => {
+                http = http.secret_header("Authorization", format!("Bearer {}", key.expose()))
+            }
             (Dialect::Anthropic, Some(key)) => http = http.secret_header("x-api-key", key.expose()),
             (_, None) => {}
         }
@@ -646,6 +658,7 @@ impl LlmClient {
             Dialect::OpenAi => self.openai_chat(req, on_text, context).await,
             Dialect::Anthropic => self.anthropic_chat(req, on_text, context).await,
             Dialect::Converse => self.converse_chat(req, on_text, context).await,
+            Dialect::Cohere => self.cohere_chat(req, on_text, context).await,
         }
     }
 
@@ -704,6 +717,7 @@ impl LlmClient {
             Dialect::OpenAi => openai::error(response.status, &response.body),
             Dialect::Anthropic => anthropic::error(response.status, &response.body),
             Dialect::Converse => converse::error(response.status, &response.headers, &response.body),
+            Dialect::Cohere => cohere::error(response.status, &response.body),
         };
         e.retry_after_ms = retry_after(response.header("retry-after"));
         Err(e)
