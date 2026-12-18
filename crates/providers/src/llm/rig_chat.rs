@@ -15,6 +15,10 @@ use crate::{ErrorKind, ProviderError};
 /// Reads an error status, its headers and its body.
 pub(super) type StatusRule = fn(u16, &[(String, String)], &[u8]) -> ProviderError;
 
+/// Reads an error the crate's wire raised itself from a 2xx reply, or leaves it to the generic
+/// reading.
+pub(super) type WireRule = fn(&rig_core::ProviderError) -> Option<ProviderError>;
+
 /// How a dialect reads its errors.
 pub(super) struct Rules {
     /// An error status, its headers and its body.
@@ -25,7 +29,7 @@ pub(super) struct Rules {
     pub unended: &'static str,
     /// The dialect's reading of an error the crate's wire raised itself from a 2xx reply (such as
     /// Gemini's blocked prompt), before the generic reading; `None` where it adds nothing.
-    pub wire: Option<fn(&rig_core::ProviderError) -> Option<ProviderError>>,
+    pub wire: Option<WireRule>,
 }
 
 /// The crate's error in NodeCraft's terms, from what the transport saw first: its own failure as

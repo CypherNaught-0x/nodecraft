@@ -11,7 +11,7 @@
 //! (docs/decisions/2026-12-18-vertex-chat.md).
 
 use super::{Dialect, Endpoint};
-use crate::provider::BoxFuture;
+use crate::provider::{BoxFuture, MaybeSendSync};
 use crate::{ErrorKind, ProviderError};
 
 /// The provider id, scheduler lane and catalog prefix of Gemini chat on Vertex AI.
@@ -23,7 +23,7 @@ pub const VERTEX_DEFAULT_LOCATION: &str = "global";
 const MAX_LOCATION: usize = 32;
 
 /// Mints the short-lived bearer token a request carries: a Google Cloud service account's.
-pub(crate) trait TokenSource: Send + Sync {
+pub(crate) trait TokenSource: MaybeSendSync {
     /// A token for `Authorization: Bearer`, fetched or held.
     fn bearer(&self) -> BoxFuture<'_, Result<String, ProviderError>>;
     /// Drops the held token, after the API refused it.

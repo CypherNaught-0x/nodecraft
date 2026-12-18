@@ -561,6 +561,7 @@ impl LlmClient {
     }
 
     /// The same client, its requests carrying tokens from `tokens`.
+    #[cfg(any(test, feature = "google-gemini-llm"))]
     pub(crate) fn with_tokens(mut self, tokens: Arc<dyn vertex::TokenSource>) -> Self {
         self.tokens = Some(tokens);
         self
