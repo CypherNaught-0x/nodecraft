@@ -45,3 +45,20 @@ pub fn layout_context(session: &nodecraft_engine::Session) -> nodecraft_engine::
         blocked: false,
     }
 }
+
+/// The identity of a file's storage, where the platform says it: device and inode on Unix.
+/// Disk calibrations (#367) count a file met under two names once, as the disk stores it: a walk
+/// isn't atomic, so a file renamed while it runs can be seen before and after the rename.
+#[allow(dead_code)]
+pub fn disk_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
+}
