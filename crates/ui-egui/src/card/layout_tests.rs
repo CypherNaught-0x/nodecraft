@@ -244,7 +244,8 @@ fn additive_preview_input_centers_remain_independent_even_without_declared_room(
 
 #[test]
 fn full_width_slider_and_entry_fit_actual_card_and_drag_commits_on_release() {
-    for zoom in [0.75, 1.0, 2.0] {
+    // Interacting, so above the zoom where controls stop taking clicks (#1114).
+    for zoom in [0.9, 1.0, 2.0] {
         for ppp in [1.0, 2.0] {
             let mut h = harness(zoom, ppp, slider(), true);
             let track = h.get_by_role(egui::accesskit::Role::Slider).rect();
@@ -320,7 +321,8 @@ fn four_slider_and_empty_image_bodies_end_at_actual_content() {
 
 #[test]
 fn exact_slider_entry_defers_typing_and_retains_invalid_drafts() {
-    for zoom in [0.75, 2.0] {
+    // Interacting, so above the zoom where controls stop taking clicks (#1114).
+    for zoom in [0.9, 2.0] {
         let mut h = harness(zoom, 2.0, slider(), true);
         let at = h.get_by_role(egui::accesskit::Role::TextInput).rect().center();
         pointer_click(&mut h, at);
@@ -375,7 +377,8 @@ fn choices_and_long_text_previews_stay_inside_compact_bodies() {
 
 #[test]
 fn long_generation_prompt_editor_keeps_following_controls_reachable_and_identity_stable() {
-    for zoom in [0.75, 2.0] {
+    // Interacting, so above the zoom where controls stop taking clicks (#1114).
+    for zoom in [0.9, 2.0] {
         let mut h = harness(zoom, 2.0, ParamControl::Text { multiline: true, max_bytes: 1024 * 1024 }, true);
         let text = "A complete long prompt line\n".repeat(1000);
         h.state_mut().node.kind = nodecraft_nodes::generation::TEXT_KIND.into();

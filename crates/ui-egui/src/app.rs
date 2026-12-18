@@ -342,6 +342,8 @@ pub mod automation;
 mod batch_review;
 mod browser_providers;
 mod budget_caps;
+#[cfg(test)]
+mod card_controls1114_tests;
 mod comfy_mapping;
 #[cfg(not(target_arch = "wasm32"))]
 mod comfy_nodes;
