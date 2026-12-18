@@ -1,0 +1,99 @@
+# Together AI serverless Chat Completions (`providers::llm`, rig's Together dialect), #1152.
+# Prices: https://www.together.ai/pricing (read 2026-12-18). Model strings, context and function calling:
+# https://docs.together.ai/docs/serverless-models (read 2026-12-18). Base URL: https://api.together.xyz/v1.
+# The quote is the output-token price per 1000 tokens counted on `max_tokens`, an upper bound on the
+# reply: Together's reasoning guide says `max_tokens` caps total output and that reasoning is billed
+# as completion tokens (https://docs.together.ai/docs/reasoning-models-guide, read 2026-12-18). Input
+# tokens are billed on top and are NOT in the quote. Neither page states a maximum output length;
+# 32,768 is NodeCraft's own cap on the request. Text only for now.
+
+# zai-org/GLM-5.3: 1.26 USD / 1M input, 3.96 USD / 1M output (cached input 0.234); context 1,048,575.
+[[model]]
+id = "together.glm-5.3"
+provider = "together"
+provider_model = "zai-org/GLM-5.3"
+label = "GLM-5.3 (Together AI)"
+description = "Z.AI's GLM-5.3 for text and tool use, served by Together AI. Token pricing."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 15
+quality = 4
+pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.00396 USD", count = "max_tokens" }
+# Charged at these per-1000-token rates once the reply reports its usage.
+usage = { input = "0.00126 USD", output = "0.00396 USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+reads = { context_tokens = 1048575 }
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "together.glm-5.3"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+# deepseek-ai/DeepSeek-V4.1-Flash (DeepSeek V4.1 Flash): 0.30 USD / 1M input, 1.20 USD / 1M output
+# (cached input 0.006); context 1,000,000.
+[[model]]
+id = "together.deepseek-v4.1-flash"
+provider = "together"
+provider_model = "deepseek-ai/DeepSeek-V4.1-Flash"
+label = "DeepSeek V4.1 Flash (Together AI)"
+description = "Fast text reasoning with DeepSeek V4.1 Flash, served by Together AI. Token pricing."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 8
+quality = 3
+pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.0012 USD", count = "max_tokens" }
+# Charged at these per-1000-token rates once the reply reports its usage.
+usage = { input = "0.0003 USD", output = "0.0012 USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+reads = { context_tokens = 1000000 }
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "together.deepseek-v4.1-flash"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }

@@ -1,0 +1,99 @@
+# MiniMax's OpenAI-format text API (`providers::llm`, rig's MiniMax dialect, sending earlier turns'
+# reasoning back as `reasoning_content`, as MiniMax asks for multi-turn function calling), #1152.
+# (MiniMax's video, speech and music models run through fal: minimax.toml.)
+# Prices: https://platform.minimax.io/docs/guides/pricing (read 2026-12-18). Model ids, context and parameters:
+# https://platform.minimax.io/docs/api-reference/text-openai-api (read 2026-12-18). Base URL: https://api.minimax.io/v1.
+# The quote is the output-token price per 1000 tokens counted on `max_tokens`, an upper bound on the
+# reply: the API reference says thinking tokens count toward `max_tokens`. Input tokens are billed on
+# top and are NOT in the quote. Temperature is fixed at 1 on these models, so none is offered. No
+# maximum output is stated; 32,768 is NodeCraft's own cap on the request.
+
+# MiniMax-M4: 0.80 USD / 1M input, 3.10 USD / 1M output (cache read 0.05); context 1,000,000.
+[[model]]
+id = "minimax.m4"
+provider = "minimax"
+provider_model = "MiniMax-M4"
+label = "MiniMax M4"
+description = "MiniMax's flagship M4 for text reasoning and tool use. Token pricing."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 15
+quality = 4
+pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.0031 USD", count = "max_tokens" }
+# Charged at these per-1000-token rates once the reply reports its usage.
+usage = { input = "0.0008 USD", output = "0.0031 USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+reads = { context_tokens = 1000000 }
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "minimax.m4"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+# MiniMax-M3.1-Flash: 0.15 USD / 1M input, 0.60 USD / 1M output (cache read 0.015); context 1,000,000.
+[[model]]
+id = "minimax.m3.1-flash"
+provider = "minimax"
+provider_model = "MiniMax-M3.1-Flash"
+label = "MiniMax M3.1 Flash"
+description = "MiniMax's fast M3.1 Flash for text reasoning and tool use. Token pricing."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 8
+quality = 3
+pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.0006 USD", count = "max_tokens" }
+# Charged at these per-1000-token rates once the reply reports its usage.
+usage = { input = "0.00015 USD", output = "0.0006 USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+reads = { context_tokens = 1000000 }
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "minimax.m3.1-flash"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }

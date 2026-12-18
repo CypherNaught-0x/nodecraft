@@ -1,0 +1,101 @@
+# Moonshot's Kimi API (`providers::llm`, rig's Moonshot dialect, sending earlier turns' reasoning back
+# as `reasoning_content`, as K3 and K3.1 Pro require in multi-turn conversations and tool calls), #1152.
+# Prices: https://platform.kimi.ai/docs/pricing/chat (read 2026-12-18; platform.moonshot.ai redirects there).
+# Base URL: https://api.moonshot.ai/v1, per https://platform.kimi.ai/docs/guide/kimi-k3-quickstart.md (read 2026-12-18).
+# The quote is the output-token price per 1000 tokens counted on `max_tokens`, an upper bound on the
+# reply: "the sum of tokens in `reasoning_content` and `content` must be less than or equal to
+# `max_tokens`" (https://platform.kimi.ai/docs/guide/use-thinking-models.md, read 2026-12-18). Input tokens
+# are billed on top and are NOT in the quote. Cache writes with the default 5-minute TTL cost the input
+# rate (1-hour writes cost twice that; NodeCraft never asks for them). Both models always think and
+# fix temperature at 1.0, so none is offered. No maximum output is stated; 32,768 is NodeCraft's own
+# cap, and the default follows Kimi's advice of at least 16,000 so the reasoning isn't cut off.
+
+# kimi-k3.1-pro: 2.00 USD / 1M input, 10.00 USD / 1M output (cached input 0.20); context 1,048,576.
+[[model]]
+id = "moonshot.kimi-k3.1-pro"
+provider = "moonshot"
+provider_model = "kimi-k3.1-pro"
+label = "Kimi K3.1 Pro"
+description = "Moonshot's flagship thinking model for long-horizon coding and knowledge work. Token pricing."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 30
+quality = 5
+pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.01 USD", count = "max_tokens" }
+# Charged at these per-1000-token rates once the reply reports its usage.
+usage = { input = "0.002 USD", output = "0.01 USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+reads = { context_tokens = 1048576 }
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "16000" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "moonshot.kimi-k3.1-pro"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "16000" }
+
+# kimi-k3: 3.00 USD / 1M input, 15.00 USD / 1M output (cached input 0.30); context 1,048,576.
+[[model]]
+id = "moonshot.kimi-k3"
+provider = "moonshot"
+provider_model = "kimi-k3"
+label = "Kimi K3"
+description = "Moonshot's K3 thinking model for coding, knowledge work and deep reasoning. Token pricing."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 30
+quality = 4
+pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.015 USD", count = "max_tokens" }
+# Charged at these per-1000-token rates once the reply reports its usage.
+usage = { input = "0.003 USD", output = "0.015 USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+reads = { context_tokens = 1048576 }
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "16000" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "moonshot.kimi-k3"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "16000" }
