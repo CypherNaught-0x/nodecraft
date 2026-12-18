@@ -114,3 +114,52 @@ fn card_controls1114_the_threshold_keeps_a_control_row_at_least_the_minimum_on_s
     broken.control_min_screen = f32::NAN;
     assert_eq!(crate::card::edit_min_zoom(&broken), crate::card::BODY_MIN_ZOOM);
 }
+
+#[test]
+fn card_controls1114_the_wheel_over_small_controls_pans_the_canvas() {
+    // Taller than the card, so at editing zoom the body itself would scroll first (#413).
+    let mut h = toggles(40, below_threshold());
+    let card = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&ID).unwrap());
+    let row = h.get_by_role_and_label(Role::CheckBox, "p1").rect().min.y - card.min.y;
+    let pan = h.state().view.pan;
+    let at = card.intersect(h.state().viewport).center();
+    super::scroll413_tests::notch(&mut h, at, egui::Vec2::new(0.0, -40.0));
+    let card = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&ID).unwrap());
+    assert!((h.get_by_role_and_label(Role::CheckBox, "p1").rect().min.y - card.min.y - row).abs() < 0.5, "the body did not scroll");
+    assert!((h.state().view.pan.y - pan.y + 40.0).abs() < 1.0, "the canvas took the whole scroll: {pan:?} -> {:?}", h.state().view.pan);
+}
+
+#[test]
+fn card_controls1114_a_slider_drag_that_crosses_the_threshold_still_commits() {
+    for zoom_out in [false, true] {
+        let mut h = schema_harness(vec![spec(
+            "level",
+            ParamControl::Slider {
+                min: Some(nodecraft_types::Number::new(0.0).unwrap()),
+                max: Some(nodecraft_types::Number::new(1.0).unwrap()),
+                step: nodecraft_types::Number::new(0.01).unwrap(),
+            },
+            Value::Number(nodecraft_types::Number::new(0.0).unwrap()),
+        )]);
+        h.run();
+        let track = h.get_by_role(Role::Slider).rect();
+        let (start, end) = (track.left_center() + egui::Vec2::new(2.0, 0.0), track.center());
+        h.drag_at(start);
+        h.run();
+        h.hover_at(end);
+        h.run();
+        // Zoom out past the threshold about the pointer while the slider is held.
+        if zoom_out {
+            let (origin, factor) = (h.state().viewport.min, below_threshold() / h.state().view.zoom);
+            h.state_mut().view.zoom_at(origin, end, factor);
+            h.run();
+        }
+        h.drop_at(end);
+        h.run_steps(3);
+        assert!(
+            matches!(value(&h, "level"), Some(Value::Number(n)) if n.get() > 0.2),
+            "zoomed out {zoom_out}: the drag committed its value: {:?}",
+            value(&h, "level")
+        );
+    }
+}

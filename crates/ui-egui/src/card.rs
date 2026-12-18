@@ -472,12 +472,18 @@ pub fn show(
     editor.hide_fields(visible);
     if view.zoom >= BODY_MIN_ZOOM {
         // Below the editing zoom the body's controls are too small to aim at (#1114): they keep
-        // their look but take no clicks, which fall to the card, and hovering says to zoom in.
-        // Hover still reaches them, so the parameters scroll and tooltips show.
+        // their look but take no clicks, which fall to the card; the wheel pans the canvas and
+        // hovering the controls says to zoom in. A drag already under way (a slider, a scrubber)
+        // keeps its control until released, so zooming out mid-drag still commits it.
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("card-body").max_rect(ui.max_rect()));
-        if view.zoom < edit_min_zoom(t) {
+        let other_drag = ui.ctx().dragged_id().or_else(|| ui.ctx().drag_stopped_id()).is_some_and(|id| id != response.id);
+        if view.zoom < edit_min_zoom(t) && !other_drag {
+            // `disable` fades by the alpha it finds now; restoring it keeps controls that are
+            // disabled for their own reasons dimmed as usual.
+            let alpha = ui.visuals().disabled_alpha;
             ui.style_mut().visuals.disabled_alpha = 1.0;
             ui.disable();
+            ui.style_mut().visuals.disabled_alpha = alpha;
         }
         let mut inner = rect.shrink(t.card_padding);
         let metrics = layout::Metrics::with_roles(node, descriptor, roles, t);
@@ -562,6 +568,8 @@ pub fn show(
             let area = connected::show(&mut ui, area.shrink2(Vec2::new(0.0, t.control_gap)), &connected_media.0, connected_media.1, view.zoom, t);
             generate::answer(&mut ui, area, generate::answer_of(node), partial, &mut intents, t);
         }
+        // The controls, below any preview: where hovering at overview zoom gives the hint.
+        let controls = inner;
         if let Some(d) = draw_composer {
             inner = generate::show(
                 &mut ui,
@@ -689,8 +697,8 @@ pub fn show(
         // Inner regions (a long text field) have taken their share already; this body takes what
         // it can of the rest and the canvas pans by whatever remains (#413).
         crate::scroll_chain::take(&body, wheel.contains_pointer(), &parameters, [false, true]);
-        let over_body = save_pointer.is_some_and(|point| rect.shrink(t.card_padding).contains(point));
-        if view.zoom < edit_min_zoom(t) && response.hovered() && over_body {
+        let over_controls = save_pointer.is_some_and(|point| controls.contains(point));
+        if !ui.is_enabled() && view.zoom < edit_min_zoom(t) && response.hovered() && over_controls {
             // The disabled controls pass the pointer to the card, so the hint is the card's.
             response.clone().on_hover_text(ZOOM_TO_EDIT);
         }

@@ -14,10 +14,14 @@ Below `card::edit_min_zoom` (where a row is under `control_min_screen`, 16 scree
 84%):
 
 - **Look:** the body's controls are drawn the same, with `disabled_alpha` 1.
-- **Input:** they are disabled, so they take no clicks, drags or keyboard focus. A click or drag
+- **Input:** they are disabled, so they take no new clicks, drags or keyboard focus. A click or drag
   falls through to the card (select, move), and the wheel pans the canvas rather than scrolling
   the body.
-- **Hint:** hovering the body says "Zoom in to edit, or use the inspector".
+- **Hint:** hovering the controls (not a preview above them) says "Zoom in to edit, or use the
+  inspector".
+- **In flight:** a drag already under way when the zoom crosses the threshold (a slider, an audio
+  scrubber) keeps its control until it ends, so it still commits. A text field that already had
+  focus keeps it, and so its draft, until the next click elsewhere blurs and commits it.
 
 The title, ports and output handle are not affected; they have their own screen-size minimums.
 

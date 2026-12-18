@@ -10,12 +10,12 @@ use nodecraft_types::ParamControl;
 
 const ID: NodeId = NodeId::from_bytes([3; 16]);
 
-fn wheel(h: &mut Harness<'static, NodeCraftApp>, phase: egui::TouchPhase, delta: Vec2) {
+pub(super) fn wheel(h: &mut Harness<'static, NodeCraftApp>, phase: egui::TouchPhase, delta: Vec2) {
     h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, phase, delta, modifiers: egui::Modifiers::NONE });
 }
 
 /// One mouse-wheel notch at `pos`, run until the smoothed delta has been spent.
-fn notch(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2, delta: Vec2) {
+pub(super) fn notch(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2, delta: Vec2) {
     h.hover_at(pos);
     h.run();
     wheel(h, egui::TouchPhase::Move, delta);
