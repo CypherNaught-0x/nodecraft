@@ -304,7 +304,7 @@ impl NodeCraftApp {
                     self.focus_port(ctx, pending.origin.0, &pending.origin.1);
                 }
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
@@ -329,7 +329,7 @@ impl NodeCraftApp {
         };
         match self.session.dispatch("edge.disconnect", &json!({"canvas": self.canvas, "id": id})) {
             Ok(_) => self.notice = None,
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
