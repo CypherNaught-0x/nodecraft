@@ -102,11 +102,13 @@ impl std::fmt::Debug for Downloaded {
     }
 }
 
-/// The payload this build installs: `macos-universal` (a zipped app bundle), `linux-<arch>` (an
-/// AppImage) or `windows-<arch>` (an MSI). `None` where releases don't ship one.
+/// The payload this build installs: `macos-arm64` (a zipped app bundle), `linux-<arch>` (an
+/// AppImage) or `windows-<arch>` (an MSI). `None` where releases don't ship one, which includes
+/// Intel Macs: macOS releases are Apple Silicon only, and the old `macos-universal` key is never
+/// asked for (docs/decisions/2026-12-18-macos-apple-silicon-only.md).
 pub fn target() -> Option<&'static str> {
-    if cfg!(target_os = "macos") {
-        Some("macos-universal")
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some("macos-arm64")
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some("linux-x86_64")
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {

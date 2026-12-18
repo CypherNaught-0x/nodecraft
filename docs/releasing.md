@@ -45,14 +45,14 @@ it, and every release's notes link there. When signing lands (#100), drop the wa
 
 | Platform | Built by | Files |
 |---|---|---|
-| macOS universal | `packaging/macos/package.sh --arch universal` | `nodecraft-<v>-macos-universal.dmg`, `nodecraft-cli-<v>-macos-universal.zip`, `nodecraft-<v>-macos-universal.app.zip` (the update payload) |
+| macOS Apple Silicon (arm64 only) | `packaging/macos/package.sh --arch arm64` | `nodecraft-<v>-macos-arm64.dmg`, `nodecraft-cli-<v>-macos-arm64.zip`, `nodecraft-<v>-macos-arm64.app.zip` (the update payload) |
 | Windows x64, arm64 | `packaging/windows/package.ps1 -Arch <arch>` | `.msi`, `-portable.zip` (both binaries) |
 | Linux x86_64, aarch64 | `packaging/linux/package.sh` | `.AppImage` (+ `.zsync`), `.deb`, `.rpm`, `.tar.gz` |
 | Linux Flatpak | `packaging/linux/flatpak-bundle.sh` (repackages the tarball) | `.flatpak` |
 | Web (preview) | `packaging/web/package.sh` | `nodecraft-web-<v>.zip` (a static site) |
 | Update feed | `cargo xtask update-feed artifacts <v>` in the release job | `nodecraft-update.json` + `.sig`: the `.app.zip`, AppImages and MSIs, signed |
 
-Not targets: Windows x86, Linux riscv64 and FreeBSD (the shared Craft workflow builds those for other apps).
+Not targets: Intel macOS (x86_64, dropped with the universal build: [decision](decisions/2026-12-18-macos-apple-silicon-only.md)), Windows x86, Linux riscv64 and FreeBSD (the shared Craft workflow builds those for other apps).
 
 ## Local packaging
 
