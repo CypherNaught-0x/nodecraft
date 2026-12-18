@@ -102,8 +102,8 @@ pub(crate) struct Notices {
     next_id: u64,
     /// `ctx.input().time` when the stack was last shown; none while it isn't.
     last_time: Option<f64>,
-    /// The notice whose close or action button held focus last frame (Escape dismisses it;
-    /// egui drops focus on Escape before this frame's widgets run).
+    /// The notice whose close or action button held focus last frame (Escape dismisses it, in
+    /// [`Notices::take_escape`]; egui drops focus on Escape before this frame's widgets run).
     focused: Option<u64>,
     /// The notices that were hovered or focused last frame: their timers wait.
     paused: Vec<u64>,
@@ -203,13 +203,20 @@ impl Notices {
         self.paused.clear();
     }
 
-    /// Start a shown frame: Escape dismisses the notice that held focus, and visible timed
-    /// notices that weren't hovered or focused count down; the expired ones go.
-    pub(crate) fn begin(&mut self, ctx: &egui::Context, slot: &mut Option<String>) {
-        let (now, escape) = ctx.input(|i| (i.time, i.key_pressed(egui::Key::Escape)));
-        if escape && let Some(id) = self.focused.take() {
+    /// Escape dismisses the notice that held focus, and is consumed so nothing else that frame
+    /// (a canvas gesture, a tool) also answers it. Called before anything else reads the keys.
+    pub(crate) fn take_escape(&mut self, ctx: &egui::Context, slot: &mut Option<String>) {
+        let Some(id) = self.focused else { return };
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.focused = None;
             self.dismiss(id, slot);
         }
+    }
+
+    /// Start a shown frame: visible timed notices that weren't hovered or focused count down;
+    /// the expired ones go.
+    pub(crate) fn begin(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
         let elapsed = self.last_time.map_or(0.0, |last| now - last);
         // A clock that jumps back or isn't finite counts as no time.
         let elapsed = if elapsed.is_finite() && elapsed > 0.0 { elapsed as f32 } else { 0.0 };

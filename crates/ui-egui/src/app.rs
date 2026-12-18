@@ -1416,6 +1416,8 @@ impl NodeCraftApp {
         self.keep_canvas();
         // Before anything reads the keyboard: Ctrl+Alt+= must not also zoom the canvas.
         self.ui_scale_frame(ui.ctx());
+        // Escape on a focused notice is the notice's alone (#1110).
+        self.notices.take_escape(ui.ctx(), &mut self.notice);
         #[cfg(any(test, target_arch = "wasm32"))]
         self.browser_paste_frame(ui.ctx());
         // Dismissing or choosing from a palette must not replay another key from the same
