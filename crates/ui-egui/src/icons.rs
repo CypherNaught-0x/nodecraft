@@ -166,6 +166,17 @@ impl Icon {
         egui::Image::new(catalog().source(self.name())).fit_to_exact_size(egui::Vec2::splat(size)).tint(t.text).alt_text(self.label())
     }
 
+    /// Paints this icon into `rect` with `painter` (for a layer, such as the canvas's world space,
+    /// that isn't a `Ui`), tinted `tint`. Nothing is painted until its texture has loaded.
+    pub fn paint(self, ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, tint: egui::Color32, t: &Tokens) {
+        let image = self.image(ctx, rect.height(), t);
+        if let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ctx, rect.size()) {
+            painter.image(texture.id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
     /// A labelled control keeps the same text/keyboard semantics as an ordinary egui button.
     pub fn button(self, ui: &egui::Ui, label: impl Into<egui::WidgetText>, t: &Tokens) -> egui::Button<'static> {
         egui::Button::image_and_text(self.image(ui.ctx(), t.icon_size, t), label)

@@ -216,7 +216,7 @@ impl NodeCraftApp {
                 ui.heading("Model preview changed");
                 ui.label("The document, selection or model catalog changed. Nothing was applied. Refresh and review the new proposal.");
                 if let Some(error) = &choice.error {
-                    ui.label(error);
+                    crate::feedback::inline_error(ui, &t, error);
                 }
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Refresh models").clicked() {
@@ -300,8 +300,9 @@ impl NodeCraftApp {
                                 "Unsaved parameter edits are preserved. Cancel this picker, then finish or cancel those edits before applying a model change.",
                             );
                         }
+                        // The change's own error: inline, with the error icon (#1110).
                         if let Some(error) = &choice.error {
-                            ui.label(error);
+                            crate::feedback::inline_error(ui, &t, error);
                         }
                         // Reserve the action row inside the dialog's room on the screen; a fixed
                         // report maximum could otherwise push Apply off the window.

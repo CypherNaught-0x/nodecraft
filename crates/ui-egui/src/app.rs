@@ -2152,8 +2152,16 @@ impl NodeCraftApp {
                     if let Some(runs) = &self.runs
                         && let Some((label, color, why)) = queue_panel::card_status(runs, self.canvas, node.id, t)
                     {
-                        let pos = r.rect.left_bottom() + Vec2::new(0.0, t.control_gap);
+                        let mut pos = r.rect.left_bottom() + Vec2::new(0.0, t.control_gap);
+                        // A failure (the only status with a reason) leads with the error icon,
+                        // so colour isn't its only cue (#1110).
+                        let icon = why.is_some().then(|| Rect::from_min_size(pos, Vec2::splat(t.label_size)));
+                        if let Some(icon) = icon {
+                            crate::icons::Icon::Error.paint(ui.ctx(), &tag_painter, icon, color, t);
+                            pos.x += icon.width() + t.control_gap;
+                        }
                         let text = tag_painter.text(pos, egui::Align2::LEFT_TOP, &label, egui::FontId::proportional(t.label_size), color);
+                        let text = icon.map_or(text, |icon| text.union(icon));
                         let hover = ui.interact(self.view.rect_to_screen(viewport.min, text), ui.id().with(("run_status", node.id)), Sense::hover());
                         hover.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
                         if let Some(why) = why {

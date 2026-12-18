@@ -114,6 +114,7 @@ impl NodeCraftApp {
                 );
                 ui.label(title).on_hover_text(format!("{} · {}", view.provider, view.model));
                 ui.horizontal(|ui| {
+                    ui.add(crate::icons::Icon::Error.image(ui.ctx(), t.icon_size, t).tint(t.danger));
                     ui.label(egui::RichText::new(&view.reason).color(t.danger));
                     if marked && !view.saved {
                         ui.label(egui::RichText::new("until quit").color(t.text_muted))
@@ -174,7 +175,16 @@ impl NodeCraftApp {
             JobState::Done | JobState::Cancelled => t.text_muted,
             _ => t.accent_text,
         };
-        let status = ui.label(egui::RichText::new(view.status()).color(color));
+        let status = if matches!(view.state, JobState::Failed { .. }) {
+            // The error icon beside the danger colour: colour is never the only cue (#1110).
+            ui.horizontal(|ui| {
+                ui.add(crate::icons::Icon::Error.image(ui.ctx(), t.icon_size, t).tint(color));
+                ui.label(egui::RichText::new(view.status()).color(color))
+            })
+            .inner
+        } else {
+            ui.label(egui::RichText::new(view.status()).color(color))
+        };
         if let JobState::Failed { reason, cause } = &view.state {
             let hint = cause.or_else(|| cause_of(reason)).map(|cause| failure_hint(cause, reason));
             status.on_hover_text(hint.map_or_else(|| reason.clone(), |hint| format!("{reason}\n\n{hint}")));
