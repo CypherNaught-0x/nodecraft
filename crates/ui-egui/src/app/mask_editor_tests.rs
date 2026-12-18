@@ -222,15 +222,17 @@ fn typing_a_margin_keeps_the_painted_stroke_over_the_same_pixels() {
     assert_eq!(strokes(&h).strokes[0].points, before);
 }
 
-/// Where `find` puts a control once it has stood still for five frames with time passing
-/// between them, so a preview landing from its worker has had the chance to move it.
+/// Where `find` puts a control once no preview is still being made on the worker and the
+/// control has stood still for five frames with time passing between them, so a preview landing
+/// from its worker has had the chance to move it.
 fn settled(h: &mut Harness<'static, NodeCraftApp>, find: impl Fn(&Harness<'static, NodeCraftApp>) -> Option<egui::Rect>) -> Option<egui::Pos2> {
     let mut last = None;
     let mut same = 0;
     for _ in 0..400 {
         h.run();
         let now = find(h);
-        if now.is_some() && now == last {
+        let previews_done = h.state().previews.test_pending_and_failed().0 == 0;
+        if now.is_some() && now == last && previews_done {
             same += 1;
             if same >= 5 {
                 return now.map(|rect| rect.center());
@@ -284,9 +286,11 @@ fn a_reshaped_image_badges_the_mask_and_the_editor_fits_the_strokes() {
     // stepped back to back can look settled before the worker has finished (#728).
     let badge = "Mask image reshaped: keep or fit the strokes";
     let mut opened = false;
+    let mut clicks = Vec::new();
     for _ in 0..3 {
         let at = settled(&mut h, |h| h.query_by_label(badge).map(|node| node.rect()));
         let Some(at) = at else { break };
+        clicks.push(at);
         h.hover_at(at);
         h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
         h.step();
@@ -298,7 +302,8 @@ fn a_reshaped_image_badges_the_mask_and_the_editor_fits_the_strokes() {
             break;
         }
     }
-    assert!(opened, "the reshaped-mask badge never opened the editor: {:?}", h.state().notice);
+    assert!(!clicks.is_empty(), "the reshaped-mask badge never appeared or never stood still: {:?}", h.state().notice);
+    assert!(opened, "clicks on the reshaped-mask badge at {clicks:?} never opened the editor: {:?}", h.state().notice);
     assert_eq!(h.state().mask_editor.as_ref().map(|e| e.mask), Some(mask));
     h.get_by_label("Fit to new image").click();
     h.run_steps(3);
