@@ -17,6 +17,7 @@ provider"). API keys live in the OS keychain (#80), never in project files or lo
 | **Veo on Google Cloud** | `google-veo` | a service-account key file, kept compact in the `google-cloud` account; a signed JWT is exchanged for an hour's OAuth token (`Authorization: Bearer`) | Veo 3.1, Fast and Lite: text → video with sound. Veo 3.1 and Fast also: first/last frame, and up to three subject references | Runs in the account's own project in `us-central1`. Quoted per second by resolution before the run. Never replayed after an ambiguous submit; no remote cancellation. See below. |
 | **Google TTS** | `google-tts` | the same `google-cloud` service-account key as Veo (`Authorization: Bearer`, billed to the account's project) | text → speech (MP3): Chirp 3 HD, Neural2, WaveNet, Standard and Studio voices with speaking rate, pitch and SSML; Gemini 2.5 Pro, Flash, Flash-Lite and 3.1 Flash voices with a style prompt and two-speaker dialogue | One synchronous request per line. Classic voices are priced per character, and the cost is counted from the characters sent once the run is done; Gemini voices are billed by tokens Google doesn't report, so no price before the run. Never replayed; nothing to cancel. See below. |
 | **Gemini images on Google Cloud** | `google-gemini-images` | the same `google-cloud` service-account key as Veo (`Authorization: Bearer`, billed to the account's project) | Gemini 3.1 Flash Image, 3 Pro Image, Nano Banana 2.1, 3.1 Flash-Lite Image and 2.5 Flash Image: text → image and up to 14 reference images (3 on 2.5) → image, with aspect ratio and 1K/2K/4K size | One synchronous `generateContent` request on the global endpoint. Quoted per image by size before the run; charged by the tokens the reply measured. Never replayed; nothing to cancel. See below. |
+| **Gemini chat on Google Cloud** (Vertex AI `generateContent`) | `google-gemini-llm` | the same `google-cloud` service-account key as Veo (`Authorization: Bearer`, billed to the account's project) | Gemini 3.8 Flash: text and up to 16 PNG/JPEG/WebP images + text → text; through `LlmClient`, also PDFs, tools and streaming | rig-core's Gemini wire over our own transport (#1151); `global` endpoint unless `[providers] google_cloud_location` names a region. Thought signatures go back on their parts. Usage pricing, no up-front quote. No express-mode API keys. See below. |
 | **Replicate** | `replicate` | supplied bearer token | pinned SDXL generation, img2img, mask inpaint; pinned scalar text | Versioned resumable predictions, bounded credential-free delivery downloads; unknown usage price. See below. |
 | **Ollama** | `llm` | none (local, `http://127.0.0.1:11434`) | text, vision models, streaming | OpenAI-compatible `/v1`; models listed from `/v1/models`. Pull a model first. |
 | **LM Studio** | `llm` | none (local, `http://127.0.0.1:1234`) | text, vision models, streaming | OpenAI-compatible server. |
@@ -94,6 +95,7 @@ to do, and a node routed to it is refused before planning, so no request is sent
 | `google-veo` | `google-cloud` (paste the whole service-account key file; it is stored compactly) | the Vertex AI API enabled, and the Vertex AI User role on the account's project |
 | `google-tts` | `google-cloud` (the same key as `google-veo`) | the Cloud Text-to-Speech API enabled in the account's project; Gemini voices also need the Vertex AI User role |
 | `google-gemini-images` | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project |
+| `google-gemini-llm` (chat) | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project; optional `[providers] google_cloud_location` (`global` when unset, or a region such as `us-central1`) |
 | `comfy-cloud` | `comfy-cloud` | — |
 | `comfyui` | `comfyui:<host>:<port>`, or `comfyui:<host>` when the address names no port (optional bearer token) | `[[providers.comfyui]]` entries with `name`, `url` (such as `"http://127.0.0.1:8188"`) and optional `max_jobs` (1–16; unset, 4), and `[providers] comfyui_default` naming one (or the desktop toolbar's ComfyUI panel), and the per-install `install_salt`; an older `comfyui_url` is read as one server |
 
@@ -469,6 +471,7 @@ NODECRAFT_LIVE_OPENAI=1 OPENAI_API_KEY=… cargo test -p nodecraft-providers --t
 NODECRAFT_LIVE_ANTHROPIC=1 ANTHROPIC_API_KEY=… cargo test -p nodecraft-providers --test live_llm
 NODECRAFT_LIVE_OLLAMA=1 cargo test -p nodecraft-providers --test live_llm
 NODECRAFT_LIVE_DEEPSEEK=1 DEEPSEEK_API_KEY=… cargo test -p nodecraft-providers --test live_llm   # likewise MISTRAL, GROQ, XAI
+NODECRAFT_LIVE_VERTEX=1 GOOGLE_CLOUD_KEY_FILE=… cargo test -p nodecraft-providers --features google-gemini-llm --test live_llm live_vertex1151
 NODECRAFT_LIVE_COMFYUI=1 cargo test -p nodecraft-providers --test live_comfyui   # reads /object_info only
 ```
 
@@ -735,6 +738,60 @@ target, is discontinued on Vertex AI, so this adapter covers the image models th
 Contract checked 2026-10-23: [3.1 Flash Image model](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-1-flash-image),
 [image generation](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/image-generation),
 [`generateContent`](https://cloud.google.com/vertex-ai/docs/reference/rest/v1/projects.locations.publishers.models/generateContent),
+[pricing](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing).
+
+## Gemini chat on Google Cloud (`google-gemini-llm` feature)
+
+`LlmClient::vertex` runs Gemini chat on Vertex AI (#1151), signed in with the same `google-cloud`
+service-account key and tokens as Veo, in the account's own project. It speaks Google's
+`generateContent` through `rig-core`'s Gemini wire over NodeCraft's own transport, as the other
+chat dialects do (`Dialect::Gemini`, `crates/providers/src/llm/gemini.rs`); the access token is a
+secret header the transport adds and never reaches the crate, logs or errors.
+
+- **Where:** `POST https://{location}-aiplatform.googleapis.com/v1beta1/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent`,
+  or `:streamGenerateContent?alt=sse` when streamed. The `global` location, the default, is
+  served from `aiplatform.googleapis.com`. Set a region in settings:
+
+  ```toml
+  [providers]
+  google_cloud_location = "us-central1"
+  ```
+
+  A location is `global` or a region code; anything else, including the `us` and `eu`
+  multi-regions (served from other hosts), refuses before a request. `v1beta1` because Vertex AI
+  documents function-call ids there only (needed by Gemini 3).
+- **Model:** `google-gemini-llm.3.8-flash` (`gemini-3.8-flash`): text, and up to 16 images
+  (PNG, JPEG, WebP; Gemini reads no GIF) with the prompt. Through `LlmClient` (the agent, chat):
+  PDFs inline, tools, streaming. A tool's JSON Schema goes whole as `parametersJsonSchema`; Gemini
+  has no strict mode.
+- **Thought signatures:** Gemini signs its reasoning on a text or function-call part, and
+  Gemini 3 refuses a later turn whose calls lost their signature. A reply keeps each signature as
+  a `Part::Opaque` right after the part it signs, and thought summaries as `Part::Opaque`; both go
+  back unchanged on the next turn. Calls written by another model go with Google's documented
+  placeholder signature.
+- **Stop reasons and errors:** `STOP` ends the turn (`ToolUse` with calls), `MAX_TOKENS` is
+  `MaxTokens`; safety, prohibited-content, blocklist, SPII, Model Armor and recitation stops and a
+  blocked prompt are `BlockedContent`; a malformed function call is `Malformed`. Errors by
+  Google's status name: `UNAUTHENTICATED`/`PERMISSION_DENIED` are `Auth` (a 401 drops the held
+  token), `RESOURCE_EXHAUSTED` is `RateLimited` (with `Retry-After`), `INVALID_ARGUMENT` is
+  `UnsupportedInput` (a prompt past the context window as the context-limit error), `NOT_FOUND`,
+  `UNAVAILABLE` (`Busy`), `DEADLINE_EXCEEDED` (`Timeout`), `INTERNAL` (`Server`).
+- **Cost:** usage pricing. The reply's tokens are settled as input (prompt and tool-use prompt)
+  and output (answer and thoughts); Google reports no charge. Standard PayGo on the global
+  endpoint is 0.75 USD / M input and 3.75 USD / M output through 2026-12-31, then 1.50 and 7.50
+  USD; regional endpoints cost 10% more, so no single rate is assumed. Chat has no idempotency
+  key: a lost reply is never resent.
+- **Not supported:** Vertex AI express-mode API keys
+  ([decision](decisions/2026-12-18-vertex-chat.md)); Claude and other partner models on Vertex AI;
+  listing models.
+- **Not verified live:** the fixtures follow Google's documented shapes; run
+  `NODECRAFT_LIVE_VERTEX=1 GOOGLE_CLOUD_KEY_FILE=/path/to/key.json cargo test -p
+  nodecraft-providers --features google-gemini-llm --test live_llm live_vertex1151` (optionally
+  `GOOGLE_CLOUD_LOCATION`, `NODECRAFT_LIVE_VERTEX_MODEL`) to check them. It makes a few short
+  paid chats.
+
+Contract checked 2026-12-18: [Gemini 3.8 Flash model](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-flash),
+[function calling reference](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/model-reference/function-calling),
 [pricing](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing).
 
 ## Replicate predictions
