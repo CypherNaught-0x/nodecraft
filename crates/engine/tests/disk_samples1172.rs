@@ -8,9 +8,13 @@
 //!
 //! - **Unix:** each file is counted once, by its `(dev, ino)` identity.
 //! - **Elsewhere** (Windows: std has no stable file id, and opening a handle per file could make
-//!   the product's own renames fail): a walk is trusted only when a second walk straight after it
-//!   meets the same names. A rename during the first walk takes a name away for good (temporary
-//!   and staging names are never reused), so the pair doesn't match and the sampler walks again.
+//!   the product's own renames fail): a second walk straight after the first tells a double count
+//!   apart from a real peak. A rename caught halfway through the first walk leaves both names
+//!   there at the new size, and the second walk meets only the surviving name, still at that size.
+//!   Only such a vanished name is dropped; anything else in the first walk stands, so the real peak
+//!   (a finished temporary next to the old, smaller target) is never thrown away. This path is
+//!   covered on every platform by the unit test of `reconciled`, but its real sampling has only run
+//!   where CI runs Windows.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -26,30 +30,33 @@ impl TreeSample {
     }
 }
 
-/// How many walks a sample may take to find two that agree, before settling for the smallest.
-const CONFIRMATIONS: usize = 8;
-
 /// Every file under `root` with its size, each file counted once.
 pub fn sample(root: &Path) -> TreeSample {
-    if cfg!(unix) { walk(root) } else { confirmed(|| walk(root)) }
+    if cfg!(unix) { walk(root) } else { reconciled(walk(root), &walk(root)) }
 }
 
-/// The first of two back-to-back walks that met the same names; after `CONFIRMATIONS` tries
-/// without one, the smallest walk taken.
-pub fn confirmed(mut walk: impl FnMut() -> TreeSample) -> TreeSample {
-    let mut first = walk();
-    let mut smallest = first.clone();
-    for _ in 0..CONFIRMATIONS {
-        let second = walk();
-        if first.files.keys().eq(second.files.keys()) {
-            return first;
+/// `first` without the names a rename during it made it count twice, judged by the walk `next`
+/// taken straight after it.
+///
+/// A name in `first` that `next` no longer meets is a double count only when another name has its
+/// size in `first` and the same size again in `next`: the renamed file, read under its new name
+/// after the rename. A temporary met before its rename next to the old target (which still had its
+/// old size) is a real peak and stays.
+pub fn reconciled(mut first: TreeSample, next: &TreeSample) -> TreeSample {
+    let vanished: Vec<(PathBuf, u64)> =
+        first.files.iter().filter(|(name, _)| !next.files.contains_key(*name)).map(|(name, bytes)| (name.clone(), *bytes)).collect();
+    for (name, bytes) in vanished {
+        let survivor = first
+            .files
+            .iter()
+            .find(|(other, size)| **other != name && **size == bytes && next.files.get(*other) == Some(&bytes))
+            .map(|(other, _)| other.clone());
+        if let Some(survivor) = survivor {
+            eprintln!("disk sample: {} ({bytes} bytes) dropped as a double count of {}", name.display(), survivor.display());
+            first.files.remove(&name);
         }
-        if second.total() < smallest.total() {
-            smallest = second.clone();
-        }
-        first = second;
     }
-    smallest
+    first
 }
 
 /// One walk under `root`, de-duplicated by file identity where the platform has one.
@@ -141,22 +148,29 @@ fn a_file_renamed_during_the_walks_never_counts_twice() {
     });
 }
 
-/// Elsewhere a walk counts only once a second walk met the same names; walks that disagree are
-/// taken again, and the smaller of the last two stands when they never agree.
+/// Elsewhere a second walk drops only the names a rename made the first walk count twice.
 #[test]
-fn a_walk_is_trusted_only_when_the_next_one_meets_the_same_names() {
+fn a_second_walk_drops_only_a_name_a_rename_counted_twice() {
     let reading = |files: &[(&str, u64)]| TreeSample { files: files.iter().map(|(name, bytes)| (PathBuf::from(name), *bytes)).collect() };
-    // The rename's temporary and its target in one walk, only the target in the next two.
-    let mut walks = vec![reading(&[("journal", 600)]), reading(&[("journal", 600)]), reading(&[(".journal.1.craft_tmp", 600), ("journal", 600)])];
-    assert_eq!(confirmed(|| walks.pop().unwrap()), reading(&[("journal", 600)]));
-    // Agreeing names stand, even with a file still growing between them.
-    let mut walks = vec![reading(&[("a", 20), ("b", 9)]), reading(&[("a", 10), ("b", 9)])];
-    assert_eq!(confirmed(|| walks.pop().unwrap()), reading(&[("a", 10), ("b", 9)]));
-    // Names that change on every walk: the smaller reading stands.
-    let mut n = 0u64;
-    let churn = confirmed(|| {
-        n += 1;
-        reading(&[(&format!("f-{n}"), 1000 + n), ("g", 1)])
-    });
-    assert_eq!(churn, reading(&[("f-1", 1001), ("g", 1)]));
+    // The temporary read before its rename, the journal after it: both at the new size, and the
+    // next walk meets only the journal at that size. The temporary is the double count.
+    let first = reading(&[(".journal.1.craft_tmp", 600), ("journal", 600), ("project", 50)]);
+    let next = reading(&[("journal", 600), ("project", 50)]);
+    assert_eq!(reconciled(first, &next), reading(&[("journal", 600), ("project", 50)]));
+    // The real peak: the finished temporary next to the old, smaller journal. The rename lands
+    // before the next walk, which must not throw the peak away.
+    let first = reading(&[(".journal.1.craft_tmp", 600), ("journal", 471)]);
+    let next = reading(&[("journal", 600)]);
+    assert_eq!(reconciled(first.clone(), &next), first);
+    // A staged file removed before the next walk, with no same-sized survivor, still counts.
+    let first = reading(&[("stage-3", 900), ("store/a", 10)]);
+    let next = reading(&[("store/a", 10)]);
+    assert_eq!(reconciled(first.clone(), &next), first);
+    // A survivor whose size changed between the walks is not the renamed file.
+    let first = reading(&[("stage-3", 900), ("store/a", 900)]);
+    let next = reading(&[("store/a", 950)]);
+    assert_eq!(reconciled(first.clone(), &next), first);
+    // Walks that agree stand as the first one read them, even with a file still growing.
+    let first = reading(&[("a", 10), ("b", 9)]);
+    assert_eq!(reconciled(first.clone(), &reading(&[("a", 20), ("b", 9)])), first);
 }
