@@ -49,6 +49,15 @@ pub fn layout_context(session: &nodecraft_engine::Session) -> nodecraft_engine::
 /// The identity of a file's storage, where the platform says it: device and inode on Unix.
 /// Disk calibrations (#367) count a file met under two names once, as the disk stores it: a walk
 /// isn't atomic, so a file renamed while it runs can be seen before and after the rename.
+/// A directory entry's metadata read from the file itself. On Windows `DirEntry::metadata` returns
+/// the size cached in the directory listing, which lags behind a file still being written, so a
+/// sampler walking the tree would miss a save's temporary copy (#367). Like `DirEntry::metadata`,
+/// this does not follow symlinks.
+#[allow(dead_code)]
+pub fn live_metadata(entry: &std::fs::DirEntry) -> std::io::Result<std::fs::Metadata> {
+    std::fs::symlink_metadata(entry.path())
+}
+
 #[allow(dead_code)]
 pub fn disk_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
     #[cfg(unix)]
