@@ -355,23 +355,10 @@ fn work_on_a_background_opened_project_recovers_after_its_file_is_deleted() {
     assert_eq!(read_back(dir.path(), &elsewhere), expected);
 }
 
-/// Every file under `root` with its size.
-fn tree(root: &std::path::Path, into: &mut std::collections::BTreeMap<std::path::PathBuf, u64>) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.filter_map(Result::ok) {
-        match entry.metadata() {
-            Ok(metadata) if metadata.is_dir() => tree(&entry.path(), into),
-            Ok(metadata) => {
-                into.insert(entry.path(), metadata.len());
-            }
-            Err(_) => {}
-        }
-    }
-}
+/// Every file under `root` with its size, each file counted once even when the walk meets it
+/// under two names (#1172).
 fn snapshot(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, u64> {
-    let mut files = std::collections::BTreeMap::new();
-    tree(root, &mut files);
-    files
+    crate::disk_samples1172::sample(root).files
 }
 /// The bytes of every file under `root`, once two readings 20 ms apart agree, so writes still
 /// settling from earlier work (a journal's last records, say) aren't charged to what follows.

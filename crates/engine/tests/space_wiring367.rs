@@ -210,17 +210,9 @@ fn session_usage(session: &Session) -> u64 {
     session.assets().context().storage_usage().unwrap().verified
 }
 
-/// Sums the sizes of every file under `root`.
+/// The bytes of every file under `root`, each counted once (#1172).
 fn tree_bytes(root: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
-    entries
-        .filter_map(Result::ok)
-        .map(|entry| match entry.metadata() {
-            Ok(metadata) if metadata.is_dir() => tree_bytes(&entry.path()),
-            Ok(metadata) => metadata.len(),
-            Err(_) => 0,
-        })
-        .sum()
+    crate::disk_samples1172::sample(root).total()
 }
 /// The peak growth of every file under `root` while `work` runs, sampled on another thread.
 fn peak_growth(root: &Path, work: impl FnOnce()) -> u64 {
