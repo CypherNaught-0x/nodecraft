@@ -156,8 +156,8 @@ fn scroll413_a_swipe_from_the_canvas_keeps_panning_across_a_scrollable_card() {
 #[test]
 fn scroll413_a_body_near_its_limit_takes_the_rest_of_its_room_and_the_canvas_the_remainder() {
     // The card layer is scaled by the zoom: the body and the canvas together must still move
-    // exactly as far as the finger did, at any zoom that shows the body.
-    for zoom in [1.0, 2.0, 0.6] {
+    // exactly as far as the finger did, at any zoom where the body takes input (#1114).
+    for zoom in [1.0, 2.0, 0.9] {
         let mut h = scrollable();
         h.state_mut().view.zoom = zoom;
         h.run();

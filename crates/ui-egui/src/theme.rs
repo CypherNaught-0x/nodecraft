@@ -233,6 +233,10 @@ pub struct Tokens {
     pub min_target: f32,
     /// Half the width of a noodle's hit band, in screen points; only the hit area, not the line.
     pub noodle_hit: f32,
+    /// The smallest on-screen height, in points, at which a card's controls still take clicks
+    /// (#1114). Zoomed out further they keep their look, but clicks go to the card and hovering
+    /// says to zoom in; the inspector edits the same parameters at full size.
+    pub control_min_screen: f32,
     /// A button at rest, under the pointer and held down (#1112): its fill, and an outline at
     /// least 3:1 against `panel_fill` so it never reads as a plain label. Quiet buttons (the top
     /// bar, menus) opt out with `frame_when_inactive(false)`.
@@ -409,6 +413,7 @@ pub const DARK: Tokens = Tokens {
     port_stroke: 2.0,
     min_target: 24.0,
     noodle_hit: 12.0,
+    control_min_screen: 16.0,
     control_fill: Color32::from_rgb(0x1f, 0x1f, 0x22),
     control_stroke: Color32::from_rgb(0x67, 0x67, 0x6e),
     control_fill_hover: Color32::from_rgb(0x2c, 0x2c, 0x30),
