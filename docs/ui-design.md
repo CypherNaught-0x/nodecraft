@@ -53,6 +53,15 @@ input-order badge. `theme::apply` sets egui's `TextStyle::Small` to `label_size`
 recipe (`panel_fill`, hairline `panel_stroke`, `panel_radius`, `card_padding`). A `theme.rs` test
 fails on any literal `Stroke::new(<number>, …)` outside the theme and tests.
 
+Keyboard focus on painted canvas widgets (cards and Note cards and their titles, field headers,
+stale and mask badges, the minimap) shows a ring (#1108): `accent`, `focus_ring_width` (2) wide,
+`focus_ring_gap` (1) outside the widget (inside the minimap, whose edge clips), in screen points at
+any zoom, clear of the selected border inside and a point short of the presence ring further out.
+It shows when focus arrived any way but a pointer press (Tab, the arrow keys, a screen reader),
+stays when Enter or Space activates the widget, and goes when a click elsewhere takes focus away. `focus::ring_if_focused`
+is the one call a painted widget makes; a `theme.rs` test holds the ring at 3:1 against the canvas
+and card fill in both themes.
+
 A disabled control keeps its explanation (#1113): egui hides `on_hover_text` once a widget is
 disabled, so every `add_enabled(..)` that sets hover text also sets `on_disabled_hover_text`, written
 as what to do ("Select at least one row to run"), and `ui_ext::command_button` shows a command's own
@@ -103,6 +112,18 @@ parameters are untouched, and a text card's prompt is never hidden because there
 
 Tests in `theme.rs` keep body text ≥ 7:1 against cards, labels ≥ 4.5:1 against the canvas, and the
 selected border more visible than the resting one, in both themes.
+
+Control states (#1112):
+
+| State | egui widgets | Painted controls (badges, submit arrow, thumbnails, noodles) |
+|---|---|---|
+| Rest | `control_fill`, a 1-point `control_stroke` outline (≥ 3:1 against `panel_fill`); hovered and pressed drop the outline so selectable rows keep a clean edge | their own colour |
+| Hovered | `control_fill_hover` | `theme::State::Hovered.tint`: lifted toward the text colour; thumbnails take `card_stroke_hover`; a noodle is drawn `wire_width_hover` (3) wide and brighter, with a pointing cursor, within its hit band |
+| Pressed | `control_fill_pressed` | lifted further; the submit arrow's accent moves toward the text colour |
+| Open (menu) | `control_fill_hover` | — |
+
+Quiet buttons (the top bar, menus, selectable rows) stay frameless at rest by asking for it
+(`frame_when_inactive(false)`, egui's menu style) rather than being the default.
 
 ## Canvas interaction
 
@@ -861,6 +882,31 @@ The dialogs migrated in #1116 consume their Escape (each test checks the canvas 
 survives it); the remaining top-bar panels still close only by their button, since several canvas
 handlers read Escape without consuming it.
 
+### Notices
+
+A notice says what just happened (#1110). It has one of four kinds, and colour is never its only
+cue: each kind has its own icon and a coloured edge `notice_edge` wide.
+
+| Kind | Icon | Edge | Stays | Screen reader (AccessKit live region) |
+|---|---|---|---|---|
+| Information | `Info` | `text_muted` | 6 s while visible | polite |
+| Success | `Success` | `accent` | 6 s while visible | polite |
+| Warning | `Warning` | `stale` | 6 s while visible | polite |
+| Error | `Error` | `danger` | until dismissed | assertive |
+
+Up to three show at once, newest on top, in the bottom-left notice area (above the staleness
+check and the hidden-draft reminder). A timed notice's clock waits while the pointer is over it
+or one of its buttons has focus. Every notice has a close button (AccessKit "Dismiss notice";
+Escape dismisses the focused one) and may carry one command button, which runs its command by id
+as the palette would (a staleness check that lost its context offers **Check again**). The same
+message again moves to the top instead of showing twice. Notices are view state.
+
+In code, `NodeCraftApp::notice` stays the latest message; `self.notice = self.notices.error(…)`
+(or `success`, `warning`, `notify(kind, …)`, `with_action`) queues a typed notice and keeps the
+slot in step. A slot change made any other way shows as information that follows the slot until
+it changes. An error that belongs to one control (a card's parameter) is not a notice: it uses
+`feedback::inline_error`, the `Error` icon beside the message in `danger`.
+
 ## Saving results
 
 Generated media previews and their card menus offer **Save as…** and **Save to folder…**
@@ -914,6 +960,11 @@ them and one attribution row per file. See the [choice and comparison](decisions
 | `More` | `dots.svg` | application menu overflow |
 | `Apps` | `apps.svg` | Open as app |
 | `Cloud` | `cloud.svg` | browser Providers |
+| `Info` | `info-circle.svg` | information notice |
+| `Success` | `circle-check.svg` | success notice |
+| `Warning` | `alert-triangle.svg` | warning notice |
+| `Error` | `alert-circle.svg` | error notice, inline control error |
+| `Close` | `x.svg` | a notice's dismiss button |
 | `File` | `file.svg` | the top bar's File entry |
 | `Tag` | `tag.svg` | the top bar's Tag filter entry |
 
