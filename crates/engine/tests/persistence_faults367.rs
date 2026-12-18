@@ -365,19 +365,6 @@ struct DiskSnapshot {
     bytes: u64,
     seen: std::collections::BTreeSet<(u64, u64)>,
 }
-/// The identity of a file's storage, where the platform says it.
-fn identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Some((metadata.dev(), metadata.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-        None
-    }
-}
 fn tree(root: &std::path::Path, into: &mut DiskSnapshot) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.filter_map(Result::ok) {
@@ -385,7 +372,7 @@ fn tree(root: &std::path::Path, into: &mut DiskSnapshot) {
             Ok(metadata) if metadata.is_dir() => tree(&entry.path(), into),
             Ok(metadata) => {
                 into.files.insert(entry.path(), metadata.len());
-                if identity(&metadata).is_none_or(|id| into.seen.insert(id)) {
+                if common::disk_identity(&metadata).is_none_or(|id| into.seen.insert(id)) {
                     into.bytes = into.bytes.saturating_add(metadata.len());
                 }
             }
