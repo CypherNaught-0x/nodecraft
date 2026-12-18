@@ -230,7 +230,7 @@ impl NodeCraftApp {
     fn field_dispatch(&mut self, command: &str, params: serde_json::Value) {
         match self.session.dispatch(command, &params) {
             Ok(_) => self.notice = None,
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
@@ -274,7 +274,7 @@ impl NodeCraftApp {
                 self.selection.clear();
                 self.fields.selected = Some(id);
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
@@ -331,6 +331,7 @@ impl NodeCraftApp {
 
             let response = ui.interact(header, ui.id().with(("field", field.id)), header_sense);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !blocked, format!("Field {name}")));
+            crate::focus::ring_if_focused(ui, &painter, &response, header, f32::from(t.panel_radius), 1.0, t);
             if response.dragged_by(egui::PointerButton::Middle) || response.dragged_by(egui::PointerButton::Secondary) {
                 pan += response.drag_delta();
             }
@@ -473,7 +474,7 @@ impl NodeCraftApp {
                         self.notice = None;
                         keep = false;
                     }
-                    Err(error) => self.notice = Some(error.message),
+                    Err(error) => self.notice = self.notices.error(error.message),
                 }
             }
         }

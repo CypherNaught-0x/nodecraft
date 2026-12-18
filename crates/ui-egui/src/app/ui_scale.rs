@@ -80,7 +80,7 @@ impl NodeCraftApp {
                 && self.session.enabled(id, &json!({})).is_ok()
                 && let Err(error) = self.session.dispatch(id, &json!({}))
             {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
             }
         }
         let size = self.ui_scale.get();
