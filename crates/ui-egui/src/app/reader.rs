@@ -110,7 +110,7 @@ impl NodeCraftApp {
                     let first = page_param(found, "first", 1).saturating_sub(1);
                     self.reader = Some(Reader::new(source, Some(node), u32::try_from(first).unwrap_or(0)));
                 }
-                None => self.notice = Some("Connect a PDF to this node to choose its pages.".into()),
+                None => self.notice = self.notices.warning("Connect a PDF to this node to choose its pages."),
             }
         }
     }
@@ -312,7 +312,7 @@ impl NodeCraftApp {
             },
             ask => {
                 let Some(id) = ids::node_id(document, ("pdf_reader", node, revision, page)) else {
-                    self.notice = Some("Couldn't allocate a node id; try again.".into());
+                    self.notice = self.notices.error("Couldn't allocate a node id; try again.");
                     return;
                 };
                 match ask {

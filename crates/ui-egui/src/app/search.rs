@@ -3,6 +3,10 @@ use super::*;
 use crate::search::{Direction, MAX_QUERY_BYTES};
 use nodecraft_engine::search_cmds::SearchContext;
 use serde_json::Value as Json;
+/// The end of the note a framed result leaves when the view is clamped at minimum zoom.
+const CLAMPED: &str = " centered at minimum zoom; complete containment is unavailable.";
+/// The end of the note when the canvas is too small to frame a result at all.
+const TOO_SMALL: &str = " selected; the canvas is too small to frame it.";
 fn search_id(id: &str) -> bool {
     matches!(id, "canvas.search_open" | "canvas.search_query" | "canvas.search_next" | "canvas.search_previous" | "canvas.search_close")
 }
@@ -156,7 +160,7 @@ impl NodeCraftApp {
             match header {
                 Some(header) => header,
                 None => {
-                    self.notice = unexpanded.map(|(_, notice)| notice);
+                    self.notice = unexpanded.and_then(|(_, notice)| self.notices.warning(notice));
                     ctx.request_repaint();
                     return;
                 }
@@ -165,7 +169,7 @@ impl NodeCraftApp {
             self.selection.only(id);
             self.navigation.geometry.refresh(&mut self.session, self.canvas, self.theme);
             let Some(body) = self.navigation.geometry.rects.get(&id).copied() else {
-                self.notice = Some(format!("{source} selected; its instance geometry is unavailable."));
+                self.notice = self.notices.warning(format!("{source} selected; its instance geometry is unavailable."));
                 ctx.request_repaint();
                 return;
             };
@@ -203,7 +207,8 @@ impl NodeCraftApp {
         let score =
             |region: Rect| ((region.width() - 2.0 * padding) / bounds.width().max(1.0)).min((region.height() - 2.0 * padding) / bounds.height().max(1.0));
         let Some(usable) = regions.into_iter().filter(|region| score(*region) > 0.0).max_by(|a, b| score(*a).total_cmp(&score(*b))) else {
-            self.notice = Some(unexpanded.map_or_else(|| format!("{source} selected; the canvas is too small to frame it."), |(_, notice)| notice));
+            self.notice =
+                self.notices.warning(unexpanded.map_or_else(|| format!("{source} selected; the canvas is too small to frame it."), |(_, notice)| notice));
             ctx.request_repaint();
             return;
         };
@@ -231,13 +236,16 @@ impl NodeCraftApp {
             }
             if next.pan.is_finite() {
                 self.view = next;
-                self.notice = result.clamped.then(|| format!("{source} centered at minimum zoom; complete containment is unavailable."));
+                // An earlier framing note no longer holds; a typed warning outlives the slot.
+                self.notices.retract_where(|text| text.ends_with(CLAMPED) || text.ends_with(TOO_SMALL), &mut self.notice);
+                self.notice = if result.clamped && unexpanded.is_none() { self.notices.warning(format!("{source}{CLAMPED}")) } else { None };
             }
-        } else {
-            self.notice = Some(format!("{source} selected; the canvas is too small to frame it."));
+        } else if unexpanded.is_none() {
+            self.notice = self.notices.warning(format!("{source}{TOO_SMALL}"));
         }
+        // One message: a field that couldn't be expanded says so instead of the framing note.
         if let Some((_, notice)) = unexpanded {
-            self.notice = Some(notice);
+            self.notice = self.notices.warning(notice);
         }
         ctx.request_repaint();
     }

@@ -129,10 +129,7 @@ impl NodeCraftApp {
     pub(super) fn apply_interface_size(&mut self, size: InterfaceSize) {
         self.ui_scale.set(size);
         if size.damaged() {
-            self.notice = Some(match self.notice.take() {
-                Some(previous) => format!("{previous} {}", InterfaceSize::DAMAGED),
-                None => InterfaceSize::DAMAGED.to_owned(),
-            });
+            self.notice = self.notices.add(super::notices::NoticeKind::Warning, self.notice.take(), InterfaceSize::DAMAGED, false);
         }
     }
 

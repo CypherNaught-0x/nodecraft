@@ -468,7 +468,11 @@ impl NodeCraftApp {
             })
         });
         if let Some(command) = command {
-            self.notice = self.session.dispatch(command, &json!({})).err().map(|error| error.message);
+            // "Nothing to undo" is the engine refusing with a conflict: a state, not a fault.
+            self.notice = self.session.dispatch(command, &json!({})).err().and_then(|error| {
+                let kind = if error.kind == ErrorKind::Conflict { NoticeKind::Warning } else { NoticeKind::Error };
+                self.notices.notify(kind, error.message)
+            });
         }
     }
 
@@ -1356,11 +1360,15 @@ impl NodeCraftApp {
         let skipped = placed["skipped"].as_array().map_or(0, Vec::len);
         let cards = if count == 1 { "1 result".to_owned() } else { format!("{count} results") };
         let title = if title.trim().is_empty() { "the canvas".to_owned() } else { format!("\"{title}\"") };
-        self.notice = Some(match skipped {
-            0 => format!("Sent {cards} to {title}."),
-            1 => format!("Sent {cards} to {title}; 1 had nothing to send."),
-            n => format!("Sent {cards} to {title}; {n} had nothing to send."),
-        });
+        let kind = if skipped == 0 { NoticeKind::Success } else { NoticeKind::Warning };
+        self.notify(
+            kind,
+            match skipped {
+                0 => format!("Sent {cards} to {title}."),
+                1 => format!("Sent {cards} to {title}; 1 had nothing to send."),
+                n => format!("Sent {cards} to {title}; {n} had nothing to send."),
+            },
+        );
         Ok(())
     }
 

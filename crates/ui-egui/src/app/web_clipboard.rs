@@ -1,5 +1,5 @@
 //! DOM paste events carry no document authority. The next admitted canvas frame starts the read.
-use super::{NodeCraftApp, paste_media::Target};
+use super::{NodeCraftApp, NoticeKind, paste_media::Target};
 use crate::theme::Tokens;
 use std::{
     cell::{Cell, RefCell},
@@ -12,6 +12,12 @@ const READ_SECONDS: f64 = 10.0;
 const READING: &str = "The browser is still reading the clipboard; close its permission request before pasting again.";
 const DENIED: &str = "The browser couldn't read the clipboard. Allow clipboard access for this site and paste again.";
 const NO_PNG: &str = "The clipboard holds no PNG image to paste.";
+
+/// A busy, empty or not-allowed clipboard is a state the person can change, as on the desktop:
+/// a warning. Anything else that stops a paste is an error.
+fn paste_kind(error: &str) -> NoticeKind {
+    if [READING, DENIED, NO_PNG].contains(&error) { NoticeKind::Warning } else { NoticeKind::Error }
+}
 
 struct ReadState {
     reads: Rc<RefCell<Vec<(String, super::drop::web::Slot)>>>,
@@ -88,7 +94,7 @@ impl NodeCraftApp {
             self.web_paste.installed = true;
             match browser::Listener::new(Rc::clone(&self.web_paste.inbox), _ctx.clone()) {
                 Ok(listener) => self.web_paste.listener = Some(listener),
-                Err(error) => self.notice = Some(error),
+                Err(error) => self.notice = self.notices.error(error),
             }
         }
         // Always drain at frame entry, including frames where an editor owns canvas input.
@@ -102,7 +108,7 @@ impl NodeCraftApp {
     pub(super) fn poll_browser_paste(&mut self, ctx: &egui::Context) {
         let Some(pending) = self.web_paste.pending.take() else { return };
         if !pending.target.current(self) {
-            self.notice = Some("The document changed while reading the clipboard; nothing was added. Paste again.".into());
+            self.notice = self.notices.warning("The document changed while reading the clipboard; nothing was added. Paste again.");
             return;
         }
         let result = pending
@@ -115,7 +121,8 @@ impl NodeCraftApp {
             // a still-unsettled read expires when the app next gets a frame.
             let now = ctx.input(|i| i.time);
             if !now.is_finite() || now >= pending.deadline {
-                self.notice = Some("The browser didn't finish reading the clipboard; nothing was pasted. Close its permission request and try again.".into());
+                self.notice =
+                    self.notices.warning("The browser didn't finish reading the clipboard; nothing was pasted. Close its permission request and try again.");
                 return;
             }
             self.web_paste.pending = Some(pending);
@@ -127,7 +134,7 @@ impl NodeCraftApp {
         drop(state); // Abort/release the browser buffer before synchronous engine decoding.
         match result {
             Ok(png) => self.import_pasted_png(target, &png),
-            Err(error) => self.notice = Some(error),
+            Err(error) => self.notice = self.notices.notify(paste_kind(&error), error),
         }
     }
 
@@ -139,14 +146,14 @@ impl NodeCraftApp {
             return false;
         }
         let Some(centre) = self.paste_target(ui, t) else {
-            self.notice = Some("There is no unobscured canvas space for this paste.".into());
+            self.notice = self.notices.warning("There is no unobscured canvas space for this paste.");
             return true;
         };
         let target = Target::capture(self, centre, t);
-        self.notice = Some(match self.web_paste.start(ui.ctx(), target) {
-            Ok(()) => "Reading the copied image…".into(),
-            Err(error) => error,
-        });
+        self.notice = match self.web_paste.start(ui.ctx(), target) {
+            Ok(()) => self.notices.notify(NoticeKind::Info, "Reading the copied image…"),
+            Err(error) => self.notices.notify(paste_kind(&error), error),
+        };
         true
     }
 }

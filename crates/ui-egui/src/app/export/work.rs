@@ -1,5 +1,6 @@
 //! One background file at a time, including numbered Export All continuations.
 use super::{MAX_NUMBERS, NodeCraftApp, numbered};
+use crate::app::notices::NoticeKind;
 use nodecraft_engine::export_job::{ExportPhase, ExportResult, ExportWatch};
 use nodecraft_types::ProjectId;
 use serde_json::{Value as Json, json};
@@ -99,6 +100,17 @@ impl Work {
         }
         self.cancel_requested
     }
+    /// The kind of [`Work::notice`]: a cancel is information, a failure before any file was
+    /// written an error, a failure after some a warning, and the rest a success.
+    fn notice_kind(&self) -> NoticeKind {
+        match &self.failed {
+            _ if self.cancel_requested => NoticeKind::Info,
+            // A single file can still be written after `failed` says the project changed.
+            Some(_) if self.written == 0 => NoticeKind::Error,
+            Some(_) => NoticeKind::Warning,
+            None => NoticeKind::Success,
+        }
+    }
     fn notice(&self) -> String {
         if self.cancel_requested {
             return if self.folder.is_none() {
@@ -143,7 +155,7 @@ impl NodeCraftApp {
                 return;
             }
             if work.settle(current, status.and_then(|status| status.result)) {
-                self.notice = Some(work.notice());
+                self.notify(work.notice_kind(), work.notice());
                 return;
             }
         }
@@ -152,7 +164,7 @@ impl NodeCraftApp {
             work.files.clear();
         }
         let Some(mut item) = work.files.pop_front() else {
-            self.notice = Some(work.notice());
+            self.notify(work.notice_kind(), work.notice());
             return;
         };
         let name = if let Some(folder) = &work.folder {

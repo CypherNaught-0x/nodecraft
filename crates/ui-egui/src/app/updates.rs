@@ -10,6 +10,7 @@
 //! The banner also offers to install the release (#540, [`installer`]) when this copy can replace
 //! itself: a signed build installed as an app bundle, AppImage or MSI. Nothing is downloaded until
 //! the person asks, and nothing restarts until they ask again.
+use super::notices::NoticeKind;
 use nodecraft_engine::commands::Services;
 use nodecraft_engine::settings::UpdateSettings;
 use nodecraft_engine::update_check::{self, Available, Check, Release, UPDATE_SERVICE};
@@ -185,7 +186,7 @@ impl UpdateChecker {
 
     /// Hands a queued request to the check thread and records a finished check, returning what to
     /// tell the person about it.
-    pub(super) fn tick(&mut self, session: &mut Session, settings: &UpdateSettings) -> Option<String> {
+    pub(super) fn tick(&mut self, session: &mut Session, settings: &UpdateSettings) -> Option<(NoticeKind, String)> {
         let queued = self.asked.borrow_mut().queued.take();
         if let Some(id) = queued {
             if self.asks.try_send(id).is_err() {
@@ -204,7 +205,7 @@ impl UpdateChecker {
         self.told(session, settings, id, result)
     }
 
-    fn told(&mut self, session: &mut Session, settings: &UpdateSettings, id: u64, result: Result<Vec<Release>, Error>) -> Option<String> {
+    fn told(&mut self, session: &mut Session, settings: &UpdateSettings, id: u64, result: Result<Vec<Release>, Error>) -> Option<(NoticeKind, String)> {
         self.asked.borrow_mut().running = None;
         let check = update_check::finish(session, id, settings.channel, result);
         let quiet = self.quiet == Some(id);
@@ -231,7 +232,22 @@ impl UpdateChecker {
         if check.error.is_none() {
             self.banner = None;
         }
-        Some(notice(&check))
+        let kind = if check.error.is_some() { NoticeKind::Error } else { NoticeKind::Info };
+        Some((kind, notice(&check)))
+    }
+
+    /// What the last update did, once: a success when this copy is the new version, plain
+    /// information when the person cancelled its installer, an error when it didn't install.
+    pub(super) fn take_after_update(&mut self) -> Option<(NoticeKind, String)> {
+        let told = self.after_update.take()?;
+        let kind = if told == install::updated() {
+            NoticeKind::Success
+        } else if told.ends_with(install::CANCELLED) {
+            NoticeKind::Info
+        } else {
+            NoticeKind::Error
+        };
+        Some((kind, told))
     }
 }
 
@@ -329,8 +345,8 @@ impl super::NodeCraftApp {
             return;
         };
         let settings = self.store.as_ref().map(|store| store.get().updates.clone()).unwrap_or_default();
-        if let Some(notice) = checker.tick(&mut self.session, &settings) {
-            self.notice = Some(notice);
+        if let Some((kind, notice)) = checker.tick(&mut self.session, &settings) {
+            self.notice = self.notices.notify(kind, notice);
         }
         let busy = self.runs.as_ref().is_some_and(|runs| runs.is_busy() || runs.has_waiting());
         if checker.tick_install(&mut self.session, busy) {
@@ -415,18 +431,18 @@ impl super::NodeCraftApp {
                     Some(store) => {
                         store.update(|settings| settings.updates.dismissed = Some(version));
                     }
-                    None => self.notice = Some(UNSAVED.into()),
+                    None => self.notice = self.notices.warning(UNSAVED),
                 }
                 self.close_update_banner();
             }
             Chosen::StopChecking => {
-                self.notice = Some(match &mut self.store {
+                match &mut self.store {
                     Some(store) => {
                         store.update(|settings| settings.updates.check = false);
-                        "NodeCraft won't check for updates at startup. Check for Updates… in the palette still checks.".into()
+                        self.notice = self.notices.success("NodeCraft won't check for updates at startup. Check for Updates… in the palette still checks.");
                     }
-                    None => UNSAVED.into(),
-                });
+                    None => self.notice = self.notices.warning(UNSAVED),
+                }
                 self.close_update_banner();
             }
         }

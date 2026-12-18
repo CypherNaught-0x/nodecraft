@@ -12,6 +12,7 @@
 //! followed again once their provider is set up ([`Runs::resume_waiting`]), and quitting leaves
 //! running jobs at the provider instead of cancelling them.
 use super::generate::RunKind;
+use super::notices::{self, NoticeKind};
 use nodecraft_engine::{
     Session,
     jobs::JobBudget,
@@ -242,8 +243,9 @@ pub(super) struct Tick {
     pub ready: Option<(Vec<NodeId>, RunKind)>,
     /// A card stopped waiting for its provider without being quoted (it's on another canvas).
     pub abandoned: bool,
-    /// Something to tell the person: a run that couldn't start or a provider that can't run.
-    pub notice: Option<String>,
+    /// Something to tell the person, with its kind: a run that couldn't start or a provider
+    /// that can't run.
+    pub notice: Option<(NoticeKind, String)>,
     /// Providers answered `run.estimate` requests (#663), or they couldn't ask them.
     pub estimated: Vec<Estimated>,
     /// A Soul ID training was recorded, so the account's Soul IDs are worth fetching again (#680).
@@ -751,8 +753,11 @@ impl Runs {
                 self.waiting = None;
             }
         }
-        let mut notices: Vec<String> = self.journal_problem.take().into_iter().collect();
+        let mut told: Vec<(NoticeKind, String)> = self.journal_problem.take().map(|problem| (NoticeKind::Error, problem)).into_iter().collect();
         for notice in self.host.pump(session) {
+            // The kind comes from one place for every run event (#1110).
+            let kind = notices::kind_for(&notice).unwrap_or(NoticeKind::Info);
+            let mut say = |text: String| told.push((kind, text));
             match notice {
                 RunNotice::Started { canvas, nodes } => {
                     for node in nodes {
@@ -768,25 +773,21 @@ impl Runs {
                     self.failed.remove(&(canvas, node));
                 }
                 RunNotice::Failed { canvas, node, reason } | RunNotice::Unaccounted { canvas, node, reason } => {
-                    notices.push(format!("A run failed: {reason}"));
+                    say(format!("A run failed: {reason}"));
                     self.failed.insert((canvas, node), reason);
                 }
                 RunNotice::Placed { canvas, node } => {
-                    notices.push("The held result is on the canvas.".into());
+                    say("The held result is on the canvas.".into());
                     self.failed.remove(&(canvas, node));
                 }
-                RunNotice::Refused { reason } => notices.push(format!("The run didn't start: {reason}")),
-                RunNotice::Unsaved { reason } => notices.push(format!("Runs can't be kept for a restart: {reason}")),
+                RunNotice::Refused { reason } => say(format!("The run didn't start: {reason}")),
+                RunNotice::Unsaved { reason } => say(format!("Runs can't be kept for a restart: {reason}")),
                 RunNotice::Estimated { request, unquoted, .. } => tick.estimated.push(Estimated::Answered { request, unquoted }),
                 RunNotice::NotEstimated { request, reason } => tick.estimated.push(Estimated::Failed { request, reason }),
                 RunNotice::Finished { .. } => {}
             }
         }
-        // The first says why; the rest are on their cards.
-        tick.notice = notices.first().map(|first| match notices.len().saturating_sub(1) {
-            0 => first.clone(),
-            more => format!("{first} (and {more} more)"),
-        });
+        tick.notice = lead(&told);
         self.running = self.host.running();
         self.jobs = self.host.jobs();
         self.held = self.host.held_results();
@@ -1204,11 +1205,26 @@ mod plugin_maker_tests {
         runs.resume_waiting(&session, &settings);
         assert!(!runs.has_waiting());
         let tick = runs.tick(&mut session, C);
-        assert_eq!(tick.notice.as_deref(), Some("A run failed: it couldn't be followed after a restart: its plugin is no longer enabled or granted"));
+        assert_eq!(
+            tick.notice,
+            Some((NoticeKind::Error, "A run failed: it couldn't be followed after a restart: its plugin is no longer enabled or granted".to_owned()))
+        );
         assert!(runs.failure(C, N).is_some());
         assert!(asked.lock().unwrap().is_empty(), "no provider was asked for: {:?}", asked.lock().unwrap());
         let saved = journal.load().unwrap().unwrap();
         assert!(saved.submitted.is_empty());
         assert_eq!(saved.usage.entries().map(|e| e.status).collect::<Vec<_>>(), [Charge::Unresolved], "it may have been billed");
     }
+}
+
+/// One notice for a frame's run events: the most severe says why, in its own kind (the first of
+/// that kind), and the rest are on their cards. A failure after a placed result isn't told as a
+/// success, nor a success in an error's kind.
+pub(super) fn lead(told: &[(NoticeKind, String)]) -> Option<(NoticeKind, String)> {
+    let kind = told.iter().map(|(kind, _)| *kind).max()?;
+    let (_, first) = told.iter().find(|(each, _)| *each == kind)?;
+    Some(match told.len().saturating_sub(1) {
+        0 => (kind, first.clone()),
+        more => (kind, format!("{first} (and {more} more)")),
+    })
 }

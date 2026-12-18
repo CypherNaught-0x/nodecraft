@@ -222,7 +222,7 @@ impl NodeCraftApp {
             Ok(Some(wiring)) => wiring,
             Ok(None) => return,
             Err(message) => {
-                self.notice = Some(message);
+                self.notice = self.notices.warning(message);
                 return;
             }
         };
@@ -231,7 +231,7 @@ impl NodeCraftApp {
         let current = wiring.moving.and_then(|id| canvas.edges().get(&id)).map(|edge| edge.to.clone());
         let target = current.filter(|to| candidates.iter().any(|(at, _)| at == to)).or_else(|| candidates.first().map(|(at, _)| at.clone()));
         let Some(target) = target else {
-            self.notice = Some("No port on screen can connect to this one.".into());
+            self.notice = self.notices.warning("No port on screen can connect to this one.");
             return;
         };
         let side = Self::candidate_side(&wiring);
@@ -291,7 +291,7 @@ impl NodeCraftApp {
         let result = match command {
             Err(message) => {
                 // Refused: the flow stays open so another port can be chosen.
-                self.notice = Some(message);
+                self.notice = self.notices.warning(message);
                 return;
             }
             Ok(None) => Ok(()),
@@ -318,12 +318,12 @@ impl NodeCraftApp {
         };
         let id = match edges.as_slice() {
             [] => {
-                self.notice = Some("This port has no connection to remove.".into());
+                self.notice = self.notices.warning("This port has no connection to remove.");
                 return;
             }
             [id] => *id,
             more => {
-                self.notice = Some(format!("This output has {} connections; focus the input to remove one.", more.len()));
+                self.notice = self.notices.warning(format!("This output has {} connections; focus the input to remove one.", more.len()));
                 return;
             }
         };

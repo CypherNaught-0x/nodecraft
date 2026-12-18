@@ -401,7 +401,7 @@ impl NodeCraftApp {
             match listed.and_then(|v| parse(v).ok_or_else(|| "The clips can't be read.".to_owned())) {
                 Ok(listing) => editor.listing = Some((revision, listing)),
                 Err(message) => {
-                    self.notice = Some(message);
+                    self.notice = self.notices.error(message);
                     return false;
                 }
             }

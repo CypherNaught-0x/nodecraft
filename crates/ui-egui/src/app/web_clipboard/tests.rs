@@ -200,3 +200,12 @@ fn a_paste_on_a_sheet_is_drained_before_return_and_cannot_replay_on_a_canvas() {
     assert_eq!(calls.get(), 0);
     assert_eq!(h.state().session.document(), &before);
 }
+
+/// #1110: a busy, empty or not-allowed browser clipboard is a warning, as on the desktop.
+#[test]
+fn a_busy_or_empty_browser_clipboard_is_a_warning() {
+    for state in [READING, DENIED, NO_PNG] {
+        assert_eq!(paste_kind(state), NoticeKind::Warning, "{state}");
+    }
+    assert_eq!(paste_kind("The copied image is larger than 64 MiB."), NoticeKind::Error);
+}

@@ -601,7 +601,7 @@ impl NodeCraftApp {
             match listed.and_then(|v| serde_json::from_value::<Listing>(v).map_err(|_| "The layers can't be read.".to_owned())) {
                 Ok(listing) => editor.listing = Some((revision, listing)),
                 Err(message) => {
-                    self.notice = Some(message);
+                    self.notice = self.notices.error(message);
                     return false;
                 }
             }
@@ -727,7 +727,7 @@ impl NodeCraftApp {
         };
         let lineage = editor.picking_lineage.take();
         if !lineage.as_ref().is_some_and(|lineage| self.session.is_current_document(lineage)) {
-            self.notice = Some("Another project opened; choose the font file again.".into());
+            self.notice = self.notices.warning("Another project opened; choose the font file again.");
             return false;
         }
         match picking.poll(ctx) {
@@ -736,10 +736,10 @@ impl NodeCraftApp {
                 editor.picking_lineage = lineage;
             }
             Polled::Cancelled => {}
-            Polled::Failed(message) => self.notice = Some(message),
+            Polled::Failed(message) => self.notice = self.notices.error(message),
             Polled::Read(layer, bytes) => {
                 if layer.as_ref().is_some_and(|id| !listing.layers.iter().any(|layer| &layer.id == id && matches!(&layer.content, Content::Text { .. }))) {
-                    self.notice = Some("The text layer changed while the font was loading; choose the font file again.".into());
+                    self.notice = self.notices.warning("The text layer changed while the font was loading; choose the font file again.");
                     return false;
                 }
                 match match &editor.target {

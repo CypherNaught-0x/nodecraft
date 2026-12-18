@@ -7,6 +7,7 @@
 //! `/object_info`, then `/system_stats` and `/queue` for the server panel's health line. The answer is installed
 //! with `comfy_workflow_cmds::finish` and told as a notice. One fetch runs at a time; ordinary
 //! concurrent requests are refused as busy, but panel changes queue bounded follow-up checks.
+use super::notices::NoticeKind;
 use nodecraft_engine::comfy_server_cmds;
 use nodecraft_engine::comfy_workflow_cmds::{self, Fetched, NODES_SERVICE, Report};
 use nodecraft_engine::provider_setup::HostEnv;
@@ -163,7 +164,7 @@ impl ComfyNodesFetcher {
 
     /// Hands a queued request to the fetch thread and installs a finished fetch, returning what to
     /// tell the person about it.
-    pub(super) fn tick(&mut self, session: &mut Session, settings: impl FnOnce() -> ProviderSettings) -> Option<String> {
+    pub(super) fn tick(&mut self, session: &mut Session, settings: impl FnOnce() -> ProviderSettings) -> Option<(NoticeKind, String)> {
         // Drain the previous answer before handing the thread another id. Otherwise a newly
         // started check could be cleared while settling the previous server's answer.
         let notice = match self.done.try_recv() {
@@ -197,7 +198,7 @@ impl ComfyNodesFetcher {
                 // Every accepted id gets a status, even if its server was removed while waiting.
                 let message = format!("There's no ComfyUI server called {}.", server.unwrap_or_default());
                 self.settle_all(session, ids, None, Err(Error::new(ErrorKind::NotFound, message.clone())));
-                return Some(message);
+                return Some((NoticeKind::Error, message));
             };
             let Some(&id) = ids.first() else {
                 return notice;
@@ -212,8 +213,8 @@ impl ComfyNodesFetcher {
     }
 
     /// Complete each accepted id exactly once, sharing one network outcome without another read.
-    fn settle_all(&mut self, session: &mut Session, ids: Vec<u64>, aim: Aim, result: Result<Fetched, Error>) -> String {
-        let mut notice = String::new();
+    fn settle_all(&mut self, session: &mut Session, ids: Vec<u64>, aim: Aim, result: Result<Fetched, Error>) -> (NoticeKind, String) {
+        let mut notice = (NoticeKind::Info, String::new());
         for id in ids {
             let shared = match &result {
                 Ok(fetched) => Ok(Fetched { nodes: fetched.nodes.clone(), health: fetched.health.clone() }),
@@ -226,13 +227,16 @@ impl ComfyNodesFetcher {
         notice
     }
 
-    fn settle(&mut self, session: &mut Session, id: u64, aim: Aim, result: Result<Fetched, Error>) -> String {
+    fn settle(&mut self, session: &mut Session, id: u64, aim: Aim, result: Result<Fetched, Error>) -> (NoticeKind, String) {
         match aim {
             Some((name, is_default)) => {
                 let report = comfy_server_cmds::finish(session, id, &name, is_default, result);
-                if is_default { notice(&report) } else { format!("{name}: {}", notice(&report)) }
+                (kind(&report), if is_default { notice(&report) } else { format!("{name}: {}", notice(&report)) })
             }
-            None => notice(&comfy_workflow_cmds::finish(session, id, result)),
+            None => {
+                let report = comfy_workflow_cmds::finish(session, id, result);
+                (kind(&report), notice(&report))
+            }
         }
     }
 }
@@ -252,12 +256,26 @@ fn aimed(mut settings: ProviderSettings, server: Option<&str>) -> Option<(Provid
     }
 }
 
+/// Why a check the person overtook (by changing the server) has no answer; a follow-up runs.
+const ABANDONED: &str = "the ComfyUI node check was abandoned because the server changed; check the updated server's result";
+
 fn abandoned_error() -> Error {
-    Error::new(ErrorKind::Conflict, "the ComfyUI node check was abandoned because the server changed; check the updated server's result")
+    Error::new(ErrorKind::Conflict, ABANDONED)
 }
 
 fn stopped() -> Error {
     Error::new(ErrorKind::Unsupported, "the ComfyUI node fetch thread stopped")
+}
+
+/// What kind of notice [`notice`] is: an error unless the nodes were read, except a check the
+/// person overtook by changing the server, which is a warning (as option lists treat it): its
+/// follow-up check is already on its way.
+fn kind(report: &Report) -> NoticeKind {
+    match (&report.error, report.nodes) {
+        (None, Some(_)) => NoticeKind::Success,
+        (Some(error), _) if error.as_str() == ABANDONED => NoticeKind::Warning,
+        _ => NoticeKind::Error,
+    }
 }
 
 /// One line about a fetch.
@@ -282,8 +300,8 @@ impl super::NodeCraftApp {
             return;
         };
         let store = &self.store;
-        if let Some(notice) = fetcher.tick(&mut self.session, || store.as_ref().map(|store| store.get().providers.clone()).unwrap_or_default()) {
-            self.notice = Some(notice);
+        if let Some((kind, notice)) = fetcher.tick(&mut self.session, || store.as_ref().map(|store| store.get().providers.clone()).unwrap_or_default()) {
+            self.notice = self.notices.notify(kind, notice);
         }
         if fetcher.is_waiting() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));

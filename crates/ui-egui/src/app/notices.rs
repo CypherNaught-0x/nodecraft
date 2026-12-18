@@ -24,7 +24,8 @@ pub(crate) const TIMEOUT_SECS: f32 = 6.0;
 /// The accessible label of each notice's close button.
 pub(crate) const DISMISS: &str = "Dismiss notice";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Ordered by severity, so the most severe of several can be picked with `max`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum NoticeKind {
     Info,
     Success,
@@ -56,6 +57,23 @@ impl NoticeKind {
             Self::Error => egui::accesskit::Live::Assertive,
             Self::Info | Self::Success | Self::Warning => egui::accesskit::Live::Polite,
         }
+    }
+}
+
+/// The kind of notice an engine run event shows, or `None` for one that shows none: the one
+/// place run events (failures, refusals such as a budget's, provider errors, a journal that
+/// can't be saved, a placed held result) map to a kind.
+pub(crate) fn kind_for(event: &nodecraft_engine::run_host::RunNotice) -> Option<NoticeKind> {
+    use nodecraft_engine::run_host::RunNotice;
+    match event {
+        RunNotice::Failed { .. } | RunNotice::Unaccounted { .. } | RunNotice::Refused { .. } | RunNotice::Unsaved { .. } => Some(NoticeKind::Error),
+        RunNotice::Placed { .. } => Some(NoticeKind::Success),
+        RunNotice::Started { .. }
+        | RunNotice::Recorded { .. }
+        | RunNotice::Cancelled { .. }
+        | RunNotice::Finished { .. }
+        | RunNotice::Estimated { .. }
+        | RunNotice::NotEstimated { .. } => None,
     }
 }
 
@@ -102,8 +120,8 @@ pub(crate) struct Notices {
     next_id: u64,
     /// `ctx.input().time` when the stack was last shown; none while it isn't.
     last_time: Option<f64>,
-    /// The notice whose close or action button held focus last frame (Escape dismisses it;
-    /// egui drops focus on Escape before this frame's widgets run).
+    /// The notice whose close or action button held focus last frame (Escape dismisses it, in
+    /// [`Notices::take_escape`]; egui drops focus on Escape before this frame's widgets run).
     focused: Option<u64>,
     /// The notices that were hovered or focused last frame: their timers wait.
     paused: Vec<u64>,
@@ -176,6 +194,40 @@ impl Notices {
         self.seen = slot.clone();
     }
 
+    /// Take back a message that no longer holds (a fit that is no longer clamped): every entry
+    /// with this text goes, and the slot is cleared when it holds it.
+    pub(crate) fn retract(&mut self, text: &str, slot: &mut Option<String>) {
+        self.retract_where(|entry| entry == text, slot);
+    }
+
+    /// [`Self::retract`] for messages that carry a name, matched by `stale`.
+    pub(crate) fn retract_where(&mut self, stale: impl Fn(&str) -> bool, slot: &mut Option<String>) {
+        self.entries.retain(|entry| !stale(&entry.text));
+        if slot.as_deref().is_some_and(&stale) {
+            *slot = None;
+            self.seen = None;
+        }
+    }
+
+    /// Queue `text` beside whatever the slot already says, rather than replacing it, and return
+    /// the slot's text: both messages joined, `text` first when `first`. A message already shown
+    /// typed keeps its own entry and kind, so it neither shows twice nor takes `kind`; an untyped
+    /// one is folded into this entry, as one message.
+    pub(crate) fn add(&mut self, kind: NoticeKind, slot: Option<String>, text: impl Into<String>, first: bool) -> Option<String> {
+        let text = text.into();
+        let Some(previous) = slot else { return self.push(kind, text, None) };
+        let joined = if first { format!("{text} {previous}") } else { format!("{previous} {text}") };
+        if self.entries.iter().any(|entry| !entry.legacy && entry.text == previous) {
+            self.entries.retain(|entry| !entry.legacy);
+            self.insert(kind, text, None, false);
+            // The slot holds both; the stack shows each with its own kind.
+            self.seen = Some(joined.clone());
+            Some(joined)
+        } else {
+            self.push(kind, joined, None)
+        }
+    }
+
     /// Remove one notice; the slot is cleared too when it still holds that message.
     pub(crate) fn dismiss(&mut self, id: u64, slot: &mut Option<String>) {
         if let Some(index) = self.entries.iter().position(|entry| entry.id == id) {
@@ -203,13 +255,20 @@ impl Notices {
         self.paused.clear();
     }
 
-    /// Start a shown frame: Escape dismisses the notice that held focus, and visible timed
-    /// notices that weren't hovered or focused count down; the expired ones go.
-    pub(crate) fn begin(&mut self, ctx: &egui::Context, slot: &mut Option<String>) {
-        let (now, escape) = ctx.input(|i| (i.time, i.key_pressed(egui::Key::Escape)));
-        if escape && let Some(id) = self.focused.take() {
+    /// Escape dismisses the notice that held focus, and is consumed so nothing else that frame
+    /// (a canvas gesture, a tool) also answers it. Called before anything else reads the keys.
+    pub(crate) fn take_escape(&mut self, ctx: &egui::Context, slot: &mut Option<String>) {
+        let Some(id) = self.focused else { return };
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.focused = None;
             self.dismiss(id, slot);
         }
+    }
+
+    /// Start a shown frame: visible timed notices that weren't hovered or focused count down;
+    /// the expired ones go.
+    pub(crate) fn begin(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
         let elapsed = self.last_time.map_or(0.0, |last| now - last);
         // A clock that jumps back or isn't finite counts as no time.
         let elapsed = if elapsed.is_finite() && elapsed > 0.0 { elapsed as f32 } else { 0.0 };
@@ -287,6 +346,14 @@ impl Notices {
         self.focused = focused;
         self.paused = paused;
         shown
+    }
+}
+
+#[cfg(test)]
+impl Notices {
+    /// The kind of the notice showing `text`, if one does.
+    pub(crate) fn kind_of(&self, text: &str) -> Option<NoticeKind> {
+        self.entries.iter().find(|entry| entry.text == text).map(|entry| entry.kind)
     }
 }
 

@@ -2,6 +2,7 @@
 //! On the desktop the worker thread also owns the template cache (#954): it reads and verifies
 //! the cache at startup and applies the session's queued writes, so the UI thread never does
 //! template disk I/O, hashing or decoding.
+use super::notices::NoticeKind;
 #[cfg(not(target_arch = "wasm32"))]
 use nodecraft_engine::templates::disk::{self, FileCache, Loaded, Write};
 use nodecraft_engine::{
@@ -209,21 +210,21 @@ impl TemplateFetcher {
     pub(super) fn waiting(&self) -> bool {
         self.asked.borrow().busy
     }
-    pub(super) fn tick(&mut self, session: &mut Session, ctx: &egui::Context) -> Option<String> {
+    pub(super) fn tick(&mut self, session: &mut Session, ctx: &egui::Context) -> Option<(NoticeKind, String)> {
         if let Err(error) = self.bind(session) {
-            return Some(error.message);
+            return Some((NoticeKind::Error, error.message));
         }
         let notice = self.step(session, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.flush_writes(session);
         notice
     }
-    fn step(&mut self, session: &mut Session, _ctx: &egui::Context) -> Option<String> {
+    fn step(&mut self, session: &mut Session, _ctx: &egui::Context) -> Option<(NoticeKind, String)> {
         let queued = self.asked.borrow_mut().queued.take();
         if let Some((id, owner, request)) = queued {
             if !Arc::ptr_eq(&owner, &session.view_identity()) {
                 self.asked.borrow_mut().busy = false;
-                return Some("The template request was discarded after the project Session changed".into());
+                return Some((NoticeKind::Warning, "The template request was discarded after the project Session changed".into()));
             }
             let flight = match &request {
                 Request::Update { .. } => Flight::Update,
@@ -239,7 +240,7 @@ impl TemplateFetcher {
                 Worker::Thread { jobs, .. } => {
                     if jobs.send(Job::Fetch((id, owner, request))).is_err() {
                         self.asked.borrow_mut().busy = false;
-                        return Some("The template worker is unavailable".into());
+                        return Some((NoticeKind::Error, "The template worker is unavailable".into()));
                     }
                 }
                 #[cfg(any(test, target_arch = "wasm32"))]
@@ -259,8 +260,8 @@ impl TemplateFetcher {
                     let cleared = cleared?;
                     disk::cleared(session, cleared.clone());
                     return Some(match cleared {
-                        Ok(()) => REMOVED.into(),
-                        Err(problem) => format!("Downloaded templates couldn't be removed: {problem}"),
+                        Ok(()) => (NoticeKind::Success, REMOVED.into()),
+                        Err(problem) => (NoticeKind::Error, format!("Downloaded templates couldn't be removed: {problem}")),
                     });
                 }
                 Ok(Out::Loaded(owner, loaded)) => {
@@ -270,7 +271,7 @@ impl TemplateFetcher {
                     let problems = disk::adopt(session, loaded);
                     return problems.first().map(|first| {
                         log::warn!("template cache: {}", problems.join("; "));
-                        format!("Some downloaded templates were skipped: {first}. Clear them from Techniques → Starter templates.")
+                        (NoticeKind::Warning, format!("Some downloaded templates were skipped: {first}. Clear them from Techniques → Starter templates."))
                     });
                 }
                 Err(TryRecvError::Empty) => return None,
@@ -286,7 +287,7 @@ impl TemplateFetcher {
                         return None;
                     }
                     self.asked.borrow_mut().busy = false;
-                    return Some("The template worker stopped".into());
+                    return Some((NoticeKind::Error, "The template worker stopped".into()));
                 }
             },
             #[cfg(any(test, target_arch = "wasm32"))]
@@ -306,32 +307,50 @@ impl TemplateFetcher {
         let flight = self.flight.take();
         let (_, owner, result) = done;
         if !Arc::ptr_eq(&owner, &session.view_identity()) {
-            return Some("The template request was discarded after the project Session changed".into());
+            return Some((NoticeKind::Warning, "The template request was discarded after the project Session changed".into()));
         }
         let settled = fetch::settle(session, result);
         Some(match (flight, settled) {
             (Some(Flight::Update), settled) => match update::last(session) {
-                Some(outcome) => update::notice(&outcome),
-                None => settled.err().map_or_else(|| "Templates are up to date.".to_owned(), |error| format!("Templates were not updated: {}", error.message)),
+                Some(outcome) => (update_kind(&outcome), update::notice(&outcome)),
+                None => settled.err().map_or_else(
+                    || (NoticeKind::Info, "Templates are up to date.".to_owned()),
+                    |error| (NoticeKind::Error, format!("Templates were not updated: {}", error.message)),
+                ),
             },
             // The worker reports the removal itself once it has run.
             #[cfg(not(target_arch = "wasm32"))]
-            (Some(Flight::Clear), Ok(())) if disk::is_clearing(session) => "Removing downloaded templates…".into(),
-            (Some(Flight::Clear), Ok(())) => REMOVED.into(),
-            (_, Ok(())) => {
-                "Templates updated. Retrieved versions are verified and kept for later sessions; imported projects keep their assets when saved.".into()
-            }
-            (_, Err(error)) => format!("Templates were not updated: {}", error.message),
+            (Some(Flight::Clear), Ok(())) if disk::is_clearing(session) => (NoticeKind::Info, "Removing downloaded templates…".into()),
+            (Some(Flight::Clear), Ok(())) => (NoticeKind::Success, REMOVED.into()),
+            (_, Ok(())) => (
+                NoticeKind::Success,
+                "Templates updated. Retrieved versions are verified and kept for later sessions; imported projects keep their assets when saved.".into(),
+            ),
+            (_, Err(error)) => (NoticeKind::Error, format!("Templates were not updated: {}", error.message)),
         })
     }
 }
+/// The kind of [`update::notice`]: an error when the update failed, a warning when an archive
+/// was rejected, a success when something was downloaded, information when nothing changed.
+fn update_kind(outcome: &update::Outcome) -> NoticeKind {
+    if outcome.error.is_some() {
+        NoticeKind::Error
+    } else if !outcome.failed.is_empty() {
+        NoticeKind::Warning
+    } else if outcome.downloaded.is_empty() {
+        NoticeKind::Info
+    } else {
+        NoticeKind::Success
+    }
+}
+
 impl super::NodeCraftApp {
     pub(super) fn tick_template_fetch(&mut self, ctx: &egui::Context) {
         let Some(fetcher) = &mut self.template_fetch else {
             return;
         };
-        if let Some(notice) = fetcher.tick(&mut self.session, ctx) {
-            self.notice = Some(notice);
+        if let Some((kind, notice)) = fetcher.tick(&mut self.session, ctx) {
+            self.notice = self.notices.notify(kind, notice);
         }
         if fetcher.waiting() || nodecraft_engine::templates::disk::is_loading(&self.session) || nodecraft_engine::templates::disk::is_clearing(&self.session) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));

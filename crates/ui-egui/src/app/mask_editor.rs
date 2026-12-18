@@ -149,7 +149,7 @@ impl NodeCraftApp {
             return;
         };
         let Some(port) = image_output(source) else {
-            self.notice = Some("This card has no single image to paint over.".into());
+            self.notice = self.notices.warning("This card has no single image to paint over.");
             return;
         };
         let revision = self.session.revision();
@@ -159,7 +159,7 @@ impl NodeCraftApp {
             ids::edge_id(document, ("mask-edge", node, revision, 0)),
             ids::edge_id(document, ("mask-edge", node, revision, 1)),
         ) else {
-            self.notice = Some("Couldn't allocate node ids; try again.".into());
+            self.notice = self.notices.error("Couldn't allocate node ids; try again.");
             return;
         };
         let pos = mask_cmds::beside(source.pos, 1.0);
@@ -317,7 +317,7 @@ impl NodeCraftApp {
             ids::edge_id(document, ("mask-edit-edge", editor.mask, revision, 0)),
             ids::edge_id(document, ("mask-edit-edge", editor.mask, revision, 1)),
         ) else {
-            self.notice = Some("Couldn't allocate node ids; try again.".into());
+            self.notice = self.notices.error("Couldn't allocate node ids; try again.");
             return false;
         };
         let model = editor.model.clone().filter(|m| models.contains(m)).or_else(|| models.first().cloned());

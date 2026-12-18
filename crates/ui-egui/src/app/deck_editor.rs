@@ -184,7 +184,7 @@ impl NodeCraftApp {
                 Err(error) => {
                     // The engine's wording tells an agent to list again; here the next frame does.
                     let conflict = error.kind == nodecraft_types::ErrorKind::Conflict && command.starts_with("deck.");
-                    self.notice = Some(if conflict { "The deck changed meanwhile; try again.".into() } else { error.message });
+                    self.notice = if conflict { self.notices.warning("The deck changed meanwhile; try again.") } else { self.notices.error(error.message) };
                     break;
                 }
             }
@@ -248,7 +248,7 @@ impl NodeCraftApp {
             match listed.and_then(|v| listing(v).ok_or_else(|| "The deck's slides can't be read.".to_owned())) {
                 Ok(deck) => editor.listing = Some((revision, deck)),
                 Err(message) => {
-                    self.notice = Some(message);
+                    self.notice = self.notices.error(message);
                     return false;
                 }
             }
@@ -453,7 +453,7 @@ impl NodeCraftApp {
         self.deck_run(listed, commands);
         #[cfg(not(target_arch = "wasm32"))]
         if cancelled_font && self.notice.is_none() {
-            self.notice = Some("The deck changed while choosing a font; choose the font file again.".into());
+            self.notice = self.notices.warning("The deck changed while choosing a font; choose the font file again.");
         }
         if let Some((pdf, slides)) = export {
             let stem: String = node.title.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).take(48).collect();

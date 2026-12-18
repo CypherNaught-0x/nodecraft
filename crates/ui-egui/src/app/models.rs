@@ -216,7 +216,7 @@ impl NodeCraftApp {
                 ui.heading("Model preview changed");
                 ui.label("The document, selection or model catalog changed. Nothing was applied. Refresh and review the new proposal.");
                 if let Some(error) = &choice.error {
-                    ui.label(error);
+                    crate::feedback::inline_error(ui, &t, error);
                 }
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Refresh models").clicked() {
@@ -269,7 +269,7 @@ impl NodeCraftApp {
                     }
                     Outcome::Workflow { canvas, id } => match self.place_workflow(&choice, (canvas, id), &t) {
                         Ok(()) => {
-                            self.notice = Some("Placed a copy of the imported workflow beside the card. The card itself is unchanged.".into());
+                            self.notice = self.notices.success("Placed a copy of the imported workflow beside the card. The card itself is unchanged.");
                             close = true;
                         }
                         Err(error) => choice.error = Some(error.message),
@@ -300,8 +300,9 @@ impl NodeCraftApp {
                                 "Unsaved parameter edits are preserved. Cancel this picker, then finish or cancel those edits before applying a model change.",
                             );
                         }
+                        // The change's own error: inline, with the error icon (#1110).
                         if let Some(error) = &choice.error {
-                            ui.label(error);
+                            crate::feedback::inline_error(ui, &t, error);
                         }
                         // Reserve the action row inside the dialog's room on the screen; a fixed
                         // report maximum could otherwise push Apply off the window.
@@ -358,14 +359,11 @@ impl NodeCraftApp {
             };
             match self.session.dispatch(command, &request) {
                 Ok(_) => {
-                    self.notice = Some(
-                        if preview.targets.iter().any(|target| target.changed) {
-                            "Model settings changed. Review the next run's quote before starting it."
-                        } else {
-                            "Model settings already match this choice."
-                        }
-                        .into(),
-                    );
+                    self.notice = if preview.targets.iter().any(|target| target.changed) {
+                        self.notices.success("Model settings changed. Review the next run's quote before starting it.")
+                    } else {
+                        self.notices.notify(NoticeKind::Info, "Model settings already match this choice.")
+                    };
                     close = true;
                 }
                 Err(error) => choice.error = Some(error.message),

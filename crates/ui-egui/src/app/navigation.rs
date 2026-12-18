@@ -178,8 +178,13 @@ impl NodeCraftApp {
             }
             _ => return Err(Error::new(ErrorKind::InvalidInput, "unknown navigation intent")),
         }
-        if matches!(id, "canvas.fit_all" | "canvas.fit_selection") && self.notice.as_deref().is_none_or(|notice| notice == FIT_CLAMP_NOTICE) {
-            self.notice = clamped.then(|| FIT_CLAMP_NOTICE.into());
+        if matches!(id, "canvas.fit_all" | "canvas.fit_selection") {
+            if !clamped {
+                // A typed warning outlives the slot, so a fit that is no longer clamped takes it back.
+                self.notices.retract(FIT_CLAMP_NOTICE, &mut self.notice);
+            } else if self.notice.as_deref().is_none_or(|notice| notice == FIT_CLAMP_NOTICE) {
+                self.notice = self.notices.warning(FIT_CLAMP_NOTICE);
+            }
         }
         if self.view != previous_view || self.navigation.visible != previous_visibility || self.prompt_overlays != previous_overlays {
             ctx.request_repaint();
@@ -451,6 +456,16 @@ mod tests {
         h.state_mut().notice = Some(FIT_CLAMP_NOTICE.into());
         h.state_mut().dispatch_navigation(&ctx, "canvas.fit_all", &json!({})).unwrap();
         assert!(h.state().notice.is_none());
+        // A typed clamp warning outlives the slot, so an unclamped fit takes it back (#1110).
+        {
+            let app = h.state_mut();
+            app.notice = app.notices.warning(FIT_CLAMP_NOTICE);
+        }
+        h.run();
+        h.state_mut().dispatch_navigation(&ctx, "canvas.fit_all", &json!({})).unwrap();
+        h.run();
+        assert!(h.state().notice.is_none());
+        assert_eq!(h.state().notices.kind_of(FIT_CLAMP_NOTICE), None, "the stale warning is gone");
     }
     #[test]
     fn fit_commands_shortcuts_and_toggle_preserve_document_history() {

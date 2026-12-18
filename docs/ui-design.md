@@ -920,15 +920,32 @@ cue: each kind has its own icon and a coloured edge `notice_edge` wide.
 Up to three show at once, newest on top, in the bottom-left notice area (above the staleness
 check and the hidden-draft reminder). A timed notice's clock waits while the pointer is over it
 or one of its buttons has focus. Every notice has a close button (AccessKit "Dismiss notice";
-Escape dismisses the focused one) and may carry one command button, which runs its command by id
+Escape dismisses the focused one, and nothing else answers that Escape) and may carry one command button, which runs its command by id
 as the palette would (a staleness check that lost its context offers **Check again**). The same
 message again moves to the top instead of showing twice. Notices are view state.
 
 In code, `NodeCraftApp::notice` stays the latest message; `self.notice = self.notices.error(…)`
 (or `success`, `warning`, `notify(kind, …)`, `with_action`) queues a typed notice and keeps the
 slot in step. A slot change made any other way shows as information that follows the slot until
-it changes. An error that belongs to one control (a card's parameter) is not a notice: it uses
-`feedback::inline_error`, the `Error` icon beside the message in `danger`.
+it changes, so a call site picks the kind by what happened:
+
+- **Error**: something failed or was refused by a fault (a file that can't be read, a provider or
+  command error, an allocation that failed).
+- **Warning**: the action was blocked by a state the person can fix, or only partly happened
+  ("Finish or discard … first", "The document changed while …", files left out of an import).
+- **Success**: the action completed ("Copied …", "Exported …", "Saved …").
+- **Information**: neutral (progress such as "Reading the clipboard…", a cancel the person asked
+  for, a feature that needs the desktop app).
+
+Where a summary's kind depends on its outcome (an export with some failures, a fetch report) the
+kind is chosen beside the summary. Run events from the engine map to a kind in one place,
+`notices::kind_for` (a failed, refused or unaccounted run is an error, a placed held result a
+success); several in one frame show the first message with the most severe kind.
+
+An error that belongs to one control (a card's parameter, the model picker's or model review's
+choice) is not a notice: it uses `feedback::inline_error`, the `Error` icon beside the message in
+`danger`. A failed run's status under its card and its row in the queue panel lead with the
+`Error` icon too.
 
 ## Saving results
 

@@ -6,6 +6,7 @@
 //! `timeline.export_interchange`, and a Deck's slides (#692) by `deck.export`: a PDF to one file,
 //! PNGs into a folder.
 use super::NodeCraftApp;
+use crate::app::notices::NoticeKind;
 use nodecraft_types::{CanvasId, GenerationId, NodeId};
 use serde_json::json;
 use std::{
@@ -163,7 +164,7 @@ impl NodeCraftApp {
 
     pub(super) fn pick_export(&mut self, target: Target, name: &str) {
         if self.exports.pending.is_some() || self.exports.work.is_some() || self.exports.results.is_some() || self.exports.card.is_some() {
-            self.notice = Some("Another export is in progress; finish or cancel that first.".into());
+            self.notice = self.notices.warning("Another export is in progress; finish or cancel that first.");
             return;
         }
         let folder = matches!(target, Target::Folder(..) | Target::Results(..) | Target::Card(..));
@@ -174,7 +175,7 @@ impl NodeCraftApp {
                 return;
             }
             Err(_) => {
-                self.notice = Some("The save dialog failed; nothing was exported.".into());
+                self.notice = self.notices.error("The save dialog failed; nothing was exported.");
                 return;
             }
         };
@@ -221,12 +222,12 @@ impl NodeCraftApp {
             Ok(Poll::Ready(None)) => return,
             Ok(Poll::Ready(Some(path))) => path,
             Err(_) => {
-                self.notice = Some("The save dialog failed; nothing was exported.".into());
+                self.notice = self.notices.error("The save dialog failed; nothing was exported.");
                 return;
             }
         };
         if !Arc::ptr_eq(&pending.session, &self.session.view_identity()) {
-            self.notice = Some("Another project opened while choosing where to save; nothing was exported.".into());
+            self.notice = self.notices.warning("Another project opened while choosing where to save; nothing was exported.");
             return;
         }
         match pending.target {
@@ -244,7 +245,8 @@ impl NodeCraftApp {
                 match self.session.dispatch(command, &params) {
                     Ok(result) => {
                         let name: String = path.file_name().map(|n| n.to_string_lossy().chars().take(80).collect()).unwrap_or_default();
-                        self.notice = Some(format!("Exported {name}.{}{}", empty_boxes(missing(&result)), font_notice(font_fallbacks(&result))));
+                        self.notice =
+                            self.notices.success(format!("Exported {name}.{}{}", empty_boxes(missing(&result)), font_notice(font_fallbacks(&result))));
                     }
                     Err(error) => self.notice = self.notices.error(error.message),
                 }
@@ -288,10 +290,14 @@ impl NodeCraftApp {
                         }
                     }
                 }
-                self.notice = Some(match failed {
-                    None => format!("Exported {written} files.{}{}", empty_boxes(boxes), font_notice(fonts)),
-                    Some(why) => format!("Exported {written} of {total} files; {why}{}{}", empty_boxes(boxes), font_notice(fonts)),
-                });
+                let (kind, text) = match failed {
+                    None => (NoticeKind::Success, format!("Exported {written} files.{}{}", empty_boxes(boxes), font_notice(fonts))),
+                    Some(why) => (
+                        if written == 0 { NoticeKind::Error } else { NoticeKind::Warning },
+                        format!("Exported {written} of {total} files; {why}{}{}", empty_boxes(boxes), font_notice(fonts)),
+                    ),
+                };
+                self.notify(kind, text);
             }
         }
     }

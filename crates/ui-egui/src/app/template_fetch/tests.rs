@@ -128,7 +128,7 @@ fn templates953_single_flight_retains_busy_until_stale_completion_and_never_impo
     fetcher.tick(&mut replacement, &ctx);
     assert!(replacement.dispatch("template.refresh", &json!({})).is_err());
     *response.borrow_mut() = Some(Ok(Fetched::Index(index)));
-    assert!(fetcher.tick(&mut replacement, &ctx).unwrap().contains("discarded"));
+    assert!(fetcher.tick(&mut replacement, &ctx).unwrap().1.contains("discarded"));
     assert_eq!(templates::catalog::stamp(&replacement), 0);
     assert_eq!(replacement.document(), &before);
     assert!(!fetcher.waiting());
@@ -300,9 +300,10 @@ fn templates954_worker_reads_the_cache_off_the_ui_thread_and_applies_writes() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !notices.borrow().iter().any(|notice: &String| notice.starts_with("Downloaded templates were removed")) {
         assert!(std::time::Instant::now() < deadline, "no removal notice: {:?}", notices.borrow());
-        if let Some(notice) = fetcher.tick(&mut session, &ctx) {
+        if let Some((kind, notice)) = fetcher.tick(&mut session, &ctx) {
             if notice.starts_with("Downloaded templates were removed") {
                 assert!(!folder.exists(), "success before the folder was removed");
+                assert_eq!(kind, crate::app::notices::NoticeKind::Success);
             }
             notices.borrow_mut().push(notice);
         }
@@ -343,7 +344,10 @@ fn templates954_a_failed_worker_clear_is_reported_not_announced_as_done() {
     let mut notices = Vec::new();
     while !notices.iter().any(|notice: &String| notice.contains("couldn't be removed")) {
         assert!(std::time::Instant::now() < deadline, "no failure notice: {notices:?}");
-        if let Some(notice) = fetcher.tick(&mut session, &ctx) {
+        if let Some((kind, notice)) = fetcher.tick(&mut session, &ctx) {
+            if notice.contains("couldn't be removed") {
+                assert_eq!(kind, crate::app::notices::NoticeKind::Error);
+            }
             notices.push(notice);
         }
         std::thread::sleep(std::time::Duration::from_millis(10));

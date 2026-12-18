@@ -426,7 +426,9 @@ impl NodeCraftApp {
             }
             self.live.errors.insert((self.canvas, *node), (*hash, reason.chars().take(1024).collect()));
             if self.live.failed.insert(*node, *hash) != Some(*hash) {
-                self.notice = Some(reason.clone());
+                // A warning, timed: the card keeps showing the failure itself, and recomputes run
+                // after every edit, so sticky errors would pile up while the person types.
+                self.notice = self.notices.warning(reason.clone());
             }
         }
     }

@@ -180,7 +180,7 @@ impl NodeCraftApp {
     pub(super) fn compose_on_node(&mut self, ctx: &egui::Context, node: NodeId, owner: Option<egui::Id>) {
         self.navigation.geometry.refresh(&mut self.session, self.canvas, self.theme);
         let Some(rect) = self.navigation.geometry.rects.get(&node) else {
-            self.notice = Some("Node geometry is unavailable; use a canvas pin instead.".into());
+            self.notice = self.notices.warning("Node geometry is unavailable; use a canvas pin instead.");
             return;
         };
         let t = self.theme.tokens();
@@ -280,7 +280,7 @@ impl NodeCraftApp {
             return;
         };
         if draft.text.len() > draft.limit() {
-            self.notice = Some("Message exceeds its UTF-8 byte limit.".into());
+            self.notice = self.notices.warning("Message exceeds its UTF-8 byte limit.");
             return;
         }
         let target = draft.target;
@@ -321,7 +321,7 @@ impl NodeCraftApp {
     }
     fn discussion_action(&mut self, ctx: &egui::Context, action: Action) {
         if !matches!(action, Action::Cancel | Action::Close | Action::Discard(_)) && self.discussion_context(ctx, None).blocked {
-            self.notice = Some("Finish the active editor, popup or gesture before using discussion controls.".into());
+            self.notice = self.notices.warning("Finish the active editor, popup or gesture before using discussion controls.");
             return;
         }
         let mut result = Ok(());

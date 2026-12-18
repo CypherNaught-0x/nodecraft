@@ -441,7 +441,8 @@ impl NodeCraftApp {
                     if let Ok(mut journal) = recovery.journal.try_borrow_mut() {
                         journal.disable();
                     }
-                    self.notice = Some(format!("This browser can't keep unsaved work for recovery ({why}). Save the project to a file to keep it."));
+                    self.notice =
+                        self.notices.error(format!("This browser can't keep unsaved work for recovery ({why}). Save the project to a file to keep it."));
                 }
             }
         }
@@ -500,7 +501,7 @@ impl NodeCraftApp {
                     recovery.retry_at = Some(now + RETRY_SECS);
                     ctx.request_repaint_after(std::time::Duration::from_secs_f64(RETRY_SECS));
                     if !std::mem::replace(&mut recovery.told, true) {
-                        self.notice = Some(format!(
+                        self.notice = self.notices.error(format!(
                             "Unsaved work isn't being kept for recovery: {why}. Save the project to a file to keep it, or free up this site's storage; NodeCraft keeps trying."
                         ));
                     }
@@ -610,14 +611,16 @@ impl NodeCraftApp {
                             recovery.recovered = Some(lineage);
                         }
                         self.after_file_open();
-                        self.notice = Some(format!("Recovered {title} as an untitled project. Save it to a file to keep it."));
+                        self.notice = self.notices.success(format!("Recovered {title} as an untitled project. Save it to a file to keep it."));
                     }
-                    Err(error) => self.notice = Some(format!("That work couldn't be recovered ({}). It is offered again next time.", error.message)),
+                    Err(error) => {
+                        self.notice = self.notices.error(format!("That work couldn't be recovered ({}). It is offered again next time.", error.message))
+                    }
                 }
             }
             (Choice::Discard, _) => {
                 self.web_journal(|journal| journal.remove(offer.slot));
-                self.notice = Some("The unsaved work was discarded.".into());
+                self.notice = self.notices.success("The unsaved work was discarded.");
             }
             (Choice::Recover | Choice::Later, _) => {}
         }

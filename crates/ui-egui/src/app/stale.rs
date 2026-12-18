@@ -231,7 +231,7 @@ impl NodeCraftApp {
             .then_some("Unsaved draft in a hidden node or field. Zoom or pan back to edit it, or discard drafts.");
         // A pending drop shows its own progress in this corner.
         if (!self.notices.is_empty() || hidden.is_some() || self.stale_snapshot.is_some()) && !self.drop_pending() {
-            self.notices.begin(ui.ctx(), &mut self.notice);
+            self.notices.begin(ui.ctx());
             let mut dismiss_check = false;
             let mut shown = notices::Shown::default();
             let notice_id = ui.id().with("notice");

@@ -9,7 +9,7 @@ impl NodeCraftApp {
     /// them.
     pub(super) fn split_grid(&mut self, node: NodeId, rows: u32, columns: u32, t: &Tokens) {
         if self.comments.drag.is_some() || self.comments.gesture_cancelled {
-            self.notice = Some("Finish moving the discussion pin before splitting an image.".into());
+            self.notice = self.notices.warning("Finish moving the discussion pin before splitting an image.");
             return;
         }
         let document = self.session.document();
@@ -20,7 +20,7 @@ impl NodeCraftApp {
             match ids::node_id(document, ("split", node, revision, index)).filter(|id| !new_ids.contains(id)) {
                 Some(id) => new_ids.push(id),
                 None => {
-                    self.notice = Some("Couldn't allocate node ids; try again.".into());
+                    self.notice = self.notices.error("Couldn't allocate node ids; try again.");
                     return;
                 }
             }

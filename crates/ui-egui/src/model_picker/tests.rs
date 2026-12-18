@@ -410,3 +410,22 @@ fn luma26_visual() {
     assert_eq!(h.query_by_label("Luma Photon (fal)").is_some(), !baseline);
     h.render().unwrap().save(output.join(if baseline { "before.png" } else { "after.png" })).unwrap();
 }
+
+#[test]
+fn a_choice_error_is_inline_with_the_error_icon() {
+    // #1110: a model error that belongs to the picker's choice shows inside it, beside the
+    // error icon, not in a window of its own.
+    const ERROR: &str = "The complete model preview could not be read. Nothing was changed.";
+    let catalog = catalog();
+    let state = View { picker: picker(&catalog), catalog, outcome: Outcome::Open };
+    let mut h = Harness::builder().with_size(egui::vec2(1000.0, 650.0)).build_ui_state(
+        |ui, state: &mut View| {
+            state.outcome = state.picker.show_with(ui.ctx(), &state.catalog, Some(ERROR), &crate::theme::DARK);
+        },
+        state,
+    );
+    h.run();
+    let text = h.get_by_label(ERROR).rect();
+    let icon = h.get_by_role_and_label(egui::accesskit::Role::Image, "Error").rect();
+    assert!(icon.right() <= text.left() && icon.top() < text.bottom() && icon.bottom() > text.top(), "the icon leads the message");
+}

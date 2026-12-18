@@ -377,8 +377,9 @@ impl ModelPicker {
         // A tool the person works in, so a floating panel (#1116); its keys are read above.
         let id = egui::Id::new("model_picker157");
         crate::floating::panel(ctx, "Choose a model", id, crate::floating::Home::CenterTop, t).open(&mut open).default_width(t.dialog_width).show(ctx, |ui| {
+            // The choice's own error: inline, with the error icon (#1110).
             if let Some(error) = error {
-                ui.colored_label(t.danger, error);
+                crate::feedback::inline_error(ui, t, error);
             }
             let search = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search models or providers…").char_limit(QUERY_CHARS));
             if self.focus {
@@ -500,8 +501,12 @@ fn server_row(ui: &mut egui::Ui, server: &ServerSection, row: Row, highlighted: 
         Row::Server => {
             ui.heading(server.heading());
             if let Some(error) = &server.error {
-                ui.add(egui::Label::new(egui::RichText::new(format!("Couldn't list the server's models: {error}")).color(t.danger)).truncate())
-                    .on_hover_text(error);
+                // One row high, so truncated; the icon keeps colour from being the only cue.
+                ui.horizontal(|ui| {
+                    ui.add(crate::icons::Icon::Error.image(ui.ctx(), t.icon_size, t).tint(t.danger));
+                    ui.add(egui::Label::new(egui::RichText::new(format!("Couldn't list the server's models: {error}")).color(t.danger)).truncate())
+                        .on_hover_text(error);
+                });
                 if server.can_refresh && ui.button("Refresh server models").clicked() {
                     return Some(Outcome::RefreshServer);
                 }
