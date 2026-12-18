@@ -242,6 +242,30 @@ fn error_replies_keep_their_kinds() {
     }
 }
 
+/// Z.AI's own codes: an exhausted balance arrives as a 429 and is a budget error, not a rate
+/// limit to retry; a prompt over the context and refused content keep their kinds, whole or
+/// streamed. Other providers' errors with the same numbers go by OpenAI's rules.
+#[test]
+fn zai_error_codes_keep_their_kinds() {
+    let zai = |http: Arc<dyn crate::http::Http>| LlmClient::new(Endpoint::zai(ApiKey::new("k")), http);
+    let balance = Canned::new(429, r#"{"error":{"code":"1113","message":"Insufficient balance or no resource package. Please recharge."}}"#);
+    let e = block_on(zai(balance).chat(&ask("glm-5.3"))).unwrap_err();
+    assert_eq!((e.kind, e.message.as_str()), (ErrorKind::Budget, "Insufficient balance or no resource package. Please recharge."));
+    let long = Canned::new(400, r#"{"error":{"code":1261,"message":"Prompt exceeds max length"}}"#);
+    assert_eq!(block_on(zai(long).chat(&ask("glm-5.3"))).unwrap_err().kind, ErrorKind::UnsupportedInput);
+    let unsafe_content = Canned::new(400, r#"{"error":{"code":"1301","message":"The content may contain unsafe or sensitive content."}}"#);
+    assert_eq!(block_on(zai(unsafe_content).chat(&ask("glm-5.3"))).unwrap_err().kind, ErrorKind::BlockedContent);
+    let streamed =
+        block_on(zai(Sse::new(&[r#"{"error":{"code":"1113","message":"Insufficient balance"}}"#])).chat_stream(&ask("glm-5.3"), &mut |_| {})).unwrap_err();
+    assert_eq!(streamed.kind, ErrorKind::Budget);
+    // A plain rate limit is still one, and the same code from another provider means nothing.
+    let limited = Canned::new(429, r#"{"error":{"code":"1302","message":"High concurrency"}}"#);
+    assert_eq!(block_on(zai(limited).chat(&ask("glm-5.3"))).unwrap_err().kind, ErrorKind::RateLimited);
+    let other = Canned::new(429, r#"{"error":{"code":"1113","message":"slow down"}}"#);
+    let e = block_on(LlmClient::new(Endpoint::together(ApiKey::new("k")), other).chat(&ask("zai-org/GLM-5.3"))).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::RateLimited);
+}
+
 /// Kimi, GLM and MiniMax return their reasoning beside the answer and want it back in later
 /// turns: it is kept, never shown as answer text, and sent back to them only.
 #[test]

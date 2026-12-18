@@ -190,9 +190,8 @@ fn builtin_prices_preserve_free_unknown_and_documented_estimates() {
                 "minimax.m4" => (true, Some((800, 3_100))),
                 "minimax.m3.1-flash" => (true, Some((150, 600))),
                 "hyperbolic.glm-5.3" => (true, Some((1_400, 4_400))),
-                "cohere.command-a-plus" => (false, Some((2_500, 10_000))),
                 "cohere.command-r" => (true, Some((150, 600))),
-                "perplexity.sonar" | "perplexity.sonar-pro" | "mira.gpt-4o-mini" | "mira.claude-sonnet-4-5" => (false, None),
+                "perplexity.sonar" | "perplexity.sonar-pro" | "mira.gpt-4o-mini" | "mira.claude-sonnet-4-5" | "cohere.command-a-plus" => (false, None),
                 other => panic!("{other}: no verified price in this test"),
             };
             match (&model.usage, rates) {

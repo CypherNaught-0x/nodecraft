@@ -3,22 +3,21 @@
 # Prices: https://cohere.com/pricing (read 2026-12-18; the model cards' Input and Output rows). Model ids and
 # limits: https://docs.cohere.com/docs/models (read 2026-12-18).
 
-# command-a-plus-05-2026 (Command A+): 2.50 USD / 1M input, 10.00 USD / 1M output; context 128k; max
-# output 64k. It reasons by default, and https://docs.cohere.com/reference/chat doesn't say that
-# `max_tokens` caps reasoning, so it gets no up-front quote: runs are admitted as of unknown price
-# and settle at these rates once the reply reports its billed tokens.
+# command-a-plus-05-2026 (Command A+): context 128k; max output 64k. No price: the pricing page's
+# Command A+ card lists it as free to download and states no per-token API rate, and the models and
+# pricing docs give none either (read 2026-12-18). It also reasons by default, and
+# https://docs.cohere.com/reference/chat doesn't say that `max_tokens` caps reasoning. Runs are
+# admitted as of unknown price and need an explicit unpriced-jobs allowance; the spend is unknown.
 [[model]]
 id = "cohere.command-a-plus"
 provider = "cohere"
 provider_model = "command-a-plus-05-2026"
 label = "Command A+"
-description = "Cohere's agentic Command A+ for text reasoning and tool use. Usage pricing: no up-front quote."
+description = "Cohere's agentic Command A+ for text reasoning and tool use. Unknown price: needs an unpriced-jobs allowance."
 # Rough latency hint for a short reply, not measured locally.
 latency_s = 15
 quality = 4
 pricing = { type = "by_usage", currency = "USD" }
-# Charged at these per-1000-token rates once the reply reports its usage.
-usage = { input = "0.0025 USD", output = "0.01 USD" }
 
 [[model.modes]]
 id = "text-to-text"

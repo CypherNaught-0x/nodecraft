@@ -372,6 +372,40 @@ fn event_error(err: &Value) -> ProviderError {
     error_from(None, err)
 }
 
+/// Z.AI answers in OpenAI's shape with its own numeric codes, some at statuses that mean
+/// something else elsewhere (https://docs.z.ai/api-reference/api-code, read 2026-12-18): an
+/// exhausted balance is a 429, which would otherwise be retried as a rate limit.
+const ZAI_RULES: rig_chat::Rules = rig_chat::Rules { status: zai_error, event: zai_event_error, ..RULES };
+
+/// Z.AI's own error code, sent as a numeric string or a number.
+fn zai_code(err: &Value) -> Option<u64> {
+    match err.get("code")? {
+        Value::String(code) => code.parse().ok(),
+        code => code.as_u64(),
+    }
+}
+
+/// Z.AI's codes that change an error's kind: 1113 (insufficient balance), 1261 (prompt too long)
+/// and 1301 (unsafe or sensitive content). Any other goes by OpenAI's rules.
+fn zai_kind(err: &Value) -> Option<ProviderError> {
+    let message = || crate::error::excerpt(err.get("message").and_then(Value::as_str).unwrap_or("request failed").as_bytes());
+    match zai_code(err)? {
+        1113 => Some(ProviderError::new(ErrorKind::Budget, message())),
+        1261 => Some(ProviderError::context_limit(&message())),
+        1301 => Some(ProviderError::new(ErrorKind::BlockedContent, message())),
+        _ => None,
+    }
+}
+
+fn zai_error(status: u16, _headers: &[(String, String)], body: &[u8]) -> ProviderError {
+    let err = serde_json::from_slice::<Value>(body).ok().and_then(|v| v.get("error").cloned());
+    err.as_ref().and_then(zai_kind).unwrap_or_else(|| error(status, body))
+}
+
+fn zai_event_error(err: &Value) -> ProviderError {
+    zai_kind(err).unwrap_or_else(|| event_error(err))
+}
+
 impl LlmClient {
     /// Sends `req` to an OpenAI-compatible endpoint, streamed when `on_text` takes the pieces,
     /// through the runner's delivery scope when there is one.
@@ -399,7 +433,11 @@ impl LlmClient {
         let config = OpenAIConfig::with_key(&dialect(&self.endpoint.id), "").with_auth(Auth::OptionalBearer).with_base_url(self.endpoint.base_url.as_str());
         // No idle timeout of the crate's: the stream's own timeout and size cap bound it, as before.
         let model = Model::new(Chat::new(config, req.model.as_str()), transport.clone()).with_idle_timeout(None);
-        let rules = if self.endpoint.id == bedrock::BEDROCK { &BEDROCK_RULES } else { &RULES };
+        let rules = match self.endpoint.id.as_str() {
+            bedrock::BEDROCK => &BEDROCK_RULES,
+            super::keyed::ZAI_ID => &ZAI_RULES,
+            _ => &RULES,
+        };
         let response = rig_chat::send(model, &transport, request, on_text, rules).await?;
         let mut reply = reply(&response, reasoning, self.endpoint.id == XAI_ID)?;
         if let Exchange::Answered { headers, .. } = transport.exchange() {
