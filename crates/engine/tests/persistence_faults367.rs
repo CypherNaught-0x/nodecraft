@@ -368,7 +368,7 @@ struct DiskSnapshot {
 fn tree(root: &std::path::Path, into: &mut DiskSnapshot) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.filter_map(Result::ok) {
-        match entry.metadata() {
+        match crate::common::live_metadata(&entry) {
             Ok(metadata) if metadata.is_dir() => tree(&entry.path(), into),
             Ok(metadata) => {
                 into.files.insert(entry.path(), metadata.len());
