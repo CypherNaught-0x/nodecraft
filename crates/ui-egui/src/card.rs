@@ -26,6 +26,16 @@ pub use generate::Roles;
 pub use listed::Listed;
 
 pub const BODY_MIN_ZOOM: f32 = 0.55;
+/// What hovering a card's controls says while they are too small to take clicks (#1114).
+pub const ZOOM_TO_EDIT: &str = "Zoom in to edit, or use the inspector";
+
+/// The canvas zoom below which a card's controls take no clicks (#1114): where a control row,
+/// `body_size + control_gap` world points tall, would be under `control_min_screen` on screen.
+pub fn edit_min_zoom(t: &Tokens) -> f32 {
+    let row = t.body_size + t.control_gap;
+    let zoom = t.control_min_screen / row;
+    if zoom.is_finite() && zoom > 0.0 { zoom } else { BODY_MIN_ZOOM }
+}
 /// What a speech card with no sound yet shows where its sound will play (#875).
 pub const NO_SOUND: &str = "No sound yet";
 pub const MIN_TEXT_PX: f32 = 5.0;
@@ -461,6 +471,20 @@ pub fn show(
     }
     editor.hide_fields(visible);
     if view.zoom >= BODY_MIN_ZOOM {
+        // Below the editing zoom the body's controls are too small to aim at (#1114): they keep
+        // their look but take no clicks, which fall to the card; the wheel pans the canvas and
+        // hovering the controls says to zoom in. A drag already under way (a slider, a scrubber)
+        // keeps its control until released, so zooming out mid-drag still commits it.
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("card-body").max_rect(ui.max_rect()));
+        let other_drag = ui.ctx().dragged_id().or_else(|| ui.ctx().drag_stopped_id()).is_some_and(|id| id != response.id);
+        if view.zoom < edit_min_zoom(t) && !other_drag {
+            // `disable` fades by the alpha it finds now; restoring it keeps controls that are
+            // disabled for their own reasons dimmed as usual.
+            let alpha = ui.visuals().disabled_alpha;
+            ui.style_mut().visuals.disabled_alpha = 1.0;
+            ui.disable();
+            ui.style_mut().visuals.disabled_alpha = alpha;
+        }
         let mut inner = rect.shrink(t.card_padding);
         let metrics = layout::Metrics::with_roles(node, descriptor, roles, t);
         let strip = metrics.history;
@@ -544,6 +568,8 @@ pub fn show(
             let area = connected::show(&mut ui, area.shrink2(Vec2::new(0.0, t.control_gap)), &connected_media.0, connected_media.1, view.zoom, t);
             generate::answer(&mut ui, area, generate::answer_of(node), partial, &mut intents, t);
         }
+        // The controls, below any preview: where hovering at overview zoom gives the hint.
+        let controls = inner;
         if let Some(d) = draw_composer {
             inner = generate::show(
                 &mut ui,
@@ -671,6 +697,11 @@ pub fn show(
         // Inner regions (a long text field) have taken their share already; this body takes what
         // it can of the rest and the canvas pans by whatever remains (#413).
         crate::scroll_chain::take(&body, wheel.contains_pointer(), &parameters, [false, true]);
+        let over_controls = save_pointer.is_some_and(|point| controls.contains(point));
+        if !ui.is_enabled() && view.zoom < edit_min_zoom(t) && response.hovered() && over_controls {
+            // The disabled controls pass the pointer to the card, so the hint is the card's.
+            response.clone().on_hover_text(ZOOM_TO_EDIT);
+        }
     }
     if view.zoom < BODY_MIN_ZOOM {
         editor.mark_hidden();

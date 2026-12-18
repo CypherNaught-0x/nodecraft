@@ -228,9 +228,13 @@ Pointer targets are at least 24 × 24 screen points (#1114, WCAG 2.5.8): a noodl
 `noodle_hit` (12) either side of its line in screen points, whatever its painted width, and a card
 under the pointer wins over a noodle; stale, mask and "Can't check" badges and presence avatars hit
 in a `min_target` (24) square around their painted shape (`theme::at_least`; a badge grows down
-and sideways only, never into the card above it, `theme::badge_hit`), at any zoom, painted as before. Ports already reach 26 points. In-card controls (19 world points tall) still shrink with
-the canvas: refusing clicks below a zoom would break editing at overview zoom, so that part of
-#1114 is left open.
+and sideways only, never into the card above it, `theme::badge_hit`), at any zoom, painted as before. Ports already reach 26 points. A card's controls (a row is `body_size +
+control_gap`, 19 world points) take clicks only while a row is at least `control_min_screen` (16)
+points on screen, that is at or above `card::edit_min_zoom` (about 84%). Zoomed out further, down
+to where the body hides (55%), they keep their look but are disabled: a click or drag on one goes
+to the card, so it selects or moves it, the wheel pans the canvas, and hovering the body says
+"Zoom in to edit, or use the inspector". The inspector edits the same parameters at full size at
+any zoom. See [the decision](decisions/2026-12-18-card-controls-editing-zoom.md).
 
 ## Level of detail and performance
 
