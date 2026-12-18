@@ -57,7 +57,7 @@ Not targets: Intel macOS (x86_64, dropped with the universal build: [decision](d
 ## Local packaging
 
 ```sh
-packaging/macos/package.sh --arch aarch64     # ad-hoc signed DMG + CLI zip in dist/release/
+packaging/macos/package.sh --arch arm64       # ad-hoc signed DMG, CLI zip and .app.zip in dist/release/
 packaging/linux/package.sh --formats tar      # on Linux; deb/rpm need nfpm
 pwsh packaging/windows/package.ps1 -Arch x64  # on Windows; needs WiX v5
 packaging/web/package.sh                      # static site zip; needs trunk, wasm-bindgen-cli
