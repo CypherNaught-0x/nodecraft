@@ -113,6 +113,18 @@ parameters are untouched, and a text card's prompt is never hidden because there
 Tests in `theme.rs` keep body text ≥ 7:1 against cards, labels ≥ 4.5:1 against the canvas, and the
 selected border more visible than the resting one, in both themes.
 
+Control states (#1112):
+
+| State | egui widgets | Painted controls (badges, submit arrow, thumbnails, noodles) |
+|---|---|---|
+| Rest | `control_fill`, a 1-point `control_stroke` outline (≥ 3:1 against `panel_fill`); hovered and pressed drop the outline so selectable rows keep a clean edge | their own colour |
+| Hovered | `control_fill_hover` | `theme::State::Hovered.tint`: lifted toward the text colour; thumbnails take `card_stroke_hover`; a noodle is drawn `wire_width_hover` (3) wide and brighter, with a pointing cursor, within its hit band |
+| Pressed | `control_fill_pressed` | lifted further; the submit arrow's accent moves toward the text colour |
+| Open (menu) | `control_fill_hover` | — |
+
+Quiet buttons (the top bar, menus, selectable rows) stay frameless at rest by asking for it
+(`frame_when_inactive(false)`, egui's menu style) rather than being the default.
+
 ## Canvas interaction
 
 | Input | Effect |
@@ -211,6 +223,14 @@ of Routers, and several incoming values offer only consumers that accept a colle
 without a resolved source explains what to connect before offering downstream node kinds. Model
 choices and wired-mode controls follow the resolved sources too; inserting a Router does not
 make an incompatible model available. These menus do not fetch additional parameter options.
+
+Pointer targets are at least 24 × 24 screen points (#1114, WCAG 2.5.8): a noodle's hit band is
+`noodle_hit` (12) either side of its line in screen points, whatever its painted width, and a card
+under the pointer wins over a noodle; stale, mask and "Can't check" badges and presence avatars hit
+in a `min_target` (24) square around their painted shape (`theme::at_least`; a badge grows down
+and sideways only, never into the card above it, `theme::badge_hit`), at any zoom, painted as before. Ports already reach 26 points. In-card controls (19 world points tall) still shrink with
+the canvas: refusing clicks below a zoom would break editing at overview zoom, so that part of
+#1114 is left open.
 
 ## Level of detail and performance
 
@@ -690,6 +710,17 @@ that can't be read is explained in `danger` with **Repair**, which rebuilds the 
 saved files and says in the notice what it recovered and where the old index was kept. With more
 entries ticked than one request takes, the bulk buttons are disabled with the reason. In the browser My library lasts until the page is
 closed, and says so ([decision](decisions/2026-11-03-library-url-import-and-global-library.md)).
+
+## First run and the empty canvas
+
+An empty canvas shows a quiet panel in its middle (#1119): **Double-click anywhere to add a node**
+with an **Add a node** button that opens the quick-add palette there, **Drop images, video or a
+folder here**, and **Open a Technique…**, which opens the Techniques panel. While the canvas holds
+only the sample Text card with nothing wired, a tip beside it says **Drag from + to connect to a
+model** until it is dismissed or something is wired. With no API key and no ComfyUI server set up,
+a generation card's submit tooltip and the run quote say so, and the quote offers **Open API keys**
+and **Open ComfyUI**. All of it is view state drawn by the shell: the CLI, MCP and control channel
+never see it, and a shared-room viewer who can't add nodes gets no prompt to.
 
 ## Interface size
 
