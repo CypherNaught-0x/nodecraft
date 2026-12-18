@@ -224,6 +224,14 @@ without a resolved source explains what to connect before offering downstream no
 choices and wired-mode controls follow the resolved sources too; inserting a Router does not
 make an incompatible model available. These menus do not fetch additional parameter options.
 
+Pointer targets are at least 24 × 24 screen points (#1114, WCAG 2.5.8): a noodle's hit band is
+`noodle_hit` (12) either side of its line in screen points, whatever its painted width, and a card
+under the pointer wins over a noodle; stale, mask and "Can't check" badges and presence avatars hit
+in a `min_target` (24) square around their painted shape (`theme::at_least`; a badge grows down
+and sideways only, never into the card above it, `theme::badge_hit`), at any zoom, painted as before. Ports already reach 26 points. In-card controls (19 world points tall) still shrink with
+the canvas: refusing clicks below a zoom would break editing at overview zoom, so that part of
+#1114 is left open.
+
 ## Level of detail and performance
 
 - **Frame budget (#65).** `cargo test -p nodecraft-ui-egui --release perf -- --ignored --nocapture`
