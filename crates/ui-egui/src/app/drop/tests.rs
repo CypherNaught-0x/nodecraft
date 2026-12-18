@@ -315,6 +315,11 @@ fn a_dropped_comfyui_workflow_asks_for_the_servers_nodes_then_becomes_its_card()
     assert_eq!(nodes(&h).len(), before);
     let notice = h.state().notice.clone().unwrap_or_default();
     assert!(notice.contains("fox.json") && notice.contains("Read ComfyUI server nodes"), "{notice}");
+    // A file left out is a warning (#1110); it outlives the slot, so dismiss it before counting.
+    assert_eq!(h.state().notices.kind_of(&notice), Some(crate::app::notices::NoticeKind::Warning));
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, crate::app::notices::DISMISS).click();
+    h.run();
 
     let info = br#"{"CLIPTextEncode": {"input": {"required": {"text": ["STRING", {}]}}, "output": ["IMAGE"]},
         "SaveImage": {"input": {"required": {"images": ["IMAGE", {}]}}, "output": [], "output_node": true}}"#;
