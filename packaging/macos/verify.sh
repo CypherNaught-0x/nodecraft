@@ -7,7 +7,10 @@
 #                                                    timestamped and notarized
 #   $DIST/nodecraft-<version>-macos-<arch>.app.zip   the update payload: only NodeCraft.app, intact
 #
-# Usage: packaging/macos/verify.sh [--arch universal|aarch64|x86_64]
+# Usage: packaging/macos/verify.sh [--arch arm64]
+#
+# Apple Silicon only (docs/decisions/2026-12-18-macos-apple-silicon-only.md); `aarch64` is accepted
+# as another name for arm64. Every shipped binary must be arm64 and nothing else.
 #
 # With a real signing identity and notarization credentials in the environment (the same
 # MACOS_SIGN_IDENTITY / APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID that package.sh uses), every
@@ -23,20 +26,29 @@ set -euo pipefail
 # shellcheck source=../env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
 
-ARCH=universal
+ARCH=arm64
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch) ARCH="$2"; shift 2 ;;
-    -h | --help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 case "$ARCH" in
-  universal) WANT_ARCHS="x86_64 arm64" ;;
-  aarch64) WANT_ARCHS="arm64" ;;
-  x86_64) WANT_ARCHS="x86_64" ;;
-  *) echo "unknown --arch $ARCH" >&2; exit 2 ;;
+  arm64 | aarch64) ARCH=arm64 ;;
+  *) echo "unknown --arch $ARCH (macOS builds are Apple Silicon only: arm64)" >&2; exit 2 ;;
 esac
+
+# Each binary must hold exactly one slice, arm64: no x86_64 (or universal) build ships.
+check_arm64_only() {
+  local name="$1" file="$2" archs
+  archs="$(lipo -archs "$file")"
+  if [ "$archs" != "arm64" ]; then
+    echo "error: $name is built for '$archs', expected arm64 only" >&2
+    exit 1
+  fi
+  echo "$name: arm64"
+}
 
 DMG="$DIST/nodecraft-$VERSION-macos-$ARCH.dmg"
 CLI_ZIP="$DIST/nodecraft-cli-$VERSION-macos-$ARCH.zip"
@@ -97,6 +109,7 @@ if [ "$(ls -A "$WORK/update")" != "NodeCraft.app" ]; then
   exit 1
 fi
 codesign --verify --deep --strict --verbose=2 "$WORK/update/NodeCraft.app"
+check_arm64_only "NodeCraft.app (update payload)" "$WORK/update/NodeCraft.app/Contents/MacOS/NodeCraft"
 
 # ---- CLI zip -----------------------------------------------------------------------------------
 echo "==> $(basename "$CLI_ZIP")"
@@ -107,13 +120,7 @@ if [ ! -x "$CLI" ]; then
   exit 1
 fi
 
-archs="$(lipo -archs "$CLI")"
-for a in $WANT_ARCHS; do
-  case " $archs " in
-    *" $a "*) ;;
-    *) echo "error: nodecraft-cli lacks $a (has: $archs)" >&2; exit 1 ;;
-  esac
-done
+check_arm64_only nodecraft-cli "$CLI"
 
 # Integrity first: this must hold even for ad-hoc builds.
 codesign --verify --strict --verbose=2 "$CLI"

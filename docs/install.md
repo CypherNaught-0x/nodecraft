@@ -12,7 +12,13 @@ PowerShell, `sha256sum <file>` on Linux).
 
 ## macOS
 
-1. Download `nodecraft-<version>-macos-universal.dmg`, open it, and drag **NodeCraft** onto
+macOS builds are for Apple Silicon Macs (M1 and later) running macOS 11 or newer. Intel Macs are
+no longer supported: they keep the last universal release, which still runs on them, but newer
+releases don't ship an Intel build. If you installed a universal release on an Apple Silicon Mac,
+download the `macos-arm64` release once by hand; after that, updates install from inside the app
+again.
+
+1. Download `nodecraft-<version>-macos-arm64.dmg`, open it, and drag **NodeCraft** onto
    **Applications**.
 2. Open NodeCraft from Applications (or Launchpad). macOS shows *"NodeCraft" Not Opened: Apple
    could not verify "NodeCraft" is free of malware…*. Click **Done** (not *Move to Trash*).
@@ -25,16 +31,16 @@ PowerShell, `sha256sum <file>` on Linux).
 The *Open Anyway* button appears for about an hour after step 2; if it's gone, repeat step 2.
 (Right-click › Open no longer skips this check on current macOS.)
 
-**Command-line tool** (`nodecraft-cli-<version>-macos-universal.zip`): unzip it and run
+**Command-line tool** (`nodecraft-cli-<version>-macos-arm64.zip`): unzip it and run
 `./nodecraft-cli --version` in Terminal. macOS blocks it the first time; go to **System Settings ›
 Privacy & Security**, click **Allow Anyway** next to *nodecraft-cli*, run the command again and
 choose **Open**. Alternatively, download and unpack it from Terminal, which doesn't trigger the
 check at all:
 
 ```sh
-curl -fLO https://github.com/CypherNaught-0x/nodecraft/releases/download/v<version>/nodecraft-cli-<version>-macos-universal.zip
-unzip nodecraft-cli-<version>-macos-universal.zip
-./nodecraft-cli-<version>-macos-universal/nodecraft-cli --version
+curl -fLO https://github.com/CypherNaught-0x/nodecraft/releases/download/v<version>/nodecraft-cli-<version>-macos-arm64.zip
+unzip nodecraft-cli-<version>-macos-arm64.zip
+./nodecraft-cli-<version>-macos-arm64/nodecraft-cli --version
 ```
 
 ## Windows
