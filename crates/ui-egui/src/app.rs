@@ -397,6 +397,7 @@ mod metrics;
 mod models;
 mod navigation;
 mod notices;
+use notices::NoticeKind;
 mod option_fetch;
 mod order;
 #[cfg(not(target_arch = "wasm32"))]
@@ -824,7 +825,11 @@ impl NodeCraftApp {
             job.after.runs = runs.take();
             job.after.runs_journal = runs_journal.clone();
         }
-        app.notice = app.notice.or(plugin_problem);
+        if app.notice.is_none()
+            && let Some(problem) = plugin_problem
+        {
+            app.notice = app.notices.error(problem);
+        }
         app.plugins = plugins;
         app.guidance = true;
         // Unsaved work from a session that didn't close cleanly: ask before anything else (#408).
@@ -862,7 +867,7 @@ impl NodeCraftApp {
             if let Some(first) = problems.first() {
                 log::warn!("template cache: {}", problems.join("; "));
                 let told = format!("Some downloaded templates were skipped: {first}. Clear them from Techniques → Starter templates.");
-                app.notice = Some(app.notice.map_or(told.clone(), |notice| format!("{notice} {told}")));
+                app.notice = app.notices.warning(app.notice.map_or(told.clone(), |notice| format!("{notice} {told}")));
             }
         }
         app.comfy_nodes = comfy_nodes;
@@ -904,9 +909,9 @@ impl NodeCraftApp {
             log::warn!("your skills are unavailable: {}", error.message);
         }
         if let Some(updates) = &mut updates
-            && let Some(told) = updates.after_update.take()
+            && let Some((kind, told)) = updates.take_after_update()
         {
-            app.notice = Some(app.notice.map_or(told.clone(), |notice| format!("{told} {notice}")));
+            app.notice = app.notices.notify(kind, app.notice.map_or(told.clone(), |notice| format!("{told} {notice}")));
         }
         app.updates = updates;
         app.sharing = sharing;
@@ -1018,7 +1023,7 @@ impl NodeCraftApp {
             })
             .inspect_err(|error| log::warn!("templates unavailable: {}", error.message))
             .ok();
-        app.notice = provider_notice.clone();
+        app.notice = provider_notice.clone().and_then(|notice| app.notices.error(notice));
         app.browser_providers = Some(browser_providers::BrowserProviders::new(providers, provider_notice));
         // Recovery is a safety net, not a save: leaving with unsaved work still asks first.
         web_files::guard_unload(Rc::clone(&app.web_files.unsaved));
@@ -1772,14 +1777,14 @@ impl NodeCraftApp {
                 }
             }
             match pasted {
-                Some(Err(())) => self.notice = Some("The clipboard holds more than 16 MiB; nothing was pasted.".into()),
+                Some(Err(())) => self.notice = self.notices.warning("The clipboard holds more than 16 MiB; nothing was pasted."),
                 Some(Ok(text)) => match self.paste_target(ui, t) {
                     Some(centre) => match clipboard::parse(&text) {
                         clipboard::Parsed::Nodes(payload) => self.paste(payload, centre),
-                        clipboard::Parsed::Unreadable(why) => self.notice = Some(format!("Can't paste these nodes: {why}.")),
+                        clipboard::Parsed::Unreadable(why) => self.notice = self.notices.error(format!("Can't paste these nodes: {why}.")),
                         clipboard::Parsed::Text => self.paste_plain_text(ui, t, text, centre),
                     },
-                    None => self.notice = Some("There is no unobscured canvas space for this paste.".into()),
+                    None => self.notice = self.notices.warning("There is no unobscured canvas space for this paste."),
                 },
                 None => {}
             }
@@ -2413,7 +2418,7 @@ impl NodeCraftApp {
                             self.next_gesture = serial;
                             self.drag = Some(Drag { id: node.id, gesture: format!("canvas-drag-{serial}"), pos: node.pos });
                         } else {
-                            self.notice = Some("Too many drag gestures; reopen the project to continue.".into());
+                            self.notice = self.notices.warning("Too many drag gestures; reopen the project to continue.");
                             self.drag = None;
                         }
                     }
@@ -2591,8 +2596,9 @@ impl NodeCraftApp {
                     self.palette = None;
                     self.turn_into = turn_into;
                 }
-                if notice.is_some() {
-                    self.notice = notice;
+                if let Some(notice) = notice {
+                    // A dropped wire the rules refused: the person can choose another port.
+                    self.notice = self.notices.warning(notice);
                 }
             }
             match query {
@@ -2821,7 +2827,7 @@ impl NodeCraftApp {
                     }
                 }
                 Err(error) => {
-                    self.notice = Some(error.message.clone());
+                    self.notice = self.notices.error(error.message.clone());
                     if let Some(target) = editing
                         && let Some(editor) = self.editors.get_mut(&id)
                     {
@@ -3274,7 +3280,7 @@ impl NodeCraftApp {
             |n| payload_rect(&self.session, n, self.theme.tokens()),
             self.session.revision(),
         ) else {
-            self.notice = Some("Couldn't prepare the cut roundtrip; copy fewer nodes or check their stored data.".into());
+            self.notice = self.notices.error("Couldn't prepare the cut roundtrip; copy fewer nodes or check their stored data.");
             return;
         };
         match self.session.dispatch_clipboard_cut(&json!({"canvas":self.canvas,"nodes":nodes}), &json!({"canvas":self.canvas,"nodes":pasted,"edges":edges})) {
@@ -3291,7 +3297,7 @@ impl NodeCraftApp {
         let t = self.theme.tokens();
         let placed = clipboard::place(self.session.document(), self.canvas, payload, centre, |n| payload_rect(&self.session, n, t), self.session.revision());
         let Some((nodes, edges)) = placed else {
-            self.notice = Some("Couldn't prepare the pasted nodes; copy fewer nodes or check their stored data.".into());
+            self.notice = self.notices.error("Couldn't prepare the pasted nodes; copy fewer nodes or check their stored data.");
             return;
         };
         let pasted: std::collections::BTreeSet<NodeId> = nodes.iter().map(|n| n.id).collect();
@@ -3319,7 +3325,7 @@ impl NodeCraftApp {
                 let canvas = document.canvases().get(&self.canvas)?;
                 let source = canvas.nodes().get(&id)?;
                 let Some(node) = ids::node_id(document, ("extract", id, generation, self.session.revision())) else {
-                    self.notice = Some("Couldn't find a free id for the extracted result".into());
+                    self.notice = self.notices.error("Couldn't find a free id for the extracted result");
                     return None;
                 };
                 let mut params = json!({"canvas": self.canvas, "id": id, "generation": generation, "node": node, "pos": source.pos});
@@ -3403,7 +3409,7 @@ impl NodeCraftApp {
                     Err(error) => self.notice = self.notices.error(error.message),
                 }
             }
-            Err(message) => self.notice = Some(message),
+            Err(message) => self.notice = self.notices.error(message),
         }
     }
 
@@ -3457,7 +3463,7 @@ impl NodeCraftApp {
         let pos = nodecraft_graph::Position { x: world.x - t.card_width * 0.5, y: world.y - t.card_min_height * 0.5 };
         let seed = (kind, self.session.revision(), pos.x.to_bits(), pos.y.to_bits());
         let Some(id) = ids::node_id(self.session.document(), seed) else {
-            self.notice = Some("Couldn't allocate a node id; try again.".into());
+            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
             return;
         };
         // Keep id allocation stable, but center the actual default card, not the old baseline.
@@ -3492,7 +3498,7 @@ impl NodeCraftApp {
                     .or_else(|| self.input_ports.get(node).iter().find(|port| port.name == menu.anchor.port).map(|port| port.port_type))
             });
             let Some(current) = current else {
-                self.notice = Some("That input changed or was removed. Drag a new connection to continue.".into());
+                self.notice = self.notices.warning("That input changed or was removed. Drag a new connection to continue.");
                 return;
             };
             current
@@ -3517,7 +3523,7 @@ impl NodeCraftApp {
         let document = self.session.document();
         let seed = ("turn-into", kind, self.session.revision(), pos.x.to_bits(), pos.y.to_bits());
         let (Some(id), Some(edge)) = (ids::node_id(document, seed), ids::edge_id(document, seed)) else {
-            self.notice = Some("Couldn't allocate a node id; try again.".into());
+            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
             return;
         };
         let (size, anchor) = match self.creation_geometry(kind, id, pos, Some((menu.side, port_type)), t) {
@@ -3529,7 +3535,7 @@ impl NodeCraftApp {
         };
         let pos = if menu.side == Side::Input {
             let Some(anchor) = anchor else {
-                self.notice = Some("That node's compatible port is unavailable.".into());
+                self.notice = self.notices.warning("That node's compatible port is unavailable.");
                 return;
             };
             nodecraft_graph::Position { x: menu.world.x - anchor.x, y: menu.world.y - anchor.y }

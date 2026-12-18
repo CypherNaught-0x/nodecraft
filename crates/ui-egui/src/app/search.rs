@@ -156,7 +156,7 @@ impl NodeCraftApp {
             match header {
                 Some(header) => header,
                 None => {
-                    self.notice = unexpanded.map(|(_, notice)| notice);
+                    self.notice = unexpanded.and_then(|(_, notice)| self.notices.warning(notice));
                     ctx.request_repaint();
                     return;
                 }
@@ -165,7 +165,7 @@ impl NodeCraftApp {
             self.selection.only(id);
             self.navigation.geometry.refresh(&mut self.session, self.canvas, self.theme);
             let Some(body) = self.navigation.geometry.rects.get(&id).copied() else {
-                self.notice = Some(format!("{source} selected; its instance geometry is unavailable."));
+                self.notice = self.notices.warning(format!("{source} selected; its instance geometry is unavailable."));
                 ctx.request_repaint();
                 return;
             };
@@ -203,7 +203,8 @@ impl NodeCraftApp {
         let score =
             |region: Rect| ((region.width() - 2.0 * padding) / bounds.width().max(1.0)).min((region.height() - 2.0 * padding) / bounds.height().max(1.0));
         let Some(usable) = regions.into_iter().filter(|region| score(*region) > 0.0).max_by(|a, b| score(*a).total_cmp(&score(*b))) else {
-            self.notice = Some(unexpanded.map_or_else(|| format!("{source} selected; the canvas is too small to frame it."), |(_, notice)| notice));
+            self.notice =
+                self.notices.warning(unexpanded.map_or_else(|| format!("{source} selected; the canvas is too small to frame it."), |(_, notice)| notice));
             ctx.request_repaint();
             return;
         };
@@ -231,13 +232,17 @@ impl NodeCraftApp {
             }
             if next.pan.is_finite() {
                 self.view = next;
-                self.notice = result.clamped.then(|| format!("{source} centered at minimum zoom; complete containment is unavailable."));
+                self.notice = if result.clamped {
+                    self.notices.warning(format!("{source} centered at minimum zoom; complete containment is unavailable."))
+                } else {
+                    None
+                };
             }
         } else {
-            self.notice = Some(format!("{source} selected; the canvas is too small to frame it."));
+            self.notice = self.notices.warning(format!("{source} selected; the canvas is too small to frame it."));
         }
         if let Some((_, notice)) = unexpanded {
-            self.notice = Some(notice);
+            self.notice = self.notices.warning(notice);
         }
         ctx.request_repaint();
     }

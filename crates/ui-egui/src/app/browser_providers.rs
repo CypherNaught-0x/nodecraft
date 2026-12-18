@@ -118,23 +118,23 @@ impl NodeCraftApp {
             Ok(Some(settings)) => settings,
             Ok(None) => return,
             Err(error) => {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
                 return;
             }
         };
         self.run_confirm = None;
         nodecraft_engine::option_fetch::invalidate(&mut self.session);
         if let Some(fetcher) = &mut self.option_fetch
-            && let Some(notice) = fetcher.invalidate(&mut self.session)
+            && let Some((kind, notice)) = fetcher.invalidate(&mut self.session)
         {
-            self.notice = Some(notice);
+            self.notice = self.notices.notify(kind, notice);
         }
         self.session.swap_resource::<nodecraft_types::OptionLists>(None);
         self.schemas.forget_listed();
         if let Some(runs) = &mut self.runs
             && let Err(error) = runs.settings_changed(&mut self.session, &settings)
         {
-            self.notice = Some(error.message);
+            self.notice = self.notices.error(error.message);
         }
     }
 }

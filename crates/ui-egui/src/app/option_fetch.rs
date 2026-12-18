@@ -1,5 +1,6 @@
 //! Option lists handed over on later frames. The desktop worker reads the keychain and blocks
 //! on its private runtime; the browser polls an owned future on the page's queue (#721).
+use super::notices::NoticeKind;
 use nodecraft_engine::option_fetch::{self, FetchRequest, Fetched, OPTION_SERVICE, Report};
 use nodecraft_engine::provider_setup::HostEnv;
 #[cfg(not(target_arch = "wasm32"))]
@@ -127,7 +128,7 @@ impl OptionFetcher {
     }
 
     /// A new endpoint invalidates both queued work and any old server's late answer.
-    pub(super) fn invalidate(&mut self, session: &mut Session) -> Option<String> {
+    pub(super) fn invalidate(&mut self, session: &mut Session) -> Option<(NoticeKind, String)> {
         let mut asked = self.asked.borrow_mut();
         let id = asked.queued.take().map(|(id, _)| id).or(asked.running.take());
         asked.busy = false;
@@ -140,11 +141,12 @@ impl OptionFetcher {
         }
         id.map(|id| {
             let report = option_fetch::finish(session, id, Err(Error::new(ErrorKind::Conflict, "the provider server changed; refresh again")));
-            notice(&report)
+            // Abandoned because the person changed the server: refreshing again fixes it.
+            (NoticeKind::Warning, notice(&report))
         })
     }
 
-    pub(super) fn tick(&mut self, session: &mut Session, settings: impl FnOnce() -> ProviderSettings, _ctx: &egui::Context) -> Option<String> {
+    pub(super) fn tick(&mut self, session: &mut Session, settings: impl FnOnce() -> ProviderSettings, _ctx: &egui::Context) -> Option<(NoticeKind, String)> {
         let queued = self.asked.borrow_mut().queued.take();
         if let Some((id, sources)) = queued {
             match &mut self.worker {
@@ -199,18 +201,32 @@ impl OptionFetcher {
         drop(asked);
         let report = option_fetch::finish(session, id, result);
         log::info!("option lists: {} installed, {} refused", report.installed.len(), report.refused.len());
-        Some(notice(&report))
+        Some(told(&report))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn stopped(&mut self, session: &mut Session, id: u64) -> String {
+    fn stopped(&mut self, session: &mut Session, id: u64) -> (NoticeKind, String) {
         let mut asked = self.asked.borrow_mut();
         asked.busy = false;
         asked.running = None;
         drop(asked);
         let report = option_fetch::finish(session, id, Err(Error::new(ErrorKind::Unsupported, "the option fetch thread stopped")));
-        notice(&report)
+        told(&report)
     }
+}
+
+/// [`notice`] with its kind: an error when nothing was fetched, a warning when a list was
+/// refused, a success otherwise.
+pub(super) fn told(report: &Report) -> (NoticeKind, String) {
+    let unavailable = report.installed.is_empty() && report.refused.is_empty() && !report.unavailable.is_empty();
+    let kind = if report.error.is_some() || unavailable {
+        NoticeKind::Error
+    } else if report.refused.is_empty() {
+        NoticeKind::Success
+    } else {
+        NoticeKind::Warning
+    };
+    (kind, notice(report))
 }
 
 /// One line about a fetch: what was installed, the first refusal, or why nothing was fetched.
@@ -247,10 +263,10 @@ impl super::NodeCraftApp {
         let Some(fetcher) = &mut self.option_fetch else {
             return;
         };
-        if let Some(notice) = fetcher.tick(&mut self.session, || settings, ctx) {
+        if let Some((kind, notice)) = fetcher.tick(&mut self.session, || settings, ctx) {
             // Cards drawing a list resolve against the new lists (#676).
             self.schemas.forget_listed();
-            self.notice = Some(notice);
+            self.notice = self.notices.notify(kind, notice);
         }
         if fetcher.is_waiting() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));

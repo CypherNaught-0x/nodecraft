@@ -465,7 +465,7 @@ impl NodeCraftApp {
     }
 
     /// Leaves the shared session; the project stays here as it is, the person's own again.
-    fn stop_sharing(&mut self, said: Option<String>) {
+    fn stop_sharing(&mut self, said: Option<(NoticeKind, String)>) {
         if let Some(sharing) = &mut self.sharing {
             if sharing.live.take().is_some() {
                 self.session.set_access(Access::owner());
@@ -479,8 +479,8 @@ impl NodeCraftApp {
                 shared.status = json!({"state": "off"});
             }
         }
-        if let Some(said) = said {
-            self.notice = Some(said);
+        if let Some((kind, said)) = said {
+            self.notice = self.notices.notify(kind, said);
         }
     }
 
@@ -497,7 +497,7 @@ impl NodeCraftApp {
                         {
                             shared.live = false;
                         }
-                        self.notice = Some(format!("Couldn't share live: {}", error.message));
+                        self.notice = self.notices.error(format!("Couldn't share live: {}", error.message));
                     }
                 }
                 Ask::Join(link) => {
@@ -506,21 +506,21 @@ impl NodeCraftApp {
                     #[cfg(target_arch = "wasm32")]
                     let result = self.join_here(ctx, link);
                     if let Err(error) = result {
-                        self.notice = Some(format!("Couldn't join: {}", error.message));
+                        self.notice = self.notices.error(format!("Couldn't join: {}", error.message));
                     }
                 }
                 Ask::Stop => {
                     let said = if self.session.file_status().available {
-                        "Stopped sharing live. The project stays open here."
+                        (NoticeKind::Success, "Stopped sharing live. The project stays open here.")
                     } else {
-                        "Stopped sharing live. The project stays open here, but this window can't save it."
+                        (NoticeKind::Warning, "Stopped sharing live. The project stays open here, but this window can't save it.")
                     };
-                    self.stop_sharing(Some(said.into()));
+                    self.stop_sharing(Some((said.0, said.1.into())));
                 }
             }
         }
         if let Err(why) = self.drive_sharing() {
-            self.stop_sharing(Some(format!("Live sharing ended: {why}")));
+            self.stop_sharing(Some((NoticeKind::Error, format!("Live sharing ended: {why}"))));
         }
         self.say_presence(ctx);
         if let Some(sharing) = &self.sharing {
@@ -566,7 +566,7 @@ impl NodeCraftApp {
             live.status = report.status;
             live.dirty |= report.dirty;
             if let Some(notice) = report.notices.into_iter().last() {
-                self.notice = Some(notice);
+                self.notice = self.notices.warning(notice);
             }
             plans.extend(report.plan);
         }

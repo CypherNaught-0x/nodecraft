@@ -6,6 +6,7 @@
 //! the CLI or MCP cannot grant a folder. *Export* dispatches `export.node_run` with that grant on
 //! the shared background export worker; the progress window's Cancel calls `export.cancel`.
 use super::{NodeCraftApp, Target};
+use crate::app::notices::NoticeKind;
 use nodecraft_engine::{
     export_job::ExportResult,
     local_export::{ExportHost, dispatch_with_host},
@@ -69,7 +70,7 @@ impl NodeCraftApp {
                     grants.hosts.retain(|(canvas, node), _| document.canvases().get(canvas).is_some_and(|c| c.nodes().contains_key(node)));
                 }
                 if grants.hosts.len() >= MAX_GRANTS && !grants.hosts.contains_key(&(canvas, id)) {
-                    self.notice = Some("Too many Export to folder cards have a folder chosen; reopen the project to start over.".into());
+                    self.notice = self.notices.warning("Too many Export to folder cards have a folder chosen; reopen the project to start over.");
                     return;
                 }
                 grants.hosts.insert((canvas, id), host);
@@ -100,7 +101,7 @@ impl NodeCraftApp {
             Some(count) if replacing => self.exports.confirm = Some((self.session.view_identity(), self.canvas, id, count)),
             Some(_) => self.write_card(id, host),
             // Unknown: never replace without knowing what would be replaced.
-            None if replacing => self.notice = Some("Can't check which files would be replaced; choose Keep or Number on the card.".into()),
+            None if replacing => self.notice = self.notices.warning("Can't check which files would be replaced; choose Keep or Number on the card."),
             None => self.write_card(id, host),
         }
     }
@@ -117,11 +118,11 @@ impl NodeCraftApp {
             || self.exports.card.is_some()
             || self.exports.confirm.is_some()
         {
-            self.notice = Some("Another export is in progress; finish or cancel that first.".into());
+            self.notice = self.notices.warning("Another export is in progress; finish or cancel that first.");
             return None;
         }
         let Some(host) = self.grant(self.canvas, id).cloned() else {
-            self.notice = Some("Choose a folder on the card first.".into());
+            self.notice = self.notices.warning("Choose a folder on the card first.");
             return None;
         };
         Some(host)
@@ -135,7 +136,7 @@ impl NodeCraftApp {
         match dispatch_with_host(&mut self.session, &host, "export.node_run", &params) {
             Ok(_) => match self.session.export_watch() {
                 Some(watch) => self.exports.card = Some((watch, host.label())),
-                None => self.notice = Some("The export didn't start; export again.".into()),
+                None => self.notice = self.notices.error("The export didn't start; export again."),
             },
             Err(error) => self.notice = self.notices.error(error.message),
         }
@@ -152,7 +153,7 @@ impl NodeCraftApp {
         };
         let status = watch.status();
         if let Some(result) = status.result {
-            self.notice = Some(summary(&result, &folder));
+            self.notify(summary_kind(&result), summary(&result, &folder));
             return false;
         }
         let t = *self.theme.tokens();
@@ -234,6 +235,22 @@ fn count(outcome: &Value, state: &str) -> u64 {
 
 /// The notice a finished card export leaves: what was written, kept, failed or not reached, and
 /// the first reason a file was not written.
+/// The kind of [`summary`]: failures are an error when nothing was written and a warning when
+/// some was; a cancel is information; everything written (or kept on purpose) a success.
+fn summary_kind(result: &ExportResult) -> NoticeKind {
+    match result {
+        ExportResult::Batch { outcome } => match (count(outcome, "failed"), count(outcome, "written")) {
+            (0, _) if count(outcome, "not_started") > 0 => NoticeKind::Info,
+            (0, _) => NoticeKind::Success,
+            (_, 0) => NoticeKind::Error,
+            _ => NoticeKind::Warning,
+        },
+        ExportResult::Cancelled => NoticeKind::Info,
+        ExportResult::Failed { .. } => NoticeKind::Error,
+        ExportResult::Exported { .. } | ExportResult::Results { .. } => NoticeKind::Success,
+    }
+}
+
 fn summary(result: &ExportResult, folder: &str) -> String {
     match result {
         ExportResult::Batch { outcome } => {

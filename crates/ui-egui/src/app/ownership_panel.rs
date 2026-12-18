@@ -311,7 +311,7 @@ impl NodeCraftApp {
                             if let Some(runs) = &self.runs {
                                 runs.sync_usage(&mut self.session);
                             }
-                            self.notice = Some(format!(
+                            self.notice = self.notices.success(format!(
                                 "Recorded which total holds {} of session {}. Nothing was settled or refunded.",
                                 charges(count(&record, "/charges")),
                                 short(&group.session)
@@ -371,7 +371,7 @@ impl NodeCraftApp {
                             if let Some(runs) = &self.runs {
                                 runs.sync_usage(&mut self.session);
                             }
-                            self.notice = Some(match text(&record, "/outcome") {
+                            self.notice = self.notices.success(match text(&record, "/outcome") {
                                 "settled" => format!("Settled the charge {} at {}.", text(&record, "/key"), text(&record, "/cost/text")),
                                 _ => format!("Released the charge {}; it no longer counts toward any total.", text(&record, "/key")),
                             });

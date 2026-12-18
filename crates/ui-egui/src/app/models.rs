@@ -269,7 +269,7 @@ impl NodeCraftApp {
                     }
                     Outcome::Workflow { canvas, id } => match self.place_workflow(&choice, (canvas, id), &t) {
                         Ok(()) => {
-                            self.notice = Some("Placed a copy of the imported workflow beside the card. The card itself is unchanged.".into());
+                            self.notice = self.notices.success("Placed a copy of the imported workflow beside the card. The card itself is unchanged.");
                             close = true;
                         }
                         Err(error) => choice.error = Some(error.message),
@@ -359,14 +359,11 @@ impl NodeCraftApp {
             };
             match self.session.dispatch(command, &request) {
                 Ok(_) => {
-                    self.notice = Some(
-                        if preview.targets.iter().any(|target| target.changed) {
-                            "Model settings changed. Review the next run's quote before starting it."
-                        } else {
-                            "Model settings already match this choice."
-                        }
-                        .into(),
-                    );
+                    self.notice = if preview.targets.iter().any(|target| target.changed) {
+                        self.notices.success("Model settings changed. Review the next run's quote before starting it.")
+                    } else {
+                        self.notices.notify(NoticeKind::Info, "Model settings already match this choice.")
+                    };
                     close = true;
                 }
                 Err(error) => choice.error = Some(error.message),

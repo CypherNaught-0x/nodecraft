@@ -127,7 +127,7 @@ impl NodeCraftApp {
         let Some(canvas) = document.canvases().get(&self.canvas) else { return };
         let picked: Vec<_> = self.selection.nodes().iter().filter_map(|id| canvas.nodes().get(id)).filter(|n| n.kind != nodecraft_nodes::deck::ID).collect();
         let (Some(right), Some(top)) = (picked.iter().map(|n| n.pos.x).reduce(f32::max), picked.iter().map(|n| n.pos.y).reduce(f32::min)) else {
-            self.notice = Some("Select cards to present.".into());
+            self.notice = self.notices.warning("Select cards to present.");
             return;
         };
         let nodes: Vec<NodeId> = picked.iter().map(|n| n.id).collect();
@@ -141,7 +141,7 @@ impl NodeCraftApp {
             })
             .collect();
         let Some(id) = ids::node_id(document, ("deck", self.session.revision())) else {
-            self.notice = Some("Couldn't allocate a node id; try again.".into());
+            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
             return;
         };
         let params = json!({"canvas": self.canvas, "id": id, "pos": {"x": right + GAP, "y": top}, "title": "Deck", "nodes": nodes, "fields": fields});
@@ -169,7 +169,7 @@ impl NodeCraftApp {
             match listed.and_then(|v| listing(v).ok_or_else(|| "The deck's slides can't be read.".to_owned())) {
                 Ok(listing) => presenter.listing = Some((revision, listing)),
                 Err(message) => {
-                    self.notice = Some(message);
+                    self.notice = self.notices.error(message);
                     return false;
                 }
             }

@@ -277,14 +277,14 @@ impl NodeCraftApp {
             return false;
         }
         if let Some(message) = self.file_unavailable_message() {
-            self.notice = Some(message);
+            self.notice = self.notices.error(message);
             self.files.menu_open = true;
             self.files.own_frame(ctx);
             ctx.request_repaint();
             return false;
         }
         if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
-            self.notice = Some("Finish or discard the current field edits before saving or opening a project.".into());
+            self.notice = self.notices.warning("Finish or discard the current field edits before saving or opening a project.");
             return false;
         }
         if !self.commit_mesh_views(ctx, true) {
@@ -311,7 +311,7 @@ impl NodeCraftApp {
                 true
             }
             _ => {
-                self.notice = Some("The native file picker could not be opened. Try again or use an explicit file command.".into());
+                self.notice = self.notices.error("The native file picker could not be opened. Try again or use an explicit file command.");
                 false
             }
         }
@@ -344,7 +344,7 @@ impl NodeCraftApp {
     pub fn begin_startup_open(&mut self) {
         let Some(path) = self.files.startup.take() else { return };
         if self.session.can_undo() || self.session.can_redo() {
-            self.notice = Some(format!(
+            self.notice = self.notices.warning(format!(
                 "{} wasn't opened at startup because this window's project already has changes. Save them, then use File > Open.",
                 file_name(&path)
             ));
@@ -377,18 +377,23 @@ impl NodeCraftApp {
         match (after, outcome) {
             (AfterOpen::File | AfterOpen::Startup, Ok(())) => self.file_opened(path),
             (AfterOpen::File, Err(failed)) => {
-                self.notice = Some(match failed {
-                    OpenFailed::Cancelled => format!("Opening {} was cancelled; the current project is unchanged.", file_name(&path)),
-                    OpenFailed::Error(message) => message,
-                    OpenFailed::Unconfirmed => "The project did not confirm it opened; the current project was kept.".into(),
-                    OpenFailed::Unfinished => "The project didn't finish opening. Open it again.".into(),
-                });
+                let (kind, text) = match failed {
+                    OpenFailed::Cancelled => (NoticeKind::Info, format!("Opening {} was cancelled; the current project is unchanged.", file_name(&path))),
+                    OpenFailed::Error(message) => (NoticeKind::Error, message),
+                    OpenFailed::Unconfirmed => (NoticeKind::Error, "The project did not confirm it opened; the current project was kept.".into()),
+                    OpenFailed::Unfinished => (NoticeKind::Error, "The project didn't finish opening. Open it again.".into()),
+                };
+                self.notify(kind, text);
             }
             (AfterOpen::Startup, Err(OpenFailed::Cancelled)) => {
                 self.notice = Some(format!("Opening {} was cancelled; the new project is open instead.", file_name(&path)));
             }
             (AfterOpen::Startup, Err(failed)) => {
-                self.notice = Some(format!("{} couldn't be opened: {}. The new project is open instead and can be saved.", file_name(&path), failed.clause()));
+                self.notice = self.notices.error(format!(
+                    "{} couldn't be opened: {}. The new project is open instead and can be saved.",
+                    file_name(&path),
+                    failed.clause()
+                ));
             }
             (AfterOpen::LastSave(offer), Ok(())) => {
                 self.file_opened(path);
@@ -413,7 +418,7 @@ impl NodeCraftApp {
     }
     fn choose_open(&mut self, path: PathBuf, stamp: Stamp) {
         if let Err(error) = admitted(&path, false) {
-            self.notice = Some(error);
+            self.notice = self.notices.error(error);
             return;
         }
         if self.session.file_status().dirty {
@@ -443,17 +448,17 @@ impl NodeCraftApp {
             Ok(result) if result.get("saved").and_then(serde_json::Value::as_bool) == Some(true) => {
                 self.complete_file_save(stamp, then_open, path, Ok(()));
             }
-            Ok(_) => self.notice = Some("The save did not confirm publication; the current project was kept.".into()),
-            Err(error) => self.notice = Some(error),
+            Ok(_) => self.notice = self.notices.error("The save did not confirm publication; the current project was kept."),
+            Err(error) => self.notice = self.notices.error(error),
         }
     }
     fn complete_file_save(&mut self, stamp: Stamp, then_open: Option<PathBuf>, saved_path: Option<PathBuf>, result: Result<(), String>) {
         if !stamp.matches(self) {
-            self.notice = Some("The project changed while saving. Open the project again.".into());
+            self.notice = self.notices.warning("The project changed while saving. Open the project again.");
             return;
         }
         if let Err(error) = result {
-            self.notice = Some(error);
+            self.notice = self.notices.error(error);
             return;
         }
         if let Some(path) = saved_path {
@@ -561,12 +566,12 @@ impl NodeCraftApp {
                     }
                     Ok(Poll::Ready(Ok(path))) => path,
                     Ok(Poll::Ready(Err(error))) => {
-                        self.notice = Some(error);
+                        self.notice = self.notices.error(error);
                         self.clear_file_input(ctx);
                         return true;
                     }
                     Err(_) => {
-                        self.notice = Some("The native file picker failed; no project was changed.".into());
+                        self.notice = self.notices.error("The native file picker failed; no project was changed.");
                         self.clear_file_input(ctx);
                         return true;
                     }
@@ -574,7 +579,7 @@ impl NodeCraftApp {
                 progressed = true;
                 if let Some(path) = path {
                     if !pending.stamp.matches(self) {
-                        self.notice = Some("The project changed while the file picker was open. Choose the file again.".into());
+                        self.notice = self.notices.warning("The project changed while the file picker was open. Choose the file again.");
                     } else if let Phase::Picking { purpose, .. } = pending.phase {
                         match purpose {
                             Purpose::Open => self.choose_open(path, pending.stamp),
@@ -590,7 +595,7 @@ impl NodeCraftApp {
                     self.files.pending = Some(Pending { stamp: pending.stamp, phase: Phase::Saving { then_open, saved_path } });
                     ctx.request_repaint_after(std::time::Duration::from_millis(16));
                 } else {
-                    self.notice = Some("The project changed while saving. Open the project again.".into());
+                    self.notice = self.notices.warning("The project changed while saving. Open the project again.");
                 }
                 self.file_progress(ctx);
             }
@@ -616,7 +621,7 @@ impl NodeCraftApp {
             }
             Phase::Confirm(path) => {
                 if !pending.stamp.matches(self) {
-                    self.notice = Some("The project changed while the confirmation was open. Open the project again.".into());
+                    self.notice = self.notices.warning("The project changed while the confirmation was open. Open the project again.");
                 } else {
                     let mut choice = None;
                     egui::Modal::new(egui::Id::new("file_dirty_confirmation")).show(ctx, |ui| {
@@ -773,10 +778,10 @@ impl NodeCraftApp {
             }
         }
         if focus_owner {
-            self.notice = Some(match self.session.dispatch("file.focus_owner", &json!({})) {
-                Ok(_) => "Asking the window that owns project storage to come forward…".into(),
-                Err(error) => error.message,
-            });
+            match self.session.dispatch("file.focus_owner", &json!({})) {
+                Ok(_) => self.notify(NoticeKind::Info, "Asking the window that owns project storage to come forward…"),
+                Err(error) => self.notice = self.notices.error(error.message),
+            }
         }
         let owns = was_open || self.files.menu_open || action.is_some() || recent.is_some() || import_folder || save_results;
         if action.is_some() || recent.is_some() || import_folder || save_results || focus_owner {
@@ -800,7 +805,7 @@ impl NodeCraftApp {
             && !self.file_busy(ui.ctx())
         {
             if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
-                self.notice = Some("Finish or discard the current field edits before opening a project.".into());
+                self.notice = self.notices.warning("Finish or discard the current field edits before opening a project.");
             } else {
                 self.choose_open(path, Stamp::capture(self));
             }

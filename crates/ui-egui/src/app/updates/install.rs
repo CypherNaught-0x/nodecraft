@@ -581,6 +581,11 @@ impl Instance {
     }
 }
 
+/// What [`after_start`] says when this copy is the version an update installed.
+pub(super) fn updated() -> String {
+    format!("NodeCraft is updated to {VERSION}.")
+}
+
 /// Reads and removes the last update's record, and, when no other copy runs (`alone`), removes
 /// what earlier updates left behind. Returns what to tell the person.
 pub(crate) fn after_start(updates: &Path, kind: Option<&Kind>, alone: bool) -> Option<String> {
@@ -596,7 +601,7 @@ pub(crate) fn after_start(updates: &Path, kind: Option<&Kind>, alone: bool) -> O
     let _ = std::fs::remove_file(&path);
     let last: LastUpdate = serde_json::from_slice(&bytes).ok()?;
     if last.to == VERSION {
-        return Some(format!("NodeCraft is updated to {VERSION}."));
+        return Some(updated());
     }
     (last.from == VERSION).then(|| match last.error {
         Some(error) => format!("The update to NodeCraft {} didn't install: {error}", last.to),

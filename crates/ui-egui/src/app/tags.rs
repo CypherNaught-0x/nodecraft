@@ -404,12 +404,12 @@ impl NodeCraftApp {
         if let Some((tags, untagged)) = filter
             && let Err(e) = self.dispatch_tag_filter(&ctx, "canvas.tag_filter_set", &json!({"tags":tags,"untagged":untagged}))
         {
-            self.notice = Some(e.message);
+            self.notice = self.notices.error(e.message);
         }
         if let Some(action) = action
             && let Err(e) = self.dispatch_tag_filter(&ctx, action, &json!({}))
         {
-            self.notice = Some(e.message);
+            self.notice = self.notices.error(e.message);
         }
         self.apply_tag_frame(&ctx);
         ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| rect.contains(p) && ctx.layer_id_at(p) == Some(area.response.layer_id))

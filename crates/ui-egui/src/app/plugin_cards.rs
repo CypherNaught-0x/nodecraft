@@ -1,5 +1,6 @@
 //! Plugin cards made with another version of their plugin (#173).
 use super::NodeCraftApp;
+use crate::app::notices::NoticeKind;
 use nodecraft_engine::Session;
 use nodecraft_graph::Node;
 use nodecraft_types::NodeId;
@@ -18,9 +19,11 @@ impl NodeCraftApp {
             Ok(result) => {
                 let warnings: Vec<&str> = result.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
                 let said = if warnings.is_empty() { String::new() } else { format!("{} ", warnings.join(" ")) };
-                Some(format!("Updated the card. {said}Undo to put it back."))
+                // What the migration dropped makes it a warning rather than a success.
+                let kind = if warnings.is_empty() { NoticeKind::Success } else { NoticeKind::Warning };
+                self.notices.notify(kind, format!("Updated the card. {said}Undo to put it back."))
             }
-            Err(error) => Some(error.message),
+            Err(error) => self.notices.error(error.message),
         };
     }
 }

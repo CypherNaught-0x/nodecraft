@@ -162,3 +162,111 @@ fn a_failed_command_from_the_palette_is_an_error_notice() {
     assert_eq!(h.get_by_label(&text).accesskit_node().live(), Live::Assertive);
     h.get_by_role_and_label(Role::Image, "Error");
 }
+
+/// The kind of the notice the latest-message slot holds.
+fn latest_kind(h: &egui_kittest::Harness<'static, NodeCraftApp>) -> Option<NoticeKind> {
+    let text = h.state().notice.clone()?;
+    h.state().notices.kind_of(&text)
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_an_error() {
+    let mut h = super::tests::harness();
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.ncraft");
+    h.state_mut().start_background_open(missing, false, super::file_dialogs::AfterOpen::File);
+    for _ in 0..120 {
+        h.step();
+        if h.state().notice.is_some() {
+            break;
+        }
+    }
+    h.run();
+    assert_eq!(latest_kind(&h), Some(NoticeKind::Error), "{:?}", h.state().notice);
+    let text = h.state().notice.clone().unwrap();
+    assert_eq!(h.get_by_label(&text).accesskit_node().live(), Live::Assertive);
+    h.get_by_role_and_label(Role::Image, "Error");
+}
+
+#[test]
+fn a_blocked_paste_is_a_warning_and_a_damaged_one_an_error() {
+    let mut h = super::tests::harness();
+    h.run();
+    h.hover_at(egui::Pos2::new(400.0, 300.0));
+    // Too large to read: nothing was pasted, and the person can paste something smaller.
+    h.event(egui::Event::Paste("x".repeat(crate::clipboard::MAX_BYTES + 1)));
+    h.run();
+    assert_eq!(h.state().notice.as_deref(), Some("The clipboard holds more than 16 MiB; nothing was pasted."));
+    assert_eq!(latest_kind(&h), Some(NoticeKind::Warning));
+    h.get_by_role_and_label(Role::Image, "Warning");
+    // A NodeCraft copy that can't be read is a fault.
+    h.event(egui::Event::Paste(format!("{{\"format\":\"{}\", damaged", crate::clipboard::FORMAT)));
+    h.run();
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.starts_with("Can't paste these nodes")), "{:?}", h.state().notice);
+    assert_eq!(latest_kind(&h), Some(NoticeKind::Error));
+}
+
+#[test]
+fn a_copy_is_a_success_and_a_bad_image_an_error() {
+    use nodecraft_engine::copy_cmds::Clip;
+    let mut h = super::tests::harness();
+    *h.state().copied.borrow_mut() = Some(Clip::Text("A lighthouse in fog".into()));
+    h.run();
+    assert_eq!(h.state().notice.as_deref(), Some("Copied the text."));
+    assert_eq!(latest_kind(&h), Some(NoticeKind::Success));
+    // The copy is handed over at the end of a frame; the stack shows it on the next.
+    h.step();
+    assert_eq!(h.get_by_label("Copied the text.").accesskit_node().live(), Live::Polite);
+    h.get_by_role_and_label(Role::Image, "Success");
+    // Pixels that don't fill the size: reported as an error, never copied.
+    *h.state().copied.borrow_mut() = Some(Clip::Image { width: 2, height: 2, rgba: vec![0; 3] });
+    h.run();
+    assert_eq!(h.state().notice.as_deref(), Some("The image couldn't be copied."));
+    assert_eq!(latest_kind(&h), Some(NoticeKind::Error));
+}
+
+#[test]
+fn run_events_map_to_kinds_in_one_place() {
+    use super::notices::kind_for;
+    use nodecraft_engine::run_host::RunNotice;
+    use nodecraft_types::{CanvasId, NodeId};
+    let (canvas, node) = (CanvasId::from_bytes([7; 16]), NodeId::from_bytes([8; 16]));
+    let reason = || "the provider refused the request".to_owned();
+    for event in [
+        RunNotice::Failed { canvas, node, reason: reason() },
+        RunNotice::Unaccounted { canvas, node, reason: reason() },
+        RunNotice::Refused { reason: reason() },
+        RunNotice::Unsaved { reason: reason() },
+    ] {
+        assert_eq!(kind_for(&event), Some(NoticeKind::Error));
+    }
+    assert_eq!(kind_for(&RunNotice::Placed { canvas, node }), Some(NoticeKind::Success));
+    for event in [
+        RunNotice::Started { canvas, nodes: vec![node] },
+        RunNotice::Recorded { canvas, node },
+        RunNotice::Cancelled { canvas, node },
+        RunNotice::Finished { canvas },
+        RunNotice::Estimated { request: 1, canvas, quoted: 1, unquoted: 0 },
+        RunNotice::NotEstimated { request: 1, reason: reason() },
+    ] {
+        assert_eq!(kind_for(&event), None, "shows no notice");
+    }
+    // Several at once take the most severe kind.
+    assert!(NoticeKind::Error > NoticeKind::Warning && NoticeKind::Warning > NoticeKind::Success && NoticeKind::Success > NoticeKind::Info);
+}
+
+#[test]
+fn escape_on_a_focused_notice_does_nothing_else() {
+    let mut h = super::tests::chain_harness();
+    h.run();
+    let first = *h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().keys().next().unwrap();
+    h.state_mut().selection.only(first);
+    h.state_mut().notify(NoticeKind::Error, ERROR);
+    h.run();
+    h.get_by_role_and_label(Role::Button, DISMISS).focus();
+    h.run();
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label(ERROR).is_none(), "Escape dismissed the focused notice");
+    assert!(h.state().selection.nodes().contains(&first), "and didn't also clear the selection");
+}

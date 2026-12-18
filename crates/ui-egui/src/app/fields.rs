@@ -263,7 +263,7 @@ impl NodeCraftApp {
         };
         let seed = ("field", self.session.revision(), rect.min.x.to_bits(), rect.min.y.to_bits());
         let Some(id) = ids::field_id(self.session.document(), seed) else {
-            self.notice = Some("Couldn't allocate a field id; try again.".into());
+            self.notice = self.notices.error("Couldn't allocate a field id; try again.");
             return;
         };
         let nodes: Vec<NodeId> = self.selection.nodes().iter().copied().collect();
@@ -467,7 +467,7 @@ impl NodeCraftApp {
         }
         if save && keep {
             if title.len() > 4096 {
-                self.notice = Some("A field name is at most 4096 bytes.".into());
+                self.notice = self.notices.warning("A field name is at most 4096 bytes.");
             } else {
                 match self.session.dispatch("field.update", &json!({"canvas": self.canvas, "field": id, "title": title})) {
                     Ok(_) => {

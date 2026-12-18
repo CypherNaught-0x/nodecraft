@@ -7,7 +7,7 @@
 //! kept copy stays on disk until the recovered work is saved (so quitting first, or crashing
 //! again, offers it again next time), a damaged journal offers what could be replayed and says
 //! so, and one that can't be read is left where it is, with its name.
-use super::{NodeCraftApp, storage};
+use super::{NodeCraftApp, NoticeKind, storage};
 use crate::theme::Tokens;
 use nodecraft_format::{Snapshot, StorageLocation};
 use std::path::{Path, PathBuf};
@@ -298,7 +298,7 @@ impl NodeCraftApp {
         log::info!("recovery: recovered {changes} changes from {name}");
         self.after_document_replaced();
         let title = offer.location.as_ref().and_then(|p| p.file_name()).map_or(title, |n| n.to_string_lossy().into_owned());
-        self.notice = Some(if offer.location.is_some() {
+        self.notice = self.notices.success(if offer.location.is_some() {
             format!("Recovered {title}. Save to keep it; until then a copy stays in the recovery folder.")
         } else {
             format!("Recovered {title} as an untitled project. Until it's saved, a copy stays in the recovery folder.")
@@ -313,10 +313,13 @@ impl NodeCraftApp {
     pub(super) fn recovery_not_restored(&mut self, offer: RecoveryOffer, failed: &super::file_dialogs::OpenFailed, same_session: bool) {
         let name = offer.kept_name();
         log::warn!("recovery: the work wasn't recovered; kept {name}");
-        self.notice = Some(match failed {
-            super::file_dialogs::OpenFailed::Cancelled => format!("Recovering was cancelled. The unsaved work was kept as {name} in the recovery folder."),
-            failed => format!("That work couldn't be recovered: {}. It was kept as {name} in the recovery folder.", failed.clause()),
-        });
+        let (kind, text) = match failed {
+            super::file_dialogs::OpenFailed::Cancelled => {
+                (NoticeKind::Info, format!("Recovering was cancelled. The unsaved work was kept as {name} in the recovery folder."))
+            }
+            failed => (NoticeKind::Error, format!("That work couldn't be recovered: {}. It was kept as {name} in the recovery folder.", failed.clause())),
+        };
+        self.notify(kind, text);
         if same_session && self.recovery.is_none() {
             self.recovery = Some(offer);
         }
@@ -326,11 +329,13 @@ impl NodeCraftApp {
     /// only now is the selected copy discarded.
     pub(super) fn started_from_last_save(&mut self, offer: &RecoveryOffer) {
         let name = offer.kept_name();
-        self.notice = Some(match offer.remove_selected() {
-            Ok(()) if offer.location.is_some() => "Started from the last save; the selected unsaved recovery copy was discarded.".to_owned(),
-            Ok(()) => "The selected unsaved recovery copy was discarded.".to_owned(),
-            Err(error) => format!("Started from the last save, but the recovery copy couldn't be removed ({error}); it remains as {name}."),
-        });
+        self.notice = match offer.remove_selected() {
+            Ok(()) if offer.location.is_some() => self.notices.success("Started from the last save; the selected unsaved recovery copy was discarded."),
+            Ok(()) => self.notices.success("The selected unsaved recovery copy was discarded."),
+            Err(error) => {
+                self.notices.warning(format!("Started from the last save, but the recovery copy couldn't be removed ({error}); it remains as {name}."))
+            }
+        };
     }
 
     /// The last save didn't open (it failed, was cancelled, or the open ended without an
@@ -338,12 +343,15 @@ impl NodeCraftApp {
     pub(super) fn last_save_not_opened(&mut self, offer: RecoveryOffer, failed: &super::file_dialogs::OpenFailed, same_session: bool) {
         let name = offer.kept_name();
         log::warn!("recovery: the last save didn't open; kept {name}");
-        self.notice = Some(match failed {
+        let (kind, text) = match failed {
             super::file_dialogs::OpenFailed::Cancelled => {
-                format!("Opening the last save was cancelled. Unsaved work was kept as {name} in the recovery folder.")
+                (NoticeKind::Info, format!("Opening the last save was cancelled. Unsaved work was kept as {name} in the recovery folder."))
             }
-            failed => format!("The last save couldn't be opened: {}. Unsaved work was kept as {name} in the recovery folder.", failed.clause()),
-        });
+            failed => {
+                (NoticeKind::Error, format!("The last save couldn't be opened: {}. Unsaved work was kept as {name} in the recovery folder.", failed.clause()))
+            }
+        };
+        self.notify(kind, text);
         if same_session && self.recovery.is_none() {
             self.recovery = Some(offer);
         }
@@ -385,7 +393,7 @@ impl NodeCraftApp {
         {
             let name = recovered.offer.kept_name();
             log::warn!("recovery: saved work's safety copy couldn't be removed: {error}");
-            self.notice = Some(format!("The work was saved, but its recovery copy remains as {name}."));
+            self.notice = self.notices.warning(format!("The work was saved, but its recovery copy remains as {name}."));
         }
     }
 

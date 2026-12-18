@@ -162,6 +162,19 @@ pub(super) fn list(
 }
 
 /// "2 saved · 1 already there · 1 failed: the file is missing from this project".
+/// The kind of [`saved_summary`]: an error when nothing was saved and some failed, a warning
+/// when only some failed, a success otherwise.
+fn saved_kind(result: &serde_json::Value) -> NoticeKind {
+    let items = result["saved"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let failed = items.iter().filter(|item| item["state"] == "failed").count();
+    match failed {
+        0 if items.is_empty() => NoticeKind::Info,
+        0 => NoticeKind::Success,
+        failed if failed == items.len() => NoticeKind::Error,
+        _ => NoticeKind::Warning,
+    }
+}
+
 fn saved_summary(result: &serde_json::Value) -> String {
     let items = result["saved"].as_array().cloned().unwrap_or_default();
     let count = |state: &str| items.iter().filter(|item| item["state"] == state).count();
@@ -190,7 +203,7 @@ impl NodeCraftApp {
         let result = self.session.dispatch("library.save_assets", &json!({"items": items}))?;
         self.library.browsers.clear_picks();
         self.library.browsers.saved_stamp = self.library.browsers.saved_stamp.wrapping_add(1);
-        self.notice = Some(saved_summary(&result));
+        self.notify(saved_kind(&result), saved_summary(&result));
         Ok(())
     }
 
@@ -220,16 +233,20 @@ impl NodeCraftApp {
     pub(super) fn repair_saved(&mut self) -> Result<(), Error> {
         let result = self.session.dispatch("library.repair_saved", &json!({}))?;
         self.library.browsers.saved_stamp = self.library.browsers.saved_stamp.wrapping_add(1);
-        self.notice = Some(if result["repaired"] == true {
-            let (entries, kept) = (result["entries"].as_u64().unwrap_or_default(), result["kept"].as_u64().unwrap_or_default());
-            let kept = if kept > 0 { format!("; {kept} it can't use were kept") } else { String::new() };
-            format!(
-                "Rebuilt My library from {entries} intact files{kept}. The damaged index was kept as {}.",
-                sheet_view::line(result["kept_as"].as_str().unwrap_or("library.damaged.json"))
-            )
-        } else {
-            "My library's index is fine; nothing was changed.".into()
-        });
+        let kind = if result["repaired"] == true { NoticeKind::Success } else { NoticeKind::Info };
+        self.notify(
+            kind,
+            if result["repaired"] == true {
+                let (entries, kept) = (result["entries"].as_u64().unwrap_or_default(), result["kept"].as_u64().unwrap_or_default());
+                let kept = if kept > 0 { format!("; {kept} it can't use were kept") } else { String::new() };
+                format!(
+                    "Rebuilt My library from {entries} intact files{kept}. The damaged index was kept as {}.",
+                    sheet_view::line(result["kept_as"].as_str().unwrap_or("library.damaged.json"))
+                )
+            } else {
+                "My library's index is fine; nothing was changed.".into()
+            },
+        );
         Ok(())
     }
 
@@ -239,7 +256,8 @@ impl NodeCraftApp {
         self.library.browsers.clear_picks();
         self.library.browsers.saved_stamp = self.library.browsers.saved_stamp.wrapping_add(1);
         let removed = result["removed"].as_u64().unwrap_or_default();
-        self.notice = Some(if removed == 1 { "Removed 1 file from My library.".into() } else { format!("Removed {removed} files from My library.") });
+        self.notice =
+            self.notices.success(if removed == 1 { "Removed 1 file from My library.".into() } else { format!("Removed {removed} files from My library.") });
         Ok(())
     }
 }

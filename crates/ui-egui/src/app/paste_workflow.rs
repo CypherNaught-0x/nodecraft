@@ -12,7 +12,7 @@ impl NodeCraftApp {
             return false;
         }
         let Some(id) = ids::node_id(self.session.document(), ("paste-workflow", self.session.revision(), text.len())) else {
-            self.notice = Some("Couldn't allocate a node id; try again.".into());
+            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
             return true;
         };
         let t = self.theme.tokens();
@@ -32,7 +32,8 @@ impl NodeCraftApp {
                 if !imported.nodes.is_empty() {
                     self.selection.only(id);
                 }
-                self.notice = imported.notice();
+                // Only files left out are told: the rest is on the canvas.
+                self.notice = imported.notice().and_then(|notice| self.notices.warning(notice));
             }
             Err(error) => self.notice = self.notices.error(error.message),
         }

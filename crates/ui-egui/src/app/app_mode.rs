@@ -134,7 +134,7 @@ impl NodeCraftApp {
                     app.form = Some((revision, form));
                 }
                 Err(message) => {
-                    self.notice = Some(message);
+                    self.notice = self.notices.error(message);
                     return false;
                 }
             }
@@ -234,7 +234,7 @@ impl NodeCraftApp {
             Ask::Fill(port, values, field) => match fill(app, &port, values) {
                 Ok(params) => ("app.input_set", params, field.map(EditTarget::Parameter)),
                 Err(message) => {
-                    self.notice = Some(message);
+                    self.notice = self.notices.error(message);
                     return false;
                 }
             },

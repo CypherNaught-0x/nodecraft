@@ -179,7 +179,7 @@ impl NodeCraftApp {
             _ => return Err(Error::new(ErrorKind::InvalidInput, "unknown navigation intent")),
         }
         if matches!(id, "canvas.fit_all" | "canvas.fit_selection") && self.notice.as_deref().is_none_or(|notice| notice == FIT_CLAMP_NOTICE) {
-            self.notice = clamped.then(|| FIT_CLAMP_NOTICE.into());
+            self.notice = if clamped { self.notices.warning(FIT_CLAMP_NOTICE) } else { None };
         }
         if self.view != previous_view || self.navigation.visible != previous_visibility || self.prompt_overlays != previous_overlays {
             ctx.request_repaint();

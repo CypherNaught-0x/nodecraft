@@ -252,7 +252,7 @@ impl NodeCraftApp {
     pub(super) fn partial_intent(&mut self, id: NodeId, keep: bool) {
         if let Some(runs) = &mut self.runs {
             let done = if keep { runs.keep_partial(&mut self.session, self.canvas, id) } else { runs.discard_partial(self.canvas, id) };
-            self.notice = done.err().map(|error| error.message);
+            self.notice = done.err().and_then(|error| self.notices.error(error.message));
         }
     }
 
@@ -315,7 +315,7 @@ impl NodeCraftApp {
         let value = self.session.dispatch(command, &request)?;
         let quote = Quote::read(&value).ok_or_else(|| Error::new(ErrorKind::Internal, "the run's price could not be read; nothing was started"))?;
         if kind.whole() && quote.nothing() {
-            self.notice = Some(if nodes.is_empty() && kind == RunKind::Workflow { NO_WORKFLOW } else { NOTHING_TO_RUN }.into());
+            self.notice = self.notices.warning(if nodes.is_empty() && kind == RunKind::Workflow { NO_WORKFLOW } else { NOTHING_TO_RUN });
             return Ok(());
         }
         let request = kind.estimate_request(self.canvas, &nodes);
@@ -840,7 +840,7 @@ impl NodeCraftApp {
         let document = self.session.document();
         let seed = ("prompt-assist", id, self.session.revision());
         let (Some(node), Some(edge)) = (ids::node_id(document, seed), ids::edge_id(document, seed)) else {
-            self.notice = Some("Couldn't allocate a node id; try again.".into());
+            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
             return;
         };
         match self.session.dispatch("node.prompt_assist", &json!({"canvas": self.canvas, "node": id, "id": node, "edge": edge})) {

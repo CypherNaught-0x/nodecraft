@@ -315,6 +315,14 @@ impl Notices {
     }
 }
 
+#[cfg(test)]
+impl Notices {
+    /// The kind of the notice showing `text`, if one does.
+    pub(crate) fn kind_of(&self, text: &str) -> Option<NoticeKind> {
+        self.entries.iter().find(|entry| entry.text == text).map(|entry| entry.kind)
+    }
+}
+
 impl NodeCraftApp {
     /// Show `text` as a notice of `kind`, and keep it in the latest-message slot.
     pub(crate) fn notify(&mut self, kind: NoticeKind, text: impl Into<String>) {
