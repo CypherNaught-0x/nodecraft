@@ -17,9 +17,11 @@ const SIGNATURE_FILE: &str = "nodecraft-update.json.sig";
 const PUBLIC_KEYS: &str = "packaging/update-key.pub";
 const SECRET_ENV: &str = "NODECRAFT_UPDATE_SIGNING_KEY";
 
-/// Each platform's payload: its feed target and its file name's ending after the version.
+/// Each platform's payload: its feed target and its file name's ending after the version. macOS is
+/// Apple Silicon only; the retired `macos-universal` payload is deliberately not mapped, so an Intel
+/// Mac is never offered an arm64 app (docs/decisions/2026-12-18-macos-apple-silicon-only.md).
 const PAYLOADS: &[(&str, &str)] = &[
-    ("macos-universal", "-macos-universal.app.zip"),
+    ("macos-arm64", "-macos-arm64.app.zip"),
     ("linux-x86_64", "-linux-x86_64.AppImage"),
     ("linux-aarch64", "-linux-aarch64.AppImage"),
     ("windows-x64", "-windows-x64.msi"),
@@ -143,9 +145,17 @@ mod tests {
         std::fs::write(dir.path().join("nodecraft-0.3.0-windows-x64.msi"), b"msi").unwrap();
         // Another version's payload and other artifacts are left out.
         std::fs::write(dir.path().join("nodecraft-0.2.0-windows-arm64.msi"), b"old").unwrap();
-        std::fs::write(dir.path().join("nodecraft-0.3.0-macos-universal.dmg"), b"dmg").unwrap();
+        std::fs::write(dir.path().join("nodecraft-0.3.0-macos-arm64.dmg"), b"dmg").unwrap();
         let (body, found) = build(dir.path(), "0.3.0").unwrap();
         assert_eq!(found, ["linux-x86_64", "windows-x64"]);
+        // The macOS app bundle is the arm64 payload; a universal one is no longer published.
+        std::fs::write(dir.path().join("nodecraft-0.3.0-macos-arm64.app.zip"), b"app").unwrap();
+        std::fs::write(dir.path().join("nodecraft-0.3.0-macos-universal.app.zip"), b"universal").unwrap();
+        let (with_mac, found) = build(dir.path(), "0.3.0").unwrap();
+        assert_eq!(found, ["linux-x86_64", "macos-arm64", "windows-x64"]);
+        let mac: serde_json::Value = serde_json::from_slice(&with_mac).unwrap();
+        assert_eq!(mac["targets"]["macos-arm64"]["file"], "nodecraft-0.3.0-macos-arm64.app.zip");
+        assert!(mac["targets"].get("macos-universal").is_none());
         let feed: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(feed["version"], "0.3.0");
         assert_eq!(feed["format"], 1);

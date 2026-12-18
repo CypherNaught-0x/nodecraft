@@ -646,7 +646,7 @@ scripts (`packaging/env.sh`, `packaging/{macos,windows,linux}/…`, modelled on 
 
   | Platform | Desktop app | CLI (includes the MCP server) |
   |---|---|---|
-  | macOS (universal) | `nodecraft-<v>-macos-universal.dmg` | `nodecraft-cli-<v>-macos-universal.zip` |
+  | macOS (Apple Silicon) | `nodecraft-<v>-macos-arm64.dmg` | `nodecraft-cli-<v>-macos-arm64.zip` |
   | Windows x64, arm64 | `.msi` + portable `.zip` | in the same packages |
   | Linux x86_64 / aarch64 | `.AppImage`, `.deb`, `.rpm`, `.tar.gz`, Flatpak | in the same packages |
   | Web | `nodecraft-web-<v>.zip`: static site from `apps/nodecraft-web` (trunk + wasm-bindgen, size-optimised `wasm-release` profile, split into parts under host size caps) | n/a |

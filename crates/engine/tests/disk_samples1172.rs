@@ -67,7 +67,7 @@ fn visit(root: &Path, into: &mut DiskSnapshot, seen: &mut BTreeSet<(u64, u64)>) 
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.filter_map(Result::ok) {
         // A file removed or renamed since the listing has no metadata left under this name.
-        match entry.metadata() {
+        match crate::common::live_metadata(&entry) {
             Ok(metadata) if metadata.is_dir() => visit(&entry.path(), into, seen),
             Ok(metadata) => {
                 into.files.insert(entry.path(), metadata.len());
