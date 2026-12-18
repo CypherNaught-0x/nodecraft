@@ -262,9 +262,6 @@ fn payload_rect(session: &Session, node: &nodecraft_graph::Node, t: &theme::Toke
     card::world_rect_with_roles(node, admitted.as_ref().map(|a| a.descriptor.as_ref()), admitted.as_ref().map(|a| &a.roles), t)
 }
 
-/// Screen points within which a click selects a noodle.
-const NOODLE_HIT: f32 = 6.0;
-
 /// How many floating areas quick-add will inspect for the pointer before refusing the key. The
 /// bound keeps the ownership scan O(areas); tests assert against this value so the cap and the
 /// fixture can't drift apart (#267).
@@ -358,6 +355,7 @@ mod deck_thumbnails;
 mod drop;
 mod element_library_view;
 mod elements;
+pub(crate) mod empty_canvas;
 mod export;
 mod fields;
 #[cfg(not(target_arch = "wasm32"))]
@@ -631,6 +629,9 @@ pub struct NodeCraftApp {
     /// The plugin packages panel (#172).
     pub plugin_panel: crate::plugins::PluginsPanel,
     pub key_accounts: nodecraft_engine::settings::KeySettings,
+    /// First-run guidance on an empty canvas and beside the sample card (#1119): on in the
+    /// desktop and browser apps, off in headless sessions.
+    pub guidance: bool,
     /// The Budgets panel, and the caps runs are checked against (from settings, #201).
     pub budgets: crate::budgets::BudgetsPanel,
     /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
@@ -719,6 +720,7 @@ impl NodeCraftApp {
             let _ = app.key_accounts.remember(account);
         }
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        app.guidance = true;
         Ok(app)
     }
     /// The app with settings from `store`, which it saves while running and flushes on exit.
@@ -824,6 +826,7 @@ impl NodeCraftApp {
         }
         app.notice = app.notice.or(plugin_problem);
         app.plugins = plugins;
+        app.guidance = true;
         // Unsaved work from a session that didn't close cleanly: ask before anything else (#408).
         if let Some(journal) = journal {
             app.attach_recovery(journal, kept);
@@ -1337,6 +1340,7 @@ impl NodeCraftApp {
             keys: crate::keys::KeysPanel::default(),
             plugin_panel: crate::plugins::PluginsPanel::default(),
             key_accounts: nodecraft_engine::settings::KeySettings::default(),
+            guidance: false,
             budgets: crate::budgets::BudgetsPanel::default(),
             automation: automation::AutomationPanel::default(),
             budget_caps: nodecraft_engine::settings::BudgetSettings::default(),
@@ -2456,7 +2460,7 @@ impl NodeCraftApp {
             if !overlay_blocks && !file_owns_input && !file_menu_owns_input && background.clicked() {
                 let hit = ui.input(|i| i.pointer.interact_pos()).and_then(|p| {
                     let world = self.view.to_world(viewport.min, p);
-                    let reach = NOODLE_HIT / self.view.zoom;
+                    let reach = t.noodle_hit / self.view.zoom;
                     curves.iter().map(|(id, curve, _)| (*id, noodle::distance(curve, world))).filter(|(_, d)| *d <= reach).min_by(|a, b| a.1.total_cmp(&b.1))
                 });
                 match (hit, shift) {
@@ -2475,7 +2479,7 @@ impl NodeCraftApp {
                 && let Some(p) = ui.input(|i| i.pointer.interact_pos())
             {
                 let world = self.view.to_world(viewport.min, p);
-                let reach = NOODLE_HIT / self.view.zoom;
+                let reach = t.noodle_hit / self.view.zoom;
                 if !curves.iter().any(|(_, curve, _)| noodle::distance(curve, world) <= reach) {
                     self.palette = Some(Palette::new(world, p));
                     self.turn_into = None;
@@ -2513,7 +2517,7 @@ impl NodeCraftApp {
             .flatten()
             .and_then(|p| {
                 let world = self.view.to_world(viewport.min, p);
-                let reach = NOODLE_HIT / self.view.zoom;
+                let reach = t.noodle_hit / self.view.zoom;
                 curves.iter().map(|(id, curve, _)| (*id, noodle::distance(curve, world))).filter(|(_, d)| *d <= reach).min_by(|a, b| a.1.total_cmp(&b.1))
             })
             .map(|(id, _)| id);
@@ -2842,6 +2846,8 @@ impl NodeCraftApp {
         if self.drag.is_some() || self.marquee.is_some() || self.wiring.is_some() || self.reordering.is_some() || self.view != view_before {
             self.palette = None;
         }
+        // First-run guidance on an empty canvas or beside the sample card (#1119).
+        self.empty_canvas(ui, viewport, canvas_blocks, t);
         if !self.model_frame_owned {
             self.drop_files(ui, viewport, t);
         }
@@ -3944,6 +3950,8 @@ fn starter_id() -> [u8; 16] {
 }
 #[cfg(test)]
 mod centering_tests;
+#[cfg(test)]
+mod empty_canvas1119_tests;
 #[cfg(test)]
 mod focus1108_tests;
 #[cfg(test)]
