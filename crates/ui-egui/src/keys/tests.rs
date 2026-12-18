@@ -222,11 +222,14 @@ fn bedrock_quick_pick_stores_the_separate_provider_account() {
 }
 
 /// AWS access keys for Bedrock (#1163) are quick picks of their own, each with a hint saying
-/// what goes there; saving one stores that account alone.
+/// what goes there; saving one stores that account alone. They show once Bedrock is picked.
 #[test]
 fn bedrock_aws_credential_quick_picks_store_their_own_accounts() {
     let store = Arc::new(MemoryStore::default());
     let mut h = harness(sync_state(Arc::clone(&store), &[]));
+    h.run();
+    assert!(h.query_by_label("bedrock:aws-access-key-id").is_none(), "hidden until Bedrock is picked");
+    h.get_by_label("bedrock").click();
     h.run();
     for account in ["bedrock:aws-access-key-id", "bedrock:aws-secret-access-key", "bedrock:aws-session-token"] {
         h.get_by_label(account).click();
