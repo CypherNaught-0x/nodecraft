@@ -52,7 +52,7 @@ impl BrowserProviders {
                     let saved = settings.get("base_urls");
                     self.base_urls = base_urls(|provider| saved.and_then(|urls| urls.get(provider)).and_then(serde_json::Value::as_str).map(str::to_owned));
                 }
-                Err(error) => self.notice = self.notices.error(error.message),
+                Err(error) => self.notice = Some(error.message),
             }
         }
         self.was_open = self.open;
@@ -87,7 +87,7 @@ impl BrowserProviders {
                     self.base_urls.iter().map(|(provider, url)| ((*provider).to_owned(), serde_json::Value::from(url.as_str()))).collect();
                 match session.dispatch("providers.settings_set", &serde_json::json!({"comfyui_url": self.comfyui, "litellm_url": self.litellm, "base_urls": base_urls})) {
                     Ok(_) => self.notice = Some("Provider servers saved for this site.".into()),
-                    Err(error) => self.notice = self.notices.error(error.message),
+                    Err(error) => self.notice = Some(error.message),
                 }
             }
             if let Some(notice) = &self.notice {
@@ -118,7 +118,7 @@ impl NodeCraftApp {
             Ok(Some(settings)) => settings,
             Ok(None) => return,
             Err(error) => {
-                self.notice = self.notices.error(error.message);
+                self.notice = Some(error.message);
                 return;
             }
         };
@@ -134,7 +134,7 @@ impl NodeCraftApp {
         if let Some(runs) = &mut self.runs
             && let Err(error) = runs.settings_changed(&mut self.session, &settings)
         {
-            self.notice = self.notices.error(error.message);
+            self.notice = Some(error.message);
         }
     }
 }
