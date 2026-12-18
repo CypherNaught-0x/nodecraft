@@ -222,6 +222,28 @@ fn typing_a_margin_keeps_the_painted_stroke_over_the_same_pixels() {
     assert_eq!(strokes(&h).strokes[0].points, before);
 }
 
+/// Where `find` puts a control once it has stood still for five frames with time passing
+/// between them, so a preview landing from its worker has had the chance to move it.
+fn settled(h: &mut Harness<'static, NodeCraftApp>, find: impl Fn(&Harness<'static, NodeCraftApp>) -> Option<egui::Rect>) -> Option<egui::Pos2> {
+    let mut last = None;
+    let mut same = 0;
+    for _ in 0..400 {
+        h.run();
+        let now = find(h);
+        if now.is_some() && now == last {
+            same += 1;
+            if same >= 5 {
+                return now.map(|rect| rect.center());
+            }
+        } else {
+            same = 0;
+        }
+        last = now;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    None
+}
+
 /// Imports another image of `w`×`h` and wires it under the Expand card in place of the first.
 fn swap_image(h: &mut Harness<'static, NodeCraftApp>, w: u32, height: u32) {
     let other = NodeId::from_bytes([42; 16]);
@@ -257,25 +279,26 @@ fn a_reshaped_image_badges_the_mask_and_the_editor_fits_the_strokes() {
     };
     let app = h.state_mut();
     app.view.pan = app.viewport.center() - app.viewport.min - world.center().to_vec2() * app.view.zoom;
-    // Let the canvas lay out the badge at its settled pan position before clicking it. A fixed
-    // frame count can leave AccessKit with a stale rect on slower runners.
+    // Click the badge once it stops moving. Previews are made on a worker, and the card can
+    // change size when one lands, which moves the badge under its bottom-right corner: frames
+    // stepped back to back can look settled before the worker has finished (#728).
     let badge = "Mask image reshaped: keep or fit the strokes";
-    let mut previous_rect = None;
-    let mut badge_settled = false;
-    for _ in 0..120 {
+    let mut opened = false;
+    for _ in 0..3 {
+        let at = settled(&mut h, |h| h.query_by_label(badge).map(|node| node.rect()));
+        let Some(at) = at else { break };
+        h.hover_at(at);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
         h.step();
-        let rect = h.query_by_label(badge).map(|node| node.rect());
-        if rect.is_some() && rect == previous_rect {
-            badge_settled = true;
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        // The badge's click handler opens the editor in the frame that sees the release.
+        h.run_steps(3);
+        if h.state().mask_editor.is_some() {
+            opened = true;
             break;
         }
-        previous_rect = rect;
     }
-    assert!(badge_settled, "the reshaped-mask badge did not settle after the canvas pan");
-    h.get_by_label(badge).click();
-    // The banner's click handler applies the choice synchronously, so these frames only deliver
-    // the click; unlike the wait above, nothing here is racing a background worker.
-    h.run_steps(3);
+    assert!(opened, "the reshaped-mask badge never opened the editor: {:?}", h.state().notice);
     assert_eq!(h.state().mask_editor.as_ref().map(|e| e.mask), Some(mask));
     h.get_by_label("Fit to new image").click();
     h.run_steps(3);
