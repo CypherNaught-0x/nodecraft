@@ -335,3 +335,19 @@ fn updates123_visual() {
         h = Harness::builder().with_size(egui::Vec2::new(1000.0, 600.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), shot.into_state());
     }
 }
+
+/// #1110: what the last update did is a success when installed, information when the person
+/// cancelled the installer, and an error otherwise.
+#[test]
+fn the_last_updates_outcome_has_its_kind() {
+    let (mut checker, _service) = UpdateChecker::spawn(Box::new(|| Ok(Vec::new()))).unwrap();
+    for (told, kind) in [
+        (install::updated(), NoticeKind::Success),
+        (format!("The update to NodeCraft 99.0.0 didn't install: {}", install::CANCELLED), NoticeKind::Info),
+        ("The update to NodeCraft 99.0.0 didn't install: the installer stopped with code 5".to_owned(), NoticeKind::Error),
+    ] {
+        checker.after_update = Some(told.clone());
+        assert_eq!(checker.take_after_update(), Some((kind, told)));
+        assert_eq!(checker.take_after_update(), None, "told once");
+    }
+}

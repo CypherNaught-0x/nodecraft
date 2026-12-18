@@ -161,7 +161,6 @@ pub(super) fn list(
     }
 }
 
-/// "2 saved · 1 already there · 1 failed: the file is missing from this project".
 /// The kind of [`saved_summary`]: an error when nothing was saved and some failed, a warning
 /// when only some failed, a success otherwise.
 fn saved_kind(result: &serde_json::Value) -> NoticeKind {
@@ -175,6 +174,7 @@ fn saved_kind(result: &serde_json::Value) -> NoticeKind {
     }
 }
 
+/// "2 saved · 1 already there · 1 failed: the file is missing from this project".
 fn saved_summary(result: &serde_json::Value) -> String {
     let items = result["saved"].as_array().cloned().unwrap_or_default();
     let count = |state: &str| items.iter().filter(|item| item["state"] == state).count();

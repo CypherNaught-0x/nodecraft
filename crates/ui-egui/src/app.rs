@@ -867,7 +867,7 @@ impl NodeCraftApp {
             if let Some(first) = problems.first() {
                 log::warn!("template cache: {}", problems.join("; "));
                 let told = format!("Some downloaded templates were skipped: {first}. Clear them from Techniques → Starter templates.");
-                app.notice = app.notices.warning(app.notice.map_or(told.clone(), |notice| format!("{notice} {told}")));
+                app.notice = app.notices.add(notices::NoticeKind::Warning, app.notice.take(), told, false);
             }
         }
         app.comfy_nodes = comfy_nodes;
@@ -911,7 +911,7 @@ impl NodeCraftApp {
         if let Some(updates) = &mut updates
             && let Some((kind, told)) = updates.take_after_update()
         {
-            app.notice = app.notices.notify(kind, app.notice.map_or(told.clone(), |notice| format!("{told} {notice}")));
+            app.notice = app.notices.add(kind, app.notice.take(), told, true);
         }
         app.updates = updates;
         app.sharing = sharing;

@@ -105,7 +105,8 @@ impl Work {
     fn notice_kind(&self) -> NoticeKind {
         match &self.failed {
             _ if self.cancel_requested => NoticeKind::Info,
-            Some(_) if self.folder.is_none() || self.written == 0 => NoticeKind::Error,
+            // A single file can still be written after `failed` says the project changed.
+            Some(_) if self.written == 0 => NoticeKind::Error,
             Some(_) => NoticeKind::Warning,
             None => NoticeKind::Success,
         }

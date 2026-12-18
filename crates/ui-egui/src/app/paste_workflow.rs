@@ -32,8 +32,10 @@ impl NodeCraftApp {
                 if !imported.nodes.is_empty() {
                     self.selection.only(id);
                 }
-                // Only files left out are told: the rest is on the canvas.
-                self.notice = imported.notice().and_then(|notice| self.notices.warning(notice));
+                // Only a file left out is told. A paste is one file, so when nothing was placed it is
+                // an error, as for a pasted file (paste_media); a warning if something still landed.
+                let kind = if imported.nodes.is_empty() { NoticeKind::Error } else { NoticeKind::Warning };
+                self.notice = imported.notice().and_then(|notice| self.notices.notify(kind, notice));
             }
             Err(error) => self.notice = self.notices.error(error.message),
         }

@@ -787,13 +787,7 @@ impl Runs {
                 RunNotice::Finished { .. } => {}
             }
         }
-        // The first says why; the rest are on their cards. The most severe kind shows, so a
-        // failure after a placed result isn't told as a success.
-        let kind = told.iter().map(|(kind, _)| *kind).max();
-        tick.notice = told.first().zip(kind).map(|((_, first), kind)| match told.len().saturating_sub(1) {
-            0 => (kind, first.clone()),
-            more => (kind, format!("{first} (and {more} more)")),
-        });
+        tick.notice = lead(&told);
         self.running = self.host.running();
         self.jobs = self.host.jobs();
         self.held = self.host.held_results();
@@ -1221,4 +1215,16 @@ mod plugin_maker_tests {
         assert!(saved.submitted.is_empty());
         assert_eq!(saved.usage.entries().map(|e| e.status).collect::<Vec<_>>(), [Charge::Unresolved], "it may have been billed");
     }
+}
+
+/// One notice for a frame's run events: the most severe says why, in its own kind (the first of
+/// that kind), and the rest are on their cards. A failure after a placed result isn't told as a
+/// success, nor a success in an error's kind.
+pub(super) fn lead(told: &[(NoticeKind, String)]) -> Option<(NoticeKind, String)> {
+    let kind = told.iter().map(|(kind, _)| *kind).max()?;
+    let (_, first) = told.iter().find(|(each, _)| *each == kind)?;
+    Some(match told.len().saturating_sub(1) {
+        0 => (kind, first.clone()),
+        more => (kind, format!("{first} (and {more} more)")),
+    })
 }

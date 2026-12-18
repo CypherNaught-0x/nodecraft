@@ -270,3 +270,44 @@ fn escape_on_a_focused_notice_does_nothing_else() {
     assert!(h.query_by_label(ERROR).is_none(), "Escape dismissed the focused notice");
     assert!(h.state().selection.nodes().contains(&first), "and didn't also clear the selection");
 }
+
+/// Review follow-ups: several run events in one frame lead with the most severe one's text.
+#[test]
+fn several_run_events_lead_with_the_most_severe() {
+    let told = vec![(NoticeKind::Success, "The held result is on the canvas.".to_owned()), (NoticeKind::Error, "A run failed: no credit.".to_owned())];
+    assert_eq!(super::runs::lead(&told), Some((NoticeKind::Error, "A run failed: no credit. (and 1 more)".to_owned())));
+    assert_eq!(super::runs::lead(&told[..1]), Some((NoticeKind::Success, "The held result is on the canvas.".to_owned())));
+    assert_eq!(super::runs::lead(&[]), None);
+}
+
+/// A message added beside a typed one keeps both, each once and in its own kind; the slot holds
+/// them joined. Beside an untyped message the two are one entry.
+#[test]
+fn a_message_added_beside_another_shows_each_once() {
+    const ADDED: &str = "Some downloaded templates were skipped.";
+    let mut h = super::tests::harness();
+    {
+        let app = h.state_mut();
+        app.notice = app.notices.error(ERROR);
+        let slot = app.notice.take();
+        app.notice = app.notices.add(NoticeKind::Warning, slot, ADDED, false);
+    }
+    h.run();
+    assert_eq!(h.state().notice.as_deref(), Some(format!("{ERROR} {ADDED}").as_str()));
+    assert_eq!(h.query_all_by_label(ERROR).count(), 1, "the error shows once");
+    assert_eq!(h.state().notices.kind_of(ERROR), Some(NoticeKind::Error), "and keeps its kind");
+    assert_eq!(h.state().notices.kind_of(ADDED), Some(NoticeKind::Warning));
+    assert!(h.query_by_label(&format!("{ERROR} {ADDED}")).is_none(), "no joined copy");
+
+    let mut h = super::tests::harness();
+    h.state_mut().notice = Some("Plain note.".into());
+    h.run();
+    {
+        let app = h.state_mut();
+        let slot = app.notice.take();
+        app.notice = app.notices.add(NoticeKind::Warning, slot, ADDED, false);
+    }
+    h.run();
+    assert_eq!(h.state().notices.kind_of(&format!("Plain note. {ADDED}")), Some(NoticeKind::Warning));
+    assert!(h.query_by_label("Plain note.").is_none(), "folded into one entry");
+}

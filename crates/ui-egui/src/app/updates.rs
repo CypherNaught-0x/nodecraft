@@ -236,11 +236,17 @@ impl UpdateChecker {
         Some((kind, notice(&check)))
     }
 
-    /// What the last update did, once: a success when this copy is the new version, an error
-    /// when it didn't install.
+    /// What the last update did, once: a success when this copy is the new version, plain
+    /// information when the person cancelled its installer, an error when it didn't install.
     pub(super) fn take_after_update(&mut self) -> Option<(NoticeKind, String)> {
         let told = self.after_update.take()?;
-        let kind = if told == install::updated() { NoticeKind::Success } else { NoticeKind::Error };
+        let kind = if told == install::updated() {
+            NoticeKind::Success
+        } else if told.ends_with(install::CANCELLED) {
+            NoticeKind::Info
+        } else {
+            NoticeKind::Error
+        };
         Some((kind, told))
     }
 }

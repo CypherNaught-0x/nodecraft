@@ -13,6 +13,12 @@ const READING: &str = "The browser is still reading the clipboard; close its per
 const DENIED: &str = "The browser couldn't read the clipboard. Allow clipboard access for this site and paste again.";
 const NO_PNG: &str = "The clipboard holds no PNG image to paste.";
 
+/// A busy, empty or not-allowed clipboard is a state the person can change, as on the desktop:
+/// a warning. Anything else that stops a paste is an error.
+fn paste_kind(error: &str) -> NoticeKind {
+    if [READING, DENIED, NO_PNG].contains(&error) { NoticeKind::Warning } else { NoticeKind::Error }
+}
+
 struct ReadState {
     reads: Rc<RefCell<Vec<(String, super::drop::web::Slot)>>>,
     #[cfg(target_arch = "wasm32")]
@@ -128,7 +134,7 @@ impl NodeCraftApp {
         drop(state); // Abort/release the browser buffer before synchronous engine decoding.
         match result {
             Ok(png) => self.import_pasted_png(target, &png),
-            Err(error) => self.notice = self.notices.error(error),
+            Err(error) => self.notice = self.notices.notify(paste_kind(&error), error),
         }
     }
 
@@ -146,7 +152,7 @@ impl NodeCraftApp {
         let target = Target::capture(self, centre, t);
         self.notice = match self.web_paste.start(ui.ctx(), target) {
             Ok(()) => self.notices.notify(NoticeKind::Info, "Reading the copied image…"),
-            Err(error) => self.notices.error(error),
+            Err(error) => self.notices.notify(paste_kind(&error), error),
         };
         true
     }

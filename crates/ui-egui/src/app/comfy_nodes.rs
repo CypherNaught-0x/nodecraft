@@ -256,17 +256,26 @@ fn aimed(mut settings: ProviderSettings, server: Option<&str>) -> Option<(Provid
     }
 }
 
+/// Why a check the person overtook (by changing the server) has no answer; a follow-up runs.
+const ABANDONED: &str = "the ComfyUI node check was abandoned because the server changed; check the updated server's result";
+
 fn abandoned_error() -> Error {
-    Error::new(ErrorKind::Conflict, "the ComfyUI node check was abandoned because the server changed; check the updated server's result")
+    Error::new(ErrorKind::Conflict, ABANDONED)
 }
 
 fn stopped() -> Error {
     Error::new(ErrorKind::Unsupported, "the ComfyUI node fetch thread stopped")
 }
 
-/// What kind of notice [`notice`] is: an error unless the nodes were read.
+/// What kind of notice [`notice`] is: an error unless the nodes were read, except a check the
+/// person overtook by changing the server, which is a warning (as option lists treat it): its
+/// follow-up check is already on its way.
 fn kind(report: &Report) -> NoticeKind {
-    if report.error.is_none() && report.nodes.is_some() { NoticeKind::Success } else { NoticeKind::Error }
+    match (&report.error, report.nodes) {
+        (None, Some(_)) => NoticeKind::Success,
+        (Some(error), _) if error.as_str() == ABANDONED => NoticeKind::Warning,
+        _ => NoticeKind::Error,
+    }
 }
 
 /// One line about a fetch.

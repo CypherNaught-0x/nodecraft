@@ -194,6 +194,40 @@ impl Notices {
         self.seen = slot.clone();
     }
 
+    /// Take back a message that no longer holds (a fit that is no longer clamped): every entry
+    /// with this text goes, and the slot is cleared when it holds it.
+    pub(crate) fn retract(&mut self, text: &str, slot: &mut Option<String>) {
+        self.retract_where(|entry| entry == text, slot);
+    }
+
+    /// [`Self::retract`] for messages that carry a name, matched by `stale`.
+    pub(crate) fn retract_where(&mut self, stale: impl Fn(&str) -> bool, slot: &mut Option<String>) {
+        self.entries.retain(|entry| !stale(&entry.text));
+        if slot.as_deref().is_some_and(&stale) {
+            *slot = None;
+            self.seen = None;
+        }
+    }
+
+    /// Queue `text` beside whatever the slot already says, rather than replacing it, and return
+    /// the slot's text: both messages joined, `text` first when `first`. A message already shown
+    /// typed keeps its own entry and kind, so it neither shows twice nor takes `kind`; an untyped
+    /// one is folded into this entry, as one message.
+    pub(crate) fn add(&mut self, kind: NoticeKind, slot: Option<String>, text: impl Into<String>, first: bool) -> Option<String> {
+        let text = text.into();
+        let Some(previous) = slot else { return self.push(kind, text, None) };
+        let joined = if first { format!("{text} {previous}") } else { format!("{previous} {text}") };
+        if self.entries.iter().any(|entry| !entry.legacy && entry.text == previous) {
+            self.entries.retain(|entry| !entry.legacy);
+            self.insert(kind, text, None, false);
+            // The slot holds both; the stack shows each with its own kind.
+            self.seen = Some(joined.clone());
+            Some(joined)
+        } else {
+            self.push(kind, joined, None)
+        }
+    }
+
     /// Remove one notice; the slot is cleared too when it still holds that message.
     pub(crate) fn dismiss(&mut self, id: u64, slot: &mut Option<String>) {
         if let Some(index) = self.entries.iter().position(|entry| entry.id == id) {

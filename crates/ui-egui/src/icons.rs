@@ -169,11 +169,17 @@ impl Icon {
     /// Paints this icon into `rect` with `painter` (for a layer, such as the canvas's world space,
     /// that isn't a `Ui`), tinted `tint`. Nothing is painted until its texture has loaded.
     pub fn paint(self, ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, tint: egui::Color32, t: &Tokens) {
-        let image = self.image(ctx, rect.height(), t);
-        if let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ctx, rect.size()) {
-            painter.image(texture.id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
-        } else {
-            ctx.request_repaint();
+        // A scaled layer (the zoomed canvas) shows the icon at its scale: raster it that size.
+        let scale = ctx.layer_transform_to_global(painter.layer_id()).map_or(1.0, |to_global| to_global.scaling);
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        let image = self.image(ctx, rect.height() * scale, t);
+        match image.load_for_size(ctx, rect.size() * scale) {
+            Ok(egui::load::TexturePoll::Ready { texture }) => {
+                painter.image(texture.id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+            }
+            // Still loading: look again next frame. A load error is not retried every frame.
+            Ok(egui::load::TexturePoll::Pending { .. }) => ctx.request_repaint(),
+            Err(_) => {}
         }
     }
 

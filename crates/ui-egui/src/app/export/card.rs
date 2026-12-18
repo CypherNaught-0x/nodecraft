@@ -233,8 +233,6 @@ fn count(outcome: &Value, state: &str) -> u64 {
     outcome["counts"][state].as_u64().unwrap_or(0)
 }
 
-/// The notice a finished card export leaves: what was written, kept, failed or not reached, and
-/// the first reason a file was not written.
 /// The kind of [`summary`]: failures are an error when nothing was written and a warning when
 /// some was; a cancel is information; everything written (or kept on purpose) a success.
 fn summary_kind(result: &ExportResult) -> NoticeKind {
@@ -251,6 +249,8 @@ fn summary_kind(result: &ExportResult) -> NoticeKind {
     }
 }
 
+/// The notice a finished card export leaves: what was written, kept, failed or not reached, and
+/// the first reason a file was not written.
 fn summary(result: &ExportResult, folder: &str) -> String {
     match result {
         ExportResult::Batch { outcome } => {

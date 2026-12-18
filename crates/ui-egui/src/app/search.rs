@@ -3,6 +3,10 @@ use super::*;
 use crate::search::{Direction, MAX_QUERY_BYTES};
 use nodecraft_engine::search_cmds::SearchContext;
 use serde_json::Value as Json;
+/// The end of the note a framed result leaves when the view is clamped at minimum zoom.
+const CLAMPED: &str = " centered at minimum zoom; complete containment is unavailable.";
+/// The end of the note when the canvas is too small to frame a result at all.
+const TOO_SMALL: &str = " selected; the canvas is too small to frame it.";
 fn search_id(id: &str) -> bool {
     matches!(id, "canvas.search_open" | "canvas.search_query" | "canvas.search_next" | "canvas.search_previous" | "canvas.search_close")
 }
@@ -232,15 +236,14 @@ impl NodeCraftApp {
             }
             if next.pan.is_finite() {
                 self.view = next;
-                self.notice = if result.clamped {
-                    self.notices.warning(format!("{source} centered at minimum zoom; complete containment is unavailable."))
-                } else {
-                    None
-                };
+                // An earlier framing note no longer holds; a typed warning outlives the slot.
+                self.notices.retract_where(|text| text.ends_with(CLAMPED) || text.ends_with(TOO_SMALL), &mut self.notice);
+                self.notice = if result.clamped && unexpanded.is_none() { self.notices.warning(format!("{source}{CLAMPED}")) } else { None };
             }
-        } else {
-            self.notice = self.notices.warning(format!("{source} selected; the canvas is too small to frame it."));
+        } else if unexpanded.is_none() {
+            self.notice = self.notices.warning(format!("{source}{TOO_SMALL}"));
         }
+        // One message: a field that couldn't be expanded says so instead of the framing note.
         if let Some((_, notice)) = unexpanded {
             self.notice = self.notices.warning(notice);
         }
