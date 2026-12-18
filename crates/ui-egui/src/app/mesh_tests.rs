@@ -483,6 +483,12 @@ fn mesh569_real_format_control_selects_stl_and_undoes_in_both_themes() {
         h.run_steps(3);
         let original = h.state().session.document().canvases()[&canvas].nodes()[&source].params["asset"].clone();
         let format = |h: &Harness<'static, NodeCraftApp>| h.query_by_role_and_label(egui::accesskit::Role::ComboBox, "Format").map(|node| node.rect());
+        // Fitting both cards zooms out past where card controls take clicks (#1114): zoom in to
+        // 100% about the control, as a person would.
+        let at = format(&h).unwrap().center();
+        let (origin, factor) = (h.state().viewport.min, 1.0 / h.state().view.zoom);
+        h.state_mut().view.zoom_at(origin, at, factor);
+        h.run_steps(3);
         let stl = |h: &Harness<'static, NodeCraftApp>| h.query_by_label("STL (geometry only)").map(|node| node.rect());
         click_until(&mut h, "opening Format", format, |h| stl(h).is_some());
         let chosen = |h: &Harness<'static, NodeCraftApp>| {

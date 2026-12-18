@@ -3,6 +3,7 @@
 //! save on native storage, recovery after the opened file is deleted, and the disk-space
 //! inventory's housekeeping extents measured against a real save.
 use crate::common;
+use crate::disk_samples1172::DiskSnapshot;
 use nodecraft_engine::Session;
 use nodecraft_engine::file_cmds::{FileOperationKind, FilePhase};
 use nodecraft_engine::save_runner::{SaveJob, SaveRunner};
@@ -355,25 +356,40 @@ fn work_on_a_background_opened_project_recovers_after_its_file_is_deleted() {
     assert_eq!(read_back(dir.path(), &elsewhere), expected);
 }
 
-/// Every file under `root` with its size, each file counted once even when the walk meets it
-/// under two names (#1172).
-fn snapshot(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, u64> {
-    crate::disk_samples1172::sample(root).files
+/// Every file under `root` with its size, and the bytes they hold on disk between them, each file
+/// counted once even when the walk meets it under two names (#367, #1172).
+fn snapshot(root: &std::path::Path) -> DiskSnapshot {
+    crate::disk_samples1172::sample(root)
 }
 /// The bytes of every file under `root`, once two readings 20 ms apart agree, so writes still
 /// settling from earlier work (a journal's last records, say) aren't charged to what follows.
-fn settled(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, u64> {
+fn settled(root: &std::path::Path) -> DiskSnapshot {
     let mut last = snapshot(root);
     for _ in 0..100 {
         std::thread::sleep(std::time::Duration::from_millis(20));
         let now = snapshot(root);
-        if now == last {
+        if now.files == last.files {
             break;
         }
         last = now;
     }
     last
 }
+/// The calibration counts a file's bytes once even when a walk meets it under two names: the
+/// shape of a journal's temporary copy renamed over the journal mid-walk, which double-counted
+/// about 6 MB on some CI runners and failed the open estimate (#367).
+#[cfg(unix)]
+#[test]
+fn a_file_met_under_two_names_counts_once() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(".journal.craft_tmp"), vec![7u8; 4096]).unwrap();
+    std::fs::hard_link(dir.path().join(".journal.craft_tmp"), dir.path().join("journal")).unwrap();
+    std::fs::write(dir.path().join("other"), vec![1u8; 100]).unwrap();
+    let snapshot = snapshot(dir.path());
+    assert_eq!(snapshot.files.len(), 3, "both names are listed for the report");
+    assert_eq!(snapshot.bytes, 4096 + 100, "but their bytes are on disk once");
+}
+
 /// Peak growth, and which files made it, as the calibration's evidence.
 struct Growth {
     bytes: u64,
@@ -383,7 +399,7 @@ struct Growth {
 /// before it started, and the files that differed from that baseline at the peak.
 fn peak_growth(root: &std::path::Path, work: impl FnOnce()) -> Growth {
     let start = settled(root);
-    let start_total: u64 = start.values().sum();
+    let start_total = start.bytes;
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let sampler = {
         let (root, done) = (root.to_path_buf(), done.clone());
@@ -392,9 +408,8 @@ fn peak_growth(root: &std::path::Path, work: impl FnOnce()) -> Growth {
             loop {
                 let finished = done.load(std::sync::atomic::Ordering::Acquire);
                 let now = snapshot(&root);
-                let total: u64 = now.values().sum();
-                if total > peak.0 {
-                    peak = (total, now);
+                if now.bytes > peak.0 {
+                    peak = (now.bytes, now.files);
                 }
                 if finished {
                     return peak;
@@ -407,13 +422,13 @@ fn peak_growth(root: &std::path::Path, work: impl FnOnce()) -> Growth {
     let (total, at_peak) = sampler.join().unwrap();
     let mut files = String::new();
     for (path, bytes) in &at_peak {
-        let before = start.get(path).copied().unwrap_or(0);
+        let before = start.files.get(path).copied().unwrap_or(0);
         if *bytes != before {
             let name = path.strip_prefix(root).unwrap_or(path).display();
             files.push_str(&format!("\n  {name}: {before} -> {bytes}"));
         }
     }
-    for (path, before) in &start {
+    for (path, before) in &start.files {
         if !at_peak.contains_key(path) {
             files.push_str(&format!("\n  {}: {before} -> gone", path.strip_prefix(root).unwrap_or(path).display()));
         }

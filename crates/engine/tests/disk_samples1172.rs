@@ -6,7 +6,7 @@
 //! new one, and the same goes for a file with two hard links. A naive sum counts it twice, which
 //! made the calibrations report peaks no disk ever held.
 //!
-//! - **Unix:** each file is counted once, by its `(dev, ino)` identity.
+//! - **Unix:** each file's bytes count once, by its `common::disk_identity` (device and inode).
 //! - **Elsewhere** (Windows: std has no stable file id, and opening a handle per file could make
 //!   the product's own renames fail): a second walk straight after the first tells a double count
 //!   apart from a real peak. A rename caught halfway through the first walk leaves both names
@@ -15,23 +15,20 @@
 //!   (a finished temporary next to the old, smaller target) is never thrown away. This path is
 //!   covered on every platform by the unit test of `reconciled`, but its real sampling has only run
 //!   where CI runs Windows.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// One reading of every file under a folder, each file counted once.
+/// Every file under a folder with its size, and the bytes they hold on disk between them.
 #[derive(Debug, Default, Clone, PartialEq)]
-pub struct TreeSample {
-    /// Each file's size, under the last name the walk met it by.
+pub struct DiskSnapshot {
+    /// Each name the walk met, with its size, for the calibrations' report.
     pub files: BTreeMap<PathBuf, u64>,
-}
-impl TreeSample {
-    pub fn total(&self) -> u64 {
-        self.files.values().fold(0, |sum, bytes| sum.saturating_add(*bytes))
-    }
+    /// Each file counted once, however many names the walk met it under.
+    pub bytes: u64,
 }
 
-/// Every file under `root` with its size, each file counted once.
-pub fn sample(root: &Path) -> TreeSample {
+/// Every file under `root` with its size, each file's bytes counted once.
+pub fn sample(root: &Path) -> DiskSnapshot {
     if cfg!(unix) { walk(root) } else { reconciled(walk(root), &walk(root)) }
 }
 
@@ -42,7 +39,7 @@ pub fn sample(root: &Path) -> TreeSample {
 /// size in `first` and the same size again in `next`: the renamed file, read under its new name
 /// after the rename. A temporary met before its rename next to the old target (which still had its
 /// old size) is a real peak and stays.
-pub fn reconciled(mut first: TreeSample, next: &TreeSample) -> TreeSample {
+pub fn reconciled(mut first: DiskSnapshot, next: &DiskSnapshot) -> DiskSnapshot {
     let vanished: Vec<(PathBuf, u64)> =
         first.files.iter().filter(|(name, _)| !next.files.contains_key(*name)).map(|(name, bytes)| (name.clone(), *bytes)).collect();
     for (name, bytes) in vanished {
@@ -54,66 +51,33 @@ pub fn reconciled(mut first: TreeSample, next: &TreeSample) -> TreeSample {
         if let Some(survivor) = survivor {
             eprintln!("disk sample: {} ({bytes} bytes) dropped as a double count of {}", name.display(), survivor.display());
             first.files.remove(&name);
+            first.bytes = first.bytes.saturating_sub(bytes);
         }
     }
     first
 }
 
-/// One walk under `root`, de-duplicated by file identity where the platform has one.
-fn walk(root: &Path) -> TreeSample {
-    let mut seen = Vec::new();
-    visit(root, &mut seen);
-    let mut files = BTreeMap::new();
-    let mut by_identity = std::collections::HashMap::new();
-    for (path, bytes, identity) in seen {
-        // The walk met this file before under another name: keep only its latest name and size.
-        if let Some(earlier) = identity.and_then(|identity| by_identity.insert(identity, path.clone())) {
-            files.remove(&earlier);
-        }
-        files.insert(path, bytes);
-    }
-    TreeSample { files }
+/// One walk under `root`, each file's bytes counted once where the platform tells files apart.
+fn walk(root: &Path) -> DiskSnapshot {
+    let mut snapshot = DiskSnapshot::default();
+    visit(root, &mut snapshot, &mut BTreeSet::new());
+    snapshot
 }
-
-/// A file as the walk met it: its path, size and identity (where the platform has one).
-type Met = (PathBuf, u64, Option<(u64, u64)>);
-
-/// Every file under `root`, in the order the walk met them.
-fn visit(root: &Path, into: &mut Vec<Met>) {
+fn visit(root: &Path, into: &mut DiskSnapshot, seen: &mut BTreeSet<(u64, u64)>) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.filter_map(Result::ok) {
         // A file removed or renamed since the listing has no metadata left under this name.
         match entry.metadata() {
-            Ok(metadata) if metadata.is_dir() => visit(&entry.path(), into),
-            Ok(metadata) => into.push((entry.path(), metadata.len(), identity(&metadata))),
+            Ok(metadata) if metadata.is_dir() => visit(&entry.path(), into, seen),
+            Ok(metadata) => {
+                into.files.insert(entry.path(), metadata.len());
+                if crate::common::disk_identity(&metadata).is_none_or(|id| seen.insert(id)) {
+                    into.bytes = into.bytes.saturating_add(metadata.len());
+                }
+            }
             Err(_) => {}
         }
     }
-}
-#[cfg(unix)]
-fn identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    Some((metadata.dev(), metadata.ino()))
-}
-#[cfg(not(unix))]
-fn identity(_: &std::fs::Metadata) -> Option<(u64, u64)> {
-    None
-}
-
-/// The same file under two names counts once: a hard link stands in for a rename caught halfway
-/// through a walk, which the naive sum counted twice.
-#[cfg(unix)]
-#[test]
-fn a_file_met_under_two_names_counts_once() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("a")).unwrap();
-    std::fs::create_dir(dir.path().join("b")).unwrap();
-    std::fs::write(dir.path().join("a/journal"), vec![0; 5000]).unwrap();
-    std::fs::hard_link(dir.path().join("a/journal"), dir.path().join("b/journal")).unwrap();
-    std::fs::write(dir.path().join("other"), vec![0; 300]).unwrap();
-    let sample = sample(dir.path());
-    assert_eq!(sample.total(), 5300);
-    assert_eq!(sample.files.len(), 2);
 }
 
 /// A file renamed between folders over and over while sampling never counts twice. The naive
@@ -141,7 +105,7 @@ fn a_file_renamed_during_the_walks_never_counts_twice() {
                 from = to;
             }
         });
-        let peak = (0..2000).map(|_| sample(dir.path()).total()).max().unwrap();
+        let peak = (0..2000).map(|_| sample(dir.path()).bytes).max().unwrap();
         done.store(true, Ordering::Release);
         mover.join().unwrap();
         assert!(peak <= 4096, "a sample counted the one 4096-byte file as {peak} bytes");
@@ -151,7 +115,10 @@ fn a_file_renamed_during_the_walks_never_counts_twice() {
 /// Elsewhere a second walk drops only the names a rename made the first walk count twice.
 #[test]
 fn a_second_walk_drops_only_a_name_a_rename_counted_twice() {
-    let reading = |files: &[(&str, u64)]| TreeSample { files: files.iter().map(|(name, bytes)| (PathBuf::from(name), *bytes)).collect() };
+    let reading = |files: &[(&str, u64)]| DiskSnapshot {
+        files: files.iter().map(|(name, bytes)| (PathBuf::from(name), *bytes)).collect(),
+        bytes: files.iter().map(|(_, bytes)| bytes).sum(),
+    };
     // The temporary read before its rename, the journal after it: both at the new size, and the
     // next walk meets only the journal at that size. The temporary is the double count.
     let first = reading(&[(".journal.1.craft_tmp", 600), ("journal", 600), ("project", 50)]);

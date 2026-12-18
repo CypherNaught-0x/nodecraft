@@ -210,9 +210,20 @@ fn session_usage(session: &Session) -> u64 {
     session.assets().context().storage_usage().unwrap().verified
 }
 
-/// The bytes of every file under `root`, each counted once (#1172).
+/// Sums the sizes of every file under `root`, each file once even when the walk meets it under
+/// two names (renamed mid-walk, or hard-linked): see `crate::disk_samples1172`.
 fn tree_bytes(root: &Path) -> u64 {
-    crate::disk_samples1172::sample(root).total()
+    crate::disk_samples1172::sample(root).bytes
+}
+/// A file met under two names (a rename mid-walk, a hard link) counts once (#367).
+#[cfg(unix)]
+#[test]
+fn the_sampler_counts_a_file_under_two_names_once() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), vec![3u8; 1000]).unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    std::fs::hard_link(dir.path().join("a"), dir.path().join("sub").join("b")).unwrap();
+    assert_eq!(tree_bytes(dir.path()), 1000);
 }
 /// The peak growth of every file under `root` while `work` runs, sampled on another thread.
 fn peak_growth(root: &Path, work: impl FnOnce()) -> u64 {

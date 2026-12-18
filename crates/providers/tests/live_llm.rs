@@ -3,7 +3,8 @@
 //! (likewise `NODECRAFT_LIVE_ANTHROPIC=1 ANTHROPIC_API_KEY=…`, `NODECRAFT_LIVE_OLLAMA=1`,
 //! `NODECRAFT_LIVE_BEDROCK=1 BEDROCK_API_KEY=… BEDROCK_REGION=…` (and `_BEDROCK_CONVERSE` for
 //! the native Converse API with the same variables), and `NODECRAFT_LIVE_DEEPSEEK`,
-//! `_MISTRAL`, `_GROQ`, `_XAI` with `<PROVIDER>_API_KEY`).
+//! `_MISTRAL`, `_GROQ`, `_XAI` with `<PROVIDER>_API_KEY`, and `NODECRAFT_LIVE_VERTEX=1
+//! GOOGLE_CLOUD_KEY_FILE=…` with the `google-gemini-llm` feature).
 
 #![cfg(all(feature = "http", feature = "llm", not(target_arch = "wasm32")))]
 
@@ -230,4 +231,48 @@ async fn live_groq() {
 #[tokio::test(flavor = "current_thread")]
 async fn live_xai() {
     live_vendor("XAI", Endpoint::xai, "grok-4.3").await;
+}
+
+/// `NODECRAFT_LIVE_VERTEX=1 GOOGLE_CLOUD_KEY_FILE=/path/to/key.json cargo test -p
+/// nodecraft-providers --features google-gemini-llm --test live_llm live_vertex1151`: Gemini chat
+/// on Vertex AI (#1151) as a service account, on the global endpoint unless
+/// `GOOGLE_CLOUD_LOCATION` names a region: one short paid chat streamed and then whole, then a tool
+/// call answered in a second turn, so the call's thought signature goes back.
+/// `NODECRAFT_LIVE_VERTEX_MODEL` picks the model. The key file is read only from this test's own
+/// variable.
+#[cfg(feature = "google-gemini-llm")]
+#[tokio::test(flavor = "current_thread")]
+async fn live_vertex1151() {
+    use nodecraft_providers::llm::{Part, Role};
+    if !enabled("VERTEX") {
+        return;
+    }
+    let path = std::env::var("GOOGLE_CLOUD_KEY_FILE").expect("the path of a service-account key file");
+    let secret = nodecraft_providers::google_cloud::compact(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let location = std::env::var("GOOGLE_CLOUD_LOCATION").unwrap_or_else(|_| "global".into());
+    let http = Arc::new(ReqwestHttp::new().unwrap());
+    let client = LlmClient::vertex(&secret, &location, http, nodecraft_providers::google_cloud::system_clock()).unwrap();
+    let model = std::env::var("NODECRAFT_LIVE_VERTEX_MODEL").unwrap_or_else(|_| "gemini-3.8-flash".into());
+    let request = ChatRequest { max_tokens: Some(1024), ..ask(&model) };
+    let mut pieces = String::new();
+    let streamed = client.chat_stream(&request, &mut |p| pieces.push_str(p)).await.unwrap();
+    assert!(streamed.text.to_lowercase().contains("pong"), "{streamed:?}");
+    assert_eq!(pieces, streamed.text);
+    let whole = client.chat(&request).await.unwrap();
+    assert!(!whole.text.trim().is_empty(), "{whole:?}");
+    let tool = nodecraft_providers::llm::Tool {
+        name: "get_weather".into(),
+        description: "The current weather in a city".into(),
+        input_schema: serde_json::json!({"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}),
+        strict: false,
+    };
+    let mut request =
+        ChatRequest { messages: vec![Message::user("Use the get_weather tool for Oslo.")], tools: vec![tool], max_tokens: Some(1024), ..ask(&model) };
+    let called = client.chat_stream(&request, &mut |_| {}).await.unwrap();
+    let results: Vec<Part> = called.tool_calls().map(|c| Part::ToolResult { id: c.id.to_owned(), content: "rain, 8 C".into(), is_error: false }).collect();
+    assert!(called.tool_calls().any(|c| c.name == "get_weather"), "{called:?}");
+    request.messages.push(called.message.clone());
+    request.messages.push(Message { role: Role::User, parts: results });
+    let answered = client.chat(&request).await.unwrap();
+    assert!(!answered.text.trim().is_empty(), "{answered:?}");
 }

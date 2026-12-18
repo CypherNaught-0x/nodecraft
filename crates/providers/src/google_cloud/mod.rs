@@ -4,6 +4,8 @@
 mod credential;
 #[cfg(feature = "google-gemini-images")]
 pub mod gemini_images;
+#[cfg(all(test, feature = "google-gemini-llm"))]
+mod gemini_llm_tests;
 #[cfg(test)]
 mod tests;
 mod token;

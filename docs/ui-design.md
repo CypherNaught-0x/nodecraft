@@ -224,6 +224,18 @@ without a resolved source explains what to connect before offering downstream no
 choices and wired-mode controls follow the resolved sources too; inserting a Router does not
 make an incompatible model available. These menus do not fetch additional parameter options.
 
+Pointer targets are at least 24 × 24 screen points (#1114, WCAG 2.5.8): a noodle's hit band is
+`noodle_hit` (12) either side of its line in screen points, whatever its painted width, and a card
+under the pointer wins over a noodle; stale, mask and "Can't check" badges and presence avatars hit
+in a `min_target` (24) square around their painted shape (`theme::at_least`; a badge grows down
+and sideways only, never into the card above it, `theme::badge_hit`), at any zoom, painted as before. Ports already reach 26 points. A card's controls (a row is `body_size +
+control_gap`, 19 world points) take clicks only while a row is at least `control_min_screen` (16)
+points on screen, that is at or above `card::edit_min_zoom` (about 84%). Zoomed out further, down
+to where the body hides (55%), they keep their look but are disabled: a click or drag on one goes
+to the card, so it selects or moves it, the wheel pans the canvas, and hovering the body says
+"Zoom in to edit, or use the inspector". The inspector edits the same parameters at full size at
+any zoom. See [the decision](decisions/2026-12-18-card-controls-editing-zoom.md).
+
 ## Level of detail and performance
 
 - **Frame budget (#65).** `cargo test -p nodecraft-ui-egui --release perf -- --ignored --nocapture`
@@ -702,6 +714,17 @@ that can't be read is explained in `danger` with **Repair**, which rebuilds the 
 saved files and says in the notice what it recovered and where the old index was kept. With more
 entries ticked than one request takes, the bulk buttons are disabled with the reason. In the browser My library lasts until the page is
 closed, and says so ([decision](decisions/2026-11-03-library-url-import-and-global-library.md)).
+
+## First run and the empty canvas
+
+An empty canvas shows a quiet panel in its middle (#1119): **Double-click anywhere to add a node**
+with an **Add a node** button that opens the quick-add palette there, **Drop images, video or a
+folder here**, and **Open a Technique…**, which opens the Techniques panel. While the canvas holds
+only the sample Text card with nothing wired, a tip beside it says **Drag from + to connect to a
+model** until it is dismissed or something is wired. With no API key and no ComfyUI server set up,
+a generation card's submit tooltip and the run quote say so, and the quote offers **Open API keys**
+and **Open ComfyUI**. All of it is view state drawn by the shell: the CLI, MCP and control channel
+never see it, and a shared-room viewer who can't add nodes gets no prompt to.
 
 ## Interface size
 

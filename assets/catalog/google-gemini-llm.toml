@@ -1,0 +1,63 @@
+# Gemini chat on Google Cloud Vertex AI (#1151): `generateContent` through `providers::llm`
+# (Gemini dialect), signed in with a service account's key file (keychain account "google-cloud"),
+# in the account's own project and the `google_cloud_location` setting (`global` unless set).
+# Checked 2026-12-18:
+# https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-flash
+# Model id `gemini-3.8-flash`; input token limit 1,048,576, output token limit 65,536; reads text,
+# PNG, JPEG, WebP, HEIC and HEIF images, and PDFs; function calling and thinking supported.
+# Served on `global`, the `us` and `eu` multi-regions (whose hosts the adapter doesn't build),
+# northamerica-northeast1 and asia-northeast1.
+# Prices: https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing (Vertex
+# AI's pricing page under its new name), read 2026-12-18. Standard PayGo on the global endpoint:
+# 0.75 USD / M input and 3.75 USD / M output (thinking included) through 2026-12-31, then 1.50 and
+# 7.50 USD from 2027-01-01; regional endpoints carry a 10% premium. With the rate changing within
+# weeks and depending on the location setting, no single rate is assumed: ByUsage, which requires
+# explicit unknown-price admission. Thinking counts as output and toward max_tokens.
+[[model]]
+id = "google-gemini-llm.3.8-flash"
+provider = "google-gemini-llm"
+provider_model = "gemini-3.8-flash"
+label = "Gemini 3.8 Flash (Vertex AI)"
+description = "Fast text reasoning with Gemini Flash in your Google Cloud project. Usage pricing through Vertex AI."
+latency_s = 15
+quality = 4
+pricing = { type = "by_usage", currency = "USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+reads = { context_tokens = 1048576, max_output_tokens = 65536 }
+
+# Reads up to 16 images with the prompt (the adapter's MAX_IMAGES cap): PNG, JPEG or WebP. Gemini
+# reads no GIF; one is refused before anything is sent. Images are billed as input tokens.
+[[model.modes]]
+id = "image-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }, { role = "image", modality = "image", min = 1, max = 16 }]
+reads = { context_tokens = 1048576, max_output_tokens = 65536 }
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Requested completion limit. Thinking uses part of the output allowance."
+control = { type = "unsigned", min = "1", max = "65536" }
+default = { type = "unsigned", value = "4096" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "google-gemini-llm.3.8-flash"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Requested completion limit. Thinking uses part of the output allowance."
+control = { type = "unsigned", min = "1", max = "65536" }
+default = { type = "unsigned", value = "4096" }
