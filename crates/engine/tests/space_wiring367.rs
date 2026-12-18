@@ -210,17 +210,33 @@ fn session_usage(session: &Session) -> u64 {
     session.assets().context().storage_usage().unwrap().verified
 }
 
-/// Sums the sizes of every file under `root`.
+/// Sums the sizes of every file under `root`, each file once even when the walk meets it under
+/// two names (renamed mid-walk, or hard-linked): see `common::disk_identity`.
 fn tree_bytes(root: &Path) -> u64 {
+    let mut seen = std::collections::BTreeSet::new();
+    walk_bytes(root, &mut seen)
+}
+fn walk_bytes(root: &Path, seen: &mut std::collections::BTreeSet<(u64, u64)>) -> u64 {
     let Ok(entries) = std::fs::read_dir(root) else { return 0 };
-    entries
-        .filter_map(Result::ok)
-        .map(|entry| match entry.metadata() {
-            Ok(metadata) if metadata.is_dir() => tree_bytes(&entry.path()),
-            Ok(metadata) => metadata.len(),
-            Err(_) => 0,
-        })
-        .sum()
+    let mut bytes = 0u64;
+    for entry in entries.filter_map(Result::ok) {
+        match entry.metadata() {
+            Ok(metadata) if metadata.is_dir() => bytes = bytes.saturating_add(walk_bytes(&entry.path(), seen)),
+            Ok(metadata) if crate::common::disk_identity(&metadata).is_none_or(|id| seen.insert(id)) => bytes = bytes.saturating_add(metadata.len()),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    bytes
+}
+/// A file met under two names (a rename mid-walk, a hard link) counts once (#367).
+#[cfg(unix)]
+#[test]
+fn the_sampler_counts_a_file_under_two_names_once() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), vec![3u8; 1000]).unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    std::fs::hard_link(dir.path().join("a"), dir.path().join("sub").join("b")).unwrap();
+    assert_eq!(tree_bytes(dir.path()), 1000);
 }
 /// The peak growth of every file under `root` while `work` runs, sampled on another thread.
 fn peak_growth(root: &Path, work: impl FnOnce()) -> u64 {
