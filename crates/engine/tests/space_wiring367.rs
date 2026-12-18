@@ -220,7 +220,7 @@ fn walk_bytes(root: &Path, seen: &mut std::collections::BTreeSet<(u64, u64)>) ->
     let Ok(entries) = std::fs::read_dir(root) else { return 0 };
     let mut bytes = 0u64;
     for entry in entries.filter_map(Result::ok) {
-        match entry.metadata() {
+        match crate::common::live_metadata(&entry) {
             Ok(metadata) if metadata.is_dir() => bytes = bytes.saturating_add(walk_bytes(&entry.path(), seen)),
             Ok(metadata) if crate::common::disk_identity(&metadata).is_none_or(|id| seen.insert(id)) => bytes = bytes.saturating_add(metadata.len()),
             Ok(_) | Err(_) => {}
