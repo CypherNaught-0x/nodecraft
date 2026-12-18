@@ -73,6 +73,9 @@ google-veo = ["google-cloud"]
 google-tts = ["google-cloud"]
 # Gemini image models on Google Cloud: one synchronous generateContent request each.
 google-gemini-images = ["google-cloud"]
+# Gemini chat on Google Cloud Vertex AI (#1151): `generateContent` through rig-core's Gemini wire
+# over our own transport, signed in with the same service account.
+google-gemini-llm = ["llm", "google-cloud"]
 # Opt-in deterministic testing tools; never enabled by adapter defaults.
 testkit = ["dep:blake3"]
 
