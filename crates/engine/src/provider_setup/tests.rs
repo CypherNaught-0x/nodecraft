@@ -84,6 +84,7 @@ fn without_keys_or_a_server_every_paid_adapter_says_what_to_do_and_nothing_is_se
     assert_eq!(setup.readiness("google-veo"), Some(&Readiness::NeedsKey { account: "google-cloud".into() }));
     assert_eq!(setup.readiness("google-tts"), Some(&Readiness::NeedsKey { account: "google-cloud".into() }));
     assert_eq!(setup.readiness("google-gemini-images"), Some(&Readiness::NeedsKey { account: "google-cloud".into() }));
+    assert_eq!(setup.readiness("google-gemini-llm"), Some(&Readiness::NeedsKey { account: "google-cloud".into() }));
     assert_eq!(setup.readiness("fal"), Some(&Readiness::NeedsKey { account: "fal".into() }));
     assert_eq!(setup.readiness("tripo"), Some(&Readiness::NeedsKey { account: "tripo".into() }));
     assert_eq!(setup.readiness("meshy"), Some(&Readiness::NeedsKey { account: "meshy".into() }));
@@ -176,6 +177,7 @@ fn with_keys_and_a_server_every_adapter_is_built_bound_and_selectable() {
         "google-veo",
         "google-tts",
         "google-gemini-images",
+        "google-gemini-llm",
         "fal",
         "tripo",
         "meshy",
@@ -365,6 +367,37 @@ fn bedrock_uses_its_own_keychain_account_region_and_catalog_model() {
     assert!(!format!("{:?}", requests[0]).contains(KEY));
 }
 
+/// Gemini chat on Vertex AI (#1151) runs as the stored Google Cloud service account, on the
+/// global endpoint unless a location is set; a bad location refuses it before the key is read.
+#[test]
+fn google_gemini_llm_uses_the_service_account_and_the_set_location() {
+    let keys = MemoryStore::default();
+    let http = Arc::new(Wire::default());
+    assert_eq!(key_account("google-gemini-llm"), Some("google-cloud"));
+    for location in ["us", "eu", "US-CENTRAL1", "us-central1.evil.example", "us-central1/../x"] {
+        let settings = ProviderSettings { google_cloud_location: Some(location.into()), ..Default::default() };
+        let Err(Readiness::NotSetUp(why)) = make("google-gemini-llm", &env(&keys, &http, &settings)) else { panic!("{location} must refuse") };
+        assert_eq!(
+            why, "set google_cloud_location to global, or to a Google Cloud region that serves the model, such as northamerica-northeast1",
+            "never echoes the value"
+        );
+    }
+    for location in [None, Some(""), Some(" global "), Some("us-central1")] {
+        let settings = ProviderSettings { google_cloud_location: location.map(Into::into), ..Default::default() };
+        assert_eq!(
+            make("google-gemini-llm", &env(&keys, &http, &settings)).err(),
+            Some(Readiness::NeedsKey { account: "google-cloud".into() }),
+            "{location:?}"
+        );
+    }
+    keys.set(&Account::new("google-cloud").unwrap(), &Secret::new(SERVICE_ACCOUNT).unwrap()).unwrap();
+    let settings = ProviderSettings { google_cloud_location: Some("europe-west4".into()), ..Default::default() };
+    let provider = make("google-gemini-llm", &env(&keys, &http, &settings)).unwrap();
+    assert_eq!(provider.id(), "google-gemini-llm");
+    assert!(!provider.retry_ambiguous_submit(), "a lost chat reply may already be billed");
+    assert_eq!(http.0.load(Ordering::SeqCst), 0, "building signs nothing in and sends nothing");
+}
+
 /// With no Bedrock API key, stored AWS access keys sign the same route with SigV4 (#1163). The
 /// credentials are AWS's published examples, never real ones.
 #[test]
@@ -451,7 +484,7 @@ fn a_damaged_google_cloud_key_fails_every_google_cloud_adapter_without_quoting_i
     let settings = ProviderSettings::default();
     let env = env(&keys, &http, &settings);
     let setup = build(&catalog, |adapter| make(adapter, &env));
-    for adapter in ["google-veo", "google-tts", "google-gemini-images"] {
+    for adapter in ["google-veo", "google-tts", "google-gemini-images", "google-gemini-llm"] {
         let Some(Readiness::Failed(why)) = setup.readiness(adapter) else { panic!("{adapter}: {:?}", setup.readiness(adapter)) };
         assert!(why.contains("paste the service-account key file again") && !why.contains("zzz"), "{adapter}: {why}");
     }

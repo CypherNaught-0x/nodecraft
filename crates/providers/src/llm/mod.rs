@@ -5,11 +5,13 @@
 //!   and LiteLLM (which also reports per-request spend);
 //! - [`Dialect::Anthropic`]: the Anthropic Messages API;
 //! - [`Dialect::Converse`]: Amazon Bedrock's native Converse API (#1150);
-//! - [`Dialect::Cohere`]: Cohere's native chat API (#1152).
+//! - [`Dialect::Cohere`]: Cohere's native chat API (#1152);
+//! - [`Dialect::Gemini`]: Google's `generateContent`, on Vertex AI (#1151).
 //!
-//! The first two are spoken through `rig-core`'s wires over our own transport (#1122): `rig_chat`
-//! sends, `openai` and `anthropic` turn requests, replies and errors to and from the crate's
-//! terms. The crate has no Bedrock provider, so `converse` speaks Converse over [`Http`] itself.
+//! All but Converse are spoken through `rig-core`'s wires over our own transport (#1122):
+//! `rig_chat` sends, `openai`, `anthropic`, `cohere` and `gemini` turn requests, replies and errors
+//! to and from the crate's terms. The crate has no Bedrock provider, so `converse` speaks Converse over
+//! [`Http`] itself. Vertex AI's service-account token comes from a [`vertex::TokenSource`].
 //!
 //! [`LlmClient`] sends a [`ChatRequest`] (a conversation of text, images, tool calls and tool
 //! results, plus the tools the model may call) and returns a [`ChatResponse`], either whole or
@@ -27,6 +29,7 @@ mod cohere_tests;
 mod converse;
 #[cfg(test)]
 mod custom_base_tests;
+mod gemini;
 mod keyed;
 #[cfg(test)]
 mod keyed_tests;
@@ -38,6 +41,7 @@ mod stream_tests;
 mod turns_tests;
 #[cfg(test)]
 mod vendors_tests;
+mod vertex;
 
 pub use anthropic::DEFAULT_MODEL as ANTHROPIC_DEFAULT_MODEL;
 pub use azure::validate_azure_deployment;
@@ -45,6 +49,7 @@ pub use bedrock::{
     BEDROCK, BEDROCK_AWS_ACCESS_KEY_ID, BEDROCK_AWS_EXPIRATION, BEDROCK_AWS_SECRET_ACCESS_KEY, BEDROCK_AWS_SESSION_TOKEN, BedrockAuth, validate_bedrock_region,
 };
 pub use converse::{CONVERSE_MAX_DOCUMENT_BYTES, CONVERSE_MAX_IMAGE_BYTES};
+pub use vertex::{GOOGLE_GEMINI_LLM, VERTEX_DEFAULT_LOCATION, validate_vertex_location};
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -120,6 +125,8 @@ pub enum Dialect {
     Converse,
     /// Cohere's native chat API (`/v2/chat`).
     Cohere,
+    /// Google's Gemini `generateContent` on Vertex AI, signed in with a service account.
+    Gemini,
 }
 
 /// Where to send chat requests.
@@ -413,6 +420,11 @@ impl ChatRequest {
         if let Some((mime, _)) = images.iter().find(|(m, _)| !IMAGE_TYPES.contains(&m.as_str())) {
             return bad(format!("{mime} images can't be sent to chat models; use PNG, JPEG, GIF or WebP"));
         }
+        if dialect == Dialect::Gemini
+            && let Some((mime, _)) = images.iter().find(|(m, _)| !gemini::IMAGE_TYPES.contains(&m.as_str()))
+        {
+            return bad(format!("Gemini doesn't read {mime} images; use PNG, JPEG or WebP"));
+        }
         if dialect == Dialect::Anthropic
             && let Some((_, n)) = images.iter().find(|(_, n)| *n > ANTHROPIC_MAX_IMAGE_BYTES)
         {
@@ -542,6 +554,8 @@ pub struct LlmClient {
     http: Arc<dyn Http>,
     /// The endpoint's base URL was set by the person (#960), not the provider's own API.
     custom: bool,
+    /// Where a signed-in endpoint's bearer tokens come from (Vertex AI's service account).
+    tokens: Option<Arc<dyn vertex::TokenSource>>,
 }
 
 impl std::fmt::Debug for LlmClient {
@@ -552,7 +566,14 @@ impl std::fmt::Debug for LlmClient {
 
 impl LlmClient {
     pub fn new(endpoint: Endpoint, http: Arc<dyn Http>) -> Self {
-        Self { endpoint, http, custom: false }
+        Self { endpoint, http, custom: false, tokens: None }
+    }
+
+    /// The same client, its requests carrying tokens from `tokens`.
+    #[cfg(any(test, feature = "google-gemini-llm"))]
+    pub(crate) fn with_tokens(mut self, tokens: Arc<dyn vertex::TokenSource>) -> Self {
+        self.tokens = Some(tokens);
+        self
     }
 
     /// `endpoint` (with its id, dialect and key) served from `base` instead of its own API (#960),
@@ -561,7 +582,7 @@ impl LlmClient {
     /// again, and a spend header it sends is not trusted.
     pub fn with_base_url(mut endpoint: Endpoint, base: &crate::base_url::BaseUrl, http: Arc<dyn Http>) -> Self {
         endpoint.base_url = base.as_str().to_owned();
-        Self { endpoint, http, custom: true }
+        Self { endpoint, http, custom: true, tokens: None }
     }
 
     /// The spend a reply's headers report. Never read from a custom base URL: any server can
@@ -593,7 +614,7 @@ impl LlmClient {
     fn limits(&self, req: &ChatRequest, stream: bool) -> (usize, u64) {
         let sent_limit = match self.endpoint.dialect {
             Dialect::Anthropic => Some(req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS)),
-            Dialect::OpenAi | Dialect::Converse | Dialect::Cohere => req.max_tokens,
+            Dialect::OpenAi | Dialect::Converse | Dialect::Cohere | Dialect::Gemini => req.max_tokens,
         };
         if stream {
             let cap = match sent_limit {
@@ -612,7 +633,8 @@ impl LlmClient {
                 http = http.secret_header("Authorization", format!("Bearer {}", key.expose()))
             }
             (Dialect::Anthropic, Some(key)) => http = http.secret_header("x-api-key", key.expose()),
-            (_, None) => {}
+            // Vertex AI's token is added per request, from its token source.
+            (Dialect::Gemini, Some(_)) | (_, None) => {}
         }
         if self.endpoint.dialect == Dialect::Anthropic {
             http = http.header("anthropic-version", anthropic::VERSION);
@@ -659,6 +681,7 @@ impl LlmClient {
             Dialect::Anthropic => self.anthropic_chat(req, on_text, context).await,
             Dialect::Converse => self.converse_chat(req, on_text, context).await,
             Dialect::Cohere => self.cohere_chat(req, on_text, context).await,
+            Dialect::Gemini => self.gemini_chat(req, on_text, context).await,
         }
     }
 
@@ -667,6 +690,9 @@ impl LlmClient {
         if self.endpoint.dialect == Dialect::Converse {
             // Bedrock lists models on its control-plane host, not on `bedrock-runtime`.
             return Err(ProviderError::new(ErrorKind::UnsupportedInput, "Bedrock's runtime has no model list; pick a model from the catalog"));
+        }
+        if self.endpoint.dialect == Dialect::Gemini {
+            return Err(ProviderError::new(ErrorKind::UnsupportedInput, "Vertex AI chat lists no models here; pick a model from the catalog"));
         }
         let mut ids = Vec::new();
         let mut after: Option<String> = None;
@@ -718,6 +744,7 @@ impl LlmClient {
             Dialect::Anthropic => anthropic::error(response.status, &response.body),
             Dialect::Converse => converse::error(response.status, &response.headers, &response.body),
             Dialect::Cohere => cohere::error(response.status, &response.body),
+            Dialect::Gemini => gemini::error(response.status, &response.body),
         };
         e.retry_after_ms = retry_after(response.header("retry-after"));
         Err(e)
