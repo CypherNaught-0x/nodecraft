@@ -113,6 +113,18 @@ parameters are untouched, and a text card's prompt is never hidden because there
 Tests in `theme.rs` keep body text ≥ 7:1 against cards, labels ≥ 4.5:1 against the canvas, and the
 selected border more visible than the resting one, in both themes.
 
+Control states (#1112):
+
+| State | egui widgets | Painted controls (badges, submit arrow, thumbnails, noodles) |
+|---|---|---|
+| Rest | `control_fill`, a 1-point `control_stroke` outline (≥ 3:1 against `panel_fill`); hovered and pressed drop the outline so selectable rows keep a clean edge | their own colour |
+| Hovered | `control_fill_hover` | `theme::State::Hovered.tint`: lifted toward the text colour; thumbnails take `card_stroke_hover`; a noodle is drawn `wire_width_hover` (3) wide and brighter, with a pointing cursor, within its hit band |
+| Pressed | `control_fill_pressed` | lifted further; the submit arrow's accent moves toward the text colour |
+| Open (menu) | `control_fill_hover` | — |
+
+Quiet buttons (the top bar, menus, selectable rows) stay frameless at rest by asking for it
+(`frame_when_inactive(false)`, egui's menu style) rather than being the default.
+
 ## Canvas interaction
 
 | Input | Effect |
@@ -881,6 +893,31 @@ The dialogs migrated in #1116 consume their Escape (each test checks the canvas 
 survives it); the remaining top-bar panels still close only by their button, since several canvas
 handlers read Escape without consuming it.
 
+### Notices
+
+A notice says what just happened (#1110). It has one of four kinds, and colour is never its only
+cue: each kind has its own icon and a coloured edge `notice_edge` wide.
+
+| Kind | Icon | Edge | Stays | Screen reader (AccessKit live region) |
+|---|---|---|---|---|
+| Information | `Info` | `text_muted` | 6 s while visible | polite |
+| Success | `Success` | `accent` | 6 s while visible | polite |
+| Warning | `Warning` | `stale` | 6 s while visible | polite |
+| Error | `Error` | `danger` | until dismissed | assertive |
+
+Up to three show at once, newest on top, in the bottom-left notice area (above the staleness
+check and the hidden-draft reminder). A timed notice's clock waits while the pointer is over it
+or one of its buttons has focus. Every notice has a close button (AccessKit "Dismiss notice";
+Escape dismisses the focused one) and may carry one command button, which runs its command by id
+as the palette would (a staleness check that lost its context offers **Check again**). The same
+message again moves to the top instead of showing twice. Notices are view state.
+
+In code, `NodeCraftApp::notice` stays the latest message; `self.notice = self.notices.error(…)`
+(or `success`, `warning`, `notify(kind, …)`, `with_action`) queues a typed notice and keeps the
+slot in step. A slot change made any other way shows as information that follows the slot until
+it changes. An error that belongs to one control (a card's parameter) is not a notice: it uses
+`feedback::inline_error`, the `Error` icon beside the message in `danger`.
+
 ## Saving results
 
 Generated media previews and their card menus offer **Save as…** and **Save to folder…**
@@ -934,6 +971,11 @@ them and one attribution row per file. See the [choice and comparison](decisions
 | `More` | `dots.svg` | application menu overflow |
 | `Apps` | `apps.svg` | Open as app |
 | `Cloud` | `cloud.svg` | browser Providers |
+| `Info` | `info-circle.svg` | information notice |
+| `Success` | `circle-check.svg` | success notice |
+| `Warning` | `alert-triangle.svg` | warning notice |
+| `Error` | `alert-circle.svg` | error notice, inline control error |
+| `Close` | `x.svg` | a notice's dismiss button |
 | `File` | `file.svg` | the top bar's File entry |
 | `Tag` | `tag.svg` | the top bar's Tag filter entry |
 

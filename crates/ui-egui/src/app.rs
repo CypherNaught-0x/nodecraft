@@ -399,6 +399,7 @@ mod mesh_saved;
 mod metrics;
 mod models;
 mod navigation;
+mod notices;
 mod option_fetch;
 mod order;
 #[cfg(not(target_arch = "wasm32"))]
@@ -501,6 +502,8 @@ pub struct NodeCraftApp {
     web_recovery: Option<web_journal::WebRecovery>,
     pub viewport: Rect,
     pub notice: Option<String>,
+    /// What the canvas shows for `notice` and the typed notices beside it (#1110); view state.
+    notices: notices::Notices,
     stale_snapshot: Option<stale::StaleSnapshot>,
     /// Which cards show a stale badge, as of a revision (#211).
     stale_badges: Option<stale_badges::StaleBadges>,
@@ -1257,6 +1260,7 @@ impl NodeCraftApp {
             web_recovery: None,
             viewport: Rect::NOTHING,
             notice: None,
+            notices: notices::Notices::default(),
             stale_snapshot: None,
             stale_badges: None,
             mask_badges: None,
@@ -1562,7 +1566,7 @@ impl NodeCraftApp {
                 Ok(()) => self.notice = None,
                 Err(error) => {
                     self.bulk.failed(error.message.clone());
-                    self.notice = Some(error.message);
+                    self.notice = self.notices.error(error.message);
                 }
             }
         }
@@ -1649,7 +1653,7 @@ impl NodeCraftApp {
             };
             if let Some(command) = command {
                 if let Err(error) = self.session.dispatch(command, &json!({})) {
-                    self.notice = Some(error.message);
+                    self.notice = self.notices.error(error.message);
                 } else {
                     self.notice = None;
                     // Invalid drafts remain view state across unrelated undo/redo.
@@ -1698,7 +1702,7 @@ impl NodeCraftApp {
                 )
             });
             if overlays && let Err(error) = self.dispatch_navigation(ui.ctx(), "canvas.prompt_overlays_toggle", &json!({})) {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
             }
             if delete && let Some(canvas) = self.session.document().canvases().get(&self.canvas) {
                 // Drop ids an undo or canvas switch removed, so they don't fail the delete.
@@ -1752,7 +1756,7 @@ impl NodeCraftApp {
             });
             if copy || cut || duplicate {
                 match self.selection_payload() {
-                    Err(error) => self.notice = Some(error.message),
+                    Err(error) => self.notice = self.notices.error(error.message),
                     Ok(None) => {}
                     Ok(Some(payload)) => {
                         if duplicate {
@@ -2423,7 +2427,7 @@ impl NodeCraftApp {
                         match wire_rules::begin(canvas, self.session.kinds(), &self.input_ports, node, *side, port) {
                             Ok(proposed) => self.wiring = proposed,
                             Err(message) => {
-                                self.notice = Some(message);
+                                self.notice = self.notices.error(message);
                                 self.wiring = None;
                             }
                         }
@@ -2504,6 +2508,25 @@ impl NodeCraftApp {
                 ui.ctx().tessellation_options(|options| metrics::visibility::Visibility::new(clip, pixels_per_point, options))
             });
             let mut visible_edges = if matches!(visibility, Some(None)) { None } else { Some(0usize) };
+            // The noodle under the pointer, within its hit band, is drawn wider and brighter with
+            // a pointing cursor (#1112), so it reads as something to click.
+            let hovered_edge = (!overlay_blocks
+                && !file_owns_input
+                && !file_menu_owns_input
+                && background.hovered()
+                && !background.dragged()
+                && self.wiring.is_none())
+            .then(|| ui.input(|i| i.pointer.hover_pos()))
+            .flatten()
+            .and_then(|p| {
+                let world = self.view.to_world(viewport.min, p);
+                let reach = NOODLE_HIT / self.view.zoom;
+                curves.iter().map(|(id, curve, _)| (*id, noodle::distance(curve, world))).filter(|(_, d)| *d <= reach).min_by(|a, b| a.1.total_cmp(&b.1))
+            })
+            .map(|(id, _)| id);
+            if hovered_edge.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
             for (id, curve, modality) in &curves {
                 // The curve lies inside its control points' hull; skip ones entirely off screen.
                 if Some(*id) == moving || !Rect::from_points(curve).intersects(visible) {
@@ -2522,13 +2545,16 @@ impl NodeCraftApp {
                         egui::Stroke::new(t.wire_width_selected + t.wire_halo, t.card_stroke_selected),
                     ));
                 }
-                let width = if self.selection.contains_edge(*id) { t.wire_width_selected } else { t.wire_width };
-                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                    points,
-                    false,
-                    egui::Color32::TRANSPARENT,
-                    egui::Stroke::new(width, t.wire(*modality)),
-                ));
+                let hovered = hovered_edge == Some(*id);
+                let width = if self.selection.contains_edge(*id) {
+                    t.wire_width_selected
+                } else if hovered {
+                    t.wire_width_hover
+                } else {
+                    t.wire_width
+                };
+                let color = if hovered { theme::State::Hovered.tint(t.wire(*modality), t.card_stroke_selected) } else { t.wire(*modality) };
+                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(points, false, egui::Color32::TRANSPARENT, egui::Stroke::new(width, color)));
             }
             if visibility.is_some() {
                 self.frame_workload = Some(nodecraft_engine::perf::Workload {
@@ -2622,7 +2648,7 @@ impl NodeCraftApp {
         self.pdf_reader(ui.ctx());
         if let Some(action) = tag_action {
             if let Err(error) = self.apply_tag_action(action) {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
             }
             ui.ctx().request_repaint();
         }
@@ -2634,7 +2660,7 @@ impl NodeCraftApp {
         if let Some((id, server)) = comfy_server_request
             && let Err(error) = self.use_comfy_server(id, server)
         {
-            self.notice = Some(error.message);
+            self.notice = self.notices.error(error.message);
         }
         // Cards were painted before this frame's selection changes; show them without waiting for input.
         if let Some(node) = comfy_mapping_request {
@@ -2692,7 +2718,7 @@ impl NodeCraftApp {
         if let Some((command, params)) = wire_command {
             match self.session.dispatch(command, &params) {
                 Ok(_) => self.notice = None,
-                Err(error) => self.notice = Some(error.message),
+                Err(error) => self.notice = self.notices.error(error.message),
             }
         }
         if let Some((mode, owner)) = layout_mode {
@@ -2704,7 +2730,7 @@ impl NodeCraftApp {
         if let Some(id) = intents.iter().find_map(|(id, intent)| matches!(intent, Intent::Model).then_some(*id))
             && let Err(error) = self.open_model_picker(self.canvas, vec![id], self.session.revision())
         {
-            self.notice = Some(error.message);
+            self.notice = self.notices.error(error.message);
         }
         for (id, intent) in intents {
             // A model-opening click can make a text draft lose focus in this same pass.
@@ -2773,7 +2799,7 @@ impl NodeCraftApp {
                 // After this pass's edits above it, so a prompt submitted with Cmd+Enter is quoted.
                 Intent::Generate => {
                     if let Err(error) = self.request_generate(id) {
-                        self.notice = Some(error.message);
+                        self.notice = self.notices.error(error.message);
                     }
                     continue;
                 }
@@ -2801,13 +2827,13 @@ impl NodeCraftApp {
         if let Some(id) = refresh
             && let Err(error) = self.request_run(id, generate::RunKind::Refresh)
         {
-            self.notice = Some(error.message);
+            self.notice = self.notices.error(error.message);
         }
         if !ui.input(|i| i.pointer.primary_down())
             && let Some(drag) = self.drag.take()
             && let Err(error) = self.session.dispatch("node.move", &json!({"canvas":self.canvas,"id":drag.id,"pos":drag.pos,"gesture":drag.gesture}))
         {
-            self.notice = Some(error.message);
+            self.notice = self.notices.error(error.message);
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             self.marquee = None;
@@ -2845,10 +2871,10 @@ impl NodeCraftApp {
                     // The report is for reading elsewhere: put it on the clipboard.
                     Ok(report) => {
                         ui.ctx().copy_text(serde_json::to_string_pretty(&report).unwrap_or_default());
-                        self.notice = Some("Performance report copied to the clipboard.".into());
+                        self.notify(notices::NoticeKind::Success, "Performance report copied to the clipboard.");
                         palette::remember(ui.ctx(), &palette::Target::Command("perf.report"));
                     }
-                    Err(error) => self.notice = Some(error.message),
+                    Err(error) => self.notice = self.notices.error(error.message),
                 },
                 palette::Outcome::Chosen(palette::Target::Command(id)) => {
                     // A file command runs once its file is picked; choosing it opens the picker.
@@ -3095,7 +3121,7 @@ impl NodeCraftApp {
         if let Some(runs) = &mut self.runs
             && let Err(error) = runs.forget_adapters(&mut self.session)
         {
-            self.notice = Some(error.message);
+            self.notice = self.notices.error(error.message);
         }
     }
 
@@ -3205,7 +3231,7 @@ impl NodeCraftApp {
                 self.selection.clear();
                 self.fields.selected = None;
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
@@ -3250,7 +3276,7 @@ impl NodeCraftApp {
                 self.selection.clear();
                 self.notice = None;
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
     /// Paste copied nodes centred on `centre` (one undo step) and select them.
@@ -3267,7 +3293,7 @@ impl NodeCraftApp {
                 self.notice = None;
                 self.selection.replace(pasted);
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
@@ -3299,7 +3325,7 @@ impl NodeCraftApp {
                 let extracted = match self.session.preview_created_node("history.extract", &params, node) {
                     Ok(extracted) => extracted,
                     Err(error) => {
-                        self.notice = Some(error.message);
+                        self.notice = self.notices.error(error.message);
                         return None;
                     }
                 };
@@ -3367,7 +3393,7 @@ impl NodeCraftApp {
                         self.notice = None;
                         self.selection.only(id);
                     }
-                    Err(error) => self.notice = Some(error.message),
+                    Err(error) => self.notice = self.notices.error(error.message),
                 }
             }
             Err(message) => self.notice = Some(message),
@@ -3431,7 +3457,7 @@ impl NodeCraftApp {
         let size = match self.creation_size(kind, id, pos, None, t) {
             Ok(size) => size,
             Err(error) => {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
                 return;
             }
         };
@@ -3441,7 +3467,7 @@ impl NodeCraftApp {
                 self.notice = None;
                 self.selection.only(id);
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
@@ -3474,7 +3500,7 @@ impl NodeCraftApp {
             match current {
                 Ok(port_type) => port_type,
                 Err(error) => {
-                    self.notice = Some(error.message);
+                    self.notice = self.notices.error(error.message);
                     return;
                 }
             }
@@ -3490,7 +3516,7 @@ impl NodeCraftApp {
         let (size, anchor) = match self.creation_geometry(kind, id, pos, Some((menu.side, port_type)), t) {
             Ok(geometry) => geometry,
             Err(error) => {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
                 return;
             }
         };
@@ -3511,7 +3537,7 @@ impl NodeCraftApp {
                 self.notice = None;
                 self.selection.only(id);
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
@@ -3933,6 +3959,8 @@ mod empty_canvas1119_tests;
 mod focus1108_tests;
 #[cfg(test)]
 mod names1118_tests;
+#[cfg(test)]
+mod notices1110_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
