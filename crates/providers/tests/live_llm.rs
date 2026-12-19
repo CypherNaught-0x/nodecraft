@@ -3,7 +3,8 @@
 //! (likewise `NODECRAFT_LIVE_ANTHROPIC=1 ANTHROPIC_API_KEY=…`, `NODECRAFT_LIVE_OLLAMA=1`,
 //! `NODECRAFT_LIVE_BEDROCK=1 BEDROCK_API_KEY=… BEDROCK_REGION=…` (and `_BEDROCK_CONVERSE` for
 //! the native Converse API with the same variables), and `NODECRAFT_LIVE_DEEPSEEK`,
-//! `_MISTRAL`, `_GROQ`, `_XAI` with `<PROVIDER>_API_KEY`, and `NODECRAFT_LIVE_VERTEX=1
+//! `_MISTRAL`, `_GROQ`, `_XAI`, and (#1152) `_TOGETHER`, `_MOONSHOT`, `_ZAI`, `_MINIMAX`,
+//! `_PERPLEXITY`, `_HYPERBOLIC`, `_MIRA`, `_COHERE` with `<PROVIDER>_API_KEY`, and `NODECRAFT_LIVE_VERTEX=1
 //! GOOGLE_CLOUD_KEY_FILE=…` with the `google-gemini-llm` feature).
 
 #![cfg(all(feature = "http", feature = "llm", not(target_arch = "wasm32")))]
@@ -231,6 +232,48 @@ async fn live_groq() {
 #[tokio::test(flavor = "current_thread")]
 async fn live_xai() {
     live_vendor("XAI", Endpoint::xai, "grok-4.3").await;
+}
+
+// More key-only providers (#1152): `NODECRAFT_LIVE_<P>=1 <P>_API_KEY=…`, one short paid chat each.
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_together() {
+    live_vendor("TOGETHER", Endpoint::together, "zai-org/GLM-5.3-Flash").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_moonshot() {
+    live_vendor("MOONSHOT", Endpoint::moonshot, "kimi-k3.1-pro").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_zai() {
+    live_vendor("ZAI", Endpoint::zai, "glm-5.3-flash").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_minimax() {
+    live_vendor("MINIMAX", Endpoint::minimax, "MiniMax-M3.1-Flash").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_perplexity() {
+    live_vendor("PERPLEXITY", Endpoint::perplexity, "sonar").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_hyperbolic() {
+    live_vendor("HYPERBOLIC", Endpoint::hyperbolic, "deepseek-v4.1-flash").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_mira() {
+    live_vendor("MIRA", Endpoint::mira, "openai/gpt-4o-mini").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_cohere() {
+    live_vendor("COHERE", Endpoint::cohere, "command-r-08-2024").await;
 }
 
 /// `NODECRAFT_LIVE_VERTEX=1 GOOGLE_CLOUD_KEY_FILE=/path/to/key.json cargo test -p

@@ -1,0 +1,98 @@
+# Cohere's native chat API (`POST https://api.cohere.com/v2/chat`; `providers::llm`, rig's Cohere chat
+# wire), #1152. Text only for now. Replies settle on `usage.billed_units`, what Cohere charges for.
+# Prices: https://cohere.com/pricing (read 2026-12-18; the model cards' Input and Output rows). Model ids and
+# limits: https://docs.cohere.com/docs/models (read 2026-12-18).
+
+# command-a-plus-05-2026 (Command A+): context 128k; max output 64k. No price: the pricing page's
+# Command A+ card lists it as free to download and states no per-token API rate, and the models and
+# pricing docs give none either (read 2026-12-18). It also reasons by default, and
+# https://docs.cohere.com/reference/chat doesn't say that `max_tokens` caps reasoning. Runs are
+# admitted as of unknown price and need an explicit unpriced-jobs allowance; the spend is unknown.
+[[model]]
+id = "cohere.command-a-plus"
+provider = "cohere"
+provider_model = "command-a-plus-05-2026"
+label = "Command A+"
+description = "Cohere's agentic Command A+ for text reasoning and tool use. Unknown price: needs an unpriced-jobs allowance."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 15
+quality = 4
+pricing = { type = "by_usage", currency = "USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+reads = { context_tokens = 128000, max_output_tokens = 64000 }
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Requested completion limit. Reasoning may count against it, or come on top."
+control = { type = "unsigned", min = "1", max = "64000" }
+default = { type = "unsigned", value = "8192" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "cohere.command-a-plus"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Requested completion limit. Reasoning may count against it, or come on top."
+control = { type = "unsigned", min = "1", max = "64000" }
+default = { type = "unsigned", value = "8192" }
+
+# command-r-08-2024 (Command R): 0.15 USD / 1M input, 0.60 USD / 1M output; context 128k; max output 4k.
+# It doesn't reason: the quote is the output-token price per 1000 tokens counted on `max_tokens`, an
+# upper bound on the reply. Input tokens are billed on top and are NOT in the quote.
+[[model]]
+id = "cohere.command-r"
+provider = "cohere"
+provider_model = "command-r-08-2024"
+label = "Command R"
+description = "Cohere's Command R for text, retrieval-style answers and tool use. Token pricing."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 6
+quality = 3
+pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.0006 USD", count = "max_tokens" }
+# Charged at these per-1000-token rates once the reply reports its usage.
+usage = { input = "0.00015 USD", output = "0.0006 USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+reads = { context_tokens = 128000, max_output_tokens = 4000 }
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "4000" }
+default = { type = "unsigned", value = "4000" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "cohere.command-r"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "4000" }
+default = { type = "unsigned", value = "4000" }

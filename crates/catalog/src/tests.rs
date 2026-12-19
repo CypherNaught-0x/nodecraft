@@ -175,6 +175,48 @@ fn builtin_prices_preserve_free_unknown_and_documented_estimates() {
                 capped.insert("max_tokens".into(), Value::Unsigned(Unsigned(thousands * 1000)));
                 assert_eq!(model.quote(&capped).unwrap(), Some(Money::new(Currency::USD, per_thousand * thousands)), "{}", model.id);
             }
+        } else if ["together", "moonshot", "zai", "minimax", "perplexity", "hyperbolic", "mira", "cohere"].contains(&model.provider.as_str()) {
+            // More key-only chat providers (#1152), from the vendors' own pages, read 2026-12-18 (each
+            // catalog file cites its page). Micro-USD per 1000 input and output tokens: a quote on
+            // `max_tokens` where the vendor says it caps reasoning too, else usage pricing at the
+            // rates, else (no published price) an unknown price.
+            let (quoted, rates) = match model.id.as_str() {
+                "together.glm-5.3" => (true, Some((1_260, 3_960))),
+                "together.deepseek-v4.1-flash" | "hyperbolic.deepseek-v4.1-flash" => (true, Some((300, 1_200))),
+                "moonshot.kimi-k3.1-pro" => (true, Some((2_000, 10_000))),
+                "moonshot.kimi-k3" => (true, Some((3_000, 15_000))),
+                "zai.glm-5.3" => (false, Some((1_400, 4_400))),
+                "zai.glm-5.3-flash" => (false, Some((150, 500))),
+                "minimax.m4" => (true, Some((800, 3_100))),
+                "minimax.m3.1-flash" => (true, Some((150, 600))),
+                "hyperbolic.glm-5.3" => (true, Some((1_400, 4_400))),
+                "cohere.command-r" => (true, Some((150, 600))),
+                "perplexity.sonar" | "perplexity.sonar-pro" | "mira.gpt-4o-mini" | "mira.claude-sonnet-4-5" | "cohere.command-a-plus" => (false, None),
+                other => panic!("{other}: no verified price in this test"),
+            };
+            match (&model.usage, rates) {
+                (Some(usage), Some((input, output))) => {
+                    assert_eq!((usage.input.0, usage.output.0), (Money::new(Currency::USD, input), Money::new(Currency::USD, output)), "{}", model.id)
+                }
+                (None, None) => {}
+                (usage, rates) => panic!("{}: rates {usage:?}, expected {rates:?}", model.id),
+            }
+            if quoted {
+                let Pricing::PerUnit { unit: Unit::ThousandTokens, price, count: Some(count), default_count: None } = &model.pricing else {
+                    panic!("{}: {:?}", model.id, model.pricing)
+                };
+                assert_eq!(count, "max_tokens", "{}", model.id);
+                let per_thousand = rates.map(|(_, output)| output).unwrap_or_default();
+                assert_eq!(price.0, Money::new(Currency::USD, per_thousand), "{}", model.id);
+                for thousands in [1, 2] {
+                    let mut capped = ParamValues::new();
+                    capped.insert("max_tokens".into(), Value::Unsigned(Unsigned(thousands * 1000)));
+                    assert_eq!(model.quote(&capped).unwrap(), Some(Money::new(Currency::USD, per_thousand * thousands)), "{}", model.id);
+                }
+            } else {
+                assert_eq!(model.pricing, Pricing::ByUsage { currency: Currency::USD }, "{}", model.id);
+                assert_eq!(model.quote(&ParamValues::new()).unwrap(), None, "{}", model.id);
+            }
         } else if model.provider == "elevenlabs" {
             // ElevenLabs pricing page, checked 2026-10-21.
             match model.id.as_str() {
@@ -377,6 +419,8 @@ fn the_picker_enables_models_that_take_what_is_wired_and_explains_the_rest() {
             ("bedrock.gpt-oss-20b", false),
             ("bfl.flux-kontext-max", false),
             ("bfl.flux-kontext-pro", false),
+            ("cohere.command-a-plus", false),
+            ("cohere.command-r", false),
             ("deepgram.nova-3", false),
             ("deepseek.v4-pro", false),
             ("deepseek.flash", false),
@@ -446,6 +490,8 @@ fn the_picker_enables_models_that_take_what_is_wired_and_explains_the_rest() {
             ("higgsfield.soul-id-trainer", false),
             ("higgsfield.kling-2.5-turbo-i2v", false),
             ("huggingface.gpt-oss-120b-groq", false),
+            ("hyperbolic.glm-5.3", false),
+            ("hyperbolic.deepseek-v4.1-flash", false),
             ("kling.v2_1_master", false),
             ("kling.v2_5_turbo", false),
             ("kling.v1_6", false),
@@ -456,13 +502,21 @@ fn the_picker_enables_models_that_take_what_is_wired_and_explains_the_rest() {
             ("meshy.retexture", false),
             ("meshy.retexture-image", false),
             ("meshy.text-to-3d", false),
+            ("minimax.m4", false),
+            ("minimax.m3.1-flash", false),
+            ("mira.claude-sonnet-4-5", false),
+            ("mira.gpt-4o-mini", false),
             ("mistral.large-4", false),
             ("mistral.small-4", false),
+            ("moonshot.kimi-k3.1-pro", false),
+            ("moonshot.kimi-k3", false),
             ("openai.gpt-6.1-sol", false),
             ("openai.gpt-6-luna", false),
             ("openai.gpt-4.1-mini", false),
             ("openai-audio.transcribe", false),
             ("openai-audio.mini-tts", false),
+            ("perplexity.sonar-pro", false),
+            ("perplexity.sonar", false),
             ("replicate.hello", false),
             ("runway.gen4-5", false),
             ("runway.gen4-turbo", false),
@@ -473,11 +527,15 @@ fn the_picker_enables_models_that_take_what_is_wired_and_explains_the_rest() {
             ("stability.audio3", false),
             ("stability.fast-3d", false),
             ("test.video", false),
+            ("together.glm-5.3", false),
+            ("together.deepseek-v4.1-flash", false),
             ("tripo.image-to-3d", false),
             ("tripo.multiview-to-3d", false),
             ("tripo.text-to-3d", false),
             ("xai.grok-4.7", false),
-            ("xai.grok-4.3", false)
+            ("xai.grok-4.3", false),
+            ("zai.glm-5.3", false),
+            ("zai.glm-5.3-flash", false)
         ]
     );
     // Wiring an image narrows it to image-to-image models.

@@ -56,22 +56,29 @@ pub const STORED_WHERE: &str = "Keys are kept in your system keychain, never in 
 pub const STORED_WHERE: &str = "Keys are kept in this browser's storage for this site only, never in projects or settings. \
     Anyone who uses this browser profile can read them, so remove them when you finish on a shared computer.";
 
+/// Standard AWS credentials for Bedrock, signed with SigV4 when no Bedrock API key is stored
+/// (#1163); the last two only for temporary credentials. They follow the Bedrock quick pick once
+/// it (or one of them) is picked, so the list stays short enough for a small window.
+const BEDROCK_AWS: &[&str] = &["bedrock:aws-access-key-id", "bedrock:aws-secret-access-key", "bedrock:aws-session-token", "bedrock:aws-expiration"];
+
 /// Common providers, offered as quick picks.
 const PRESETS: &[&str] = &[
     "openai",
     "azure-openai",
     "bedrock",
-    // Standard AWS credentials for Bedrock, signed with SigV4 when no Bedrock API key is stored
-    // (#1163); the last two only for temporary credentials.
-    "bedrock:aws-access-key-id",
-    "bedrock:aws-secret-access-key",
-    "bedrock:aws-session-token",
-    "bedrock:aws-expiration",
     "anthropic",
     "deepseek",
     "mistral",
     "groq",
     "xai",
+    "together",
+    "moonshot",
+    "zai",
+    "minimax",
+    "perplexity",
+    "hyperbolic",
+    "mira",
+    "cohere",
     "openrouter",
     "litellm",
     "fal",
@@ -479,9 +486,13 @@ impl KeysPanel {
             ui.scope(|ui| {
                 ui.set_max_width(ui.available_width().min(t.card_width * 1.25));
                 ui.horizontal_wrapped(|ui| {
+                    let aws = self.account == "bedrock" || BEDROCK_AWS.contains(&self.account.as_str());
                     for preset in PRESETS {
-                        if ui.selectable_label(self.account == *preset, *preset).clicked() {
-                            self.account = (*preset).to_owned();
+                        let more = if *preset == "bedrock" && aws { BEDROCK_AWS } else { &[] };
+                        for preset in std::iter::once(preset).chain(more) {
+                            if ui.selectable_label(self.account == *preset, *preset).clicked() {
+                                self.account = (*preset).to_owned();
+                            }
                         }
                     }
                 });

@@ -5,11 +5,12 @@
 //!   and LiteLLM (which also reports per-request spend);
 //! - [`Dialect::Anthropic`]: the Anthropic Messages API;
 //! - [`Dialect::Converse`]: Amazon Bedrock's native Converse API (#1150);
+//! - [`Dialect::Cohere`]: Cohere's native chat API (#1152);
 //! - [`Dialect::Gemini`]: Google's `generateContent`, on Vertex AI (#1151).
 //!
 //! All but Converse are spoken through `rig-core`'s wires over our own transport (#1122):
-//! `rig_chat` sends, `openai`, `anthropic` and `gemini` turn requests, replies and errors to and
-//! from the crate's terms. The crate has no Bedrock provider, so `converse` speaks Converse over
+//! `rig_chat` sends, `openai`, `anthropic`, `cohere` and `gemini` turn requests, replies and errors
+//! to and from the crate's terms. The crate has no Bedrock provider, so `converse` speaks Converse over
 //! [`Http`] itself. Vertex AI's service-account token comes from a [`vertex::TokenSource`].
 //!
 //! [`LlmClient`] sends a [`ChatRequest`] (a conversation of text, images, tool calls and tool
@@ -22,10 +23,16 @@
 mod anthropic;
 mod azure;
 mod bedrock;
+mod cohere;
+#[cfg(test)]
+mod cohere_tests;
 mod converse;
 #[cfg(test)]
 mod custom_base_tests;
 mod gemini;
+mod keyed;
+#[cfg(test)]
+mod keyed_tests;
 mod openai;
 mod rig_chat;
 #[cfg(test)]
@@ -116,6 +123,8 @@ pub enum Dialect {
     Anthropic,
     /// Amazon Bedrock's Converse API (`bedrock-runtime`), with a Bedrock API key or SigV4.
     Converse,
+    /// Cohere's native chat API (`/v2/chat`).
+    Cohere,
     /// Google's Gemini `generateContent` on Vertex AI, signed in with a service account.
     Gemini,
 }
@@ -594,6 +603,7 @@ impl LlmClient {
     fn validated(&self, req: &ChatRequest) -> Result<ChatRequest, ProviderError> {
         let mut req = req.clone();
         req.validate(self.endpoint.dialect)?;
+        keyed::check(&self.endpoint.id, &req)?;
         Ok(req)
     }
 
@@ -604,7 +614,7 @@ impl LlmClient {
     fn limits(&self, req: &ChatRequest, stream: bool) -> (usize, u64) {
         let sent_limit = match self.endpoint.dialect {
             Dialect::Anthropic => Some(req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS)),
-            Dialect::OpenAi | Dialect::Converse | Dialect::Gemini => req.max_tokens,
+            Dialect::OpenAi | Dialect::Converse | Dialect::Cohere | Dialect::Gemini => req.max_tokens,
         };
         if stream {
             let cap = match sent_limit {
@@ -619,7 +629,9 @@ impl LlmClient {
 
     fn auth(&self, mut http: HttpRequest) -> HttpRequest {
         match (self.endpoint.dialect, &self.endpoint.key) {
-            (Dialect::OpenAi | Dialect::Converse, Some(key)) => http = http.secret_header("Authorization", format!("Bearer {}", key.expose())),
+            (Dialect::OpenAi | Dialect::Converse | Dialect::Cohere, Some(key)) => {
+                http = http.secret_header("Authorization", format!("Bearer {}", key.expose()))
+            }
             (Dialect::Anthropic, Some(key)) => http = http.secret_header("x-api-key", key.expose()),
             // Vertex AI's token is added per request, from its token source.
             (Dialect::Gemini, Some(_)) | (_, None) => {}
@@ -668,6 +680,7 @@ impl LlmClient {
             Dialect::OpenAi => self.openai_chat(req, on_text, context).await,
             Dialect::Anthropic => self.anthropic_chat(req, on_text, context).await,
             Dialect::Converse => self.converse_chat(req, on_text, context).await,
+            Dialect::Cohere => self.cohere_chat(req, on_text, context).await,
             Dialect::Gemini => self.gemini_chat(req, on_text, context).await,
         }
     }
@@ -730,6 +743,7 @@ impl LlmClient {
             Dialect::OpenAi => openai::error(response.status, &response.body),
             Dialect::Anthropic => anthropic::error(response.status, &response.body),
             Dialect::Converse => converse::error(response.status, &response.headers, &response.body),
+            Dialect::Cohere => cohere::error(response.status, &response.body),
             Dialect::Gemini => gemini::error(response.status, &response.body),
         };
         e.retry_after_ms = retry_after(response.header("retry-after"));

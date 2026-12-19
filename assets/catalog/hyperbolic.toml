@@ -1,0 +1,96 @@
+# Hyperbolic serverless inference (`providers::llm`, rig's Hyperbolic dialect), #1152: text only, no
+# tools (rig's dialect takes none; a request with tools is refused before it is sent).
+# Models, prices (as of 2026-10-21) and base URL: https://hyperbolic.ai/docs/inference/overview.md (read 2026-12-18).
+# Base URL: https://api.hyperbolic.ai/inference/v1 (rig's default, api.hyperbolic.xyz, is the old host).
+# The quote is the output-token price per 1000 tokens counted on `max_tokens`, an upper bound on the
+# reply: "Thinking counts against `max_tokens`" (https://hyperbolic.ai/docs/inference/text-apis.md,
+# read 2026-12-18). Input tokens are billed on top and are NOT in the quote. No limits are stated; 32,768 is
+# NodeCraft's own cap on the request.
+
+# glm-5.3: 1.40 USD / 1M input, 4.40 USD / 1M output.
+[[model]]
+id = "hyperbolic.glm-5.3"
+provider = "hyperbolic"
+provider_model = "glm-5.3"
+label = "GLM-5.3 (Hyperbolic)"
+description = "Z.AI's GLM-5.3 for text, served by Hyperbolic. Text only. Token pricing."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 15
+quality = 4
+pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.0044 USD", count = "max_tokens" }
+# Charged at these per-1000-token rates once the reply reports its usage.
+usage = { input = "0.0014 USD", output = "0.0044 USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "hyperbolic.glm-5.3"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+# deepseek-v4.1-flash: 0.30 USD / 1M input, 1.20 USD / 1M output.
+[[model]]
+id = "hyperbolic.deepseek-v4.1-flash"
+provider = "hyperbolic"
+provider_model = "deepseek-v4.1-flash"
+label = "DeepSeek V4.1 Flash (Hyperbolic)"
+description = "Fast text reasoning with DeepSeek V4.1 Flash, served by Hyperbolic. Text only. Token pricing."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 8
+quality = 3
+pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.0012 USD", count = "max_tokens" }
+# Charged at these per-1000-token rates once the reply reports its usage.
+usage = { input = "0.0003 USD", output = "0.0012 USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "hyperbolic.deepseek-v4.1-flash"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply, reasoning tokens included. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
