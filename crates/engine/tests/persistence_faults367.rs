@@ -3,6 +3,7 @@
 //! save on native storage, recovery after the opened file is deleted, and the disk-space
 //! inventory's housekeeping extents measured against a real save.
 use crate::common;
+use crate::disk_samples1172::DiskSnapshot;
 use nodecraft_engine::Session;
 use nodecraft_engine::file_cmds::{FileOperationKind, FilePhase};
 use nodecraft_engine::save_runner::{SaveJob, SaveRunner};
@@ -355,35 +356,10 @@ fn work_on_a_background_opened_project_recovers_after_its_file_is_deleted() {
     assert_eq!(read_back(dir.path(), &elsewhere), expected);
 }
 
-/// Every file under `root` with its size, and the bytes they hold on disk between them.
-#[derive(Default)]
-struct DiskSnapshot {
-    files: std::collections::BTreeMap<std::path::PathBuf, u64>,
-    /// Each file counted once (#367): a walk isn't atomic, so a file renamed while it runs (a
-    /// journal's temporary copy replacing the journal) can be met under both names. Its bytes are
-    /// on disk once, as is a hard-linked file's; Unix tells them apart by device and inode.
-    bytes: u64,
-    seen: std::collections::BTreeSet<(u64, u64)>,
-}
-fn tree(root: &std::path::Path, into: &mut DiskSnapshot) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.filter_map(Result::ok) {
-        match crate::common::live_metadata(&entry) {
-            Ok(metadata) if metadata.is_dir() => tree(&entry.path(), into),
-            Ok(metadata) => {
-                into.files.insert(entry.path(), metadata.len());
-                if common::disk_identity(&metadata).is_none_or(|id| into.seen.insert(id)) {
-                    into.bytes = into.bytes.saturating_add(metadata.len());
-                }
-            }
-            Err(_) => {}
-        }
-    }
-}
+/// Every file under `root` with its size, and the bytes they hold on disk between them, each file
+/// counted once even when the walk meets it under two names (#367, #1172).
 fn snapshot(root: &std::path::Path) -> DiskSnapshot {
-    let mut snapshot = DiskSnapshot::default();
-    tree(root, &mut snapshot);
-    snapshot
+    crate::disk_samples1172::sample(root)
 }
 /// The bytes of every file under `root`, once two readings 20 ms apart agree, so writes still
 /// settling from earlier work (a journal's last records, say) aren't charged to what follows.

@@ -211,22 +211,9 @@ fn session_usage(session: &Session) -> u64 {
 }
 
 /// Sums the sizes of every file under `root`, each file once even when the walk meets it under
-/// two names (renamed mid-walk, or hard-linked): see `common::disk_identity`.
+/// two names (renamed mid-walk, or hard-linked): see `crate::disk_samples1172`.
 fn tree_bytes(root: &Path) -> u64 {
-    let mut seen = std::collections::BTreeSet::new();
-    walk_bytes(root, &mut seen)
-}
-fn walk_bytes(root: &Path, seen: &mut std::collections::BTreeSet<(u64, u64)>) -> u64 {
-    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
-    let mut bytes = 0u64;
-    for entry in entries.filter_map(Result::ok) {
-        match crate::common::live_metadata(&entry) {
-            Ok(metadata) if metadata.is_dir() => bytes = bytes.saturating_add(walk_bytes(&entry.path(), seen)),
-            Ok(metadata) if crate::common::disk_identity(&metadata).is_none_or(|id| seen.insert(id)) => bytes = bytes.saturating_add(metadata.len()),
-            Ok(_) | Err(_) => {}
-        }
-    }
-    bytes
+    crate::disk_samples1172::sample(root).bytes
 }
 /// A file met under two names (a rename mid-walk, a hard link) counts once (#367).
 #[cfg(unix)]

@@ -56,6 +56,9 @@ mod comments;
 mod context_window1074;
 #[path = "custom_endpoints960.rs"]
 mod custom_endpoints960;
+// The disk-usage sampler of the space calibrations (#367); its users reach it as `crate::disk_samples1172`.
+#[path = "disk_samples1172.rs"]
+mod disk_samples1172;
 #[path = "document_input591.rs"]
 mod document_input591;
 #[path = "fal.rs"]
