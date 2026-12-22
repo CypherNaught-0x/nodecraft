@@ -53,6 +53,9 @@ Amends the records on partial batches (2026-10-20, #480 and #517), resumed runs 
     under that key is as it was. A batch item's partial result records it as failed rather than
     cancelled, since only those have keys. A stop the provider confirmed, or a failure it reported,
     is what gives the next run a new key.
+    The same goes across a restart: a request that was stopped before any reply came is not sent
+    again by itself, but it stays in the journal, so the card's next run asks for it under its old
+    key. It is shown as stopped once, not at every launch.
   - An answer that can't be used is asked for once more, then the job is bought again.
   - Some results never come: a download link expired, or the key now belongs to another account.
     After `MAX_ANSWERS` (5) runs or launches in which the provider answered without giving the

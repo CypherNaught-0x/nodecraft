@@ -318,7 +318,10 @@ impl Resumes {
                     super::settle_unresolved(budget, &entry);
                     self.jobs.end(id, JobState::Cancelled);
                     notices.push(RunNotice::Cancelled { canvas, node });
-                    ended.push(Ended::Settled);
+                    // Sent before the restart, maybe, and stopped before the provider said it has
+                    // it: its card asks for it under its old key.
+                    let unanswered = entry.priced && entry.handle.remote_id.is_empty() && entry.staged.is_some();
+                    ended.push(if unanswered { Ended::Kept(Box::new(entry)) } else { Ended::Settled });
                 }
                 (Outcome::Done, None) => {
                     forget();

@@ -627,7 +627,7 @@ impl RunHost {
             let up_to = bounded(session, entry.target.adapter(), &entry.model);
             // Stopped before it is known to have been sent: sending it now would be a new job.
             if entry.stopped && entry.handle.remote_id.is_empty() {
-                self.give_up_stopped(&entry, up_to);
+                self.give_up_stopped(entry, up_to);
                 continue;
             }
             if let Err(refused) = self.resumes.start(entry, binding, &self.runtime, &self.budget, self.limits, Arc::clone(&source), up_to) {
@@ -645,13 +645,21 @@ impl RunHost {
     }
 
     /// Ends a restored job that was stopped before the provider was known to have it, without
-    /// sending it again. It may have been sent before the restart, so its charge stays unresolved.
-    fn give_up_stopped(&mut self, entry: &Submitted, up_to: bool) {
-        settle_unresolved(&self.budget, entry);
-        let view = self.resumes.never_followed(entry, up_to);
-        keep_recent(&mut self.recent, &mut self.charged, std::iter::once(view));
-        self.held.push(RunNotice::Cancelled { canvas: entry.canvas, node: entry.node });
+    /// sending it again. It may have been sent before the restart, so its charge stays unresolved,
+    /// and it is kept: running its card again asks for it under its old key instead of buying
+    /// another. It is shown once, when its charge stops being open.
+    fn give_up_stopped(&mut self, entry: Submitted, up_to: bool) {
         self.journal_changed = true;
+        let charge = lock(&self.budget.log).charge_target(&entry.target, &entry.sent_key()).map(|charge| charge.status);
+        if matches!(charge, None | Some(Charge::Estimate)) {
+            settle_unresolved(&self.budget, &entry);
+            let view = self.resumes.never_followed(&entry, up_to);
+            keep_recent(&mut self.recent, &mut self.charged, std::iter::once(view));
+            self.held.push(RunNotice::Cancelled { canvas: entry.canvas, node: entry.node });
+        }
+        if entry.priced && matches!(charge, Some(Charge::Estimate | Charge::Unresolved)) {
+            lock(&self.journal).keep_unfinished(unfinished::Unfinished::restored(entry));
+        }
     }
 
     /// Gives up on the restored jobs of `project` that ran on `adapter`, which can't be followed

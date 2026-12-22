@@ -80,6 +80,8 @@ struct Transport {
     requests: Mutex<Vec<HttpRequest>>,
     /// Refuse the submit sent after the restart, as Higgsfield does once its upload links expire.
     refuse_replay: bool,
+    /// Never answer the submit sent after the restart either.
+    mute_replay: bool,
 }
 impl Transport {
     fn matching(&self, f: impl Fn(&HttpRequest) -> bool) -> Vec<HttpRequest> {
@@ -99,7 +101,8 @@ impl Http for Transport {
     fn send_no_redirect(&self, r: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
         let mut requests = self.requests.lock().unwrap();
         let n = requests.len();
-        let first_submit = r.url.ends_with(SUBMIT) && !requests.iter().any(|seen| seen.url.ends_with(SUBMIT));
+        let submits = requests.iter().filter(|seen| seen.url.ends_with(SUBMIT)).count();
+        let silent = r.url.ends_with(SUBMIT) && (submits == 0 || submits == 1 && self.mute_replay);
         let r_is_submit = r.url.ends_with(SUBMIT);
         let reply = if r.url.ends_with("/files/generate-upload-url") {
             let mime: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
@@ -118,7 +121,7 @@ impl Http for Transport {
             panic!("unexpected request {}", r.url)
         };
         requests.push(r);
-        if first_submit {
+        if silent {
             return Box::pin(futures::future::pending());
         }
         if self.refuse_replay && r_is_submit {
@@ -138,9 +141,13 @@ struct Fixture {
     budget: JobBudget,
 }
 
+fn picture() -> Vec<u8> {
+    nodecraft_media::encode_png(4, 4, &[90; 64], &Default::default()).unwrap()
+}
+
 /// A Generate video card on Genjutsu motion transfer, the clip and a picture wired in.
 fn wire_inputs(f: &mut Session) {
-    let picture = nodecraft_media::encode_png(4, 4, &[90; 64], &Default::default()).unwrap();
+    let picture = picture();
     let files = [Incoming { name: "dance.mp4", bytes: FIVE_SECONDS }, Incoming { name: "subject.png", bytes: &picture }];
     import_files(f, C, Position { x: -300.0, y: 0.0 }, 200.0, &files, &[SOURCE, PICTURE]).unwrap();
     for (n, (from, port)) in [(SOURCE, "source"), (PICTURE, "image")].into_iter().enumerate() {
@@ -192,6 +199,11 @@ fn launch(transport: &Arc<Transport>, journal: &MemoryJournal, project_from: Opt
     host.install(&mut session);
     if fresh {
         wire_inputs(&mut session);
+    } else {
+        // The project's file carries its media.
+        for bytes in [FIVE_SECONDS, &picture()] {
+            session.import_asset(bytes).unwrap();
+        }
     }
     Fixture { session, host, runtime, binding, budget }
 }
@@ -207,16 +219,26 @@ fn pump_until(f: &mut Fixture, what: &str, done: impl Fn(&Fixture) -> bool) -> V
     notices
 }
 
+/// The Idempotency-Key a request went out under.
+fn key(r: &HttpRequest) -> Option<String> {
+    r.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key")).map(|(_, value)| value.clone())
+}
+
+/// Quotes the card and runs it.
+fn start(f: &mut Fixture) {
+    let request = json!({"canvas": C, "mode": "selected", "nodes": [CARD]});
+    let q = f.session.dispatch("run.quote", &request).unwrap();
+    assert_eq!(q["totals"]["USD"]["micros"], 3_405_000, "{q}");
+    let mut start = request;
+    start["accept"] = json!({"token": q["token"], "partial": false, "unpriced_jobs": 0, "amounts": {"USD": 3_405_000}});
+    f.session.dispatch("run.start", &start).unwrap();
+}
+
 /// The first launch: the card is quoted and run, its request staged and sent, and the process
 /// killed while the POST is in flight. Returns the project as it was saved.
 fn kill_mid_send(transport: &Arc<Transport>, journal: &MemoryJournal) -> Project {
     let mut first = launch(transport, journal, None);
-    let request = json!({"canvas": C, "mode": "selected", "nodes": [CARD]});
-    let q = first.session.dispatch("run.quote", &request).unwrap();
-    assert_eq!(q["totals"]["USD"]["micros"], 3_405_000, "{q}");
-    let mut start = request;
-    start["accept"] = json!({"token": q["token"], "partial": false, "unpriced_jobs": 0, "amounts": {"USD": 3_405_000}});
-    first.session.dispatch("run.start", &start).unwrap();
+    start(&mut first);
     pump_until(&mut first, "the submit was never sent", |_| !transport.submits().is_empty());
     // The request was saved before it went out, with no handle yet.
     let saved = journal.saved().unwrap();
@@ -254,7 +276,6 @@ fn a_request_cut_off_mid_send_is_sent_again_unchanged_after_a_restart_and_charge
     assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: CARD }), "{notices:?}");
     let [lost, replayed] = transport.submits().try_into().unwrap();
     assert_eq!(lost.body, replayed.body, "sent again unchanged");
-    let key = |r: &HttpRequest| r.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key")).map(|(_, value)| value.clone());
     assert!(key(&lost).is_some());
     assert_eq!(key(&lost), key(&replayed), "under the same key, so Higgsfield bills it once");
     assert_eq!(transport.uploads(), 2, "nothing uploaded again");
@@ -291,7 +312,8 @@ fn a_replay_refused_after_a_restart_stays_possibly_billed() {
 }
 
 /// A card stopped before the restart stays stopped: its request may never have arrived, so sending
-/// it again could be a new paid job. It may also have arrived, so its cost stays unresolved.
+/// it again could be a new paid job. It may also have arrived, so its cost stays unresolved, and
+/// running the card again, after another restart too, asks for that job rather than a new one.
 #[test]
 fn a_stopped_request_is_not_sent_again_after_a_restart() {
     let transport = Arc::new(Transport::default());
@@ -312,5 +334,47 @@ fn a_stopped_request_is_not_sent_again_after_a_restart() {
     let [view] = second.host.jobs().try_into().unwrap();
     assert!(view.sent && view.may_have_been_charged(), "{view:?}");
     assert!(view.estimate.is_some() && view.up_to, "what it may have cost is still the most it can cost: {view:?}");
-    assert!(journal.saved().unwrap().submitted.is_empty(), "forgotten once shown");
+    let saved = journal.saved().unwrap();
+    assert!(matches!(saved.submitted.as_slice(), [kept] if kept.stopped), "what may have been paid for is still known: {saved:?}");
+    let project = second.session.document().clone();
+    drop(second);
+
+    let mut third = launch(&transport, &journal, Some(project));
+    let binding = third.binding.clone();
+    third.host.resume(&third.session, &binding);
+    let notices = third.host.pump(&mut third.session);
+    assert!(notices.is_empty() && third.host.jobs().is_empty() && !third.host.is_busy(), "shown once: {notices:?}");
+    assert_eq!(transport.submits().len(), 1, "still not sent again");
+
+    start(&mut third);
+    pump_until(&mut third, "the card never finished", |f| !f.host.is_busy());
+    let [first, again] = transport.submits().try_into().unwrap();
+    assert!(key(&first).is_some() && key(&first) == key(&again), "the same job, not a second one");
+    assert_eq!(first.body, again.body);
+    let charges = third.budget.log.lock().unwrap().entries().map(|e| (e.status, e.cost.micros)).collect::<Vec<_>>();
+    assert_eq!(charges, [(Charge::Actual, 3_405_000)], "paid for once");
+    assert!(journal.saved().unwrap().submitted.is_empty(), "settled, so it is let go");
+}
+
+/// The same when it is stopped after the restart, while it is being sent again.
+#[test]
+fn a_request_stopped_while_it_is_sent_again_after_a_restart_keeps_its_key() {
+    let transport = Arc::new(Transport { mute_replay: true, ..Transport::default() });
+    let journal = MemoryJournal::default();
+    let project = kill_mid_send(&transport, &journal);
+    let mut second = launch(&transport, &journal, Some(project));
+    let binding = second.binding.clone();
+    second.host.resume(&second.session, &binding);
+    pump_until(&mut second, "it was never sent again", |_| transport.submits().len() == 2);
+    second.host.cancel_all();
+    pump_until(&mut second, "it never stopped", |f| !f.host.is_busy());
+    let saved = journal.saved().unwrap();
+    assert!(matches!(saved.submitted.as_slice(), [kept] if kept.stopped), "{saved:?}");
+
+    start(&mut second);
+    pump_until(&mut second, "the card never finished", |f| !f.host.is_busy());
+    let keys: Vec<_> = transport.submits().iter().map(key).collect();
+    assert!(keys.len() == 3 && keys.iter().all(|key| key == &keys[0]), "one job all along: {keys:?}");
+    let charges = second.budget.log.lock().unwrap().entries().map(|e| e.status).collect::<Vec<_>>();
+    assert_eq!(charges, [Charge::Actual]);
 }
