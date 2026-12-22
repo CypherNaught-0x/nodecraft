@@ -30,6 +30,9 @@ pub enum ExportResult {
         /// What became of the recipe, when one was asked for and the file is an image.
         #[serde(skip_serializing_if = "Option::is_none")]
         recipe: Option<nodecraft_format::export::RecipeOutcome>,
+        /// What became of the recipe file of the image this one replaced.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        old_recipe: Option<nodecraft_format::export::OldRecipe>,
     },
     Results {
         report: crate::results_export::Report,
@@ -115,7 +118,7 @@ impl Control {
             ExportResult::Cancelled
         } else {
             match outcome {
-                Ok(saved) => ExportResult::Exported { bytes: saved.bytes, recipe: saved.recipe },
+                Ok(saved) => ExportResult::Exported { bytes: saved.bytes, recipe: saved.recipe, old_recipe: saved.old_recipe },
                 Err(error) if TransferCancel::is_cancellation(&error) => ExportResult::Cancelled,
                 Err(error) => {
                     let name_taken = crate::export::name_conflict(&error);

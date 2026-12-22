@@ -6,7 +6,7 @@ use crate::{app::notices::NoticeKind, floating, ids, theme::Tokens};
 use egui::{Pos2, Rect, Vec2};
 use nodecraft_engine::comfy_workflow_cmds::NODES_UNREAD;
 use nodecraft_engine::recipe::{Offer, Rebuildable, SIDECAR};
-use nodecraft_format::export::RecipeOutcome;
+use nodecraft_format::export::{OldRecipe, RecipeOutcome};
 use nodecraft_types::{CanvasId, NodeId};
 use serde_json::{Value as Json, json};
 use std::{collections::VecDeque, sync::Arc};
@@ -60,8 +60,18 @@ pub(in crate::app) struct Tally {
     beside: Option<String>,
     missing: Option<String>,
     unsaved: Option<String>,
+    /// How many recipe files of replaced images were removed, and how many couldn't be.
+    removed: usize,
+    kept: usize,
 }
 impl Tally {
+    pub(super) fn add_old(&mut self, old: OldRecipe) {
+        let count = match old {
+            OldRecipe::Removed => &mut self.removed,
+            OldRecipe::Kept => &mut self.kept,
+        };
+        *count = count.saturating_add(1);
+    }
     pub(super) fn add(&mut self, outcome: &RecipeOutcome) {
         match outcome {
             RecipeOutcome::Embedded => self.stored = self.stored.saturating_add(1),
@@ -80,7 +90,13 @@ impl Tally {
     /// The same from a batch export's result, where outcomes are JSON.
     pub(super) fn of_entries(entries: &Json) -> Self {
         let mut tally = Self::default();
-        for recipe in entries.as_array().into_iter().flatten().map(|entry| &entry["recipe"]) {
+        for entry in entries.as_array().into_iter().flatten() {
+            match entry["old_recipe"].as_str() {
+                Some("removed") => tally.add_old(OldRecipe::Removed),
+                Some("kept") => tally.add_old(OldRecipe::Kept),
+                _ => {}
+            }
+            let recipe = &entry["recipe"];
             let text = |key: &str| recipe[key].as_str().unwrap_or("unknown").chars().take(200).collect::<String>();
             match recipe["state"].as_str() {
                 Some("embedded") => tally.add(&RecipeOutcome::Embedded),
@@ -92,11 +108,12 @@ impl Tally {
         }
         tally
     }
-    /// Whether a recipe the person asked for, and that exists, was lost.
+    /// Whether a recipe the person asked for, and that exists, was lost, or one that is wrong now
+    /// is still there.
     pub(super) fn failed(&self) -> bool {
-        self.unsaved.is_some()
+        self.unsaved.is_some() || self.kept > 0
     }
-    /// The sentence to add, empty when no recipe was asked for. `one` for a single file.
+    /// The sentences to add, empty when no recipe was asked for and none was replaced. `one` for a single file.
     pub(super) fn sentence(&self, one: bool) -> String {
         let mut text = match (&self.beside, self.stored, one) {
             (_, 0, _) => String::new(),
@@ -110,6 +127,20 @@ impl Tally {
         }
         if let Some(reason) = &self.unsaved {
             text.push_str(&if one { format!(" Its recipe wasn\u{2019}t saved: {reason}.") } else { format!(" Some recipes weren\u{2019}t saved: {reason}.") });
+        }
+        match (self.removed, one) {
+            (0, _) => {}
+            (_, true) => text.push_str(" The replaced image\u{2019}s recipe file was removed."),
+            (1, false) => text.push_str(" 1 replaced image\u{2019}s recipe file was removed."),
+            (n, false) => text.push_str(&format!(" {n} replaced images\u{2019} recipe files were removed.")),
+        }
+        match (self.kept, one) {
+            (0, _) => {}
+            (_, true) => text.push_str(" The replaced image\u{2019}s recipe file couldn\u{2019}t be removed and doesn\u{2019}t match this image."),
+            (1, false) => text.push_str(" 1 replaced image\u{2019}s recipe file couldn\u{2019}t be removed and doesn\u{2019}t match the new image."),
+            (n, false) => {
+                text.push_str(&format!(" {n} replaced images\u{2019} recipe files couldn\u{2019}t be removed and don\u{2019}t match the new images."));
+            }
         }
         text
     }

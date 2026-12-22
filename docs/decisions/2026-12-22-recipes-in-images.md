@@ -45,10 +45,13 @@ contents that are stored, and says what was left out.
 straight after the header: the first one a reader meets, and the image data and every other chunk
 stay byte for byte. Another image format gets `<file name>.recipe.json` beside it, holding the same
 text. That file only ever replaces another NodeCraft recipe, never anything else, and never through
-a link. Only images carry one. The text is JSON, at most 64 KiB and 16 model calls, with
-`"nodecraft_recipe": 1` as its version; a reader ignores fields it doesn't know and refuses a later
-version. An image is always exported, whatever happens to its recipe, and the result says what did:
-`embedded`, `sidecar`, `not_recorded` or `not_saved`.
+a link. When an image is replaced and no new recipe file takes its place (the choice is off, or the
+result has none), the old one is removed: it would say the new image was made like the old one. The
+export says so (`old_recipe`: `removed`, or `kept` when it couldn't be). Only images carry one. The
+text is JSON, at most 64 KiB and 16 model calls, with `"nodecraft_recipe": 1` as its version; a
+reader ignores fields it doesn't know and refuses a later version. An image is always exported,
+whatever happens to its recipe, and the result says what did: `embedded`, `sidecar`, `not_recorded`
+or `not_saved`.
 
 ComfyUI writes its own workflow into the PNGs it saves. An export copies stored bytes, so that text
 is still in the file whether or not the recipe is included, as before. The preview says so.

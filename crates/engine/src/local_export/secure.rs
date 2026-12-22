@@ -2,7 +2,7 @@
 //! All directory traversal and publication use descriptors held under the originally opened root.
 use crate::recipe::store;
 use nodecraft_format::AssetStore;
-use nodecraft_format::export::{ExportRecipe, RecipeOutcome};
+use nodecraft_format::export::{ExportRecipe, MAX_NAME_BYTES, OldRecipe, RecipeOutcome};
 use nodecraft_types::{AssetRef, Error, ErrorKind};
 use rustix::fs::{self, AtFlags, Mode, OFlags};
 use std::fs::File;
@@ -178,7 +178,8 @@ impl<'a> Destination<'a> {
     ///
     /// An image's recipe goes into the file, or into one beside it under the same rules. That
     /// second file only ever replaces another recipe, and failing to write it is reported
-    /// without undoing the image.
+    /// without undoing the image. When no new one took its place, the recipe of the image that was
+    /// replaced goes too: it describes a picture that is gone.
     pub(super) fn write(
         &self,
         assets: &AssetStore,
@@ -186,7 +187,7 @@ impl<'a> Destination<'a> {
         recipe: Option<&ExportRecipe>,
         name: &str,
         overwrite: bool,
-    ) -> Result<(u64, Option<RecipeOutcome>), Error> {
+    ) -> Result<(u64, Option<RecipeOutcome>, Option<OldRecipe>), Error> {
         let mut copied = store::Copied::Done(None);
         let bytes = self.write_file(
             name,
@@ -198,14 +199,21 @@ impl<'a> Destination<'a> {
                 Ok(bytes)
             },
         )?;
-        let text = match copied {
-            store::Copied::Done(outcome) => return Ok((bytes, outcome)),
-            store::Copied::Beside(text) => text,
+        let outcome = match copied {
+            store::Copied::Done(outcome) => outcome,
+            store::Copied::Beside(text) => Some(self.beside(name, text, overwrite)),
         };
+        let replaced = overwrite && !matches!(outcome, Some(RecipeOutcome::Sidecar { .. }));
+        let old = replaced.then(|| self.clear_old(&store::sidecar_name(name))).flatten();
+        Ok((bytes, outcome, old))
+    }
+
+    fn beside(&self, name: &str, text: &str, overwrite: bool) -> RecipeOutcome {
         let file = store::sidecar_name(name);
         let replace = overwrite && self.read_small(&file, crate::recipe::MAX_BYTES).is_some_and(|bytes| store::replaceable(&bytes));
-        let written = self.write_file(
+        let written = self.write_named(
             &file,
+            MAX_NAME_BYTES.saturating_add(crate::recipe::SIDECAR.len()),
             replace,
             || {},
             |out| {
@@ -213,11 +221,17 @@ impl<'a> Destination<'a> {
                 Ok(text.len() as u64)
             },
         );
-        let outcome = match written {
+        match written {
             Ok(_) => RecipeOutcome::Sidecar { file },
             Err(error) => store::not_saved(&error),
-        };
-        Ok((bytes, Some(outcome)))
+        }
+    }
+
+    /// Removes `name` when it is a recipe. Whatever else is there, a link too, stays.
+    fn clear_old(&self, name: &str) -> Option<OldRecipe> {
+        self.read_small(name, crate::recipe::MAX_BYTES).filter(|bytes| store::replaceable(bytes))?;
+        let removed = self.verify().and_then(|()| fs::unlinkat(&self.parent, name, AtFlags::empty()).map_err(error));
+        Some(if removed.is_ok() { OldRecipe::Removed } else { OldRecipe::Kept })
     }
 
     /// A regular file's bytes, when it has at most `cap` of them. Links aren't followed.
@@ -246,8 +260,20 @@ impl<'a> Destination<'a> {
     }
 
     fn write_file(&self, name: &str, overwrite: bool, before_publish: impl FnOnce(), fill: impl FnOnce(&mut File) -> Result<u64, Error>) -> Result<u64, Error> {
+        self.write_named(name, MAX_NAME_BYTES, overwrite, before_publish, fill)
+    }
+
+    /// [`Self::write_file`] for a name of at most `longest` bytes.
+    fn write_named(
+        &self,
+        name: &str,
+        longest: usize,
+        overwrite: bool,
+        before_publish: impl FnOnce(),
+        fill: impl FnOnce(&mut File) -> Result<u64, Error>,
+    ) -> Result<u64, Error> {
         self.verify()?;
-        if name.is_empty() || name.len() > nodecraft_format::export::MAX_NAME_BYTES || name.contains(['/', '\\', '\0']) || name.contains("..") {
+        if name.is_empty() || name.len() > longest || name.contains(['/', '\\', '\0']) || name.contains("..") {
             return Err(Error::new(ErrorKind::InvalidInput, "the export file name is invalid"));
         }
         if overwrite {

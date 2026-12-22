@@ -204,6 +204,30 @@ fn the_notice_says_where_a_recipe_went_or_why_there_is_none() {
     assert_eq!(std::fs::read(dir.path().join("taken.jpg.recipe.json")).unwrap(), b"mine");
 }
 
+/// A recipe file left beside a replaced image would say the new one was made like the old one.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn saving_over_an_image_without_a_recipe_takes_the_old_recipe_file_away() {
+    let _serial = export_tests::EXPORT_TESTS.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fox.jpg");
+    let beside = dir.path().join("fox.jpg.recipe.json");
+    let mut h = show(app(&jpeg(), "image/jpeg", true));
+    let mut save = |include: bool| {
+        h.state_mut().set_include_recipe(include);
+        h.state_mut().exports.answer = Some(path.clone());
+        menu(&mut h);
+        press(&mut h, "Save as…");
+        export_tests::finish(&mut h);
+        h.state().notice.clone().unwrap_or_default()
+    };
+    assert_eq!(save(true), "Exported fox.jpg. Its recipe is in fox.jpg.recipe.json.");
+    assert!(beside.exists());
+    assert_eq!(save(false), "Exported fox.jpg. The replaced image\u{2019}s recipe file was removed.");
+    assert!(!beside.exists());
+    assert_eq!(save(false), "Exported fox.jpg.");
+}
+
 #[test]
 fn the_preview_shows_what_is_stored_and_holds_the_same_choice() {
     let mut h = show(app(&png(), "image/png", true));
@@ -340,6 +364,10 @@ fn a_batch_says_how_its_recipes_went() {
         json!([embedded, {"recipe": {"state": "not_recorded", "reason": "it is old"}}, {"recipe": {"state": "not_saved", "reason": "the disk is full"}}]);
     assert_eq!(of(mixed.clone(), false), " 1 image has its recipe. Some have no recipe: it is old. Some recipes weren\u{2019}t saved: the disk is full.");
     assert!(Tally::of_entries(&mixed).failed());
+    let (removed, kept) = (json!({"old_recipe": "removed"}), json!({"old_recipe": "kept"}));
+    assert_eq!(of(json!([removed]), false), " 1 replaced image\u{2019}s recipe file was removed.");
+    assert!(!Tally::of_entries(&json!([removed])).failed() && Tally::of_entries(&json!([removed, kept])).failed(), "a wrong recipe is still there");
+    assert!(of(json!([kept, kept]), false).contains("couldn\u{2019}t be removed"));
 }
 
 #[test]

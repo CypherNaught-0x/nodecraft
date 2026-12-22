@@ -1,7 +1,7 @@
 //! Writes a recipe with an exported image: inside a PNG, or in a small file beside another image.
 //! The image is never lost to its recipe: what goes wrong here is reported with the export.
 use super::{KEYWORD, MAX_BYTES, SIDECAR};
-use nodecraft_format::export::{ExportRecipe, RecipeOutcome};
+use nodecraft_format::export::{ExportRecipe, OldRecipe, RecipeOutcome};
 use nodecraft_media::PngTextWriter;
 use nodecraft_types::{AssetRef, Error, ErrorKind};
 use std::io::Write;
@@ -60,6 +60,21 @@ pub(crate) fn not_saved(error: &Error) -> RecipeOutcome {
 /// Whether an existing file's bytes are a recipe, so replacing the image may replace it too.
 pub(crate) fn replaceable(bytes: &[u8]) -> bool {
     std::str::from_utf8(bytes).is_ok_and(super::is_recipe)
+}
+
+/// Removes the recipe file beside a replaced image once it describes another one: `outcome` says
+/// whether the new image's own recipe took its place. `None` when there is none, or the file under
+/// its name isn't a recipe.
+pub(crate) fn clear_old(path: &Path, outcome: Option<&RecipeOutcome>) -> Option<OldRecipe> {
+    if matches!(outcome, Some(RecipeOutcome::Sidecar { .. })) {
+        return None;
+    }
+    let mut file = path.file_name()?.to_os_string();
+    file.push(SIDECAR);
+    let path = path.with_file_name(file);
+    existing(&path).filter(|bytes| replaceable(bytes))?;
+    // This takes away the name itself, so a link put there meanwhile is never followed.
+    Some(if std::fs::remove_file(&path).is_ok() { OldRecipe::Removed } else { OldRecipe::Kept })
 }
 
 /// Writes `text` beside the image at `path`. A recipe there is replaced when the image was;

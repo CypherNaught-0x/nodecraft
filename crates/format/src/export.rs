@@ -601,6 +601,9 @@ pub struct EntryOutcome {
     /// What became of the recipe, when one was asked for and the entry is an image.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe: Option<RecipeOutcome>,
+    /// What became of the recipe file of the image this one replaced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_recipe: Option<OldRecipe>,
 }
 
 /// The recipe an image export stores: how the image was made, or why nothing can be said.
@@ -622,6 +625,16 @@ pub enum RecipeOutcome {
     NotRecorded { reason: String },
     /// It couldn't be written, and why.
     NotSaved { reason: String },
+}
+
+/// A recipe file that stood beside a replaced image and describes that one, not the new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OldRecipe {
+    /// Removed with the image it described.
+    Removed,
+    /// Still there: it couldn't be removed.
+    Kept,
 }
 impl RecipeOutcome {
     /// Whether the recipe is with the exported image.

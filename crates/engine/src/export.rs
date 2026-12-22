@@ -8,7 +8,10 @@ use nodecraft_format::interchange::Bundle;
 use nodecraft_types::{AssetRef, Error, ErrorKind};
 use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
-use {crate::recipe::store, nodecraft_format::export::RecipeOutcome};
+use {
+    crate::recipe::store,
+    nodecraft_format::export::{OldRecipe, RecipeOutcome},
+};
 
 /// What an export writes.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +69,8 @@ pub(crate) struct Saved {
     pub bytes: u64,
     /// What became of the recipe, when one was asked for and the file is an image.
     pub recipe: Option<RecipeOutcome>,
+    /// What became of the recipe file of the image this one replaced.
+    pub old_recipe: Option<OldRecipe>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -202,6 +207,7 @@ fn write_controlled(
                 store::Copied::Done(outcome) => outcome,
                 store::Copied::Beside(text) => Some(store::beside(path, text, overwrite)),
             };
+            let old_recipe = (overwrite && matches!(what, Exported::Asset(..))).then(|| store::clear_old(path, recipe.as_ref())).flatten();
             let mut result = match (what, &drawn) {
                 (Exported::Slides(slides), Some(drawn)) => slides.result(bytes, &drawn.unreadable, &drawn.font_fallbacks),
                 _ => serde_json::json!({"bytes": bytes}),
@@ -209,7 +215,10 @@ fn write_controlled(
             if let Some(recipe) = &recipe {
                 result["recipe"] = serde_json::json!(recipe);
             }
-            (Saved { bytes, recipe }, result)
+            if let Some(old) = old_recipe {
+                result["old_recipe"] = serde_json::json!(old);
+            }
+            (Saved { bytes, recipe, old_recipe }, result)
         }),
         // A write that failed inside the copy says why the file did; else the copy's own error.
         Err(error) => Err(match (failed, copied) {

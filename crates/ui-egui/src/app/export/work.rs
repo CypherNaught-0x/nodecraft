@@ -95,7 +95,10 @@ impl Work {
     }
     fn settle_outcome(&mut self, item: Item, name: &str, outcome: Option<ExportResult>) -> bool {
         match outcome {
-            Some(ExportResult::Exported { recipe, .. }) => {
+            Some(ExportResult::Exported { recipe, old_recipe, .. }) => {
+                if let Some(old) = old_recipe {
+                    self.recipes.add_old(old);
+                }
                 self.written = self.written.saturating_add(1);
                 if let Some(recipe) = &recipe {
                     self.recipes.add(recipe);

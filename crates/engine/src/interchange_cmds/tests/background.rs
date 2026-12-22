@@ -41,7 +41,7 @@ fn background_interchange_captures_metadata_and_bytes_without_mutating_the_docum
     runner.run();
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(s.export_status().unwrap().id, id);
-    assert_eq!(s.export_status().unwrap().result, Some(ExportResult::Exported { bytes: bytes.len() as u64, recipe: None }));
+    assert_eq!(s.export_status().unwrap().result, Some(ExportResult::Exported { bytes: bytes.len() as u64, recipe: None, old_recipe: None }));
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let mut xml = String::new();
     zip.by_name("Rough-cut.fcpxml").unwrap().read_to_string(&mut xml).unwrap();

@@ -484,6 +484,7 @@ fn entry_json(entry: &EntryOutcome) -> Value {
         "bytes": entry.bytes,
         "action": entry.action.map(|action| action.name()),
         "recipe": entry.recipe,
+        "old_recipe": entry.old_recipe,
     })
 }
 
@@ -524,7 +525,8 @@ const PLAN_DOC: &str = "Preview a batch local export without writing anything. P
     with the node and generation it came from, and why any source cannot be written. Names are predicted from the \
     batch alone: whether a file already exists in the folder is only checked when the export runs. Pass-through \
     only: no conversion is performed or implied. With recipe, each image keeps how it was made, as history.export stores \
-    it: an entry's `recipe` is whether it has one here, and what became of it in the run's result.";
+    it: an entry's `recipe` is whether it has one here, and what became of it in the run's result. An overwrite \
+    that leaves no new recipe beside the file removes the replaced image's; `old_recipe` then says removed, or kept when it couldn't be.";
 
 const RUN_DOC: &str = "Write a batch of results into a folder the app has authorized. Same params as \
     export.local_plan. Each asset is hash-verified and copied through a pinned folder descriptor. Overwrite stages \
@@ -649,9 +651,9 @@ fn run_pinned(
                     Ok(Some(target)) => target,
                 };
                 match destination.write(assets, asset, recipe.as_deref(), &target, plan.collision == Collision::Overwrite) {
-                    Ok((bytes, recipe)) => {
+                    Ok((bytes, recipe, old_recipe)) => {
                         let entry = outcome_of(source, Some(target), EntryState::Written, None, bytes, Some(*action));
-                        outcome.entries.push(EntryOutcome { recipe, ..entry });
+                        outcome.entries.push(EntryOutcome { recipe, old_recipe, ..entry });
                     }
                     Err(error) => outcome.entries.push(outcome_of(source, Some(target), EntryState::Failed, Some(&error.message), 0, None)),
                 }
@@ -673,7 +675,7 @@ fn run_pinned(
 
 #[cfg(unix)]
 fn outcome_of(source: &ExportSource, file: Option<String>, state: EntryState, reason: Option<&str>, bytes: u64, action: Option<FormatAction>) -> EntryOutcome {
-    EntryOutcome { source: source.clone(), file, state, reason: reason.map(str::to_owned), bytes, action, recipe: None }
+    EntryOutcome { source: source.clone(), file, state, reason: reason.map(str::to_owned), bytes, action, recipe: None, old_recipe: None }
 }
 
 /// The outcome an entry gets when the export never reached it.

@@ -569,3 +569,87 @@ fn the_preview_says_what_the_stored_file_already_holds() {
         assert_eq!(std::fs::read(&path).unwrap(), image);
     }
 }
+
+/// A recipe file describes the image it stands beside. Replacing that image without a new recipe
+/// file takes the old one away; it never touches a file that isn't a recipe.
+#[test]
+fn replacing_an_image_never_leaves_the_old_ones_recipe_beside_it() {
+    let (image, picture) = (jpeg(), png(10));
+    let old = build("generation.image", &result(text(""), vec![job("the old one")]), None, Some(&catalog(50))).unwrap().text;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fox.jpg");
+    let beside = dir.path().join("fox.jpg.recipe.json");
+    for (bytes, mime, settings, recipe, state) in [
+        (&image, "image/jpeg", vec![job("new")], false, Json::Null),
+        (&image, "image/jpeg", Vec::new(), true, json!("not_recorded")),
+        (&picture, "image/png", vec![job("new")], true, json!("embedded")),
+    ] {
+        let mut s = session(result(Value::Media(asset(bytes, mime)), settings), &[bytes], catalog(50));
+        let mut run = |extra: Json| save(&mut s, &path, extra).unwrap();
+        std::fs::write(&path, "the old image").unwrap();
+        std::fs::write(&beside, &old).unwrap();
+        let saved = run(json!({"overwrite": true, "recipe": recipe}));
+        assert_eq!((&saved["old_recipe"], &saved["recipe"]["state"]), (&json!("removed"), &state), "{saved}");
+        assert!(!beside.exists());
+        // Nothing there, and nothing of ours there.
+        assert_eq!(run(json!({"overwrite": true, "recipe": recipe}))["old_recipe"], Json::Null);
+        std::fs::write(&beside, "my notes").unwrap();
+        assert_eq!(run(json!({"overwrite": true, "recipe": recipe}))["old_recipe"], Json::Null);
+        assert_eq!(std::fs::read_to_string(&beside).unwrap(), "my notes");
+        std::fs::remove_file(&path).unwrap();
+        // A plain save replaces nothing, so it removes nothing.
+        std::fs::write(&beside, &old).unwrap();
+        assert_eq!(run(json!({"recipe": recipe}))["old_recipe"], Json::Null);
+        assert!(beside.exists());
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_save_that_replaces_an_image_takes_its_old_recipe_away() {
+    let image = jpeg();
+    let dir = tempfile::tempdir().unwrap();
+    let host = crate::local_export::ExportHost::authorize(dir.path()).unwrap();
+    let run = |s: &mut Session, recipe: bool| {
+        let params = json!({"canvas": C, "sources": [{"node": CARD, "port": "out"}], "destination": dir.path(), "template": "fox", "on_collision": "overwrite", "recipe": recipe});
+        crate::local_export::dispatch_with_host(s, &host, "export.local_run", &params).unwrap()["entries"][0].clone()
+    };
+    let mut s = session(result(Value::Media(asset(&image, "image/jpeg")), vec![job("a red fox")]), &[&image], catalog(50));
+    let first = run(&mut s, true);
+    assert_eq!((&first["recipe"]["state"], &first["old_recipe"]), (&json!("sidecar"), &Json::Null));
+    let beside = dir.path().join(first["recipe"]["file"].as_str().unwrap());
+    let old = std::fs::read(&beside).unwrap();
+    assert_eq!(run(&mut s, false)["old_recipe"], "removed", "the switch is off");
+    assert!(!beside.exists());
+
+    std::fs::write(&beside, &old).unwrap();
+    let mut unrecorded = session(result(Value::Media(asset(&image, "image/jpeg")), Vec::new()), &[&image], catalog(50));
+    let done = run(&mut unrecorded, true);
+    assert_eq!((&done["recipe"]["state"], &done["old_recipe"]), (&json!("not_recorded"), &json!("removed")));
+    assert!(!beside.exists());
+
+    // A link under the name stays, and so does what it points to.
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("target.json");
+    std::fs::write(&target, &old).unwrap();
+    std::os::unix::fs::symlink(&target, &beside).unwrap();
+    assert_eq!(run(&mut s, false)["old_recipe"], Json::Null);
+    assert!(beside.symlink_metadata().is_ok() && target.exists());
+}
+
+/// The recipe file's name is longer than its image's, which has its own limit.
+#[cfg(unix)]
+#[test]
+fn the_longest_file_name_still_gets_its_recipe_file() {
+    let image = jpeg();
+    let mut s = session(result(Value::Media(asset(&image, "image/jpeg")), vec![job("a red fox")]), &[&image], catalog(50));
+    let dir = tempfile::tempdir().unwrap();
+    let host = crate::local_export::ExportHost::authorize(dir.path()).unwrap();
+    let longest = nodecraft_format::export::MAX_NAME_BYTES - ".jpg".len();
+    let params = json!({"canvas": C, "sources": [{"node": CARD, "port": "out"}], "destination": dir.path(), "template": "f".repeat(longest), "recipe": true});
+    let done = crate::local_export::dispatch_with_host(&mut s, &host, "export.local_run", &params).unwrap()["entries"][0].clone();
+    assert_eq!(done["file"].as_str().unwrap().len(), nodecraft_format::export::MAX_NAME_BYTES, "{done}");
+    assert_eq!(done["recipe"]["state"], "sidecar", "{done}");
+    assert!(dir.path().join(done["recipe"]["file"].as_str().unwrap()).exists());
+}
