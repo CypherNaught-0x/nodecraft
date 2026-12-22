@@ -435,6 +435,43 @@ fn a_failed_run_is_shown_on_its_card_with_the_reason() {
 }
 
 #[test]
+fn the_queue_cancels_every_job_and_says_what_may_still_be_billed() {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    let mock = image(slow);
+    let mut h = scene(making(mock.clone()));
+    press(&mut h, Role::Button, "More variations");
+    press(&mut h, Role::Button, "More variations");
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().filter(|view| view.sent).count() == 3));
+    open_queue(&mut h);
+    h.get_by_label("3 are already running and may still be billed");
+    click(&mut h, "Cancel all 3 jobs");
+    frames_until(&mut h, idle);
+    assert_eq!(mock.cancelled().len(), 3, "each was asked to stop at the provider");
+    assert_eq!(h.query_all_by_label("Cancelled after it was sent (cost unresolved)").count(), 3);
+}
+
+#[test]
+fn a_running_card_has_a_button_that_stops_it() {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    let mock = image(slow);
+    let mut h = scene(making(mock.clone()));
+    assert!(h.query_by_label(super::queue_panel::STOP).is_none(), "nothing runs yet");
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.card_status(C, N).is_some_and(|s| s.starts_with("Generating "))));
+    press(&mut h, Role::Button, super::queue_panel::STOP);
+    frames_until(&mut h, idle);
+    assert_eq!(mock.cancelled().len(), 1);
+    assert!(h.query_by_label(super::queue_panel::STOP).is_none());
+}
+
+#[test]
 fn a_provider_without_its_key_says_what_to_do_and_asks_again_next_time() {
     let asked = Arc::new(Mutex::new(0u32));
     let count = asked.clone();

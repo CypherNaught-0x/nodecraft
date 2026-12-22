@@ -9,13 +9,16 @@
 //!   billed and its result lost, and a provider that refuses or can't cancel is followed to its
 //!   end and says so in `run.jobs`. The host carries it out on its next
 //!   frame; nothing opens a dialog.
+//! - `run.cancel_all {accept_loss, canvas?, node?}`: the same for every job that hasn't ended, or
+//!   for one card's. The whole of it is refused, naming how many were already sent, unless their
+//!   loss is accepted.
 //!
-//! Neither spends money. Host contract: provide [`JOBS_SERVICE`] (the desktop's
+//! None spends money. Host contract: provide [`JOBS_SERVICE`] (the desktop's
 //! [`crate::run_host::RunHost::register`] does).
 
 use crate::commands::{CommandSpec, Context, Effect, params};
 use crate::run_jobs::{JobKey, JobState, JobView};
-use nodecraft_types::{Error, ErrorKind};
+use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -39,6 +42,32 @@ struct CancelParams {
     /// Required to cancel a job already sent: its result may be billed and lost.
     #[serde(default)]
     accept_loss: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CancelAllParams {
+    /// Whether jobs already sent may be billed and lost. Asked for every time, so that nobody
+    /// stops a paid batch without having said so.
+    accept_loss: bool,
+    /// Only the jobs of this card, which `canvas` holds.
+    #[serde(default)]
+    canvas: Option<CanvasId>,
+    #[serde(default)]
+    node: Option<NodeId>,
+}
+
+/// Which jobs a cancel of many is for: one card's, or every one.
+pub(crate) type Scope = Option<(CanvasId, NodeId)>;
+
+impl CancelAllParams {
+    fn scope(&self) -> Result<Scope, Error> {
+        match (self.canvas, self.node) {
+            (Some(canvas), Some(node)) => Ok(Some((canvas, node))),
+            (None, None) => Ok(None),
+            _ => Err(Error::new(ErrorKind::InvalidInput, "give both `canvas` and `node` to cancel one card's jobs, or neither for every job")),
+        }
+    }
 }
 
 fn host(c: &Context<'_>) -> Result<(), Error> {
@@ -66,17 +95,40 @@ fn run_cancel(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     Ok(Effect::Service { capability: JOBS_SERVICE, request: json!({"op": "cancel", "run": p.run, "job": p.job, "accept_loss": p.accept_loss}) })
 }
 
+fn enabled_cancel_all(c: &Context<'_>, value: &Value) -> Result<(), Error> {
+    params::<CancelAllParams>(value)?.scope()?;
+    host(c)
+}
+
+fn run_cancel_all(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
+    let p = params::<CancelAllParams>(value)?;
+    let scope = p.scope()?;
+    host(c)?;
+    let mut request = json!({"op": "cancel_all", "accept_loss": p.accept_loss});
+    if let (Some((canvas, node)), Some(fields)) = (scope, request.as_object_mut()) {
+        fields.insert("canvas".into(), json!(canvas));
+        fields.insert("node".into(), json!(node));
+    }
+    Ok(Effect::Service { capability: JOBS_SERVICE, request })
+}
+
 /// The jobs as the host last published them, and the cancels asked since.
 #[derive(Default)]
 pub(crate) struct Board {
     jobs: Vec<JobView>,
+    /// Every job that hasn't ended and isn't stopping yet, listed or not: its card and whether it
+    /// was sent.
+    live: Vec<((CanvasId, NodeId), bool)>,
     pub(crate) cancels: Vec<JobKey>,
+    /// Cancels of many jobs at once, carried out like the single ones.
+    pub(crate) cancel_all: Vec<Scope>,
 }
 
 impl Board {
     /// Replaces the listed jobs with `jobs`, at most [`MAX_LISTED`]. Past that, the oldest
     /// ended jobs go first, so every live job stays listed and cancellable.
     pub(crate) fn publish(&mut self, mut jobs: Vec<JobView>) {
+        self.live = jobs.iter().filter(|v| !v.state.is_final() && !v.cancel_requested).map(|v| ((v.canvas, v.node), v.sent)).collect();
         let mut extra = jobs.len().saturating_sub(MAX_LISTED);
         if extra > 0 {
             jobs.retain(|v| {
@@ -117,6 +169,35 @@ impl Board {
                 }
                 // A sent job may already be billed: a cancel only asks the provider to stop.
                 Ok(json!({"run": key.run, "job": key.job.0, "cancelling": true, "may_be_billed": sent}))
+            }
+            Some("cancel_all") => {
+                let id = |name: &str| request.get(name).filter(|v| !v.is_null()).cloned();
+                let malformed = |_| Error::new(ErrorKind::InvalidInput, "malformed jobs request");
+                let scope: Scope = match (id("canvas"), id("node")) {
+                    (Some(canvas), Some(node)) => Some((serde_json::from_value(canvas).map_err(malformed)?, serde_json::from_value(node).map_err(malformed)?)),
+                    _ => None,
+                };
+                let mut live = 0u64;
+                let mut sent = 0u64;
+                for (_, reached) in self.live.iter().filter(|(card, _)| scope.is_none_or(|scope| scope == *card)) {
+                    live = live.saturating_add(1);
+                    sent = sent.saturating_add(u64::from(*reached));
+                }
+                if sent > 0 && request.get("accept_loss").and_then(Value::as_bool) != Some(true) {
+                    return Err(Error::new(
+                        ErrorKind::InvalidInput,
+                        format!(
+                            "{sent} of these {live} jobs were already sent: cancelling them may lose results that are billed anyway, and getting them again means paying again. Pass accept_loss: true to cancel all of them"
+                        ),
+                    ));
+                }
+                if !self.cancel_all.contains(&scope) {
+                    if self.cancel_all.len() >= MAX_PENDING_CANCELS {
+                        return Err(Error::new(ErrorKind::Busy, "too many cancels are waiting; try again in a moment"));
+                    }
+                    self.cancel_all.push(scope);
+                }
+                Ok(json!({"cancelling": live, "may_be_billed": sent}))
             }
             _ => Err(Error::new(ErrorKind::InvalidInput, "unknown jobs request")),
         }
@@ -176,6 +257,12 @@ fn cancel_schema() -> Value {
         "properties": {"run": {"type": "integer", "minimum": 0}, "job": {"type": "integer", "minimum": 0}, "accept_loss": {"type": "boolean"}}})
 }
 
+fn cancel_all_schema() -> Value {
+    json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["accept_loss"],
+        "properties": {"accept_loss": {"type": "boolean"}, "canvas": {"type": "string", "format": "uuid"}, "node": {"type": "string", "format": "uuid"}},
+        "dependentRequired": {"canvas": ["node"], "node": ["canvas"]}})
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -198,6 +285,16 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: enabled_cancel,
             run: run_cancel,
         },
+        CommandSpec {
+            id: "run.cancel_all",
+            label: "Cancel all run jobs",
+            shortcut: None,
+            alternate_shortcuts: &[],
+            input_schema: cancel_all_schema,
+            params_doc: "{accept_loss: bool, canvas?: CanvasId, node?: NodeId} -> {cancelling: count, may_be_billed: count}. Asks the host to stop every job that hasn't ended, or with `canvas` and `node` those of one card, on its next frame. Jobs not yet sent, and the steps waiting on them, are never sent. When some were already sent all of it is refused unless `accept_loss` is true: they are asked to stop at their provider, which is no refund, and `may_be_billed` counts them. A provider that refuses is followed to its end (`cancel_refused` in run.jobs). Never spends money or opens a dialog.",
+            enabled: enabled_cancel_all,
+            run: run_cancel_all,
+        },
     ]
 }
 
@@ -206,7 +303,7 @@ mod tests {
     use super::*;
     use crate::Session;
     use nodecraft_exec::scheduler::JobId;
-    use nodecraft_types::{CanvasId, NodeId, ProjectId};
+    use nodecraft_types::ProjectId;
 
     fn job(n: u64, state: JobState, sent: bool) -> JobView {
         JobView {
@@ -241,7 +338,7 @@ mod tests {
     fn a_host_without_jobs_refuses_both_commands() {
         let project = nodecraft_graph::Project::new(ProjectId::from_bytes([3; 16]), "P").unwrap();
         let mut s = Session::new(project).unwrap();
-        for (id, params) in [("run.jobs", json!({})), ("run.cancel", json!({"run": 1, "job": 1}))] {
+        for (id, params) in [("run.jobs", json!({})), ("run.cancel", json!({"run": 1, "job": 1})), ("run.cancel_all", json!({"accept_loss": true}))] {
             let error = s.dispatch(id, &params).unwrap_err();
             assert_eq!((error.kind, error.message.as_str()), (ErrorKind::Unsupported, "this host runs no jobs"), "{id}");
         }
@@ -249,6 +346,10 @@ mod tests {
             [json!({"run": -1, "job": 1}), json!({"run": 1}), json!({"run": 1, "job": 1, "extra": true}), json!({"run": 1, "job": 1, "accept_loss": "yes"})]
         {
             assert_eq!(s.dispatch("run.cancel", &bad).unwrap_err().kind, ErrorKind::InvalidInput, "{bad}");
+        }
+        let canvas = CanvasId::from_bytes([1; 16]);
+        for bad in [json!({}), json!({"accept_loss": 1}), json!({"accept_loss": true, "canvas": canvas}), json!({"accept_loss": true, "all": true})] {
+            assert_eq!(s.dispatch("run.cancel_all", &bad).unwrap_err().kind, ErrorKind::InvalidInput, "{bad}");
         }
         assert_eq!(s.dispatch("run.jobs", &json!({"x": 1})).unwrap_err().kind, ErrorKind::InvalidInput);
     }
@@ -271,6 +372,36 @@ mod tests {
         assert_eq!(board.serve(&json!({"op": "cancel", "run": "1", "job": 1})).unwrap_err().kind, ErrorKind::InvalidInput);
         assert_eq!(board.serve(&json!({"op": "forget"})).unwrap_err().kind, ErrorKind::InvalidInput, "an unknown request");
         assert_eq!(board.serve(&json!({})).unwrap_err().kind, ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn cancelling_all_counts_what_may_be_billed_and_needs_that_accepted() {
+        let mut board = Board::default();
+        let other = NodeId::from_bytes([7; 16]);
+        let stopping = JobView { cancel_requested: true, ..job(6, running(), true) };
+        board.publish(vec![
+            job(1, JobState::Queued, false),
+            job(2, running(), true),
+            job(3, JobState::Done, true),
+            JobView { node: other, ..job(4, JobState::Queued, false) },
+            stopping,
+        ]);
+        let ask = |board: &mut Board, extra: Value| {
+            let mut request = json!({"op": "cancel_all"});
+            request.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            board.serve(&request)
+        };
+        let refused = ask(&mut board, json!({"accept_loss": false})).unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::InvalidInput);
+        assert!(refused.message.contains("1 of these 3 jobs") && refused.message.contains("accept_loss"), "{refused:?}");
+        assert!(board.cancel_all.is_empty(), "a refused cancel stops nothing");
+        // One card whose job was never sent has nothing to lose.
+        let canvas = CanvasId::from_bytes([1; 16]);
+        assert_eq!(ask(&mut board, json!({"accept_loss": false, "canvas": canvas, "node": other})).unwrap(), json!({"cancelling": 1, "may_be_billed": 0}));
+        assert_eq!(ask(&mut board, json!({"accept_loss": true})).unwrap(), json!({"cancelling": 3, "may_be_billed": 1}));
+        ask(&mut board, json!({"accept_loss": true})).unwrap();
+        assert_eq!(board.cancel_all, [Some((canvas, other)), None], "asking twice queues it once");
+        assert!(ask(&mut board, json!({"accept_loss": true, "canvas": 4, "node": other})).is_err());
     }
 
     #[test]

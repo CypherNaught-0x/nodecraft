@@ -113,7 +113,7 @@ fn panic_hunt() {
     for id in ids {
         let session = if matches!(id, "plugins.result" | "plugins.forget") {
             &mut results
-        } else if matches!(id, "run.jobs" | "run.cancel") {
+        } else if matches!(id, "run.jobs" | "run.cancel" | "run.cancel_all") {
             &mut runs_session
         } else {
             &mut session
@@ -794,6 +794,7 @@ fn template(id: &str) -> (Session, Value) {
         "export.cancel" => json!({"id":1}),
         "run.jobs" => json!({}),
         "run.cancel" => json!({"run":1,"job":1}),
+        "run.cancel_all" => json!({"accept_loss":false}),
         "node.create" => json!({"canvas":canvas(),"id":node_id(7),"kind":"source.text","pos":{"x":1,"y":2}}),
         "node.create_connected" => json!({"canvas":canvas(),"id":node_id(7),"kind":"structure.router","pos":{"x":1,"y":2},
             "from":{"node":node_id(1),"port":"out"},"edge":nodecraft_types::EdgeId::from_bytes([0x77; 16])}),

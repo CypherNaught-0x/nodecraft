@@ -889,6 +889,15 @@ impl RunHost {
         }
     }
 
+    /// Asks every job of one card to stop, as [`Self::cancel`] does.
+    fn cancel_card(&mut self, canvas: CanvasId, node: NodeId) {
+        let live = self.runs.iter().flat_map(|active| active.jobs.live.values()).chain(self.resumes.jobs.live.values());
+        let keys: Vec<JobKey> = live.filter(|view| view.canvas == canvas && view.node == node).map(|view| view.key).collect();
+        for key in keys {
+            let _ = self.cancel(key);
+        }
+    }
+
     /// Starts accepted runs and absorbs finished work. UI thread; never blocks on a provider.
     pub fn pump(&mut self, session: &mut Session) -> Vec<RunNotice> {
         self.pump_with(session, true)
@@ -905,9 +914,18 @@ impl RunHost {
         let mut notices = std::mem::take(&mut self.held);
         // Cancels asked through `run.cancel` (#167), as the queue panel's would be. One that ended
         // meanwhile has nothing left to stop.
-        let cancels = std::mem::take(&mut lock(&self.job_board).cancels);
+        let (cancels, many) = {
+            let mut board = lock(&self.job_board);
+            (std::mem::take(&mut board.cancels), std::mem::take(&mut board.cancel_all))
+        };
         for key in cancels {
             let _ = self.cancel(key);
+        }
+        for scope in many {
+            match scope {
+                None => self.cancel_all(),
+                Some((canvas, node)) => self.cancel_card(canvas, node),
+            }
         }
         // Every accepted run starts now, before this pump records anything (see `Inbox`).
         if start {

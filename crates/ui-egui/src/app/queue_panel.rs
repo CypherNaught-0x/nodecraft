@@ -11,6 +11,8 @@ use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_hint, fail
 /// What a click in the panel asked for, applied after it is drawn.
 enum Action {
     Cancel(nodecraft_engine::run_jobs::JobKey),
+    /// Every job that hasn't ended.
+    CancelAll,
     Retry(NodeId),
     Clear,
     /// A held result's command (`run.held_retry`, …) and its id.
@@ -51,6 +53,7 @@ impl NodeCraftApp {
             if jobs.is_empty() {
                 return;
             }
+            cancel_all(ui, &jobs, t, &mut action);
             egui::ScrollArea::vertical().max_height(t.minimap_height * 2.0).show(ui, |ui| {
                 egui::Grid::new("queue_rows").num_columns(5).spacing([t.control_gap * 2.0, t.control_gap]).striped(true).show(ui, |ui| {
                     for view in &jobs {
@@ -66,6 +69,7 @@ impl NodeCraftApp {
         self.queue_open = open;
         let result = match action {
             Some(Action::Cancel(key)) => self.runs.as_mut().map_or(Ok(()), |runs| runs.cancel(key)),
+            Some(Action::CancelAll) => self.session.dispatch("run.cancel_all", &serde_json::json!({"accept_loss": true})).map(|_| ()),
             Some(Action::Retry(node)) => self.request_run(node, super::generate::RunKind::Generate),
             Some(Action::Clear) => {
                 if let Some(runs) = &mut self.runs {
@@ -214,6 +218,48 @@ impl NodeCraftApp {
         }
     }
 }
+
+/// How many jobs are still going, how many of those cancelling can't take back, and the button
+/// that stops them all. Nothing when there is only one: its own row does.
+fn cancel_all(ui: &mut egui::Ui, jobs: &[JobView], t: &Tokens, action: &mut Option<Action>) {
+    let live = || jobs.iter().filter(|view| !view.state.is_final() && !view.cancel_requested);
+    let count = live().count();
+    if count < 2 {
+        return;
+    }
+    let sent = live().filter(|view| view.sent && view.provider.is_some()).count();
+    ui.horizontal(|ui| {
+        if ui.button(format!("Cancel all {count} jobs")).on_hover_text("Stop everything running or queued, and what waits for it").clicked() {
+            *action = Some(Action::CancelAll);
+        }
+        let billed = match sent {
+            0 => "Nothing has been sent yet, so nothing is charged".to_owned(),
+            1 => "1 is already running and may still be billed".to_owned(),
+            more => format!("{more} are already running and may still be billed"),
+        };
+        ui.label(egui::RichText::new(billed).color(if sent == 0 { t.text_muted } else { t.stale }));
+    });
+}
+
+/// The stop button beside a running card's status. `at` is where it starts, in the canvas's
+/// world space. Returns whether it was clicked.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stop_button(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasView, viewport: Rect, card: Rect, at: Pos2, node: NodeId, t: &Tokens) -> bool {
+    let rect = Rect::from_min_size(at, Vec2::splat(t.label_size));
+    let hit = crate::theme::badge_hit(view.rect_to_screen(viewport.min, rect), t.min_target, view.rect_to_screen(viewport.min, card).bottom());
+    let response = ui.interact(hit, ui.id().with(("run_stop", node)), Sense::click());
+    let state = crate::theme::State::of(&response);
+    if state != crate::theme::State::Rest {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    crate::icons::Icon::Close.paint(ui.ctx(), painter, rect, state.tint(t.text_muted, t.text), t);
+    crate::focus::ring_if_focused(ui, painter, &response, rect, t.control_gap, 1.0 / view.zoom, t);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, STOP));
+    response.on_hover_text("Stop this card's jobs. One already sent may still be billed.").clicked()
+}
+
+/// The stop button's name.
+pub(super) const STOP: &str = "Stop this card";
 
 /// The price column: the run's estimate, since the settled charge isn't shown here yet. A job
 /// that may have reached the provider is never shown as refunded or free.

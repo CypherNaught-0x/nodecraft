@@ -77,7 +77,7 @@ const USAGE_READ_COMMANDS: &[&str] = &["usage.export_csv", "usage.ownership", "u
 const NEEDS_LIVE_RUNS: &str =
     "needs the running app's runs: run `nodecraft --control` and connect with `nodecraft-cli mcp --bridge`; standalone `nodecraft-cli mcp` runs no jobs";
 /// The run host's job commands (#167), which only a host that runs jobs can answer.
-const RUN_JOB_COMMANDS: &[&str] = &["run.jobs", "run.cancel"];
+const RUN_JOB_COMMANDS: &[&str] = &["run.jobs", "run.cancel", "run.cancel_all"];
 
 /// `error`, made actionable when it says the host has no run jobs to show or cancel.
 fn no_runs(id: &str, error: Error) -> Error {
@@ -242,6 +242,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     // stop it. A cancel is no refund, and run.jobs says when a job may still be billed.
     "run.jobs",
     "run.cancel",
+    "run.cancel_all",
     "share.links",
     "share.link_revoke",
     "share.stop",

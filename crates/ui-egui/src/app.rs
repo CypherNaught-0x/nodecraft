@@ -1903,6 +1903,7 @@ impl NodeCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         let mut comfy_server_request = None;
         let mut refresh = None;
+        let mut stop = None;
         self.refresh_stale_badges();
         self.refresh_mask_badges();
         let tag_menu_allowed = !self.text_focused
@@ -2195,6 +2196,21 @@ impl NodeCraftApp {
                         hover.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
                         if let Some(why) = why {
                             hover.on_hover_text(why);
+                        } else if self.view.zoom >= card::BODY_MIN_ZOOM
+                            && runs.stoppable(self.canvas, node.id)
+                            && queue_panel::stop_button(
+                                ui,
+                                &tag_painter,
+                                &self.view,
+                                viewport,
+                                r.rect,
+                                text.right_top() + Vec2::new(t.control_gap, 0.0),
+                                node.id,
+                                t,
+                            )
+                            && !canvas_blocks
+                        {
+                            stop = Some(node.id);
                         }
                     }
                     // A card being refreshed keeps its stale result until the run records, but
@@ -2861,6 +2877,12 @@ impl NodeCraftApp {
         // After this pass's edits, like Generate, so the quote sees them.
         if let Some(id) = refresh
             && let Err(error) = self.request_run(id, generate::RunKind::Refresh)
+        {
+            self.notice = self.notices.error(error.message);
+        }
+        // The button says what stopping a job already sent may cost, so clicking it accepts that.
+        if let Some(id) = stop
+            && let Err(error) = self.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": self.canvas, "node": id}))
         {
             self.notice = self.notices.error(error.message);
         }

@@ -837,6 +837,11 @@ impl Runs {
         })
     }
 
+    /// Whether card `node` has a job that can still be asked to stop.
+    pub(super) fn stoppable(&self, canvas: CanvasId, node: NodeId) -> bool {
+        self.jobs.iter().any(|view| view.canvas == canvas && view.node == node && !view.state.is_final() && !view.cancel_requested)
+    }
+
     /// A text card's answer still streaming in, or left by its last job when that was cancelled
     /// or failed (#504), with why it stopped.
     pub(super) fn partial(&self, canvas: CanvasId, node: NodeId) -> Option<crate::card::generate::Partial<'_>> {
