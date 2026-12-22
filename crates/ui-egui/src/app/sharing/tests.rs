@@ -1526,7 +1526,7 @@ fn a_save_that_ends_while_the_room_is_being_opened_doesnt_stop_going_back() {
 
     let ctx = egui::Context::default();
     let asking = Arc::new(Asking { keys: Arc::clone(&keys), asking: Mutex::default() });
-    let mut opening = |journal: &str, added: NodeId| {
+    let opening = |journal: &str, added: NodeId| {
         let mut owner = stored(dir.path(), journal, &keys, Some(&file));
         owner.sharing.as_mut().unwrap().keys = asking.clone();
         let held = Arc::new(Held::default());

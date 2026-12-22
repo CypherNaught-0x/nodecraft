@@ -9,6 +9,10 @@ one.
   everything else is theirs.
 - **Kept as of a save.** A project file goes on from its last save, so what was agreed is kept when
   the project is saved, and not in between.
+- **What is kept is what the file holds.** Others go on editing while a file is written. What they
+  send meanwhile waits until the save is kept with the room, so the record never holds a change the
+  file lacks: on resuming, that would be sent out as one undone here. A file asked for by resuming
+  while a save is still being written stays the one on record until the room is open.
 - **Only the file it goes with.** The record names the file the project was last saved as, by a hash
   of its bytes (`Session::saved_file`), and follows it when it is saved again without being shared.
   Going back is offered from that file alone. A project recovered after a crash holds what others
