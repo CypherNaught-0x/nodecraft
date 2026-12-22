@@ -19,7 +19,8 @@
   off in the middle would be worse than a high upper bound.
 - **Limits come from what a request can make.** At the slowest speed the longest accepted
   text can take nearly an hour to read, so a session may take an hour and a file 256 MiB, the most the run engine
-  takes for one result. Reaching either keeps what arrived.
+  takes for one result. Reaching either keeps what arrived. Where a project can't save more than
+  16 MiB, speech that may be larger is refused before it is paid for.
 - **Half a paid reading is kept, and never passes for a whole one.** `Completed.cut_short` carries
   the reason. The run host holds such a result beside the other held results (#369), so a person
   decides whether it is good enough and no later paid step runs on it. The command line and the HTTP

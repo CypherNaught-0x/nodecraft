@@ -2039,6 +2039,9 @@ limited to 4,096 characters.
   `nodecraft-cli` has no queue to hold it in, so it records the audio and reports the step as
   `cut_short`. The charge is the tokens OpenAI reported, or the quoted most when it reported none.
   Speech OpenAI's content filter stops is not kept.
+- WAV takes 2.9 MB a minute. A file over 16 MiB needs a project that stores large results on disk,
+  so a window without that refuses, before anything is paid, a text over 1,000 bytes and a short one
+  slower than 0.6.
 - The quote is the most a run can cost: up to 0.094 USD for a text of at most 1,000 bytes, up to
   0.67 USD for a longer one or one made earlier in the same run. The finished run is charged the
   tokens OpenAI reports, at the
