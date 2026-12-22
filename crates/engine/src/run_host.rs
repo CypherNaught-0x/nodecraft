@@ -90,6 +90,8 @@ pub const MAX_RUNS: usize = 8;
 struct Inbox {
     waiting: VecDeque<PreparedRun>,
     running: usize,
+    /// The media files the runs in progress may still bring into the project.
+    media: u64,
 }
 
 /// Applies a person's decision to the usage log: tried on a copy and saved in the journal
@@ -231,6 +233,8 @@ struct Active {
     awaiting: BTreeMap<JobId, Awaiting>,
     /// `journal` changed since the last save.
     journal_changed: bool,
+    /// The media files its unfinished jobs bring into the project at least.
+    media: u64,
 }
 
 /// A model job's paid result waiting for its step.
@@ -713,6 +717,11 @@ impl RunHost {
         })?;
         let inbox = Arc::clone(&self.inbox);
         services.register_run_host_idle(move || lock(&inbox).waiting.is_empty())?;
+        let inbox = Arc::clone(&self.inbox);
+        services.register_run_host_media(move || {
+            let inbox = lock(&inbox);
+            inbox.waiting.iter().fold(inbox.media, |files, run| files.saturating_add(run.media()))
+        })?;
         held::register(&self.results, services)?;
         crate::run_job_cmds::register(&self.job_board, services)
     }
@@ -968,7 +977,11 @@ impl RunHost {
             }
             !ended
         });
-        lock(&self.inbox).running = self.runs.len();
+        {
+            let mut inbox = lock(&self.inbox);
+            inbox.running = self.runs.len();
+            inbox.media = self.runs.iter().fold(0u64, |files, run| files.saturating_add(run.media));
+        }
         let (resumed, handled) =
             if deferred { (Vec::new(), self.resumes.note_submitted()) } else { self.resumes.absorb(session, &self.budget, &self.results, &mut notices) };
         journal_changed |= handled;
@@ -1024,6 +1037,7 @@ impl RunHost {
         let mut id = [0u8; 16];
         getrandom::fill(&mut id).map_err(|_| Error::new(ErrorKind::Internal, "run identity entropy is unavailable"))?;
         let options = RunOptions { id, first_job: 1, limits: self.run_limits, retry: self.retry };
+        let media = prepared.media();
         let (run, progress) = session.authorize_prepared_run(prepared, options)?;
         let canvas = run.canvas_id();
         // Per run: a server's cap on jobs at once holds within each run (#864).
@@ -1107,6 +1121,7 @@ impl RunHost {
             journal: BTreeMap::new(),
             awaiting: BTreeMap::new(),
             journal_changed: false,
+            media,
         };
         // Queue before the driver runs, so a job that can't be prepared is never sent.
         let mut started = Vec::new();
@@ -1533,6 +1548,7 @@ fn unaccounted(active: &Active, job: JobId, budget: &JobBudget) -> Option<Result
 /// it may have been billed, released when it provably wasn't); returns whether it was one.
 fn finish(active: &mut Active, job: JobId) -> bool {
     active.preparation.forget(job);
+    active.media = active.media.saturating_sub(active.run.work(job).map_or(0, crate::run_cmds::media_of_job));
     active.live.remove(&job);
     lock(&active.templates).remove(&job);
     active.journal_changed |= lock(&active.shared).staging.remove(&(active.seq, job)).is_some();
