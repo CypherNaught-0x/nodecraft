@@ -67,8 +67,11 @@ pub struct Tokens {
     pub done: Color32,
     /// Errors and failed states in chrome (not the accent, which reads as a highlight).
     pub danger: Color32,
-    /// The last step of something that can't be undone: this fill, under `danger_ink`.
+    /// The last step of something that can't be undone: this fill, under `danger_ink`, and the same
+    /// under the pointer and held down.
     pub danger_fill: Color32,
+    pub danger_fill_hover: Color32,
+    pub danger_fill_pressed: Color32,
     pub danger_ink: Color32,
     /// The light that runs along a wire while its job runs.
     pub current: Color32,
@@ -194,6 +197,19 @@ pub struct Tokens {
     pub button_padding_y: f32,
     pub check_size: f32,
     pub check_mark_size: f32,
+    /// Beside a button's text: on a card, in a panel, in the rail and toolbars.
+    pub button_padding_x: [f32; 3],
+    /// A switch's track, the corners of a checkbox and the height of a key cap with its letters.
+    pub switch_width: f32,
+    pub switch_height: f32,
+    pub check_radius: u8,
+    pub key_cap_height: f32,
+    pub key_cap_size: f32,
+    /// A row for something made or found (a job, a model), and the picture that leads it.
+    pub object_row_height: f32,
+    pub object_picture: f32,
+    /// How wide a panel of rows opens, such as the queue.
+    pub side_panel_width: f32,
     /// The widest a tooltip gets before it wraps.
     pub tooltip_width: f32,
     /// Heights: an icon button on a card, a card's rows, controls in panels and dialogs, the rail
@@ -254,6 +270,9 @@ pub struct Tokens {
     pub control_gap: f32,
     /// Control icons in screen points; SVG strokes are in their 24-unit view box.
     pub icon_size: f32,
+    /// In the rail and toolbars, and the small mark in a tile, a checkbox or beside a word.
+    pub icon_rail_size: f32,
+    pub icon_small_size: f32,
     pub icon_large_size: f32,
     pub icon_stroke: &'static str,
     /// Vertical button padding on cards, keeping native controls within the logical row budget.
@@ -407,6 +426,8 @@ pub const DARK: Tokens = Tokens {
     danger: rgb(0xfd827b),
     done: rgb(0x72cf8e),
     danger_fill: rgb(0xcf3631),
+    danger_fill_hover: rgb(0xd1403b),
+    danger_fill_pressed: rgb(0xb6302b),
     danger_ink: rgb(0xffffff),
     current: rgb(0xfffdf6),
     scrim: rgba(0x000000, 0x85),
@@ -510,6 +531,15 @@ pub const DARK: Tokens = Tokens {
     button_padding_y: 7.0,
     check_size: 18.0,
     check_mark_size: 10.0,
+    button_padding_x: [10.0, 12.0, 14.0],
+    switch_width: 32.0,
+    switch_height: 20.0,
+    check_radius: 5,
+    key_cap_height: 18.0,
+    key_cap_size: 11.0,
+    object_row_height: 56.0,
+    object_picture: 40.0,
+    side_panel_width: 360.0,
     tooltip_width: 320.0,
     icon_button_height: 24.0,
     card_row_height: 28.0,
@@ -545,6 +575,8 @@ pub const DARK: Tokens = Tokens {
     control_row_height: 64.0,
     control_gap: 6.0,
     icon_size: 16.0,
+    icon_rail_size: 18.0,
+    icon_small_size: 14.0,
     icon_large_size: 24.0,
     icon_stroke: "1.75",
     control_vertical_padding: 2.0,
@@ -635,6 +667,8 @@ pub const LIGHT: Tokens = Tokens {
     danger: rgb(0xbe2323),
     done: rgb(0x15733c),
     danger_fill: rgb(0xbe2323),
+    danger_fill_hover: rgb(0xc12e2e),
+    danger_fill_pressed: rgb(0xa71f1f),
     danger_ink: rgb(0xffffff),
     current: rgb(0x0b3f63),
     scrim: rgba(0x1a1a1d, 0x47),
@@ -1020,7 +1054,9 @@ mod tests {
             for (name, back) in [("accent", t.accent), ("hovered accent", t.accent_hover), ("pressed accent", t.accent_pressed)] {
                 check(format!("accent ink on {name}"), t.accent_ink, back, 7.0);
             }
-            check("text on the danger fill".into(), t.danger_ink, t.danger_fill, 4.5);
+            for (name, back) in [("danger", t.danger_fill), ("hovered danger", t.danger_fill_hover), ("pressed danger", t.danger_fill_pressed)] {
+                check(format!("text on the {name} fill"), t.danger_ink, back, 4.5);
+            }
             for (name, picture) in [("a white picture", Color32::WHITE), ("a black picture", Color32::BLACK)] {
                 check(format!("chip text on {name}"), t.chip_text, picture.blend(t.chip_fill), 7.0);
             }

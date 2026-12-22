@@ -232,14 +232,25 @@ pub(crate) fn context_menu(response: &Response, contents: impl FnOnce(&mut Ui)) 
     })
 }
 
-/// `ComboBox::show_ui`, with the outline of a field and the rows of a menu.
+/// `ComboBox::show_ui`, with the outline of a field, a small arrow and the rows of a menu.
 pub trait StockChoice {
     fn show_choice<R>(self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>>;
 }
 
 impl StockChoice for egui::ComboBox {
     fn show_choice<R>(self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>> {
-        ui.field(|ui| self.popup_style(menu_rows.into()).show_ui(ui, contents))
+        let t = tokens(ui);
+        let arrow = |ui: &Ui, rect: egui::Rect, _: &egui::style::WidgetVisuals, _: bool| {
+            let t = tokens(ui);
+            let tint = if ui.is_enabled() { t.text_muted } else { t.text_off };
+            let rect = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(t.icon_small_size));
+            crate::icons::Icon::Down.paint(ui.ctx(), ui.painter(), rect, tint, t);
+        };
+        // Its words start where a text field's do.
+        let padding = std::mem::replace(&mut ui.spacing_mut().button_padding.x, t.space_s);
+        let shown = ui.field(|ui| self.icon(arrow).popup_style(menu_rows.into()).show_ui(ui, contents));
+        ui.spacing_mut().button_padding.x = padding;
+        shown
     }
 }
 

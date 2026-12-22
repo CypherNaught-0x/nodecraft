@@ -57,6 +57,11 @@ impl Role {
         Face { size, line, weight, spacing, mono }
     }
 
+    /// How tall one line of it is.
+    pub const fn line_height(self) -> f32 {
+        self.face().line
+    }
+
     /// This role in `color`, for text laid out by hand.
     pub fn format(self, color: Color32) -> TextFormat {
         self.weight(self.face().weight).format(color)

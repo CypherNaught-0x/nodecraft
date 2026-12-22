@@ -1,0 +1,483 @@
+//! The shell's own controls: one family of buttons, switches, fields and rows, each with its states,
+//! its focus ring and its name for screen readers.
+//!
+//! Every function takes the [`Tokens`] and returns egui's `Response`. What a control is called and
+//! what kind of thing it is stays as it is with egui's own widgets, so replacing one of those keeps
+//! its name and role. `docs/ui-design.md` ("Controls") has the table of states.
+//!
+//! Which look: one [`Look::Primary`] at most on a surface, at the far right of its buttons (see
+//! [`crate::floating::answers`]), with a [`Look::Quiet`] way out to its left.
+mod field;
+mod price;
+mod rows;
+
+use std::sync::Arc;
+
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{Color32, Galley, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
+
+use crate::icons::Icon;
+use crate::theme::{State, Tokens};
+use crate::type_roles::{Role, StyledRole};
+
+pub use field::{Field, Setting, setting_row};
+pub use price::{KeyState, Price, price_key};
+pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, tile};
+
+/// What a button is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// The main action of a surface: at most one on each.
+    Primary,
+    /// An ordinary action.
+    Secondary,
+    /// A way out, or an action beside a stronger one.
+    Quiet,
+    /// Takes something away, but can be undone or asks first.
+    Danger,
+    /// The last step of something that can't be undone.
+    DangerFinal,
+}
+
+/// How tall a control is, which is where it stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    /// On a card and in a row of a list: 28 (an icon alone 24).
+    Card,
+    /// In panels and dialogs: 32 (an icon alone 28).
+    Panel,
+    /// In the rail and toolbars: 36.
+    Rail,
+}
+
+impl Size {
+    fn height(self, t: &Tokens) -> f32 {
+        match self {
+            Self::Card => t.card_row_height,
+            Self::Panel => t.control_height,
+            Self::Rail => t.rail_height,
+        }
+    }
+
+    fn padding(self, t: &Tokens) -> f32 {
+        let [card, panel, rail] = t.button_padding_x;
+        match self {
+            Self::Card => card,
+            Self::Panel => panel,
+            Self::Rail => rail,
+        }
+    }
+
+    /// The side of a button that is only an icon, and of its icon.
+    fn icon(self, t: &Tokens) -> (f32, f32) {
+        match self {
+            Self::Card => (t.icon_button_height, t.icon_size),
+            Self::Panel => (t.card_row_height, t.icon_size),
+            Self::Rail => (t.rail_height, t.icon_rail_size),
+        }
+    }
+}
+
+/// A button with words; make one with [`button`].
+#[must_use = "a button is drawn by `show`"]
+pub struct Button<'a> {
+    text: String,
+    look: Look,
+    size: Size,
+    icon: Option<Icon>,
+    detail: Option<&'a str>,
+    name: Option<&'a str>,
+    why_not: Option<&'a str>,
+    at_least: f32,
+}
+
+/// A button that says `text`: a verb and its object ("Clear finished"). [`Look::Secondary`] and
+/// [`Size::Panel`] unless told.
+pub fn button<'a>(text: impl Into<String>) -> Button<'a> {
+    Button { text: text.into(), look: Look::Secondary, size: Size::Panel, icon: None, detail: None, name: None, why_not: None, at_least: 0.0 }
+}
+
+impl<'a> Button<'a> {
+    pub fn look(mut self, look: Look) -> Self {
+        self.look = look;
+        self
+    }
+
+    pub fn size(mut self, size: Size) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// An icon before the words.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Muted text after the words, such as a price. A screen reader hears it as the button's value.
+    pub fn detail(mut self, detail: &'a str) -> Self {
+        self.detail = Some(detail);
+        self
+    }
+
+    /// The name a screen reader hears, when the words alone don't say enough. It has to contain them.
+    pub fn name(mut self, name: &'a str) -> Self {
+        self.name = Some(name);
+        self
+    }
+
+    /// A reason switches the button off, and is said on hover. Write what to do ("Select a row first").
+    pub fn enabled(mut self, why_not: Option<&'a str>) -> Self {
+        self.why_not = why_not;
+        self
+    }
+
+    /// At least this wide.
+    pub fn at_least(mut self, width: f32) -> Self {
+        self.at_least = width;
+        self
+    }
+
+    pub fn show(self, ui: &mut Ui, t: &Tokens) -> Response {
+        let why_not = self.why_not;
+        switched(ui, why_not, |ui| self.paint(ui, t))
+    }
+
+    fn paint(self, ui: &mut Ui, t: &Tokens) -> Response {
+        let padding = self.size.padding(t);
+        let icon = self.icon.map_or(0.0, |_| t.icon_size + ICON_GAP);
+        // One line, unless it is wider than the whole surface: words, and prices above all, are
+        // never cut.
+        let room = (ui.max_rect().width() - padding * 2.0 - icon).max(t.control_height);
+        let words = wrapped(ui, &self.text, Role::Name.weight(500.0), room);
+        let detail = self.detail.map(|detail| line(ui, detail, Role::Name.weight(400.0)));
+        let detail_width = detail.as_ref().map_or(0.0, |detail| detail.size().x + t.space_s);
+        let text = vec2(words.size().x + detail_width, words.size().y);
+        let height = self.size.height(t);
+        let padding_y = ((height - Role::Name.line_height()) / 2.0).max(0.0);
+        let size = vec2((padding * 2.0 + icon + text.x).max(self.at_least), (text.y + padding_y * 2.0).max(height));
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let off = self.why_not.is_some();
+        let (name, value) = (self.name.unwrap_or(&self.text), self.detail);
+        response.widget_info(|| info(WidgetType::Button, ui.is_enabled(), name, value));
+        if ui.is_rect_visible(rect) {
+            let ink = self.look.paint(ui, &response, rect, off, t);
+            let mut at = rect.center() - vec2((icon + text.x) / 2.0, 0.0);
+            if let Some(shown) = self.icon {
+                let side = Vec2::splat(t.icon_size);
+                shown.paint(ui.ctx(), ui.painter(), Rect::from_center_size(at + vec2(side.x / 2.0, 0.0), side), ink, t);
+                at.x += icon;
+            }
+            let width = words.size().x;
+            ui.painter().galley(at - vec2(0.0, text.y / 2.0), words, ink);
+            if let Some(detail) = detail {
+                let quiet = if off { t.text_off } else { self.look.quiet_ink(ui, &response, t) };
+                ui.painter().galley(at + vec2(width + t.space_s, -detail.size().y / 2.0), detail, quiet);
+            }
+            ring(ui, &response, rect, f32::from(t.control_radius), t);
+        }
+        response
+    }
+}
+
+/// Between an icon and the words after it.
+const ICON_GAP: f32 = 6.0;
+
+impl Look {
+    /// Paints the ground of a button in `rect` and says what colour is written on it.
+    fn paint(self, ui: &Ui, response: &Response, rect: Rect, off: bool, t: &Tokens) -> Color32 {
+        let framed = !matches!(self, Self::Quiet | Self::Danger);
+        if off {
+            if framed {
+                outline(ui, rect, t.hairline, t);
+            }
+            return t.text_off;
+        }
+        let state = state(ui, response);
+        let (rest, over, pressed) = match self {
+            Self::Primary => (t.accent, t.accent_hover, t.accent_pressed),
+            Self::Secondary => (t.control_fill, t.control_fill_hover, t.control_fill_pressed),
+            // Over: the same fill without its light, so that it fades in rather than jumps.
+            Self::Quiet | Self::Danger => (Color32::TRANSPARENT, t.control_fill_hover, t.control_fill_pressed),
+            Self::DangerFinal => (t.danger_fill, t.danger_fill_hover, t.danger_fill_pressed),
+        };
+        ui.painter().rect_filled(rect, t.control_radius, fill(ui, response, rest, over, pressed));
+        if self == Self::Secondary {
+            outline(ui, rect, t.button_stroke, t);
+        }
+        match (self, state) {
+            (Self::Primary, _) => t.accent_ink,
+            (Self::DangerFinal, _) => t.danger_ink,
+            (Self::Quiet, State::Rest) => t.text_muted,
+            // `danger` on the pressed fill is under 4.5:1.
+            (Self::Danger, State::Rest | State::Hovered) => t.danger,
+            _ => t.text,
+        }
+    }
+
+    /// The colour of the muted text after a button's words.
+    fn quiet_ink(self, ui: &Ui, response: &Response, t: &Tokens) -> Color32 {
+        match self {
+            Self::Primary => t.accent_ink,
+            Self::DangerFinal => t.danger_ink,
+            // Muted text on the pressed fill is under 4.5:1.
+            _ if state(ui, response) == State::Pressed => t.text,
+            _ => t.text_muted,
+        }
+    }
+}
+
+/// A button that is only `icon`. `name` is what a screen reader hears and, with `keys` (a shortcut as
+/// the engine writes it, "Command+D"), what the tooltip says. `on` while what it opens is open.
+pub fn icon_button(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, keys: Option<&str>, size: Size, on: bool) -> Response {
+    let response = glyph(ui, t, icon, name, size, on, false);
+    let tip = keys.map_or_else(|| name.to_owned(), |keys| crate::shortcut::with_shortcut(ui.ctx(), name, keys));
+    response.on_hover_text(&tip).on_disabled_hover_text(tip)
+}
+
+/// [`icon_button`] without its tooltip; `off` is painted as what can't be used now.
+fn glyph(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, size: Size, on: bool, off: bool) -> Response {
+    let (side, mark) = size.icon(t);
+    // Never a smaller target than an unsteady hand can hit.
+    let (hit, response) = ui.allocate_exact_size(Vec2::splat(side.max(t.min_target)), Sense::click());
+    response.widget_info(|| {
+        if on { WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), true, name) } else { WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name) }
+    });
+    if ui.is_rect_visible(hit) {
+        let rect = Rect::from_center_size(hit.center(), Vec2::splat(side));
+        let ink = if off {
+            t.text_off
+        } else {
+            let rest = if on { t.control_fill } else { Color32::TRANSPARENT };
+            ui.painter().rect_filled(rect, t.control_radius, fill(ui, &response, rest, t.control_fill_hover, t.control_fill_pressed));
+            if on || state(ui, &response) != State::Rest { t.text } else { t.text_muted }
+        };
+        icon.paint(ui.ctx(), ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(mark)), ink, t);
+        ring(ui, &response, rect, f32::from(t.control_radius), t);
+    }
+    response
+}
+
+/// One of a few, side by side in a trough. `name` says what is being chosen; every part keeps its own
+/// name and stays a button that is pressed or not, as a selectable label is. The response has changed
+/// when `value` has.
+pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, t: &Tokens, name: &str, value: &mut T, items: &[(T, &str)]) -> Response {
+    let words: Vec<_> = items.iter().map(|(_, text)| line(ui, text, Role::Label.weight(500.0))).collect();
+    let [_, padding, _] = t.button_padding_x;
+    let wanted: f32 = words.iter().map(|words| words.size().x + padding * 2.0).sum();
+    let room = (ui.available_width() - t.inset * 2.0).max(t.control_height);
+    // Too narrow for all of them: every part gives way in proportion, and says its name on hover.
+    let share = if wanted > room { room / wanted } else { 1.0 };
+    let (rect, mut all) = ui.allocate_exact_size(vec2(wanted * share + t.inset * 2.0, t.control_height), Sense::hover());
+    all.widget_info(|| WidgetInfo::labeled(WidgetType::RadioGroup, ui.is_enabled(), name));
+    ui.painter().rect_filled(rect, t.control_radius, t.prompt_fill);
+    outline(ui, rect, t.hairline, t);
+    let mut left = rect.left() + t.inset;
+    for (n, ((item, text), words)) in items.iter().zip(words).enumerate() {
+        let width = (words.size().x + padding * 2.0) * share;
+        let part = Rect::from_min_size(pos2(left, rect.top() + t.inset), vec2(width, rect.height() - t.inset * 2.0));
+        left += width;
+        let response = ui.interact(part, all.id.with(n), Sense::click());
+        let chosen = *value == *item;
+        response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), chosen, *text));
+        let rest = if chosen { t.control_fill_pressed } else { Color32::TRANSPARENT };
+        let over = if chosen { t.control_fill_pressed } else { t.control_fill_hover };
+        ui.painter().rect_filled(part, t.tile_radius, fill(ui, &response, rest, over, t.control_fill_pressed));
+        let ink = if chosen || state(ui, &response) != State::Rest { t.text } else { t.text_muted };
+        let words = if share < 1.0 { cut(ui, text, Role::Label.weight(500.0), (width - t.space_xs * 2.0).max(0.0)) } else { words };
+        ui.painter().galley(part.center() - words.size() / 2.0, words, ink);
+        ring(ui, &response, part, f32::from(t.tile_radius), t);
+        if response.clicked() && !chosen {
+            *value = *item;
+            all.mark_changed();
+        }
+        if share < 1.0 {
+            response.on_hover_text(*text);
+        }
+    }
+    all
+}
+
+/// On or off, at once. `name` is what it switches; the words beside it are the caller's.
+pub fn switch(ui: &mut Ui, t: &Tokens, name: &str, on: &mut bool) -> Response {
+    let (hit, mut response) = ui.allocate_exact_size(vec2(t.switch_width, t.switch_height.max(t.min_target)), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *on, name));
+    if ui.is_rect_visible(hit) {
+        let rect = Rect::from_center_size(hit.center(), vec2(t.switch_width, t.switch_height));
+        paint_switch(ui, &response, rect, *on, false, t);
+        ring(ui, &response, rect, t.switch_height / 2.0, t);
+    }
+    response
+}
+
+/// A switch's track and knob in `rect`, for a control that is answered elsewhere.
+fn paint_switch(ui: &Ui, response: &Response, rect: Rect, on: bool, off: bool, t: &Tokens) {
+    let radius = rect.height() / 2.0;
+    let slid = ui.ctx().animate_bool_with_time(response.id.with("slid"), on, ui.style().animation_time);
+    let painter = ui.painter();
+    let (track, knob) = if off {
+        (Color32::TRANSPARENT, t.text_off)
+    } else if on {
+        (fill(ui, response, t.accent, t.accent_hover, t.accent_pressed), t.accent_ink)
+    } else {
+        (fill(ui, response, t.prompt_fill, t.control_fill_hover, t.control_fill_pressed), t.control_stroke)
+    };
+    painter.rect_filled(rect, radius, track);
+    if !on || off {
+        painter.rect_stroke(rect, radius, Stroke::new(t.stroke_medium, if off { t.hairline } else { t.control_stroke }), StrokeKind::Inside);
+    }
+    let reach = egui::lerp(rect.left() + radius..=rect.right() - radius, slid);
+    painter.circle_filled(pos2(reach, rect.center().y), radius - t.space_xs, knob);
+}
+
+/// A checkbox and what it means. The words are part of it: a press on them counts.
+pub fn checkbox(ui: &mut Ui, t: &Tokens, label: &str, on: &mut bool) -> Response {
+    let lead = t.check_size + t.space_s;
+    let words = wrapped(ui, label, Role::Body.weight(400.0), (ui.available_width() - lead).max(t.control_height));
+    let (rect, mut response) = ui.allocate_exact_size(vec2(lead + words.size().x, words.size().y.max(t.min_target)), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *on, label));
+    if ui.is_rect_visible(rect) {
+        // Beside the first line of what may be several.
+        let first = rect.top() + (rect.height() - words.size().y) / 2.0 + Role::Body.line_height() / 2.0;
+        let tick = Rect::from_center_size(pos2(rect.left() + t.check_size / 2.0, first), Vec2::splat(t.check_size));
+        if *on {
+            ui.painter().rect_filled(tick, t.check_radius, fill(ui, &response, t.accent, t.accent_hover, t.accent_pressed));
+            Icon::Check.paint(ui.ctx(), ui.painter(), Rect::from_center_size(tick.center(), Vec2::splat(t.icon_small_size)), t.accent_ink, t);
+        } else {
+            ui.painter().rect_filled(tick, t.check_radius, fill(ui, &response, t.prompt_fill, t.control_fill_hover, t.control_fill_pressed));
+            ui.painter().rect_stroke(tick, t.check_radius, Stroke::new(t.stroke_medium, t.control_stroke), StrokeKind::Inside);
+        }
+        ui.painter().galley(pos2(rect.left() + lead, rect.center().y - words.size().y / 2.0), words, t.text);
+        ring(ui, &response, tick, f32::from(t.check_radius), t);
+    }
+    response
+}
+
+/// How many: a number between a minus and a plus, named by `names` ("Fewer variations", "More
+/// variations"). Returns the step asked for: -1, 0 or 1. A button is off at its end of `range`.
+pub fn stepper(ui: &mut Ui, t: &Tokens, value: u32, range: std::ops::RangeInclusive<u32>, names: [&str; 2]) -> i32 {
+    let [fewer, more] = names;
+    let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 0.0);
+    let mut step = 0i32;
+    ui.horizontal(|ui| {
+        let end = |ui: &mut Ui, icon, name, can: bool| {
+            let response = switched(ui, (!can).then_some(""), |ui| glyph(ui, t, icon, name, Size::Card, false, !can));
+            response.on_hover_text(name).clicked()
+        };
+        if end(ui, Icon::Minus, fewer, value > *range.start()) {
+            step = step.saturating_sub(1);
+        }
+        let words = line(ui, &format!("{value}×"), Role::Name.weight(500.0));
+        // As wide as two digits, so that the plus stays under the pointer.
+        let (rect, _) = ui.allocate_exact_size(vec2(words.size().x.max(t.min_target), t.min_target), Sense::hover());
+        ui.painter().galley(rect.center() - words.size() / 2.0, words, t.text);
+        if end(ui, Icon::Plus, more, value < *range.end()) {
+            step = step.saturating_add(1);
+        }
+    });
+    ui.spacing_mut().item_spacing.x = gap;
+    step
+}
+
+/// A key to press, as it is written on it.
+pub fn key_cap(ui: &mut Ui, t: &Tokens, text: &str) -> Response {
+    let words = keys(ui, t, text);
+    let size = vec2((words.size().x + t.space_xs * 2.0).max(t.key_cap_height), t.key_cap_height);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    ui.painter().rect(rect, t.key_radius, t.control_fill, Stroke::new(t.stroke_hairline, t.button_stroke), StrokeKind::Inside);
+    ui.painter().galley(rect.center() - words.size() / 2.0, words, t.text_muted);
+    response
+}
+
+/// A small icon before a line of words `height` tall. It is decoration: the words say the same.
+pub fn mark(ui: &mut Ui, t: &Tokens, icon: Icon, color: Color32, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(t.icon_small_size, height), Sense::hover());
+    icon.paint(ui.ctx(), ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(t.icon_small_size)), color, t);
+}
+
+/// Adds a control that `why_not` switches off, which it says on hover. It isn't faded: what is off
+/// has colours of its own.
+fn switched(ui: &mut Ui, why_not: Option<&str>, add: impl FnOnce(&mut Ui) -> Response) -> Response {
+    let Some(why) = why_not else { return add(ui) };
+    let response = crate::stock::waiting(ui, true, |ui| ui.add_enabled(false, add));
+    if why.is_empty() { response } else { response.on_disabled_hover_text(why) }
+}
+
+/// A control's name and kind for a screen reader, and what it holds.
+fn info(kind: WidgetType, enabled: bool, name: &str, value: Option<&str>) -> WidgetInfo {
+    let mut info = WidgetInfo::labeled(kind, enabled, name);
+    info.current_text_value = value.map(str::to_owned);
+    info
+}
+
+/// What the pointer is doing to `response`.
+///
+/// A picture test can ask for a state, to draw all of them at once.
+#[cfg_attr(not(test), allow(unused_variables))]
+fn state(ui: &Ui, response: &Response) -> State {
+    #[cfg(test)]
+    if let Some(forced) = controls_tests::forced(ui) {
+        return forced;
+    }
+    State::of(response)
+}
+
+/// A control's ground, which fades to `over` as the pointer arrives and answers a press at once.
+fn fill(ui: &Ui, response: &Response, rest: Color32, over: Color32, pressed: Color32) -> Color32 {
+    let state = state(ui, response);
+    let near = ui.ctx().animate_bool_with_time(response.id.with("near"), state != State::Rest, ui.style().animation_time);
+    if state == State::Pressed { pressed } else { rest.lerp_to_gamma(over, near) }
+}
+
+fn outline(ui: &Ui, rect: Rect, color: Color32, t: &Tokens) {
+    ui.painter().rect_stroke(rect, t.control_radius, Stroke::new(t.stroke_hairline, color), StrokeKind::Inside);
+}
+
+/// The focus ring round `rect`, when the keyboard brought the focus here.
+fn ring(ui: &Ui, response: &Response, rect: Rect, radius: f32, t: &Tokens) {
+    crate::focus::ring_if_focused(ui, ui.painter(), response, rect, radius, 1.0, t);
+    #[cfg(test)]
+    if controls_tests::forced_focus(ui) {
+        crate::focus::paint_ring(ui.painter(), rect, radius, 1.0, t);
+    }
+}
+
+/// `text` on one line, whatever its width; its colour is given when it is painted.
+fn line(ui: &Ui, text: &str, role: StyledRole) -> Arc<Galley> {
+    wrapped(ui, text, role, f32::INFINITY)
+}
+
+/// `text` over as many lines as `width` asks for.
+fn wrapped(ui: &Ui, text: &str, role: StyledRole, width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::single_section(text.to_owned(), role.format(Color32::PLACEHOLDER));
+    job.wrap.max_width = width;
+    ui.painter().layout_job(job)
+}
+
+/// `text` on one line of at most `width`, ending in … when it is longer.
+fn cut(ui: &Ui, text: &str, role: StyledRole, width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::single_section(text.to_owned(), role.format(Color32::PLACEHOLDER));
+    job.wrap = TextWrapping::truncate_at_width(width);
+    ui.painter().layout_job(job)
+}
+
+/// A shortcut, as [`key_cap`] and the rows of a menu write it.
+fn keys(ui: &Ui, t: &Tokens, text: &str) -> Arc<Galley> {
+    let mut format = Role::Caps.format(Color32::PLACEHOLDER);
+    format.font_id.size = t.key_cap_size;
+    format.extra_letter_spacing = 0.0;
+    ui.painter().layout_job(LayoutJob::single_section(text.to_owned(), format))
+}
+
+#[cfg(test)]
+#[path = "controls/controls_tests.rs"]
+mod controls_tests;
