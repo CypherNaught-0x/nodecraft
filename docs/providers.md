@@ -525,6 +525,8 @@ NODECRAFT_LIVE_DEEPSEEK=1 DEEPSEEK_API_KEY=… cargo test -p nodecraft-providers
 NODECRAFT_LIVE_COHERE=1 COHERE_API_KEY=… cargo test -p nodecraft-providers --test live_llm     # likewise TOGETHER, MOONSHOT, ZAI, MINIMAX, PERPLEXITY, HYPERBOLIC, MIRA
 NODECRAFT_LIVE_VERTEX=1 GOOGLE_CLOUD_KEY_FILE=… cargo test -p nodecraft-providers --features google-gemini-llm --test live_llm live_vertex1151
 NODECRAFT_LIVE_COMFYUI=1 cargo test -p nodecraft-providers --test live_comfyui   # reads /object_info only
+NODECRAFT_LIVE_COMFYUI=1 cargo test -p nodecraft-engine --test it comfy_examples  # runs examples/comfyui, no model files
+NODECRAFT_LIVE_COMFYUI=1 cargo test -p nodecraft-cli live_comfyui                 # the same through the command line's import and run
 ```
 
 ## OpenAI Images

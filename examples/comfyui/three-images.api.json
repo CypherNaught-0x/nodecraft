@@ -1,0 +1,56 @@
+{
+  "1": {
+    "class_type": "EmptyImage",
+    "inputs": {
+      "width": 64,
+      "height": 48,
+      "batch_size": 1,
+      "color": 12597547
+    }
+  },
+  "2": {
+    "class_type": "EmptyImage",
+    "inputs": {
+      "width": 64,
+      "height": 48,
+      "batch_size": 1,
+      "color": 2600544
+    }
+  },
+  "3": {
+    "class_type": "EmptyImage",
+    "inputs": {
+      "width": 64,
+      "height": 48,
+      "batch_size": 1,
+      "color": 2719929
+    }
+  },
+  "4": {
+    "class_type": "BatchImagesNode",
+    "inputs": {
+      "images.image0": [
+        "1",
+        0
+      ],
+      "images.image1": [
+        "2",
+        0
+      ],
+      "images.image2": [
+        "3",
+        0
+      ]
+    }
+  },
+  "5": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "4",
+        0
+      ],
+      "filename_prefix": "NodeCraft/three-images"
+    }
+  }
+}

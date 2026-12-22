@@ -1,0 +1,437 @@
+//! The ComfyUI workflows in `examples/comfyui` through the engine's commands: read against a
+//! server's nodes, placed as cards, and run. Offline against a small fake server; and, opt-in,
+//! against a real ComfyUI (built-in nodes only, no model files, nothing billed):
+//! `NODECRAFT_LIVE_COMFYUI=1 [NODECRAFT_COMFYUI_URL=http://127.0.0.1:8188] cargo test -p nodecraft-engine --test it comfy_examples`.
+#![cfg(not(target_arch = "wasm32"))]
+use nodecraft_engine::{
+    Session, comfy_workflow_cmds,
+    commands::{Registry, Resources, Services},
+    generation_catalog::GenerationCatalog,
+    jobs::JobBudget,
+    provider_routing::ProviderRouting,
+    provider_setup::HostEnv,
+    run_host::{RunHost, RunNotice},
+    secrets::MemoryStore,
+    settings::ProviderSettings,
+};
+use nodecraft_exec::{
+    cost::{Budgets, UsageLog},
+    driver::{Runtime, TaskFuture},
+    scheduler::RetryPolicy,
+};
+use nodecraft_graph::{Canvas, Change, Edge, Endpoint, Node, Project};
+use nodecraft_nodes::comfy_workflow;
+use nodecraft_providers::{BoxFuture, Http, HttpRequest, HttpResponse, ProviderError, ReqwestHttp, comfyui::ComfyProvider};
+use nodecraft_types::{AssetRef, CanvasId, EdgeId, MediaMeta, NodeId, ProjectId, Unsigned, Value};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const C: CanvasId = CanvasId::from_bytes([0x31; 16]);
+const CARD: NodeId = NodeId::from_bytes([0x32; 16]);
+const PHOTO: NodeId = NodeId::from_bytes([0x33; 16]);
+
+const RESIZE_PHOTO: &str = include_str!("../../../examples/comfyui/resize-photo.api.json");
+const THREE_IMAGES: &str = include_str!("../../../examples/comfyui/three-images.api.json");
+const NOISE: &str = include_str!("../../../examples/comfyui/noise-variations.ui.json");
+const NOISE_CLIP: &str = include_str!("../../../examples/comfyui/noise-clip.ui.json");
+
+/// What the examples use of a server's node list, written for this test.
+const OBJECT_INFO: &str = r#"{
+  "EmptyImage": {"input": {"required": {
+    "width": ["INT", {"default": 512, "min": 1, "max": 16384}], "height": ["INT", {"default": 512, "min": 1, "max": 16384}],
+    "batch_size": ["INT", {"default": 1, "min": 1, "max": 4096}], "color": ["INT", {"default": 0, "min": 0, "max": 16777215}]}}, "output": ["IMAGE"]},
+  "LoadImage": {"input": {"required": {"image": [["photo.png"], {"image_upload": true}]}}, "output": ["IMAGE", "MASK"]},
+  "ImageAddNoise": {"input": {"required": {"image": ["IMAGE", {}],
+    "seed": ["INT", {"default": 0, "min": 0, "max": 18446744073709551615, "control_after_generate": true}],
+    "strength": ["FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0}]}}, "output": ["IMAGE"]},
+  "ResizeImageMaskNode": {"input": {"required": {
+    "input": ["COMFY_MATCHTYPE_V3", {"template": {"template_id": "t", "allowed_types": "IMAGE,MASK"}}],
+    "resize_type": ["COMFY_DYNAMICCOMBO_V3", {"options": [
+      {"key": "scale dimensions", "inputs": {"required": {"width": ["INT", {"min": 0, "max": 16384}], "height": ["INT", {"min": 0, "max": 16384}],
+        "crop": ["COMBO", {"options": ["disabled", "center"]}]}}},
+      {"key": "scale by multiplier", "inputs": {"required": {"multiplier": ["FLOAT", {"min": 0.01, "max": 8.0}]}}}]}],
+    "scale_method": ["COMBO", {"options": ["nearest-exact", "lanczos"]}]}}, "output": ["COMFY_MATCHTYPE_V3"]},
+  "BatchImagesNode": {"input": {"required": {
+    "images": ["COMFY_AUTOGROW_V3", {"template": {"input": {"required": {"image": ["IMAGE", {}]}}, "prefix": "image", "min": 1, "max": 50}}]}}, "output": ["IMAGE"]},
+  "CreateVideo": {"input": {"required": {"images": ["IMAGE", {}], "fps": ["FLOAT", {"default": 30.0, "min": 1.0, "max": 120.0}]}, "optional": {"audio": ["AUDIO", {}]}}, "output": ["VIDEO"]},
+  "SaveVideo": {"input": {"required": {"video": ["VIDEO", {}], "filename_prefix": ["STRING", {}],
+    "format": ["COMFY_DYNAMICCOMBO_V3", {"options": [
+      {"key": "mp4", "inputs": {"required": {"codec": ["COMFY_DYNAMICCOMBO_V3", {"options": [{"key": "auto", "inputs": {"required": {}}}]}]}}}]}]}}, "output": [], "output_node": true},
+  "SaveImage": {"input": {"required": {"images": ["IMAGE", {}], "filename_prefix": ["STRING", {}]}}, "output": [], "output_node": true}
+}"#;
+
+/// A tokio reactor on its own thread, which a real HTTP client needs.
+struct Reactor(tokio::runtime::Handle, Instant);
+impl Reactor {
+    fn start() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            tx.send(runtime.handle().clone()).unwrap();
+            runtime.block_on(std::future::pending::<()>());
+        });
+        Self(rx.recv().unwrap(), Instant::now())
+    }
+}
+impl Runtime for Reactor {
+    fn spawn(&self, task: TaskFuture<()>) {
+        self.0.spawn(task);
+    }
+    fn sleep(&self, ms: u64) -> TaskFuture<()> {
+        Box::pin(async move { tokio::time::sleep(Duration::from_millis(ms)).await })
+    }
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.1.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
+/// A ComfyUI that finishes every prompt at once, saving `images` files; keeps what was queued.
+struct Fake {
+    images: usize,
+    /// A file whose download is refused as too large.
+    oversized: Option<&'static str>,
+    prompts: Mutex<Vec<serde_json::Value>>,
+}
+impl Http for Fake {
+    fn send(&self, r: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+        let path = r.url.split("8188").nth(1).unwrap_or_default().to_owned();
+        if self.oversized.is_some_and(|name| path.starts_with("/view?") && path.contains(name)) {
+            return Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::TooLarge, "over the limit")) });
+        }
+        let body = match path.split('?').next().unwrap_or_default() {
+            "/object_info" => OBJECT_INFO.as_bytes().to_vec(),
+            "/queue" => br#"{"queue_running":[],"queue_pending":[]}"#.to_vec(),
+            "/upload/image" => br#"{"name":"stored.png","subfolder":"in","type":"input"}"#.to_vec(),
+            "/view" => nodecraft_media::encode_png(4, 4, &[90; 64], &Default::default()).unwrap(),
+            "/prompt" => {
+                let sent: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+                let id = sent["prompt_id"].clone();
+                self.prompts.lock().unwrap().push(sent);
+                json!({"prompt_id": id, "number": 1, "node_errors": {}}).to_string().into_bytes()
+            }
+            p if p.starts_with("/history/") => {
+                let id = p.trim_start_matches("/history/");
+                let prompts = self.prompts.lock().unwrap();
+                match prompts.iter().find(|sent| sent["prompt_id"] == id) {
+                    Some(sent) => {
+                        let saver = sent["prompt"].as_object().unwrap().iter().find(|(_, n)| n["class_type"] == "SaveImage").unwrap().0;
+                        let files: Vec<_> = (0..self.images).map(|n| json!({"filename": format!("r{n}.png"), "subfolder": "", "type": "output"})).collect();
+                        json!({id: {"outputs": {saver: {"images": files}}, "status": {"status_str": "success", "completed": true, "messages": []}}})
+                            .to_string()
+                            .into_bytes()
+                    }
+                    None => b"{}".to_vec(),
+                }
+            }
+            _ => b"{}".to_vec(),
+        };
+        Box::pin(async move { Ok(HttpResponse { status: 200, headers: vec![], body }) })
+    }
+}
+
+struct Studio {
+    session: Session,
+    host: RunHost,
+    imported: serde_json::Value,
+}
+
+/// Reads the server's nodes and places `workflow` as a card, both as the app does.
+fn studio(url: &str, http: Arc<dyn Http>, workflow: &str) -> Studio {
+    let snapshot = GenerationCatalog::builtin().unwrap();
+    let kinds = snapshot.registry().unwrap();
+    let mut project = Project::new(ProjectId::from_bytes([0x30; 16]), "Examples").unwrap();
+    Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
+    let mut resources = Resources::default();
+    resources.insert(snapshot.clone());
+    resources.insert(snapshot.run_catalog());
+    let budget = JobBudget {
+        log: Arc::new(Mutex::new(UsageLog::default())),
+        budgets: Arc::new(Mutex::new(Budgets::default())),
+        session: "examples".into(),
+        wall_clock_ms: Arc::new(|| 0),
+    };
+    let reactor = Reactor::start();
+    let handle = reactor.0.clone();
+    let host = RunHost::new(Arc::new(reactor), budget).with_retry(RetryPolicy { max_attempts: 1, ..Default::default() });
+    let mut services = Services::default();
+    host.register(&mut services).unwrap();
+    let mut routing = ProviderRouting::new();
+    let comfy = ComfyProvider::new(url, None, "examples", http.clone(), Arc::new(|| 0)).unwrap();
+    let binding = routing.bind_default(Arc::new(comfy)).unwrap();
+    routing.select(CARD, comfy_workflow::PROVIDER, binding.target()).unwrap();
+    let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
+    session.set_provider_routing(routing).unwrap();
+    host.install(&mut session);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let settings = ProviderSettings::with_comfyui(url, "examples");
+    handle.spawn(async move {
+        let keys = MemoryStore::default();
+        let env = HostEnv { keys: &keys, http, settings: &settings, now_ms: Arc::new(|| 0), progress: None };
+        tx.send(comfy_workflow_cmds::fetch(&env).await).unwrap();
+    });
+    let report = comfy_workflow_cmds::finish(&mut session, 1, rx.recv_timeout(Duration::from_secs(60)).unwrap());
+    assert!(report.error.is_none(), "{:?}", report.error);
+    let import = json!({"canvas": C, "id": CARD, "pos": {"x": 0, "y": 0}, "workflow": workflow});
+    let imported = session.dispatch("comfy.workflow.import", &import).unwrap();
+    Studio { session, host, imported }
+}
+
+impl Studio {
+    fn card(&self) -> &Node {
+        &self.session.document().canvases()[&C].nodes()[&CARD]
+    }
+
+    /// The names of the card's seed and of the mode beside it.
+    fn seed_names(&self) -> (String, String) {
+        let mapping = comfy_workflow::mapping(self.card()).unwrap();
+        mapping.params.iter().find_map(|p| Some((p.spec.name.clone(), p.seed.as_ref()?.name.clone()))).expect("a seed")
+    }
+
+    fn seed(&self) -> Option<&Value> {
+        self.card().params.get(&self.seed_names().0)
+    }
+
+    fn mode(&self) -> Option<&Value> {
+        self.card().params.get(&self.seed_names().1)
+    }
+
+    fn set_seed(&mut self, seed: u64) {
+        let name = self.seed_names().0;
+        self.set(&name, Value::Unsigned(Unsigned(seed)));
+    }
+
+    fn set_mode(&mut self, mode: &str) {
+        let name = self.seed_names().1;
+        self.set(&name, Value::Text(mode.into()));
+    }
+
+    fn set(&mut self, name: &str, value: Value) {
+        self.session.dispatch("node.param_set", &json!({"canvas": C, "id": CARD, "name": name, "value": value})).unwrap();
+    }
+
+    /// Wires a `width`x`height` image into the card's one input.
+    fn photo(&mut self, width: u32, height: u32) {
+        let port = self.card().inputs[0].name.clone();
+        let pixels = vec![120; usize::try_from(width * height * 4).unwrap()];
+        let png = nodecraft_media::encode_png(width, height, &pixels, &Default::default()).unwrap();
+        let hash = self.session.import_asset(&png).unwrap();
+        let asset = Value::Media(AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta::default() });
+        let node =
+            self.session.kinds().get("source.image").unwrap().instantiate_instance(PHOTO, Default::default(), &[("asset".into(), asset)].into()).unwrap();
+        self.session.dispatch("node.add", &json!({"canvas": C, "node": node})).unwrap();
+        let from = Endpoint { node: PHOTO, port: "out".into() };
+        let edge = Edge { id: EdgeId::from_bytes([0x34; 16]), from, to: Endpoint { node: CARD, port }, order: 0 };
+        self.session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    }
+
+    /// Runs the card and returns the files of its new result.
+    fn run(&mut self) -> Vec<AssetRef> {
+        let (files, notices) = self.run_with_notices();
+        assert!(!notices.iter().any(|n| matches!(n, RunNotice::Partial { .. })), "{notices:?}");
+        files
+    }
+
+    fn run_with_notices(&mut self) -> (Vec<AssetRef>, Vec<RunNotice>) {
+        let request = json!({"canvas": C, "mode": "selected", "nodes": [CARD]});
+        let quote = self.session.dispatch("run.quote", &request).unwrap();
+        assert!(quote["allowed"] == true && quote["complete"] == true, "a card on your own server is free: {quote}");
+        let mut start = request;
+        start["accept"] = json!({"token": quote["token"], "partial": false, "unpriced_jobs": 0, "amounts": {}});
+        let before = self.card().history.len();
+        self.session.dispatch("run.start", &start).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut notices = Vec::new();
+        loop {
+            notices.extend(self.host.pump(&mut self.session));
+            if !self.host.is_busy() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the run never finished: {notices:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!notices.iter().any(|n| matches!(n, RunNotice::Failed { .. } | RunNotice::Refused { .. })), "{notices:?}");
+        assert_eq!(self.card().history.len(), before + 1, "{notices:?}");
+        let mut files = Vec::new();
+        for output in &self.card().history.last().unwrap().outputs {
+            match output {
+                Value::List(items) => files.extend(items.iter().filter_map(|item| if let Value::Media(a) = item { Some(a.clone()) } else { None })),
+                Value::Media(asset) => files.push(asset.clone()),
+                _ => {}
+            }
+        }
+        (files, notices)
+    }
+
+    /// The seed the last run recorded, and the mode recorded with it.
+    fn used_seed(&self) -> (u64, String) {
+        let settings = &self.card().history.last().unwrap().settings;
+        let [job] = settings.as_slice() else { panic!("one job: {settings:?}") };
+        let (seed, mode) = self.seed_names();
+        let (Some(Value::Unsigned(Unsigned(seed))), Some(Value::Text(mode))) = (job.params.get(&seed), job.params.get(&mode)) else {
+            panic!("the seed used is recorded: {:?}", job.params)
+        };
+        (*seed, mode.clone())
+    }
+}
+
+fn fake(images: usize, workflow: &str) -> (Studio, Arc<Fake>) {
+    faking(images, None, workflow)
+}
+
+fn faking(images: usize, oversized: Option<&'static str>, workflow: &str) -> (Studio, Arc<Fake>) {
+    let server = Arc::new(Fake { images, oversized, prompts: Mutex::default() });
+    (studio("http://127.0.0.1:8188", server.clone(), workflow), server)
+}
+
+#[test]
+fn an_input_of_a_dynamic_choice_is_a_parameter_and_reaches_the_server() {
+    let (mut studio, server) = fake(1, RESIZE_PHOTO);
+    assert_eq!(studio.imported["warnings"], json!([]), "{}", studio.imported);
+    studio.photo(8, 4);
+    assert_eq!(studio.run().len(), 1);
+    let sent = server.prompts.lock().unwrap()[0].clone();
+    let resize = &sent["prompt"]["2"]["inputs"];
+    assert_eq!(resize, &json!({"input": ["1", 0], "resize_type": "scale by multiplier", "resize_type.multiplier": 2.0, "scale_method": "lanczos"}));
+    assert_eq!(sent["prompt"]["1"]["inputs"]["image"], "in/stored.png");
+}
+
+#[test]
+fn a_growing_input_keeps_every_link() {
+    let (mut studio, server) = fake(3, THREE_IMAGES);
+    assert_eq!(studio.run().len(), 3);
+    let sent = server.prompts.lock().unwrap()[0].clone();
+    assert_eq!(sent["prompt"]["4"]["inputs"], json!({"images.image0": ["1", 0], "images.image1": ["2", 0], "images.image2": ["3", 0]}));
+}
+
+/// One file too large to fetch doesn't cost the others, and the run says where it is.
+#[test]
+fn files_that_fit_are_kept_when_one_is_too_large() {
+    let (mut studio, _) = faking(3, Some("r1.png"), THREE_IMAGES);
+    let (files, notices) = studio.run_with_notices();
+    assert_eq!(files.len(), 2);
+    let said: Vec<_> =
+        notices.iter().filter_map(|n| if let RunNotice::Partial { node, reason, .. } = n { Some((*node, reason.clone())) } else { None }).collect();
+    let [(CARD, reason)] = said.as_slice() else { panic!("{notices:?}") };
+    assert!(reason.contains("r1.png"), "{reason}");
+}
+
+/// ComfyUI's "randomize" beside a seed: every run draws its own, and records it so it can be
+/// made again; the number on the card stays the user's.
+#[test]
+fn a_randomised_seed_differs_on_every_run_and_is_recorded() {
+    let (mut studio, server) = fake(1, NOISE);
+    assert_eq!(studio.imported["warnings"], json!([]), "the mode is on the card, not a warning: {}", studio.imported);
+    assert_eq!(studio.mode(), Some(&Value::Text("randomize".into())));
+    let mut seen = std::collections::BTreeSet::new();
+    for run in 0..3 {
+        studio.run();
+        let (used, mode) = studio.used_seed();
+        assert_eq!(server.prompts.lock().unwrap()[run]["prompt"]["2"]["inputs"]["seed"], json!(used), "what was sent is what is recorded");
+        assert_eq!(mode, "fixed", "the recorded settings make the same result again");
+        seen.insert(used);
+    }
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert_eq!(studio.seed(), Some(&Value::Unsigned(Unsigned(11))));
+    let stale = nodecraft_exec::staleness::stale(&studio.session.document().canvases()[&C], studio.session.kinds()).unwrap();
+    assert!(stale.is_empty(), "drawing a seed doesn't make its own result out of date");
+    // Reusing a result's settings sends its seed again.
+    let (used, _) = studio.used_seed();
+    studio.set_seed(used);
+    studio.set_mode("fixed");
+    studio.run();
+    assert_eq!(server.prompts.lock().unwrap()[3]["prompt"]["2"]["inputs"]["seed"], json!(used));
+}
+
+#[test]
+fn a_counting_seed_goes_on_from_the_last_result() {
+    let (mut studio, server) = fake(1, NOISE);
+    let sent = |run: usize| server.prompts.lock().unwrap()[run]["prompt"]["2"]["inputs"]["seed"].as_u64();
+    studio.set_mode("increment");
+    for (run, seed) in [(0, 11), (1, 12), (2, 13)] {
+        studio.run();
+        assert_eq!(sent(run), Some(seed));
+    }
+    studio.set_mode("decrement");
+    studio.run();
+    assert_eq!(sent(3), Some(12), "the other way, from where it was");
+    // A number typed on the card starts over from there; below zero it wraps to the largest.
+    studio.set_seed(0);
+    studio.run();
+    studio.run();
+    assert_eq!((sent(4), sent(5)), (Some(0), Some(u64::MAX)));
+}
+
+/// Changing which fields a card shows keeps its seed's mode.
+#[test]
+fn editing_the_fields_keeps_the_seed_mode() {
+    let (mut studio, _) = fake(1, NOISE);
+    studio.set_mode("increment");
+    let id = json!({"canvas": C, "id": CARD});
+    let fields = studio.session.dispatch("comfy.workflow.mapping", &id).unwrap();
+    let edit = json!({"canvas": C, "id": CARD, "binding": fields["binding"], "inputs": [{"node": "2", "input": "seed", "name": "Noise seed"}],
+        "outputs": [{"node": "4", "label": "Noise"}]});
+    studio.session.dispatch("comfy.workflow.mapping_set", &edit).unwrap();
+    assert_eq!(studio.mode(), Some(&Value::Text("increment".into())));
+    let labels: Vec<_> =
+        studio.session.dispatch("comfy.workflow.mapping", &id).unwrap()["inputs"].as_array().unwrap().iter().map(|i| i["name"].clone()).collect();
+    assert!(labels.contains(&json!("Noise seed")), "{labels:?}");
+    studio.run();
+    assert_eq!(studio.used_seed().0, 11);
+}
+
+/// Nested dynamic choices, read from the UI format.
+#[test]
+fn a_video_example_is_read() {
+    let (studio, _) = fake(1, NOISE_CLIP);
+    assert_eq!(studio.imported["warnings"], json!([]), "{}", studio.imported);
+    assert_eq!(studio.mode(), Some(&Value::Text("increment".into())));
+    let Some(Value::Text(workflow)) = studio.card().config.get(comfy_workflow::WORKFLOW) else { panic!("the stored workflow") };
+    let stored: serde_json::Value = serde_json::from_str(workflow).unwrap();
+    assert_eq!(stored["4"]["inputs"], json!({"video": ["3", 0], "filename_prefix": "NodeCraft/noise-clip", "format": "mp4", "format.codec": "auto"}));
+}
+
+/// The address of a real server, when live tests are asked for.
+fn live() -> Option<String> {
+    (std::env::var("NODECRAFT_LIVE_COMFYUI").as_deref() == Ok("1"))
+        .then(|| std::env::var("NODECRAFT_COMFYUI_URL").unwrap_or_else(|_| "http://127.0.0.1:8188".into()))
+}
+
+/// The width and height of each PNG file, from its header.
+fn sizes(studio: &Studio, files: &[AssetRef]) -> Vec<(u32, u32)> {
+    let size = |file: &AssetRef| {
+        let png = studio.session.assets().get(&file.hash).expect("the file is kept");
+        assert_eq!(png[..8], *b"\x89PNG\r\n\x1a\n");
+        let number = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+        (number(16), number(20))
+    };
+    files.iter().map(size).collect()
+}
+
+#[test]
+fn live_comfyui_runs_every_example() {
+    let Some(url) = live() else { return };
+    let open = |workflow: &str| studio(&url, Arc::new(ReqwestHttp::new().unwrap()), workflow);
+
+    let mut photo = open(RESIZE_PHOTO);
+    photo.photo(40, 24);
+    let files = photo.run();
+    assert_eq!(sizes(&photo, &files), [(80, 48)], "enlarged twice by resize_type.multiplier");
+
+    let mut three = open(THREE_IMAGES);
+    let files = three.run();
+    assert_eq!(sizes(&three, &files), [(64, 48); 3]);
+    assert!(files[0].hash != files[1].hash && files[1].hash != files[2].hash, "three colours in order");
+
+    let mut noise = open(NOISE);
+    let (first, one) = (noise.run(), noise.used_seed().0);
+    let (second, two) = (noise.run(), noise.used_seed().0);
+    assert_eq!(sizes(&noise, &first), [(192, 96)], "resized to resize_type.width x height");
+    assert!(one != two && first[0].hash != second[0].hash, "each run draws its own seed: {one} {two}");
+
+    let mut clip = open(NOISE_CLIP);
+    let files = clip.run();
+    assert!(matches!(files.as_slice(), [file] if file.mime.essence() == "video/mp4"), "{files:?}");
+    assert_eq!(clip.used_seed().0, 100);
+}

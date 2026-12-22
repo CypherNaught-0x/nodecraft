@@ -1,0 +1,45 @@
+## 2026-12-22 · ComfyUI: dynamic inputs, seed modes, tokens, and what a long or large run costs
+
+Choices made while bringing the ComfyUI adapter and workflow card up to ComfyUI 0.49.
+
+**Dynamic inputs are flattened, by type, not by node.** `/object_info` describes a dynamic input
+(`COMFY_DYNAMICCOMBO_V3`, `COMFY_AUTOGROW_V3`, `COMFY_DYNAMICGROUP_V3`) with templates.
+`nodecraft_comfy::NodeInfo::active` expands them for a node's current values into plain inputs
+under the names the API format uses (`resize_type.width`, `images.image0`, `loras.0.strength`),
+and conversion, checks, discovery, mapping and submission all work on that list. No node class is
+named in the code. An input name may therefore hold dots; a node id may not, so
+`<node>.<input>` still splits at the first dot. An input type NodeCraft doesn't know is passed
+through as a connection, never guessed at.
+
+**Seed modes belong to the workflow card.** This supersedes "Seeds are not re-randomised per run"
+in [2026-10-23 · workflow card](2026-10-23-comfy-workflow-card.md). A mapped seed may carry a mode
+parameter holding ComfyUI's own words (`fixed`, `randomize`, `increment`, `decrement`).
+
+- The run picks the seed after admission, as [random seeds](2026-10-20-random-seeds.md) are: a
+  random one is derived from the run, the node, the job and the name, so a retry sends the same.
+- The parameter keeps the number the person set. The result's settings record the seed sent, with
+  the mode `fixed`, so reusing them repeats the result. Counting modes also record the number they
+  started from, and go on from the last result only while that number is unchanged.
+- The mode is part of the card's identity and the drawn seed isn't, so drawing never makes a card
+  stale.
+- Mapping format 3 marks cards with a mode or a dotted input. Older cards are read as before, with
+  every seed fixed.
+
+**One address policy.** `providers::base_url::ServerUrl` checks every address a person sets, and
+`may_send_key` says where a key may go: HTTPS, or plain HTTP to the local hosts listed in
+[2026-11-03 · custom base URLs](2026-11-03-custom-base-urls.md). `BaseUrl` is a `ServerUrl` that
+passes it. ComfyUI is useful without a token on any network, so an address that fails the test is
+refused only while a token is stored for it, and one server can be allowed by name
+(`allow_insecure_token`). The permission is a setting of that server, not a global switch, and a
+new address starts without it. Setups that sent a token over HTTP to a named host stop working
+until the person chooses; the message says how.
+
+**Running time and queue time are separate.** A job's hour starts when the provider first reports
+it running; a separate six hours covers its queue. `Provider::job_deadline_ms` lets an adapter
+lift the first limit, and local ComfyUI does: nothing is billed by the minute there, and expiring
+a render that is still working throws the work away. Hosted providers keep the hour.
+
+**A partial download is a success with a warning.** A file over the size limit used to fail the
+whole step after the work was done and, on Comfy Cloud, paid for. Now what fits is kept,
+`Completed::notice` names what stayed behind and where, and the run raises `RunNotice::Partial`.
+Only a run where nothing fits fails, as `ErrorKind::TooLarge`, which isn't retried.
