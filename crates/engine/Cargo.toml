@@ -90,7 +90,6 @@ nodecraft-provider-testkit = { workspace = true }
 nodecraft-providers = { workspace = true, features = ["all-adapters"] }
 nodecraft-format = { workspace = true, features = ["validation-metrics"] }
 tempfile = { workspace = true }
-proptest.workspace = true
 # Read back what an edit sends base64-encoded (#1060); the version providers pins.
 base64 = "=0.22.1"
 futures = { workspace = true, features = ["executor"] }
@@ -101,6 +100,8 @@ roxmltree = "=0.20.0"
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # Real native Reqwest/Driver fixtures need an entered reactor, not the virtual test runtime.
 tokio = { workspace = true, features = ["rt", "macros", "time", "net"] }
+# Its helper crates don't build for the browser tests (`cargo xtask browser`).
+proptest.workspace = true
 
 # Integration tests: one binary, tests/it.rs, plus the ones that must run as their own binary.
 [[test]]
