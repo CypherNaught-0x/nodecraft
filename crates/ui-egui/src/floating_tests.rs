@@ -39,6 +39,47 @@ fn asked(size: Vec2) -> Harness<'static, Vec<&'static str>> {
     })
 }
 
+/// A panel with a footer whose body is `lines` long; returns how wide the body found itself.
+fn long_panel(size: Vec2, lines: usize) -> (Harness<'static, f32>, Rect) {
+    let mut h = window(size, 0.0, move |ctx, t, width: &mut f32| {
+        let area = Rect::from_min_max(Pos2::new(0.0, 52.0), ctx.content_rect().max);
+        set_bounds(ctx, Bounds { area, home: area.right_top(), opens: area.height() - 40.0 });
+        let mut open = true;
+        panel(ctx, "List", Id::new("list"), Home::RightTop, t).open(&mut open).default_width(300.0).show_with_footer(
+            ctx,
+            |ui| {
+                *width = ui.available_width();
+                for line in 0..lines {
+                    ui.horizontal(|ui| ui.label(format!("Line {line}")));
+                }
+                ui.set_width(ui.available_width());
+            },
+            |ui| {
+                flush(ui, t, button("Clear").look(Look::Quiet));
+            },
+        );
+    });
+    h.run_steps(12);
+    let panel = egui::AreaState::load(&h.ctx, Id::new("list")).unwrap().rect();
+    (h, panel)
+}
+
+/// The bar has the margin for itself: what scrolls is as wide as what doesn't, and a panel stays as
+/// wide and as tall as it opened. One that opens down to the map ends exactly where it may.
+#[test]
+fn a_panels_scroll_bar_takes_nothing_from_its_content() {
+    let ((short, narrow), (long, tall)) = (long_panel(Vec2::new(900.0, 600.0), 2), long_panel(Vec2::new(900.0, 600.0), 60));
+    assert_eq!(short.state(), long.state(), "the same width with and without the bar");
+    assert_eq!(narrow.width(), tall.width());
+    assert!((tall.bottom() - (600.0 - 40.0)).abs() <= 0.5, "{tall:?}");
+    assert!(narrow.bottom() < 300.0, "{narrow:?}");
+    let clear = long.get_by_label("Clear").rect();
+    let t = ThemeKind::Dark.tokens();
+    let [_, around, _] = t.button_padding_x;
+    assert!((clear.right() - around - (tall.right() - t.card_padding - t.stroke_hairline)).abs() < 1.0, "its words end with the content: {clear:?} {tall:?}");
+    assert!(clear.right() < tall.right() && clear.height() >= 32.0);
+}
+
 /// The main answer is far right and first for the keyboard, what loses work far left, and each is
 /// where it is drawn as soon as the question is up.
 #[test]

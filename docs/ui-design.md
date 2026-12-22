@@ -936,10 +936,11 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
   Type), a quiet word beside it where there is one (`.hint("2 running")`), a 28-point close button
   on the right, a `hairline` divider below.
 - **Footer** (`Panel::show_with_footer`): the panel's main action and what it adds up to, laid out from
-  the right below a divider. It stays while the body scrolls, except in a small panel area, where it
+  the right below a divider. A quiet button there is drawn with `floating::flush`, so that its words end
+  where the content does. It stays while the body scrolls, except in a small panel area, where it
   ends the body so that the body has room.
-- **Body**: 16 points from the edges (8 in a small panel area). Its scroll bar has its own space, so
-  words never run under it.
+- **Body**: 16 points from the edges (8 in a small panel area). Its scroll bar stands in that margin, so
+  words never run under it and the content is as wide with it as without.
 - **Move** by dragging the header (title bar). Dragging inside the body never moves a panel.
 - **Resize** from the right or bottom edge or the bottom-right corner, never larger than the
   panel area. Every panel is pivoted at its top-left corner, so the header and the top-left stay

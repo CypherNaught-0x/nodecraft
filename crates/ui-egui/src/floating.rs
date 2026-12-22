@@ -264,21 +264,22 @@ impl<'open> Panel<'open> {
                 added
             };
             let Some(add_footer) = below else {
-                // Words that end at the content's edge don't touch the bar.
+                if vscroll {
+                    return scrolled(ui, f32::INFINITY, &t, add_all);
+                }
+                // Words that end at the content's edge don't touch the bar of a list in it.
                 ui.spacing_mut().scroll.floating_allocated_width = t.space_m;
-                return if vscroll { egui::ScrollArea::vertical().show(ui, add_all).inner } else { add_all(ui) };
+                return add_all(ui);
             };
-            let footer = ui.ctx().data(|data| data.get_temp::<f32>(footer_height_id(id))).unwrap_or(t.bar_height);
-            ui.spacing_mut().scroll.floating_allocated_width = t.space_m;
+            // Until it is measured, as tall as with two lines of words: egui keeps a panel as tall as
+            // its content once was, so with too little it would stay lower than where it may open to.
+            let footer = ui.ctx().data(|data| data.get_temp::<f32>(footer_height_id(id))).unwrap_or(t.bar_height * 2.0);
             let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
             let room = (ui.available_height() - footer - t.space_m).max(t.control_height);
-            let added = egui::ScrollArea::vertical()
-                .max_height(room)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = gap;
-                    add_all(ui)
-                })
-                .inner;
+            let added = scrolled(ui, room, &t, |ui| {
+                ui.spacing_mut().item_spacing.y = gap;
+                add_all(ui)
+            });
             ui.add_space(t.space_m);
             let edge = ui.cursor().top();
             divider(ui, edge, &t);
@@ -301,6 +302,30 @@ impl<'open> Panel<'open> {
         }
         shown
     }
+}
+
+/// A panel's body, scrolling when it is taller than `height`. It reaches to the panel's edge, so that
+/// the bar has the margin beside the content for itself: the content is as wide with it as without,
+/// and ends where the header and the footer do.
+fn scrolled<R>(ui: &mut egui::Ui, height: f32, t: &Tokens, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let margin = padding(bounds(ui.ctx(), t).area, t);
+    let mut room = ui.available_rect_before_wrap();
+    room.max.x += margin;
+    let mut beside = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(*ui.layout()));
+    let inside = ui.spacing().scroll;
+    let scroll = &mut beside.spacing_mut().scroll;
+    scroll.floating_allocated_width = 0.0;
+    // Under the pointer it widens as far as the margin has room.
+    scroll.bar_width = scroll.bar_width.min(margin - scroll.bar_inner_margin - scroll.bar_outer_margin).max(scroll.floating_width);
+    let shown =
+        egui::ScrollArea::vertical().max_height(height).content_margin(egui::Margin { right: margin as i8, ..egui::Margin::ZERO }).show(&mut beside, |ui| {
+            // A list with a bar of its own keeps its words off it.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle { floating_allocated_width: t.space_m, ..inside };
+            add(ui)
+        });
+    let taken = beside.min_rect();
+    ui.allocate_rect(Rect::from_min_max(taken.min, Pos2::new((taken.right() - margin).max(taken.left()), taken.bottom())), egui::Sense::hover());
+    shown.inner
 }
 
 /// A row of controls, the first far right.
@@ -507,6 +532,19 @@ pub fn apart(ui: &mut egui::Ui, t: &Tokens, answer: controls::Button<'_>) -> egu
     }
     let layout = egui::Layout::left_to_right(egui::Align::Center);
     answer.show(&mut ui.new_child(egui::UiBuilder::new().max_rect(room).layout(layout)), t)
+}
+
+/// A quiet button at the right end of a panel's footer: its words end where the content above does, and
+/// the room around them reaches into the margin.
+pub fn flush(ui: &mut egui::Ui, t: &Tokens, button: controls::Button<'_>) -> egui::Response {
+    let [_, around, _] = t.button_padding_x;
+    let around = around.min(padding(bounds(ui.ctx(), t).area, t));
+    let width = button.width(ui, t) - around;
+    let mut room = ui.available_rect_before_wrap();
+    room.max.x += around;
+    let response = button.show(&mut ui.new_child(egui::UiBuilder::new().max_rect(room).layout(*ui.layout())), t);
+    ui.allocate_space(Vec2::new(width, response.rect.height()));
+    response
 }
 
 /// How wide a [`question`]'s content is: `dialog_width` less its margins, or less in a narrow window.

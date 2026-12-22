@@ -90,7 +90,7 @@ impl NodeCraftApp {
         let mut clear = false;
         let footer = |ui: &mut egui::Ui| {
             if finished {
-                clear = controls::button("Clear finished").look(Look::Quiet).show(ui, t).clicked();
+                clear = crate::floating::flush(ui, t, controls::button("Clear finished").look(Look::Quiet)).clicked();
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add(egui::Label::new(Role::Hint.text(session, t.text_muted)).wrap());
