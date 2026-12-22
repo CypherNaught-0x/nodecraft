@@ -564,6 +564,12 @@ fn template(id: &str) -> (Session, Value) {
     let plugin_old =
         if id.starts_with("plugins.") && !matches!(id, "plugins.result" | "plugins.forget") { Some(plugins::register(&mut session)) } else { None };
     let pending = if matches!(id, "plugins.result" | "plugins.forget") { Some(plugins::register_results(&mut session)) } else { None };
+    if id == "app.open_log_folder" {
+        let log = nodecraft_engine::diagnostics::Diagnostics::default();
+        log.keep_files(Some(&export_destination()));
+        nodecraft_engine::diagnostics_cmds::install(&mut session, log);
+        session.register_host_service(nodecraft_engine::diagnostics_cmds::SERVICE, |_| Ok(json!({"opened": true}))).unwrap();
+    }
     if id.starts_with("view.ui_scale.") {
         nodecraft_engine::ui_scale_cmds::install(&mut session, Default::default()).unwrap();
     }
@@ -707,6 +713,7 @@ fn template(id: &str) -> (Session, Value) {
             json!({"comfyui_url":"http://127.0.0.1:8188","comfyui_allow_insecure_token":true,"litellm_url":"https://proxy.example","base_urls":{"openai":"http://127.0.0.1:4000/v1"}})
         }
         // The updates service isn't registered here: the check must be refused cleanly.
+        "app.diagnostics" | "app.open_log_folder" => json!({}),
         "app.check_updates" | "app.update_status" | "app.install_update" | "app.restart_to_update" => json!({}),
         // No MCP server host here either (#116): refused cleanly, never started.
         "automation.mcp_server_set" => json!({"enabled": true}),
@@ -835,7 +842,7 @@ fn template(id: &str) -> (Session, Value) {
         "canvas.set_private" => json!({"canvas":canvas(),"private":true}),
         "share.start" => json!({"relay":"ws://127.0.0.1:9"}),
         "share.join" => json!({"link":format!("ws://127.0.0.1:9/#room={}", "0".repeat(64))}),
-        "share.stop" | "share.status" => json!({}),
+        "share.stop" | "share.status" | "share.resume" => json!({}),
         "node.shader_set" => json!({"canvas":canvas(),"id":node_id(1),"source":"fn effect(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> { return color; }"}),
         "shader.write" => json!({"canvas":canvas(),"node":node_id(0x5a),"id":node_id(0x5b),"request":"Blur the image a little"}),
         "shader.apply" => json!({"canvas":canvas(),"id":node_id(0x5a),"from":node_id(1)}),
@@ -876,6 +883,7 @@ fn template(id: &str) -> (Session, Value) {
         "deck.slide_remove" => json!({"canvas":canvas(),"id":node_id(9),"slide":"s1"}),
         "deck.slide_move" => json!({"canvas":canvas(),"id":node_id(9),"slide":"s1","index":3}),
         "deck.layer_update" => json!({"canvas":canvas(),"id":node_id(9),"slide":"s1","layer":"t1","set":{"x":10,"content":{"text":"Hello"}}}),
+        "file.save_copy" => json!({"path":"/nodecraft-panic-hunt/copy.ncraft"}),
         "deck.export" => json!({"canvas":canvas(),"id":node_id(9),"format":"pdf","path":"/nodecraft-panic-hunt/deck.pdf","background":true}),
         "deck.export_images" => json!({"canvas":canvas(),"id":node_id(9),"slides":["s1"],"folder":"/nodecraft-panic-hunt","name":"Talk","background":true}),
         "timeline.list" => json!({"canvas":canvas(),"id":node_id(9)}),
@@ -1072,6 +1080,8 @@ fn typed_template_panic_hunt() {
                             | "comfy.models.list"
                             | "comfy.models.preview"
                             | "app.check_updates"
+                            | "app.diagnostics"
+                            | "app.open_log_folder"
                             | "app.update_status"
                             | "app.install_update"
                             | "app.restart_to_update"

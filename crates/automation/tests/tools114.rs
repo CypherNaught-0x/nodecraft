@@ -31,7 +31,7 @@ fn reads_are_reads_and_commands_are_what_they_would_do() {
     }
     let id = NodeId::from_bytes([9; 16]);
     let add = json!({"id": "node.add", "params": {"canvas": CANVAS, "node": {"id": id, "kind": "text"}}});
-    assert_eq!(tools::impact(&mut session, "command_run", &add).unwrap(), Impact::Edit);
+    assert!(matches!(tools::impact(&mut session, "command_run", &add).unwrap(), Impact::Edit(_)));
     assert_eq!(session.revision(), revision, "judging a call doesn't make it");
 
     let ran = tools::call(&mut session, "command_run", &add, &mut ids()).unwrap();

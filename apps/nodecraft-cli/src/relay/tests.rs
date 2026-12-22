@@ -99,6 +99,40 @@ fn a_guest_asking_for_more_than_may_wait_gets_it_all_on_one_connection() {
     }
 }
 
+/// NodeCraft sends a large frame in fragments and reads in between: the relay puts it together, up
+/// to the largest media there is, answers a ping that comes in the middle, and passes it on.
+#[test]
+fn a_frame_that_comes_in_fragments_is_taken_whole() {
+    use tungstenite::protocol::frame::coding::{Data, OpCode};
+    let url = relay(Limits::default());
+    let mut owner = hello(&url, 1);
+    let (hash, bytes) = asset(7, nodecraft_sync::MAX_ASSET_BYTES);
+    let whole = Frame::AssetPut { hash, bytes }.encode().unwrap();
+    let pieces: Vec<&[u8]> = whole.chunks(16 << 10).collect();
+    for (at, piece) in pieces.iter().enumerate() {
+        let kind = if at == 0 { Data::Binary } else { Data::Continue };
+        let piece = tungstenite::protocol::frame::Frame::message(piece.to_vec(), OpCode::Data(kind), at + 1 == pieces.len());
+        owner.send(Message::Frame(piece)).unwrap();
+        if at == pieces.len() / 2 {
+            owner.send(Message::Ping(b"still there?".to_vec().into())).unwrap();
+            let started = Instant::now();
+            loop {
+                match owner.read() {
+                    Ok(Message::Pong(said)) => break assert_eq!(&said[..], b"still there?"),
+                    Ok(_) | Err(tungstenite::Error::Io(_)) => assert!(started.elapsed() < Duration::from_secs(20), "the ping wasn't answered"),
+                    Err(e) => panic!("the relay hung up: {e}"),
+                }
+            }
+        }
+    }
+    say(&mut owner, &Frame::AssetGet(vec![hash]));
+    wait_for(&mut owner, "the asset", |frame| matches!(frame, Frame::AssetPut { .. }));
+    let mut guest = hello(&url, 1);
+    say(&mut guest, &Frame::AssetGet(vec![hash]));
+    let Frame::AssetPut { hash: got, bytes } = wait_for(&mut guest, "the asset", |frame| matches!(frame, Frame::AssetPut { .. })) else { unreachable!() };
+    assert_eq!((got, bytes.len()), (hash, nodecraft_sync::MAX_ASSET_BYTES));
+}
+
 /// Media the room has no room for comes from whoever has it. Asked for all in one go, as NodeCraft
 /// 0.6.0 asks, it is more than may wait for a guest who takes it slowly: what doesn't fit comes
 /// later, on the same connection.
@@ -177,7 +211,10 @@ fn an_edit_overtakes_the_assets_that_wait() {
 /// but answers pings stays.
 #[test]
 fn a_peer_that_stops_answering_is_let_go_and_a_quiet_one_is_not() {
-    let url = relay(Limits { silent: Duration::from_millis(900), ..Limits::default() });
+    // Long enough that a busy computer, which may leave a thread waiting for a second, isn't taken
+    // for silence.
+    let silent = Duration::from_millis(2400);
+    let url = relay(Limits { silent, ..Limits::default() });
     let mut quiet = hello(&url, 1);
     let mut asleep = hello(&url, 1);
     say(&mut asleep, &Frame::Presence(nodecraft_sync::Presence::default()));
@@ -186,8 +223,9 @@ fn a_peer_that_stops_answering_is_let_go_and_a_quiet_one_is_not() {
     // stays open. `quiet` only reads, which answers pings.
     let since = Instant::now();
     wait_for(&mut quiet, "the other's going", |frame| matches!(frame, Frame::Gone(_)));
-    assert!(since.elapsed() < Duration::from_secs(10));
-    assert!(next(&mut quiet, Duration::from_millis(2500)).is_err(), "still connected, with nothing to hear");
+    assert!(since.elapsed() < Duration::from_secs(12));
+    let after = next(&mut quiet, silent + Duration::from_millis(1200));
+    assert!(after.is_err(), "still connected, with nothing to hear: {after:?}");
     drop(asleep);
 }
 
@@ -741,4 +779,208 @@ fn a_write_that_would_wait_took_nothing() {
     let mut rest = Vec::new();
     peer.read_to_end(&mut rest).unwrap();
     assert!(rest == sent[read..at], "{} came of {}", rest.len(), at - read);
+}
+
+/// The rooms and the store of a relay, driven a pass at a time rather than by its threads.
+struct Kept {
+    rooms: Mutex<Rooms>,
+    store: Mutex<Store>,
+    saver: Saver,
+    dir: tempfile::TempDir,
+    canvas: nodecraft_types::CanvasId,
+    project: nodecraft_graph::Project,
+    mirror: Mirror,
+}
+
+const OWNER: Peer = 1;
+const KEPT: RoomKey = [3; 32];
+/// Longer than any test takes.
+const KEEP: u64 = 3600;
+
+impl Kept {
+    /// A room someone opened and shared a project in, kept by the store.
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), KEEP, 1 << 30, now()).unwrap();
+        let (wake, _) = channel();
+        let mut rooms = Rooms { wake: Some(wake), ..Rooms::default() };
+        rooms.open(KEPT, Room::new(), None);
+        let canvas = nodecraft_types::CanvasId::from_bytes([2; 16]);
+        let mut project = nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([1; 16]), "Kept").unwrap();
+        nodecraft_graph::Change::AddCanvas { canvas: nodecraft_graph::Canvas::new(canvas, "Main") }.apply(&mut project).unwrap();
+        let (mirror, document) = Mirror::share(&project).unwrap();
+        let mut kept = Self { rooms: Mutex::new(rooms), store: Mutex::new(store), saver: Saver::default(), dir, canvas, project, mirror };
+        kept.join();
+        kept.say(Frame::Update(document));
+        kept.save();
+        kept
+    }
+
+    fn join(&self) {
+        let mut rooms = lock(&self.rooms);
+        in_room(&mut rooms, KEPT, OWNER);
+        rooms.touch(KEPT, false);
+    }
+
+    fn say(&self, frame: Frame) {
+        let mut rooms = lock(&self.rooms);
+        rooms.handle(OWNER, frame);
+        rooms.touch(KEPT, false);
+    }
+
+    /// The owner adds card `n`.
+    fn edit(&mut self, n: u8) {
+        let node = nodecraft_graph::Node::new(nodecraft_types::NodeId::from_bytes([n; 16]), "text");
+        nodecraft_graph::Change::AddNode { canvas: self.canvas, node }.apply(&mut self.project).unwrap();
+        let update = self.mirror.publish(&self.project).unwrap().unwrap();
+        self.say(Frame::Update(update));
+    }
+
+    fn leave(&self) {
+        lock(&self.rooms).leave(OWNER);
+    }
+
+    fn save(&mut self) {
+        self.saver.pass(&self.rooms, &self.store);
+    }
+
+    fn in_memory(&self) -> bool {
+        lock(&self.rooms).rooms.contains_key(&KEPT)
+    }
+
+    /// What a peer coming in does before it is in: reads the room from the store.
+    fn read(&self) -> (Room, BTreeSet<[u8; 32]>) {
+        assert_eq!(lock(&self.rooms).start_reading(Some(&KEPT), None, None), Ok(Some(KEPT)));
+        let mut store = lock(&self.store);
+        (store.load(&KEPT).unwrap(), store.assets_of(&KEPT))
+    }
+
+    fn bring_back(&self, (room, assets): (Room, BTreeSet<[u8; 32]>)) {
+        let mut rooms = lock(&self.rooms);
+        rooms.stop_reading(&KEPT);
+        assert!(rooms.bring_back(KEPT, room, assets, None));
+    }
+
+    /// The folder the store keeps the room's media in, there or not: with a file in its place
+    /// nothing can be saved.
+    fn media(&self) -> std::path::PathBuf {
+        let room = std::fs::read_dir(self.dir.path()).unwrap().next().unwrap().unwrap();
+        room.path().join("assets")
+    }
+
+    /// The cards a relay started again finds, and how many files.
+    fn found(&self) -> (Vec<u8>, usize) {
+        let mut store = Store::open(self.dir.path(), KEEP, 1 << 30, now()).unwrap();
+        let room = store.load(&KEPT).unwrap();
+        let mut mirror = Mirror::join();
+        mirror.receive(&room.document().unwrap()).unwrap();
+        let project = mirror.materialize().unwrap().unwrap().project;
+        let cards = project.canvases().values().flat_map(|canvas| canvas.nodes().keys().map(|id| id.as_bytes()[0])).collect();
+        (cards, room.assets().count())
+    }
+}
+
+/// A save that failed puts off the next one while people are in the room. One that succeeded in
+/// between, as everyone left, ends that: what whoever comes back then changes is saved.
+#[test]
+fn an_edit_after_a_failed_and_a_good_save_is_kept() {
+    let mut relay = Kept::new();
+    std::fs::remove_dir_all(relay.media()).unwrap();
+    std::fs::write(relay.media(), "in the way").unwrap();
+    relay.edit(1);
+    relay.save();
+    assert!(relay.saver.failed.contains_key(&KEPT), "the save was to fail");
+    std::fs::remove_file(relay.media()).unwrap();
+    relay.leave();
+    relay.save();
+    assert!(!relay.in_memory());
+    assert_eq!(relay.found().0, [1]);
+
+    relay.bring_back(relay.read());
+    relay.join();
+    relay.edit(2);
+    relay.save();
+    relay.leave();
+    relay.save();
+    assert!(!relay.in_memory());
+    assert_eq!(relay.found().0, [1, 2]);
+}
+
+/// While the store can't keep a room, what is changed in it isn't held in parts: once it can, the
+/// room is written whole.
+#[test]
+fn edits_made_while_the_store_cant_write_are_kept_once_it_can() {
+    let mut relay = Kept::new();
+    std::fs::remove_dir_all(relay.media()).unwrap();
+    std::fs::write(relay.media(), "in the way").unwrap();
+    relay.edit(1);
+    relay.save();
+    // Left and come back to while it still fails: it is read as the store last had it.
+    relay.leave();
+    relay.save();
+    assert!(!relay.in_memory());
+    relay.bring_back(relay.read());
+    relay.join();
+    // What the owner has goes to the room again, as when it connects.
+    relay.say(Frame::Update(relay.mirror.update_for(&[0]).unwrap()));
+    relay.edit(2);
+    relay.save();
+    std::fs::remove_file(relay.media()).unwrap();
+    relay.edit(3);
+    relay.save();
+    relay.leave();
+    relay.save();
+    assert_eq!(relay.found().0, [1, 2, 3]);
+}
+
+/// The store may let a room go while someone coming in has just read it: what they read is then
+/// all there is of it, and is written whole again, media too.
+#[test]
+fn a_room_the_store_let_go_while_it_was_read_is_written_whole_again() {
+    let mut relay = Kept::new();
+    let (hash, bytes) = asset(1, 1000);
+    relay.say(Frame::AssetPut { hash, bytes });
+    relay.edit(1);
+    relay.leave();
+    relay.save();
+    assert!(!relay.in_memory());
+    let read = relay.read();
+    let index = {
+        let mut store = lock(&relay.store);
+        store.expire(now() + 2 * KEEP, &BTreeSet::new());
+        store.index()
+    };
+    lock(&relay.rooms).stored(index);
+    relay.bring_back(read);
+    relay.join();
+    relay.edit(2);
+    relay.save();
+    relay.leave();
+    relay.save();
+    assert_eq!(relay.found(), (vec![1, 2], 1));
+}
+
+/// A room being read is in use: the store keeps it, and once in memory it stays there until
+/// whoever read it is in, so nobody gets an older one than the store has.
+#[test]
+fn a_room_being_read_stays() {
+    let mut relay = Kept::new();
+    relay.leave();
+    relay.save();
+    assert!(!relay.in_memory());
+    let early = relay.read();
+    assert!(lock(&relay.rooms).busy().contains(&KEPT));
+    // Someone else is in and out meanwhile.
+    relay.bring_back(relay.read());
+    relay.join();
+    relay.edit(1);
+    relay.leave();
+    relay.save();
+    assert!(relay.in_memory());
+    relay.bring_back(early);
+    relay.join();
+    relay.leave();
+    relay.save();
+    assert!(!relay.in_memory());
+    assert_eq!(relay.found().0, [1]);
 }

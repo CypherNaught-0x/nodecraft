@@ -91,6 +91,18 @@ fn main() -> ExitCode {
         println!("nodecraft {}", nodecraft_engine::build_info::long_version());
         return ExitCode::SUCCESS;
     }
+    // The log (rec-6), before anything that may fail. A performance run touches none of the
+    // person's files, so it only keeps its warnings in memory.
+    let settings = if args.perf_run.is_some() { None } else { nodecraft_engine::settings::settings_dir() };
+    let diagnostics = nodecraft_engine::diagnostics::install(settings.as_deref());
+    let code = start(args, &diagnostics);
+    // A log that ends without this line is one of a crash.
+    diagnostics.close();
+    code
+}
+
+/// Everything after the log has started, until the app ends.
+fn start(args: Args, diagnostics: &nodecraft_engine::diagnostics::Diagnostics) -> ExitCode {
     // Restarting after an update (#540): the copy that updated waits for this one to exit.
     if let Some((msi, blake3, exe)) = &args.finish_update {
         nodecraft_ui_egui::finish_update(
@@ -149,6 +161,7 @@ fn main() -> ExitCode {
         centered: true,
         ..Default::default()
     };
+    let log = diagnostics.clone();
     let result = eframe::run_native(
         "NodeCraft",
         options,
@@ -179,6 +192,7 @@ fn main() -> ExitCode {
             }
             let recovery_path = storage.as_ref().map(|setup| setup.recovery.clone());
             let mut app = nodecraft_ui_egui::NodeCraftApp::with_settings_and_storage(&cc.egui_ctx, store, storage)?;
+            app.set_diagnostics(log.clone()).unwrap_or_else(|e| log::warn!("diagnostics unavailable: {}", e.message));
             // While an earlier session's journal is kept aside (#1053), the window owns storage
             // only once that settles; the shell starts its focus endpoint then.
             let keeping_aside = app.keeping_aside();
@@ -243,6 +257,8 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            // The next start's diagnostics say it too: Windows shows no terminal.
+            log::error!("the window didn't open: {e}");
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
