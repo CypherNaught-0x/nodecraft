@@ -198,6 +198,13 @@ impl NativeAssetWorkspace {
         };
         self.seal_bounded(source, CopySpec { pool, cap, expected, mismatch: CopyMismatch::CallerExpectation }, cancel, metrics)
     }
+    /// [`Self::seal_copy`] of one asset beside whatever holds the staging gate, so that a result
+    /// arriving in the background never makes a save or an import busy. The caller runs one at a
+    /// time; bytes and files are charged as ever.
+    pub(crate) fn seal_copy_aside(&self, source: &AssetRange, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<SealedBytes, Error> {
+        let spec = CopySpec { pool: DiskPool::Verified, cap: MAX_LARGE_ASSET_BYTES, expected: None, mismatch: CopyMismatch::CallerExpectation };
+        self.seal_admitted(source, spec, cancel, metrics)
+    }
     // Recovery supplies stored descriptors under its operation token. A completed proof
     // mismatch is corrupt input; interrupted transfers and association errors are not.
     pub(crate) fn seal_copy_in(

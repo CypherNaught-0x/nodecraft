@@ -176,10 +176,25 @@ struct Either {
     provider: Arc<ProviderRunner>,
     sources: SourceRunner,
     local: Mutex<BTreeSet<JobId>>,
+    actions: Arc<LocalActions>,
+    assets: Arc<nodecraft_format::AssetStore>,
+    seals: Arc<assets::LocalSeals>,
 }
 impl JobRunner for Either {
     fn run(&self, start: Start, cancel: CancelToken) -> TaskFuture<Outcome> {
-        if lock(&self.local).contains(&start.job) { self.sources.run(start, cancel) } else { self.provider.run(start, cancel) }
+        if !lock(&self.local).contains(&start.job) {
+            return self.provider.run(start, cancel);
+        }
+        let job = self.sources.run(start, cancel);
+        let (actions, assets, seals) = (Arc::clone(&self.actions), Arc::clone(&self.assets), Arc::clone(&self.seals));
+        Box::pin(async move {
+            let outcome = job.await;
+            // Before the pump learns of it, so that adopting the media is all that is left to do.
+            if matches!(outcome, Outcome::Done) {
+                seals.seal(&actions, &assets);
+            }
+            outcome
+        })
     }
 }
 
@@ -1028,7 +1043,7 @@ impl RunHost {
             Arc::clone(&self.runtime),
             self.limits,
             Arc::new(move |job, delivery| {
-                let (delivery, work) = assets::Delivery::new(delivery);
+                let (delivery, work) = assets::Delivery::new(delivery, job, &prepare);
                 lock(&sink).deliveries.insert(job, delivery);
                 if let Some(completed) = work {
                     let result = prepare.prepare(job, &completed);
@@ -1062,7 +1077,15 @@ impl RunHost {
         let plugins = (!session.plugins().is_empty()).then(|| Arc::clone(session.plugins()));
         let routed = crate::plugin_runtime::Routed { local: actions.clone(), plugins: plugins.clone() };
         let sources = SourceRunner::default().with_actions(Arc::new(routed));
-        let runner = Arc::new(Either { provider: Arc::new(provider), sources, local: Mutex::default() });
+        let asset_source = Arc::new(session.assets().clone());
+        let runner = Arc::new(Either {
+            provider: Arc::new(provider),
+            sources,
+            local: Mutex::default(),
+            actions: Arc::clone(&actions),
+            assets: Arc::clone(&asset_source),
+            seals: Arc::default(),
+        });
         let (driver, handle) = driver(Scheduler::new(lane_limits));
         let mut active = Active {
             seq,
@@ -1072,7 +1095,7 @@ impl RunHost {
             actions,
             plugins,
             mailbox,
-            asset_source: Arc::new(session.assets().clone()),
+            asset_source,
             preparation,
             handle: Some(handle),
             provider_jobs: BTreeSet::new(),
@@ -1542,8 +1565,9 @@ fn local_outputs(
 fn import_local(session: &mut Session, active: &Active, job: JobId) -> Result<(), String> {
     // Staged images stay staged: a later action in the run may read them (chains).
     let staged = active.actions.staged();
+    let seals = &active.runner.seals;
     for (hash, bytes) in staged.iter() {
-        if session.assets().contains(hash) {
+        if session.assets().contains(hash) || seals.adopt(session, hash) {
             continue;
         }
         let imported = session.import_asset(bytes).map_err(|e| e.message)?;
@@ -1553,7 +1577,7 @@ fn import_local(session: &mut Session, active: &Active, job: JobId) -> Result<()
     }
     // Rendered videos may be over the resident limit: they stream in.
     for (hash, bytes) in active.actions.staged_videos() {
-        if session.assets().contains(&hash) {
+        if session.assets().contains(&hash) || seals.adopt(session, &hash) {
             continue;
         }
         let length = bytes.len() as u64;

@@ -86,6 +86,18 @@ impl AssetContext {
     pub(crate) fn compact_aside(&self, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<bool, Error> {
         let workspace = self.0.workspace.as_ref().ok_or_else(unavailable)?;
         let Ok(_packing) = self.0.packing.try_lock() else { return Ok(false) };
+        self.compact_locked(workspace, cancel, metrics)
+    }
+    /// [`Self::compact_aside`], after a pack that is running now, for whoever needs the room.
+    pub(super) fn compact_waiting(&self, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<bool, Error> {
+        let workspace = self.0.workspace.as_ref().ok_or_else(unavailable)?;
+        if workspace.quota().backing_count()? < COMPACT_BEFORE_OUTPUT {
+            return Ok(false);
+        }
+        let _packing = self.0.packing.lock().map_err(|_| unavailable())?;
+        self.compact_locked(workspace, cancel, metrics)
+    }
+    fn compact_locked(&self, workspace: &crate::NativeAssetWorkspace, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<bool, Error> {
         let count = workspace.quota().backing_count()?;
         if count < COMPACT_BEFORE_OUTPUT {
             return Ok(false);

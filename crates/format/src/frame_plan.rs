@@ -44,14 +44,20 @@ impl RecordedAssets {
                 }
                 continue;
             }
-            if *bytes > crate::asset_source::MAX_LARGE_ASSET_BYTES || next.lengths.len() >= crate::MAX_ASSETS {
-                return Err(invalid("recovery recorded asset limit reached; Save before editing"));
+            if *bytes > crate::asset_source::MAX_LARGE_ASSET_BYTES {
+                return Err(invalid("asset exceeds 8 GiB limit"));
+            }
+            if next.lengths.len() >= crate::MAX_ASSETS {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    format!("the recovery copy holds at most {} media files between two saves; save the project, then try again", crate::MAX_ASSETS),
+                ));
             }
             next.bytes = next
                 .bytes
                 .checked_add(*bytes)
                 .filter(|n| *n <= crate::asset_source::MAX_LARGE_TOTAL_ASSET_BYTES)
-                .ok_or_else(|| invalid("recovery recorded assets exceed 64 GiB; Save before editing"))?;
+                .ok_or_else(|| invalid("the recovery copy holds at most 64 GiB of media between two saves; save the project, then try again"))?;
             next.lengths.insert(*hash, *bytes);
         }
         Ok(next)

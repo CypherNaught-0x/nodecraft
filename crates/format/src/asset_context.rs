@@ -70,6 +70,9 @@ pub(crate) struct ContextState {
     /// One pack at a time. Taken after `operation` and the staging gate, before `cache`.
     #[cfg(not(target_arch = "wasm32"))]
     pub packing: Mutex<()>,
+    /// One [`crate::AssetStore::seal_aside`] at a time. Taken before `packing`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub sealing: Mutex<()>,
     #[cfg(not(target_arch = "wasm32"))]
     pub workspace: Option<crate::native_assets::NativeAssetWorkspace>,
 }
@@ -86,6 +89,8 @@ impl Default for AssetContext {
             cache: Mutex::new(BTreeMap::new()),
             #[cfg(not(target_arch = "wasm32"))]
             packing: Mutex::new(()),
+            #[cfg(not(target_arch = "wasm32"))]
+            sealing: Mutex::new(()),
             #[cfg(not(target_arch = "wasm32"))]
             workspace: None,
         }))
@@ -104,6 +109,7 @@ impl AssetContext {
             operation: Mutex::new(()),
             cache: Mutex::new(BTreeMap::new()),
             packing: Mutex::new(()),
+            sealing: Mutex::new(()),
             workspace: Some(workspace),
         }))
     }
@@ -145,8 +151,27 @@ impl AssetContext {
         let ledger = self.0.ledger.lock().map_err(|_| unavailable())?;
         Ok((ledger.retained.len(), ledger.bytes))
     }
-    fn retained_limit(&self) -> u64 {
+    /// The most bytes of media this host holds for a project.
+    pub fn retained_limit(&self) -> u64 {
         if self.supports_large_assets() { MAX_LARGE_TOTAL_ASSET_BYTES } else { crate::MAX_TOTAL_ASSET_BYTES as u64 }
+    }
+    /// Refuses `bytes` more in one more file where [`Self::retained_usage`] leaves no room.
+    pub(crate) fn check_room(&self, bytes: u64) -> Result<(), Error> {
+        let (count, retained) = self.retained_usage()?;
+        if count >= crate::MAX_ASSETS || retained.checked_add(bytes).is_none_or(|n| n > self.retained_limit()) {
+            return Err(self.full());
+        }
+        Ok(())
+    }
+    fn full(&self) -> Error {
+        let limit = if self.supports_large_assets() { "64 GiB" } else { "48 MiB" };
+        Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "this project has no room for more media: it holds at most {} files and {limit}, with what undo keeps. Delete media or results you don't need, then use Remove unused media in Project storage",
+                crate::MAX_ASSETS
+            ),
+        )
     }
     pub(crate) fn claim(&self, hash: Blake3, bytes: u64) -> Result<Arc<AssetIdentity>, Error> {
         let mut ledger = self.0.ledger.lock().map_err(|_| unavailable())?;
@@ -156,13 +181,12 @@ impl AssetContext {
             }
             return entry.identity.upgrade().ok_or_else(|| Error::new(ErrorKind::Busy, "asset retirement is in progress; retry"));
         }
-        let total = ledger
-            .bytes
-            .checked_add(bytes)
-            .filter(|n| *n <= self.retained_limit())
-            .ok_or_else(|| invalid("retained assets exceed this host's logical byte limit"))?;
-        if bytes > crate::asset_source::MAX_LARGE_ASSET_BYTES || ledger.retained.len() >= crate::MAX_ASSETS {
-            return Err(invalid("retained asset size or count exceeds limit"));
+        let total = ledger.bytes.checked_add(bytes).filter(|n| *n <= self.retained_limit()).ok_or_else(|| self.full())?;
+        if bytes > crate::asset_source::MAX_LARGE_ASSET_BYTES {
+            return Err(invalid("asset exceeds 8 GiB limit"));
+        }
+        if ledger.retained.len() >= crate::MAX_ASSETS {
+            return Err(self.full());
         }
         let identity = Arc::new(AssetIdentity { hash, bytes, ledger: Arc::downgrade(&self.0.ledger), resident: Mutex::new(None) });
         ledger.retained.insert(hash, Retained { bytes, identity: Arc::downgrade(&identity) });
@@ -192,7 +216,7 @@ impl AssetContext {
         }
         Ok(Some(record.data.clone()))
     }
-    /// All cache producers share this bounded publication path under the operation gate.
+    /// All cache producers share this bounded publication path, which its own lock keeps whole.
     /// Dead bytes cannot accumulate across resident churn or indexed owner retirement.
     pub(crate) fn cache_verified(&self, identity: &Arc<AssetIdentity>, data: VerifiedData) -> Result<(), Error> {
         if data.range.byte_len() != identity.bytes {

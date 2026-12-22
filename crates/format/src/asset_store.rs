@@ -235,7 +235,7 @@ impl AssetStore {
             .bytes
             .checked_add(bytes.len() as u64)
             .filter(|n| *n <= crate::MAX_TOTAL_ASSET_BYTES as u64)
-            .ok_or_else(|| invalid("asset store exceeds 48 MiB resident convenience limit"))?;
+            .ok_or_else(|| invalid("there is no room for more media: at most 48 MiB is kept in memory"))?;
         let identity = self.context.claim(hash, bytes.len() as u64)?;
         let memory = identity.resident_bytes(bytes)?;
         self.assets.insert(hash, Arc::new(Entry { identity, memory: Some(memory), _origin: Mutex::new(None), expected_crc: None }));
@@ -341,10 +341,7 @@ impl AssetStore {
             self.context.pack_if_needed(cancel, metrics, COMPACT_BEFORE_IMPORT, None)?;
             let workspace = self.context.0.workspace.as_ref().ok_or_else(unavailable)?;
             // Preflight count/aggregate before transfer without trusting an asserted digest.
-            let (count, retained) = self.context.retained_usage()?;
-            if count >= crate::MAX_ASSETS || retained.checked_add(source.byte_len()).is_none_or(|n| n > crate::asset_source::MAX_LARGE_TOTAL_ASSET_BYTES) {
-                return Err(invalid("retained asset budget is full; release unused assets/readers before importing"));
-            }
+            self.context.check_room(source.byte_len())?;
             let sealed = workspace.seal_copy(source, crate::disk_quota::DiskPool::Verified, None, cancel, metrics)?;
             let digest = sealed.digest();
             let hash = digest.hash;
@@ -403,10 +400,7 @@ impl AssetStore {
             }
             return Ok(digest.hash);
         }
-        let (count, retained) = self.context.retained_usage()?;
-        if count >= crate::MAX_ASSETS || retained.checked_add(digest.bytes).is_none_or(|n| n > crate::asset_source::MAX_LARGE_TOTAL_ASSET_BYTES) {
-            return Err(invalid("retained asset budget is full; release unused assets/readers before importing"));
-        }
+        self.context.check_room(digest.bytes)?;
         let identity = self.context.claim(digest.hash, digest.bytes)?;
         let total = self.bytes.checked_add(digest.bytes).ok_or_else(|| invalid("reader asset extent overflow"))?;
         let data = facts(sealed.range()?, digest.crc32, metrics)?;

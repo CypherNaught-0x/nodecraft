@@ -76,6 +76,23 @@ fn a_pack_beside_a_session_keeps_what_changed_meanwhile_and_an_old_reader() {
         store.verified_content(hash, &TransferCancel::default(), &StreamMetrics::default()).unwrap().read_small(4096, &StreamMetrics::default()).unwrap();
     }
 }
+/// What arrives by itself never waits for a save or an import, nor makes one wait.
+#[test]
+fn sealing_aside_works_while_a_save_and_an_import_hold_their_gates() {
+    let (_dir, workspace, mut store) = setup();
+    for value in 0..40 {
+        let context = store.context().clone();
+        let (operation, stage) = (context.operation().unwrap(), workspace.quota().stage_operation().unwrap());
+        let mut body = vec![7u8; 4096];
+        body[..4].copy_from_slice(&u32::to_le_bytes(value));
+        let source = AssetRange::new(Arc::new(MemorySource::new(Arc::from(body))), 0, 4096).unwrap();
+        let sealed = store.seal_aside(&source, &TransferCancel::default(), &StreamMetrics::default()).unwrap();
+        drop((operation, stage));
+        store.adopt_sealed(sealed).unwrap();
+        assert!(workspace.quota().backing_count().unwrap() <= 30);
+    }
+    assert_eq!(store.len(), 40);
+}
 #[test]
 fn a_stopped_or_failed_pack_beside_a_session_changes_nothing() {
     let (_dir, workspace, mut store) = setup();

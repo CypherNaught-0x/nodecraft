@@ -82,7 +82,7 @@ impl Resumes {
                 Arc::clone(runtime),
                 nodecraft_providers::RunLimits::default(),
                 Arc::new(move |job, delivery| {
-                    let (delivery, work) = assets::Delivery::new(delivery);
+                    let (delivery, work) = assets::Delivery::new(delivery, job, &prepare);
                     lock(&deliveries).deliveries.insert(job, delivery);
                     if let Some(completed) = work {
                         let prepared = prepare.prepare(job, &completed);
