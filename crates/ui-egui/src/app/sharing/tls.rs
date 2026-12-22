@@ -9,8 +9,8 @@ use std::net::TcpStream;
 pub(super) enum Trust {
     /// Those this computer trusts.
     System,
-    /// Those signed by the certificate authority a test made (PEM).
-    #[cfg(test)]
+    /// Those signed by the certificate authority a test made (PEM); no test does on Windows.
+    #[cfg(all(test, not(windows)))]
     Only(Vec<u8>),
     /// The same, over rustls also where the app uses the system's own TLS.
     #[cfg(all(test, target_os = "macos"))]
@@ -99,7 +99,7 @@ const NO_TLS: &str = "this computer's secure connections can't be used";
 pub(super) fn secure(host: &str, tcp: Socket, trust: &Trust) -> Result<Box<dyn Secure>, String> {
     let connector = match trust {
         Trust::System => native_tls::TlsConnector::new(),
-        #[cfg(test)]
+        #[cfg(all(test, not(windows)))]
         Trust::Only(ca) => {
             let ca = native_tls::Certificate::from_pem(ca).map_err(|e| e.to_string())?;
             native_tls::TlsConnector::builder().disable_built_in_roots(true).add_root_certificate(ca).build()
