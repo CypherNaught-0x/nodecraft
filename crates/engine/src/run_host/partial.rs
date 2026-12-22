@@ -55,6 +55,7 @@ mod tests {
             provider: Some("mock".into()),
             model: Some("m".into()),
             estimate: None,
+            up_to: false,
             state: JobState::Cancelled,
             sent: true,
             cancel_requested: false,

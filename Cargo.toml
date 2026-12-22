@@ -60,6 +60,12 @@ image = { version = "0.25", default-features = false }
 harfrust = { version = "0.13.3", default-features = false, features = ["std"] }
 skrifa = { version = "0.47", default-features = false, features = ["std"] }
 vello_cpu = { version = "0.1", default-features = false, features = ["std", "u8_pipeline"] }
+# Which way text runs (UAX #9) and where one character ends (UAX #29); both MIT/Apache-2.0 and
+# already in the tree through usvg and egui.
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["std", "hardcoded-data"] }
+unicode-segmentation = "1.13"
+# This computer's own fonts, for characters a card's fonts and Lato lack (MIT, desktop only).
+fontdb = { version = "0.24", default-features = false, features = ["fs", "memmap", "fontconfig"] }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

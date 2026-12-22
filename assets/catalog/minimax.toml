@@ -14,6 +14,8 @@ description="Create one 5–15 second MP4 with native audio at an explicit 480P 
 latency_s=180
 quality=4
 pricing={type="per_unit_by_choice",unit="second",count="duration",param="resolution",prices={"480P"="0.05 USD","768P"="0.06 USD"}}
+price_source="https://fal.ai/models/minimax/h3/text-to-video"
+price_checked="2026-10-28"
 [[model.modes]]
 id="text-to-video"
 output="video"
@@ -47,6 +49,8 @@ description="Create one 5–15 second MP4 with native audio at an explicit 480P 
 latency_s=180
 quality=4
 pricing={type="per_unit_by_choice",unit="second",count="duration",param="resolution",prices={"480P"="0.05 USD","768P"="0.06 USD"}}
+price_source="https://fal.ai/models/minimax/h3/image-to-video"
+price_checked="2026-10-28"
 [[model.modes]]
 id="image-to-video"
 output="video"
@@ -75,6 +79,8 @@ description="Plain speech from up to 4096 UTF-8 bytes, using a stock voice. Fixe
 latency_s=30
 quality=4
 pricing={type="per_unit",unit="thousand_characters",price="0.10 USD"}
+price_source="https://fal.ai/models/fal-ai/minimax/speech-2.8-hd"
+price_checked="2026-10-28"
 [[model.modes]]
 id="text-to-speech"
 output="audio"
@@ -104,6 +110,8 @@ description="Create one song up to the chosen 1–300 second bound from a music 
 latency_s=120
 quality=4
 pricing={type="per_unit",unit="second",price="0.002 USD",count="duration"}
+price_source="https://fal.ai/models/minimax/music-3"
+price_checked="2026-10-28"
 [[model.modes]]
 id="text-to-audio"
 output="audio"

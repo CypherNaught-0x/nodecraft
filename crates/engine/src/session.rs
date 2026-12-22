@@ -218,7 +218,7 @@ pub struct Session {
     kinds: Arc<nodecraft_nodes::Registry>,
     /// The granted plugins' actions (#173); their kinds are in `kinds`.
     plugins: Arc<crate::plugin_runtime::PluginSnapshot>,
-    resources: Resources,
+    pub(crate) resources: Resources,
     services: Services,
     undo: History,
     redo: History,
@@ -712,19 +712,22 @@ impl Session {
     /// may perform owned cleanup and retain debt; no explicit fallible step follows publication.
     pub fn collect_assets(&mut self) -> Result<bool, Error> {
         self.settle_for_edit()?;
-        guard(|| {
-            let roots = self.retained_assets()?;
-            let changed = self.assets.hashes().any(|hash| !roots.contains(hash));
-            let authority = if changed { Some((self.execution.next()?, Arc::new(()))) } else { None };
-            // Keep the complete live map until all explicit fallible maintenance succeeds.
-            self.assets.collect_garbage()?;
-            if let Some((next, identity)) = authority {
-                self.assets.retain(&roots);
-                self.admission_identity = identity;
-                self.execution.advance(next);
-            }
-            Ok(changed)
-        })
+        // Keep the complete live map until all explicit fallible maintenance succeeds.
+        guard(|| self.retain_rooted(|assets| assets.collect_garbage()))
+    }
+    /// Lets go of the media nothing in the session keeps, once `first` has succeeded; whether
+    /// there was any.
+    fn retain_rooted(&mut self, first: impl FnOnce(&nodecraft_format::AssetStore) -> Result<(), Error>) -> Result<bool, Error> {
+        let roots = self.retained_assets()?;
+        let changed = self.assets.hashes().any(|hash| !roots.contains(hash));
+        let authority = if changed { Some((self.execution.next()?, Arc::new(()))) } else { None };
+        first(&self.assets)?;
+        if let Some((next, identity)) = authority {
+            self.assets.retain(&roots);
+            self.admission_identity = identity;
+            self.execution.advance(next);
+        }
+        Ok(changed)
     }
     /// How full the project's storage is, for a host to show and warn about. Cheap enough to ask
     /// every frame.
@@ -750,12 +753,13 @@ impl Session {
             let used = self.assets.validate_project_presence(&self.document)?;
             let (undo, redo) = (self.undo.keeping_other_than(&used)?, self.redo.keeping_other_than(&used)?);
             let before = crate::project_storage::outside(&self.assets, &used);
-            // The one step that can fail comes first: nothing is dropped if it does.
+            // The step that is refused while another thread uses the storage comes first, and
+            // only once: nothing is dropped if it fails.
             self.assets.collect_garbage()?;
             self.undo.drop_oldest(undo);
             self.redo.drop_oldest(redo);
             self.gesture = None;
-            self.collect_assets()?;
+            self.retain_rooted(|_| Ok(()))?;
             let after = crate::project_storage::outside(&self.assets, &used);
             Ok(serde_json::json!({
                 "files": before.0.saturating_sub(after.0),

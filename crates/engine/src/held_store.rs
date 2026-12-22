@@ -195,7 +195,7 @@ impl HeldRecord {
             provider: header.provider,
             model: header.model,
             reason: header.reason,
-            completed: Completed { outputs, usage, notice: None },
+            completed: Completed { outputs, usage, notice: None, cut_short: None },
             routes: header.routes,
             recipe: header.recipe,
         })
@@ -409,6 +409,7 @@ mod tests {
                 ],
                 usage,
                 notice: None,
+                cut_short: None,
             },
             routes: Vec::new(),
             recipe: None,

@@ -123,12 +123,16 @@ pub struct Completed {
     /// Something the user should know although the job succeeded: files too large to fetch, and
     /// where they still are.
     pub notice: Option<String>,
+    /// Why `outputs` is only the first part of what was paid for: the provider stopped, or the
+    /// connection was lost, before the end. `None` for a whole result. A cut-short result is never
+    /// recorded as if it were whole.
+    pub cut_short: Option<String>,
 }
 
 impl Completed {
     /// Outputs with no usage reported.
     pub fn new(outputs: Vec<Output>) -> Self {
-        Self { outputs, usage: Usage::default(), notice: None }
+        Self { outputs, ..Self::default() }
     }
 }
 

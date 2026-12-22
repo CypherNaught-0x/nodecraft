@@ -72,15 +72,25 @@ default = { type = "unsigned", value = "1" }
   the one card kind that names it. `comfyui.workflow` is the only such model: the ComfyUI
   workflow card runs the workflow imported onto it, takes its settings from that workflow, and
   so has no parameters and no input roles. Without the key, cards offer the model.
+- **Announced ends.** `retires = { on = "2027-01-06", replacement = "openai-audio.realtime-mini" }`
+  records the first day a model no longer works and, when the provider names one, the catalog id to
+  use instead. Until then pickers show the date. From that day (UTC) no picker or model selection
+  offers the model, no card can be switched to it, and a run of it is refused before anything is
+  sent, with a message naming the date and the replacement. **Keep the entry**: saved projects
+  resolve their model by its id. The replacement must be in the catalog and take the retiring
+  model's place on a card: the same card kind, no input the retiring one didn't need, and at least
+  as many references. Give both models matching `parameter_contract` meanings for the settings that
+  mean the same, so the change carries them over.
 - **Parameters** use the node parameter schema (`ParamControl` in `crates/types`): resolutions,
   aspect ratios and durations are `choice` or numeric controls. Integer values are written as
   strings (`"28"`) so 64-bit values survive JSON.
-- **Pricing** is `free`, `by_usage` (`currency`), `per_call` (`price`), `per_source_second`, `per_output_megapixel` or `per_unit` (`unit` = `call`, `image`, `second`,
-  `megapixel`, `thousand_tokens`, `thousand_characters` or `thousand_steps`; `price`; a `count`
+- **Pricing** is `free`, `by_usage` (`currency`), `per_call` (`price`), `per_source_second`, `per_output_megapixel`, `by_text_length` or `per_unit` (`unit` = `call`, `image`, `second`,
+  `second_of_16_frames`, `megapixel`, `thousand_tokens`, `thousand_characters` or `thousand_steps`; `price`; a `count`
   parameter and/or a `default_count` ≥ 1). The count is the parameter's value *after* schema
   defaults, so the quote matches what runs; `count` must be a numeric control (`unsigned`,
-  `integer` or `slider`, not a `choice`, so a priced duration is numeric) whose `min` is at least
-  1 (0 for `thousand_tokens` and `thousand_characters`), with a default or a `default_count`, and
+  `integer` or `slider`) whose `min` is at least
+  1 (0 for `thousand_tokens` and `thousand_characters`), or a `choice` whose every option is a whole
+  number of at least 1 (`"5"`, `"10"`), with a default or a `default_count`, and
   it must be the only parameter that scales the cost. `thousand_*` prices are per 1000 counted
   units; trainers use `thousand_steps`, counted from their steps setting. Prices are decimal strings with a currency,
   at most six decimals, and quotes round up. `call` counts provider jobs, so a preset-priced 3D
@@ -115,12 +125,28 @@ default = { type = "unsigned", value = "1" }
   than one), as Black Forest Labs bills FLUX.2:
   `pricing = { type = "per_output_megapixel", width = "width", height = "height", first = "0.014 USD", additional = "0.001 USD" }`.
   Both settings must be unsigned with defaults; `first` is above zero, and both prices are in one
-  currency.
-  `by_usage` describes composite measured usage without a reliable pre-submit amount. It always
+  currency. `images` names an unsigned setting that says how many images of that size one job makes.
+  `decimal = true` counts megapixels of 1,000,000 pixels: the larger count, for a provider that
+  doesn't say which it means.
+  `second_of_16_frames` counts a setting that is a number of frames as started seconds at 16 frames
+  a second, which is how fal bills Wan 2.2.
+  `by_text_length` (`short_bytes`, `short`, `long`) is the most a speech model billed by tokens can
+  cost: `short` when every text of the step is known and at most `short_bytes` UTF-8 bytes, else
+  `long`. It needs `up_to`.
+- **The most it can cost** (`up_to = true`, optional). Set it when the provider publishes a unit
+  price but measures the units itself, leaves its rounding open, or sells the same units for less in
+  some plans. The price must then be an upper bound: read every open point the dearer way. Pickers,
+  run confirmations and the command line say "up to", `run.quote` lists the node in `up_to`, and the
+  budget reserves the whole amount. A finished run whose provider reports no cost is recorded at
+  that amount. Prefer this over `by_usage` whenever a bound exists.
+- **Unknown prices.** `by_usage` describes composite measured usage without a reliable pre-submit amount. It always
   returns an unknown quote, never zero: finite caps refuse it; an uncapped authorized host must
   make the incomplete price explicit. Token counters are not an exact monetary invoice.
-  Check prices against the provider's pricing page when adding or updating a model, and say in
-  the PR where they came from.
+- **Where a price came from.** Every model with a price or token rates names the page it was read
+  on and the day: `price_source = "https://…"` and `price_checked = "2026-12-22"`. Set the day only
+  after comparing the price with the page. The model's details show "Price checked on …", and
+  `cargo xtask catalog-check` warns (and never fails) once a price hasn't been checked for more
+  than 90 days.
 - **Token rates** (`usage`, optional) charge a finished job what it measured: `usage = { input =
   "0.002 USD", output = "0.01 USD" }` per 1000 input and output tokens, with an optional
   `long = { above = 200000, input = "…", output = "…" }` used for the whole request when its

@@ -13,6 +13,8 @@ description = "Create a textured 3D model from a prompt with Tripo. Per-call est
 latency_s=90
 quality=4
 pricing={type="per_call",price="0.20 USD"}
+price_source="https://docs.tripo3d.ai"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="text-to-mesh"
@@ -55,6 +57,8 @@ description = "Create a textured 3D model from one image with Tripo. Per-call es
 latency_s=90
 quality=4
 pricing={type="per_call",price="0.30 USD"}
+price_source="https://docs.tripo3d.ai"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="image-to-mesh"
@@ -91,6 +95,8 @@ description = "Create a textured 3D model from several views of a subject with T
 latency_s=90
 quality=4
 pricing={type="per_call",price="0.30 USD"}
+price_source="https://docs.tripo3d.ai"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="multiview-to-mesh"

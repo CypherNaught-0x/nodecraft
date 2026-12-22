@@ -35,7 +35,8 @@ commands:
                   start the packaged browser app (packaging/web/package.sh; SITE is another build's
                   folder) in headless Chrome, and fail if it reports an error, stays blank or loses
                   unsaved work in a crash. --shots keeps pictures. Needs Chrome (or CHROME)
-  catalog-check   validate assets/catalog/*.toml and that each file is built in (docs/catalog.md)
+  catalog-check   validate assets/catalog/*.toml and that each file is built in (docs/catalog.md),
+                  and warn about prices last checked more than 90 days ago
   decisions       check docs/decisions/: one dated file per decision, none in decisions.md
   ci [--quick [--base REF]]
                   fmt --check, clippy -D warnings, test, layers, wasm (stops at first failure;

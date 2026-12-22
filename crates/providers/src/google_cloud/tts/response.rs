@@ -1,6 +1,6 @@
 //! Cloud Text-to-Speech replies: the MP3 inline on success, Google's error body otherwise.
 pub(super) use super::super::refusal::refused;
-use super::super::refusal::status;
+use super::super::refusal::why;
 use super::*;
 use crate::{HttpResponse, Output, Usage};
 use base64::Engine as _;
@@ -11,10 +11,6 @@ use serde::Deserialize;
 #[serde(rename_all = "camelCase")]
 struct Synthesized {
     audio_content: String,
-}
-/// Google's own words, safe to show.
-fn said(text: &str, bearer: &str) -> String {
-    crate::reason::said(text, |text| crate::reason::repeats(text, bearer))
 }
 
 fn failure(r: &HttpResponse, project: &str, bearer: &str) -> ProviderError {
@@ -29,11 +25,7 @@ fn failure(r: &HttpResponse, project: &str, bearer: &str) -> ProviderError {
         _ => ErrorKind::Server,
     };
     let message = match r.status {
-        // A bad voice, language or SSML: Google's explanation is what the person needs.
-        400 => match status(&r.body) {
-            Some((_, message)) if !message.is_empty() => format!("Google TTS refused the request: {}", said(&message, bearer)),
-            _ => "Google TTS refused the request".into(),
-        },
+        400 => "Google TTS refused the request".into(),
         401 => "Google Cloud refused the service account's token".into(),
         403 => format!(
             "Google Cloud refused the service account: check that the Cloud Text-to-Speech API is enabled in project {project} (Gemini voices also need the Vertex AI User role)"
@@ -43,13 +35,9 @@ fn failure(r: &HttpResponse, project: &str, bearer: &str) -> ProviderError {
         _ => "the Google TTS request failed".into(),
     };
     let billed = if refused(r) { "" } else { "; it may have been billed" };
-    let mut error = ProviderError::new(kind, format!("{message} (HTTP {}){billed}", r.status));
-    error.retry_after_ms = r
-        .header("retry-after")
-        .filter(|s| s.len() <= 16)
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .and_then(|n| n.checked_mul(1000))
-        .filter(|n| *n <= 3_600_000);
+    let what = crate::reason::because(&format!("{message} (HTTP {})", r.status), &why(r, bearer));
+    let mut error = ProviderError::new(kind, format!("{what}{billed}"));
+    error.retry_after_ms = crate::common::retry_after(r);
     error
 }
 
@@ -72,5 +60,5 @@ pub(super) fn parse(r: &HttpResponse, l: Limits, project: &str, bearer: &str, ch
         return Err(malformed("Google TTS reply isn't MP3 audio"));
     }
     let usage = Usage { billable_units: characters.and_then(|n| n.checked_mul(1_000_000)).and_then(BillableUnits::from_millionths), ..Usage::default() };
-    Ok(Completed { outputs: vec![Output::Bytes { mime: MP3.into(), bytes: Arc::from(bytes) }], usage, notice: None })
+    Ok(Completed { outputs: vec![Output::Bytes { mime: MP3.into(), bytes: Arc::from(bytes) }], usage, notice: None, cut_short: None })
 }

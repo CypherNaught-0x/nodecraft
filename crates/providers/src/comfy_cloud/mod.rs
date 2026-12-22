@@ -268,7 +268,8 @@ impl ComfyCloud {
                 let names: Vec<String> = skipped.iter().take(5).cloned().collect();
                 ProviderError::new(ErrorKind::JobFailed, format!("the workflow saved no files NodeCraft can use (skipped: {})", names.join(", ")))
             });
-            error.message.push_str(FINISHED);
+            // First, not last: the names after it can be long, and the job list cuts a long reason.
+            error.message = format!("the job has finished and may have been billed, but {}", error.message);
             return Err(error);
         }
         Ok(Completed { notice: left.notice(), ..Completed::new(results) })
@@ -285,14 +286,8 @@ impl ComfyCloud {
                 let location = response::signed_location(&reply, &self.key)?;
                 drop(reply);
                 let signed = HttpRequest::get(location).max_response_bytes(cap).timeout_ms(600_000);
-                let signed = self.http.send_no_redirect(signed).await.map_err(|e| transport(e, About::Status))?;
-                if !signed.is_success() {
-                    // Signed links expire; the next poll mints fresh ones, so a paid result isn't given up.
-                    let mut error = ProviderError::new(ErrorKind::Server, format!("a Comfy Cloud output download failed (HTTP {}){FINISHED}", signed.status));
-                    error.retry_after_ms = ProviderError::from_status(signed.status, b"").retry_after_ms;
-                    return Err(error);
-                }
-                signed
+                let failed = |status| format!("a Comfy Cloud output download failed (HTTP {status}){FINISHED}");
+                crate::common::download(self.http.as_ref(), signed, |e| transport(e, About::Status), failed).await?
             }
             // Comfy's own answer: a revoked key, an expired asset or blocked content says so.
             _ => {

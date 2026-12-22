@@ -18,6 +18,8 @@ description = "Create video with sound from text, frames or references with Veo 
 latency_s = 120
 quality = 5
 pricing = { type = "per_unit_by_choice", unit = "second", count = "duration_seconds", param = "resolution", prices = { "720p" = "0.40 USD", "1080p" = "0.40 USD", "4k" = "0.60 USD" } }
+price_source = "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing"
+price_checked = "2026-10-22"
 [[model.modes]]
 id = "text-to-video"
 output = "video"
@@ -59,6 +61,8 @@ description = "Faster Veo video with sound from text, frames or references. Per-
 latency_s = 60
 quality = 4
 pricing = { type = "per_unit_by_choice", unit = "second", count = "duration_seconds", param = "resolution", prices = { "720p" = "0.10 USD", "1080p" = "0.12 USD" } }
+price_source = "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing"
+price_checked = "2026-10-22"
 [[model.modes]]
 id = "text-to-video"
 output = "video"
@@ -100,6 +104,8 @@ description = "Veo video with sound from a text prompt at the lower-priced Lite 
 latency_s = 60
 quality = 3
 pricing = { type = "per_unit_by_choice", unit = "second", count = "duration_seconds", param = "resolution", prices = { "720p" = "0.05 USD", "1080p" = "0.08 USD" } }
+price_source = "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing"
+price_checked = "2026-10-22"
 [[model.modes]]
 id = "text-to-video"
 output = "video"

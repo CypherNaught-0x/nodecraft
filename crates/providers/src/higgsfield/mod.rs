@@ -486,7 +486,7 @@ impl Higgsfield {
         let reply = self.http.send_no_redirect(put.max_response_bytes(64 * 1024)).await.map_err(|e| transport(e, About::Free))?;
         if !reply.is_success() {
             let mut error = ProviderError::new(ErrorKind::Server, format!("the Higgsfield upload failed (HTTP {}); nothing was billed", reply.status));
-            error.retry_after_ms = ProviderError::from_status(reply.status, b"").retry_after_ms;
+            error.retry_after_ms = crate::common::retry_after(&reply);
             return Err(error);
         }
         Ok(grant.public_url)
@@ -679,15 +679,8 @@ impl Higgsfield {
     /// media the model makes.
     async fn download(&self, url: &str, model: &str) -> Result<(&'static str, Arc<[u8]>), ProviderError> {
         let request = HttpRequest::get(url).max_response_bytes(self.limits.output_bytes).timeout_ms(300_000);
-        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, About::Status))?;
-        if !reply.is_success() {
-            // Retryable whatever the status: the next poll reads the request again, so a billed
-            // result is never given up on one failed fetch.
-            let mut error =
-                ProviderError::new(ErrorKind::Server, format!("the Higgsfield result download failed (HTTP {}); the request was billed", reply.status));
-            error.retry_after_ms = ProviderError::from_status(reply.status, b"").retry_after_ms;
-            return Err(error);
-        }
+        let failed = |status| format!("the Higgsfield result download failed (HTTP {status}); the request was billed");
+        let reply = crate::common::download(self.http.as_ref(), request, |e| transport(e, About::Status), failed).await?;
         if reply.body.is_empty() || reply.body.len() > self.limits.output_bytes {
             return Err(malformed("the Higgsfield result is empty or exceeds the download limit"));
         }

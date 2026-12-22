@@ -12,6 +12,8 @@ pub struct PreparedLayout {
     pub height: u32,
     pub source_rect: [f64; 4],
     pub overlay_rect: Option<[f64; 4]>,
+    /// How many pixels an overlay is drawn on.
+    pub covered: u64,
 }
 /// Borrow-bound proof: request, raster roles and layout cannot be replaced after admission.
 pub struct PreparedImageOperation<'a> {
@@ -63,7 +65,19 @@ impl PreparedImageOperation<'_> {
     pub fn layout(&self) -> PreparedLayout {
         let p = self.plan;
         let rect = |r: super::geometry::Rect| [r.x, r.y, r.width, r.height];
-        PreparedLayout { width: p.width, height: p.height, source_rect: rect(p.rect), overlay_rect: p.overlay.map(rect) }
+        PreparedLayout { width: p.width, height: p.height, source_rect: rect(p.rect), overlay_rect: p.overlay.map(rect), covered: p.covered() }
+    }
+    /// How this operation's Gaussian is computed on a reduced copy; None when it has none, or one
+    /// computed exactly.
+    pub fn wide_blur(&self) -> Option<super::WideBlur> {
+        let (w, h) = (self.plan.width, self.plan.height);
+        match self.request {
+            ImageRequest::Blur { options } => super::blur::wide(w, h, options),
+            ImageRequest::Aspect { options: Aspect { mode: AspectMode::Pad { padding: Padding::Blurred { sigma } }, .. } } => {
+                super::blur::wide(w, h, &Blur::Gaussian { sigma: *sigma })
+            }
+            _ => None,
+        }
     }
     pub fn identity(&self) -> bool {
         if super::geometry::identity(self.request, self.inputs.source, &self.plan) {

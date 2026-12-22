@@ -264,3 +264,6 @@ mod heygen43;
 
 #[path = "stl569.rs"]
 mod stl569;
+
+#[path = "model_retirement.rs"]
+mod model_retirement;

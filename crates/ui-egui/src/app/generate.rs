@@ -138,6 +138,8 @@ pub(super) struct Quote {
     resumable: bool,
     /// Steps priced by their provider before running (#663).
     quoted: usize,
+    /// Some step's price is the most it can cost.
+    up_to: bool,
     /// Cards asking for several variations with a pinned seed (#808).
     alike: usize,
     /// Nodes whose cached results are reused without a step or charge.
@@ -196,6 +198,7 @@ impl Quote {
         }
         let resumable = value.get("resumable").and_then(Json::as_array).is_some_and(|nodes| !nodes.is_empty());
         let quoted = value.get("quoted").and_then(Json::as_array).map_or(0, Vec::len);
+        let up_to = value.get("up_to").and_then(Json::as_array).is_some_and(|nodes| !nodes.is_empty());
         let alike = value.get("alike").and_then(Json::as_array).map_or(0, Vec::len);
         let reused = value.get("reused").and_then(Json::as_array).map_or(0, Vec::len);
         let cached_only = reused > 0 && steps.is_empty() && listed;
@@ -216,6 +219,7 @@ impl Quote {
             listed,
             resumable,
             quoted,
+            up_to,
             alike,
             reused,
             steps,
@@ -238,11 +242,20 @@ impl Quote {
         self.allowed && self.listed && (self.complete || partial)
     }
 
+    /// [`Self::price`] inside a sentence: "Generate for up to 0.08 USD".
+    fn price_after_for(&self) -> String {
+        let price = self.price();
+        price.strip_prefix("Up to ").map_or_else(|| price.clone(), |most| format!("up to {most}"))
+    }
+
     pub(super) fn price(&self) -> String {
         match (self.totals.is_empty(), self.complete) {
             (true, true) => "No charge".into(),
             (true, false) => "Unknown price".into(),
+            (false, true) if self.up_to => format!("Up to {}", self.totals.join(" + ")),
             (false, true) => self.totals.join(" + "),
+            // What is known is the most those steps can cost, not what they will cost.
+            (false, false) if self.up_to => format!("Up to {} so far", self.totals.join(" + ")),
             (false, false) => format!("{} so far", self.totals.join(" + ")),
         }
     }
@@ -567,7 +580,7 @@ impl NodeCraftApp {
                     } else if quote.totals.is_empty() {
                         format!("{title} now")
                     } else {
-                        format!("{title} for {}", quote.price())
+                        format!("{title} for {}", quote.price_after_for())
                     };
                     start = ui.add_enabled(quote.acceptable(confirm.partial) && busy == 0, egui::Button::new(label)).clicked();
                 }
@@ -704,6 +717,10 @@ impl NodeCraftApp {
         let mode = canvas.and_then(|canvas| mode_of(&self.session, canvas, node));
         // A Generate audio card says its prompt as written, so it has nothing to improve (#672).
         let assist = canvas.filter(|_| node.kind != nodecraft_nodes::generation::AUDIO_KIND).map(|canvas| assistable(canvas, node));
+        let retiring = match node.params.get(nodecraft_nodes::generation::MODEL) {
+            Some(Value::Text(id)) => self.session.retiring(id),
+            _ => None,
+        };
         let mut expand = false;
         let mut improve = false;
         // The shown result's media, for Download (#581).
@@ -737,6 +754,18 @@ impl NodeCraftApp {
                             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, r.enabled(), format!("Model {short}")));
                             if r.clicked() {
                                 intents.push((id, Intent::Model));
+                            }
+                            if let Some(retiring) = &retiring {
+                                let (text, color) = if retiring.over { ("Model switched off", t.danger) } else { ("Model ending soon", t.stale) };
+                                let enabled = editable(nodecraft_nodes::generation::MODEL);
+                                let r = ui
+                                    .add_enabled(enabled, egui::Button::new(egui::RichText::new(text).color(color)))
+                                    .on_hover_text(format!("{} Click to review the change.", retiring.notice))
+                                    .on_disabled_hover_text(&retiring.notice);
+                                if r.clicked() {
+                                    // Without a named replacement the person chooses one.
+                                    intents.push((id, retiring.replacement.clone().map_or(Intent::Model, Intent::ReplaceModel)));
+                                }
                             }
                             match &mode {
                                 Some(Mode::Chosen { label, references }) => {
@@ -1056,6 +1085,10 @@ mod tests {
         assert!(!partial.acceptable(false), "unknown cost needs its own consent");
         assert!(partial.acceptable(true));
         assert_eq!(partial.price(), "$0.08 so far");
+        let mut bounded = quote(json!([{"jobs": 1, "price": {"micros": 80_000}, "unpriced": null}, {"jobs": 1, "price": null, "unpriced": "by usage"}]), false);
+        bounded["up_to"] = json!(["00000000-0000-0000-0000-000000000003"]);
+        let bounded = Quote::read(&bounded).unwrap();
+        assert_eq!((bounded.price(), bounded.price_after_for()), ("Up to $0.08 so far".into(), "up to $0.08 so far".into()));
         assert!(!partial.resumable);
         let mut v = quote(json!([]), false);
         v["resumable"] = json!(["00000000-0000-0000-0000-000000000003"]);

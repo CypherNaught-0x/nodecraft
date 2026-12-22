@@ -135,7 +135,7 @@ impl Seedance {
             response::Status::Done { url, tokens } => {
                 let bytes = self.download(&url).await?;
                 let usage = Usage { output_tokens: tokens, ..Usage::default() };
-                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage, notice: None }))
+                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage, notice: None, cut_short: None }))
             }
             response::Status::Progress(progress) => Ok(progress),
         }
@@ -143,14 +143,9 @@ impl Seedance {
     /// The result link is pre-signed on BytePlus storage: fetched without the key.
     async fn download(&self, url: &str) -> Result<Arc<[u8]>, ProviderError> {
         let request = HttpRequest::get(url).header("User-Agent", crate::USER_AGENT).max_response_bytes(self.limits.output_bytes).timeout_ms(300_000);
-        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, About::Status))?;
-        if !reply.is_success() {
-            // Retryable whatever the status: the task record keeps the link for 24 hours, and the
-            // next poll reads it again, so a billed video is never given up on one failed fetch.
-            let mut error = ProviderError::new(ErrorKind::Server, format!("the Seedance video download failed (HTTP {}); the video was billed", reply.status));
-            error.retry_after_ms = ProviderError::from_status(reply.status, b"").retry_after_ms;
-            return Err(error);
-        }
+        // The task record keeps the link for 24 hours, and the next poll reads it again.
+        let failed = |status| format!("the Seedance video download failed (HTTP {status}); the video was billed");
+        let reply = crate::common::download(self.http.as_ref(), request, |e| transport(e, About::Status), failed).await?;
         response::video(reply.body, self.limits)
     }
     /// Only a queued task can be cancelled. Deleting a finished task erases its record, and with

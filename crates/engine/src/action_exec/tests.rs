@@ -235,6 +235,66 @@ fn actions_chain_within_a_run() {
     assert_eq!((out.meta.width, out.meta.height), (Some(20), Some(10)));
 }
 
+/// A drag preview works on a small copy, so settings counted in pixels shrink with it (blur
+/// strength, expand margins) and the preview is the full result made small.
+#[test]
+fn a_drag_preview_shows_the_full_result_made_small() {
+    let kinds = Registry::builtins().unwrap();
+    // A hard edge, whose blurred width shows the strength.
+    let (width, height) = (1536u32, 768u32);
+    let pixels: Vec<u8> = (0..width * height).flat_map(|i| if i % width < 768 { [10, 40, 80, 255] } else { [240, 200, 90, 255] }).collect();
+    let picture = nodecraft_media::encode_png(width, height, &pixels, &nodecraft_media::Limits::default()).unwrap();
+    let mut assets = AssetStore::default();
+    let hash = assets.insert(&picture).unwrap();
+    let image = Value::Media(AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta::default() });
+    let mut blur = defaults(&kinds, "image.blur");
+    blur.insert("sigma".into(), Value::Number(nodecraft_types::Number::new(24.0).unwrap()));
+    let mut expand = defaults(&kinds, "image.expand");
+    for (side, margin) in [("left", 300), ("top", 0), ("right", 150), ("bottom", 96)] {
+        expand.insert(side.into(), Value::Unsigned(nodecraft_types::Unsigned(margin)));
+    }
+    // Expanded then blurred: the second action takes its scale from the first one's result.
+    let run = |actions: &LocalActions| {
+        let blurred = actions.execute("image.blur", &blur, std::slice::from_ref(&image)).unwrap();
+        let expanded = actions.execute("image.expand", &expand, std::slice::from_ref(&image)).unwrap();
+        let chained = actions.execute("image.blur", &blur, std::slice::from_ref(&expanded)).unwrap();
+        let staged = actions.take_staged();
+        [blurred, expanded, chained].map(|value| {
+            let Value::Media(out) = value else { panic!("an image") };
+            nodecraft_media::decode_image(staged.get(&out.hash).unwrap(), &nodecraft_media::Limits::default()).unwrap().1
+        })
+    };
+    let full = run(&LocalActions::new(assets.clone()));
+    let small = run(&LocalActions::new(assets).with_preview_edge(512));
+    assert_eq!((small[0].width(), small[0].height()), (512, 256));
+    assert_eq!((small[1].width(), small[1].height()), (512 + 100 + 50, 256 + 32), "a third of each margin");
+    for (at, (full, small)) in full.iter().zip(&small).enumerate() {
+        let full = nodecraft_media::thumbnail(full, small.width().max(small.height())).unwrap();
+        assert_eq!((full.width(), full.height()), (small.width(), small.height()), "result {at}");
+        let small = small.to_rgba8();
+        // Two pixels away from the canvas's new edges, where each side rounds its own way.
+        let worst = small.enumerate_pixels().filter(|(x, y, _)| at != 1 || (*x > 102 && *x < 610 && *y < 254)).map(|(x, y, p)| {
+            let i = (y as usize * small.width() as usize + x as usize) * 4;
+            // Weighted by alpha: the colour of an all but clear pixel is nobody's business.
+            let light = |p: &[u8]| [0, 1, 2].map(|c| (u32::from(p[c]) * u32::from(p[3]) / 255) as u8).into_iter().chain([p[3]]).collect::<Vec<_>>();
+            let (small, full) = (light(&p.0), light(&full.rgba()[i..i + 4]));
+            (small.iter().zip(&full).map(|(a, b)| a.abs_diff(*b)).max().unwrap(), x, y, small, full)
+        });
+        let worst = worst.max_by_key(|w| w.0).unwrap();
+        assert!(worst.0 <= 8, "result {at} differs from the full one: {worst:?}");
+    }
+}
+
+/// Dropping a strength below what the actions accept is no blur, not an error.
+#[test]
+fn a_faint_blur_on_a_much_smaller_preview_copy_is_no_blur() {
+    assert_eq!(scaled_sigma(0.005, 0.1), 0.0);
+    assert_eq!(scaled_sigma(0.0, 0.5), 0.0);
+    assert_eq!(scaled_sigma(6.0, 0.5), 3.0);
+    // At full size the setting is the setting, and one out of range stays the action's to refuse.
+    assert_eq!(scaled_sigma(0.001, 1.0), 0.001);
+}
+
 #[test]
 fn a_huge_image_is_refused_before_it_is_decoded() {
     let kinds = Registry::builtins().unwrap();
@@ -313,6 +373,35 @@ fn the_new_kinds_do_what_they_say() {
     assert!(actions.execute("text.template", &template, &[Value::Text("only one".into())]).is_err(), "a field nothing fills");
     // Overlay without its second image says so.
     assert!(actions.execute("image.overlay", &defaults(&kinds, "image.overlay"), &[media(base)]).is_err());
+}
+
+/// A picture placed much smaller than it is keeps the light of all its pixels: taking the nearest
+/// few of a fine pattern would show stripes or a flat black or white.
+#[test]
+fn an_overlay_much_smaller_than_its_picture_averages_it() {
+    let kinds = Registry::builtins().unwrap();
+    let limits = nodecraft_media::Limits::default();
+    let checks: Vec<u8> = (0..64u32 * 64).flat_map(|i| if (i % 64 + i / 64) % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] }).collect();
+    let mut assets = AssetStore::default();
+    let mark = assets.insert(&nodecraft_media::encode_png(64, 64, &checks, &limits).unwrap()).unwrap();
+    let base = assets.insert(&nodecraft_media::encode_png(32, 32, &[200u8, 0, 0, 255].repeat(32 * 32), &limits).unwrap()).unwrap();
+    let media = |hash| Value::Media(AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta::default() });
+    let actions = LocalActions::new(assets);
+    let mut params = defaults(&kinds, "image.overlay");
+    params.insert("size".into(), Value::Number(nodecraft_types::Number::new(0.25).unwrap()));
+    params.insert("opacity".into(), Value::Number(nodecraft_types::Number::new(1.0).unwrap()));
+    params.insert("anchor".into(), Value::Text("center".into()));
+    let Value::Media(out) = actions.execute("image.overlay", &params, &[media(base), media(mark)]).unwrap() else { panic!("an image") };
+    let staged = actions.take_staged();
+    let (_, decoded) = nodecraft_media::decode_image(staged.get(&out.hash).unwrap(), &limits).unwrap();
+    for (x, y, pixel) in decoded.to_rgba8().enumerate_pixels() {
+        if (12..20).contains(&x) && (12..20).contains(&y) {
+            // Half the light, as sRGB.
+            assert!(pixel.0[..3].iter().all(|c| c.abs_diff(188) <= 1), "{x},{y}: {pixel:?}");
+        } else {
+            assert_eq!(pixel.0, [200, 0, 0, 255], "{x},{y}");
+        }
+    }
 }
 
 #[test]

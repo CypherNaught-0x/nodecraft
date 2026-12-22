@@ -343,6 +343,11 @@ pub(crate) fn validate_plan(
             };
             nodecraft_providers::llm::validate_azure_deployment(deployment).map_err(|error| Error::new(ErrorKind::InvalidInput, error.message))?;
         }
+        // A model its provider has switched off is refused here, before anything is quoted or sent.
+        let models = catalog.0.catalog.catalog();
+        if let Some(definition) = models.get(model).filter(|definition| definition.retired(crate::calendar::today(resources))) {
+            return Err(Error::new(ErrorKind::Unsupported, crate::calendar::notice(resources, models, definition).unwrap_or_default()));
+        }
         let contract = catalog.kind(&node.kind)?.model_contract(model).ok_or_else(|| {
             Error::new(
                 ErrorKind::Unsupported,
