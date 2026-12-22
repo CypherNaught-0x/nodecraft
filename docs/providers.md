@@ -1786,9 +1786,16 @@ refuse as unsupported.
 
 **Seeds.** An exposed seed has a mode beside it, starting as the workflow saved it: **Fixed**,
 **Randomise** (each run draws its own), **Add 1** or **Subtract 1** (count from the seed on the
-card, going on from its last result). The seed on the card stays the number you set. The result's
-settings record the seed that was sent, with the mode Fixed, so using them again makes the same
-result.
+card, going on from the last one it sent, whichever result is showing). The seed on the card stays
+the number you set. The result's settings record the seed that was sent, with the mode Fixed, so
+using them again makes the same result.
+
+- Numbers stay within what the server says the input takes, and start over at the other end.
+- A whole number ComfyUI offers the same modes for, such as the **Int** node's, has a mode too, so
+  a seed wired from it changes as it did in ComfyUI. Randomise never draws a negative number.
+- After a restart, counting goes on from the card's saved results. A Technique keeps only its own
+  result, so inside one Add 1 and Subtract 1 begin again at the seed on the card when NodeCraft is
+  restarted, and in every `nodecraft-cli` run. Use Randomise there to never repeat a seed.
 
 New imports expose image/video/audio upload inputs, prompts (including single-line prompt
 widgets), seeds, steps, CFG, dimensions and numbers ComfyUI changed after each run. Other scalar widgets, such as reference data,

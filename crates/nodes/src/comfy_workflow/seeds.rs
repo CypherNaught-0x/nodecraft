@@ -2,6 +2,7 @@
 //! is a parameter of its own beside the seed, so the seed parameter keeps the number the user
 //! typed. The run draws the seed it sends ([`apply`]) and records it with the result.
 use super::*;
+use nodecraft_graph::{Generation, JobSettings};
 
 /// The modes, as ComfyUI saves them and as the card's parameter holds them.
 const FIXED: &str = "fixed";
@@ -17,6 +18,9 @@ pub struct MappedSeed {
     pub name: String,
     /// The mode the card starts with.
     pub mode: String,
+    /// The smallest seed the server takes, when above 0: a seed control has only a largest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<Unsigned>,
 }
 
 /// How a seed changes from run to run.
@@ -47,16 +51,22 @@ pub fn follows(control: &str) -> bool {
 
 /// Whether `control` holds whole numbers a mode can step or draw.
 fn seedable(control: &ParamControl) -> bool {
-    matches!(control, ParamControl::Seed { .. } | ParamControl::Unsigned { .. })
+    matches!(control, ParamControl::Seed { .. } | ParamControl::Unsigned { .. } | ParamControl::Integer { .. })
 }
 
-/// The mode parameter for `spec`, starting at `mode`; `None` when `spec` can't have one.
-pub(super) fn mapped(spec: &ParamSpec, mode: Option<&str>, names: &mut BTreeSet<String>) -> Option<MappedSeed> {
+/// The mode parameter for `spec`, made from `input`, starting at `mode`; `None` when it isn't a
+/// seed nor a number ComfyUI offers modes for (such as Int, whose number may feed a seed).
+pub(super) fn mapped(spec: &ParamSpec, input: &ExposedInput, mode: Option<&str>, names: &mut BTreeSet<String>) -> Option<MappedSeed> {
     let mode = mode.filter(|mode| follows(mode));
-    if !(matches!(spec.control, ParamControl::Seed { .. }) || mode.is_some() && seedable(&spec.control)) {
+    let seed = matches!(spec.control, ParamControl::Seed { .. });
+    if !(seed || (mode.is_some() || input.control_after_generate) && seedable(&spec.control)) {
         return None;
     }
-    Some(MappedSeed { name: slug(&format!("{} mode", spec.name), names), mode: mode.unwrap_or(FIXED).to_owned() })
+    let min = match input.kind {
+        ExposedKind::Int { min: Some(min), .. } if seed && min > 0 => u64::try_from(min).ok().map(Unsigned),
+        _ => None,
+    };
+    Some(MappedSeed { name: slug(&format!("{} mode", spec.name), names), mode: mode.unwrap_or(FIXED).to_owned(), min })
 }
 
 impl MappedSeed {
@@ -70,7 +80,7 @@ impl MappedSeed {
         ParamSpec {
             name: self.name.clone(),
             label: format!("{} mode", bounded(&seed.label, 240)),
-            description: Some("Which seed each run uses. Add 1 and Subtract 1 start from the seed above and go on from this card's last result.".into()),
+            description: Some("Which seed each run uses. Add 1 and Subtract 1 start from the seed above, then go on from the last one this card sent. Inside a Technique they start again when NodeCraft restarts.".into()),
             control: ParamControl::Choice {
                 options: vec![choice(FIXED, "Fixed"), choice(RANDOMIZE, "Randomise"), choice(INCREMENT, "Add 1"), choice(DECREMENT, "Subtract 1")],
             },
@@ -93,10 +103,12 @@ pub struct RunSeed {
     pub name: String,
     pub mode: SeedMode,
     /// The number the user set.
-    pub start: u64,
-    min: u64,
-    max: u64,
+    pub start: i128,
+    min: i128,
+    max: i128,
     step: u64,
+    /// The parameter holds signed numbers.
+    signed: bool,
     /// `<node>.<input>` in the workflow.
     target: String,
     mode_name: String,
@@ -104,39 +116,57 @@ pub struct RunSeed {
 }
 
 impl RunSeed {
-    /// `raw` (any number) as a seed in range.
-    pub fn random(&self, raw: u64) -> u64 {
-        let span = self.max.saturating_sub(self.min);
-        let offset = span.checked_add(1).map_or(raw, |count| raw.checked_rem(count).unwrap_or(0));
+    /// `raw` (any number) as a seed in range: one that isn't negative, when the range has any.
+    pub fn random(&self, raw: u64) -> i128 {
+        let min = if self.max >= 0 { self.min.max(0) } else { self.min };
+        let offset = u128::from(raw).checked_rem(count(min, self.max)).unwrap_or(0);
         // On the input's step grid, as the server's own control would pick it.
-        let offset = offset.saturating_sub(offset.checked_rem(self.step).unwrap_or(0));
-        self.min.saturating_add(offset)
+        let offset = offset.saturating_sub(offset.checked_rem(u128::from(self.step)).unwrap_or(0));
+        min.saturating_add(i128::try_from(offset).unwrap_or(0))
     }
 
-    /// The seed of job `index` of a run of `node`: the next after its last result's, when that
-    /// one was counted from the same starting seed, else the starting seed. Past the end of the
-    /// input's range it starts over at the other end.
-    pub fn stepped(&self, node: &Node, index: u64) -> u64 {
-        let up = self.mode != SeedMode::Decrement;
-        let number = |params: &ParamValues, key: &str| match params.get(key) {
-            Some(Value::Unsigned(Unsigned(n))) => Some(*n),
-            _ => None,
-        };
-        let used = node.history.iter().rev().find(|g| !g.settings.is_empty()).and_then(|generation| {
-            let counted = generation.settings.iter().filter(|job| number(&job.params, &self.start_key) == Some(self.start));
-            counted.filter_map(|job| number(&job.params, &self.name)).next_back()
-        });
-        let first = used.map_or(self.start, |used| self.advance(used, 1, up));
-        self.advance(first, index, up)
+    /// The last number `results` were counted to, when that was from this same starting seed.
+    pub fn counted(&self, results: &[Generation]) -> Option<i128> {
+        let number = |job: &JobSettings, key: &str| job.params.get(key).and_then(whole);
+        let job = results.iter().rev().find_map(|result| result.settings.iter().rev().find(|job| job.params.contains_key(&self.start_key)))?;
+        number(job, &self.name).filter(|_| number(job, &self.start_key) == Some(self.start))
     }
 
-    fn advance(&self, from: u64, steps: u64, up: bool) -> u64 {
-        let span = u128::from(self.max.saturating_sub(self.min)).saturating_add(1);
-        let from = u128::from(from.clamp(self.min, self.max).saturating_sub(self.min));
+    /// The seed of job `index` of a run that goes on from `last`, the last number sent, or begins
+    /// at the starting seed. Past the end of the input's range it starts over at the other end.
+    pub fn stepped(&self, last: Option<i128>, index: u64) -> i128 {
+        self.advance(last.map_or(self.start, |last| self.advance(last, 1)), index)
+    }
+
+    fn advance(&self, from: i128, steps: u64) -> i128 {
+        if steps == 0 {
+            return from;
+        }
+        let span = count(self.min, self.max);
+        let from = u128::try_from(from.clamp(self.min, self.max.max(self.min)).saturating_sub(self.min)).unwrap_or(0);
         let by = u128::from(steps).saturating_mul(u128::from(self.step)).checked_rem(span).unwrap_or(0);
-        let moved = if up { from.saturating_add(by) } else { from.saturating_add(span).saturating_sub(by) };
-        let offset = u64::try_from(moved.checked_rem(span).unwrap_or(0)).unwrap_or(0);
-        self.min.saturating_add(offset)
+        let moved = if self.mode == SeedMode::Decrement { from.saturating_add(span).saturating_sub(by) } else { from.saturating_add(by) };
+        self.min.saturating_add(i128::try_from(moved.checked_rem(span).unwrap_or(0)).unwrap_or(0))
+    }
+
+    /// `number` as the parameter holds it.
+    fn value(&self, number: i128) -> Result<Value, Error> {
+        let value =
+            if self.signed { i64::try_from(number).map(|n| Value::Integer(Integer(n))) } else { u64::try_from(number).map(|n| Value::Unsigned(Unsigned(n))) };
+        value.map_err(|_| Error::new(ErrorKind::Overflow, "a ComfyUI workflow card's seed is out of range"))
+    }
+}
+
+/// How many whole numbers `min` to `max` holds; at least one.
+fn count(min: i128, max: i128) -> u128 {
+    u128::try_from(max.saturating_sub(min)).unwrap_or(0).saturating_add(1)
+}
+
+fn whole(value: &Value) -> Option<i128> {
+    match value {
+        Value::Unsigned(Unsigned(n)) => Some(i128::from(*n)),
+        Value::Integer(Integer(n)) => Some(i128::from(*n)),
+        _ => None,
     }
 }
 
@@ -157,15 +187,18 @@ pub fn run_seeds(node: &Node) -> Result<Vec<RunSeed>, Error> {
         if mode == SeedMode::Fixed {
             continue;
         }
-        let (min, max, step) = match &param.spec.control {
-            ParamControl::Seed { max } => (0, max.map_or(u64::MAX, |Unsigned(max)| max), 1),
-            ParamControl::Unsigned { min, max, step } => (min.map_or(0, |Unsigned(min)| min), max.map_or(u64::MAX, |Unsigned(max)| max), step.0.max(1)),
+        let least = |min: &Option<Unsigned>| min.map_or(0, |Unsigned(min)| i128::from(min));
+        let most = |max: &Option<Unsigned>| i128::from(max.map_or(u64::MAX, |Unsigned(max)| max));
+        let (min, max, step, signed) = match &param.spec.control {
+            ParamControl::Seed { max } => (least(&seed.min), most(max), 1, false),
+            ParamControl::Unsigned { min, max, step } => (least(min), most(max), step.0.max(1), false),
+            ParamControl::Integer { min, max, step } => {
+                (i128::from(min.map_or(i64::MIN, |Integer(min)| min)), i128::from(max.map_or(i64::MAX, |Integer(max)| max)), step.0.max(1), true)
+            }
             _ => return Err(invalid("a ComfyUI workflow card's seed isn't a whole number")),
         };
-        let start = match node.params.get(&param.spec.name).or(param.spec.default.as_ref()) {
-            Some(Value::Unsigned(Unsigned(start))) => *start,
-            _ => min,
-        };
+        // Without a number of its own, from 0 or the nearest number the input takes.
+        let start = node.params.get(&param.spec.name).or(param.spec.default.as_ref()).and_then(whole).unwrap_or_else(|| min.max(0).min(max));
         seeds.push(RunSeed {
             name: param.spec.name.clone(),
             mode,
@@ -173,6 +206,7 @@ pub fn run_seeds(node: &Node) -> Result<Vec<RunSeed>, Error> {
             min,
             max,
             step,
+            signed,
             target: format!("{}.{}", param.node, param.input),
             mode_name: seed.name.clone(),
             start_key: seed.start_key(),
@@ -184,7 +218,7 @@ pub fn run_seeds(node: &Node) -> Result<Vec<RunSeed>, Error> {
 /// Sends `used` (the seeds with the number this job uses) with `job`, and adds them to its
 /// parameters, which the result keeps: the seed used with the mode `fixed`, the settings that
 /// make the same result again.
-pub fn apply(job: &mut JobSpec, used: &[(RunSeed, u64)]) -> Result<(), Error> {
+pub fn apply(job: &mut JobSpec, used: &[(RunSeed, i128)]) -> Result<(), Error> {
     let JobSpec::Generate { params, inputs, .. } = job else { return Ok(()) };
     if used.is_empty() {
         return Ok(());
@@ -194,11 +228,12 @@ pub fn apply(job: &mut JobSpec, used: &[(RunSeed, u64)]) -> Result<(), Error> {
     let mut map: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(text).map_err(|_| invalid("a ComfyUI workflow card's values are malformed"))?;
     for (seed, number) in used {
-        map.insert(seed.target.clone(), serde_json::Value::from(*number));
-        params.insert(seed.name.clone(), Value::Unsigned(Unsigned(*number)));
+        let value = seed.value(*number)?;
+        map.insert(seed.target.clone(), to_json(&value)?);
+        params.insert(seed.name.clone(), value);
         params.insert(seed.mode_name.clone(), Value::Text(FIXED.into()));
         if seed.mode != SeedMode::Randomise {
-            params.insert(seed.start_key.clone(), Value::Unsigned(Unsigned(seed.start)));
+            params.insert(seed.start_key.clone(), seed.value(seed.start)?);
         }
     }
     *text = serde_json::to_string(&map).map_err(|_| Error::new(ErrorKind::Internal, "a ComfyUI workflow card's values could not be sent"))?;

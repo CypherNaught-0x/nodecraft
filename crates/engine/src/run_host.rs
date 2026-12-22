@@ -237,6 +237,8 @@ pub struct RunHost {
     budget: JobBudget,
     limits: nodecraft_providers::RunLimits,
     retry: RetryPolicy,
+    /// The last numbers counting seeds sent, shared by every run.
+    seed_counts: nodecraft_exec::run::SeedCounts,
     /// Bounds on what each run copies and keeps (#254): the defaults unless the host sets others.
     run_limits: nodecraft_exec::run::RunLimits,
     /// Notices raised outside `pump`, delivered by the next one.
@@ -357,6 +359,7 @@ impl RunHost {
             // Text answers stream into their cards as they generate (#504).
             limits: nodecraft_providers::RunLimits { stream_text: true, ..Default::default() },
             retry: RetryPolicy::default(),
+            seed_counts: Default::default(),
             run_limits: nodecraft_exec::run::RunLimits::default(),
             held: Vec::new(),
             next_run: 1,
@@ -1008,10 +1011,11 @@ impl RunHost {
         lock(&self.journal).following = Following { busy, keys };
     }
 
-    fn start(&mut self, session: &mut Session, prepared: PreparedRun, notices: &mut Vec<RunNotice>) -> Result<(), Error> {
+    fn start(&mut self, session: &mut Session, mut prepared: PreparedRun, notices: &mut Vec<RunNotice>) -> Result<(), Error> {
         let mut id = [0u8; 16];
         getrandom::fill(&mut id).map_err(|_| Error::new(ErrorKind::Internal, "run identity entropy is unavailable"))?;
         let options = RunOptions { id, first_job: 1, limits: self.run_limits, retry: self.retry };
+        prepared.count_seeds(&self.seed_counts, session.document());
         let (run, progress) = session.authorize_prepared_run(prepared, options)?;
         let canvas = run.canvas_id();
         // Per run: a server's cap on jobs at once holds within each run (#864).

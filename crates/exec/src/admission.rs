@@ -138,8 +138,15 @@ pub struct AdmittedRunPlan {
     pub(crate) canvas: Canvas,
     pub(crate) witness: Witness,
     pub(crate) usage: Usage,
+    pub(crate) counts: crate::run::SeedCounts,
 }
 impl AdmittedRunPlan {
+    /// Counts the seeds of its workflow cards on in `counts`, which the host shares among its
+    /// runs, from the results on `live`, the document's canvas.
+    pub fn count_seeds(&mut self, counts: &crate::run::SeedCounts, live: &Canvas) {
+        counts.take_up(self.canvas_id, self.plan.steps.iter().filter_map(|step| self.canvas.nodes().get(&step.node)), live);
+        self.counts = counts.clone();
+    }
     /// Borrow the already-admitted node identities, without allocating or reviving work.
     pub fn planned_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.plan.steps.iter().map(|s| s.node)
@@ -704,7 +711,7 @@ pub fn admit_run_with_targets(
             witness.normalize(step.node, jobs, &mut usage)?;
         }
     }
-    Ok((AdmittedRunPlan { plan, canvas_id, canvas, witness, usage }, priced))
+    Ok((AdmittedRunPlan { plan, canvas_id, canvas, witness, usage, counts: Default::default() }, priced))
 }
 
 #[cfg(test)]

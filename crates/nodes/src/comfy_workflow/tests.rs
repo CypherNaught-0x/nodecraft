@@ -340,11 +340,15 @@ const NOISY: &str = r#"{
 
 /// A card showing the noise seed, in the mode ComfyUI saved, and the size inside a dynamic input.
 fn noisy(mode: &str) -> Node {
-    let catalog = NodeCatalog::parse(DYNAMIC.as_bytes()).unwrap().0;
-    let workflow = ApiWorkflow::parse(NOISY.as_bytes(), Some(&catalog)).unwrap();
+    noisy_from(DYNAMIC, NOISY, mode)
+}
+
+fn noisy_from(info: &str, workflow: &str, mode: &str) -> Node {
+    let catalog = NodeCatalog::parse(info.as_bytes()).unwrap().0;
+    let workflow = ApiWorkflow::parse(workflow.as_bytes(), Some(&catalog)).unwrap();
     let mut exposed = discover(&workflow, &catalog).unwrap();
     exposed.inputs.retain(|i| i.node != "1" && i.node != "4");
-    let controls = BTreeMap::from([(("2".to_owned(), "seed".to_owned()), mode.to_owned())]);
+    let controls = ["seed", "value"].map(|input| (("2".to_owned(), input.to_owned()), mode.to_owned())).into();
     place(propose_with(&workflow, &exposed, &controls).unwrap().config).unwrap()
 }
 
@@ -385,22 +389,84 @@ fn a_seed_has_a_mode_beside_it_and_only_changing_ones_are_drawn() {
     assert_eq!(run_seeds(&broken).unwrap_err().kind, ErrorKind::InvalidInput);
 }
 
+/// [`noisy`], with `spec` as the noise seed's description on the server and `seed` as its value.
+fn noisy_with(spec: &str, seed: i64, mode: &str) -> Node {
+    let info = DYNAMIC.replace(r#"["INT", {"min": 0, "max": 100, "control_after_generate": true}]"#, spec);
+    noisy_from(&info, &NOISY.replace("98", &seed.to_string()), mode)
+}
+
 #[test]
 fn drawn_and_counted_seeds_stay_in_the_inputs_range() {
     let random = seed(&noisy("randomize"));
     for raw in [0, 100, 101, u64::MAX] {
-        assert!(random.random(raw) <= 100, "{raw}");
+        assert!((0..=100).contains(&random.random(raw)), "{raw}");
     }
     assert_eq!((random.random(100), random.random(101)), (100, 0));
     // From 98 up, past the largest, to the smallest; job by job of a batch.
+    let up = seed(&noisy("increment"));
+    assert_eq!((0..5).map(|index| up.stepped(None, index)).collect::<Vec<_>>(), [98, 99, 100, 0, 1]);
+    assert_eq!(up.stepped(None, u64::MAX), up.stepped(None, u64::MAX % 101));
+    assert_eq!((up.stepped(Some(98), 0), up.stepped(Some(100), 1)), (99, 1));
+    let down = seed(&noisy_with(r#"["INT", {"min": 0, "max": 100}]"#, 1, "decrement"));
+    assert_eq!((0..4).map(|index| down.stepped(None, index)).collect::<Vec<_>>(), [1, 0, 100, 99]);
+}
+
+/// Some servers take no seed 0, which a seed control can't say.
+#[test]
+fn a_seeds_smallest_number_is_kept() {
+    let spec = r#"["INT", {"min": 1, "max": 2000, "control_after_generate": true}]"#;
+    let down = seed(&noisy_with(spec, 1, "decrement"));
+    assert_eq!((down.stepped(None, 0), down.stepped(Some(1), 0)), (1, 2000));
+    assert_eq!(seed(&noisy_with(spec, 2000, "increment")).stepped(None, 1), 1);
+    let random = seed(&noisy_with(spec, 5, "randomize"));
+    assert_eq!((random.random(0), random.random(1999), random.random(2000)), (1, 2000, 1));
+}
+
+/// ComfyUI's Int node offers the modes over every signed number, and its number may be a seed.
+#[test]
+fn a_signed_number_changes_from_run_to_run_too() {
+    let spec = r#"["INT", {"min": -9223372036854775807, "max": 9223372036854775807, "control_after_generate": true}]"#;
+    let info = DYNAMIC.replace(r#""seed": ["INT", {"min": 0, "max": 100, "control_after_generate": true}]"#, &format!(r#""value": {spec}"#));
+    let node = |value: i64, mode| noisy_from(&info, &NOISY.replace(r#""seed": 98"#, &format!(r#""value": {value}"#)), mode);
+    let random = seed(&node(7, "randomize"));
+    assert_eq!(random.mode, SeedMode::Randomise);
+    for raw in [0, 1, u64::MAX / 2, u64::MAX] {
+        assert!((0..=i128::from(i64::MAX)).contains(&random.random(raw)), "a seed takes no negative number");
+    }
+    assert_eq!(seed(&node(-1, "increment")).stepped(None, 2), 1);
+    assert_eq!(seed(&node(i64::MAX, "increment")).stepped(None, 1), -i128::from(i64::MAX));
+    let card = node(-5, "decrement");
+    let mut jobs = plan(&card, &[]).unwrap();
+    apply_seeds(jobs.first_mut().unwrap(), &[(seed(&card), -6)]).unwrap();
+    let Some(JobSpec::Generate { params, inputs, .. }) = jobs.first() else { panic!("a generation") };
+    assert!(params.values().any(|value| *value == Value::Integer(Integer(-6))) && params.values().any(|value| *value == Value::Integer(Integer(-5))));
+    let Some(Value::Text(values)) = inputs.iter().find(|i| i.role == VALUES_ROLE).map(|i| &i.value) else { panic!("values") };
+    assert_eq!(serde_json::from_str::<serde_json::Value>(values).unwrap()["2.value"], -6);
+    // In the API format, which saves no mode, it can still be given one.
+    assert!(run_seeds(&node(7, "fixed")).unwrap().is_empty());
+    assert!(mapping(&node(7, "none saved")).unwrap().params.iter().any(|p| p.input == "value" && p.seed.as_ref().is_some_and(|seed| seed.mode == "fixed")));
+}
+
+#[test]
+fn counting_goes_on_from_the_last_counted_result() {
     let node = noisy("increment");
     let up = seed(&node);
-    assert_eq!((0..5).map(|index| up.stepped(&node, index)).collect::<Vec<_>>(), [98, 99, 100, 0, 1]);
-    assert_eq!(up.stepped(&node, u64::MAX), up.stepped(&node, u64::MAX % 101));
-    let mut node = noisy("decrement");
-    node.params.insert("noise_seed".into(), Value::Unsigned(Unsigned(1)));
-    let down = seed(&node);
-    assert_eq!((0..4).map(|index| down.stepped(&node, index)).collect::<Vec<_>>(), [1, 0, 100, 99]);
+    let result = |sent: &[i128]| {
+        let settings = sent.iter().map(|number| {
+            let mut jobs = plan(&node, &[]).unwrap();
+            apply_seeds(jobs.first_mut().unwrap(), &[(up.clone(), *number)]).unwrap();
+            let Some(JobSpec::Generate { provider, model, params, .. }) = jobs.into_iter().next() else { panic!("a generation") };
+            let (inputs, instance) = (Vec::new(), None);
+            nodecraft_graph::JobSettings { provider, instance, model, params, inputs, item: None, billable_units: None, execution_ms: None }
+        });
+        let id = nodecraft_types::GenerationId::from_bytes([u8::try_from(sent.len()).unwrap(); 16]);
+        nodecraft_graph::Generation { settings: settings.collect(), ..nodecraft_graph::Generation::new(id, Vec::new()) }
+    };
+    assert_eq!(up.counted(&[]), None);
+    assert_eq!(up.counted(&[result(&[98]), result(&[99, 100]), result(&[])]), Some(100), "results made without counting are passed over");
+    let mut other = node.clone();
+    other.params.insert("noise_seed".into(), Value::Unsigned(Unsigned(5)));
+    assert_eq!(seed(&other).counted(&[result(&[98])]), None, "another starting seed begins again");
 }
 
 #[test]

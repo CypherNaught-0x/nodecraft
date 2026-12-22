@@ -22,7 +22,7 @@ use nodecraft_exec::{
 use nodecraft_graph::{Canvas, Change, Edge, Endpoint, Node, Project};
 use nodecraft_nodes::comfy_workflow;
 use nodecraft_providers::{BoxFuture, Http, HttpRequest, HttpResponse, ProviderError, ReqwestHttp, comfyui::ComfyProvider};
-use nodecraft_types::{AssetRef, CanvasId, EdgeId, MediaMeta, NodeId, ProjectId, Unsigned, Value};
+use nodecraft_types::{AssetRef, CanvasId, EdgeId, Integer, MediaMeta, NodeId, ProjectId, TechniqueId, Unsigned, Value};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -34,6 +34,7 @@ const PHOTO: NodeId = NodeId::from_bytes([0x33; 16]);
 const RESIZE_PHOTO: &str = include_str!("../../../examples/comfyui/resize-photo.api.json");
 const THREE_IMAGES: &str = include_str!("../../../examples/comfyui/three-images.api.json");
 const NOISE: &str = include_str!("../../../examples/comfyui/noise-variations.ui.json");
+const INT_SEED: &str = include_str!("fixtures/comfyui/int-seed.ui.json");
 const NOISE_CLIP: &str = include_str!("../../../examples/comfyui/noise-clip.ui.json");
 
 /// What the examples use of a server's node list, written for this test.
@@ -45,6 +46,7 @@ const OBJECT_INFO: &str = r#"{
   "ImageAddNoise": {"input": {"required": {"image": ["IMAGE", {}],
     "seed": ["INT", {"default": 0, "min": 0, "max": 18446744073709551615, "control_after_generate": true}],
     "strength": ["FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0}]}}, "output": ["IMAGE"]},
+  "PrimitiveInt": {"input": {"required": {"value": ["INT", {"min": -9223372036854775807, "max": 9223372036854775807, "control_after_generate": "fixed"}]}}, "output": ["INT"]},
   "ResizeImageMaskNode": {"input": {"required": {
     "input": ["COMFY_MATCHTYPE_V3", {"template": {"template_id": "t", "allowed_types": "IMAGE,MASK"}}],
     "resize_type": ["COMFY_DYNAMICCOMBO_V3", {"options": [
@@ -134,6 +136,7 @@ struct Studio {
     session: Session,
     host: RunHost,
     imported: serde_json::Value,
+    provider: Arc<ComfyProvider>,
 }
 
 /// Reads the server's nodes and places `workflow` as a card, both as the app does.
@@ -158,7 +161,8 @@ fn studio(url: &str, http: Arc<dyn Http>, workflow: &str) -> Studio {
     host.register(&mut services).unwrap();
     let mut routing = ProviderRouting::new();
     let comfy = ComfyProvider::new(url, None, "examples", http.clone(), Arc::new(|| 0)).unwrap();
-    let binding = routing.bind_default(Arc::new(comfy)).unwrap();
+    let provider = Arc::new(comfy);
+    let binding = routing.bind_default(provider.clone()).unwrap();
     routing.select(CARD, comfy_workflow::PROVIDER, binding.target()).unwrap();
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
     session.set_provider_routing(routing).unwrap();
@@ -175,7 +179,7 @@ fn studio(url: &str, http: Arc<dyn Http>, workflow: &str) -> Studio {
     assert!(report.error.is_none(), "{:?}", report.error);
     let import = json!({"canvas": C, "id": CARD, "pos": {"x": 0, "y": 0}, "workflow": workflow});
     let imported = session.dispatch("comfy.workflow.import", &import).unwrap();
-    Studio { session, host, imported }
+    Studio { session, host, imported, provider }
 }
 
 impl Studio {
@@ -234,13 +238,33 @@ impl Studio {
     }
 
     fn run_with_notices(&mut self) -> (Vec<AssetRef>, Vec<RunNotice>) {
-        let request = json!({"canvas": C, "mode": "selected", "nodes": [CARD]});
+        let before = self.card().history.len();
+        self.start(CARD);
+        let notices = self.finish();
+        assert_eq!(self.card().history.len(), before + 1, "{notices:?}");
+        let mut files = Vec::new();
+        for output in &self.card().history.last().unwrap().outputs {
+            match output {
+                Value::List(items) => files.extend(items.iter().filter_map(|item| if let Value::Media(a) = item { Some(a.clone()) } else { None })),
+                Value::Media(asset) => files.push(asset.clone()),
+                _ => {}
+            }
+        }
+        (files, notices)
+    }
+
+    /// Quotes and starts a run of `node`.
+    fn start(&mut self, node: NodeId) {
+        let request = json!({"canvas": C, "mode": "selected", "nodes": [node]});
         let quote = self.session.dispatch("run.quote", &request).unwrap();
         assert!(quote["allowed"] == true && quote["complete"] == true, "a card on your own server is free: {quote}");
         let mut start = request;
         start["accept"] = json!({"token": quote["token"], "partial": false, "unpriced_jobs": 0, "amounts": {}});
-        let before = self.card().history.len();
         self.session.dispatch("run.start", &start).unwrap();
+    }
+
+    /// Waits for every run that was started.
+    fn finish(&mut self) -> Vec<RunNotice> {
         let deadline = Instant::now() + Duration::from_secs(120);
         let mut notices = Vec::new();
         loop {
@@ -252,16 +276,7 @@ impl Studio {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert!(!notices.iter().any(|n| matches!(n, RunNotice::Failed { .. } | RunNotice::Refused { .. })), "{notices:?}");
-        assert_eq!(self.card().history.len(), before + 1, "{notices:?}");
-        let mut files = Vec::new();
-        for output in &self.card().history.last().unwrap().outputs {
-            match output {
-                Value::List(items) => files.extend(items.iter().filter_map(|item| if let Value::Media(a) = item { Some(a.clone()) } else { None })),
-                Value::Media(asset) => files.push(asset.clone()),
-                _ => {}
-            }
-        }
-        (files, notices)
+        notices
     }
 
     /// The seed the last run recorded, and the mode recorded with it.
@@ -363,6 +378,82 @@ fn a_counting_seed_goes_on_from_the_last_result() {
     assert_eq!((sent(4), sent(5)), (Some(0), Some(u64::MAX)));
 }
 
+/// Going back to an earlier result, which is then all a run is given of the card's history, or
+/// starting a run before the last one has finished, doesn't make the same result twice.
+#[test]
+fn a_counting_seed_never_sends_a_number_twice() {
+    let (mut studio, server) = fake(1, NOISE);
+    let sent = || server.prompts.lock().unwrap().iter().map(|sent| sent["prompt"]["2"]["inputs"]["seed"].as_u64().unwrap()).collect::<Vec<_>>();
+    studio.set_mode("increment");
+    studio.run();
+    studio.run();
+    let first = studio.card().history[0].id;
+    studio.session.dispatch("history.select", &json!({"canvas": C, "id": CARD, "generation": first})).unwrap();
+    studio.run();
+    assert_eq!(sent(), [11, 12, 13], "on from the last result, not from the one shown");
+    studio.start(CARD);
+    studio.start(CARD);
+    studio.finish();
+    let mut overlapping = sent().split_off(3);
+    overlapping.sort_unstable();
+    assert_eq!(overlapping, [14, 15]);
+
+    // The project opened again, with an earlier result shown: only its results say where it was.
+    let (mut reopened, server) = fake(1, NOISE);
+    reopened.set_mode("increment");
+    for generation in &studio.card().history {
+        reopened.session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": CARD, "generation": generation}]})).unwrap();
+    }
+    reopened.session.dispatch("history.select", &json!({"canvas": C, "id": CARD, "generation": first})).unwrap();
+    reopened.run();
+    assert_eq!(server.prompts.lock().unwrap()[0]["prompt"]["2"]["inputs"]["seed"], json!(16));
+}
+
+/// A card's own results aren't kept inside a technique, but its seed still counts on.
+#[test]
+fn a_counting_seed_goes_on_inside_a_technique() {
+    let (mut studio, server) = fake(1, NOISE);
+    studio.set_mode("increment");
+    let (version, placed) = (CanvasId::from_bytes([0x41; 16]), NodeId::from_bytes([0x42; 16]));
+    let publish = json!({"canvas": C, "published": version, "seed": NodeId::from_bytes([0x43; 16]), "technique": TechniqueId::from_bytes([0x44; 16]),
+        "name": "Noise", "inputs": [], "outputs": [{"node": CARD, "name": "Noise"}]});
+    studio.session.dispatch("technique.publish", &publish).unwrap();
+    studio.session.dispatch("technique.place", &json!({"canvas": C, "version": version, "id": placed, "pos": {"x": 400.0, "y": 0.0}})).unwrap();
+    // Routes are per node, those inside the technique too.
+    let canvases = studio.session.document().canvases();
+    let inner = nodecraft_exec::technique::expand(canvases, &canvases[&C], studio.session.kinds()).unwrap().inner;
+    let mut routing = ProviderRouting::new();
+    let binding = routing.bind_default(studio.provider.clone()).unwrap();
+    for node in inner.keys().chain([&CARD]) {
+        routing.select(*node, comfy_workflow::PROVIDER, binding.target()).unwrap();
+    }
+    studio.session.set_provider_routing(routing).unwrap();
+    for _ in 0..3 {
+        studio.start(placed);
+        studio.finish();
+    }
+    let sent: Vec<_> = server.prompts.lock().unwrap().iter().map(|sent| sent["prompt"]["2"]["inputs"]["seed"].clone()).collect();
+    assert_eq!(sent, [11, 12, 13]);
+    assert_eq!(studio.session.document().canvases()[&C].nodes()[&placed].history.len(), 3);
+}
+
+/// A number node set to "randomize" feeds the seed: it changes from run to run, as in ComfyUI.
+#[test]
+fn a_randomised_number_wired_into_a_seed_differs_on_every_run() {
+    let (mut studio, server) = fake(1, INT_SEED);
+    assert_eq!(studio.imported["warnings"], json!([]), "{}", studio.imported);
+    assert_eq!(studio.mode(), Some(&Value::Text("randomize".into())));
+    for _ in 0..3 {
+        studio.run();
+    }
+    let prompts = server.prompts.lock().unwrap();
+    let sent: std::collections::BTreeSet<_> = prompts.iter().map(|sent| sent["prompt"]["2"]["inputs"]["value"].as_u64().expect("not negative")).collect();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(prompts[0]["prompt"]["3"]["inputs"]["seed"], json!(["2", 0]));
+    let recorded = &studio.card().history.last().unwrap().settings[0].params[&studio.seed_names().0];
+    assert!(matches!(recorded, Value::Integer(Integer(n)) if prompts[2]["prompt"]["2"]["inputs"]["value"] == json!(n)), "{recorded:?}");
+}
+
 /// Changing which fields a card shows keeps its seed's mode.
 #[test]
 fn editing_the_fields_keeps_the_seed_mode() {
@@ -429,6 +520,10 @@ fn live_comfyui_runs_every_example() {
     let (second, two) = (noise.run(), noise.used_seed().0);
     assert_eq!(sizes(&noise, &first), [(192, 96)], "resized to resize_type.width x height");
     assert!(one != two && first[0].hash != second[0].hash, "each run draws its own seed: {one} {two}");
+
+    let mut number = open(INT_SEED);
+    let (first, second) = (number.run(), number.run());
+    assert!(first[0].hash != second[0].hash, "a number node's own number is drawn too");
 
     let mut clip = open(NOISE_CLIP);
     let files = clip.run();

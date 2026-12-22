@@ -458,7 +458,7 @@ pub fn propose_with(workflow: &ApiWorkflow, exposed: &Exposed, controls: &BTreeM
         }
         names = taken;
         let mode = controls.get(&(input.node.clone(), input.input.clone())).map(String::as_str);
-        let seed = seeds::mapped(&spec, mode, &mut names);
+        let seed = seeds::mapped(&spec, input, mode, &mut names);
         mapping.params.push(MappedParam { node: input.node.clone(), input: input.input.clone(), spec, seed });
     }
     for output in exposed.outputs.iter().filter(|o| !o.preview) {

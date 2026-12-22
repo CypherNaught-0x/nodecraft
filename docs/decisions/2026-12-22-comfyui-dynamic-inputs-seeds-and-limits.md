@@ -21,7 +21,16 @@ parameter holding ComfyUI's own words (`fixed`, `randomize`, `increment`, `decre
   random one is derived from the run, the node, the job and the name, so a retry sends the same.
 - The parameter keeps the number the person set. The result's settings record the seed sent, with
   the mode `fixed`, so reusing them repeats the result. Counting modes also record the number they
-  started from, and go on from the last result only while that number is unchanged.
+  started from, and go on from the last number sent only while that one is unchanged.
+- The last number sent is kept by the run host (`exec::run::SeedCounts`), shared by its runs, and
+  taken up from the card's whole history when a run starts. A run's own copy of the canvas holds
+  only the active result, two runs of a card can overlap, and a card inside a Technique records
+  no result. A failed run uses up its number. After a restart only saved results count, so a job
+  still being followed from before it isn't counted until its result is recorded, and a card inside
+  a Technique starts over: saving its count would put inner settings on the Technique's result,
+  which nothing else needs.
+- Any whole-number input ComfyUI offers the modes for can have one, signed ones included
+  (`PrimitiveInt`). A drawn number isn't negative, since it may be wired into a seed.
 - The mode is part of the card's identity and the drawn seed isn't, so drawing never makes a card
   stale.
 - Mapping format 3 marks cards with a mode or a dotted input. Older cards are read as before, with

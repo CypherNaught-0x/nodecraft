@@ -56,7 +56,7 @@ fn seeded_card() -> Card {
         default: Some(Value::Unsigned(nodecraft_types::Unsigned(42))),
         visible_if: None,
     };
-    let seed = Some(comfy_workflow::MappedSeed { name: "seed_mode".into(), mode: "fixed".into() });
+    let seed = Some(comfy_workflow::MappedSeed { name: "seed_mode".into(), mode: "fixed".into(), min: None });
     card.mapping.params = vec![MappedParam { node: "2".into(), input: "seed".into(), spec, seed }];
     card
 }

@@ -164,6 +164,8 @@ struct JobState {
 /// One run of a plan. See the module docs.
 pub struct Run {
     pub(crate) admission: Option<(crate::admission::Witness, crate::admission::Usage)>,
+    /// The last numbers its workflow cards' counting seeds sent, shared with the host's other runs.
+    counts: SeedCounts,
     id: [u8; 16],
     canvas_id: CanvasId,
     /// The canvas as the run was planned: what deferred steps are planned against and input
@@ -338,7 +340,7 @@ impl Run {
 
     /// Consume the immutable catalog-admitted work; never clone its snapshot or re-plan it.
     pub fn start_admitted(admitted: crate::admission::AdmittedRunPlan, kinds: &Registry, mut options: RunOptions) -> Result<(Self, Progress), Error> {
-        let crate::admission::AdmittedRunPlan { plan, canvas_id, canvas, witness, mut usage } = admitted;
+        let crate::admission::AdmittedRunPlan { plan, canvas_id, canvas, witness, mut usage, counts } = admitted;
         options.limits.list_items = options.limits.list_items.min(usage.limits.list_items);
         options.limits.step_bytes = options.limits.step_bytes.min(usage.limits.step_bytes);
         options.limits.run_bytes = options.limits.run_bytes.min(usage.limits.run_bytes);
@@ -349,7 +351,7 @@ impl Run {
         usage.limits = options.limits;
         // The run reads only active results (#254): the rest of the history stays behind. The
         // engine admits an already cut-down copy, which this leaves as it is.
-        Self::start_owned(plan, canvas_id, canvas.into_active_only(), kinds, options, Some((witness, usage)))
+        Self::start_owned(plan, canvas_id, canvas.into_active_only(), kinds, options, Some((witness, usage, counts)))
     }
 
     fn start_owned(
@@ -358,7 +360,7 @@ impl Run {
         canvas: Canvas,
         kinds: &Registry,
         options: RunOptions,
-        admission: Option<(crate::admission::Witness, crate::admission::Usage)>,
+        admission: Option<(crate::admission::Witness, crate::admission::Usage, SeedCounts)>,
     ) -> Result<(Self, Progress), Error> {
         let mut steps: BTreeMap<NodeId, StepState> = BTreeMap::new();
         let ready: Vec<NodeId> = plan.steps.iter().filter(|s| s.after.is_empty()).map(|s| s.node).collect();
@@ -399,6 +401,10 @@ impl Run {
             );
         }
         let hasher = InputHasher::new(&canvas, kinds, MAX_QUERY_BYTES)?;
+        let (admission, counts) = match admission {
+            Some((witness, usage, counts)) => (Some((witness, usage)), counts),
+            None => (None, SeedCounts::default()),
+        };
         let open_steps = steps.len();
 
         let mut run = Self {
@@ -406,6 +412,7 @@ impl Run {
             canvas_id,
             canvas,
             admission,
+            counts,
             hasher,
             steps,
             jobs: BTreeMap::new(),
@@ -816,7 +823,7 @@ impl Run {
                 for (n, job) in jobs.iter_mut().enumerate() {
                     seed::draw(witness, usage, &self.id, node, n, job).map_err(|e| e.message)?;
                 }
-                seed::draw_card(usage, &self.id, instance, &mut jobs).map_err(|e| e.message)?;
+                seed::draw_card(usage, &self.id, &self.counts, self.canvas_id, instance, &mut jobs).map_err(|e| e.message)?;
             }
             Ok(jobs)
         });
@@ -1720,6 +1727,7 @@ impl crate::driver::JobRunner for SourceRunner {
 mod resume;
 mod seed;
 pub use resume::{RecipePort, ResumeRecipe};
+pub use seed::SeedCounts;
 #[cfg(test)]
 mod tests;
 
