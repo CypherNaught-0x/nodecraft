@@ -337,6 +337,20 @@ impl Icon {
         egui::Image::new(catalog().source(self.name())).fit_to_exact_size(egui::Vec2::splat(size)).tint(t.text).alt_text(self.label())
     }
 
+    /// The sign of a data type, the same on tiles, cards and in menus.
+    pub fn of(modality: nodecraft_types::Modality) -> Self {
+        use nodecraft_types::Modality;
+        match modality {
+            Modality::Text => Self::Text,
+            Modality::Image => Self::Image,
+            Modality::Video => Self::Video,
+            Modality::Audio => Self::Audio,
+            Modality::Mesh => Self::Mesh,
+            Modality::Document => Self::Document,
+            Modality::Style => Self::Style,
+        }
+    }
+
     /// Paints this icon into `rect` with `painter` (for a layer, such as the canvas's world space,
     /// that isn't a `Ui`), tinted `tint`. Nothing is painted until its texture has loaded.
     pub fn paint(self, ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, tint: egui::Color32, t: &Tokens) {

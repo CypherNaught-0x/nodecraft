@@ -630,7 +630,7 @@ impl nodecraft_providers::Provider for Stubborn {
 const EDITED: NodeId = NodeId::from_bytes([96; 16]);
 
 /// N running at the provider `make` builds, with the paid card EDITED waiting for its image.
-fn chain_running(make: Make) -> Harness<'static, NodeCraftApp> {
+fn chain_asked(make: Make) -> Harness<'static, NodeCraftApp> {
     let catalog = format!(
         "{MOCK_IMAGE}{}",
         r#"
@@ -667,6 +667,12 @@ inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true 
     });
     h.state_mut().request_runs(vec![N, EDITED], super::generate::RunKind::Generate).unwrap();
     frames_until(&mut h, |app| app.run_confirm.is_some());
+    h
+}
+
+/// [`chain_asked`], started.
+fn chain_running(make: Make) -> Harness<'static, NodeCraftApp> {
+    let mut h = chain_asked(make);
     // The second card's price is certain only once it has the first one's image.
     h.get_by_role_and_label(Role::CheckBox, "Accept the unknown part of the price").click();
     h.run();
@@ -1335,7 +1341,7 @@ fn an_edited_card_shows_a_stale_badge_and_refreshing_runs_it_again() {
     press(&mut h, Role::Button, BADGE);
     frames_until(&mut h, |app| app.run_confirm.is_some());
     assert!(mock.requests().len() == 1, "the badge quotes; it starts nothing");
-    h.get_by_label("Refresh");
+    h.get_by_role_and_label(Role::Dialog, "Refresh");
     refresh_accept(&mut h);
     frames_until(&mut h, |app| idle(app) && node(app).history.len() == 2);
     h.run();
@@ -2088,6 +2094,7 @@ fn budgets201_visual() {
 }
 
 mod known_media795;
+mod pictures;
 mod whole965;
 
 /// Quitting while a save writes (#367): run results that arrived during the save waited for it,

@@ -13,8 +13,8 @@ pub enum Tile<'a> {
     Kind(Icon, Color32),
     /// The first letter of a name.
     Letter(&'a str),
-    /// A picture of the thing itself, already cut square.
-    Picture(egui::TextureId),
+    /// A picture of the thing itself, and its size: its middle is shown.
+    Picture(egui::TextureId, [u32; 2]),
 }
 
 impl Tile<'_> {
@@ -39,7 +39,11 @@ impl Tile<'_> {
                 let letter = line(ui, &first, Role::Name.weight(600.0));
                 painter.galley(rect.center() - letter.size() / 2.0, letter, t.text);
             }
-            Self::Picture(texture) => egui::Image::new((texture, rect.size())).corner_radius(radius).paint_at(ui, rect),
+            Self::Picture(texture, size) => {
+                let [w, h] = size.map(|side| side.max(1) as f32);
+                let middle = Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(w.min(h)) / vec2(w, h));
+                egui::Image::new((texture, rect.size())).uv(middle).corner_radius(radius).paint_at(ui, rect);
+            }
         }
     }
 }

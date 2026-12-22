@@ -1,12 +1,15 @@
-//! The queue panel (#82): every job the run host is running or recently ran, newest first, with
-//! its card, provider and model, status and price. A live job can be cancelled; a failed or
-//! cancelled model job can be retried, which quotes it again first like Generate does. A card that
-//! was never sent, because it or a card it waited for was stopped, has a row too. Cancel all stops
-//! what waits behind the running jobs as well.
+//! The queue panel (#82): every job the run host is running or recently ran, in three groups (now,
+//! needs you, finished) with the newest first in each, and with its card, provider and model, status
+//! and price. A live job can be cancelled; a failed or cancelled model job can be retried, which
+//! quotes it again first like Generate does. A card that was never sent, because it or a card it
+//! waited for was stopped, has a row too. Cancel all stops what waits behind the running jobs as well.
 //!
-//! Above the jobs, paid results a run couldn't keep (#369) wait for a decision: record again,
+//! Before the failed jobs, paid results a run couldn't keep (#369) wait for a decision: record again,
 //! put on the canvas, or discard. None of these calls the provider again.
 use super::*;
+use crate::controls::{self, Look, Size, Tile};
+use crate::icons::Icon;
+use crate::type_roles::Role;
 use nodecraft_engine::provider_names::provider_name;
 use nodecraft_engine::run_host::{HeldAction, HeldView, MAX_HELD};
 use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_hint, failure_label};
@@ -48,31 +51,59 @@ impl NodeCraftApp {
         let held: Vec<HeldView> = runs.held().to_vec();
         let mut open = true;
         let mut action = None;
-        crate::floating::panel(ctx, "Queue", egui::Id::new("nodecraft.queue"), crate::floating::Home::RightTop, t).open(&mut open).show(ctx, |ui| {
-            if !held.is_empty() {
-                self.held_section(ui, &held, t, &mut action);
-            }
-            if jobs.is_empty() && held.is_empty() {
-                ui.label(egui::RichText::new("Nothing has run yet. Jobs appear here while they run.").color(t.text_muted));
+        let pictures = pictures(&mut self.previews, &self.session, &jobs, ctx, t);
+        let Some(runs) = &self.runs else { return };
+        let left = self.session.document().canvases().get(&self.canvas).and_then(|canvas| runs.left_waiting(canvas));
+        let empty = jobs.is_empty() && held.is_empty();
+        let finished = jobs.iter().any(|view| view.state.is_final());
+        let session = crate::budgets::session_line(&runs.spent(&self.session), &self.budget_caps);
+        let panel = crate::floating::panel(ctx, "Queue", egui::Id::new("nodecraft.queue"), crate::floating::Home::RightTop, t)
+            .open(&mut open)
+            .hint(counts(&jobs))
+            .default_width(t.side_panel_width.min(crate::floating::body_width(ctx, t)));
+        let body = |ui: &mut egui::Ui| {
+            if empty {
+                nothing_yet(ui, t);
                 return;
             }
-            if jobs.is_empty() {
-                return;
+            let row = |ui: &mut egui::Ui, view: &JobView, action: &mut Option<Action>| {
+                let picture = pictures.get(&view.key).copied();
+                self.queue_row(ui, view, picture, left.as_ref(), t, action);
+            };
+            let of = |group: Group| jobs.iter().filter(move |view| Group::of(view) == group).peekable();
+            if of(Group::Now).peek().is_some() {
+                now(ui, &jobs, runs.behind(), t, &mut action);
+                of(Group::Now).for_each(|view| row(ui, view, &mut action));
             }
-            cancel_all(ui, &jobs, runs.behind(), t, &mut action);
-            let left = self.session.document().canvases().get(&self.canvas).and_then(|canvas| runs.left_waiting(canvas));
-            rows(ui, "queue_rows_scroll", t.minimap_height * 2.0, t, |ui| {
-                egui::Grid::new("queue_rows").num_columns(5).spacing([t.control_gap * 2.0, t.control_gap]).striped(true).show(ui, |ui| {
-                    for view in &jobs {
-                        self.queue_row(ui, view, left.as_ref(), t, &mut action);
-                        ui.end_row();
-                    }
-                });
+            if !held.is_empty() || of(Group::NeedsYou).peek().is_some() {
+                caption(ui, "Needs you", t);
+                if !held.is_empty() {
+                    self.held_section(ui, &held, t, &mut action);
+                }
+                of(Group::NeedsYou).for_each(|view| row(ui, view, &mut action));
+            }
+            if of(Group::Finished).peek().is_some() {
+                caption(ui, "Finished", t);
+                of(Group::Finished).for_each(|view| row(ui, view, &mut action));
+            }
+        };
+        let mut clear = false;
+        let footer = |ui: &mut egui::Ui| {
+            if finished {
+                clear = controls::button("Clear finished").look(Look::Quiet).show(ui, t).clicked();
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(Role::Hint.text(session, t.text_muted)).wrap());
             });
-            if jobs.iter().any(|view| view.state.is_final()) && ui.button("Clear finished").clicked() {
-                action = Some(Action::Clear);
-            }
-        });
+        };
+        if empty {
+            panel.show(ctx, body);
+        } else {
+            panel.show_with_footer(ctx, body, footer);
+        }
+        if clear {
+            action = Some(Action::Clear);
+        }
         self.queue_open = open;
         let result = match action {
             Some(Action::Cancel(key)) => self.runs.as_mut().map_or(Ok(()), |runs| runs.cancel(key)),
@@ -113,7 +144,7 @@ impl NodeCraftApp {
         } else {
             format!("{} paid results aren't on their cards", held.len())
         };
-        ui.label(egui::RichText::new(heading).color(if full { t.danger } else { t.text }));
+        ui.label(Role::Name.text(heading, if full { t.danger } else { t.text }));
         let kept = if held.iter().all(|view| view.saved) {
             "They are kept across restarts until you decide. Nothing here is sent or charged again."
         } else if held.iter().any(|view| view.saved) {
@@ -121,156 +152,300 @@ impl NodeCraftApp {
         } else {
             "They are kept until NodeCraft quits. Nothing here is sent or charged again."
         };
-        ui.label(egui::RichText::new(kept).color(t.text_muted));
+        ui.label(Role::Hint.text(kept, t.text_muted));
         let marked = held.iter().any(|view| view.saved) && held.iter().any(|view| !view.saved);
-        let grid = egui::Grid::new("queue_held").num_columns(3).spacing([t.control_gap * 2.0, t.control_gap]).striped(true);
-        let list = |ui: &mut egui::Ui| {
-            for view in held {
-                let node = self.session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
-                let title = node.map_or_else(
-                    || "Deleted card".to_owned(),
-                    |node| crate::card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor())),
-                );
-                ui.label(title).on_hover_text(format!("{} · {}", provider_name(&view.provider), view.model));
-                ui.horizontal(|ui| {
-                    ui.add(crate::icons::Icon::Error.image(ui.ctx(), t.icon_size, t).tint(t.danger));
-                    ui.label(egui::RichText::new(&view.reason).color(t.danger));
+        for view in held {
+            let node = self.session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
+            row(ui, self.tile_of(node, t), t, |ui| {
+                let made_by = format!("{} · {}", provider_name(&view.provider), view.model);
+                ui.label(Role::Name.text(self.title_of(node), t.text)).on_hover_text(&made_by);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = t.space_xs;
+                    controls::mark(ui, t, Icon::Error, t.danger, Role::Hint.line_height());
+                    ui.label(Role::Hint.text(&view.reason, t.danger));
                     if marked && !view.saved {
-                        ui.label(egui::RichText::new("until quit").color(t.text_muted))
-                            .on_hover_text("Too large to keep across restarts, or it couldn't be saved");
+                        ui.label(Role::Hint.text("until quit", t.text_muted)).on_hover_text("Too large to keep across restarts, or it couldn't be saved");
                     }
                 });
-                ui.horizontal(|ui| {
-                    let idle = view.pending.is_none();
-                    let retry = ui.add_enabled(idle && view.retry, egui::Button::new("Retry"));
-                    let retry = if view.retry {
-                        retry.on_hover_text("Record it on its card; nothing is sent or charged")
-                    } else {
-                        retry.on_disabled_hover_text("Its step needed other jobs' results too")
-                    };
-                    if retry.clicked() {
+                buttons(ui, t, |ui| {
+                    let busy = view.pending.map(|_| "Wait for its pending request to finish");
+                    let why_not = if view.retry { busy } else { Some("Its step needed other jobs' results too") };
+                    let retry = controls::button("Retry").size(Size::Card).enabled(why_not).show(ui, t);
+                    if retry.on_hover_text("Record it on its card; nothing is sent or charged").clicked() {
                         *action = Some(Action::Held("run.held_retry", view.id));
                     }
-                    if ui
-                        .add_enabled(idle, egui::Button::new("Put on canvas"))
-                        .on_hover_text("Add its outputs as source nodes beside its card")
-                        .on_disabled_hover_text("Wait for its pending request to finish")
-                        .clicked()
-                    {
+                    let place = controls::button("Put on canvas").size(Size::Card).enabled(busy).show(ui, t);
+                    if place.on_hover_text("Add its outputs as source nodes beside its card").clicked() {
                         *action = Some(Action::Held("run.held_place", view.id));
                     }
-                    if ui
-                        .add_enabled(idle, egui::Button::new("Discard"))
-                        .on_hover_text("Let it go; its charge stands")
-                        .on_disabled_hover_text("Wait for its pending request to finish")
-                        .clicked()
-                    {
+                    let discard = controls::button("Discard").look(Look::Danger).size(Size::Card).enabled(busy).show(ui, t);
+                    if discard.on_hover_text("Let it go; its charge stands").clicked() {
                         *action = Some(Action::Held("run.held_discard", view.id));
                     }
                     if let Some(pending) = view.pending {
-                        ui.label(egui::RichText::new(if pending == HeldAction::Retry { "Retrying…" } else { "Placing…" }).color(t.text_muted));
+                        ui.label(Role::Hint.text(if pending == HeldAction::Retry { "Retrying…" } else { "Placing…" }, t.text_muted));
                     }
                 });
-                ui.end_row();
-            }
-        };
-        rows(ui, "queue_held_scroll", f32::INFINITY, t, |ui| {
-            grid.show(ui, list);
-        });
-        ui.separator();
+            });
+        }
     }
 
-    fn queue_row(&self, ui: &mut egui::Ui, view: &JobView, left: Option<&super::runs::LeftWaiting>, t: &Tokens, action: &mut Option<Action>) {
+    fn title_of(&self, node: Option<&nodecraft_graph::Node>) -> String {
+        node.map_or_else(|| "Deleted card".to_owned(), |node| crate::card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor())))
+    }
+
+    /// What a card makes, in the colour of that type.
+    fn tile_of(&self, node: Option<&nodecraft_graph::Node>, t: &Tokens) -> Tile<'static> {
+        node.and_then(|node| node.outputs.first())
+            .map_or(Tile::Kind(Icon::File, t.text_muted), |port| Tile::Kind(Icon::of(port.port_type.modality), t.wire(port.port_type.modality)))
+    }
+
+    fn queue_row(
+        &self,
+        ui: &mut egui::Ui,
+        view: &JobView,
+        picture: Option<Tile<'_>>,
+        left: Option<&super::runs::LeftWaiting>,
+        t: &Tokens,
+        action: &mut Option<Action>,
+    ) {
         let node = self.session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
-        let title = node.map_or_else(
-            || "Deleted card".to_owned(),
-            |node| crate::card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor())),
-        );
-        if node.is_none() {
-            ui.label(title);
-        } else if ui.add(egui::Button::new(title).frame(false)).on_hover_text("Show this card").clicked() {
-            *action = Some(Action::Show(view.canvas, view.node));
-        }
-        match (&view.provider, &view.model) {
-            (Some(provider), Some(model)) => ui.label(format!("{} · {model}", provider_name(provider))),
-            (Some(provider), None) => ui.label(provider_name(provider)),
-            _ if view.skipped => ui.label(""),
-            _ => ui.label(egui::RichText::new("Local").color(t.text_muted)),
-        };
-        let color = match &view.state {
-            JobState::Failed { .. } => t.danger,
-            JobState::Done | JobState::Cancelled => t.text_muted,
-            _ => t.accent_text,
-        };
-        if let JobState::Failed { reason, cause } = &view.state {
-            let hint = cause.or_else(|| cause_of(reason)).map(|cause| failure_hint(cause, reason));
-            ui.vertical(|ui| {
-                let id = details_id(view.key);
-                let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
-                ui.horizontal(|ui| {
-                    // The error icon beside the danger colour: colour is never the only cue (#1110).
-                    ui.add(crate::icons::Icon::Error.image(ui.ctx(), t.icon_size, t).tint(color));
-                    ui.label(egui::RichText::new(view.status()).color(color))
-                        .on_hover_text(hint.map_or_else(|| reason.clone(), |hint| format!("{reason}\n\n{hint}")));
-                    // A selectable link is read out as plain text.
-                    ui.style_mut().interaction.selectable_labels = false;
-                    if ui.text_link(if open { HIDE_DETAILS } else { SHOW_DETAILS }).clicked() {
-                        open = !open;
-                        ui.data_mut(|data| data.insert_temp(id, open));
+        let title = self.title_of(node);
+        row(ui, picture.unwrap_or_else(|| self.tile_of(node, t)), t, |ui| {
+            let live = !view.state.is_final();
+            // As tall as the button beside it, so that the title and the price share a line.
+            ui.spacing_mut().interact_size.y = if live { t.card_row_height } else { t.min_target };
+            ui.horizontal(|ui| {
+                let price = controls::width_of(ui, &price(view), Role::Name.weight(500.0));
+                let stop = if live { t.card_row_height + t.space_s } else { 0.0 };
+                let room = (ui.available_width() - price - stop - t.space_m).max(t.control_height);
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    let words = Role::Name.text(&title, t.text);
+                    if node.is_none() {
+                        ui.add(egui::Label::new(words).truncate());
+                    } else if ui
+                        .add(egui::Button::new(words).frame(false).truncate())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Show this card")
+                        .clicked()
+                    {
+                        *action = Some(Action::Show(view.canvas, view.node));
                     }
                 });
-                if open {
-                    details(ui, view, reason, hint, t);
-                }
-            });
-        } else {
-            let status = ui.label(egui::RichText::new(view.status()).color(color));
-            if view.skipped {
-                status.on_hover_text(NEVER_SENT);
-            }
-        }
-        ui.label(price(view));
-        if !view.state.is_final() {
-            if ui
-                .add_enabled(!view.cancel_requested, egui::Button::new("Cancel"))
-                .on_hover_text("Stop this job")
-                .on_disabled_hover_text("It is already stopping")
-                .clicked()
-            {
-                *action = Some(Action::Cancel(view.key));
-            }
-        } else if matches!(view.state, JobState::Failed { .. } | JobState::Cancelled) && (view.provider.is_some() || view.skipped) {
-            let can = view.canvas == self.canvas && node.is_some() && self.runs.as_ref().is_some_and(|runs| !runs.is_running(view.canvas, view.node));
-            const WAIT: &str = "Open its canvas, and wait for its card to finish running, to retry it";
-            let waiting = left.filter(|_| can).map(|left| left.with(view.node)).filter(|cards| cards.len() > 1);
-            // Nothing already paid for is paid for again on the side: a held result waits for its
-            // own decision, and another card that may have been charged for its own Retry.
-            let waiting = waiting.filter(|cards| {
-                self.runs.as_ref().is_some_and(|runs| {
-                    let paid = |node: NodeId| {
-                        let card = runs.card(view.canvas, node);
-                        card.held || (node != view.node && card.maybe_charged)
-                    };
-                    !cards.iter().copied().any(paid)
-                })
-            });
-            ui.horizontal(|ui| {
-                if ui.add_enabled(can, egui::Button::new("Retry")).on_hover_text("Quote this card again and run it").on_disabled_hover_text(WAIT).clicked() {
-                    *action = Some(Action::Retry(view.node));
-                }
-                // Retry runs this card alone, and what needed its result would still wait.
-                if let Some(cards) = waiting {
-                    let others = cards.len().saturating_sub(1);
-                    let hint = format!("Quote this card and the {others} card{} that couldn't run without it as one run", if others == 1 { "" } else { "s" });
-                    if ui.button(super::generate::CONTINUE).on_hover_text(hint).clicked() {
-                        *action = Some(Action::Continue(cards));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if live {
+                        let icon = if matches!(view.state, JobState::Queued) { Icon::Close } else { Icon::Stop };
+                        let stop = ui.add_enabled_ui(!view.cancel_requested, |ui| controls::icon_button(ui, t, icon, "Cancel", None, Size::Panel, false)).inner;
+                        if stop.on_hover_text("Stop this job").on_disabled_hover_text("It is already stopping").clicked() {
+                            *action = Some(Action::Cancel(view.key));
+                        }
                     }
-                }
+                    ui.label(Role::Name.text(self::price(view), t.text));
+                });
             });
-        } else {
-            ui.label("");
+            ui.spacing_mut().interact_size.y = Role::Hint.line_height();
+            self.made_by_and_status(ui, view, t);
+            if let JobState::Running { fraction: Some(fraction), .. } = &view.state {
+                progress(ui, *fraction, t);
+            }
+            if matches!(view.state, JobState::Failed { .. } | JobState::Cancelled) && (view.provider.is_some() || view.skipped) {
+                self.try_again(ui, view, node.is_some(), left, t, action);
+            }
+        });
+    }
+
+    /// Who makes it, and how far it is: on one line where both fit.
+    fn made_by_and_status(&self, ui: &mut egui::Ui, view: &JobView, t: &Tokens) {
+        let made_by = match (&view.provider, &view.model) {
+            (Some(provider), Some(model)) => format!("{} · {model}", provider_name(provider)),
+            (Some(provider), None) => provider_name(provider).to_owned(),
+            _ if view.skipped => String::new(),
+            _ => "Local".to_owned(),
+        };
+        let made_by_label = |ui: &mut egui::Ui| {
+            if !made_by.is_empty() {
+                ui.add(egui::Label::new(Role::Hint.text(&made_by, t.text_muted)).wrap());
+            }
+        };
+        let JobState::Failed { reason, cause } = &view.state else {
+            let status = view.status();
+            let color = if view.state.is_final() { t.text_muted } else { t.text };
+            let say = |ui: &mut egui::Ui| {
+                let said = ui.add(egui::Label::new(Role::Hint.text(&status, color)).wrap());
+                if view.skipped {
+                    said.on_hover_text(NEVER_SENT);
+                }
+            };
+            let size = |text: &str| controls::width_of(ui, text, Role::Hint.weight(400.0));
+            if size(&made_by) + t.space_m + size(&status) <= ui.available_width() {
+                ui.horizontal(|ui| {
+                    made_by_label(ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), say);
+                });
+            } else {
+                made_by_label(ui);
+                say(ui);
+            }
+            return;
+        };
+        made_by_label(ui);
+        let hint = cause.or_else(|| cause_of(reason)).map(|cause| failure_hint(cause, reason));
+        let id = details_id(view.key);
+        let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = t.space_xs;
+            // The error icon beside the danger colour: colour is never the only cue (#1110).
+            controls::mark(ui, t, Icon::Error, t.danger, Role::Hint.line_height());
+            ui.label(Role::Hint.text(view.status(), t.danger)).on_hover_text(hint.map_or_else(|| reason.clone(), |hint| format!("{reason}\n\n{hint}")));
+            ui.add_space(t.space_xs);
+            // A selectable link is read out as plain text.
+            ui.style_mut().interaction.selectable_labels = false;
+            if ui.text_link(if open { HIDE_DETAILS } else { SHOW_DETAILS }).clicked() {
+                open = !open;
+                ui.data_mut(|data| data.insert_temp(id, open));
+            }
+        });
+        if open {
+            ui.add_space(t.space_xs);
+            crate::floating::facts(ui, t, |ui| details(ui, view, reason, hint, t));
         }
     }
+
+    /// Runs a card again that failed or was stopped, alone or with what waited for it.
+    fn try_again(&self, ui: &mut egui::Ui, view: &JobView, exists: bool, left: Option<&super::runs::LeftWaiting>, t: &Tokens, action: &mut Option<Action>) {
+        let can = view.canvas == self.canvas && exists && self.runs.as_ref().is_some_and(|runs| !runs.is_running(view.canvas, view.node));
+        const WAIT: &str = "Open its canvas, and wait for its card to finish running, to retry it";
+        let waiting = left.filter(|_| can).map(|left| left.with(view.node)).filter(|cards| cards.len() > 1);
+        // Nothing already paid for is paid for again on the side: a held result waits for its
+        // own decision, and another card that may have been charged for its own Retry.
+        let waiting = waiting.filter(|cards| {
+            self.runs.as_ref().is_some_and(|runs| {
+                let paid = |node: NodeId| {
+                    let card = runs.card(view.canvas, node);
+                    card.held || (node != view.node && card.maybe_charged)
+                };
+                !cards.iter().copied().any(paid)
+            })
+        });
+        buttons(ui, t, |ui| {
+            let retry = controls::button("Retry").size(Size::Card).enabled((!can).then_some(WAIT)).show(ui, t);
+            if retry.on_hover_text("Quote this card again and run it").clicked() {
+                *action = Some(Action::Retry(view.node));
+            }
+            // Retry runs this card alone, and what needed its result would still wait.
+            if let Some(cards) = waiting {
+                let others = cards.len().saturating_sub(1);
+                let hint = format!("Quote this card and the {others} card{} that couldn't run without it as one run", if others == 1 { "" } else { "s" });
+                if controls::button(super::generate::CONTINUE).size(Size::Card).show(ui, t).on_hover_text(hint).clicked() {
+                    *action = Some(Action::Continue(cards));
+                }
+            }
+        });
+    }
+}
+
+/// Where a job is listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    Now,
+    /// It failed: read why, and run it again or let it be.
+    NeedsYou,
+    Finished,
+}
+
+impl Group {
+    fn of(view: &JobView) -> Self {
+        match view.state {
+            JobState::Failed { .. } => Self::NeedsYou,
+            JobState::Done | JobState::Cancelled => Self::Finished,
+            _ => Self::Now,
+        }
+    }
+}
+
+/// "1 running, 2 waiting"; nothing when nothing is.
+fn counts(jobs: &[JobView]) -> String {
+    let live = jobs.iter().filter(|view| !view.state.is_final());
+    let (waiting, running): (Vec<_>, Vec<_>) = live.partition(|view| matches!(view.state, JobState::Queued));
+    let parts = [(running.len(), "running"), (waiting.len(), "waiting")];
+    parts.iter().filter(|(count, _)| *count > 0).map(|(count, what)| format!("{count} {what}")).collect::<Vec<_>>().join(", ")
+}
+
+/// The most finished jobs whose picture is shown: more would push the cards' own out of the cache.
+const MOST_PICTURES: usize = 24;
+
+/// The pictures the newest finished jobs' cards show now.
+fn pictures(
+    previews: &mut crate::preview::Previews,
+    session: &Session,
+    jobs: &[JobView],
+    ctx: &egui::Context,
+    t: &Tokens,
+) -> std::collections::BTreeMap<nodecraft_engine::run_jobs::JobKey, Tile<'static>> {
+    let edge = t.object_picture * ctx.pixels_per_point();
+    let done = jobs.iter().filter(|view| view.state == JobState::Done).take(MOST_PICTURES);
+    done.filter_map(|view| {
+        let node = session.document().canvases().get(&view.canvas)?.nodes().get(&view.node)?;
+        let asset = nodecraft_engine::split::preview_image_of(node)?;
+        match previews.request_asset(ctx, asset.hash, edge, || session.assets().preview_read(asset)) {
+            crate::preview::Preview::Ready { texture, size, .. } => Some((view.key, Tile::Picture(texture, size))),
+            _ => None,
+        }
+    })
+    .collect()
+}
+
+/// What an empty queue says.
+fn nothing_yet(ui: &mut egui::Ui, t: &Tokens) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(t.space_l);
+        controls::tile(ui, t, Tile::Kind(Icon::Queue, t.text_muted), t.object_picture);
+        ui.add_space(t.space_xs);
+        ui.label(Role::Hint.text("Nothing has run yet. Jobs appear here while they run.", t.text_muted));
+        ui.add_space(t.space_l);
+    });
+}
+
+/// The small heading of a group.
+fn caption(ui: &mut egui::Ui, text: &str, t: &Tokens) {
+    ui.label(Role::Caps.text(text.to_uppercase(), t.text_muted));
+}
+
+/// A row: its picture, and what `add` says beside it.
+fn row(ui: &mut egui::Ui, picture: Tile<'_>, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = t.space_m;
+        controls::tile(ui, t, picture, t.object_picture);
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = Vec2::new(t.space_s, 0.0);
+            // A target of its own height for the title; the lines below follow close.
+            ui.spacing_mut().interact_size.y = t.min_target;
+            add(ui);
+        });
+    });
+    ui.add_space(t.space_xs);
+}
+
+/// The buttons under a row's words.
+fn buttons(ui: &mut egui::Ui, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(t.space_s);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(t.space_s);
+        ui.spacing_mut().interact_size.y = t.card_row_height;
+        add(ui);
+    });
+}
+
+/// How far a job is, as a thin line. Its status says the same in words.
+fn progress(ui: &mut egui::Ui, fraction: f32, t: &Tokens) {
+    let done = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
+    ui.add_space(t.space_s);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), t.focus_ring_width), Sense::hover());
+    ui.painter().rect_filled(rect, rect.height() / 2.0, t.control_fill_pressed);
+    let made = Rect::from_min_size(rect.min, Vec2::new(rect.width() * done, rect.height()));
+    ui.painter().rect_filled(made, rect.height() / 2.0, t.accent);
 }
 
 /// The jobs a cancel of everything would stop now: not ended, and not stopping already.
@@ -308,19 +483,26 @@ pub(super) fn may_be_billed(jobs: &[JobView]) -> (String, bool) {
     )
 }
 
-/// The button that stops every job, and what waits behind them, over what it can't take back.
-/// Nothing when there is one job and nothing behind it: its own row does the same. `behind` is
-/// [`super::runs::Runs::behind`].
-fn cancel_all(ui: &mut egui::Ui, jobs: &[JobView], behind: (usize, bool), t: &Tokens, action: &mut Option<Action>) {
+/// The heading of the running jobs, with the button that stops every one and what waits behind them,
+/// over what it can't take back. No button when there is one job and nothing behind it: its own row
+/// does the same. `behind` is [`super::runs::Runs::behind`].
+fn now(ui: &mut egui::Ui, jobs: &[JobView], behind: (usize, bool), t: &Tokens, action: &mut Option<Action>) {
     let count = stoppable(jobs).count();
     let (waiting, more) = behind;
     if count < 2 && !more {
+        caption(ui, "Now", t);
         return;
     }
     let label = if count < 2 { "Cancel all".to_owned() } else { format!("Cancel all {count} jobs") };
-    if ui.button(label).on_hover_text("Stop everything running or queued, and what waits for it").clicked() {
-        *action = Some(Action::CancelAll);
-    }
+    ui.horizontal(|ui| {
+        caption(ui, "Now", t);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let button = controls::button(label).size(Size::Card).show(ui, t);
+            if button.on_hover_text("Stop everything running or queued, and what waits for it").clicked() {
+                *action = Some(Action::CancelAll);
+            }
+        });
+    });
     let (billed, may_be) = may_be_billed(jobs);
     let unsent = match waiting {
         0 if more => "Their next steps won't be sent".to_owned(),
@@ -329,32 +511,8 @@ fn cancel_all(ui: &mut egui::Ui, jobs: &[JobView], behind: (usize, bool), t: &To
         cards => format!("{cards} waiting cards won't be sent"),
     };
     let text = [billed, unsent].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(". ");
-    // On a line of its own, where it wraps: beside the button it would push the panel wider than
-    // a small window.
-    ui.label(egui::RichText::new(text).color(if may_be { t.stale } else { t.text_muted }));
-}
-
-/// The panel's rows, at most `height` tall: as wide as they are, or as the window leaves room for,
-/// and scrolled sideways past that, so their last buttons can always be reached.
-fn rows(ui: &mut egui::Ui, id: &str, height: f32, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
-    let key = ui.id().with((id, "width"));
-    // Measured by the last pass: a scroll area takes the width it is given, not its content's.
-    let last = ui.data(|data| data.get_temp::<f32>(key)).unwrap_or_default();
-    let room = crate::floating::body_width(ui.ctx(), t);
-    ui.set_min_width(last.min(room));
-    let shown = egui::ScrollArea::both().id_salt(id).max_height(height).show(ui, |ui| {
-        add(ui);
-        if last > room {
-            // The bar that scrolls sideways floats over the content: keep it off the last row.
-            let bar = ui.spacing().scroll;
-            ui.add_space(bar.bar_inner_margin + bar.bar_width + bar.bar_outer_margin);
-        }
-    });
-    let width = shown.content_size.x;
-    if width.is_finite() && (width - last).abs() > 0.5 {
-        ui.data_mut(|data| data.insert_temp(key, width));
-        ui.ctx().request_discard("the queue's rows changed width");
-    }
+    ui.label(Role::Hint.text(text, if may_be { t.stale } else { t.text_muted }));
+    ui.add_space(t.space_xs);
 }
 
 /// The stop button beside a running card's status. `at` is where it starts, in the canvas's
@@ -388,14 +546,13 @@ fn details_id(key: nodecraft_engine::run_jobs::JobKey) -> egui::Id {
 
 /// Why a job failed, what to do about it and what the tool it ran said, to read and copy.
 fn details(ui: &mut egui::Ui, view: &JobView, reason: &str, hint: Option<&str>, t: &Tokens) {
-    ui.set_max_width(t.minimap_height * 2.0);
-    ui.add(egui::Label::new(reason).wrap());
+    ui.add(egui::Label::new(Role::Hint.text(reason, t.text)).wrap());
     if let Some(hint) = hint {
-        ui.add(egui::Label::new(hint).wrap());
+        ui.add(egui::Label::new(Role::Hint.text(hint, t.text)).wrap());
     }
     if let Some(detail) = &view.detail {
-        ui.label(egui::RichText::new("The video tool said:").color(t.text_muted));
-        ui.add(egui::Label::new(egui::RichText::new(detail).monospace()).wrap());
+        ui.label(Role::Hint.text("The video tool said:", t.text_muted));
+        ui.add(egui::Label::new(egui::RichText::new(detail).monospace().color(t.text)).wrap());
     }
 }
 
