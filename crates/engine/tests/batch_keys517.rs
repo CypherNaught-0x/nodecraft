@@ -1186,8 +1186,13 @@ fn a_rerun_upstream_that_comes_out_different_runs_every_item() {
     assert_eq!(f.keeper.sent().len(), 2 + 2, "every item of the changed input is sent: {:?}", f.keeper.sent());
 }
 
+/// A missing item: its index, why, and the keys kept with their seeds.
+type Lost = (u32, Missing, Vec<(String, nodecraft_types::ParamValues)>);
+/// A way to stop a run or its card.
+type Stop = fn(&mut Fixture);
+
 /// The items of the active partial result that are missing: which, why, and the keys and seeds kept.
-fn missing(f: &Fixture) -> Vec<(u32, Missing, Vec<(String, nodecraft_types::ParamValues)>)> {
+fn missing(f: &Fixture) -> Vec<Lost> {
     let items = active(f).incomplete.map(|incomplete| incomplete.missing).unwrap_or_default();
     items.into_iter().map(|item| (item.item, item.why, item.keys.into_iter().map(|sent| (sent.key, sent.seeds)).collect())).collect()
 }
@@ -1195,7 +1200,7 @@ fn missing(f: &Fixture) -> Vec<(u32, Missing, Vec<(String, nodecraft_types::Para
 /// The fox's, the owl's and the hen's jobs, the last two billed with their replies lost, as a later
 /// launch finds them: it has only the partial result to go by. The owl is sent again and followed;
 /// the hen waits its turn, or `mute`, was sent again and got no answer. Returns what is missing too.
-fn owl_followed_and_hen_not(mute: bool) -> (Fixture, Vec<(u32, Missing, Vec<(String, nodecraft_types::ParamValues)>)>) {
+fn owl_followed_and_hen_not(mute: bool) -> (Fixture, Vec<Lost>) {
     let mut f = fixture_of(seeded_catalog());
     let text = json!({"type": "text", "value": "a fox\nan owl\na hen"});
     f.session.dispatch("node.param_set", &json!({"canvas": C, "id": BATCH, "name": "text", "value": text})).unwrap();
@@ -1226,7 +1231,7 @@ fn relaunch_seeded(f: &Fixture) -> Fixture {
 /// After `stop`, the owl finishes all the same (its provider refuses to stop it) while the hen
 /// doesn't: the new partial result still has the hen's key and seed, and a later launch gets the
 /// hen already paid for.
-fn hen_survives(what: &str, mut f: Fixture, before: &[(u32, Missing, Vec<(String, nodecraft_types::ParamValues)>)], stop: impl Fn(&mut Fixture)) {
+fn hen_survives(what: &str, mut f: Fixture, before: &[Lost], stop: impl Fn(&mut Fixture)) {
     let sent = f.keeper.sent().len();
     let whole = what != "the job";
     stop(&mut f);
@@ -1258,7 +1263,7 @@ fn stop_by_command(f: &mut Fixture) {
 
 #[test]
 fn an_item_stopped_before_it_was_sent_again_keeps_its_key_and_its_seed() {
-    let stops: [(&str, fn(&mut Fixture)); 4] = [
+    let stops: [(&str, Stop); 4] = [
         ("the card", |f| assert!(f.host.stop_card(C, PAINTER))),
         ("the card, by command", stop_by_command),
         ("the run", |f| f.host.cancel_all()),
@@ -1273,7 +1278,7 @@ fn an_item_stopped_before_it_was_sent_again_keeps_its_key_and_its_seed() {
 /// The same, stopped just as it went out: no reply came, so the job already paid for is as it was.
 #[test]
 fn an_item_stopped_while_it_was_sent_again_keeps_its_key_and_its_seed() {
-    let stops: [(&str, fn(&mut Fixture)); 3] = [
+    let stops: [(&str, Stop); 3] = [
         ("the card", |f| assert!(f.host.stop_card(C, PAINTER))),
         ("the run", |f| f.host.cancel_all()),
         ("the job", |f| cancel_job(f, |job| job.status() != "Couldn't check on it, retrying")),
