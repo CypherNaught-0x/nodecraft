@@ -33,8 +33,10 @@ pub struct RunLimits {
     /// say nothing about the job don't count while `outlast_outages` is set.
     pub max_poll_errors: u32,
     /// Keep polling an accepted job through lost connections, timeouts, rate limits and an
-    /// overloaded provider, however many in a row, until the deadline: the provider works on (and bills) it whether or not we are online, and
-    /// asking again sends nothing. Off by default: a host that follows paid jobs turns it on.
+    /// overloaded provider, however many in a row, until the deadline: the provider works on (and
+    /// bills) it whether or not we are online, and asking again sends nothing. For a provider
+    /// without a deadline, until nothing was heard of the job for `deadline_ms`.
+    /// Off by default: a host that follows paid jobs turns it on.
     /// Once a cancel was refused it no longer applies.
     pub outlast_outages: bool,
     /// Ask providers that answer in text to stream it, reported as [`RunUpdate::Text`] (#504).
@@ -273,6 +275,8 @@ pub async fn resume(
     let mut poll_errors: u32 = 0;
     let mut refused = false;
     let mut answered = false;
+    // When the provider last said something about the job.
+    let mut heard = started;
     let max_interval = limits.max_poll_interval_ms.max(1);
     let mut interval = provider.poll_interval_ms(&JobProgress::Queued { position: None }).clamp(1, max_interval);
     loop {
@@ -318,6 +322,7 @@ pub async fn resume(
             Ok(progress) => {
                 answered = true;
                 poll_errors = 0;
+                heard = clock.now_ms();
                 if matches!(progress, JobProgress::Running { .. }) && running_since.is_none() {
                     running_since = Some(clock.now_ms());
                 }
@@ -326,7 +331,15 @@ pub async fn resume(
             }
             // Offline, or a provider that puts every request off, says nothing about the job: wait
             // it out.
-            Err(e) if e.is_transient() && (poll_errors < limits.max_poll_errors || limits.outlast_outages && !refused && says_nothing(&e)) => {
+            Err(e)
+                if e.is_transient()
+                    && (poll_errors < limits.max_poll_errors
+                        || limits.outlast_outages
+                            && !refused
+                            && says_nothing(&e)
+                            // A job without a deadline would be asked about for ever.
+                            && (running_limit.is_some() || clock.now_ms().saturating_sub(heard) < limits.deadline_ms)) =>
+            {
                 answered = !says_nothing(&e);
                 poll_errors = poll_errors.saturating_add(1);
                 let backoff = e.retry_after_ms.unwrap_or(1000u64.saturating_mul(1 << poll_errors.min(5)));
@@ -915,6 +928,26 @@ mod tests {
         .unwrap_err();
         assert_eq!(f.error.kind, ErrorKind::Cancelled);
         assert!(p.0.cancelled.load(Ordering::SeqCst));
+
+        // A server that went away for good: a paid job on it is waited for, but not for ever.
+        let gone = (0..500).map(|_| Err(ProviderError::new(ErrorKind::Network, "refused"))).collect();
+        let p = long(gone);
+        let clock = p.0.clock.clone();
+        let patient = RunLimits { outlast_outages: true, ..RunLimits::default() };
+        let (flag, mut heard) = (Flag::default(), 0);
+        let f = block_on(run_to_completion(&p, &job(), &flag, clock.as_ref(), patient, |update| {
+            if matches!(update, RunUpdate::Progress(_)) {
+                heard = clock.now_ms();
+            }
+            // Ends a test that would wait for ever.
+            if clock.now_ms() > 10 * DEFAULT_JOB_DEADLINE_MS {
+                flag.0.store(true, Ordering::SeqCst);
+            }
+        }))
+        .unwrap_err();
+        assert!(f.error.kind == ErrorKind::Network && f.unfinished().is_some() && !f.answered, "its result may still be fetched: {f:?}");
+        let waited = clock.now_ms() - heard;
+        assert!((DEFAULT_JOB_DEADLINE_MS..DEFAULT_JOB_DEADLINE_MS + 120_000).contains(&waited), "{waited}");
     }
 
     #[test]
