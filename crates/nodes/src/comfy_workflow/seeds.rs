@@ -124,7 +124,7 @@ impl RunSeed {
         };
         let used = node.history.iter().rev().find(|g| !g.settings.is_empty()).and_then(|generation| {
             let counted = generation.settings.iter().filter(|job| number(&job.params, &self.start_key) == Some(self.start));
-            counted.filter_map(|job| number(&job.params, &self.name)).last()
+            counted.filter_map(|job| number(&job.params, &self.name)).next_back()
         });
         let first = used.map_or(self.start, |used| self.advance(used, 1, up));
         self.advance(first, index, up)
