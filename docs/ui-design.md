@@ -976,8 +976,10 @@ the keyboard. Tab stays focus navigation and never opens it.
 
 What is typed in the shader editor stays until it is applied or reverted: closing the window, opening
 another card's shader or another canvas puts the draft aside for this session, and the card's editor
-brings it back. A model's answer that arrives after the draft was changed is offered (**Use the
-answer** or **Keep mine**) and never replaces it. Opening a project waits for **Apply** or **Revert**;
+brings it back, also after the card was deleted and restored or another project was open meanwhile. A
+draft nobody changed isn't one of those: it follows the card's shader, and only the **Ask a model**
+text is kept with it. A model's answer that arrives after the shader was changed, or while its editor
+was closed, is offered (**Use the answer** or **Keep mine**) and never replaces it. Opening a project waits for **Apply** or **Revert**;
 a save goes ahead, since a shader may not compile yet, and says what isn't in the file
 ([decision](decisions/2026-12-22-shader-drafts-are-kept.md)).
 

@@ -1463,3 +1463,50 @@ fn unapplied_shader_changes_hold_back_opening_and_are_mentioned_after_saving() {
     settle(&mut h);
     assert_eq!(h.state().session.file_status().location, Some(nodecraft_format::StorageLocation::Path(target)));
 }
+
+/// Another surface can open a project while the shader editor is up. What was typed belongs to the
+/// project it was typed in, even when the other one has a card with the same id.
+#[test]
+fn a_shader_draft_stays_with_its_project_when_another_is_opened_under_the_editor() {
+    let dir = Scratch::new("shader-project");
+    let shader = NodeId::from_bytes([63; 16]);
+    // Two projects whose canvas and card have the same ids.
+    let paths = [98, 99].map(|id| {
+        let canvas = CanvasId::from_bytes([1; 16]);
+        let node = nodecraft_nodes::Registry::builtins().unwrap().get(nodecraft_nodes::shader::ID).unwrap().instantiate_instance(
+            shader,
+            Default::default(),
+            &Default::default(),
+        );
+        let mut project = Project::new(ProjectId::from_bytes([id; 16]), "Shader drafts").unwrap();
+        Change::AddCanvas { canvas: Canvas::new(canvas, "Canvas") }.apply(&mut project).unwrap();
+        Change::AddNode { canvas, node: node.unwrap() }.apply(&mut project).unwrap();
+        let path = dir.file(&format!("project-{id}.ncraft"));
+        let snapshot = nodecraft_format::Snapshot { project, assets: Default::default(), epoch: 0 };
+        std::fs::write(&path, nodecraft_format::encode(&snapshot).unwrap()).unwrap();
+        path
+    });
+    let open = |h: &mut Harness<'static, NodeCraftApp>, path: &PathBuf| {
+        h.state_mut().session.dispatch("file.open", &json!({"location": path.to_str().unwrap(), "discard_dirty": true})).unwrap();
+        settle(h);
+    };
+    let mut h = harness(dir.app("journal"));
+    settle(&mut h);
+    open(&mut h, &paths[0]);
+    let first = h.state().session.document().id();
+    h.state_mut().open_shader_editor(shader);
+    h.state_mut().shader_editor.as_mut().unwrap().draft.source.push_str("oops");
+    settle(&mut h);
+
+    open(&mut h, &paths[1]);
+    assert_ne!(h.state().session.document().id(), first);
+    assert!(h.state().shader_editor.is_none(), "it was the other project's card");
+    assert_eq!(h.state().unapplied_shader(), None);
+    h.state_mut().open_shader_editor(shader);
+    assert!(!h.state().shader_editor.as_ref().unwrap().draft.source.contains("oops"));
+    settle(&mut h);
+
+    open(&mut h, &paths[0]);
+    h.state_mut().open_shader_editor(shader);
+    assert!(h.state().shader_editor.as_ref().unwrap().draft.source.contains("oops"), "it is back with its project");
+}

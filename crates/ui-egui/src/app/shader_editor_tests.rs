@@ -492,3 +492,90 @@ fn using_an_answer_from_the_menu_keeps_unapplied_changes_too() {
     press(&mut h, "Use the answer");
     assert_eq!(draft(&h), card_shader(&h).source);
 }
+
+/// Opening the editor on a card that isn't there took the kept draft with it.
+#[test]
+fn a_draft_outlives_opening_its_editor_while_its_card_is_deleted() {
+    let (mut h, _) = opened();
+    let card = asked(&mut h, "Make it sepia");
+    record(&mut h, card, 101, SEPIA);
+    // The answer was used, as nothing had changed; what is typed now is on top of it.
+    type_into(&mut h, "WGSL source", "// mine\n");
+    let typed = draft(&h);
+    h.state_mut().session.dispatch("node.remove", &json!({"canvas": C, "id": SHADER})).unwrap();
+    h.run();
+    assert!(h.state().shader_editor.is_none());
+
+    // The text card's Use as shader, and a warning's Show shader left from before.
+    h.state_mut().use_shader_answer(card, SHADER);
+    assert!(h.state().shader_editor.is_none());
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.contains("no longer on this canvas")), "{:?}", h.state().notice);
+    let ctx = h.ctx.clone();
+    h.state_mut().notice_action(&ctx, super::notices::Target::Shader(C, SHADER));
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.contains("no longer in the project")), "{:?}", h.state().notice);
+
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.state_mut().open_shader_editor(SHADER);
+    h.run();
+    assert_eq!(draft(&h), typed);
+}
+
+/// A shader that was applied isn't a draft because of what the "Ask a model" field still says: kept
+/// as one, it held back opening a project and hid the card's newer shader.
+#[test]
+fn an_applied_shader_isnt_kept_as_a_draft_with_its_request() {
+    let (mut h, _) = opened();
+    let before = card_shader(&h);
+    let card = asked(&mut h, "Make it sepia");
+    record(&mut h, card, 102, SEPIA);
+    let applied = card_shader(&h);
+    assert_ne!(applied, before);
+    close(&mut h);
+    assert_eq!(h.state().unapplied_shader(), None);
+
+    h.state_mut().session.dispatch("node.shader_set", &json!({"canvas": C, "id": SHADER, "source": TINT})).unwrap();
+    assert_eq!(h.state().unapplied_shader(), None, "nothing was typed");
+    let (mut h, _) = open((h, Runs::default()));
+    assert_eq!(draft(&h), TINT, "the card's shader, not the copy from before");
+    assert_eq!(h.state().shader_editor.as_ref().unwrap().request, "Make it sepia");
+    assert!(h.query_by_label("Not applied yet").is_none());
+
+    // Open and unchanged, it follows the card the same way.
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run();
+    assert_eq!(draft(&h), applied.source);
+    assert_eq!(h.state().unapplied_shader(), None);
+    type_into(&mut h, "WGSL source", "// mine\n");
+    let typed = draft(&h);
+    assert_eq!(h.state().unapplied_shader(), Some((C, SHADER)));
+    h.state_mut().session.dispatch("node.shader_set", &json!({"canvas": C, "id": SHADER, "source": TINT})).unwrap();
+    h.run();
+    assert_eq!(draft(&h), typed, "a changed draft doesn't follow");
+}
+
+/// Closing the window while a model writes changes nothing: its answer is still used on its own if
+/// the editor is open by then, and otherwise offered without claiming anything was changed.
+#[test]
+fn an_unchanged_editor_still_takes_the_answer_it_asked_for_after_being_closed() {
+    for reopen_first in [true, false] {
+        let (mut h, _) = opened();
+        let before = card_shader(&h);
+        let card = asked(&mut h, "Make it sepia");
+        close(&mut h);
+        if !reopen_first {
+            record(&mut h, card, 103, SEPIA);
+            assert_eq!(card_shader(&h), before);
+        }
+        let (mut h, _) = open((h, Runs::default()));
+        if reopen_first {
+            record(&mut h, card, 103, SEPIA);
+        } else {
+            assert_eq!(card_shader(&h), before, "opening the editor changes nothing");
+            assert!(h.query_by_label_contains("Your changes are kept").is_none(), "nothing was changed");
+            press(&mut h, "Use the answer");
+        }
+        assert_eq!(card_shader(&h).params.first().map(|param| param.name.clone()).as_deref(), Some("tone"));
+        assert_eq!(draft(&h), card_shader(&h).source);
+        assert!(h.query_by_label("Use the answer").is_none());
+    }
+}

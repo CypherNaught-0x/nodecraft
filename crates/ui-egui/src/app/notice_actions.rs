@@ -14,7 +14,9 @@ impl NodeCraftApp {
             Target::Card(canvas, node) => self.show_card(canvas, node),
             Target::Shader(canvas, node) => {
                 self.show_card(canvas, node);
-                if self.canvas == canvas {
+                // If the card went, that is what the notice says now, and its draft stays kept.
+                let exists = self.session.document().canvases().get(&canvas).is_some_and(|canvas| canvas.nodes().contains_key(&node));
+                if exists && self.canvas == canvas {
                     self.open_shader_editor(node);
                 }
             }
