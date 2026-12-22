@@ -2,12 +2,19 @@
 //! versions of their work.
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// `at` as "22 Dec 2026, 14:03". `None` for a time no calendar holds, which a damaged or foreign
+/// `at` in local time as "22 Dec 2026, 14:03", or in UTC and saying so where the system doesn't
+/// tell its zone. `None` for a time no calendar holds, which a damaged or foreign
 /// file system can report.
 pub(super) fn date(at: SystemTime) -> Option<String> {
-    let since = at.duration_since(UNIX_EPOCH).ok()?;
-    let utc = chrono::DateTime::from_timestamp(i64::try_from(since.as_secs()).ok()?, since.subsec_nanos())?;
-    Some(utc.with_timezone(&chrono::Local).format("%-d %b %Y, %H:%M").to_string())
+    if at < UNIX_EPOCH {
+        return None;
+    }
+    let at = jiff::Timestamp::try_from(at).ok()?;
+    let (zone, format) = match jiff::tz::TimeZone::try_system() {
+        Ok(zone) => (zone, "%-d %b %Y, %H:%M"),
+        Err(_) => (jiff::tz::TimeZone::UTC, "%-d %b %Y, %H:%M UTC"),
+    };
+    jiff::fmt::strtime::format(format, &at.to_zoned_datetime(zone)).ok()
 }
 
 /// When the file at `path` was last written, if it is there and says.
@@ -24,7 +31,7 @@ mod tests {
     fn a_date_is_short_and_hostile_times_have_none() {
         // The zone moves the day by at most one.
         let shown = date(UNIX_EPOCH + Duration::from_secs(1_782_000_000)).unwrap();
-        assert!(shown.contains(" Jun 2026, ") && shown.len() <= 18, "{shown}");
+        assert!(shown.contains(" Jun 2026, ") && shown.len() <= 22, "{shown}");
         assert_eq!(date(UNIX_EPOCH - Duration::from_secs(1)), None);
         if let Some(far) = UNIX_EPOCH.checked_add(Duration::from_secs(1 << 61)) {
             assert_eq!(date(far), None);

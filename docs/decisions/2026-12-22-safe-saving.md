@@ -82,5 +82,5 @@ only when the write reports success, and only if no later checkpoint has been he
 in between offers work that did reach its file, which is harmless. The browser can't yet tell that a
 picked file was changed by something else.
 
-A new desktop-only dependency, `chrono` (MIT or Apache-2.0, `clock` and `std` features only), writes
+A new desktop-only dependency, `jiff` (MIT, only its system-zone and zone-table features), writes
 dates in the person's time zone: the standard library can't. The browser uses its own `Date`.
