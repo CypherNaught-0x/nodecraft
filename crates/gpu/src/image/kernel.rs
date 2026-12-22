@@ -1,7 +1,9 @@
 //! Fixed-kernel preparation; geometry and matcher decisions stay action-owned.
 use super::stripe::StripePlan;
 use super::*;
-use nodecraft_actions::image::PreparedImageOperation;
+use nodecraft_actions::image::{PreparedImageOperation, WideBlur};
+/// Where a wide blur's reduction weights start in the parameter table, past its Gaussian's.
+const REDUCE_WEIGHTS: usize = 128;
 #[derive(Clone)]
 pub(super) struct Requirements {
     pub decisions: u64,
@@ -10,6 +12,8 @@ pub(super) struct Requirements {
     pub stages: u32,
     pub coefficient_visits: u64,
     pub stripes: Option<StripePlan>,
+    /// A Gaussian too wide to compute exactly, on a reduced copy as the CPU reference does it.
+    pub wide: Option<WideBlur>,
     pub extra_bytes: u64,
     pub extra_work: u64,
     pub packing_words: u64,
@@ -43,6 +47,7 @@ fn base_requirements(p: &PreparedImageOperation<'_>) -> Result<Requirements, Gpu
         stages: 1,
         coefficient_visits: 0,
         stripes: None,
+        wide: p.wide_blur(),
         extra_bytes: 0,
         extra_work: 0,
         packing_words: 0,
@@ -94,6 +99,9 @@ fn base_requirements(p: &PreparedImageOperation<'_>) -> Result<Requirements, Gpu
         ImageRequest::Aspect { options: Aspect { mode: AspectMode::Pad { padding: Padding::Blurred { sigma } }, .. } } => gaussian_work(*sigma),
         _ => 0,
     };
+    if let Some(wide) = r.wide {
+        r.coefficient_visits = 2 * (2 * u64::from(wide.radius()) + 1);
+    }
     r.visits = add(r.visits, r.coefficient_visits)?;
     r.decisions = r.decisions.max(8);
     Ok(r)
@@ -119,6 +127,17 @@ fn resampling(r: Resampling) -> u32 {
         Resampling::Bilinear => 1,
         Resampling::Area => 2,
     }
+}
+/// The Gaussian's weights: of the reduced copy, with how to reduce it, when `wide`.
+fn blur(p: &mut [u32; 1024], sigma: f64, wide: Option<WideBlur>) -> u64 {
+    let Some(wide) = wide else { return gaussian(p, sigma) };
+    for (slot, value) in p.iter_mut().skip(33).zip([wide.factor, wide.width, wide.height]) {
+        *slot = value;
+    }
+    for (i, weight) in wide.reduce_weights().into_iter().enumerate() {
+        put(p, REDUCE_WEIGHTS + i, weight);
+    }
+    gaussian(p, wide.sigma)
 }
 fn gaussian(p: &mut [u32; 1024], sigma: f64) -> u64 {
     let radius = (sigma * 3.).ceil() as u32;
@@ -220,7 +239,7 @@ pub(super) fn pack(p: &PreparedImageOperation<'_>, r: &Requirements) -> Result<P
                         Padding::Blurred { sigma } => {
                             params[5] = 2;
                             rect(&mut params, 24, p.background_cover_rect()?);
-                            coefficient_visits += gaussian(&mut params, sigma);
+                            coefficient_visits += blur(&mut params, sigma, r.wide);
                         }
                     }
                 }
@@ -285,7 +304,7 @@ pub(super) fn pack(p: &PreparedImageOperation<'_>, r: &Requirements) -> Result<P
             match *options {
                 Blur::Gaussian { sigma } => {
                     params[5] = 0;
-                    coefficient_visits += gaussian(&mut params, sigma);
+                    coefficient_visits += blur(&mut params, sigma, r.wide);
                 }
                 Blur::Box { radius } => {
                     params[5] = 1;
@@ -351,7 +370,7 @@ pub(super) fn pack(p: &PreparedImageOperation<'_>, r: &Requirements) -> Result<P
                 }
                 Blur::TiltShift { sigma, focus, angle, band_width, falloff } => {
                     params[5] = 7;
-                    coefficient_visits += gaussian(&mut params, sigma);
+                    coefficient_visits += blur(&mut params, sigma, r.wide);
                     put(&mut params, 8, focus.x * f64::from(inputs.source.width()));
                     put(&mut params, 9, focus.y * f64::from(inputs.source.height()));
                     let (sn, cs) = angle.to_radians().sin_cos();
@@ -362,7 +381,7 @@ pub(super) fn pack(p: &PreparedImageOperation<'_>, r: &Requirements) -> Result<P
                 }
                 Blur::TargetColor { sigma, .. } => {
                     params[5] = 8;
-                    coefficient_visits += gaussian(&mut params, sigma);
+                    coefficient_visits += blur(&mut params, sigma, r.wide);
                 }
             }
         }
@@ -391,6 +410,17 @@ pub(super) fn pack(p: &PreparedImageOperation<'_>, r: &Requirements) -> Result<P
         if params[4] == 6 {
             stage(3, 0, l.height, 0, l.height, l.height);
         }
+    } else if let Some(wide) = r.wide {
+        if params[4] == 6 {
+            stage(0, 0, l.height, 0, l.height, l.height);
+        }
+        for phase in 10..13 {
+            stage(phase, 0, wide.height, 0, wide.height, wide.height);
+        }
+        stage(13, 0, l.height, 0, l.height, l.height);
+        if params[4] == 6 {
+            stage(3, 0, l.height, 0, l.height, l.height);
+        }
     } else {
         stage(0, 0, l.height, 0, l.height, l.height);
     }
@@ -410,22 +440,29 @@ fn area_extra_work(p: &PreparedImageOperation<'_>) -> Result<u64, GpuImageError>
     let inputs = p.inputs();
     let scale = match p.request() {
         ImageRequest::Resize { options: Resize { resampling: Resampling::Area, .. } } => {
-            Some((l.source_rect[2] / f64::from(l.width), l.source_rect[3] / f64::from(l.height)))
+            Some((l.source_rect[2] / f64::from(l.width), l.source_rect[3] / f64::from(l.height), mul(l.width.into(), l.height.into())?))
         }
         ImageRequest::Overlay { options: Overlay { resampling: Resampling::Area, .. } } => {
             let over = inputs.overlay.ok_or(GpuImageError::Resource)?;
             let r = l.overlay_rect.ok_or(GpuImageError::Resource)?;
-            Some((f64::from(over.width()) / r[2], f64::from(over.height()) / r[3]))
+            Some((f64::from(over.width()) / r[2], f64::from(over.height()) / r[3], l.covered))
         }
         _ => None,
     };
-    let Some((sx, sy)) = scale else { return Ok(0) };
+    let Some((sx, sy, pixels)) = scale else { return Ok(0) };
     let axis = |s: f64| if s > 1. { s.ceil() as u64 + 1 } else { 2 };
     let nx = axis(sx);
     let ny = axis(sy);
     let row_folds = mul(ny, add(nx / 32, 1)?)?;
     let final_folds = add(ny / 32, 2)?;
-    mul(mul(u64::from(l.width), u64::from(l.height))?, add(add(row_folds, ny)?, final_folds)?)
+    mul(pixels, add(add(row_folds, ny)?, final_folds)?)
+}
+/// The two planes of the reduced copy, and the work the GPU does beyond the reference's: it
+/// gathers each reduced pixel from its whole square, and enlarges from nine at once.
+fn wide_plan(wide: WideBlur, pixels: u64) -> Result<(u64, u64), GpuImageError> {
+    let cells = mul(wide.width.into(), wide.height.into())?;
+    let reduce = u64::from(3 * wide.factor - 2);
+    Ok((mul(cells, 32)?, add(mul(cells, reduce * reduce)?, mul(pixels, 9)?)?))
 }
 /// Joint bounded search: no pixel/plane/parameter allocation before a whole candidate fits.
 pub(super) fn select(p: &PreparedImageOperation<'_>, device: &wgpu::Limits, max_block: u32) -> Result<Requirements, GpuImageError> {
@@ -436,6 +473,7 @@ pub(super) fn select(p: &PreparedImageOperation<'_>, device: &wgpu::Limits, max_
     let pixels = mul(width, height)?;
     let compound = matches!(p.request(), ImageRequest::Aspect { options: Aspect { mode: AspectMode::Pad { padding: Padding::Blurred { .. } }, .. } });
     let radius = match p.request() {
+        _ if base.wide.is_some() => None,
         ImageRequest::Blur { options: Blur::Gaussian { sigma } | Blur::TiltShift { sigma, .. } | Blur::TargetColor { sigma, .. } } => {
             Some((sigma * 3.).ceil() as u32)
         }
@@ -453,10 +491,13 @@ pub(super) fn select(p: &PreparedImageOperation<'_>, device: &wgpu::Limits, max_
         r.stripes = radius.map(|radius| StripePlan::new(layout.height, block, radius)).transpose()?;
         r.stages = if let Some(s) = r.stripes {
             s.count.checked_mul(2).and_then(|n| n.checked_add(if compound { 2 } else { 0 })).ok_or(GpuImageError::Resource)?
+        } else if r.wide.is_some() {
+            if compound { 6 } else { 4 }
         } else {
             1
         };
-        r.float_bytes = if let Some(s) = r.stripes { s.float_bytes(layout.width)? } else { 16 };
+        let wide = r.wide.map(|wide| wide_plan(wide, pixels)).transpose()?;
+        r.float_bytes = if let Some(s) = r.stripes { s.float_bytes(layout.width)? } else { wide.map_or(16, |(bytes, _)| bytes) };
         r.cover_bytes = if compound { mul(pixels, 4)? } else { 4 };
         r.scratch = add(r.float_bytes, r.cover_bytes)?;
         let decisions = if base.visits > base.coefficient_visits { base.decisions / 4 } else { 0 };
@@ -469,7 +510,7 @@ pub(super) fn select(p: &PreparedImageOperation<'_>, device: &wgpu::Limits, max_
                 add(reference, mul(mul(s.sum_rows.checked_sub(height).ok_or(GpuImageError::Resource)?, width)?, taps)?)?
             }
         } else {
-            add(reference, area_extra_work(p)?)?
+            add(add(reference, area_extra_work(p)?)?, wide.map_or(0, |(_, work)| work))?
         };
         r.extra_work = add(add(base.visits, r.packing_words)?, add(kernel, u64::from(r.stages))?.saturating_sub(reference))?;
         let inputs = p.inputs();
@@ -481,7 +522,9 @@ pub(super) fn select(p: &PreparedImageOperation<'_>, device: &wgpu::Limits, max_
             add(mul(u64::from(r.stages), 576)?, 4096)?,
         )?;
         let buffers = [input, overlay, output, r.decisions, r.float_bytes, r.cover_bytes, 4096];
-        let dispatch_rows = if compound { layout.height } else { r.stripes.map_or(layout.height, |s| s.rows) };
+        // A reduced copy of a very small image is larger than the image: its margins are.
+        let dispatch_rows =
+            if compound || r.wide.is_some() { layout.height.max(r.wide.map_or(0, |wide| wide.height)) } else { r.stripes.map_or(layout.height, |s| s.rows) };
         let caps = device.max_uniform_buffer_binding_size >= 32
             && device.max_storage_buffers_per_shader_stage >= 7
             && device.max_uniform_buffers_per_shader_stage >= 1

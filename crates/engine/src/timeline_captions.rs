@@ -104,7 +104,7 @@ fn fields() -> Map<String, Json> {
     props(json!({
         "text": {"type": "string", "minLength": 1, "maxLength": MAX_CAPTION_BYTES, "description": "At most 400 bytes and 8 lines; lines break only at newlines."},
         "start_us": time, "end_us": time,
-        "font": {"type": "string", "minLength": 1, "maxLength": caption::MAX_FONT_BYTES, "description": "A font name; one that isn't available draws in the bundled Lato."},
+        "font": {"type": "string", "minLength": 1, "maxLength": caption::MAX_FONT_BYTES, "description": "A font the card holds (see timeline.font_add); any other name draws in the bundled Lato."},
         "size": {"type": "integer", "minimum": caption::MIN_CAPTION_SIZE, "maximum": caption::MAX_CAPTION_SIZE, "description": "In output pixels."},
         "align": {"enum": ["left", "center", "right"]},
         "position": {"enum": ["top", "middle", "bottom"]},
@@ -143,7 +143,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: add_schema,
-            params_doc: "{canvas, id: Timeline NodeId, text, start_us, end_us, caption?: id, font?, size?, align?, position?, color?, stroke?, stroke_width?, enabled?} -> {changed, caption}; adds a caption drawn over the picture from start_us until end_us (microseconds from the start of the output), as one undo step, and returns its id (caption-1, caption-2, … unless given). font defaults to lato (a font that isn't available draws in Lato), size to 48 output pixels, align to center (left|center|right), position to bottom (top|middle|bottom; a twentieth of the frame from its edge), color to #ffffff and stroke to #000000 (#rrggbb or #rrggbbaa); stroke_width (0 to 32 pixels, default 0) draws an outline that far past each letter. text is at most 400 bytes and 8 lines. A caption doesn't lengthen the output: past its end it is cut. At most 64.",
+            params_doc: "{canvas, id: Timeline NodeId, text, start_us, end_us, caption?: id, font?, size?, align?, position?, color?, stroke?, stroke_width?, enabled?} -> {changed, caption}; adds a caption drawn over the picture from start_us until end_us (microseconds from the start of the output), as one undo step, and returns its id (caption-1, caption-2, … unless given). font defaults to lato (or a font the card holds, see timeline.font_add; any other name draws in Lato), size to 48 output pixels, align to center (left|center|right), position to bottom (top|middle|bottom; a twentieth of the frame from its edge), color to #ffffff and stroke to #000000 (#rrggbb or #rrggbbaa); stroke_width (0 to 32 pixels, default 0) draws an outline that far past each letter. text is at most 400 bytes and 8 lines. A caption doesn't lengthen the output: past its end it is cut. A render refuses a caption with characters no font here has, naming them. At most 64.",
             enabled: always,
             run: add,
         },

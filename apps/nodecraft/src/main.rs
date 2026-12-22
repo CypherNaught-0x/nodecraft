@@ -135,6 +135,10 @@ fn main() -> ExitCode {
     // Built-in image actions run on the GPU when there is one, the CPU reference otherwise
     // (#1058); NODECRAFT_IMAGE_GPU=0 keeps them on the CPU.
     nodecraft_engine::action_exec::image_gpu::enable(true);
+    // Characters no font of the project has draw with this computer's own fonts;
+    // NODECRAFT_SYSTEM_FONTS=0 leaves them out.
+    nodecraft_engine::text_fonts::enable(true);
+    nodecraft_engine::text_fonts::warm();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id(APP_ID)

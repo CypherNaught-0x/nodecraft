@@ -1,7 +1,7 @@
 //! The Layer Editor's fonts (#548): the bytes of each font the node holds, read once per font
 //! so text layers render with them as a run does, and (natively) the picker that adds a font
 //! file to the node through `layers.font_add`.
-use nodecraft_actions::layers::{BUILTIN_FONT, Fonts, MAX_FONT_BYTES, same_name};
+use nodecraft_actions::layers::{BUILTIN_FONT, Fonts, MAX_FONT_BYTES, TextReport, quoted, same_name};
 use nodecraft_types::{AssetRef, Blake3};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -60,7 +60,7 @@ impl FontFiles {
 
     /// The fonts a render draws with.
     pub(super) fn fonts<'a>(&'a self, held: &[HeldFont]) -> Fonts<'a> {
-        let mut fonts = Fonts::default();
+        let mut fonts = Fonts::default().with_fallback(nodecraft_engine::text_fonts::fallback());
         for font in held {
             if let Some(Some(bytes)) = self.bytes.get(&font.font.hash) {
                 // One that can't be added draws as Lato, as a run draws it.
@@ -69,6 +69,26 @@ impl FontFiles {
         }
         fonts
     }
+}
+
+/// What to say about characters of a text that no font here has, when there are any.
+pub(super) fn gap_note(report: &TextReport) -> Option<String> {
+    let (them, have) = if report.missing.len() == 1 { ("it is", "has it") } else { ("they are", "has them") };
+    (!report.missing.is_empty())
+        .then(|| format!("No font here has {}, so {them} left out. Add a font file that {have}, or change the text.", quoted(&report.missing)))
+}
+
+/// What to say about characters drawn with this computer's own fonts, when there are any.
+pub(super) fn borrowed_note(report: &TextReport) -> Option<String> {
+    let names = match report.fallback.as_slice() {
+        [] => return None,
+        [one] => one.clone(),
+        [one, two] => format!("{one} and {two}"),
+        [one, two, rest @ ..] => format!("{one}, {two} and {} more", rest.len()),
+    };
+    Some(format!(
+        "Some characters draw with this computer's {names}. They may look different on another computer; add a font file that has them to keep them the same."
+    ))
 }
 
 pub(super) fn read(assets: &nodecraft_format::AssetStore, font: &AssetRef) -> Option<Arc<[u8]>> {
