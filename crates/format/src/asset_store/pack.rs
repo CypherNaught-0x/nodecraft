@@ -120,8 +120,12 @@ impl AssetContext {
         if count < COMPACT_BEFORE_OUTPUT {
             return Ok(None);
         }
+        // Under the cache for as long as the inventory holds the files: a pack counting their
+        // readers meanwhile would take it for one.
+        let cache = self.0.cache.lock().map_err(|_| unavailable())?;
         let mut groups: Vec<Group<()>> =
-            self.groups()?.into_iter().map(|group| Group { bytes: group.bytes, reclaimable: group.reclaimable, items: Vec::new() }).collect();
+            Self::groups_of(&cache)?.into_iter().map(|group| Group { bytes: group.bytes, reclaimable: group.reclaimable, items: Vec::new() }).collect();
+        drop(cache);
         groups.extend(copies.iter().map(|bytes| Group { bytes: *bytes, reclaimable: true, items: Vec::new() }));
         // Many copies pack on the way, in an order not known here: as if all went into one.
         if !copies.is_empty() && count >= COMPACT_BEFORE_IMPORT {
@@ -130,8 +134,11 @@ impl AssetContext {
         let chosen = choose(count, groups);
         Ok((chosen.len() >= 2).then(|| chosen.iter().fold(0u64, |sum, group| sum.saturating_add(group.bytes))))
     }
+    /// For the holder of `packing`: no other inventory exists meanwhile.
     fn groups(&self) -> Result<Vec<Group<Record>>, Error> {
-        let cache = self.0.cache.lock().map_err(|_| unavailable())?;
+        Self::groups_of(&*self.0.cache.lock().map_err(|_| unavailable())?)
+    }
+    fn groups_of(cache: &BTreeMap<Blake3, crate::asset_context::CacheRecord>) -> Result<Vec<Group<Record>>, Error> {
         let mut groups: Vec<Group<Record>> = Vec::new();
         for (hash, record) in cache.iter() {
             let Some(identity) = record.identity.upgrade() else { continue };
