@@ -39,7 +39,7 @@ bypassed cards. The light theme has the same structure. Why it looks this way:
 | `done` | `#72cf8e` | `#15733c` | finished and in order: a success notice, a key the provider accepted |
 | `stale` | `#f5b34c` | `#8d5406` | needs attention: warnings, the badge on a card whose result no longer matches its inputs (its text is `card_fill`) |
 | `danger` | `#fd827b` | `#be2323` | errors and failed states; the **Can't check** badge (its text is `card_fill`) |
-| `danger_fill` / `danger_ink` | `#cf3631` / white | `#be2323` / white | the last step of something that can't be undone |
+| `danger_fill` / `_hover` / `_pressed` | `#cf3631` / `#d1403b` / `#b6302b` | `#be2323` / `#c12e2e` / `#a71f1f` | the last step of something that can't be undone; its text is `danger_ink`, white |
 | `current` | `#fffdf6` | `#0b3f63` | the light along a wire while its job runs |
 | `handle_fill` / `handle_glyph` | canvas / text | canvas / text | the `+` handle |
 | `marquee_fill` | `accent` at 10 % | `accent` at 10 % | box-select rectangle fill |
@@ -164,21 +164,50 @@ card's overlay — its prompt, its variation counter and its submit arrow — ca
 clean board with `H`; that is view state, so the document, the card's size and its other
 parameters are untouched, and a text card's prompt is never hidden because there it is the editor.
 
-Control states (#1112):
+**Our own controls** (#1112). Use [`crates/ui-egui/src/controls.rs`](../crates/ui-egui/src/controls.rs)
+for anything new, and a stock egui widget only where none of these fits. Every one says its role, name,
+value and state to a screen reader, works with Tab, Space and Enter, shows the focus ring, and keeps its
+size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.md)):
+
+| Control | For | Sizes |
+|---|---|---|
+| `button(text)` with a `Look` and a `Size` | actions. `.icon`, `.detail` (a quieter word after the text, such as a price), `.enabled(Some(why_not))` | 28 on cards, 32 in panels and dialogs, 36 in toolbars |
+| `icon_button` | an action that is only an icon; its name and keys are the tooltip | 24, 28, 36 |
+| `segmented` | one of two to four short choices; one stop for Tab, then the arrow keys | 32 |
+| `switch` / `checkbox` | a setting that acts at once / a choice that is sent or saved later | 32 × 20 / 18 |
+| `stepper` | a small count between two buttons | 24 |
+| `key_cap` | keys, in Geist Mono | 18 |
+| `Field` with `.text` or `.choice` | a value, with its label above, its unit inside, and a hint or an error below | 32 |
+| `setting_row` | a setting on one line: its label left, its value right | 28 |
+| `price_key` | the run button: the price and an arrow, or a square that stops the run | 32 |
+| `MenuRow` / `ChoiceRow` / `ObjectRow` | a line of a menu / one of a list of choices, with a tick / something made or found, with a picture | 32 / 44 / 56 |
+| `tile` | the icon square that says what kind of thing a row is | any |
+
+| `Look` | Rest | Use |
+|---|---|---|
+| `Primary` | `accent` with `accent_ink` | the main action: at most one on a surface |
+| `Secondary` | `control_fill`, a soft `button_stroke` edge | an ordinary action |
+| `Quiet` | no fill, `text_muted` | Cancel, and an action beside a stronger one |
+| `Danger` | no fill, `danger` | takes something away, but asks first or can be undone |
+| `DangerFinal` | `danger_fill` with `danger_ink` | the last step of something that can't be undone |
+
+`pictures_of_the_controls` (an ignored test) draws all of them in every state in both themes:
+`NODECRAFT_SHOTS=/tmp/pics cargo test -p nodecraft-ui-egui pictures_of -- --ignored`.
+
+Control states:
 
 | State | Buttons | Fields, checkboxes, choices | Painted controls (badges, thumbnails, noodles) |
 |---|---|---|---|
-| Rest | `control_fill`, a soft `button_stroke` edge | `prompt_fill`, a 1-point `control_stroke` outline (≥ 3:1) | their own colour |
-| Hovered | `control_fill_hover` | the same outline | `theme::State::Hovered.tint`: lifted toward the text colour; thumbnails take `card_stroke_hover`; a noodle is drawn `wire_width_hover` (3) wide and brighter, with a pointing cursor, within its hit band |
-| Pressed, or the chosen one | `control_fill_pressed` | the same outline | lifted further |
-| With the keyboard | the hovered fill | a 2-point `accent` outline | the focus ring |
-| Main action | `accent` with `accent_ink`, then `accent_hover` and `accent_pressed` | | the submit arrow, the same |
+| Rest | as its `Look` | `prompt_fill`, a 1-point `control_stroke` outline (≥ 3:1) | their own colour |
+| Hovered | `control_fill_hover`; `accent_hover`; `danger_fill_hover` | the same outline | `theme::State::Hovered.tint`: lifted toward the text colour; thumbnails take `card_stroke_hover`; a noodle is drawn `wire_width_hover` (3) wide and brighter, with a pointing cursor, within its hit band |
+| Pressed, or the chosen one | `control_fill_pressed`; `accent_pressed`; `danger_fill_pressed` | the same outline | lifted further |
+| With the keyboard | the 2-point focus ring, 2 points outside | a 2-point `accent` outline | the focus ring |
+| Off | the same shape, `text_off` words, and why on hover | the same | |
+| Wrong | | a `danger` outline and the reason below, announced with the field | |
 
 A resting button is told by its fill, so it never reads as a label; #1112's 3:1 outline stays on
-everything that takes a value, where an empty box has nothing else to show it.
-
-Quiet buttons (the top bar, menus, selectable rows) stay frameless at rest by asking for it
-(`frame_when_inactive(false)`, egui's menu style) rather than being the default.
+everything that takes a value, where an empty box has nothing else to show it. egui's own quiet buttons
+(the top bar, selectable rows) stay frameless at rest by asking for it (`frame_when_inactive(false)`).
 
 ## Canvas interaction
 
@@ -225,7 +254,7 @@ Quiet buttons (the top bar, menus, selectable rows) stay frameless at rest by as
 | **Run workflow** in the palette | the same, for the whole workflow (`run.workflow`, mode `workflow`): every generation and technique card, fresh or not, plus everything **Run changed** would run; a fresh action keeps its result. Never starts without the confirmation |
 | Click a card's **Stale ↻** badge (shown when its result no longer matches its inputs) | quote a refresh of that card with whatever upstream is stale or missing (`run.quote`, mode `with_upstream`) and confirm it as above, in a dialog titled **Refresh** |
 | Hover a card's **Can't check** badge (`danger`, shown on the first checked card `canvas.stale` could not hash) | the tooltip says its inputs can't be checked, names the failing upstream card by its title (or the card itself), the error kind and the engine's reason, bounded to 512 bytes with control and bidirectional characters blanked, and how many more results can't be checked. It offers no refresh, since a run would fail the same way; **List stale results** gives the full report |
-| Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. The × beside a running card's status stops that card the same way: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (`text_muted`, why on hover), and in the queue **Stopped before it was sent**, **Not charged**. In a small window the panel keeps inside it: the line wraps and the rows scroll sideways. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Retry** (records it on its card), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). Cards show their own status under them (**Queued**, **Generating 40%**, **Run failed: API key**, with the full error and a hint on hover). Once earlier runs show how long a model usually takes, a running job says so (**Generating 1:40, usually about 2 min**). A failed job has **Show details**, which writes out its error and what the provider or tool said; the same link by a failed card's status opens the queue there. The card's link sits under the status where a badge leaves no room beside it, and is gone below 55% zoom, like the card's other controls |
+| Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. The × beside a running card's status stops that card the same way: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (`text_muted`, why on hover), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held or to be continued) and **Finished**, each row with a small picture of its result or its kind's icon, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Retry** (records it on its card), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). Cards show their own status under them (**Queued**, **Generating 40%**, **Run failed: API key**, with the full error and a hint on hover). Once earlier runs show how long a model usually takes, a running job says so (**Generating 1:40, usually about 2 min**). A failed job has **Show details**, which writes out its error and what the provider or tool said; the same link by a failed card's status opens the queue there. The card's link sits under the status where a badge leaves no room beside it, and is gone below 55% zoom, like the card's other controls |
 | Click **Plugins** (top-right, beside **API keys**) | open the plugins panel (#172); in the browser it says packages last only for the session and can't run there (#823): every installed package with its version, state, licence, signer and grant. Type or **Choose…** a `.ncraft-plugin` file and **Check** it: a dry run shows who signed it (or that nobody did), its licence and the text of its licence and notice files, the IDs it adds and the capabilities and addresses it asks for (and, for an update, what is new), with nothing installed; **Install** or **Update** then imports it disabled. **Grant…** shows what a grant would allow, required capabilities ticked and fixed, optional ones to tick, before **Grant**; a data package says it needs none. **Enable**, **Disable**, **Revoke**, **Roll back to …** (a kept version, while disabled), **Uninstall** (asks to confirm) and **Remove unused versions** each dispatch one `plugins.*` command |
 | `−` / `+` beside a generation card's prompt | step the model's image count (the parameter tagged `generated_image_count`) within its range |
 | Select one generation card | a toolbar above it: the model (opens the model picker), the aspect ratio (the choice tagged `aspect_ratio`, or else one whose options are all `W:H`), and Expand once it has an image |
@@ -892,13 +921,20 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 
 **Floating panels** are built by `floating::panel` and behave the same everywhere:
 
-- **Header** (#1123): one style for every panel, drawn by `floating::panel` rather than egui's
-  title bar (which centres the title): the title on the left as a `Title` (see Type), the close
-  button on the right, a `hairline` divider below.
+- **Header** (#1123): one style for every panel, 44 points high (32 where the panel area is small),
+  drawn by `floating::panel` rather than egui's title bar: the title on the left as a `Title` (see
+  Type), a quiet word beside it where there is one (`.hint("2 running")`), a 28-point close button
+  on the right, a `hairline` divider below.
+- **Footer** (`Panel::show_with_footer`): the panel's main action and what it adds up to, laid out from
+  the right below a divider. It stays while the body scrolls, except in a small panel area, where it
+  ends the body so that the body has room.
+- **Body**: 16 points from the edges (8 in a small panel area). Its scroll bar has its own space, so
+  words never run under it.
 - **Move** by dragging the header (title bar). Dragging inside the body never moves a panel.
 - **Resize** from the right or bottom edge or the bottom-right corner, never larger than the
   panel area. Every panel is pivoted at its top-left corner, so the header and the top-left stay
-  where they are while resizing; the left and top edges are not handles.
+  where they are while resizing; the left and top edges are not handles. The pointer says so; there is
+  no drawn grip.
 - **Dismiss** with the header's close button (AccessKit: "Close window", focusable by Tab) or the
   control that opened it.
 - **Panel area**: the window below the application row, and below an open Search and left of
@@ -925,6 +961,12 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
   cancels. A question whose only action loses work answers Enter with nothing (browser Unsaved
   changes: **Discard and open** takes a click). Clicking the dimmed backdrop cancels too. Screen
   readers see it as a `Dialog` named by its title.
+- `floating::ask` lays a question out, and every question uses it: 440 points wide (`dialog_width`),
+  its title, one or two sentences, what it is about in a quiet box (`floating::facts`: a price, the
+  number of runs), then its `answers`. The main answer is at the far right, Cancel to its left as a
+  `Quiet` button, and an answer that loses something is `apart`, at the far left. Answers are verbs
+  ("Discard and open"), and one that can't be given says why on hover. A question taller than the
+  window scrolls, answers included.
 - A **tool** the person works alongside is a floating panel (`floating::panel`); the fixed Shared
   parameters panel is `floating::pinned`. Escape closes the frontmost of Workflow fields, Batch
   items and Keyboard shortcuts, taken before the canvas reads it, but only when no other Escape owner is active: a
@@ -1113,7 +1155,9 @@ Controls use Tabler outline SVGs through `icons::Icon`, prepared by the pinned C
 catalog and loaded by egui's SVG loader. The loader rasterizes at the requested display pixel
 size on desktop and WebAssembly. It loads only embedded bytes; no network or filesystem access
 is enabled. Source files stay unchanged under `assets/icons/tabler/`, with the MIT license beside
-them and one attribution row per file. See the [choice and comparison](decisions/2026-10-26-tabler-control-icons.md).
+them and one attribution row per file. Icons for the controls that this set lacks are our own
+drawings in `assets/icons/nodecraft/`, on the same 24-unit grid with the same round strokes, so either
+kind can stand in for the other. See the [choice and comparison](decisions/2026-10-26-tabler-control-icons.md).
 
 | Icon variant | SVG | Initial use |
 | --- | --- | --- |
@@ -1141,14 +1185,25 @@ them and one attribution row per file. See the [choice and comparison](decisions
 | `File` | `file.svg` | the top bar's File entry |
 | `Tag` | `tag.svg` | the top bar's Tag filter entry |
 
+Our own, in `assets/icons/nodecraft/`:
+
+| Icon variants | Use |
+| --- | --- |
+| `Text`, `Image`, `Video`, `Audio`, `Mesh`, `Document`, `Style` | data types, in tiles and rows (`Icon::of`) |
+| `Plus`, `Minus`, `Check`, `Up`, `Down`, `Left`, `Right` | steppers, ticks, choices, submenus and headings that fold |
+| `Run`, `Play`, `Pause`, `Stop`, `Retry`, `Clock`, `Expand` | running, playing and waiting |
+| `Copy`, `Download`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent` | actions on a card or a selection |
+| `Fit`, `Map`, `Keyboard`, `Sun`, `Sliders`, `Ratio` | the view, settings and parameters |
+
 Use `Icon::button` for an icon beside action text; it retains the ordinary Button label,
 keyboard behavior and disabled state. For an icon-only control use `Icon::icon_button`, which
 requires an action label and supplies both its screen-reader label and hover tooltip (an empty
 label falls back to the icon's action name). Standalone images also carry an alternative label.
 Buttons keep their existing enabled conditions, commands and action tooltips.
 
-The `icon_size` and `icon_large_size` tokens are 16 and 24 screen points. `icon_stroke` is `"2"`
-in the source SVG's 24-unit coordinates; it is textual because the shared SVG preparation API
+The `icon_size` and `icon_large_size` tokens are 16 and 24 screen points, `icon_rail_size` (18) is for
+toolbars and `icon_small_size` (14) for a mark beside a word. `icon_stroke` is `"2"`
+in the source SVG's 24-unit coordinates and drawn at 1.75; it is textual because the shared SVG preparation API
 substitutes that exact attribute. Both themes share this stroke. The intermediate white mask
 is tinted with the theme's `text` colour at draw time, including inside disabled controls.
 Never add a coloured icon asset or bake a fixed-resolution icon bitmap into a control.
