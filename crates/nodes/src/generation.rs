@@ -56,7 +56,7 @@ pub fn kind_for(output: Modality) -> Option<&'static str> {
 }
 
 /// Original provider role cardinality; wire-to-prompt composition is a separate operation.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct GenerationRole {
     pub role: String,
     pub modality: Modality,
@@ -64,7 +64,7 @@ pub struct GenerationRole {
     pub max: u16,
     pub inline: bool,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct GenerationMode {
     pub id: ModeId,
     pub inputs: Vec<GenerationRole>,
@@ -87,7 +87,7 @@ impl GenerationMode {
         self.params.as_ref().is_none_or(|names| names.iter().any(|n| n == name))
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct GenerationModel {
     pub id: String,
     pub provider: String,
@@ -97,8 +97,18 @@ pub struct GenerationModel {
     /// The base-model family of the styles it trains or takes (#167).
     pub style_family: Option<String>,
 }
+impl GenerationModel {
+    /// A digest of this definition: the same for equal definitions on every machine, and
+    /// different once the model's modes, settings or provider name change behind its id.
+    fn version(&self) -> Result<String, Error> {
+        let bytes = serde_json::to_vec(self).map_err(|_| invalid("the model definition can't be versioned"))?;
+        // 128 bits: it tells versions of one model apart, it is not a security boundary.
+        Ok(blake3::hash(&bytes).to_hex().chars().take(32).collect())
+    }
+}
 struct Definition {
     model: GenerationModel,
+    version: String,
     descriptor: NodeDescriptor,
     contract: NodeContract,
 }
@@ -342,7 +352,8 @@ impl GenerationKind {
             descriptor.validate()?;
             contract.validate(&descriptor)?;
             let model_id = model.id.clone();
-            if definitions.insert(model_id, Definition { model, descriptor, contract }).is_some() {
+            let version = model.version()?;
+            if definitions.insert(model_id, Definition { model, version, descriptor, contract }).is_some() {
                 return Err(bad(output, "duplicate {noun} model"));
             }
         }
@@ -392,6 +403,10 @@ impl GenerationKind {
     /// Every model this kind defines, by id.
     pub fn models(&self) -> impl Iterator<Item = &GenerationModel> {
         self.definitions.values().map(|d| &d.model)
+    }
+    /// The catalog entry model `id` has now, as results record it.
+    pub fn entry(&self, id: &str) -> Option<nodecraft_graph::CatalogEntry> {
+        self.definitions.get(id).map(|d| nodecraft_graph::CatalogEntry { model: d.model.id.clone(), version: d.version.clone() })
     }
     /// Borrow immutable destination layout/contracts without constructing a candidate node.
     pub fn model_descriptor(&self, id: &str) -> Option<&NodeDescriptor> {
@@ -454,6 +469,12 @@ impl NodeKind for GenerationKind {
     }
     fn definition_snapshot(&self) -> Option<[u8; 32]> {
         Some(self.snapshot)
+    }
+    fn catalog_entry(&self, node: &Node) -> Option<nodecraft_graph::CatalogEntry> {
+        match node.params.get(MODEL) {
+            Some(Value::Text(id)) => self.entry(id),
+            _ => None,
+        }
     }
     fn instance<'a>(&'a self, node: &Node) -> Result<Cow<'a, NodeDescriptor>, Error> {
         Self::version(node)?;

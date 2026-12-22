@@ -155,6 +155,7 @@ fn a_result_records_the_settings_its_job_was_submitted_with() {
             provider: "mock".into(),
             instance: None,
             model: "remote".into(),
+            catalog: None,
             params: params.clone(),
             inputs,
             item: None,

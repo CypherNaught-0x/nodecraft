@@ -221,6 +221,11 @@ pub trait NodeKind: Send + Sync {
     fn definition_snapshot(&self) -> Option<[u8; 32]> {
         None
     }
+    /// The catalog entry of the model `node` selects, recorded with each of its jobs. `None` for
+    /// a kind whose model isn't chosen from the catalog.
+    fn catalog_entry(&self, _node: &Node) -> Option<nodecraft_graph::CatalogEntry> {
+        None
+    }
     /// Static palette metadata only. Instance consumers call resolve_instance().
     fn instance<'a>(&'a self, _node: &Node) -> Result<Cow<'a, NodeDescriptor>, Error> {
         Ok(Cow::Borrowed(self.descriptor()))

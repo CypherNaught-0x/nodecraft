@@ -1,5 +1,5 @@
 //! Recorded job settings (#162): what each provider job of a result was submitted with.
-use nodecraft_graph::{Canvas, Change, Changeset, Generation, ItemKey, JobInput, JobSettings, Node, Project};
+use nodecraft_graph::{Canvas, CatalogEntry, Change, Changeset, Generation, ItemKey, JobInput, JobSettings, Node, Project};
 use nodecraft_types::{CanvasId, GenerationId, ItemId, NodeId, ProjectId, Unsigned, Value};
 
 const C: CanvasId = CanvasId::from_bytes([1; 16]);
@@ -19,6 +19,7 @@ fn job(item: Option<u32>) -> JobSettings {
         provider: "mock".into(),
         instance: None,
         model: "remote-v2".into(),
+        catalog: Some(CatalogEntry { model: "mock.remote".into(), version: "0123456789abcdef0123456789abcdef".into() }),
         params: [("seed".into(), Value::Unsigned(Unsigned(42)))].into(),
         inputs: vec![JobInput { role: "prompt".into(), value: Value::Text("a cat".into()) }],
         item,
@@ -86,4 +87,19 @@ fn malformed_settings_are_rejected() {
     assert!(record(with(vec![JobSettings { inputs: vec![input(&"r".repeat(257), Value::Bool(true))], ..job(None) }])).is_err());
     let many = (0..257).map(|_| input("image", Value::Bool(true))).collect();
     assert!(record(with(vec![JobSettings { inputs: many, ..job(None) }])).is_err());
+}
+
+#[test]
+fn the_catalog_entry_is_optional_and_bounded() {
+    // Results recorded before it was kept read as unknown and write back unchanged.
+    let mut raw = serde_json::to_value(job(None)).unwrap();
+    raw.as_object_mut().unwrap().remove("catalog");
+    let old: JobSettings = serde_json::from_value(raw).unwrap();
+    assert_eq!(old.catalog, None);
+    assert!(serde_json::to_value(old).unwrap().get("catalog").is_none());
+    let entry = |model: &str, version: &str| JobSettings { catalog: Some(CatalogEntry { model: model.into(), version: version.into() }), ..job(None) };
+    assert!(record(with(vec![entry("fal.flux", "abc")])).is_ok());
+    for bad in [entry("", "abc"), entry("fal.flux", ""), entry(&"m".repeat(257), "abc"), entry("fal.flux", &"v".repeat(65))] {
+        assert!(record(with(vec![bad])).is_err());
+    }
 }

@@ -338,6 +338,7 @@ mod tests {
             provider: "mock".into(),
             instance: None,
             model: "mock-model".into(),
+            catalog: None,
             params: Default::default(),
             inputs: Vec::new(),
             item: None,

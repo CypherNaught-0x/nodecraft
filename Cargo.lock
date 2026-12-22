@@ -3619,6 +3619,7 @@ dependencies = [
 name = "nodecraft-nodes"
 version = "0.6.0"
 dependencies = [
+ "blake3",
  "nodecraft-comfy",
  "nodecraft-graph",
  "nodecraft-provider-testkit",

@@ -41,7 +41,7 @@ impl Run {
     /// The recipe for `job`'s step, if it is a model call and the step's only job. Call when the
     /// job is queued: its inputs are known then, so the input hash is the one the run would stamp.
     pub fn resume_recipe(&mut self, kinds: &Registry, job: JobId) -> Option<ResumeRecipe> {
-        let JobState { step: node, work, .. } = self.jobs.get(&job)?;
+        let JobState { step: node, work, catalog, .. } = self.jobs.get(&job)?;
         let node = *node;
         // An inlined step isn't on the canvas: its result is only ever its technique node's.
         if self.inner.contains_key(&node) {
@@ -52,6 +52,7 @@ impl Run {
             provider: provider.clone(),
             instance: *instance,
             model: model.clone(),
+            catalog: catalog.clone(),
             params: params.clone(),
             inputs: inputs.iter().map(|input| JobInput { role: input.role.clone(), value: input.value.clone() }).collect(),
             item: None,

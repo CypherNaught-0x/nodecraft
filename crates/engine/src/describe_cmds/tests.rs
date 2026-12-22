@@ -67,6 +67,7 @@ fn describes_the_settings_the_active_result_was_made_with() {
         provider: "mock".into(),
         instance: None,
         model: model.into(),
+        catalog: None,
         params: [("seed".into(), nodecraft_types::Value::Unsigned(nodecraft_types::Unsigned(7)))].into(),
         inputs: Vec::new(),
         item: None,

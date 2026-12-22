@@ -255,6 +255,7 @@ fn a_copied_result_was_billed_nothing() {
         provider: "fal".into(),
         instance: None,
         model: "fal-ai/model".into(),
+        catalog: None,
         params: BTreeMap::new(),
         inputs: Vec::new(),
         item: None,

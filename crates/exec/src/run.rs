@@ -17,7 +17,9 @@
 use crate::planner::{InputSource, MAX_LIST_ITEMS, MAX_PLAN_INPUT_BYTES, MAX_STEP_INPUT_BYTES, RunPlan, Step};
 use crate::scheduler::{self, JobId, Lane, Outcome, RetryPolicy, Start};
 use crate::staleness::{InputHasher, MAX_QUERY_BYTES};
-use nodecraft_graph::{Canvas, Change, Generation, Incomplete, JobInput, JobSettings, MAX_HISTORY, MAX_NODE_BYTES, Missing, MissingItem, Node, SentKey};
+use nodecraft_graph::{
+    Canvas, CatalogEntry, Change, Generation, Incomplete, JobInput, JobSettings, MAX_HISTORY, MAX_NODE_BYTES, Missing, MissingItem, Node, SentKey,
+};
 use nodecraft_nodes::{InputValue, JobSpec, PlanCtx, Registry};
 use nodecraft_types::{BillableUnits, CanvasId, Error, ErrorKind, GenerationId, NodeId, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -142,6 +144,8 @@ struct StepState {
 struct JobState {
     step: NodeId,
     work: JobSpec,
+    /// The catalog entry of a model call's model when the job was made, recorded with its settings.
+    catalog: Option<CatalogEntry>,
     done: bool,
     /// It reported its result (a repeated report is no result let go).
     reported: bool,
@@ -833,6 +837,7 @@ impl Run {
             Ok(lanes) => lanes,
             Err(error) => return (self.fail(node, error.message), Vec::new()),
         };
+        let catalog = kinds.get(&instance.kind).ok().and_then(|kind| kind.catalog_entry(instance));
         let mut progress = Progress::default();
         let mut ids = Vec::with_capacity(jobs.len());
         let reused = self.steps.get(&node).map(|s| reused_keys(&s.step, &job_items)).unwrap_or_default();
@@ -846,6 +851,7 @@ impl Run {
                 id,
                 JobState {
                     step: node,
+                    catalog: if matches!(work, JobSpec::Generate { .. }) { catalog.clone() } else { None },
                     work,
                     done: false,
                     reported: false,
@@ -1284,7 +1290,7 @@ impl Run {
                 let item = items.as_ref().map(|_| u32::try_from(cell).map_err(|_| "a job's item is out of range")).transpose()?;
                 source_versions.append(cell, nodecraft_nodes::timeline::provenance::source_versions(params, inputs, item));
             }
-            if let Some(JobState { work: JobSpec::Generate { provider, instance, model, params, inputs, .. }, billable_units, execution_ms, .. }) =
+            if let Some(JobState { work: JobSpec::Generate { provider, instance, model, params, inputs, .. }, catalog, billable_units, execution_ms, .. }) =
                 self.jobs.get(&job)
             {
                 let item = if items.is_some() { Some(u32::try_from(cell).map_err(|_| "a job's item is out of range")?) } else { None };
@@ -1294,6 +1300,7 @@ impl Run {
                     provider: provider.clone(),
                     instance: *instance,
                     model: model.clone(),
+                    catalog: catalog.clone(),
                     params: params.clone(),
                     inputs,
                     item,

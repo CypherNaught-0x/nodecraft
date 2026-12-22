@@ -52,9 +52,9 @@ pub struct Generation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<ItemTag>,
     /// What each of its provider jobs was asked to do (#162), in job order: the provider,
-    /// model, parameters and inputs it was submitted with. The catalog version of the model is
-    /// not recorded yet, so a model that changes behind the same id can't be told apart. Empty for a result made without a provider, one
-    /// recorded before settings were kept, or one whose settings were too large to keep.
+    /// model, its catalog version, parameters and inputs it was submitted with. Empty for a result
+    /// made without a provider, one recorded before settings were kept, or one whose settings were
+    /// too large to keep.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<JobSettings>,
     /// Content versions used by named parts of a local render (#578). A role is the clip's
@@ -154,6 +154,11 @@ pub struct JobSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<ProviderInstanceId>,
     pub model: String,
+    /// The catalog's entry for the model when the job was made, so a model whose definition
+    /// changes behind the same id can be told apart. Absent on older results, and for a card
+    /// whose model isn't chosen from the catalog (an imported ComfyUI workflow).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<CatalogEntry>,
     #[serde(default)]
     pub params: ParamValues,
     /// The inputs the job was given, in submission order. Media are recorded by reference.
@@ -172,6 +177,20 @@ pub struct JobSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_ms: Option<u64>,
 }
+
+/// Which catalog entry a job's model came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogEntry {
+    /// NodeCraft's id for the model (`fal.flux-dev`), which a card selects.
+    pub model: String,
+    /// A digest of what the catalog said the model takes: its modes, settings and provider name.
+    /// Equal versions mean the same definition; it says nothing about the provider's own changes.
+    pub version: String,
+}
+
+/// The longest [`CatalogEntry::version`].
+pub const MAX_CATALOG_VERSION: usize = 64;
 
 /// One input a provider job was given, in a role such as `prompt` or `image`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
