@@ -163,12 +163,21 @@ $Zip = Join-Path $Dist "nodecraft-$Version-windows-$Arch-portable.zip"
 Remove-Item -Force $Zip -ErrorAction SilentlyContinue
 Compress-Archive -Path $Portable -DestinationPath $Zip
 
-# Smoke-test the CLI when this machine can run it. An ARM64 build made on an x64 runner can't run
-# here; .github/workflows/windows-arm64.yml installs and runs it on ARM64 instead.
+# Start both packaged binaries when this machine can run them. An ARM64 build made on an x64 runner
+# can't run here, so nothing in CI starts that one.
 $HostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($Arch -ne 'arm64' -or $HostArch -eq 'arm64') {
-  Invoke-Native 'nodecraft-cli --version' { & (Join-Path $Stage 'nodecraft-cli.exe') --version }
+  foreach ($Name in 'nodecraft-cli', 'nodecraft') {
+    # Start-Process, because PowerShell doesn't wait for a windowed program such as nodecraft.exe or
+    # read what it prints.
+    $Out = Join-Path $Stage "$Name-version.txt"
+    $Process = Start-Process -FilePath (Join-Path $Portable "$Name.exe") -ArgumentList '--version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $Out
+    $Text = "$(Get-Content -LiteralPath $Out -Raw)".Trim()
+    Write-Output $Text
+    if ($Process.ExitCode -ne 0) { throw "$Name.exe --version exited with $($Process.ExitCode)" }
+    if (-not $Text.Contains("$Name $Version (")) { throw "$Name.exe --version did not report $Name $Version" }
+  }
 } else {
-  Write-Output "skipping nodecraft-cli --version: an $Arch build doesn't run on this $HostArch machine"
+  Write-Output "skipping --version: an $Arch build doesn't run on this $HostArch machine"
 }
 Get-Item $Msi, $Zip | Format-Table Name, Length

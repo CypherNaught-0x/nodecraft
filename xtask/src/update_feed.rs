@@ -30,8 +30,13 @@ const PAYLOADS: &[(&str, &str)] = &[
 
 pub fn key(root: &Path, rest: &[&str]) -> Result<(), String> {
     let [secret] = rest else {
-        return Err("usage: cargo xtask update-key <file for the private key, outside the repository>".into());
+        return Err("usage: cargo xtask update-key <file for the private key, outside the repository> | --check".into());
     };
+    if *secret == "--check" {
+        let public = std::fs::read_to_string(root.join(PUBLIC_KEYS)).map_err(|e| format!("{PUBLIC_KEYS}: {e}"))?;
+        println!("{}", check(&public, &std::env::var(SECRET_ENV).unwrap_or_default())?);
+        return Ok(());
+    }
     let secret = Path::new(secret);
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed).map_err(|e| format!("no randomness for a key: {e}"))?;
@@ -54,7 +59,38 @@ pub fn key(root: &Path, rest: &[&str]) -> Result<(), String> {
     println!("public key {public} added to {PUBLIC_KEYS}; commit it.");
     println!("private key written to {}. Store it as the release secret, then delete the file:", secret.display());
     println!("  gh secret set {SECRET_ENV} --env release < {}", secret.display());
+    println!("Do both before the next release, and take the \"can't install updates yet\" note out of docs/install.md (docs/releasing.md, owner checklist).");
     Ok(())
+}
+
+/// What a release built now can say about updates: the two halves of the key must both be there and
+/// belong together, or both be missing. With only one, the app would claim it can install updates
+/// no release provides, or a release would carry a feed every installed copy refuses.
+fn check(public: &str, secret: &str) -> Result<&'static str, String> {
+    let keys: Vec<&str> = public.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).collect();
+    let secret = secret.trim();
+    match (keys.is_empty(), secret.is_empty()) {
+        (true, true) => Ok("No update key: this release has no update feed, and the app links its release notes instead of installing."),
+        (false, true) => Err(format!(
+            "{PUBLIC_KEYS} has a key but {SECRET_ENV} is not set, so the app would offer to install updates that no release signs. Store the private key in the `release` environment (docs/releasing.md), or remove the public key."
+        )),
+        (true, false) => Err(format!(
+            "{SECRET_ENV} is set but {PUBLIC_KEYS} has no key, so no copy of the app would accept the feed. Commit the public key first (docs/releasing.md)."
+        )),
+        (false, false) => {
+            let public = hex(signing_key(secret)?.verifying_key().as_bytes());
+            if keys.iter().any(|key| key.eq_ignore_ascii_case(&public)) {
+                Ok("The update signing key matches: this release gets a signed update feed.")
+            } else {
+                Err(format!("{SECRET_ENV}'s public key {public} isn't in {PUBLIC_KEYS}, so the app would refuse this release's feed"))
+            }
+        }
+    }
+}
+
+fn signing_key(secret: &str) -> Result<SigningKey, String> {
+    let seed: [u8; 32] = unhex(secret.trim()).and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| format!("{SECRET_ENV} isn't 64 hex digits"))?;
+    Ok(SigningKey::from_bytes(&seed))
 }
 
 pub fn feed(root: &Path, rest: &[&str]) -> Result<(), String> {
@@ -63,14 +99,9 @@ pub fn feed(root: &Path, rest: &[&str]) -> Result<(), String> {
     };
     crate::version::validate(version)?;
     let secret = std::env::var(SECRET_ENV).map_err(|_| format!("{SECRET_ENV} is not set"))?;
-    let seed: [u8; 32] = unhex(secret.trim()).and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| format!("{SECRET_ENV} isn't 64 hex digits"))?;
-    let signing = SigningKey::from_bytes(&seed);
+    let signing = signing_key(&secret)?;
     // A feed the app can't verify would only fail on people's machines: refuse it here.
-    let public = hex(signing.verifying_key().as_bytes());
-    let keys = std::fs::read_to_string(root.join(PUBLIC_KEYS)).map_err(|e| format!("{PUBLIC_KEYS}: {e}"))?;
-    if !keys.lines().map(str::trim).any(|line| line.eq_ignore_ascii_case(&public)) {
-        return Err(format!("{SECRET_ENV}'s public key {public} isn't in {PUBLIC_KEYS}, so the app would refuse this feed"));
-    }
+    check(&std::fs::read_to_string(root.join(PUBLIC_KEYS)).map_err(|e| format!("{PUBLIC_KEYS}: {e}"))?, &secret)?;
     let dir = Path::new(dir);
     let (body, found) = build(dir, version)?;
     std::fs::write(dir.join(FEED_FILE), &body).map_err(|e| format!("{FEED_FILE}: {e}"))?;
@@ -136,6 +167,28 @@ mod tests {
         assert_eq!(unhex("0"), None);
         assert_eq!(unhex("zz"), None);
         assert_eq!(unhex("é0"), None);
+    }
+
+    #[test]
+    fn a_release_needs_both_halves_of_the_key_or_neither() {
+        // The seed the tests above sign with; no real key.
+        let secret = hex(&[7; 32]);
+        let public = hex(SigningKey::from_bytes(&[7; 32]).verifying_key().as_bytes());
+        let comments = "# Only comments.\n\n";
+        let with_key = format!("{comments}{}\n", public.to_uppercase());
+        assert!(check(comments, "").unwrap().starts_with("No update key"));
+        assert!(check(&with_key, &format!("{secret}\n")).unwrap().contains("signed update feed"));
+        for (keys, secret, why) in [
+            (with_key.as_str(), "", "is not set"),
+            (with_key.as_str(), " \n", "is not set"),
+            (comments, secret.as_str(), "has no key"),
+            (with_key.as_str(), &hex(&[8; 32]), "isn't in"),
+            (with_key.as_str(), "not a key", "64 hex digits"),
+        ] {
+            let error = check(keys, secret).unwrap_err();
+            assert!(error.contains(why), "{error}");
+            assert!(secret.trim().is_empty() || !error.contains(secret), "the private key must not be printed");
+        }
     }
 
     #[test]

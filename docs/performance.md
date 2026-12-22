@@ -53,8 +53,9 @@ cross-checkout workspace cache reuse being mistaken for current-source measureme
 three exact release test executables from Cargo JSON, records their content digests, retains copies
 under `local-binaries/`, and invokes only these ignored tests with `--exact --test-threads=1`:
 
-- graph `structural_chain_apply_undo_redo_benchmark` (the migrated existing benchmark);
-- engine `perf152_hot_paths`;
+- graph `changesets::structural_chain_apply_undo_redo_benchmark` in the crate's `it` test binary
+  (the migrated existing benchmark);
+- engine `perf152::perf152_hot_paths` in its `it` test binary;
 - UI `app::perf::regression152::canvas_regression`.
 
 Each build has a 30-minute watchdog; each workload has 15 minutes. Logs are monitored against
@@ -221,14 +222,14 @@ is no dependency-change bypass. Bulky run artifacts stay ignored.
 
 ## CI and investigation
 
-`.github/workflows/performance.yml` offers manual/weekly collection and uploads machine-readable
-and readable artifacts. A manual run may select a previous successful performance workflow run
-ID as its explicit baseline. Malformed/incomplete/incomparable evidence fails the step; a measured
-slowdown is visibly reported but informational on shared hardware. Without a selected baseline,
-the workflow explicitly publishes only collection, no comparison verdict. Actions and Rust 1.99.1 are
-pinned; that toolchain was observed in PR #478's successful hosted Linux correctness job. Updating it
-requires a new comparable performance baseline. Shared GitHub runner CPU models can also change;
-exact environment comparison then refuses rather than equating different hardware.
+`.github/workflows/performance.yml` offers manual/weekly collection and uploads machine-readable and
+readable artifacts. A manual run may select a previous successful performance workflow run ID as its
+explicit baseline. Malformed/incomplete/incomparable evidence fails the step; a measured slowdown is
+visibly reported but informational on shared hardware. Without a selected baseline, the workflow
+explicitly publishes only collection, no comparison verdict. Actions are pinned, and Rust is the
+version in `rust-toolchain.toml`; changing it requires a new comparable performance baseline. Shared
+GitHub runner CPU models can also change; exact environment comparison then refuses rather than
+equating different hardware.
 
 The first hosted performance workflow run (GitHub Actions run 39341922791, source
 `8898cd2254714c7efd1fd0f53554db49810f15df`) completed successfully on 2026-10-19.

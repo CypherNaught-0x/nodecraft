@@ -76,6 +76,35 @@ google-gemini-images = ["google-cloud"]
 # Gemini chat on Google Cloud Vertex AI (#1151): `generateContent` through rig-core's Gemini wire
 # over our own transport, signed in with the same service account.
 google-gemini-llm = ["llm", "google-cloud"]
+# Every optional adapter above: what the engine builds, and what CI checks, tests and lints. A new
+# adapter's feature goes in this list; an xtask test fails while one is missing.
+all-adapters = [
+    "openai-audio",
+    "openai-images",
+    "replicate",
+    "runway",
+    "seedream",
+    "bfl",
+    "gemini-images",
+    "gemini-llm",
+    "huggingface",
+    "gemini-video",
+    "google-veo",
+    "google-tts",
+    "google-gemini-images",
+    "google-gemini-llm",
+    "seedance",
+    "fal",
+    "tripo",
+    "meshy",
+    "higgsfield",
+    "kling",
+    "elevenlabs",
+    "deepgram",
+    "stability",
+    "magnific",
+    "comfy-cloud",
+]
 # Opt-in deterministic testing tools; never enabled by adapter defaults.
 testkit = ["dep:blake3"]
 
