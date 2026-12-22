@@ -32,6 +32,8 @@ nodecraft-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
+# The desktop log (rec-6) is the logger behind the `log` macros every crate uses.
+log.workspace = true
 nodecraft-media = { workspace = true, features = ["pdf"] }
 # Action nodes run their operations locally (#410).
 nodecraft-actions.workspace = true
@@ -69,6 +71,7 @@ nodecraft-provider-testkit = { workspace = true }
 nodecraft-providers = { workspace = true, features = ["all-adapters"] }
 nodecraft-format = { workspace = true, features = ["validation-metrics"] }
 tempfile = { workspace = true }
+proptest.workspace = true
 # Read back what an edit sends base64-encoded (#1060); the version providers pins.
 base64 = "=0.22.1"
 futures = { workspace = true, features = ["executor"] }
@@ -89,6 +92,11 @@ path = "tests/it.rs"
 [[test]]
 name = "browser_plugins_wasm"
 path = "tests/browser_plugins_wasm.rs"
+
+# Installs the process's logger and panic hook (rec-6).
+[[test]]
+name = "desktop_log"
+path = "tests/desktop_log.rs"
 
 [[test]]
 name = "panic_hunt"

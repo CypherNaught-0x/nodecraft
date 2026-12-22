@@ -299,6 +299,8 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "providers.settings_get",
         "providers.settings_set",
         "app.check_updates",
+        "app.diagnostics",
+        "app.open_log_folder",
         "app.update_status",
         "automation.mcp_server_set",
         "automation.mcp_server_status",
