@@ -411,7 +411,7 @@ fn recovery_modal_owns_file_shortcuts_and_cannot_launch_a_picker() {
     let calls = stub(&mut app, vec![]);
     let mut h = harness(app);
     settle(&mut h);
-    h.get_by_label("Recover unsaved work?");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Recover unsaved work?");
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
     settle(&mut h);
     assert_eq!(calls.get(), 0);

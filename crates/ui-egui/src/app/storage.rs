@@ -264,6 +264,9 @@ impl NodeCraftApp {
     pub(super) fn close_storage(&mut self) {
         // A keep-aside still running is stopped first (#1053); the journal stays as it was.
         self.stop_keep_aside();
+        // Nothing else reaches the session any more: closing its journal is this window's to do,
+        // and the copy a question was about stays to be offered next time.
+        self.session.hold_for_recovery(false);
         // Quitting waits for a save still writing; until it publishes, the project is unsaved.
         // An open or a recovery is cancelled instead (#367): waiting would hold the closing
         // window for the whole read with no way to stop it, the open project stays as it was,

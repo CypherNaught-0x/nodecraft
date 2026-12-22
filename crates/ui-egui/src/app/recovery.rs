@@ -1,16 +1,29 @@
 //! Offering unsaved work back after an unclean exit (#408). At startup a journal holding work
-//! is kept aside (`keep_aside`, off the UI thread, #1053); here the person decides: **Recover** adopts the
-//! replayed project at the file its session had open (restored in the background and
-//! checkpointed, unsaved; a failure or cancellation asks again, #367), **Start
-//! from last save** opens that file as last saved in the background (#367), then drops only the
-//! selected copy, and only once the open has succeeded. Nothing is lost silently: the
-//! kept copy stays on disk until the recovered work is saved (so quitting first, or crashing
-//! again, offers it again next time), a damaged journal offers what could be replayed and says
-//! so, and one that can't be read is left where it is, with its name.
+//! is kept aside (`keep_aside`, off the UI thread, #1053); here the person decides, seeing when
+//! each version was last written. **Recover** adopts the replayed project, unsaved, restored in
+//! the background and checkpointed (a failure or cancellation asks again, #367): at the file its
+//! session had open while that file is still what the work was made from, and untitled when
+//! something has changed it since, so a save can't put older work over newer. **Start from last
+//! save** opens that file as last saved in the background (#367), then drops only the selected
+//! copy, and only once the open has succeeded; for work that was never saved it is **Discard
+//! these changes**. Nothing is lost silently: the kept copy stays on disk until the recovered
+//! work is saved (so quitting first, or crashing again, offers it again next time), and then
+//! goes together with the copies that work was itself recovered from (`origin`). A damaged
+//! journal offers what could be replayed and says so, and one that can't be read is left where
+//! it is, with its name, and not tried again by this version.
+//!
+//! While the question is open the session is held ([`Session::hold_for_recovery`]): nothing else
+//! may change the document its answer could replace.
+//!
+//! [`Session::hold_for_recovery`]: nodecraft_engine::Session::hold_for_recovery
 use super::{NodeCraftApp, NoticeKind, storage};
 use crate::theme::Tokens;
-use nodecraft_format::{Snapshot, StorageLocation};
+use nodecraft_format::{FileBaseline, FileChange, Snapshot, StorageLocation, asset_source::TransferCancel};
+use nodecraft_types::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+pub(super) mod origin;
 
 /// What a kept journal held.
 pub struct Found {
@@ -22,6 +35,35 @@ pub struct Found {
     pub damaged: bool,
 }
 
+/// The project file recovered work belongs to, as it is now.
+struct SavedFile {
+    /// Compared with the file the work was made from.
+    change: FileChange,
+    written: Option<SystemTime>,
+    /// Its metadata when it was compared, to notice a change between the question and the answer.
+    seen: FileBaseline,
+    /// What the work's session last read or saved there, where it recorded that.
+    baseline: Option<FileBaseline>,
+}
+impl SavedFile {
+    /// Reads the file only when its metadata differs from what the session recorded, so this runs
+    /// where the replay does. A check that can't finish counts as a change: the work is then
+    /// recovered untitled, which replaces nothing.
+    fn look(file: &Path, recorded: Option<FileBaseline>, worked: Option<SystemTime>, earlier: bool, cancel: &TransferCancel) -> Self {
+        let seen = FileBaseline::of_metadata(file);
+        let written = super::when::written(file);
+        let change = match &recorded {
+            Some(baseline) => baseline.check(file, cancel).unwrap_or(FileChange::Changed),
+            None if seen.check_metadata(file) == FileChange::Missing => FileChange::Missing,
+            // A copy from before baselines were recorded: the dates are all there is, and one of
+            // the last session's own can only be older than its work if nothing else wrote it.
+            None if !earlier && matches!((written, worked), (Some(file), Some(work)) if file <= work) => FileChange::Unchanged,
+            None => FileChange::Changed,
+        };
+        Self { change, written, seen, baseline: recorded }
+    }
+}
+
 /// The question put to the person at startup.
 pub struct RecoveryOffer {
     /// The kept copy of the journal.
@@ -30,6 +72,16 @@ pub struct RecoveryOffer {
     pub location: Option<PathBuf>,
     /// What it held, or why it can't be replayed.
     pub found: Result<Found, String>,
+    /// The replay proved the copy can't be read, rather than failing to try.
+    unreadable: bool,
+    /// When its last edit was recorded.
+    worked: Option<SystemTime>,
+    /// Kept by a launch before this one, not the session that ended last.
+    earlier: bool,
+    /// The file at `location`; none for a project never saved.
+    saved: Option<SavedFile>,
+    /// Older copies whose work this one holds.
+    from: Vec<origin::KeptCopy>,
     /// The live document over which this question was attached.
     offered_over: Option<nodecraft_engine::session::DocumentLineage>,
 }
@@ -38,34 +90,48 @@ impl RecoveryOffer {
     /// Reads and replays the kept journal at `kept`.
     pub fn read(kept: PathBuf) -> Self {
         let replayed = storage::replay_kept(&kept);
-        Self::from_replay(kept, replayed)
+        Self::from_replay(kept, replayed, false, &TransferCancel::default())
     }
 
     /// The question about `kept`, from a replay already made of the same bytes (#1053: the
     /// startup keep-aside replays the live journal to decide whether to keep it, and the copy
     /// it keeps is byte for byte that journal, so it isn't replayed again).
-    pub(super) fn from_replay(kept: PathBuf, replayed: Result<nodecraft_format::journal::Recovered, nodecraft_types::Error>) -> Self {
+    pub(super) fn from_replay(
+        kept: PathBuf,
+        replayed: Result<nodecraft_format::journal::Recovered, nodecraft_types::Error>,
+        earlier: bool,
+        cancel: &TransferCancel,
+    ) -> Self {
+        let unreadable = replayed.as_ref().is_err_and(unreadable);
         let found = replayed.map_err(|error| error.message).map(|recovered| Found {
             title: recovered.snapshot.project.title().to_owned(),
             changes: recovered.applied,
             damaged: recovered.damage.is_some() || recovered.truncated_tail,
             snapshot: recovered.snapshot,
         });
-        Self { location: storage::recorded_location(&kept), kept, found, offered_over: None }
+        let location = storage::recorded_location(&kept);
+        let worked = super::when::written(&kept);
+        let origin::Origin { file, baseline, from } = origin::recorded(&kept);
+        let saved = location.as_ref().map(|location| {
+            let recorded = baseline.filter(|_| file.as_ref() == Some(location));
+            SavedFile::look(location, recorded, worked, earlier, cancel)
+        });
+        Self { kept, location, found, unreadable, worked, earlier, saved, from, offered_over: None }
     }
 
     /// The question about an earlier copy that still replays (work recovered and never saved),
     /// newest slot first, stopping at `cancel` (#1053: off the UI thread, so a long run of
-    /// damaged copies never holds the window). Each replay copies its checkpoint into the
+    /// damaged copies never holds the window). A copy that proves unreadable is marked, so the
+    /// next launch doesn't try it again. Each replay copies its checkpoint into the
     /// private workspace, so each is charged against `probe` first (#367), as the live
     /// journal's is. `Err` when cancelled, or when a copy's replay wouldn't fit: the scan stops
     /// there, and the copies stay to be offered another time.
     pub(super) fn earlier(
         recovery: &Path,
-        cancel: &nodecraft_format::asset_source::TransferCancel,
+        cancel: &TransferCancel,
         probe: &dyn Fn() -> nodecraft_format::space::SpaceProbe,
     ) -> Result<Option<Self>, nodecraft_types::Error> {
-        let mut copies = storage::kept_journals(recovery);
+        let mut copies = origin::offerable(recovery);
         while let Some(candidate) = copies.pop() {
             cancel.check()?;
             if let Ok(bytes) = std::fs::metadata(&candidate).map(|metadata| metadata.len())
@@ -74,13 +140,11 @@ impl RecoveryOffer {
                 nodecraft_format::space::SpaceInventory::replay_journal(bytes)?.check(&probe())?;
             }
             let replayed = storage::replay_kept_with(&candidate, cancel);
-            if let Err(error) = &replayed
-                && nodecraft_format::asset_source::TransferCancel::is_cancellation(error)
-            {
-                return Err(error.clone());
-            }
-            if replayed.is_ok() {
-                return Ok(Some(Self::from_replay(candidate, replayed)));
+            match &replayed {
+                Ok(_) => return Ok(Some(Self::from_replay(candidate, replayed, true, cancel))),
+                Err(error) if TransferCancel::is_cancellation(error) => return Err(error.clone()),
+                Err(error) if unreadable(error) => origin::mark_unreadable(&candidate),
+                Err(_) => {}
             }
         }
         Ok(None)
@@ -90,46 +154,75 @@ impl RecoveryOffer {
     /// aside), or else an earlier copy that still replays (work recovered and never
     /// saved). Copies that can't be replayed were shown once and are left for the person.
     pub fn at_startup(recovery: &Path, kept: Option<PathBuf>) -> Option<Self> {
-        let mut copies = storage::kept_journals(recovery);
-        let offer = match kept {
-            Some(kept) => {
-                copies.retain(|copy| *copy != kept);
-                Self::read(kept)
-            }
-            None => loop {
-                let candidate = copies.pop()?;
-                let offer = Self::read(candidate);
-                if offer.found.is_ok() {
-                    break offer;
-                }
-            },
-        };
-        Some(offer)
+        match kept {
+            Some(kept) => Some(Self::read(kept)),
+            None => Self::earlier(recovery, &TransferCancel::default(), &nodecraft_format::space::SpaceProbe::default).ok().flatten(),
+        }
+    }
+
+    /// Where Recover puts the work: at its file, with what a save compares that file with, or
+    /// nowhere (untitled) when it never had one or something has changed the file since.
+    fn origin(&self) -> Option<(StorageLocation, Option<FileBaseline>)> {
+        let (location, saved) = (self.location.as_ref()?, self.saved.as_ref()?);
+        if saved.change == FileChange::Changed || saved.seen.check_metadata(location) == FileChange::Changed {
+            return None;
+        }
+        let baseline = saved.baseline.clone().unwrap_or_else(|| saved.seen.clone());
+        Some((StorageLocation::Path(location.clone()), Some(baseline)))
+    }
+
+    fn file_name(&self) -> Option<String> {
+        self.location.as_ref()?.file_name().map(|name| name.to_string_lossy().into_owned())
     }
 
     fn kept_name(&self) -> String {
         self.kept.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     }
 
-    /// Resolve only the copy explicitly offered. Other snapshots are not proven ancestors.
+    /// Resolve only the copy explicitly offered: discarding it says nothing about the others.
     fn remove_selected(&self) -> std::io::Result<()> {
-        match std::fs::remove_file(&self.kept) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-        if let Err(error) = std::fs::remove_file(storage::location_file(&self.kept))
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            log::warn!("recovery: a removed copy's location record couldn't be removed: {error}");
+        remove_copy(&self.kept)
+    }
+
+    /// The copy and the older ones its work was recovered from, now that work is saved. Other
+    /// snapshots are not proven ancestors and stay.
+    fn remove_saved(&self) -> std::io::Result<()> {
+        remove_copy(&self.kept)?;
+        for ancestor in self.from.iter().filter_map(|copy| copy.find(&self.kept)) {
+            log::info!("recovery: {} holds nothing the saved work doesn't", ancestor.display());
+            remove_copy(&ancestor)?;
         }
         Ok(())
     }
+}
+
+/// Whether a failed replay proves the copy itself can't be read, by this version at least.
+/// Everything else (a cancel, a full drive, a file that can't be opened) may go better next time.
+fn unreadable(error: &nodecraft_types::Error) -> bool {
+    matches!(error.kind, ErrorKind::InvalidInput | ErrorKind::Unsupported)
+}
+
+fn remove_copy(kept: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(kept) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    for record in origin::records(kept) {
+        if let Err(error) = std::fs::remove_file(record)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("recovery: a removed copy's record couldn't be removed: {error}");
+        }
+    }
+    Ok(())
 }
 
 /// A recovered copy is released only by an actual save of this adopted document.
 pub(super) struct RecoveredWork {
     offer: RecoveryOffer,
     lineage: nodecraft_engine::session::DocumentLineage,
+    /// The offered copy and those it came from: what this session's journal now holds too.
+    from: Vec<origin::KeptCopy>,
 }
 
 /// The person's choice.
@@ -138,6 +231,8 @@ enum Choice {
     StartFromLastSave,
     /// Close the notice about a journal that can't be replayed; the file stays.
     Keep,
+    /// Delete a copy that can't be replayed.
+    Delete,
 }
 
 fn flag(value: &serde_json::Value, key: &str) -> bool {
@@ -154,17 +249,79 @@ fn quoted(title: &str) -> String {
     if short.chars().count() < title.chars().count() { format!("“{short}…”") } else { format!("“{short}”") }
 }
 
+/// The question's text and answers for work that replayed; the answer clicked, if any.
+fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Tokens) -> Option<Choice> {
+    let file = offer.file_name();
+    let title = file.clone().unwrap_or_else(|| quoted(&found.title));
+    let what = match found.changes {
+        0 => format!("Unsaved work on {title} can be recovered."),
+        1 => format!("1 unsaved change to {title} can be recovered."),
+        n => format!("{n} unsaved changes to {title} can be recovered."),
+    };
+    let since = if offer.earlier { "An older recovery copy is still here." } else { "NodeCraft ended with unsaved work last time." };
+    ui.label(format!("{since} {what}"));
+    if found.damaged {
+        ui.label(
+            egui::RichText::new("Recovery stopped at an incomplete or damaged record. Only complete changes before that point are included.").color(t.danger),
+        );
+    }
+    let date = |at: Option<SystemTime>| at.and_then(super::when::date).unwrap_or_else(|| "at an unknown time".to_owned());
+    let change = offer.saved.as_ref().map(|saved| saved.change);
+    ui.add_space(t.control_gap);
+    ui.label(format!("Unsaved work: last changed {}", date(offer.worked)));
+    match (&file, &offer.saved) {
+        (Some(file), Some(saved)) => match saved.change {
+            FileChange::Unchanged => {
+                ui.label(format!("{file}: last saved {}", date(saved.written)));
+            }
+            FileChange::Changed => {
+                ui.label(
+                    egui::RichText::new(format!("{file}: last saved {}, and it isn't the version this work was made from", date(saved.written)))
+                        .color(t.danger),
+                );
+            }
+            FileChange::Missing => {
+                ui.label(egui::RichText::new(format!("{file}: no longer where it was saved")).color(t.danger));
+            }
+        },
+        _ => {
+            ui.label("Saved version: none, this project was never saved to a file");
+        }
+    }
+    ui.add_space(t.control_gap);
+    let last_save = file.is_some();
+    let explain = match (&file, change) {
+        (Some(file), Some(FileChange::Changed)) => format!(
+            "Recover opens the unsaved work as an untitled project, so saving it can't replace {file}. Start from last save opens {file} and discards the unsaved work."
+        ),
+        (Some(file), _) => {
+            format!("Recover opens the unsaved work as {file}, unsaved. Start from last save opens {file} as last saved and discards the unsaved work.")
+        }
+        (None, _) => {
+            "Recover opens that work as an untitled, unsaved project. Discard these changes deletes them for good: there is no saved version to go back to."
+                .to_owned()
+        }
+    };
+    ui.label(egui::RichText::new(explain).color(t.text_muted));
+    ui.add_space(t.control_gap);
+    let mut choice = None;
+    ui.horizontal(|ui| {
+        if ui.add(crate::floating::primary_button("Recover", t)).clicked() {
+            choice = Some(Choice::Recover);
+        }
+        if ui.button(if last_save { "Start from last save" } else { "Discard these changes" }).clicked() {
+            choice = Some(Choice::StartFromLastSave);
+        }
+    });
+    choice
+}
+
 impl NodeCraftApp {
     /// At startup, with storage over `journal`: asks about unsaved work (`kept`, this launch's
     /// copy of it, or work recovered earlier and never saved) and records the open file.
     pub(super) fn attach_recovery(&mut self, journal: PathBuf, kept: Option<PathBuf>) {
-        if self.session.file_status().available {
-            self.recovery = RecoveryOffer::at_startup(&journal, kept);
-            if let Some(offer) = &mut self.recovery {
-                offer.offered_over = Some(self.session.document_lineage());
-            }
-            self.recovery_journal = Some(journal);
-        }
+        let offer = RecoveryOffer::at_startup(&journal, kept);
+        self.attach_recovery_offer(journal, offer);
     }
 
     /// [`Self::attach_recovery`] with the question the startup keep-aside already worked out
@@ -176,6 +333,21 @@ impl NodeCraftApp {
                 offer.offered_over = Some(self.session.document_lineage());
             }
             self.recovery_journal = Some(journal);
+            self.hold_while_asking();
+        }
+    }
+
+    /// Holds the session exactly while the question waits for its answer, so no other surface
+    /// (the control channel, MCP, an agent) changes, runs, saves or replaces the document behind it.
+    pub(super) fn hold_while_asking(&mut self) {
+        self.session.hold_for_recovery(self.recovery.is_some());
+    }
+
+    /// Asks again about `offer`, whose answer didn't work out.
+    fn ask_again(&mut self, offer: RecoveryOffer) {
+        if self.recovery.is_none() {
+            self.recovery = Some(offer);
+            self.hold_while_asking();
         }
     }
 
@@ -185,57 +357,51 @@ impl NodeCraftApp {
         let Some(offer) = &self.recovery else {
             return;
         };
+        // Whatever the host did to the session since, the question still holds it.
+        self.session.hold_for_recovery(true);
         // A background open (at startup, say) owns the window until it settles; its progress
         // window takes the input meanwhile, and the question is asked once it has finished.
         if self.session.file_status().operation.is_some() {
             return;
         }
-        let mut choice = None;
-        egui::Modal::new(egui::Id::new("recovery_offer")).show(ctx, |ui| {
-            ui.set_max_width(t.dialog_width);
-            ui.heading("Recover unsaved work?");
+        let id = egui::Id::new("nodecraft.recovery");
+        // Enter recovers, which loses nothing; nothing here is Escape's to cancel, and it doesn't
+        // reach the canvas either.
+        let keys = crate::floating::answer_keys(ctx, id, None, crate::floating::Keys::EnterAndEscape);
+        let mut choice = keys.enter.then_some(if offer.found.is_ok() { Choice::Recover } else { Choice::Keep });
+        let mut reveal = false;
+        const TITLE: &str = "Recover unsaved work?";
+        crate::floating::question(ctx, id, TITLE, t).show(ctx, |ui| {
+            ui.set_max_width(crate::floating::question_width(ctx, t));
+            ui.heading(TITLE);
             match &offer.found {
                 Ok(found) => {
-                    let file = offer.location.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-                    let title = file.clone().unwrap_or_else(|| quoted(&found.title));
-                    let what = match found.changes {
-                        0 => format!("Unsaved work on {title} can be recovered."),
-                        1 => format!("1 unsaved change to {title} can be recovered."),
-                        n => format!("{n} unsaved changes to {title} can be recovered."),
+                    choice = offer_found(ui, offer, found, t).or(choice.take());
+                }
+                Err(why) => {
+                    ui.label(format!("NodeCraft ended with unsaved work last time, but its record of that work can't be replayed ({why})."));
+                    let what_next = if offer.unreadable {
+                        "Continue leaves it there; NodeCraft doesn't ask about it again, but tries it once more after an update. Delete removes it for good."
+                    } else {
+                        "Continue leaves it there, and NodeCraft tries it again next time."
                     };
-                    ui.label(format!("NodeCraft didn't close cleanly last time. {what}"));
-                    if found.damaged {
-                        ui.label(egui::RichText::new("Recovery stopped at an incomplete or damaged record. Only complete changes before that point are included.").color(t.danger));
-                    }
-                    let explain = match &file {
-                        Some(file) => format!("Recover opens that work unsaved, as {file}. Start from last save opens {file} as last saved and discards it."),
-                        None => "Recover opens that work as an untitled, unsaved project. Start from last save discards it.".to_owned(),
-                    };
-                    ui.label(egui::RichText::new(explain).color(t.text_muted));
+                    ui.label(egui::RichText::new(format!("It was kept as {} in the recovery folder. {what_next}", offer.kept_name())).color(t.text_muted));
+                    ui.add_space(t.control_gap);
                     ui.horizontal(|ui| {
-                        if ui.button("Recover").clicked() {
-                            choice = Some(Choice::Recover);
+                        if ui.add(crate::floating::primary_button("Continue", t)).clicked() {
+                            choice = Some(Choice::Keep);
                         }
-                        if ui.button("Start from last save").clicked() {
-                            choice = Some(Choice::StartFromLastSave);
+                        reveal = ui.button("Show in folder").clicked();
+                        if offer.unreadable && ui.button("Delete").clicked() {
+                            choice = Some(Choice::Delete);
                         }
                     });
                 }
-                Err(why) => {
-                    ui.label(format!("NodeCraft didn't close cleanly last time, but its record of unsaved work can't be replayed ({why})."));
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "It was kept as {} in the recovery folder, beside NodeCraft's settings, and won't be offered again. Delete it once you no longer need it.",
-                            offer.kept_name()
-                        ))
-                        .color(t.text_muted),
-                    );
-                    if ui.button("Continue").clicked() {
-                        choice = Some(Choice::Keep);
-                    }
-                }
             }
         });
+        if reveal && let Err(error) = super::reveal::in_folder(&offer.kept) {
+            self.notice = self.notices.error(format!("The recovery folder couldn't be opened ({error})."));
+        }
         if let Some(choice) = choice {
             self.decide_recovery(choice);
         }
@@ -257,10 +423,12 @@ impl NodeCraftApp {
         let Some(offer) = self.recovery.take() else {
             return;
         };
+        // The answer itself may change the document now.
+        self.hold_while_asking();
         let name = offer.kept_name();
         let replaced_unsaved =
             offer.offered_over.as_ref().is_some_and(|lineage| !self.session.is_current_document(lineage)) && self.session.file_status().dirty;
-        if matches!(choice, Choice::Recover | Choice::StartFromLastSave) && (self.session.can_undo() || self.session.can_redo() || replaced_unsaved) {
+        if matches!(choice, Choice::Recover | Choice::StartFromLastSave) && (!self.session.untouched() || replaced_unsaved) {
             self.notice =
                 Some(format!("The current project has unsaved work. The recovery copy was kept as {name}; save the current work before recovering it."));
             return;
@@ -269,8 +437,7 @@ impl NodeCraftApp {
         match (choice, &offer.found) {
             // Restored on the save runner (#367): the media copies and the checkpoint never hold
             // the window. The copy stays until the recovered work is saved (`track_recovery`).
-            (Choice::Recover, Ok(found)) => match self.session.recover_in_background(found.snapshot.clone(), offer.location.clone().map(StorageLocation::Path))
-            {
+            (Choice::Recover, Ok(found)) => match self.session.recover_from(found.snapshot.clone(), offer.origin()) {
                 Ok(result) if flag(&result, "recovering") => self.recovering(offer),
                 Ok(result) if flag(&result, "recovered") => self.recovered_work(offer),
                 Ok(_) => self.recovery_not_restored(offer, &super::file_dialogs::OpenFailed::Unconfirmed, true),
@@ -281,8 +448,17 @@ impl NodeCraftApp {
                 Some(file) => self.start_background_open(file, true, super::file_dialogs::AfterOpen::LastSave(Box::new(offer))),
                 None => self.started_from_last_save(&offer),
             },
+            (Choice::Delete, _) => {
+                self.notice = match offer.remove_selected() {
+                    Ok(()) => self.notices.success(format!("Deleted {name}.")),
+                    Err(error) => self.notices.error(format!("{name} couldn't be deleted ({error}); it remains in the recovery folder.")),
+                };
+            }
             (Choice::Recover | Choice::Keep, _) => {
                 log::warn!("recovery: kept {name}, which can't be replayed");
+                if offer.unreadable {
+                    origin::mark_unreadable(&offer.kept);
+                }
             }
         }
     }
@@ -297,14 +473,18 @@ impl NodeCraftApp {
         };
         log::info!("recovery: recovered {changes} changes from {name}");
         self.after_document_replaced();
-        let title = offer.location.as_ref().and_then(|p| p.file_name()).map_or(title, |n| n.to_string_lossy().into_owned());
-        self.notice = self.notices.success(if offer.location.is_some() {
-            format!("Recovered {title}. Save to keep it; until then a copy stays in the recovery folder.")
-        } else {
-            format!("Recovered {title} as an untitled project. Until it's saved, a copy stays in the recovery folder.")
+        let title = offer.file_name().unwrap_or(title);
+        let at_file = self.session.file_status().location.is_some();
+        self.notice = self.notices.success(match (at_file, offer.location.is_some()) {
+            (true, _) => format!("Recovered {title}. Save to keep it; until then a copy stays in the recovery folder."),
+            (false, true) => format!(
+                "Recovered the unsaved work on {title} as an untitled project, so saving it can't replace the newer {title}. Until it's saved, a copy stays in the recovery folder."
+            ),
+            (false, false) => format!("Recovered {title} as an untitled project. Until it's saved, a copy stays in the recovery folder."),
         });
         // Kept until the recovered work is saved (`track_recovery`).
-        self.recovered = Some(RecoveredWork { offer, lineage: self.session.document_lineage() });
+        let from = origin::KeptCopy::of(&offer.kept).into_iter().chain(offer.from.iter().cloned()).take(storage::MAX_KEPT as usize).collect();
+        self.recovered = Some(RecoveredWork { offer, lineage: self.session.document_lineage(), from });
     }
 
     /// "Recover" didn't restore the work (it failed, was cancelled, or ended without an
@@ -320,8 +500,8 @@ impl NodeCraftApp {
             failed => (NoticeKind::Error, format!("That work couldn't be recovered: {}. It was kept as {name} in the recovery folder.", failed.clause())),
         };
         self.notify(kind, text);
-        if same_session && self.recovery.is_none() {
-            self.recovery = Some(offer);
+        if same_session {
+            self.ask_again(offer);
         }
     }
 
@@ -352,8 +532,8 @@ impl NodeCraftApp {
             }
         };
         self.notify(kind, text);
-        if same_session && self.recovery.is_none() {
-            self.recovery = Some(offer);
+        if same_session {
+            self.ask_again(offer);
         }
     }
 
@@ -364,37 +544,43 @@ impl NodeCraftApp {
         self.recovery.is_some() || self.last_save_opening() || self.keeping_aside()
     }
 
-    /// Every frame: keeps the record of which file this session has open beside its journal
-    /// (so a crash recovers to it), and once recovered work is saved, drops its kept copy.
+    /// Every frame: keeps the record of which file this session has open, what that file held, and
+    /// which kept copies its work came from beside its journal (so a crash recovers to it), and
+    /// once recovered work is saved, drops the copies it holds.
     pub(super) fn track_recovery(&mut self) {
-        let Some(journal) = &self.recovery_journal else {
+        if self.recovery_journal.is_none() {
             return;
-        };
+        }
+        if let Some(recovered) = &self.recovered {
+            if !self.session.is_current_document(&recovered.lineage) {
+                // A replacement is not a save of the work promised protection by this copy.
+                self.recovered = None;
+            } else if self.session.has_saved_document(&recovered.lineage)
+                && let Some(recovered) = self.recovered.take()
+                && let Err(error) = recovered.offer.remove_saved()
+            {
+                let name = recovered.offer.kept_name();
+                log::warn!("recovery: saved work's safety copy couldn't be removed: {error}");
+                self.notice = self.notices.warning(format!("The work was saved, but a recovery copy remains beside {name} in the recovery folder."));
+            }
+        }
         let status = self.session.file_status();
-        let location = match &status.location {
-            Some(StorageLocation::Path(path)) => Some(path.clone()),
+        let file = match status.location {
+            Some(StorageLocation::Path(path)) => Some(path),
             _ => None,
         };
-        if self.recorded_location.as_ref() != Some(&location) {
-            if let Err(error) = storage::record_location(journal, location.as_deref()) {
-                log::warn!("recovery: the open project file wasn't recorded: {error}");
-            }
-            self.recorded_location = Some(location);
-        }
-        let Some(recovered) = &self.recovered else {
+        let baseline = self.session.file_baseline();
+        let from = self.recovered.as_ref().map(|recovered| recovered.from.as_slice()).unwrap_or_default();
+        if self.recorded_origin.as_ref().is_some_and(|recorded| recorded.file == file && recorded.baseline.as_ref() == baseline && recorded.from == from) {
             return;
-        };
-        if !self.session.is_current_document(&recovered.lineage) {
-            // A replacement is not a save of the work promised protection by this copy.
-            self.recovered = None;
-        } else if self.session.has_saved_document(&recovered.lineage)
-            && let Some(recovered) = self.recovered.take()
-            && let Err(error) = recovered.offer.remove_selected()
-        {
-            let name = recovered.offer.kept_name();
-            log::warn!("recovery: saved work's safety copy couldn't be removed: {error}");
-            self.notice = self.notices.warning(format!("The work was saved, but its recovery copy remains as {name}."));
         }
+        let origin = origin::Origin { file, baseline: baseline.cloned(), from: from.to_vec() };
+        if let Some(journal) = &self.recovery_journal
+            && let Err(error) = storage::record_location(journal, origin.file.as_deref()).and_then(|()| origin::record(journal, &origin))
+        {
+            log::warn!("recovery: the open project file wasn't recorded: {error}");
+        }
+        self.recorded_origin = Some(origin);
     }
 
     /// The document was replaced wholesale: show its first canvas, with nothing selected. (At

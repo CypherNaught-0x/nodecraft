@@ -369,9 +369,13 @@ impl NodeCraftApp {
         self.start_background_open(path, true, AfterOpen::Startup);
     }
     pub(super) fn start_background_open(&mut self, path: PathBuf, discard: bool, after: AfterOpen) {
+        // The window's own open goes ahead while the recovery question waits (the project named at
+        // startup does); once it runs, the session refuses everything else itself.
+        self.session.hold_for_recovery(false);
         let result = admitted(&path, false).and_then(|location| {
             self.session.dispatch("file.open", &json!({"location":location,"discard_dirty":discard,"background":true})).map_err(|e| e.message)
         });
+        self.hold_while_asking();
         let flag = |value: &serde_json::Value, key: &str| value.get(key).and_then(serde_json::Value::as_bool) == Some(true);
         match result {
             Ok(result) if flag(&result, "opening") => {
@@ -535,10 +539,6 @@ impl NodeCraftApp {
                 // An open another surface started in the background: show its project too.
                 Ok(_) if opened => self.after_file_open(),
                 Ok(_) => {}
-                Err(error) => self.notice = self.notices.error(error.message),
-            }
-            return;
-        }
                 // A save the control channel or an agent asked for: its caller got the engine's
                 // advice for programs; the person at the window gets theirs.
                 Err(error) if nodecraft_format::is_changed_on_disk(&error) => {
@@ -546,6 +546,10 @@ impl NodeCraftApp {
                         "The project wasn't saved: something else changed its file since NodeCraft last read or saved it. Use File > Save to choose which version to keep.",
                     );
                 }
+                Err(error) => self.notice = self.notices.error(error.message),
+            }
+            return;
+        }
         self.files.own_frame(ctx);
         if let Some(Pending { stamp, phase: Phase::Saving { then_open, saved_path } }) = self.files.pending.take() {
             let result = result.and_then(|value| {
@@ -656,10 +660,6 @@ impl NodeCraftApp {
                 }
                 self.file_progress(ctx);
             }
-            Phase::Confirm(path) => {
-                if !pending.stamp.matches(self) {
-                    self.notice = self.notices.warning("The project changed while the confirmation was open. Open the project again.");
-                } else {
             Phase::Changed(changed) => {
                 if !pending.stamp.matches(self) {
                     self.notice = self.notices.warning("The project changed while NodeCraft asked how to save it. Nothing was saved; save it again.");
@@ -677,6 +677,10 @@ impl NodeCraftApp {
                     }
                 }
             }
+            Phase::Confirm(path) => {
+                if !pending.stamp.matches(self) {
+                    self.notice = self.notices.warning("The project changed while the confirmation was open. Open the project again.");
+                } else {
                     let mut choice = None;
                     egui::Modal::new(egui::Id::new("file_dirty_confirmation")).show(ctx, |ui| {
                         ui.heading("Save changes before opening?");
@@ -709,10 +713,6 @@ impl NodeCraftApp {
         self.clear_file_input(ctx);
         true
     }
-    pub(super) fn clear_file_input(&self, ctx: &egui::Context) {
-        super::topbar::clear_menu_input(ctx);
-    }
-    /// The top bar's File entry (#1123): opens the File menu, or closes it when it was open as
     /// What to do about a project file that something else changed. Enter keeps both versions,
     /// the only answer that loses nothing; Escape leaves everything as it is.
     fn changed_question(&self, ctx: &egui::Context, changed: &Changed) -> Option<ChangedAnswer> {
@@ -756,6 +756,10 @@ impl NodeCraftApp {
         });
         answer
     }
+    pub(super) fn clear_file_input(&self, ctx: &egui::Context) {
+        super::topbar::clear_menu_input(ctx);
+    }
+    /// The top bar's File entry (#1123): opens the File menu, or closes it when it was open as
     /// this frame began (the click that reaches the entry also closed it as a click outside).
     pub(super) fn toggle_file_menu(&mut self, ctx: &egui::Context) {
         self.files.menu_open = !self.files.menu_was_open;
