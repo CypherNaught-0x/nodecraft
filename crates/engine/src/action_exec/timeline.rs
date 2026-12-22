@@ -140,6 +140,14 @@ pub(super) mod native {
         }
     }
 
+    /// [`message`] for a finished video or sound that couldn't be read back from the service.
+    pub(in crate::action_exec) fn read_back_message(error: VideoError) -> String {
+        match error {
+            VideoError::Timeout => "the result was made, but reading it back took too long; try again when the computer is less busy".to_owned(),
+            other => message(other),
+        }
+    }
+
     /// The shared service for `tools`, opened on first use (or when the tools change).
     pub(in crate::action_exec) fn service(tools: &Tools, cancelled: &dyn Fn() -> bool) -> Result<Arc<VideoService>, String> {
         let mut slot = SERVICE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -535,7 +543,7 @@ pub(super) mod native {
             let held = self.retain_video_pending(
                 rendered.bytes(),
                 |offset, length| {
-                    wait(service.read_chunk(rendered.asset(), offset, length).map_err(|error| message(closed(error)))?, cancelled).map_err(message)
+                    wait(service.read_chunk(rendered.asset(), offset, length).map_err(|error| message(closed(error)))?, cancelled).map_err(read_back_message)
                 },
                 VideoChunk::bytes,
                 cancelled,
@@ -554,7 +562,7 @@ pub(super) mod native {
         ) -> Result<Blake3, String> {
             self.retain_video(
                 bytes_len,
-                |offset, length| wait(read(offset, length).map_err(|error| message(closed(error)))?, cancelled).map_err(message),
+                |offset, length| wait(read(offset, length).map_err(|error| message(closed(error)))?, cancelled).map_err(read_back_message),
                 VideoChunk::bytes,
                 cancelled,
             )

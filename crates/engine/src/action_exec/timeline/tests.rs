@@ -208,7 +208,7 @@ fn a_picture_is_staged_no_larger_than_its_clips_show_it() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn an_input_that_cannot_be_taken_in_is_not_blamed_on_the_output() {
-    use super::native::{input_message, message};
+    use super::native::{input_message, message, read_back_message};
     use nodecraft_media::video::VideoError;
     assert!(input_message(VideoError::Limit).contains("use fewer or smaller ones"));
     for error in [VideoError::Limit, VideoError::Timeout, VideoError::Process] {
@@ -217,6 +217,11 @@ fn an_input_that_cannot_be_taken_in_is_not_blamed_on_the_output() {
         assert_ne!(said, message(error));
     }
     assert_eq!(input_message(VideoError::Cancelled), message(VideoError::Cancelled));
+    // Nor is a frame, or a finished render, that took too long to read.
+    let frame = crate::action_exec::video_frames::native::frame_message(VideoError::Timeout, 2_500_000);
+    assert_eq!(frame, "reading the frame at 2.5 s took too long; try again when the computer is less busy");
+    assert!(read_back_message(VideoError::Timeout).starts_with("the result was made, but reading it back took too long"));
+    assert_eq!(read_back_message(VideoError::Cancelled), message(VideoError::Cancelled));
 }
 
 #[cfg(not(target_arch = "wasm32"))]

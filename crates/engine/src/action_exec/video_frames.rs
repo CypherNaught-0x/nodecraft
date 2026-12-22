@@ -489,10 +489,17 @@ pub(super) mod native {
                 other => break other.map_err(|error| message(closed(error)))?,
             }
         };
-        wait(job, cancelled).map_err(|error| match error {
-            VideoError::NoFrame => format!("the video has no frame at {}", super::super::timeline::seconds(time_us)),
+        wait(job, cancelled).map_err(|error| frame_message(error, time_us))
+    }
+
+    /// [`message`] for the frame at `time_us`, which no render was needed for.
+    pub(in crate::action_exec) fn frame_message(error: VideoError, time_us: u64) -> String {
+        let at = super::super::timeline::seconds(time_us);
+        match error {
+            VideoError::NoFrame => format!("the video has no frame at {at}"),
+            VideoError::Timeout => format!("reading the frame at {at} took too long; try again when the computer is less busy"),
             other => message(other),
-        })
+        }
     }
 
     /// The frame renderer for `spec`, once the service's one render slot is free.
