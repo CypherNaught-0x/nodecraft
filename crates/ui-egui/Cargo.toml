@@ -139,6 +139,11 @@ web-sys = { version = "0.3.106", features = [
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.190"
 
+# The tests reach a relay over rustls on macOS too, though the app ships with it only on Linux. ring
+# needs nothing more to build there.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+
 [dev-dependencies]
 epaint_default_fonts = { workspace = true }
 # Generate-from-card tests run a quoted run against the mock provider (#83); never a real one.

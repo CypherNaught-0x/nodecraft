@@ -14,10 +14,12 @@ use nodecraft_sync::MAX_FRAME_BYTES;
 use nodecraft_types::{Error, ErrorKind};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::WebSocketConfig;
+use tungstenite::protocol::frame::Frame as Fragment;
+use tungstenite::protocol::frame::coding::{Data, OpCode};
 use tungstenite::{Message, WebSocket};
 
 use super::Event;
-use super::tls::{self, Trust};
+use super::tls::{self, Socket, Trust};
 
 /// The longest wait between tries.
 pub(super) const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -26,8 +28,9 @@ const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 const STEADY: Duration = Duration::from_secs(60);
 /// How long connecting and the WebSocket handshake may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a read waits before the thread looks for frames to send.
+/// How long the thread reads before it looks for frames to send, and how long while there are some.
 const POLL: Duration = Duration::from_millis(15);
+const GLANCE: Duration = Duration::from_millis(2);
 /// Said when the relay takes longer than [`CONNECT_TIMEOUT`].
 pub(super) const LATE: &str = "the relay didn't answer in time";
 /// Bytes of frames waiting for the app; past this the thread stops reading until the app catches
@@ -40,12 +43,15 @@ const FRAME_COST: usize = 64;
 /// Messages read in one pass before the thread sends what is waiting, so a busy room never holds
 /// back this side's changes.
 const READ_BURST: usize = 16;
-/// Bytes of frames sent in one pass before the thread reads again.
-const SEND_BURST: usize = 4 << 20;
-/// The most given to the socket at once. Windows takes a write of any size whole, long before it has
-/// gone out: a large frame would count as sent, and the relay as silent for as long as it is on its
-/// way. In pieces, a write waits until nearly all before it has gone.
-const PIECE: usize = 256 << 10;
+/// The most bytes of a frame sent before the thread reads again. A large frame goes out as WebSocket
+/// fragments, which the relay puts together again, so what others do is heard meanwhile, and a relay
+/// that sends a lot at the same time isn't left waiting. It is also the most given to the socket at
+/// once: Windows takes a write of any size whole, long before it has gone out, and a large frame
+/// would count as sent, and the relay as silent for as long as it is on its way. A write in small
+/// pieces waits once the socket holds enough; what it holds, up to a few hundred KiB, may still have
+/// to go out when the write returns. One piece has [`CONNECT_TIMEOUT`] to go, so 16 KiB get through
+/// even at a few KiB a second.
+const FRAGMENT: usize = 16 << 10;
 /// How much of a frame that isn't whole yet makes it a large one, whose coming the app is told of:
 /// more than what the relay sends by itself (who is where), so that isn't taken for media.
 const LARGE: usize = 64 << 10;
@@ -147,7 +153,7 @@ impl Inbox {
     }
 }
 
-type Socket = WebSocket<Watched>;
+type Line = WebSocket<Watched>;
 
 /// How a connection ended.
 enum End {
@@ -209,20 +215,28 @@ fn run(relay: &str, outbox: &Receiver<Out>, inbox: &Inbox, wake: &dyn Fn(), keep
     }
 }
 
-/// Moves frames both ways until the connection ends.
-fn carry(socket: &mut Socket, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wake: &dyn Fn(), keepalive: Keepalive) -> End {
+/// Moves frames both ways until the connection ends. What of a frame hasn't gone out by then goes
+/// with the connection: the next one starts anew.
+fn carry(socket: &mut Line, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wake: &dyn Fn(), keepalive: Keepalive) -> End {
     // How long nothing has come from the relay, not counting time spent waiting for the app or
     // for the relay to take in what is sent.
     let mut heard = Instant::now();
     let mut pinged = Instant::now();
     // How much of an unfinished frame had come when the app was last told, and when that was.
     let mut told = (0usize, Instant::now());
+    // The frame being sent, and how many of its bytes have been.
+    let mut sending: Option<(Vec<u8>, usize)> = None;
+    // Whether there is more to send, so that reading mustn't wait.
+    let mut more = false;
     loop {
         if inbox.full() {
             // The app is behind, not the relay: wait for it without reading.
             heard = Instant::now();
-            std::thread::sleep(POLL);
+            if !more {
+                std::thread::sleep(POLL);
+            }
         } else {
+            socket.get_mut().read_for(!more);
             for _ in 0..READ_BURST {
                 match socket.read() {
                     Ok(Message::Binary(bytes)) => {
@@ -262,26 +276,37 @@ fn carry(socket: &mut Socket, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wak
                 return End::Lost(said(&e));
             }
         }
-        // A few at a time, so what the relay says is read in between, and it is asked whether it
+        // A little at a time, so what the relay says is read in between, and it is asked whether it
         // is still there.
         let mut sent = 0usize;
-        while sent < SEND_BURST {
-            match outbox.try_recv() {
-                Ok(Out::Frame(to, frame)) if to == n => {
-                    sent = sent.saturating_add(frame.len()).saturating_add(FRAME_COST);
-                    let started = Instant::now();
-                    if let Err(e) = socket.send(Message::binary(frame)) {
-                        return End::Lost(said(&e));
-                    }
-                    // While a frame goes out nothing is read, so that time is no silence. One the
-                    // relay stops taking in ends the connection itself, at the write timeout.
-                    heard = heard.checked_add(started.elapsed()).unwrap_or(heard);
-                }
-                Ok(Out::Frame(..)) => {}
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return End::LetGo,
+        more = loop {
+            if sent >= FRAGMENT {
+                break true;
             }
-        }
+            let (frame, at) = match sending.take() {
+                Some(begun) => begun,
+                None => match outbox.try_recv() {
+                    Ok(Out::Frame(to, frame)) if to == n => (frame, 0),
+                    Ok(Out::Frame(..)) => continue,
+                    Err(TryRecvError::Empty) => break false,
+                    Err(TryRecvError::Disconnected) => return End::LetGo,
+                },
+            };
+            let end = at.saturating_add(FRAGMENT).min(frame.len());
+            let piece = frame.get(at..end).unwrap_or_default().to_vec();
+            let kind = if at == 0 { Data::Binary } else { Data::Continue };
+            sent = sent.saturating_add(piece.len()).saturating_add(FRAME_COST);
+            let started = Instant::now();
+            if let Err(e) = socket.send(Message::Frame(Fragment::message(piece, OpCode::Data(kind), end == frame.len()))) {
+                return End::Lost(said(&e));
+            }
+            // While a piece goes out nothing is read, so that time is no silence. One the relay
+            // doesn't take in ends the connection itself, at the write timeout.
+            heard = heard.checked_add(started.elapsed()).unwrap_or(heard);
+            if end < frame.len() {
+                sending = Some((frame, end));
+            }
+        };
     }
 }
 
@@ -289,14 +314,25 @@ fn carry(socket: &mut Socket, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wak
 /// whole frame.
 struct Watched {
     stream: Box<dyn tls::Secure>,
-    /// The socket under it, for its timeouts.
-    tcp: TcpStream,
     heard: Instant,
     unfinished: usize,
+    /// Until when to read: a relay that sends steadily doesn't keep this side from sending.
+    until: Option<Instant>,
+}
+
+impl Watched {
+    /// Reads for a moment from now on: until something comes if it `waits`, else only what is there.
+    fn read_for(&mut self, waits: bool) {
+        self.stream.socket().reads_wait(waits);
+        self.until = Instant::now().checked_add(if waits { POLL } else { GLANCE });
+    }
 }
 
 impl Read for Watched {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.until.is_some_and(|until| Instant::now() >= until) {
+            return Err(IoKind::WouldBlock.into());
+        }
         let read = self.stream.read(buffer)?;
         if read > 0 {
             self.heard = Instant::now();
@@ -308,7 +344,7 @@ impl Read for Watched {
 
 impl Write for Watched {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-        self.stream.write(buffer.get(..PIECE).unwrap_or(buffer))
+        self.stream.write(buffer)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -320,7 +356,7 @@ fn config() -> WebSocketConfig {
     WebSocketConfig::default().max_message_size(Some(MAX_FRAME_BYTES)).max_frame_size(Some(MAX_FRAME_BYTES))
 }
 
-fn connect(relay: &str, trust: &Trust) -> Result<Socket, String> {
+fn connect(relay: &str, trust: &Trust) -> Result<Line, String> {
     let request = relay.into_client_request().map_err(|_| "the relay address isn't one NodeCraft can reach".to_string())?;
     let uri = request.uri();
     let secure = uri.scheme_str() == Some("wss");
@@ -342,8 +378,8 @@ fn connect(relay: &str, trust: &Trust) -> Result<Socket, String> {
         answered = true;
         match open_stream(&host, tcp, secure, trust) {
             Ok(stream) => match tungstenite::client::client_with_config(request.clone(), stream, Some(config())) {
-                Ok((socket, _)) => {
-                    socket.get_ref().tcp.set_read_timeout(Some(POLL)).map_err(|e| io_said(&e))?;
+                Ok((mut socket, _)) => {
+                    socket.get_mut().stream.socket().tcp().set_read_timeout(Some(POLL)).map_err(|e| io_said(&e))?;
                     return Ok(socket);
                 }
                 Err(tungstenite::HandshakeError::Failure(e)) => last = said(&e),
@@ -360,12 +396,12 @@ fn open_stream(host: &str, tcp: TcpStream, secure: bool, trust: &Trust) -> Resul
     let _ = tcp.set_nodelay(true);
     let ready = || {
         tcp.set_read_timeout(Some(CONNECT_TIMEOUT))?;
-        tcp.set_write_timeout(Some(CONNECT_TIMEOUT))?;
-        tcp.try_clone()
+        tcp.set_write_timeout(Some(CONNECT_TIMEOUT))
     };
-    let under = ready().map_err(|e| io_said(&e))?;
-    let stream = if secure { tls::secure(host, tcp, trust)? } else { Box::new(tcp) };
-    Ok(Watched { stream, tcp: under, heard: Instant::now(), unfinished: 0 })
+    ready().map_err(|e| io_said(&e))?;
+    let socket = Socket::new(tcp);
+    let stream = if secure { tls::secure(host, socket, trust)? } else { Box::new(socket) };
+    Ok(Watched { stream, heard: Instant::now(), unfinished: 0, until: None })
 }
 
 /// Why a connection failed, in words that hold no address or frame.
@@ -517,21 +553,210 @@ mod tests {
         server.join().unwrap();
     }
 
-    /// However much there is to send, the socket gets it in pieces, so that sending takes as long
-    /// as it takes.
+    /// A large frame goes out in small pieces, one after the other, and is whole again before the
+    /// next frame begins; a small one goes out as it is.
     #[test]
-    fn a_large_frame_is_written_in_pieces() {
+    fn a_large_frame_goes_out_in_fragments() {
+        use tungstenite::protocol::frame::FrameSocket;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (mut relay, _) = listener.accept().unwrap();
-        let reader = std::thread::spawn(move || std::io::copy(&mut relay, &mut std::io::sink()).unwrap());
-        let under = tcp.try_clone().unwrap();
-        let mut watched = Watched { stream: Box::new(tcp), tcp: under, heard: Instant::now(), unfinished: 0 };
-        let first = watched.write(&vec![0; 4 * PIECE]).unwrap();
-        assert!((1..=PIECE).contains(&first), "{first} bytes at once");
-        assert_eq!(watched.write(&[0; 10]).unwrap(), 10);
-        drop(watched);
-        assert_eq!(reader.join().unwrap(), first as u64 + 10);
+        let relay = format!("ws://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            // Nothing is sent before the app sends it, so nothing is lost with the handshake's buffer.
+            let mut socket = FrameSocket::new(tungstenite::accept(stream).unwrap().into_inner());
+            let mut seen = Vec::new();
+            while let Ok(Some(frame)) = socket.read(None) {
+                let header = frame.header().clone();
+                if let OpCode::Data(kind) = header.opcode {
+                    seen.push((kind, frame.payload().len(), header.is_final));
+                }
+                if seen.len() == 6 {
+                    break;
+                }
+            }
+            seen
+        });
+        let connection = Connection::open(relay, || {}).unwrap();
+        Events(&connection, Default::default()).until(|e| *e == Event::Connected(1));
+        for len in [FRAGMENT, 3 * FRAGMENT + 5, 1] {
+            connection.send(1, vec![0; len]);
+        }
+        let (start, on) = (Data::Binary, Data::Continue);
+        assert_eq!(
+            server.join().unwrap(),
+            [(start, FRAGMENT, true), (start, FRAGMENT, false), (on, FRAGMENT, false), (on, FRAGMENT, false), (on, 5, true), (start, 1, true)]
+        );
+    }
+
+    /// The largest frame there is comes through whole, as the relay reads it.
+    #[test]
+    fn a_frame_as_large_as_any_may_be_comes_through() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay = format!("ws://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = tungstenite::accept_with_config(stream, Some(config())).unwrap();
+            loop {
+                if let Message::Binary(bytes) = socket.read().unwrap() {
+                    return *blake3::hash(&bytes).as_bytes();
+                }
+            }
+        });
+        let connection = Connection::open(relay, || {}).unwrap();
+        Events(&connection, Default::default()).until(|e| *e == Event::Connected(1));
+        let largest = noise(MAX_FRAME_BYTES);
+        let hash = *blake3::hash(&largest).as_bytes();
+        connection.send(1, largest);
+        assert_eq!(server.join().unwrap(), hash);
+    }
+
+    /// A frame whose connection went while it was going out isn't gone on with on the next one,
+    /// which begins with its own hello.
+    #[test]
+    fn a_frame_cut_off_by_a_lost_connection_never_goes_on_in_the_next() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay = format!("ws://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut stream = tungstenite::accept(stream).unwrap().into_inner();
+            // Part of the frame, and then the connection breaks.
+            stream.read_exact(&mut vec![0; 3 * FRAGMENT]).unwrap();
+            drop(stream);
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            // A piece of the one before would be refused here, as it belongs to nothing.
+            socket.read().unwrap()
+        });
+        let connection = Connection::open(relay, || {}).unwrap();
+        let mut events = Events(&connection, Default::default());
+        events.until(|e| *e == Event::Connected(1));
+        connection.send(1, vec![1; 32 << 20]);
+        connection.send(1, vec![2; 10]);
+        events.until(|e| matches!(e, Event::Dropped { .. }));
+        events.until(|e| *e == Event::Connected(2));
+        connection.send(2, vec![9]);
+        assert_eq!(server.join().unwrap(), Message::binary(vec![9]));
+    }
+
+    fn noise(len: usize) -> Vec<u8> {
+        let mut bytes = vec![0; len];
+        blake3::Hasher::new().update(b"noise").finalize_xof().fill(&mut bytes);
+        bytes
+    }
+
+    /// Reads at most `left` bytes, then as if nothing more had come.
+    struct Bites<S> {
+        stream: S,
+        left: usize,
+    }
+
+    impl<S: Read> Read for Bites<S> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let most = buffer.len().min(self.left);
+            if most == 0 {
+                return Err(IoKind::WouldBlock.into());
+            }
+            let read = self.stream.read(&mut buffer[..most])?;
+            self.left -= read;
+            Ok(read)
+        }
+    }
+
+    impl<S: Write> Write for Bites<S> {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.stream.write(buffer)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.stream.flush()
+        }
+    }
+
+    /// While one large frame goes out to a relay that takes it slowly, what the relay sends comes in,
+    /// a large frame of its own included, and it gets an answer to its ping. Both arrive as they
+    /// were sent, and the next frame after them. `over` is the relay's end of what goes over the
+    /// socket.
+    fn both_ways_at_once<S: Read + Write + 'static>(scheme: &str, trust: Trust, over: impl FnOnce(TcpStream) -> S + Send + 'static) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay = format!("{scheme}://localhost:{}/", listener.local_addr().unwrap().port());
+        let came = Arc::new(AtomicUsize::new(0));
+        let theirs = Arc::clone(&came);
+        let server = std::thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let under = tcp.try_clone().unwrap();
+            let stream = Bites { stream: over(tcp), left: usize::MAX };
+            let mut socket = tungstenite::accept_with_config(stream, Some(config())).unwrap();
+            under.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+            let mine = noise(4 << 20);
+            let mut at = 0;
+            let mut answered = false;
+            socket.send(Message::Ping("still there?".into())).unwrap();
+            loop {
+                if at < mine.len() {
+                    let end = (at + (64 << 10)).min(mine.len());
+                    let kind = if at == 0 { Data::Binary } else { Data::Continue };
+                    socket.send(Message::Frame(Fragment::message(mine[at..end].to_vec(), OpCode::Data(kind), end == mine.len()))).unwrap();
+                    at = end;
+                }
+                let heard = theirs.load(Ordering::Acquire) > 0;
+                // Very slowly once its own frame has gone, until that has come.
+                socket.get_mut().left = if heard || at < mine.len() { 128 << 10 } else { 16 << 10 };
+                match socket.read() {
+                    Ok(Message::Binary(bytes)) => {
+                        assert!(theirs.load(Ordering::Acquire) > 0, "nothing was read until the large frame had gone");
+                        assert!(answered, "the ping was answered only once the large frame had gone");
+                        assert!(bytes == noise(24 << 20), "the large frame isn't what was sent");
+                        break;
+                    }
+                    Ok(Message::Pong(said)) => answered |= &said[..] == b"still there?",
+                    Ok(_) => {}
+                    Err(tungstenite::Error::Io(e)) if matches!(e.kind(), IoKind::WouldBlock | IoKind::TimedOut) => {}
+                    Err(e) => panic!("{e}"),
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            socket.get_mut().left = usize::MAX;
+            loop {
+                match socket.read() {
+                    Ok(Message::Binary(bytes)) => return bytes.to_vec(),
+                    Err(tungstenite::Error::Io(e)) if !matches!(e.kind(), IoKind::WouldBlock | IoKind::TimedOut) => panic!("{e}"),
+                    _ => {}
+                }
+            }
+        });
+        let keepalive = Keepalive { ping: Duration::from_millis(50), silent: Duration::from_secs(9) };
+        let connection = Connection::open_with(relay, || {}, keepalive, trust).unwrap();
+        let mut events = Events(&connection, Default::default());
+        assert_eq!(events.until(|e| matches!(e, Event::Connected(_) | Event::Dropped { .. })), [Event::Connected(1)]);
+        connection.send(1, noise(24 << 20));
+        connection.send(1, vec![7]);
+        let seen = events.until(|e| matches!(e, Event::Frame(_) | Event::Dropped { .. }));
+        assert!(matches!(seen.last(), Some(Event::Frame(bytes)) if *bytes == noise(4 << 20)), "what came isn't what was sent");
+        came.store(1, Ordering::Release);
+        assert_eq!(server.join().unwrap(), [7]);
+    }
+
+    #[test]
+    fn others_are_heard_while_a_large_frame_goes_out() {
+        both_ways_at_once("ws", Trust::System, |tcp| tcp);
+    }
+
+    /// The same over the TLS this platform ships with. Not on Windows, where the test's relay would
+    /// need another kind of key.
+    #[cfg(not(windows))]
+    #[test]
+    fn others_are_heard_while_a_large_frame_goes_out_over_tls() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(Certificate { cert, key, ca }) = Certificate::make(dir.path()) else { return };
+        both_ways_at_once("wss", Trust::Only(ca), move |tcp| accept_tls(&cert, &key, tcp).unwrap());
+    }
+
+    /// And over rustls, which it ships with on Linux, also where the system's own TLS is used.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn others_are_heard_while_a_large_frame_goes_out_over_rustls() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(Certificate { cert, key, ca }) = Certificate::make(dir.path()) else { return };
+        both_ways_at_once("wss", Trust::OnlyByRustls(ca), move |tcp| accept_tls(&cert, &key, tcp).unwrap());
     }
 
     /// A relay that takes longer over one large frame than the thread waits for an answer is
@@ -596,68 +821,97 @@ mod tests {
         server.join().unwrap();
     }
 
+    /// A certificate for `localhost` and its key, made for a test so that no key is kept in the
+    /// repository, and the authority that signed it; all PEM.
+    #[cfg(not(windows))]
+    struct Certificate {
+        cert: Vec<u8>,
+        key: Vec<u8>,
+        ca: Vec<u8>,
+    }
+
+    #[cfg(not(windows))]
+    impl Certificate {
+        /// `None`, having said so, without an `openssl` to make it with.
+        fn make(dir: &std::path::Path) -> Option<Self> {
+            let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+            std::fs::write(at("leaf.ext"), "basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n").unwrap();
+            // Its own settings, as not every machine with an `openssl` has the file it looks for.
+            std::fs::write(at("req.cnf"), "[req]\ndistinguished_name=name\n[name]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n")
+                .unwrap();
+            let openssl = |args: &[&str]| std::process::Command::new("openssl").args(args).output();
+            let steps: [&[&str]; 3] = [
+                &[
+                    "req",
+                    "-x509",
+                    "-config",
+                    &at("req.cnf"),
+                    "-extensions",
+                    "ca",
+                    "-newkey",
+                    "rsa:2048",
+                    "-nodes",
+                    "-days",
+                    "1",
+                    "-subj",
+                    "/CN=NodeCraft test CA",
+                    "-keyout",
+                    &at("ca.key"),
+                    "-out",
+                    &at("ca.pem"),
+                ],
+                &[
+                    "req",
+                    "-config",
+                    &at("req.cnf"),
+                    "-newkey",
+                    "rsa:2048",
+                    "-nodes",
+                    "-subj",
+                    "/CN=localhost",
+                    "-keyout",
+                    &at("key.pem"),
+                    "-out",
+                    &at("leaf.csr"),
+                ],
+                &[
+                    "x509",
+                    "-req",
+                    "-in",
+                    &at("leaf.csr"),
+                    "-CA",
+                    &at("ca.pem"),
+                    "-CAkey",
+                    &at("ca.key"),
+                    "-CAcreateserial",
+                    "-days",
+                    "1",
+                    "-extfile",
+                    &at("leaf.ext"),
+                    "-out",
+                    &at("cert.pem"),
+                ],
+            ];
+            for step in steps {
+                let Ok(made) = openssl(step) else {
+                    eprintln!("skipped: no openssl to make a test certificate");
+                    return None;
+                };
+                assert!(made.status.success(), "{step:?}");
+            }
+            Some(Self { cert: std::fs::read(at("cert.pem")).unwrap(), key: std::fs::read(at("key.pem")).unwrap(), ca: std::fs::read(at("ca.pem")).unwrap() })
+        }
+    }
+
     /// A `wss://` relay is reached over TLS, both ways and with large frames, when its certificate
-    /// is one this computer trusts and names the address; otherwise nothing is sent to it. The
-    /// certificate is made for the test, so no key is kept in the repository; without `openssl`
-    /// the test says so and passes. Not on Windows, where the test's relay would need another
+    /// is one this computer trusts and names the address; otherwise nothing is sent to it. Without
+    /// `openssl` to make a certificate the test says so and passes. Not on Windows, where the test's relay would need another
     /// kind of key.
     #[cfg(not(windows))]
     #[test]
     fn a_wss_relay_is_reached_only_with_a_certificate_to_trust() {
         let dir = tempfile::tempdir().unwrap();
-        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
-        std::fs::write(at("leaf.ext"), "basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n").unwrap();
-        // Its own settings, as not every machine with an `openssl` has the file it looks for.
-        std::fs::write(at("req.cnf"), "[req]\ndistinguished_name=name\n[name]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n")
-            .unwrap();
-        let openssl = |args: &[&str]| std::process::Command::new("openssl").args(args).output();
-        let steps: [&[&str]; 3] = [
-            &[
-                "req",
-                "-x509",
-                "-config",
-                &at("req.cnf"),
-                "-extensions",
-                "ca",
-                "-newkey",
-                "rsa:2048",
-                "-nodes",
-                "-days",
-                "1",
-                "-subj",
-                "/CN=NodeCraft test CA",
-                "-keyout",
-                &at("ca.key"),
-                "-out",
-                &at("ca.pem"),
-            ],
-            &["req", "-config", &at("req.cnf"), "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-keyout", &at("key.pem"), "-out", &at("leaf.csr")],
-            &[
-                "x509",
-                "-req",
-                "-in",
-                &at("leaf.csr"),
-                "-CA",
-                &at("ca.pem"),
-                "-CAkey",
-                &at("ca.key"),
-                "-CAcreateserial",
-                "-days",
-                "1",
-                "-extfile",
-                &at("leaf.ext"),
-                "-out",
-                &at("cert.pem"),
-            ],
-        ];
-        for step in steps {
-            let Ok(made) = openssl(step) else {
-                eprintln!("skipped: no openssl to make a test certificate");
-                return;
-            };
-            assert!(made.status.success(), "{step:?}");
-        }
-        let (cert, key, ca) = (std::fs::read(at("cert.pem")).unwrap(), std::fs::read(at("key.pem")).unwrap(), std::fs::read(at("ca.pem")).unwrap());
+        let Some(Certificate { cert, key, ca }) = Certificate::make(dir.path()) else { return };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let asked = Arc::new(AtomicUsize::new(0));
@@ -696,13 +950,13 @@ mod tests {
 
     /// The test relay's end of TLS, from a PEM certificate and key.
     #[cfg(target_os = "macos")]
-    fn accept_tls(cert: &[u8], key: &[u8], tcp: TcpStream) -> Option<impl Read + Write> {
+    fn accept_tls(cert: &[u8], key: &[u8], tcp: TcpStream) -> Option<impl Read + Write + use<>> {
         let identity = native_tls::Identity::from_pkcs8(cert, key).unwrap();
         native_tls::TlsAcceptor::new(identity).unwrap().accept(tcp).ok()
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
-    fn accept_tls(cert: &[u8], key: &[u8], mut tcp: TcpStream) -> Option<impl Read + Write> {
+    fn accept_tls(cert: &[u8], key: &[u8], mut tcp: TcpStream) -> Option<impl Read + Write + use<>> {
         use rustls::pki_types::pem::PemObject;
         let chain = rustls::pki_types::CertificateDer::pem_slice_iter(cert).collect::<Result<_, _>>().unwrap();
         let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))

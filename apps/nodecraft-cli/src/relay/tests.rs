@@ -99,6 +99,40 @@ fn a_guest_asking_for_more_than_may_wait_gets_it_all_on_one_connection() {
     }
 }
 
+/// NodeCraft sends a large frame in fragments and reads in between: the relay puts it together, up
+/// to the largest media there is, answers a ping that comes in the middle, and passes it on.
+#[test]
+fn a_frame_that_comes_in_fragments_is_taken_whole() {
+    use tungstenite::protocol::frame::coding::{Data, OpCode};
+    let url = relay(Limits::default());
+    let mut owner = hello(&url, 1);
+    let (hash, bytes) = asset(7, nodecraft_sync::MAX_ASSET_BYTES);
+    let whole = Frame::AssetPut { hash, bytes }.encode().unwrap();
+    let pieces: Vec<&[u8]> = whole.chunks(16 << 10).collect();
+    for (at, piece) in pieces.iter().enumerate() {
+        let kind = if at == 0 { Data::Binary } else { Data::Continue };
+        let piece = tungstenite::protocol::frame::Frame::message(piece.to_vec(), OpCode::Data(kind), at + 1 == pieces.len());
+        owner.send(Message::Frame(piece)).unwrap();
+        if at == pieces.len() / 2 {
+            owner.send(Message::Ping(b"still there?".to_vec().into())).unwrap();
+            let started = Instant::now();
+            loop {
+                match owner.read() {
+                    Ok(Message::Pong(said)) => break assert_eq!(&said[..], b"still there?"),
+                    Ok(_) | Err(tungstenite::Error::Io(_)) => assert!(started.elapsed() < Duration::from_secs(20), "the ping wasn't answered"),
+                    Err(e) => panic!("the relay hung up: {e}"),
+                }
+            }
+        }
+    }
+    say(&mut owner, &Frame::AssetGet(vec![hash]));
+    wait_for(&mut owner, "the asset", |frame| matches!(frame, Frame::AssetPut { .. }));
+    let mut guest = hello(&url, 1);
+    say(&mut guest, &Frame::AssetGet(vec![hash]));
+    let Frame::AssetPut { hash: got, bytes } = wait_for(&mut guest, "the asset", |frame| matches!(frame, Frame::AssetPut { .. })) else { unreachable!() };
+    assert_eq!((got, bytes.len()), (hash, nodecraft_sync::MAX_ASSET_BYTES));
+}
+
 /// Media the room has no room for comes from whoever has it. Asked for all in one go, as NodeCraft
 /// 0.6.0 asks, it is more than may wait for a guest who takes it slowly: what doesn't fit comes
 /// later, on the same connection.
