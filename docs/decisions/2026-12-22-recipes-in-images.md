@@ -26,9 +26,16 @@ else from the recorded settings:
 - the model's own settings that are numbers, switches, colours or one of the choices the catalog
   lists. A choice fetched from an account (a voice, a style, an identity) isn't listed, so it stays
   out. Of the free-text settings only a checkpoint's name and voice instructions are stored;
-- text inputs, with web addresses, file paths, email addresses and things that look like keys
-  replaced by `[removed]`: a prompt is the one free text a recipe needs, and people paste into it;
+- text inputs, with what looks like a web address, file path, email address or key replaced by
+  `[removed]`: a prompt is the one free text a recipe needs, and people paste into it;
 - media inputs by content hash and type, never by name.
+
+The list of fields is a guarantee; cleaning free text isn't, because it goes by how things look. In
+doubt it takes out more. An address or a path goes as a whole, up to the next space, since the
+secret part (a query, a signature, a file's name) comes last, and its start counts after any mark
+or label, not only at the start of a word. Spaces in a path are followed while more of it, or a
+file's name, comes soon. A password written as ordinary words can still pass, so the switch says
+that the preview shows what is left, and never promises more.
 
 Which account or server ran the job, what it billed, how long it took, card and project titles and
 imported ComfyUI workflows are left out. The preview (`export.recipe_preview`) shows exactly the

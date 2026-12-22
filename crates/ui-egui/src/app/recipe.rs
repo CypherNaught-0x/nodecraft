@@ -14,8 +14,7 @@ use std::{collections::VecDeque, sync::Arc};
 /// The switch's label wherever images are exported.
 pub(crate) const INCLUDE: &str = "Include recipe";
 pub(crate) const PREVIEW: &str = "Preview recipe…";
-pub(crate) const INCLUDE_HINT: &str =
-    "Store how each image was made with it: the model, its settings and the prompt. Never keys, web addresses, file paths or account details.";
+pub(crate) const INCLUDE_HINT: &str = "Store how each image was made with it: the model, its settings and the prompt, never account details. What looks like a key, web address or file path is taken out of the prompt; the preview shows what is left.";
 /// The preview window.
 pub(super) const QUESTION: &str = "nodecraft.recipe_preview";
 /// What a ComfyUI offer needs before it can be taken.
