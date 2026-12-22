@@ -29,7 +29,7 @@ pub const MAX_SUBMITTED: usize = 4096;
 pub const MAX_PARKED_LAUNCHES: u32 = 30;
 /// Times a job's provider may answer without giving its result (a refused key, a download link
 /// that expired) before NodeCraft stops asking for that job. Not reaching the provider at all
-/// doesn't count.
+/// doesn't count, nor does its putting us off (a rate limit, an overload).
 pub const MAX_ANSWERS: u32 = 5;
 
 fn is_zero(n: &u32) -> bool {

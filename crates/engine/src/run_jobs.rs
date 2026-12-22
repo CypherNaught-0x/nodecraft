@@ -169,7 +169,7 @@ impl JobView {
             JobState::Queued => "Queued".into(),
             JobState::Running { .. } if self.cancel_refused => "Cancel refused; still running (may be billed)".into(),
             JobState::Running { .. } if self.cancel_requested => "Cancelling…".into(),
-            JobState::Running { reconnecting: true, .. } => "Connection lost, retrying".into(),
+            JobState::Running { reconnecting: true, .. } => "Couldn't check on it, retrying".into(),
             JobState::Running { waiting: true, position: Some(position), .. } => format!("Waiting at the provider (#{position})"),
             JobState::Running { waiting: true, .. } => "Waiting at the provider".into(),
             JobState::Running { fraction: Some(fraction), .. } => format!("Generating {}%", percent(*fraction)),

@@ -122,6 +122,10 @@ enum Mode {
     LockedOut,
     /// Queues it; the provider can't be reached for the first forty polls.
     Outage,
+    /// Queues it; the provider is overloaded for the first forty polls.
+    Overloaded,
+    /// Queues it; the provider is overloaded, whatever it is asked, a cancel too.
+    Swamped,
     /// Queues it; the provider made it but can't hand it over, as with a download link that
     /// expired: every poll fails on its side.
     Gone,
@@ -196,6 +200,10 @@ fn queued(key: &str) -> Submission {
     Submission::Queued(JobHandle { remote_id: key.into(), data: serde_json::Value::Null })
 }
 
+fn overloaded() -> ProviderError {
+    ProviderError { retry_after_ms: Some(1), ..ProviderError::new(ErrorKind::Busy, "overloaded, try again later") }
+}
+
 impl Provider for Keeper {
     fn id(&self) -> &str {
         "mock"
@@ -220,7 +228,7 @@ impl Provider for Keeper {
                     self.hold(&key, &prompt, false);
                     Err(ProviderError::new(ErrorKind::Network, "the connection dropped"))
                 }
-                Mode::SpoilFirstPoll | Mode::SpoilAlways | Mode::Hang | Mode::LockedOut | Mode::Outage | Mode::Gone => {
+                Mode::SpoilFirstPoll | Mode::SpoilAlways | Mode::Hang | Mode::LockedOut | Mode::Outage | Mode::Overloaded | Mode::Swamped | Mode::Gone => {
                     self.hold(&key, &prompt, false);
                     Ok(queued(&key))
                 }
@@ -246,6 +254,8 @@ impl Provider for Keeper {
                         Some(Mode::Outage) if held.polls <= 40 => {
                             Err(ProviderError { retry_after_ms: Some(1), ..ProviderError::new(ErrorKind::Network, "no route to host") })
                         }
+                        Some(Mode::Overloaded) if held.polls <= 40 => Err(overloaded()),
+                        Some(Mode::Swamped) => Err(overloaded()),
                         Some(Mode::Gone) => {
                             Err(ProviderError { retry_after_ms: Some(1), ..ProviderError::new(ErrorKind::Server, "the result couldn't be downloaded") })
                         }
@@ -258,8 +268,10 @@ impl Provider for Keeper {
         };
         Box::pin(async move { progress })
     }
-    fn cancel<'a>(&'a self, _handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
-        Box::pin(async { Ok(()) })
+    fn cancel<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+        let prompt = self.jobs.lock().unwrap().get(&handle.remote_id).map(|held| held.prompt.clone());
+        let swamped = prompt.is_some_and(|prompt| self.mode(&prompt) == Mode::Swamped);
+        Box::pin(async move { if swamped { Err(overloaded()) } else { Ok(()) } })
     }
     fn poll_interval_ms(&self, _progress: &JobProgress) -> u64 {
         5
@@ -545,13 +557,38 @@ fn a_card_whose_accepted_job_couldnt_be_followed_fetches_it_when_run_again() {
 
 #[test]
 fn a_paid_job_is_followed_through_an_outage() {
-    let keeper = Keeper::default();
-    keeper.ignores_keys.store(true, std::sync::atomic::Ordering::SeqCst);
+    for mode in [Mode::Outage, Mode::Overloaded] {
+        let keeper = Keeper::default();
+        keeper.ignores_keys.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut f = fixture_on(&keeper, "a fox");
+        keeper.set("a fox", mode);
+        let notices = run(&mut f);
+        assert!(!notices.iter().any(|n| matches!(n, RunNotice::Failed { .. })), "{mode:?}: {notices:?}");
+        assert_eq!((made(&f), keeper.billed(), statuses(&f)), (1, 1, vec![Charge::Actual]));
+    }
+}
+
+#[test]
+fn an_overloaded_provider_is_never_taken_for_one_without_the_result() {
+    use nodecraft_engine::run_journal::{MAX_ANSWERS, MemoryJournal};
+    let (keeper, journal) = (Keeper::default(), MemoryJournal::default());
     let mut f = fixture_on(&keeper, "a fox");
-    keeper.set("a fox", Mode::Outage);
-    let notices = run(&mut f);
-    assert!(!notices.iter().any(|n| matches!(n, RunNotice::Failed { .. })), "{notices:?}");
-    assert_eq!((made(&f), keeper.billed(), statuses(&f)), (1, 1, vec![Charge::Actual]));
+    f.host.open_journal(Box::new(journal.clone())).unwrap();
+    keeper.set("a fox", Mode::Swamped);
+    for n in 0..=MAX_ANSWERS {
+        // It is waited out; the provider can't take the cancel either, so the run then gives up
+        // without an answer.
+        start(&mut f);
+        pump_until(&mut f, "the job was never followed", |f| f.host.jobs().iter().any(|job| job.status() == "Couldn't check on it, retrying"));
+        f.host.cancel_all();
+        drive(&mut f);
+        let kept = journal.saved().unwrap().submitted;
+        assert_eq!(kept.iter().map(|job| job.answered).collect::<Vec<_>>(), [0], "run {n}: its handle is kept, and nothing counted");
+    }
+    keeper.set("a fox", Mode::Answer);
+    run(&mut f);
+    assert_eq!((made(&f), keeper.sent().len(), keeper.billed()), (1, 1, 1), "the job already paid for is fetched");
+    assert_eq!(statuses(&f), [Charge::Actual]);
 }
 
 #[test]

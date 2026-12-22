@@ -207,5 +207,6 @@ A finished job whose step is still going has its result saved too, unlisted, unt
 recorded or held (`docs/decisions/2026-12-22-paid-results-survive.md`). A job that failed here
 although its provider accepted it keeps its unresolved charge, and its handle: the next run of its
 card that asks for the same, or the next launch, follows it and settles that same charge. When the
-provider has answered five times without giving the result (an expired link, a refused key), the
-job is let go and its charge stays unresolved for a person to decide.
+provider has answered five times without giving the result (an expired link, a refused key; not a
+rate limit or an overload, which say nothing about the job), the job is let go and its charge stays
+unresolved for a person to decide.

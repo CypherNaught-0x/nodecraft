@@ -289,8 +289,9 @@ pub struct Billed {
     pub resend: bool,
     /// The provider answered, and its answer can't be used: asking again usually brings the same.
     pub unusable: bool,
-    /// The provider answered at all, rather than being out of reach: a refused key, a result it
-    /// no longer has, a fault of its own.
+    /// The provider answered about the job or the account: a refused key, a result it no longer
+    /// has, a fault of its own. False when it was out of reach, or put the request off (a rate
+    /// limit, an overload).
     pub answered: bool,
 }
 
