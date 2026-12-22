@@ -1188,6 +1188,42 @@ fn actual_sound_that_starts_late_stays_late_in_a_render_and_on_a_card() {
         assert!(loudest(heard.samples(), 96_000.0, tone + 0.1, tone + 0.8) > 1000, "from {in_us} at {speed}: heard after {tone} s");
     }
 }
+#[test]
+#[ignore = "explicit installed tools only"]
+fn actual_a_cut_without_sound_joins_cuts_with_sound() {
+    let service = service();
+    let video = finished(&mut service.import(late_sound(), ColorPolicy::default()).ok().unwrap()).unwrap();
+    let cut = |from_ms: u64, to_ms: u64| ComposeClip::new(video.clone(), from_ms * 1000, to_ms * 1000).unwrap();
+    // The clip's sound starts at 2 s: 0-1.5 s is silent, and 2.5-3.5 s is heard all through.
+    let (silent, heard) = (cut(0, 1500), cut(2500, 3500));
+    let faded = |clip: &ComposeClip| clip.clone().with_transition(500_000).unwrap();
+    let slow = silent.clone().with_speed(500).unwrap();
+    let on = |clip: &ComposeClip, at: u64| vec![(clip.clone(), at)];
+    let cases = [
+        ("silent first", vec![silent.clone(), heard.clone()], vec![], [(0.0, 1.4, false), (1.6, 2.4, true)].as_slice()),
+        ("silent between", vec![heard.clone(), silent.clone(), heard.clone()], vec![], &[(0.1, 0.9, true), (1.1, 2.4, false), (2.6, 3.4, true)]),
+        ("silent last", vec![heard.clone(), silent.clone()], vec![], &[(0.1, 0.9, true), (1.1, 2.4, false)]),
+        ("silent twice", vec![silent.clone(), silent.clone(), heard.clone()], vec![], &[(0.0, 2.9, false), (3.1, 3.9, true)]),
+        ("silent and slowed", vec![slow, heard.clone()], vec![], &[(0.0, 2.9, false), (3.1, 3.9, true)]),
+        ("silent into a dissolve", vec![faded(&silent), heard.clone()], vec![], &[(0.0, 0.9, false), (1.6, 1.9, true)]),
+        ("silent on a layer", vec![heard.clone(), heard.clone()], on(&silent, 500_000), &[(0.1, 0.9, true), (1.1, 1.9, true)]),
+        ("silent under a layer", vec![silent.clone(), silent.clone()], on(&heard, 1_500_000), &[(0.0, 1.4, false), (1.6, 2.4, true), (2.6, 2.9, false)]),
+    ];
+    for (name, clips, layers, levels) in cases {
+        let spec = ComposeSpec::new(64, 48, (10, 1), [0, 0, 0], clips).unwrap().with_layers(layers).unwrap();
+        let length = spec.duration_us();
+        let render = finished(&mut service.compose(spec).unwrap()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let sound = finished(&mut service.import_soundtrack(all_bytes(&service, &render)).ok().unwrap()).unwrap();
+        assert!(sound.metadata.duration_us.abs_diff(length) < 60_000, "{name}: {} of {length} µs", sound.metadata.duration_us);
+        let samples = finished(&mut service.pcm(&sound, 0, length).unwrap()).unwrap();
+        for (from, to, tone) in levels {
+            let level = loudest(samples.samples(), 96_000.0, *from, *to);
+            assert!(if *tone { level > 1000 } else { level < 100 }, "{name}: {level} from {from} s to {to} s");
+        }
+    }
+    drop(video);
+    assert!(service.begin_shutdown().wait_blocking(Duration::from_secs(10)).is_ok());
+}
 /// 400 seconds of picture with a stereo tone until 5 s and from 380 s, and nothing recorded between.
 /// At 48 kHz that is just more silence than FFmpeg may hold in memory; at 44.1 kHz it would fit.
 fn paused_sound() -> Arc<[u8]> {

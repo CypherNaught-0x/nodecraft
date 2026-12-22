@@ -155,7 +155,7 @@ fn without_layers_the_graph_is_unchanged_and_with_them_tracks_stack_and_mix() {
     assert!(g.contains("[1:0]aresample=48000") && g.contains(",adelay=delays=24000S:all=1[s0];"), "half a second at 48 kHz: {g}");
     assert!(g.contains("[3:1]aresample") && g.contains("[s2];"), "a video layer's own sound joins the mix: {g}");
     assert!(
-        g.ends_with("[ma][s0][s2]amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,apad=whole_dur=3.500000,atrim=duration=3.500000[aout]"),
+        g.ends_with("[ma][s0][s2]amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,apad=whole_dur=3.500000,asetpts=N,atrim=duration=3.500000[aout]"),
         "{g}"
     );
 }
@@ -228,7 +228,7 @@ fn speed_shortens_the_output_and_tempo_stays_within_atempo_range() {
     assert_eq!(Span { speed: 3000, ..span(0, 1) }.length_us(), 1, "a played clip lasts at least a microsecond");
     let g = graph(FRAME, &[(Media::Video(&m), &s)], &[], &[]).unwrap();
     assert!(g.contains("[0:0]setpts=(PTS-STARTPTS)*1000/2000,colorspace"), "{g}");
-    assert!(g.contains("channel_layouts=stereo,aresample=48000:async=1:first_pts=0,atempo=2.000,apad=whole_dur=2.000000,atrim=duration=2.000000"), "{g}");
+    assert!(g.contains("channel_layouts=stereo,aresample=48000:async=1:first_pts=0,atempo=2.000,apad=whole_dur=2.000000,asetpts=N,atrim=duration=2.000000"), "{g}");
     assert!(g.contains("trim=end_frame=60"), "{g}");
     assert_eq!(tempo(1000), "");
     assert_eq!(tempo(250), ",atempo=0.5,atempo=0.500");
@@ -245,10 +245,11 @@ fn a_sound_keeps_its_place_against_its_picture() {
         let start = g.find("[0:1]").unwrap();
         g.get(start..g.find("volume=").unwrap()).unwrap().to_owned()
     };
-    // The first timestamp isn't reset, so silence fills the time before the sound starts.
+    // Silence after no sound at all has no timestamps of its own, so they are counted at the end,
+    // and only there: the first timestamp isn't reset, so silence fills the time before the sound starts.
     assert_eq!(
         chain(0, 9_000_000, 1000),
-        "[0:1]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,aresample=48000:async=1:first_pts=0,apad=whole_dur=9.000000,atrim=duration=9.000000,asetpts=PTS-STARTPTS,"
+        "[0:1]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,aresample=48000:async=1:first_pts=0,apad=whole_dur=9.000000,asetpts=N,atrim=duration=9.000000,"
     );
     assert!(chain(1_000_000, 61_000_000, 2000).contains("stereo,aresample=48000:async=1:first_pts=0,atempo=2.000,apad"));
     // What is made in one go is held in memory, so a longer sound is filled a minute at a time.
