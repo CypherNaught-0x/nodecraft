@@ -255,11 +255,13 @@ fn a_copied_result_was_billed_nothing() {
         provider: "fal".into(),
         instance: None,
         model: "fal-ai/model".into(),
+        catalog: None,
         params: BTreeMap::new(),
         inputs: Vec::new(),
         item: None,
         billable_units: Some(nodecraft_types::BillableUnits::parse("1.5").unwrap()),
         execution_ms: Some(2345),
+        cut_short: false,
     };
     let generation = nodecraft_graph::Generation {
         id: nodecraft_types::GenerationId::from_bytes([40; 16]),

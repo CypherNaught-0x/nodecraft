@@ -228,13 +228,15 @@ impl NodeCraftApp {
         }
         // A change of the latest-message slot made without the typed helpers still shows (#1110).
         self.notices.sync(&self.notice);
+        self.keep_current_offers();
+        let offer = self.has_offer();
         let hidden = self
             .editors
             .values()
             .any(|editor| editor.hidden_dirty)
             .then_some("Unsaved draft in a hidden node or field. Zoom or pan back to edit it, or discard drafts.");
         // A pending drop shows its own progress in this corner.
-        if (!self.notices.is_empty() || hidden.is_some() || self.stale_snapshot.is_some()) && !self.drop_pending() {
+        if (offer || !self.notices.is_empty() || hidden.is_some() || self.stale_snapshot.is_some()) && !self.drop_pending() {
             self.notices.begin(ui.ctx());
             let mut dismiss_check = false;
             let mut shown = notices::Shown::default();
@@ -246,6 +248,12 @@ impl NodeCraftApp {
                 .show(ui.ctx(), |ui| {
                     egui::Frame::NONE.fill(t.panel_fill).inner_margin(t.card_padding).show(ui, |ui| {
                         ui.set_max_width((2.0 * t.card_width).min(viewport.width().max(0.0)));
+                        if offer {
+                            self.show_offer(ui, t);
+                            if !self.notices.is_empty() || hidden.is_some() || self.stale_snapshot.is_some() {
+                                ui.separator();
+                            }
+                        }
                         shown = self.notices.show(ui, t);
                         // The hidden-draft reminder is a standing state, not a message: it shows
                         // when no notice is up, and its button stays either way.

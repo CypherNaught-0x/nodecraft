@@ -143,9 +143,10 @@ default resolves the node's instance contract and keeps the result as `into_reso
   at validation rather than run with an undrawn seed.
 - **What is recorded.** Each result keeps, per provider job and in job order, the settings it was
   submitted with: the provider, which configured instance of it, the provider's model id, the
+  catalog entry the card's model had (its id and a version that changes with the definition), the
   parameters exactly as sent (a fixed seed among them), the inputs it was given by role (media
-  by reference) and, for a fanned result, the item. Never a credential. The catalog version of
-  the model is not recorded yet. A result copied from the cache keeps its settings. Settings too large to keep
+  by reference) and, for a fanned result, the item. Never a credential. A kind
+  whose model isn't chosen from the catalog records no entry. A result copied from the cache keeps its settings. Settings too large to keep
   alongside a result are shed rather than failing a paid run, as an over-budget input hash is:
   the recorded inputs go first, so a drawn seed survives; only settings that still do not fit
   are dropped whole, seed included.

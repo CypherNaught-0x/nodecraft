@@ -1942,6 +1942,7 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
     let Some(JobSpec::Generate { node: step, outputs: routes, .. }) = active.run.work(job) else { return Err("the job is not a model call".into()) };
     let step = *step;
     let cut_short = delivery.completed.cut_short.take();
+    let partial = cut_short.is_some();
     let template = lock(&active.templates).get(&job).cloned();
     let (converted, notice) = match cut_short {
         Some(reason) if !active.record_cut_short => (Err(reason), None),
@@ -1952,18 +1953,27 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
     };
     if converted.is_ok() {
         active.cut_short.extend(notice);
+        if partial {
+            active.run.job_cut_short(job);
+        }
     }
     let Some(template) = template else { return converted.map(|outputs| (outputs, delivery.completed.usage)) };
-    let kept = |reason: String, completed: Completed| held::HeldResult {
-        project: template.project,
-        canvas: template.canvas,
-        node: template.node,
-        provider: template.target.adapter().to_owned(),
-        model: template.model.clone(),
-        reason,
-        completed,
-        routes: template.routes.clone(),
-        recipe: template.recipe.clone(),
+    let kept = |reason: String, completed: Completed| {
+        let mut result = held::HeldResult {
+            project: template.project,
+            canvas: template.canvas,
+            node: template.node,
+            provider: template.target.adapter().to_owned(),
+            model: template.model.clone(),
+            reason,
+            completed,
+            routes: template.routes.clone(),
+            recipe: template.recipe.clone(),
+        };
+        if partial {
+            result.mark_cut_short();
+        }
+        result
     };
     match converted {
         Ok(outputs) => {

@@ -173,6 +173,13 @@ fn settings(generation: &Generation) -> Result<(), Error> {
         if job.provider.is_empty() || job.model.is_empty() || job.params.len() > MAX_JOB_PARAMS {
             return Err(invalid("job settings need a provider, a model and a bounded parameter set"));
         }
+        if let Some(catalog) = &job.catalog {
+            text(&catalog.model, 256)?;
+            text(&catalog.version, crate::MAX_CATALOG_VERSION)?;
+            if catalog.model.is_empty() || catalog.version.is_empty() {
+                return Err(invalid("a job's catalog entry needs a model and a version"));
+            }
+        }
         for (name, param) in &job.params {
             text(name, 256)?;
             value(param)?;

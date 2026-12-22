@@ -2,7 +2,10 @@
 //! (`timeline.export_interchange`, #166), a deck's slides (`deck.export`, #692) or a copy of the
 //! project (`file.save_copy`) to a file the caller names: never over an existing file unless asked, staged so a failed write leaves
 //! nothing behind.
+#[cfg(not(target_arch = "wasm32"))]
+use crate::recipe::store;
 use nodecraft_format::AssetStore;
+use nodecraft_format::export::ExportRecipe;
 use nodecraft_format::interchange::Bundle;
 use nodecraft_types::{AssetRef, Error, ErrorKind};
 use std::path::Path;
@@ -10,8 +13,8 @@ use std::path::Path;
 /// What an export writes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Exported {
-    /// One asset's bytes, as they are stored.
-    Asset(AssetRef),
+    /// One asset's bytes, as they are stored; an image can take its recipe along.
+    Asset(AssetRef, Option<ExportRecipe>),
     /// An archive of a document and the media it names.
     Bundle(Box<Bundle>),
     /// Metadata-only timeline input. Its XML is assembled on the export worker.
@@ -153,7 +156,7 @@ fn write_controlled(
     // session's quota while leaving the live context and transfer gate available. The
     // pinned reader owns its scratch through cleanup; the process slot bounds workers.
     let lease = if control.is_some()
-        && let Exported::Asset(asset) = what
+        && let Exported::Asset(asset, _) = what
     {
         Some(wait.read(|| assets.open_export_verified(asset, &cancel, &StreamMetrics::default()))?)
     } else {
@@ -162,8 +165,11 @@ fn write_controlled(
     // Checked before the file appears. The archive checks each asset as it copies it, into a
     // staged file, so a missing or damaged asset leaves nothing behind either way.
     match what {
-        Exported::Asset(asset) if lease.is_none() => drop(assets.open_verified(asset, &cancel, &StreamMetrics::default())?),
-        Exported::Asset(_) => {}
+        // Checked once, it is at hand for the copy below even if storage is busy again by then.
+        Exported::Asset(asset, _) if lease.is_none() => {
+            drop(wait.read(|| assets.open_verified(asset, &cancel, &StreamMetrics::default()))?);
+        }
+        Exported::Asset(..) => {}
         Exported::Bundle(bundle) => {
             bundle.check_assets(assets)?;
         }
@@ -174,10 +180,20 @@ fn write_controlled(
     let drawn = match what {
         Exported::Slides(slides) => {
             let total = u32::try_from(slides.slides.len()).unwrap_or(u32::MAX);
-            let step = |drawn: usize| control.map_or(Ok(()), |control| control.drawing(u32::try_from(drawn).unwrap_or(u32::MAX), total, 0, 0));
+            let step = |drawn: usize| {
+                control.map_or(Ok(()), |control| {
+                    control.drawing(crate::export_job::ExportProgress {
+                        completed: u32::try_from(drawn).unwrap_or(u32::MAX),
+                        total,
+                        written: 0,
+                        failed: 0,
+                        recipes_left: 0,
+                    })
+                })
+            };
             Some(crate::deck_export::render(assets, slides, &wait, &step)?)
         }
-        Exported::Asset(_) | Exported::Bundle(_) | Exported::Timeline(_) | Exported::SlideImages { .. } | Exported::Project(_) => None,
+        Exported::Asset(..) | Exported::Bundle(_) | Exported::Timeline(_) | Exported::SlideImages { .. } | Exported::Project(_) => None,
     };
     // The archive is prepared, and all its media checked, before the file appears.
     let archive = match what {
@@ -189,14 +205,20 @@ fn write_controlled(
     }
     let mut copied: Result<u64, Error> = Ok(0);
     let mut failed = None;
+    let mut stored = store::Copied::Done(None);
     let fill = |file: &mut std::fs::File| {
         let mut out = Recording { file, failed: &mut failed };
         copied = match what {
-            Exported::Asset(_) if lease.is_some() => lease
-                .as_ref()
-                .ok_or_else(|| Error::new(ErrorKind::Internal, "the verified export reader is unavailable"))
-                .and_then(|lease| lease.copy_to(&mut out, &cancel, &StreamMetrics::default())),
-            Exported::Asset(asset) => assets.copy_verified_to(asset, &mut out, &cancel, &StreamMetrics::default()),
+            Exported::Asset(asset, recipe) => {
+                let done = store::copy(asset, recipe.as_ref(), &mut out, |out| match &lease {
+                    Some(lease) => lease.copy_to(out, &cancel, &StreamMetrics::default()),
+                    None => assets.copy_verified_to(asset, out, &cancel, &StreamMetrics::default()),
+                });
+                done.map(|(bytes, done)| {
+                    stored = done;
+                    bytes
+                })
+            }
             Exported::Bundle(bundle) => bundle
                 .write_controlled(assets, &mut out, &cancel, &mut |progress| {
                     if let Some(control) = control {
@@ -226,11 +248,28 @@ fn write_controlled(
             Err(_) => Err(std::io::Error::other("the export couldn't be written")),
         }
     };
+    let replaced = overwrite && path.symlink_metadata().is_ok();
     let written = if overwrite { craft_atomic::atomic_write_with(path, fill) } else { craft_atomic::write_new_with(path, fill) };
     match written {
-        Ok(()) => copied.map(|bytes| match (what, &drawn) {
-            (Exported::Slides(slides), Some(drawn)) => slides.result(bytes, drawn),
-            _ => serde_json::json!({"bytes": bytes}),
+        Ok(()) => copied.map(|bytes| {
+            // The image is in place; a recipe file beside it can fail without undoing that.
+            let recipe = match stored {
+                store::Copied::Done(outcome) => outcome,
+                store::Copied::Beside(text) => Some(store::beside(path, text, replaced)),
+            };
+            let picture = matches!(what, Exported::Asset(..) | Exported::Slides(_));
+            let old_recipe = picture.then(|| store::clear_old(path, recipe.as_ref(), replaced)).flatten();
+            let mut result = match (what, &drawn) {
+                (Exported::Slides(slides), Some(drawn)) => slides.result(bytes, drawn),
+                _ => serde_json::json!({"bytes": bytes}),
+            };
+            if let Some(recipe) = &recipe {
+                result["recipe"] = serde_json::json!(recipe);
+            }
+            if let Some(old) = old_recipe {
+                result["old_recipe"] = serde_json::json!(old);
+            }
+            result
         }),
         // A write that failed inside the copy says why the file did; else the copy's own error.
         Err(error) => Err(match (failed, copied) {
@@ -260,20 +299,24 @@ fn unprepared() -> Error {
     Error::new(ErrorKind::Internal, "the export wasn't prepared")
 }
 
-/// Copy one asset into a *held* file descriptor using the same verifying copy as history.export.
+/// Copy one asset, opened by the caller, into a *held* file descriptor using the same verifying copy as history.export.
 /// Folder-granted exports provide their own descriptor-relative publication; they cannot use
 /// `write`'s path-based publication because a folder can be renamed concurrently.
 ///
 /// Unix only, like its only caller: the descriptor-relative writer in `local_export::secure` is
 /// the sole user, and elsewhere folder export is refused rather than done by a weaker path.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
-pub(crate) fn copy_asset_to(assets: &AssetStore, asset: &AssetRef, file: &mut std::fs::File) -> Result<u64, Error> {
+pub(crate) fn copy_asset_to<'a>(
+    lease: &nodecraft_format::VerifiedAsset,
+    asset: &AssetRef,
+    recipe: Option<&'a ExportRecipe>,
+    file: &mut std::fs::File,
+) -> Result<(u64, store::Copied<'a>), Error> {
     use nodecraft_format::asset_source::{StreamMetrics, TransferCancel};
     let cancel = TransferCancel::default();
-    drop(assets.open_verified(asset, &cancel, &StreamMetrics::default())?);
     let mut failed = None;
     let mut output = Recording { file, failed: &mut failed };
-    let result = assets.copy_verified_to(asset, &mut output, &cancel, &StreamMetrics::default());
+    let result = store::copy(asset, recipe, &mut output, |out| lease.copy_to(out, &cancel, &StreamMetrics::default()));
     match failed {
         Some(kind) => Err(io_error(kind)),
         None => result,

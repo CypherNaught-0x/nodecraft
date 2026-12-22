@@ -80,6 +80,13 @@ pub(super) struct HeldResult {
 }
 
 impl HeldResult {
+    /// Its provider cut it short: kept with its settings, which a later retry records.
+    pub(super) fn mark_cut_short(&mut self) {
+        if let Some(recipe) = &mut self.recipe {
+            recipe.cut_short();
+        }
+    }
+
     fn record(&self) -> HeldRecord {
         HeldRecord {
             project: self.project,
@@ -246,6 +253,9 @@ struct Request {
 /// stayed with the provider, says so in its reason, whatever else it is held for: the reason is all
 /// that is shown, and all that is saved of it.
 pub(super) fn hold(held: &Mutex<Held>, mut result: HeldResult) -> u64 {
+    if result.completed.cut_short.is_some() {
+        result.mark_cut_short();
+    }
     for missing in [result.completed.cut_short.take(), result.completed.notice.take()].into_iter().flatten() {
         result.reason = format!("{}; {missing}", result.reason);
     }

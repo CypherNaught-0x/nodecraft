@@ -359,6 +359,7 @@ fn failed(notice: &RunNotice) -> JobState {
 fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, held: &Mutex<Held>) -> RunNotice {
     let assets::Delivery { completion: mut delivery, prepared, .. } = delivery;
     let (canvas, node) = (entry.canvas, entry.node);
+    let cut_short = delivery.completed.cut_short.is_some();
     let outcome = match &entry.recipe {
         _ if session.document().id() != entry.project => Err("it finished after a restart, but its project isn't open, so it wasn't recorded".into()),
         _ if delivery.completed.cut_short.is_some() => Err(delivery.completed.cut_short.take().unwrap_or_default()),
@@ -368,7 +369,7 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
     match outcome {
         Ok(()) => RunNotice::Recorded { canvas, node },
         Err(reason) => {
-            let result = HeldResult {
+            let mut result = HeldResult {
                 project: entry.project,
                 canvas,
                 node,
@@ -379,6 +380,9 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
                 routes: entry.routes.clone(),
                 recipe: entry.recipe.clone(),
             };
+            if cut_short {
+                result.mark_cut_short();
+            }
             held::hold(held, result);
             RunNotice::Failed { canvas, node, reason: format!("{reason}; {HELD_NOTE}") }
         }

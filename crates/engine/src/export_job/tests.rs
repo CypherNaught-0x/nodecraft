@@ -20,7 +20,7 @@ impl Held {
 fn fixture() -> (Exports, Arc<Held>, AssetStore, Exported) {
     let mut assets = AssetStore::default();
     let hash = assets.insert(b"verified public export").unwrap();
-    let what = Exported::Asset(AssetRef { hash, mime: "text/plain".parse().unwrap(), meta: Default::default() });
+    let what = Exported::Asset(AssetRef { hash, mime: "text/plain".parse().unwrap(), meta: Default::default() }, None);
     let runner = Arc::new(Held::default());
     let mut exports = Exports::default();
     exports.set_runner(runner.clone());
@@ -230,7 +230,7 @@ fn a_blocked_export_verifier_keeps_live_import_save_and_cancellation_available()
     let path = dir.path().join("result.txt");
     source.armed.store(true, Ordering::Release);
     let id = exports
-        .start(session.assets(), Exported::Asset(AssetRef { hash, mime: "text/plain".parse().unwrap(), meta: Default::default() }), path.clone(), false)
+        .start(session.assets(), Exported::Asset(AssetRef { hash, mime: "text/plain".parse().unwrap(), meta: Default::default() }, None), path.clone(), false)
         .unwrap();
     assert_eq!(session.assets().context().storage_usage().unwrap().verified, 0);
     let job = runner.take();

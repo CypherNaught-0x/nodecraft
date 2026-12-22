@@ -211,6 +211,16 @@ pub fn list_items(items: &[Value], fanned: bool) -> impl Iterator<Item = &Value>
     })
 }
 
+/// The batch item that made value `item` of [`list_items`] on output `port`; `None` when the
+/// result isn't a batch's.
+pub(crate) fn fan_of(node: &Node, generation: GenerationId, port: &str, item: usize) -> Option<usize> {
+    let generation = node.history.iter().find(|result| result.id == generation).filter(|result| !result.items.is_empty())?;
+    let output = node.outputs.iter().position(|output| output.name == port)?;
+    let Value::List(items) = generation.outputs.get(output)? else { return None };
+    let counts = items.iter().map(|value| if let Value::List(inner) = value { inner.len() } else { 1 });
+    counts.enumerate().flat_map(|(fan, count)| std::iter::repeat_n(fan, count)).nth(item)
+}
+
 fn enabled(c: &Context<'_>, value: &Json, run: fn(&Context<'_>, &Json) -> Result<Effect, Error>) -> Result<(), Error> {
     c.editable()?;
     if let Effect::Edit { changes, .. } = run(c, value)? {

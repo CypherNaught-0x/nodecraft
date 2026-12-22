@@ -757,12 +757,20 @@ fn template(id: &str) -> (Session, Value) {
             "destination":export_destination().display().to_string(),
             "template":"{title}-{index}",
             "on_collision":"numbered",
-            "format":{"mode":"original"}
+            "format":{"mode":"original"},
+            "recipe":true
         }),
-        "export.node_plan" | "export.node_run" => json!({"canvas":canvas(),"node":node_id(0x75)}),
+        "export.node_plan" | "export.node_run" => json!({"canvas":canvas(),"node":node_id(0x75),"recipe":true}),
+        "export.recipe_preview" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21)}),
+        "recipe.read" => json!({"asset":"0b".repeat(32)}),
+        // A whole recipe, so mutations reach the catalog lookup, the settings and the wiring.
+        "recipe.rebuild" => json!({"canvas":canvas(),"id":node_id(0x7a),"at":{"x":0,"y":0},"recipe":json!({
+            "nodecraft_recipe":1,"app":"0.6.0","jobs":[{"kind":"generation.image","provider":"comfyui","model":"comfyui.flux-dev",
+            "catalog_version":"0","params":{"seed":7,"aspect_ratio":"1:1","steps":1.5},
+            "inputs":[{"role":"prompt","text":"a fox"},{"role":"image","blake3":"0b".repeat(32),"type":"image/png"}]}]}).to_string()}),
         "export.results_plan" | "export.results_start" => json!({
             "canvas":canvas(),"nodes":[node_id(1)],"history":"all",
-            "destination":export_destination().display().to_string(),"template":"{title}-{generation}-{index}"
+            "destination":export_destination().display().to_string(),"template":"{title}-{generation}-{index}","recipe":true
         }),
         "perf.start" | "perf.clear" | "perf.report" => json!({}),
         "project.storage" => json!({}),
@@ -804,7 +812,7 @@ fn template(id: &str) -> (Session, Value) {
         }
         "history.copy" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21)}),
         // A text result never writes, so the hunt leaves no files behind.
-        "history.export" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21),"path":"/nodecraft-panic-hunt/out.png"}),
+        "history.export" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21),"path":"/nodecraft-panic-hunt/out.png","recipe":true}),
         "export.status" => json!({}),
         "export.cancel" => json!({"id":1}),
         "run.jobs" => json!({}),

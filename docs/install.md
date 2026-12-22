@@ -211,6 +211,9 @@ theme = "dark"        # or "light"
 [canvas]
 scroll = "pan"        # "zoom": the mouse wheel zooms, horizontal scroll still pans
 zoom_speed = 1.0      # 0.25 to 4
+
+[export]
+include_recipe = false # true: exported images also hold how they were made
 ```
 
 ## The log and bug reports

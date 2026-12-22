@@ -466,7 +466,18 @@ fn counting_goes_on_from_the_last_counted_result() {
             apply_seeds(jobs.first_mut().unwrap(), &[(up.clone(), SentSeed { number: *number, order: *order })]).unwrap();
             let Some(JobSpec::Generate { provider, model, params, .. }) = jobs.into_iter().next() else { panic!("a generation") };
             let (inputs, instance) = (Vec::new(), None);
-            nodecraft_graph::JobSettings { provider, instance, model, params, inputs, item: None, billable_units: None, execution_ms: None }
+            nodecraft_graph::JobSettings {
+                provider,
+                instance,
+                model,
+                params,
+                inputs,
+                item: None,
+                billable_units: None,
+                execution_ms: None,
+                catalog: None,
+                cut_short: false,
+            }
         });
         let id = nodecraft_types::GenerationId::from_bytes([u8::try_from(sent.len()).unwrap(); 16]);
         nodecraft_graph::Generation { settings: settings.collect(), ..nodecraft_graph::Generation::new(id, Vec::new()) }

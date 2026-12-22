@@ -12,6 +12,8 @@ pub(crate) struct Target {
     pub item: Option<usize>,
     pub label: String,
     pub name: String,
+    /// An image can be exported with its recipe.
+    pub image: bool,
 }
 
 pub(crate) type Targets = Result<Vec<Target>, Error>;
@@ -19,6 +21,10 @@ pub(crate) type Targets = Result<Vec<Target>, Error>;
 impl Target {
     pub fn file(&self) -> HistoryIntent {
         HistoryIntent::Export { generation: self.generation, port: self.port.clone(), item: self.item, name: self.name.clone() }
+    }
+
+    fn recipe(&self) -> HistoryIntent {
+        HistoryIntent::PreviewRecipe { generation: self.generation, port: self.port.clone(), item: self.item, name: self.name.clone() }
     }
 
     fn folder(&self) -> HistoryIntent {
@@ -49,8 +55,16 @@ pub(crate) fn pinned_snapshot_count(ctx: &egui::Context) -> usize {
 
 pub(crate) fn active(node: &Node) -> Targets {
     let Some(generation) = node.history.iter().find(|generation| Some(generation.id) == node.active) else { return Ok(Vec::new()) };
-    crate::history::export_targets(node, generation)
-        .map(|targets| targets.into_iter().map(|(label, port, item, name)| Target { generation: generation.id, label, port, item, name }).collect())
+    crate::history::export_targets(node, generation).map(|targets| {
+        targets
+            .into_iter()
+            .map(|(label, port, item, name)| {
+                let image =
+                    node.outputs.iter().any(|output| Some(&output.name) == port.as_ref() && output.port_type.modality == nodecraft_types::Modality::Image);
+                Target { generation: generation.id, label, port, item, name, image }
+            })
+            .collect()
+    })
 }
 
 /// Pin the menu to the result that was right-clicked, even if a running job finishes while
@@ -104,6 +118,7 @@ pub(crate) fn preview(node: &Node, hit: Hit) -> Targets {
                     item: leaf.item,
                     label: port.name.clone(),
                     name: crate::history::suggested_name(asset.mime.essence()),
+                    image: asset.mime.essence().starts_with("image/"),
                 }]);
             }
         }
@@ -112,7 +127,8 @@ pub(crate) fn preview(node: &Node, hit: Hit) -> Targets {
 }
 
 /// Draw on demand, never scan large histories/lists in every card frame.
-pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, t: &Tokens) -> Option<HistoryIntent> {
+/// `include_recipe` is the person's remembered choice for exported images.
+pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t: &Tokens) -> Option<HistoryIntent> {
     let targets = checked.as_ref().map(Vec::as_slice).unwrap_or_default();
     if targets.is_empty() {
         ui.add_enabled(false, Icon::Save.button(ui, "Save as…", t));
@@ -158,8 +174,40 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, t: &Tokens) -> Option<H
         .response
         .on_disabled_hover_text(no_folder.unwrap_or_default());
     }
+    if intent.is_none() && !cfg!(target_arch = "wasm32") {
+        intent = recipe_items(ui, targets, include_recipe);
+    }
     if intent.is_some() {
         ui.close();
+    }
+    intent
+}
+
+/// The recipe choice and its preview, when one of `targets` is an image.
+fn recipe_items(ui: &mut egui::Ui, targets: &[Target], mut include: bool) -> Option<HistoryIntent> {
+    let images: Vec<&Target> = targets.iter().filter(|target| target.image).collect();
+    if images.is_empty() {
+        return None;
+    }
+    let mut intent = None;
+    if ui.checkbox(&mut include, crate::app::INCLUDE_RECIPE).on_hover_text(crate::app::INCLUDE_RECIPE_HINT).changed() {
+        intent = Some(HistoryIntent::IncludeRecipe(include));
+    }
+    if let [target] = images.as_slice() {
+        if ui.button(crate::app::PREVIEW_RECIPE).clicked() {
+            intent = Some(target.recipe());
+        }
+    } else {
+        ui.menu_button("Preview recipe", |ui| {
+            for target in images {
+                if ui.button(&target.label).clicked() {
+                    intent = Some(target.recipe());
+                }
+            }
+            if intent.is_some() {
+                ui.close();
+            }
+        });
     }
     intent
 }
