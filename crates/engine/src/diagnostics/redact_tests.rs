@@ -282,6 +282,21 @@ fn a_person_s_files_in_nodecraft_s_folder_are_left_out() {
 }
 
 #[test]
+fn what_other_crates_say_about_a_person_s_fonts_names_no_file() {
+    // As fontdb and fontconfig-parser write it while they list this computer's fonts.
+    for (text, want) in [
+        ("Failed to load '/Users/maria.k/Library/Fonts/Client X's Brand.ttf' cause malformed font.", "Failed to load '…' cause malformed font."),
+        (
+            r"Failed to load a font face 2 from 'C:\Users\Maria K\Fonts\Brand.ttc' cause unnamed font.",
+            "Failed to load a font face 2 from '…' cause unnamed font.",
+        ),
+        ("Failed to include /home/maria/.config/fontconfig/client.conf: No such file or directory", "Failed to include <path>: No such file or directory"),
+    ] {
+        assert_eq!(redacted(text), want, "{text:?}");
+    }
+}
+
+#[test]
 fn ordinary_messages_stay_readable() {
     for text in [
         "NodeCraft 0.6.0 started",

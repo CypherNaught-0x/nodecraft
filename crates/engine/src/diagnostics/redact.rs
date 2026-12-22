@@ -95,8 +95,10 @@ impl Redactor {
     pub fn new(app_folder: Option<&Path>, home: Option<&Path>) -> Self {
         // A folder this short would match inside unrelated text.
         let named = |path: &Path| path.components().count() > 2;
+        // `has_root`, not `is_absolute`: on Windows that wants a drive too, and `HOME` may be a
+        // folder of a Unix-like shell there, such as `/home/maria`.
         let mut folders: Vec<String> = app_folder
-            .filter(|path| path.is_absolute() && named(path))
+            .filter(|path| path.has_root() && named(path))
             .into_iter()
             .flat_map(|path| [Some(path.to_path_buf()), std::fs::canonicalize(path).ok()])
             .flatten()
@@ -104,7 +106,7 @@ impl Redactor {
             .collect();
         folders.sort_by_key(|folder| std::cmp::Reverse(folder.len()));
         folders.dedup();
-        let home = home.filter(|path| path.is_absolute());
+        let home = home.filter(|path| path.has_root());
         // Names that are also ordinary words say nothing about the person.
         let ordinary = ["root", "user", "admin", "home", "test", "runner", "nodecraft", "default", "public"];
         let user = home
