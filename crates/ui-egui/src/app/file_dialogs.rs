@@ -798,6 +798,8 @@ impl NodeCraftApp {
     /// and pointer while open. Its entries run the same flows the shortcuts and the palette do;
     /// an entry that can't run now stays listed, disabled, and says why on hover.
     pub(super) fn file_menu(&mut self, ui: &egui::Ui, t: &Tokens) -> bool {
+        use super::topbar::menu_item as item;
+        use crate::icons::Icon;
         if self.recovery.is_some() || self.files.pending.is_some() {
             self.files.menu_was_open = false;
             return self.files.pending.is_some();
@@ -828,34 +830,31 @@ impl NodeCraftApp {
             let copies = self.session.access().copies();
             let shortcut = |id: &str| self.session.registry().specs().find(|spec| spec.id == id).and_then(|spec| spec.shortcut);
             let entries = [
-                ("file.open", "Open…", shortcut("file.open"), crate::icons::Icon::Open),
-                ("file.save", "Save", shortcut("file.save"), crate::icons::Icon::Save),
-                ("file.save_as", "Save as…", shortcut("file.save_as"), crate::icons::Icon::Save),
+                ("file.open", "Open…", shortcut("file.open"), Some(Icon::Open)),
+                ("file.save", "Save", shortcut("file.save"), Some(Icon::Save)),
+                ("file.save_as", "Save as…", shortcut("file.save_as"), None),
             ];
             let anchor = self.topbar.file.unwrap_or_else(|| self.topbar_rect());
             let mut open = true;
             super::topbar::file_popup(ui.ctx(), anchor, &mut open, t, |ui| {
                 if let Some(message) = &unavailable {
-                    ui.menu_note(egui::RichText::new(message).color(t.danger));
+                    ui.menu_problem(message);
                     if owner_busy {
-                        focus_owner = ui
-                            .add_enabled(focus_enabled, egui::Button::new("Focus the other window"))
-                            .on_disabled_hover_text("Switch to the other NodeCraft window with your window switcher. Its File menu can open or save projects.")
-                            .clicked();
+                        let why = "Switch to the other NodeCraft window with your window switcher. Its File menu can open or save projects.";
+                        focus_owner = item(ui, None, "Focus the other window", None, (!focus_enabled).then_some(why), t).clicked();
                     }
                     ui.separator();
                 }
                 let blocked = unavailable.as_deref();
                 let (first, rest) = entries.split_at(1);
                 for (id, label, key, icon) in first {
-                    if super::topbar::menu_item(ui, *icon, label, *key, blocked, t).clicked() {
+                    if item(ui, *icon, label, *key, blocked, t).clicked() {
                         action = Some(*id);
                     }
                 }
                 // Up to 16 projects and Clear: the list scrolls in a short window.
                 let recent_room = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.navigation_toolbar_height);
-                let submenu = ui.menu("Open recent", |ui| {
-                    ui.set_max_width(t.file_menu_width);
+                ui.submenu(Icon::Clock, "Open recent", t.file_menu_width, |ui| {
                     egui::ScrollArea::vertical().max_height(recent_room).min_scrolled_height(recent_room).show(ui, |ui| {
                         if paths.is_empty() {
                             ui.add_enabled(false, egui::Label::new(egui::RichText::new("No recent projects").color(t.text_muted)));
@@ -893,33 +892,25 @@ impl NodeCraftApp {
                             .clicked();
                     });
                 });
-                // Named without the arrow egui draws after it.
-                submenu.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Open recent"));
                 for (id, label, key, icon) in rest {
-                    if super::topbar::menu_item(ui, *icon, label, *key, blocked, t).clicked() {
+                    if item(ui, *icon, label, *key, blocked, t).clicked() {
                         action = Some(*id);
                     }
                 }
                 let refused = copies.as_ref().err().map(|error| error.message.as_str());
-                save_copy = super::topbar::menu_item(ui, crate::icons::Icon::Save, "Save a copy…", None, refused, t).clicked();
+                save_copy = item(ui, Some(Icon::Copy), "Save a copy…", None, refused, t).clicked();
                 ui.separator();
-                save_results = ui
-                    .add_enabled(super::folder_saving_unavailable().is_none(), crate::icons::Icon::Save.button(ui, "Save workflow results…", t))
+                save_results = item(ui, Some(Icon::Download), "Save workflow results…", None, super::folder_saving_unavailable(), t)
                     .on_hover_text("Save all history for selected nodes, or all nodes when none are selected")
-                    .on_disabled_hover_text(super::folder_saving_unavailable().unwrap_or_default())
                     .clicked();
-                import_folder = ui
-                    .add_enabled(!importing, crate::icons::Icon::Open.button(ui, "Import folder…", t))
+                import_folder = item(ui, Some(Icon::Plus), "Import folder…", None, importing.then_some("A folder is being imported"), t)
                     .on_hover_text("Add a folder's files as one Folder card")
-                    .on_disabled_hover_text("A folder is being imported")
                     .clicked();
                 ui.separator();
                 appearance = self.appearance_menu(ui);
                 storage = super::topbar::storage_item(ui, t).clicked();
-                diagnostics = super::topbar::menu_item(ui, crate::icons::Icon::Info, "Copy diagnostics…", None, None, t)
-                    .on_hover_text("Shows what a bug report needs, for you to read and copy")
-                    .clicked();
-                log_folder = super::topbar::menu_item(ui, crate::icons::Icon::Open, "Open log folder", None, log_blocked.as_deref(), t).clicked();
+                diagnostics = super::topbar::diagnostics_item(ui, t).clicked();
+                log_folder = item(ui, Some(Icon::Text), "Open log folder", None, log_blocked.as_deref(), t).clicked();
             });
             if !open {
                 self.files.menu_open = false;

@@ -217,13 +217,15 @@ pub(super) fn file_popup<R>(ctx: &egui::Context, anchor: Rect, open: &mut bool, 
     // The menu frame's own margins and stroke sit outside the scrolled body: leave room for them
     // too, or a short window would push the menu up over File.
     let frame = egui::Frame::menu(&ctx.global_style()).total_margin().sum().y;
-    let room = (screen.bottom() - anchor.bottom() - t.navigation_gap - t.navigation_margin - frame).max(t.navigation_toolbar_height);
+    // Clear of the bar that holds the entry, its padding and outline.
+    let gap = t.navigation_gap + t.stroke_hairline + t.space_xs;
+    let room = (screen.bottom() - anchor.bottom() - gap - t.space_s - frame).max(t.navigation_toolbar_height);
     let width = t.file_menu_width.min((screen.width() - t.navigation_margin * 2.0).max(t.navigation_toolbar_height));
     let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("comments_toolbar"));
     crate::stock::lasting_menu_popup(egui::Popup::new(file_popup_id(), ctx.clone(), anchor, layer))
         .kind(egui::PopupKind::Menu)
         .layout(egui::Layout::top_down_justified(egui::Align::Min))
-        .gap(t.navigation_gap)
+        .gap(gap)
         .width(width)
         .open_bool(open)
         .show(|ui| {
@@ -285,29 +287,27 @@ impl Control {
     }
 }
 
-/// One File menu entry: its icon and label, its shortcut on the right as this platform spells
-/// it (and in its accessible name), disabled with `blocked` as the reason when project storage
-/// is unavailable.
-pub(super) fn menu_item(ui: &mut egui::Ui, icon: crate::icons::Icon, label: &str, key: Option<&str>, blocked: Option<&str>, t: &Tokens) -> egui::Response {
-    let mut button = icon.button(ui, label, t);
+/// One File menu entry: its sign where it has one of its own, its label, its shortcut on the right as
+/// this platform spells it (and in its accessible name), disabled with `blocked` as the reason when
+/// project storage is unavailable.
+pub(super) fn menu_item(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, key: Option<&str>, blocked: Option<&str>, t: &Tokens) -> egui::Response {
     // A menu squeezed into a tiny window keeps the words; the shortcut is in the entry's name.
     let roomy = ui.available_width() >= t.file_menu_width / 2.0;
-    if let Some(key) = key.filter(|_| roomy) {
-        button = button.shortcut_text(crate::palette::shortcut_chip(ui.ctx(), key, false, t));
-    }
-    let enabled = blocked.is_none();
-    let response = ui.add_enabled(enabled, button);
+    let keys = key.filter(|_| roomy).map(|key| crate::shortcut::format_shortcut(ui.ctx(), key));
+    let response = crate::controls::MenuRow { icon, name: label, keys: keys.as_deref(), why_not: blocked, ..Default::default() }.show(ui, t);
     let name = key.map_or_else(|| label.to_owned(), |key| crate::shortcut::with_shortcut(ui.ctx(), label, key));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name.as_str()));
-    match blocked {
-        Some(why) => response.on_disabled_hover_text(why),
-        None => response,
-    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, blocked.is_none(), name.as_str()));
+    response
 }
 
 /// The File menu's entry for the Project storage panel.
 pub(super) fn storage_item(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
-    menu_item(ui, Icon::Info, "Project storage…", None, None, t).on_hover_text("How full this project is, and removing media nothing uses")
+    menu_item(ui, Some(Icon::Server), "Project storage…", None, None, t).on_hover_text("How full this project is, and removing media nothing uses")
+}
+
+/// The File menu's entry for the Copy diagnostics panel.
+pub(super) fn diagnostics_item(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
+    menu_item(ui, Some(Icon::Info), "Copy diagnostics…", None, None, t).on_hover_text("Shows what a bug report needs, for you to read and copy")
 }
 
 impl NodeCraftApp {

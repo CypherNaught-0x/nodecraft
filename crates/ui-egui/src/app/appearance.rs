@@ -121,18 +121,17 @@ impl NodeCraftApp {
         let now = (self.look.theme(), self.look.motion());
         let used = [now.0 == Theme::Dark, now.0 == Theme::Light, now.1 == Motion::Full, now.1 == Motion::Less];
         let mut chosen = None;
-        let menu = ui.menu("Appearance", |ui| {
+        let t = self.theme.tokens();
+        ui.submenu(crate::icons::Icon::Sun, "Appearance", t.choice_menu_width, |ui| {
             for (at, ((label, id, name, value), used)) in CHOICES.into_iter().zip(used).enumerate() {
                 if at == 2 {
                     ui.separator();
                 }
-                if ui.field(|ui| ui.radio(used, label)).clicked() {
+                if (crate::controls::MenuRow { name: label, chosen: Some(used), ..Default::default() }).show(ui, t).clicked() {
                     chosen = Some((id, json!({name: value})));
                 }
             }
         });
-        // Named without the arrow egui draws after it.
-        menu.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Appearance"));
         chosen
     }
 

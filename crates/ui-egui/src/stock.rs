@@ -4,9 +4,11 @@
 //! spacing as a panel's, so one style can't fit both. [`StockUi`] has the few calls that differ:
 //! use it for anything that takes a value and for every menu.
 
-use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu, menu_style};
+use egui::containers::menu::{MenuButton, MenuConfig, MenuState, SubMenu, SubMenuButton, is_in_menu, menu_style};
 use egui::{InnerResponse, Popup, PopupCloseBehavior, Response, RichText, Stroke, Ui, UiKind, UiStackInfo, Widget};
 
+use crate::controls::MenuRow;
+use crate::icons::Icon;
 use crate::theme::{ThemeKind, Tokens};
 use crate::type_roles::Role;
 
@@ -27,8 +29,12 @@ pub trait StockUi {
     fn low_button<'a>(&mut self, text: impl egui::IntoAtoms<'a>) -> Response;
     /// `ui.menu_button`, in a menu or outside one.
     fn menu<'a, R>(&mut self, name: impl egui::IntoAtoms<'a>, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>>;
+    /// A row of a menu that opens another one, `width` wide.
+    fn submenu<R>(&mut self, icon: Icon, name: &str, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> Option<R>;
     /// A line of text in a menu, in line with the words of its rows.
     fn menu_note(&mut self, text: impl Into<RichText>);
+    /// What is wrong, in a menu.
+    fn menu_problem(&mut self, text: &str);
     /// `ui.heading`: the title of a panel, a dialog or a part of one.
     fn title(&mut self, text: impl Into<String>) -> Response;
     /// A link: underlined at rest, since its colour is the text's.
@@ -83,12 +89,7 @@ impl StockUi for Ui {
             // It closes the way its parent does.
             let config = MenuConfig::find(self).style(menu_rows);
             let (button, shown) = SubMenuButton::new(name).config(config).ui(self, contents);
-            // In a small window it opens over its parent, which egui may draw on top of it.
-            if let Some(shown) = &shown
-                && shown.response.layer_id.order == self.layer_id().order
-            {
-                self.ctx().set_sublayer(self.layer_id(), shown.response.layer_id);
-            }
+            over_parent(self, shown.as_ref());
             (button, shown)
         } else {
             MenuButton::new(name).config(menu_config()).ui(self, contents)
@@ -96,13 +97,33 @@ impl StockUi for Ui {
         InnerResponse::new(shown.map(|shown| shown.inner), response)
     }
 
+    fn submenu<R>(&mut self, icon: Icon, name: &str, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        let t = tokens(self);
+        // As egui's own `SubMenuButton` asks, before the row is there.
+        let id = SubMenu::id_from_widget_id(self.next_auto_id());
+        let open = MenuState::from_ui(self, |state, _| state.open_item == Some(id));
+        let row = MenuRow { icon: Some(icon), name, submenu: true, open, ..Default::default() }.show(self, t);
+        let config = MenuConfig::find(self).style(menu_rows);
+        let room = (self.ctx().content_rect().width() - t.navigation_margin * 2.0).max(t.control_height);
+        let shown = SubMenu::new().config(config).show(self, &row, |ui| {
+            ui.set_min_width(width.min(room));
+            ui.set_max_width(width.min(room));
+            contents(ui)
+        });
+        over_parent(self, shown.as_ref());
+        shown.map(|shown| shown.inner)
+    }
+
     fn menu_note(&mut self, text: impl Into<RichText>) {
         let t = tokens(self);
-        let margin = egui::vec2(t.space_s, t.space_xs);
-        // Not the menu's justified layout, which would stretch the words apart.
-        self.vertical(|ui| {
-            ui.set_max_width(t.file_menu_width.min(ui.available_width()));
-            egui::Frame::NONE.inner_margin(margin).show(ui, |ui| ui.add(egui::Label::new(text.into().size(t.label_size)).wrap()));
+        note(self, t, |ui| ui.add(egui::Label::new(text.into().size(t.label_size)).wrap()));
+    }
+
+    fn menu_problem(&mut self, text: &str) {
+        let t = tokens(self);
+        note(self, t, |ui| {
+            ui.style_mut().override_text_style = Some(egui::TextStyle::Small);
+            crate::feedback::inline_error(ui, t, text)
         });
     }
 
@@ -113,6 +134,25 @@ impl StockUi for Ui {
 
     fn text_link(&mut self, text: impl Into<String>) -> Response {
         self.link(RichText::new(text).underline())
+    }
+}
+
+/// Words in a menu, set in as far as the rows' are.
+fn note(ui: &mut Ui, t: &Tokens, add: impl FnOnce(&mut Ui) -> Response) {
+    // Not the menu's justified layout, which would stretch the words apart.
+    ui.vertical(|ui| {
+        ui.set_max_width(t.file_menu_width.min(ui.available_width()));
+        egui::Frame::NONE.inner_margin(egui::vec2(t.space_s, t.space_xs)).show(ui, add);
+    });
+}
+
+/// Draws an open submenu over its parent: in a small window it opens there, and egui may draw the
+/// parent on top of it.
+fn over_parent<R>(ui: &Ui, shown: Option<&InnerResponse<R>>) {
+    if let Some(shown) = shown
+        && shown.response.layer_id.order == ui.layer_id().order
+    {
+        ui.ctx().set_sublayer(ui.layer_id(), shown.response.layer_id);
     }
 }
 

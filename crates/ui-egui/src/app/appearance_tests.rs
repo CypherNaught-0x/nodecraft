@@ -219,6 +219,7 @@ fn the_file_menu_sets_the_look() {
         h.run_steps(3);
         for (name, used) in [("Dark theme", h.state().theme == ThemeKind::Dark), ("Full motion", !h.state().reduced_motion())] {
             let node = h.get_by_role_and_label(Role::RadioButton, name);
+            assert!(node.rect().height() == 32.0 && node.rect().width() >= 180.0, "{name}: a row like every other menu's");
             assert_eq!(node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True), used, "{name} before {choice}");
         }
         h.get_by_role_and_label(Role::RadioButton, choice).click();

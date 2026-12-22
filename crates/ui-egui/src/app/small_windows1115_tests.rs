@@ -274,7 +274,13 @@ fn file1123_menu_opens_below_file_lists_recent_and_escape_closes_only_it() {
     assert!(h.state().files.menu_open());
     check_menu(&h, topbar::file_popup_id(), "File menu at 640 × 400");
     let open = h.get_by_label("Open… (Ctrl+O)").rect();
-    assert!(open.top() >= file.bottom() - 1.0, "it opens below File: {open:?} {file:?}");
+    let menu = egui::AreaState::load(&h.ctx, topbar::file_popup_id()).unwrap().rect();
+    assert!((menu.top() - bar.bottom() - 4.0).abs() < 0.6 && open.top() > menu.top(), "it opens just below the bar: {menu:?} {bar:?}");
+    // Submenus are rows like the others: the words of all of them start in one column.
+    for label in ["Open recent", "Appearance", "Save (Ctrl+S)", "Save as… (Ctrl+Shift+S)"] {
+        let row = h.get_by_label(label).rect();
+        assert_eq!((row.x_range(), row.height()), (open.x_range(), 32.0), "{label}");
+    }
     for label in ["Save (Ctrl+S)", "Save as… (Ctrl+Shift+S)", "Save workflow results…", "Import folder…"] {
         h.get_by_label(label);
     }
@@ -385,6 +391,9 @@ fn file1123_a_full_recent_list_scrolls_in_a_short_window() {
         check_menu(&h, topbar::file_popup_id(), &format!("File menu at {what}"));
         let menu = egui::AreaState::load(&h.ctx, topbar::file_popup_id()).unwrap().rect();
         assert!(menu.top() >= file.bottom() - 1.0, "{what}: the menu {menu:?} stays below File {file:?}");
+        // At 200 % the menu has room for three rows under what is wrong with the storage, and scrolls.
+        h.get_by_label("Open recent").scroll_to_me();
+        h.run_steps(8);
         h.get_by_label("Open recent").click();
         h.run_steps(4);
         let screen = h.ctx.content_rect();

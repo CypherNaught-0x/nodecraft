@@ -734,7 +734,11 @@ spells them, and in each entry's accessible name ("Open… (Ctrl+O)"). The entri
 flows as the shortcuts and the palette (`file.open`, `file.save`, `file.save_as`, the results save,
 the folder import, opening a recent project). An entry that can't run now stays listed, disabled,
 and says why on hover; without project storage the reason also heads the menu, with Focus the
-other window when another window owns storage. The menu is `file_menu_width` wide, it and its
+other window when another window owns storage. The menu opens 4 points below the row, in rows of
+`controls::MenuRow`: a column for the icon is always kept, so the words start in one line, and an entry
+without a sign of its own (Save as…) has none rather than another's. Open recent and Appearance are the
+same rows with a chevron (`stock::submenu`); Appearance is `choice_menu_width` wide and checks the
+theme and motion in use. The menu is `file_menu_width` wide, it and its
 Open recent list scroll in a short window, and it closes on Escape, when an entry is chosen, or on
 a click outside, which never reaches the canvas (a click on another top-bar entry or a panel's
 control still acts, as before). The browser's File menu offers Open…, Save, Save as…, Project storage… and

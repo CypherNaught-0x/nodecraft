@@ -81,6 +81,11 @@ pub struct MenuRow<'a> {
     pub keys: Option<&'a str>,
     /// It opens another menu.
     pub submenu: bool,
+    /// That menu is open.
+    pub open: bool,
+    /// It is one of several choices, and whether it is the one in use: that has a check where the
+    /// others have no icon.
+    pub chosen: Option<bool>,
     /// Why it can't be chosen now, said on hover.
     pub why_not: Option<&'a str>,
 }
@@ -91,8 +96,11 @@ impl MenuRow<'_> {
     }
 
     fn paint(self, ui: &mut Ui, t: &Tokens) -> Response {
-        let (rect, response) = ground(ui, t.control_height, false, t);
-        response.widget_info(|| info(WidgetType::Button, ui.is_enabled(), self.name, self.detail));
+        let (rect, response) = ground(ui, t.control_height, self.open, t);
+        response.widget_info(|| match self.chosen {
+            Some(chosen) => WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), chosen, self.name),
+            None => info(WidgetType::Button, ui.is_enabled(), self.name, self.detail),
+        });
         if !ui.is_rect_visible(rect) {
             return response;
         }
@@ -105,7 +113,7 @@ impl MenuRow<'_> {
         let inner = rect.shrink2(vec2(t.space_s, 0.0));
         let icon =
             |icon: Icon, x: f32| icon.paint(ui.ctx(), ui.painter(), Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(t.icon_size)), quiet, t);
-        if let Some(shown) = self.icon {
+        if let Some(shown) = self.chosen.map_or(self.icon, |chosen| chosen.then_some(Icon::Check)) {
             icon(shown, inner.left() + t.icon_size / 2.0);
         }
         let mut right = inner.right();

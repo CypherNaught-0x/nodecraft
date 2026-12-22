@@ -402,9 +402,9 @@ impl NodeCraftApp {
         let was_open = super::topbar::begin_file_menu(ui.ctx(), &mut self.web_files.menu_open, &mut self.web_files.menu_was_open);
         let shortcut = |id: &str| self.session.registry().specs().find(|spec| spec.id == id).and_then(|spec| spec.shortcut);
         let entries = [
-            ("file.open", "Open…", shortcut("file.open"), crate::icons::Icon::Open),
-            ("file.save", "Save", shortcut("file.save"), crate::icons::Icon::Save),
-            ("file.save_as", "Save as…", shortcut("file.save_as"), crate::icons::Icon::Save),
+            ("file.open", "Open…", shortcut("file.open"), Some(crate::icons::Icon::Open)),
+            ("file.save", "Save", shortcut("file.save"), Some(crate::icons::Icon::Save)),
+            ("file.save_as", "Save as…", shortcut("file.save_as"), None),
         ];
         let anchor = self.topbar.file.unwrap_or_else(|| self.topbar_rect());
         let mut chosen = None;
@@ -421,7 +421,7 @@ impl NodeCraftApp {
             ui.separator();
             appearance = self.appearance_menu(ui);
             storage = super::topbar::storage_item(ui, t).clicked();
-            diagnostics = super::topbar::menu_item(ui, crate::icons::Icon::Info, "Copy diagnostics…", None, None, t).clicked();
+            diagnostics = super::topbar::diagnostics_item(ui, t).clicked();
         });
         self.web_files.menu_open = open && chosen.is_none() && !storage && appearance.is_none() && !diagnostics;
         let owns = was_open || self.web_files.menu_open || chosen.is_some() || storage || appearance.is_some() || diagnostics;
