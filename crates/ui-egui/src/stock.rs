@@ -243,8 +243,10 @@ impl StockChoice for egui::ComboBox {
         let arrow = |ui: &Ui, rect: egui::Rect, _: &egui::style::WidgetVisuals, _: bool| {
             let t = tokens(ui);
             let tint = if ui.is_enabled() { t.text_muted } else { t.text_off };
-            let rect = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(t.icon_small_size));
-            crate::icons::Icon::Down.paint(ui.ctx(), ui.painter(), rect, tint, t);
+            // `Icon::Down`, drawn as a line: cards have many of these, and a zoom would raster each size.
+            let unit = t.icon_small_size / 24.0;
+            let points = [(-5.5, -2.75), (0.0, 2.75), (5.5, -2.75)].map(|(x, y)| rect.center() + egui::vec2(x, y) * unit);
+            ui.painter().add(egui::Shape::line(points.to_vec(), egui::Stroke::new(t.stroke_hairline, tint)));
         };
         // Its words start where a text field's do.
         let padding = std::mem::replace(&mut ui.spacing_mut().button_padding.x, t.space_s);
