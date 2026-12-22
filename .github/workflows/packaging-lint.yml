@@ -31,7 +31,7 @@ jobs:
         run: packaging/linux/apprun-test.sh
       - name: Verified downloads
         run: packaging/linux/verified-download-test.sh
-      - name: Web package size limits
+      - name: Web package size limits and compiler flags
         run: packaging/web/package-test.sh
       - name: Flatpak manifests agree
         run: packaging/linux/flatpak-manifests-test.sh
