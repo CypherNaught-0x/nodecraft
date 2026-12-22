@@ -15,8 +15,9 @@ settings", never "this can't work".
 `config.toml`), off until someone turns it on and remembered from then on. It is not a card
 parameter, because a shared project would then turn it on for someone else, and it has no command:
 an agent can't turn it on. Export commands take `recipe: true` per call and default to false. The
-frontend passes the setting. Before an agent's export runs, its approval says when recipes are
-included, and when a replaced image's recipe file goes with it.
+frontend passes the setting. Agents can't run these exports today. Should one ever be opened to
+them, its approval already says when recipes are included, and when a replaced image's recipe file
+goes with it.
 
 **Only listed fields can get in.** `recipe::build` names every field it stores, and takes nothing
 else from the recorded settings:

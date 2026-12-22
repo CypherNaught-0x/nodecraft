@@ -131,13 +131,19 @@ fn rest_of_path(words: &[(&str, &str)], at: usize, before: Option<char>) -> usiz
     end
 }
 
-/// Whether `word` holds the mark that closes a quote, and not an apostrophe inside a word. Only
-/// the marks that are also apostrophes can be that: `Corp"as` ends the quote.
-fn closes(word: &str, closer: char) -> bool {
-    if !matches!(closer, '\'' | '\u{2019}') {
-        return word.contains(closer);
-    }
-    word.match_indices(closer).any(|(at, mark)| !word.get(at.saturating_add(mark.len())..).is_some_and(|rest| rest.starts_with(joins)))
+/// Whether `word` holds a mark that closes a quote, and not an apostrophe or an inch mark inside a
+/// word. Only those marks can be that: `Corp"as` ends the quote.
+fn closes(word: &str, closer: &[char]) -> bool {
+    word.match_indices(closer).any(|(at, mark)| {
+        let goes_on = word.get(at.saturating_add(mark.len())..).is_some_and(|rest| rest.starts_with(joins));
+        let inside = match mark {
+            "'" | "\u{2019}" | "\u{2018}" => goes_on,
+            // `24"x36`: inches.
+            "\"" | "\u{201d}" => goes_on && word.get(..at).is_some_and(|before| before.ends_with(|c: char| c.is_ascii_digit())),
+            _ => false,
+        };
+        !inside
+    })
 }
 
 /// Whether `word`, some words after a path, is more of it: `Corp/cat.png`, `Corp/Final`, `Corp/` or
@@ -186,21 +192,25 @@ fn file(word: &str) -> bool {
 /// `word` without the marks that close a sentence or a quote.
 fn core(word: &str) -> &str {
     word.trim_end_matches([
-        ')', ']', '}', '>', '"', '\'', '`', ',', ';', '.', '!', '?', ':', '*', '|', '\u{201d}', '\u{2019}', '\u{bb}', '\u{ab}', '\u{2026}', '\u{3001}',
-        '\u{3002}', '\u{300d}', '\u{300f}', '\u{ff09}', '\u{ff0c}',
+        ')', ']', '}', '>', '"', '\'', '`', ',', ';', '.', '!', '?', ':', '*', '|', '\u{201d}', '\u{201c}', '\u{2019}', '\u{2018}', '\u{bb}', '\u{ab}',
+        '\u{2026}', '\u{3001}', '\u{3002}', '\u{300d}', '\u{300f}', '\u{ff09}', '\u{ff0c}',
     ])
 }
 
-/// What closes a quote.
-fn closer(open: char) -> Option<char> {
+/// What closes a quote. German closes with the marks that open one in English.
+fn closer(open: char) -> Option<&'static [char]> {
     Some(match open {
-        '"' | '\'' | '`' => open,
-        '\u{201c}' | '\u{201e}' => '\u{201d}',
-        '\u{2018}' | '\u{201a}' => '\u{2019}',
-        '\u{ab}' => '\u{bb}',
-        '\u{bb}' => '\u{ab}',
-        '\u{300c}' => '\u{300d}',
-        '\u{300e}' => '\u{300f}',
+        '"' => &['"'],
+        '\'' => &['\''],
+        '`' => &['`'],
+        '\u{201c}' | '\u{201d}' => &['\u{201d}'],
+        '\u{201e}' => &['\u{201c}', '\u{201d}'],
+        '\u{2018}' | '\u{2019}' => &['\u{2019}'],
+        '\u{201a}' => &['\u{2018}', '\u{2019}'],
+        '\u{ab}' => &['\u{bb}'],
+        '\u{bb}' => &['\u{ab}'],
+        '\u{300c}' => &['\u{300d}'],
+        '\u{300e}' => &['\u{300f}'],
         _ => return None,
     })
 }
@@ -564,6 +574,11 @@ mod tests {
             ("'/Users/jane/cat.png' and 'my dog'", "'[removed]' and 'my dog'"),
             ("\"/Users/jane/Acme Corp\"as a poster", "\"[removed] [removed] a poster"),
             ("\u{201c}/Users/jane/Acme Corp\u{201d}as a poster", "\u{201c}[removed] [removed] a poster"),
+            // German closes with the mark that opens in English.
+            ("\u{201e}/Users/jane/Acme Corp\u{201c} als Poster", "\u{201e}[removed] [removed]\u{201c} als Poster"),
+            ("\u{201a}/Users/jane/Acme Corp\u{2018} als Poster", "\u{201a}[removed] [removed]\u{2018} als Poster"),
+            // An inch mark in a folder's name doesn't close the quote.
+            ("\"/Users/jane/Print 24\"x36 Acme Corp/secret.png\" as a poster", "\"[removed] [removed] [removed] [removed]\" as a poster"),
             ("'/Users/jane/Jane's cats of 2020' at night", "'[removed] [removed] [removed] [removed]' at night"),
             ("\"/Users/jane/x and a dog\nat night, 1/2 light", "\"[removed] and a dog\nat night, 1/2 light"),
         ] {
