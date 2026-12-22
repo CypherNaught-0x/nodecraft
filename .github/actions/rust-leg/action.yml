@@ -87,11 +87,11 @@ runs:
     # only compiles on Linux is still a broken provider.
     - name: clippy
       shell: bash
-      run: cargo clippy --workspace --all-targets --features nodecraft-providers/openai-images,nodecraft-providers/replicate,nodecraft-providers/gemini-images -- -D warnings
+      run: cargo clippy --workspace --all-targets --features nodecraft-providers/all-adapters -- -D warnings
 
     - name: tests
       shell: bash
-      run: cargo nextest run --workspace --features nodecraft-providers/openai-images,nodecraft-providers/replicate,nodecraft-providers/gemini-images --profile ci
+      run: cargo nextest run --workspace --features nodecraft-providers/all-adapters --profile ci
 
     - name: Native video protocol (no external tools required)
       shell: bash
@@ -129,7 +129,7 @@ runs:
 
     - name: doctests
       shell: bash
-      run: cargo test --doc --workspace --features nodecraft-providers/openai-images,nodecraft-providers/replicate,nodecraft-providers/gemini-images
+      run: cargo test --doc --workspace --features nodecraft-providers/all-adapters
 
     # `cargo xtask layers` does not validate decision records on its own: only `cargo xtask ci` wires
     # decisions into it (xtask/src/main.rs). So the validator is named here. It runs on Linux only,

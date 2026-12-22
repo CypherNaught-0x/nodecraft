@@ -171,6 +171,8 @@ node --test scripts/claim/*.test.js                     # if you touched the cla
 3. **Register** it in the node registry, and add its "Turn into" entry and quick-add shortcut if
    it has them.
 4. **UI:** start with the generated body. Add a custom body in `ui-egui` only when the
+   Add the feature to `all-adapters` in `crates/providers/Cargo.toml`: CI, `cargo xtask ci` and the
+   engine build with that list, and a test fails if an adapter is missing from it.
    generated one can't express it.
 5. **Tests:** planning for each mode, serde round-trip, a golden graph that uses it, and a
    snapshot of its card.
