@@ -758,6 +758,83 @@ fn a_stopped_card_can_be_continued_with_what_waited_for_it() {
     assert_eq!(h.state().run_confirm.as_ref().unwrap().nodes(), [N, EDITED]);
 }
 
+/// A result its provider cut short is paid for and held. Going on with the cards behind it must not
+/// quietly pay for it again: not while it waits for a decision, nor once it was kept.
+#[test]
+fn a_held_result_is_not_paid_for_again_to_continue() {
+    let short = || MockModel { cut_short: Some("the mock stopped before the end"), ..MockModel::new(MockOutput::Image) };
+    let failed = |app: &NodeCraftApp| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, EDITED).is_some() && runs.held().len() == 1);
+    let decide = |h: &mut Harness<'static, NodeCraftApp>, command: &str| {
+        let id = h.state().runs.as_ref().unwrap().held()[0].id;
+        h.state_mut().session.dispatch(command, &json!({"id": id})).unwrap();
+        frames_until(h, |app| app.runs.as_ref().is_some_and(|runs| runs.held().is_empty()));
+        h.run();
+    };
+    for (command, offered) in [("run.held_retry", false), ("run.held_discard", true)] {
+        let mock = image(short());
+        let mut h = chain_running(making(mock.clone()));
+        frames_until(&mut h, failed);
+        open_queue(&mut h);
+        h.get_by_label("1 paid result isn't on its card");
+        assert!(h.query_by_label(super::generate::CONTINUE).is_none(), "it waits for a decision");
+        shoot(&mut h, "queue-held-cut-short.png");
+        decide(&mut h, command);
+        assert_eq!(node(h.state()).history.len(), usize::from(!offered), "{command}");
+        assert_eq!(h.query_by_label(super::generate::CONTINUE).is_some(), offered, "{command}");
+        assert_eq!(mock.requests().len(), 1, "nothing was sent again");
+    }
+}
+
+/// Two paid cards failed and a third waits for both. One was refused, the other was taken and may
+/// have been charged: that one is only sent again from its own row.
+#[test]
+fn continuing_never_sends_another_card_that_may_have_been_charged() {
+    const OTHER: NodeId = NodeId::from_bytes([97; 16]);
+    const LAYERS: NodeId = NodeId::from_bytes([98; 16]);
+    let model = |fail| MockModel { polls: 1, fail: Some(fail), ..MockModel::new(MockOutput::Image) };
+    let mock = MockProvider::new(
+        "mock",
+        [
+            ("mock-image".to_owned(), model(MockFailure::Job(nodecraft_providers::ErrorKind::JobFailed))),
+            ("mock-other".to_owned(), model(MockFailure::Submit(nodecraft_providers::ErrorKind::Auth))),
+        ],
+    );
+    let first = MOCK_IMAGE.trim_start().split("\n[[model]]").next().unwrap();
+    let catalog = format!("{MOCK_IMAGE}\n{}", first.replace("mock-image", "mock-other").replace("mock-square", "mock-other"));
+    let mut h = scene_in(&catalog, "mock-square", making(mock.clone()), |project, kinds| {
+        let values = [("model".into(), Value::Text("mock-other".into())), ("prompt".into(), Value::Text("An owl".into()))].into();
+        let mut other = kinds.get(nodecraft_nodes::generation::KIND).unwrap().instantiate_instance(OTHER, Default::default(), &values).unwrap();
+        other.pos = nodecraft_graph::Position { x: 120.0, y: 900.0 };
+        Change::AddNode { canvas: C, node: other }.apply(project).unwrap();
+        let mut layers = kinds.get(nodecraft_nodes::layers::ID).unwrap().instantiate_instance(LAYERS, Default::default(), &Default::default()).unwrap();
+        layers.pos = nodecraft_graph::Position { x: 620.0, y: 120.0 };
+        Change::AddNode { canvas: C, node: layers }.apply(project).unwrap();
+        for (order, from) in [N, OTHER].into_iter().enumerate() {
+            let port = project.canvases()[&C].nodes()[&from].outputs[0].name.clone();
+            let edge = nodecraft_graph::Edge {
+                id: EdgeId::from_bytes([80 + order as u8; 16]),
+                from: nodecraft_graph::Endpoint { node: from, port },
+                to: nodecraft_graph::Endpoint { node: LAYERS, port: nodecraft_nodes::layers::INPUT.into() },
+                order: order as u32,
+            };
+            Change::Connect { canvas: C, edge }.apply(project).unwrap();
+        }
+    });
+    h.state_mut().request_runs(vec![N, OTHER, LAYERS], super::generate::RunKind::Generate).unwrap();
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    let failed = |app: &NodeCraftApp, node| app.runs.as_ref().is_some_and(|runs| runs.failure(C, node).is_some());
+    frames_until(&mut h, |app| idle(app) && [N, OTHER, LAYERS].into_iter().all(|node| failed(app, node)));
+    let runs = h.state().runs.as_ref().unwrap();
+    assert!(runs.card(C, N).maybe_charged && !runs.card(C, OTHER).maybe_charged);
+    open_queue(&mut h);
+    assert_eq!(h.query_all_by_label(super::generate::CONTINUE).count(), 1, "from the charged card's own row only");
+    click(&mut h, super::generate::CONTINUE);
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    assert_eq!(h.state().run_confirm.as_ref().unwrap().nodes(), [N, OTHER, LAYERS]);
+    assert_eq!(mock.requests().len(), 2, "nothing is sent until the price is accepted");
+}
+
 /// Three jobs, one already stopping, in the smallest window the desktop app has: the panel and all
 /// it says fit, whatever has to wrap or scroll.
 #[test]

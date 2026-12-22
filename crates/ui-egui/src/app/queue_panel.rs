@@ -243,6 +243,17 @@ impl NodeCraftApp {
             let can = view.canvas == self.canvas && node.is_some() && self.runs.as_ref().is_some_and(|runs| !runs.is_running(view.canvas, view.node));
             const WAIT: &str = "Open its canvas, and wait for its card to finish running, to retry it";
             let waiting = left.filter(|_| can).map(|left| left.with(view.node)).filter(|cards| cards.len() > 1);
+            // Nothing already paid for is paid for again on the side: a held result waits for its
+            // own decision, and another card that may have been charged for its own Retry.
+            let waiting = waiting.filter(|cards| {
+                self.runs.as_ref().is_some_and(|runs| {
+                    let paid = |node: NodeId| {
+                        let card = runs.card(view.canvas, node);
+                        card.held || (node != view.node && card.maybe_charged)
+                    };
+                    !cards.iter().copied().any(paid)
+                })
+            });
             ui.horizontal(|ui| {
                 if ui.add_enabled(can, egui::Button::new("Retry")).on_hover_text("Quote this card again and run it").on_disabled_hover_text(WAIT).clicked() {
                     *action = Some(Action::Retry(view.node));

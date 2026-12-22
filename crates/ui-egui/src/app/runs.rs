@@ -277,8 +277,12 @@ pub(super) struct LeftWaiting {
 
 impl LeftWaiting {
     /// `node`, the cards that were waiting for its result, and any other failed card those need
-    /// too; only `node` when none was.
+    /// too; only `node` when none was, or when its result is there by now (a held one was kept):
+    /// making it again would only charge for it twice.
     pub(super) fn with(&self, node: NodeId) -> Vec<NodeId> {
+        if !self.failed.contains_key(&node) {
+            return vec![node];
+        }
         let reached = |from: Vec<NodeId>, wires: &BTreeMap<NodeId, Vec<NodeId>>| {
             let mut seen: BTreeSet<NodeId> = from.iter().copied().collect();
             let mut next = from;
