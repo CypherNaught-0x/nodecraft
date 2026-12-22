@@ -359,8 +359,13 @@ fn card(
     let mut exposed =
         nodecraft_comfy::discover(&workflow, catalog).map_err(|e| Error::new(ErrorKind::InvalidInput, format!("this ComfyUI workflow can't be read: {e}")))?;
     let media = |input: &nodecraft_comfy::ExposedInput| matches!(input.kind, nodecraft_comfy::ExposedKind::Media(_));
+    // A number ComfyUI changed after each run is one to show, whatever its name.
+    let changes = |input: &nodecraft_comfy::ExposedInput| {
+        matches!(input.kind, nodecraft_comfy::ExposedKind::Int { .. })
+            && conversion.controls.get(&(input.node.clone(), input.input.clone())).is_some_and(|mode| mode != "fixed" && comfy_workflow::follows_control(mode))
+    };
     match params {
-        None => exposed.inputs.retain(|input| media(input) || input.role.exposed_by_default()),
+        None => exposed.inputs.retain(|input| media(input) || input.role.exposed_by_default() || changes(input)),
         Some(names) => {
             let wanted: BTreeSet<&str> = names.iter().map(String::as_str).collect();
             let offered: BTreeSet<String> = exposed.inputs.iter().filter(|input| !media(input)).map(full_name).collect();
@@ -370,10 +375,12 @@ fn card(
             exposed.inputs.retain(|input| media(input) || wanted.contains(full_name(input).as_str()));
         }
     }
-    let proposal = comfy_workflow::propose(&workflow, &exposed)?;
+    let proposal = comfy_workflow::propose_with(&workflow, &exposed, &conversion.controls)?;
     let node = kinds.get(comfy_workflow::ID)?.instantiate_instance(id, proposal.config, &ParamValues::new())?;
-    // Seeds aren't re-randomised per run yet (docs/decisions/2026-10-23-comfy-workflow-card.md).
-    let modes = conversion.controls.iter().filter(|(_, mode)| mode.as_str() != "fixed").map(|((node, input), mode)| {
+    // An exposed seed has its mode on the card; anything else keeps the value it was saved with.
+    let mapping = comfy_workflow::mapping(&node)?;
+    let taken = |node: &str, input: &str| mapping.params.iter().any(|p| p.node == node && p.input == input && p.seed.is_some());
+    let modes = conversion.controls.iter().filter(|((node, input), mode)| mode.as_str() != "fixed" && !taken(node, input)).map(|((node, input), mode)| {
         bounded(&format!("{node}.{input} was set to \"{mode}\" in ComfyUI; the card keeps its value fixed until you change it"), 512)
     });
     let warnings: Vec<String> = conversion
@@ -455,7 +462,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: import_schema,
-            params_doc: "{canvas, id, pos: {x, y}, workflow: string, title?: string, params?: [\"node.input\"]} -> {id, ports, params, outputs, warnings, more_warnings}; places a ComfyUI workflow file (API or UI format) as one card, read against the server's nodes from comfy.nodes.refresh. Its file inputs become ports, the inputs named in `params` (by default prompts, seeds, steps, CFG and image dimensions) become parameters, and its save nodes become results. Refused when the nodes haven't been read, the server lacks a node the workflow uses, or the workflow saves nothing. The caller supplies a new id.",
+            params_doc: "{canvas, id, pos: {x, y}, workflow: string, title?: string, params?: [\"node.input\"]} -> {id, ports, params, outputs, warnings, more_warnings}; places a ComfyUI workflow file (API or UI format) as one card, read against the server's nodes from comfy.nodes.refresh. Its file inputs become ports, the inputs named in `params` (by default prompts, seeds, steps, CFG, image dimensions and numbers ComfyUI changed after each run) become parameters, each seed with a mode parameter (fixed, randomize, increment or decrement; as the workflow saved it) that says which seed each run uses, and its save nodes become results. Refused when the nodes haven't been read, the server lacks a node the workflow uses, or the workflow saves nothing. The caller supplies a new id.",
             enabled: enabled_import,
             run: import,
         },

@@ -816,6 +816,7 @@ impl Run {
                 for (n, job) in jobs.iter_mut().enumerate() {
                     seed::draw(witness, usage, &self.id, node, n, job).map_err(|e| e.message)?;
                 }
+                seed::draw_card(usage, &self.id, instance, &mut jobs).map_err(|e| e.message)?;
             }
             Ok(jobs)
         });

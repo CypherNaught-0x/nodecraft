@@ -156,7 +156,7 @@ fn its_plan_refuses_wrong_files_models_and_routes() {
 fn a_missing_or_malformed_workflow_is_an_error() {
     assert!(place(BTreeMap::new()).is_err());
     let mut newer = config();
-    newer.insert(VERSION.into(), Value::Unsigned(Unsigned(3)));
+    newer.insert(VERSION.into(), Value::Unsigned(Unsigned(4)));
     assert_eq!(place(newer).unwrap_err().kind, ErrorKind::Unsupported);
     let mut extra = config();
     extra.insert(MAPPING.into(), Value::Text(r#"{"inputs":[],"params":[],"outputs":[],"extra":1}"#.into()));

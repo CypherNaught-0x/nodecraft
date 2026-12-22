@@ -3,7 +3,12 @@
 //! submission. The draw is a pure function of the run, the node, the job's place in its step and
 //! the parameter, so a retried job sends the same seed whatever order steps ran in, and the
 //! result records exactly what was sent.
+//!
+//! A ComfyUI workflow card says itself how each of its seeds changes from run to run
+//! ([`draw_card`]): drawn the same way, or counted on from the card's last result.
+use nodecraft_graph::Node;
 use nodecraft_nodes::JobSpec;
+use nodecraft_nodes::comfy_workflow::{self, RunSeed, SeedMode};
 use nodecraft_types::{Error, NodeId, ParamValues, Unsigned, Value};
 
 use crate::admission::{Usage, Witness, measure};
@@ -14,7 +19,7 @@ pub(super) fn draw(witness: &Witness, usage: &mut Usage, run: &[u8; 16], node: N
     if seeds.is_empty() {
         return Ok(());
     }
-    let index = u64::try_from(index).map_err(|_| Error::new(nodecraft_types::ErrorKind::Overflow, "a step has too many jobs to seed"))?;
+    let index = job_index(index)?;
     let drawn: ParamValues = seeds.iter().map(|(name, max)| (name.clone(), Value::Unsigned(seed(run, node, index, name, *max)))).collect();
     let JobSpec::Generate { params, .. } = job else { return Ok(()) };
     if drawn.keys().any(|name| params.contains_key(name)) {
@@ -23,6 +28,33 @@ pub(super) fn draw(witness: &Witness, usage: &mut Usage, run: &[u8; 16], node: N
     usage.reserve(node, measure::params(&drawn)?)?;
     params.extend(drawn);
     Ok(())
+}
+
+/// Sets the seeds of workflow card `node` on each of its step's `jobs`, charging them to the step.
+pub(super) fn draw_card(usage: &mut Usage, run: &[u8; 16], node: &Node, jobs: &mut [JobSpec]) -> Result<(), Error> {
+    let seeds = comfy_workflow::run_seeds(node)?;
+    if seeds.is_empty() {
+        return Ok(());
+    }
+    for (index, job) in jobs.iter_mut().enumerate() {
+        let index = job_index(index)?;
+        let used = |s: RunSeed| {
+            let number = match s.mode {
+                SeedMode::Randomise => s.random(seed(run, node.id, index, &s.name, None).0),
+                _ => s.stepped(node, index),
+            };
+            (s, number)
+        };
+        let used: Vec<(RunSeed, u64)> = seeds.iter().cloned().map(used).collect();
+        let before = measure::job(job, None)?;
+        comfy_workflow::apply_seeds(job, &used)?;
+        usage.reserve(node.id, measure::job(job, None)?.saturating_sub(before))?;
+    }
+    Ok(())
+}
+
+fn job_index(index: usize) -> Result<u64, Error> {
+    u64::try_from(index).map_err(|_| Error::new(nodecraft_types::ErrorKind::Overflow, "a step has too many jobs to seed"))
 }
 
 fn seed(run: &[u8; 16], node: NodeId, index: u64, name: &str, max: Option<Unsigned>) -> Unsigned {
