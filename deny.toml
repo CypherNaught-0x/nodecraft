@@ -1,0 +1,67 @@
+# cargo-deny (https://embarkstudios.github.io/cargo-deny): what a dependency may be. Run by
+# .github/workflows/dependencies.yml when the lockfile changes and every day for new advisories;
+# locally with `cargo deny check` (`cargo install cargo-deny --locked`).
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+# Unmaintained crates fail only when we name them ourselves. The ones deeper down (smallstr under
+# yrs, zvariant under AccessKit) are for those projects to replace.
+unmaintained = "workspace"
+# Every entry says why it can't hurt us and when it goes away.
+ignore = [
+    # The timing leak in RSA. We only sign our own token request with it, on the person's own
+    # machine, about once an hour, and never decrypt anything a server sends. The constant-time
+    # rewrite is rsa 0.10, still a release candidate: move to it once it is released.
+    { id = "RUSTSEC-2023-0071", reason = "signs our own Google Cloud token request only; fixed in rsa 0.10, not released yet" },
+    # Wrong results from the AVX-512 code, which curve25519-dalek 4 builds only with a nightly
+    # compiler. rust-toolchain.toml pins a stable one. Goes away with ed25519-dalek 3.
+    { id = "RUSTSEC-2026-0620", reason = "the affected AVX-512 backend needs nightly Rust in 4.x; we build with stable" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# AGENTS.md: permissive licences only. MIT, Apache-2.0, BSD, Zlib and CC0, and four that ask no
+# more than they do: ISC, BSL-1.0, Unicode-3.0 and, for the root certificate list, CDLA-Permissive.
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "CC0-1.0",
+    "ISC",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+]
+exceptions = [
+    # egui's bundled fonts; the OFL is allowed for fonts.
+    { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+    # Reached through `dirs` (settings folders). The MPL covers this one small file-level crate,
+    # which we link unmodified; nothing of ours comes under it.
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+]
+
+[bans]
+# Two versions of a crate cost size, not safety, and most come from other crates' pins: reported,
+# never a failure.
+multiple-versions = "warn"
+# Workspace crates depend on each other by path, without a version.
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# Exactly these repositories, and always at a full commit.
+required-git-spec = "rev"
+allow-git = [
+    "https://github.com/storytold/craft-libs",
+    "https://github.com/CypherNaught-0x/nodecraft-templates",
+]
