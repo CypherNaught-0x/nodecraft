@@ -30,7 +30,7 @@ every CI run, and fails on an unregistered crate.
 | L2 | `sync` | live sharing: the yrs mirror of a project, sync frames, relay rooms ([decision](decisions/2026-10-22-crdt-sync.md)) | graph, types |
 | L3 | `exec` | planner (routers, batches, techniques → job DAG), run executor, scheduler, queue, cancellation, staleness, quotes, budgets | nodes, catalog, actions |
 | L3 | `providers` | `Provider` trait and adapters, one Cargo feature each | catalog, comfy |
-| L3 | `gpu` | wgpu image actions (a tested library the app doesn't call yet), custom WGSL shader actions, 3D preview renderer and capture | actions |
+| L3 | `gpu` | wgpu image actions (the desktop app uses them, with the CPU as fallback), custom WGSL shader actions, 3D preview renderer and capture | actions |
 | L3 | `format` | `.ncraft` files, content-addressed asset store, atomic saves, migrations | graph |
 | L4 | `engine` | `Session`, command registry, undo stack, event bus, settings, library, skills; `build_info` | exec, providers, gpu, format |
 | L5 | `agent` | in-canvas agent: sans-IO LLM tool loop over engine commands, assist and auto modes | engine, providers, types |

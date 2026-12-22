@@ -16,6 +16,9 @@ workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 nodecraft-ui-egui = { workspace = true }
 eframe = { workspace = true, features = ["wgpu", "accesskit", "web_screen_reader"] }
-log = { workspace = true }
+# The page's logger shows Info and up (src/main.rs), so the levels below it are left out of the build.
+log = { workspace = true, features = ["release_max_level_info"] }
+# Only the LLM client crate traces, and nothing in the browser listens: leave its events out too.
+tracing = { version = "0.1.44", default-features = false, features = ["release_max_level_off"] }
 wasm-bindgen-futures = "0.4.79"
 web-sys = { version = "0.3.106", features = ["Document", "Element", "HtmlCanvasElement", "HtmlElement", "Window"] }

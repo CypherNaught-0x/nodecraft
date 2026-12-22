@@ -182,4 +182,26 @@ mod tests {
             assert!(!root.path().join("target").exists());
         }
     }
+
+    /// One Rust version everywhere: `rust-toolchain.toml` pins it, `rust-version` states it, and no
+    /// workflow installs another one behind their backs.
+    #[test]
+    fn the_toolchain_is_pinned_once() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        let pinned: toml::Table = toml::from_str(&read(&root.join("rust-toolchain.toml"))).unwrap();
+        let manifest: toml::Table = toml::from_str(&read(&root.join("Cargo.toml"))).unwrap();
+        let channel = pinned["toolchain"]["channel"].as_str().unwrap();
+        assert!(channel.split('.').count() == 3 && channel.split('.').all(|n| n.parse::<u32>().is_ok()), "{channel} is not an exact version");
+        assert_eq!(manifest["workspace"]["package"]["rust-version"].as_str(), Some(channel), "bump rust-version and rust-toolchain.toml together");
+        let mut files = vec![root.join(".github/actions/rust-leg/action.yml")];
+        files.extend(std::fs::read_dir(root.join(".github/workflows")).unwrap().map(|e| e.unwrap().path()));
+        for file in files {
+            for line in read(&file).lines() {
+                let own = line.contains("dtolnay/rust-toolchain") || line.trim_start().starts_with("toolchain:");
+                let named = line.split("toolchain install ").nth(1).is_some_and(|rest| !rest.trim_start().starts_with("--no-self-update"));
+                assert!(!own && !named, "{}: `{}` must use rust-toolchain.toml", file.display(), line.trim());
+            }
+        }
+    }
 }
