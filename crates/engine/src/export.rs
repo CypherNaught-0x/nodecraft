@@ -140,6 +140,7 @@ fn write_controlled(
         return Err(io_error(std::io::ErrorKind::AlreadyExists));
     }
     let cancel = control.map(|control| control.cancel.clone()).unwrap_or_default();
+    let wait = if control.is_some() { Wait::worker(&cancel) } else { Wait::caller(&cancel) };
     let timeline;
     let what = if let Exported::Timeline(recipe) = what {
         recipe.check(assets)?;
@@ -154,7 +155,7 @@ fn write_controlled(
     let lease = if control.is_some()
         && let Exported::Asset(asset) = what
     {
-        Some(Wait::worker(&cancel).read(|| assets.open_export_verified(asset, &cancel, &StreamMetrics::default()))?)
+        Some(wait.read(|| assets.open_export_verified(asset, &cancel, &StreamMetrics::default()))?)
     } else {
         None
     };
@@ -174,13 +175,13 @@ fn write_controlled(
         Exported::Slides(slides) => {
             let total = u32::try_from(slides.slides.len()).unwrap_or(u32::MAX);
             let step = |drawn: usize| control.map_or(Ok(()), |control| control.drawing(u32::try_from(drawn).unwrap_or(u32::MAX), total, 0, 0));
-            Some(crate::deck_export::render(assets, slides, &if control.is_some() { Wait::worker(&cancel) } else { Wait::caller(&cancel) }, &step)?)
+            Some(crate::deck_export::render(assets, slides, &wait, &step)?)
         }
         Exported::Asset(_) | Exported::Bundle(_) | Exported::Timeline(_) | Exported::SlideImages { .. } | Exported::Project(_) => None,
     };
     // The archive is prepared, and all its media checked, before the file appears.
     let archive = match what {
-        Exported::Project(project) => Some(archive(project, assets, &cancel)?),
+        Exported::Project(project) => Some(wait.read(|| archive(project, assets, &cancel))?),
         _ => None,
     };
     if let Some(control) = control {
