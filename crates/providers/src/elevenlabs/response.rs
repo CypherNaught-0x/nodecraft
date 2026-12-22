@@ -78,7 +78,11 @@ fn failure(r: &HttpResponse, key: &Secret) -> ProviderError {
 /// The MP3 the request made, with the characters it billed when that's how it's priced.
 pub(super) fn parse(r: HttpResponse, l: Limits, key: &Secret, characters: Option<u64>) -> Result<Completed, ProviderError> {
     if !r.is_success() {
-        return Err(failure(&r, key));
+        let mut error = failure(&r, key);
+        if !refused(&r) {
+            error.message.push_str("; it may have been billed");
+        }
+        return Err(error);
     }
     if r.body.len() > l.output_bytes {
         return Err(malformed("ElevenLabs audio exceeds the size limit"));

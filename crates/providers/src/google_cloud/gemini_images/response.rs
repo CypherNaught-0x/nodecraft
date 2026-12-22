@@ -84,9 +84,10 @@ fn failure(r: &HttpResponse, project: &str, bearer: &str) -> ProviderError {
         ),
         404 => "Google Cloud has no such Gemini image model for this project".into(),
         429 => "Google Cloud's Gemini image quota is used up for now; try again shortly".into(),
-        _ => "the Gemini image request failed; it may have been billed".into(),
+        _ => "the Gemini image request failed".into(),
     };
-    let mut error = ProviderError::new(kind, format!("{message} (HTTP {})", r.status));
+    let billed = if refused(r) { "" } else { "; it may have been billed" };
+    let mut error = ProviderError::new(kind, format!("{message} (HTTP {}){billed}", r.status));
     error.retry_after_ms = r
         .header("retry-after")
         .filter(|s| s.len() <= 16)

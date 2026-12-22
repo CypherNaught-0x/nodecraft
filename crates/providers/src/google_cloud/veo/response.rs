@@ -46,8 +46,9 @@ struct Fetched {
 }
 
 /// A reply that isn't a success becomes the error a person can act on. Only Google's explanation
-/// of a bad request is quoted, cleaned and without the token: it says what to change.
-pub(super) fn check(reply: &HttpResponse, l: Limits, paid: bool, project: &str, bearer: &str) -> Result<(), ProviderError> {
+/// of a bad request is quoted, cleaned and without the token: it says what to change. `about` is
+/// the request the reply answers.
+pub(super) fn check(reply: &HttpResponse, l: Limits, about: About, project: &str, bearer: &str) -> Result<(), ProviderError> {
     if reply.body.len() > l.response_bytes {
         return Err(malformed("the Google Cloud reply exceeds its byte limit"));
     }
@@ -65,21 +66,27 @@ pub(super) fn check(reply: &HttpResponse, l: Limits, paid: bool, project: &str, 
         _ => ErrorKind::Server,
     };
     let refused = refused(reply);
-    let message = match (paid, reply.status) {
-        (true, 400) if refused => {
+    let what = match reply.status {
+        400 if refused && about == About::Create => {
             let (_, why) = status(&reply.body).unwrap_or_default();
             crate::reason::because("Google Cloud refused the Veo request", &crate::reason::said(&why, |text| !bearer.is_empty() && text.contains(bearer)))
         }
-        (_, 401) => "Google Cloud refused the service account's token".into(),
-        (_, 403) => format!(
+        401 => "Google Cloud refused the service account's token".into(),
+        403 => format!(
             "Google Cloud refused the service account: check that the Vertex AI API is enabled in project {project} and the account has the Vertex AI User role"
         ),
-        (_, 404) => format!("Google Cloud has no such Veo model for project {project} in {LOCATION}"),
-        (_, 429) => "Google Cloud's Veo quota is used up for now; try again shortly".into(),
-        (true, _) => "the Veo request failed; it may have been billed".into(),
-        (false, _) => "checking on the Veo video failed".into(),
+        404 if about == About::Status => "Google Cloud doesn't know this video".into(),
+        404 => format!("Google Cloud has no such Veo model for project {project} in {LOCATION}"),
+        429 if about == About::Status => "Google Cloud's quota is used up for now".into(),
+        429 => "Google Cloud's Veo quota is used up for now; try again shortly".into(),
+        _ if about == About::Status => String::new(),
+        _ => "the Veo request failed".into(),
     };
-    let mut error = ProviderError::new(kind, format!("{message} (HTTP {})", reply.status));
+    let message = about.refused("Veo", reply.status, &what).unwrap_or_else(|| {
+        let billed = if refused { "" } else { "; it may have been billed" };
+        format!("{what} (HTTP {}){billed}", reply.status)
+    });
+    let mut error = ProviderError::new(kind, message);
     error.retry_after_ms = reply
         .header("retry-after")
         .filter(|s| s.len() <= 16)
