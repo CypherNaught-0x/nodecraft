@@ -458,6 +458,16 @@ contracts, not a sandbox for unrelated side effects in arbitrary Rust code. Dire
 Result APIs and the usage log format are unchanged. No message text, HTTP status or connection
 heuristic establishes nonbilling.
 
+## Connections that stall
+
+The native client gives a server 10 seconds to accept a connection, and a reply that has begun 2
+minutes between two pieces of it (5 minutes for a chat, whose model may think in silence). Before
+that, only the request's own total timeout applies: a provider that answers synchronously may
+take minutes to send its first byte. A server that can't be reached is reported as such, by its
+host name only, and one that stops halfway as having stopped responding. Neither proves that a
+paid request was not billed. The browser build has the total timeout only.
+
+
 ## Provider quotes
 
 A catalog model priced `by_usage` has no price before it runs. When its provider can say what a job

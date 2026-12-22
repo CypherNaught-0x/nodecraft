@@ -78,6 +78,10 @@ const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 const CHAT_TIMEOUT_MS: u64 = 10 * 60 * 1000;
 /// Streams run as long as the model writes; the size cap bounds them instead.
 const STREAM_TIMEOUT_MS: u64 = 60 * 60 * 1000;
+/// Longest silence inside a streamed reply. A reasoning model can think for minutes between two
+/// pieces, and giving up on it would waste a reply already paid for, so this is longer than for
+/// other requests.
+pub(crate) const STREAM_IDLE_TIMEOUT_MS: u64 = 5 * 60 * 1000;
 /// Upper bound on a streamed reply's bytes, whatever `max_tokens` says.
 const MAX_STREAM_BYTES: usize = 128 * 1024 * 1024;
 /// Pages of a model list followed before stopping.
