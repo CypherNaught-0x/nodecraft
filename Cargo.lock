@@ -3559,6 +3559,7 @@ dependencies = [
  "tokio",
  "url",
  "wasm-bindgen-test",
+ "web-time",
  "zip",
 ]
 
@@ -3695,6 +3696,7 @@ dependencies = [
  "image",
  "js-sys",
  "memchr",
+ "native-tls",
  "nodecraft-catalog",
  "nodecraft-comfy",
  "nodecraft-media",
@@ -3702,6 +3704,8 @@ dependencies = [
  "reqwest",
  "rig-core",
  "rsa",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha2 0.11.1",

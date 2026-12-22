@@ -15,6 +15,8 @@ description = "Create untextured 3D geometry from text with Meshy preview genera
 latency_s=60
 quality=4
 pricing={type="per_call",price="0.40 USD"}
+price_source="https://docs.meshy.ai/en/api/pricing"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="text-to-mesh"
@@ -42,6 +44,8 @@ description = "Create a textured 3D model from one image with Meshy. Per-call es
 latency_s=90
 quality=4
 pricing={type="per_call",price="0.60 USD"}
+price_source="https://docs.meshy.ai/en/api/pricing"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="image-to-mesh"
@@ -69,6 +73,8 @@ description = "Create a textured 3D model from several views of a subject with M
 latency_s=90
 quality=4
 pricing={type="per_call",price="0.60 USD"}
+price_source="https://docs.meshy.ai/en/api/pricing"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="views-to-mesh"
@@ -96,6 +102,8 @@ description = "Create PBR textures for a 3D model from a prompt with Meshy. Per-
 latency_s=60
 quality=4
 pricing={type="per_call",price="0.20 USD"}
+price_source="https://docs.meshy.ai/en/api/pricing"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="retexture-prompt"
@@ -123,6 +131,8 @@ description = "Create PBR textures for a 3D model using an image as the style re
 latency_s=60
 quality=4
 pricing={type="per_call",price="0.20 USD"}
+price_source="https://docs.meshy.ai/en/api/pricing"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="retexture-style"
@@ -150,6 +160,8 @@ description = "Rebuild a 3D model as triangles or quads at a chosen face count w
 latency_s=30
 quality=4
 pricing={type="per_call",price="0.10 USD"}
+price_source="https://docs.meshy.ai/en/api/pricing"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="remesh"

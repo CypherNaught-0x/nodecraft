@@ -19,6 +19,8 @@ description = "MiniMax's flagship M4 for text reasoning and tool use. Token pric
 latency_s = 15
 quality = 4
 pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.0031 USD", count = "max_tokens" }
+price_source = "https://platform.minimax.io/docs/guides/pricing"
+price_checked = "2026-12-18"
 # Charged at these per-1000-token rates once the reply reports its usage.
 usage = { input = "0.0008 USD", output = "0.0031 USD" }
 
@@ -64,6 +66,8 @@ description = "MiniMax's fast M3.1 Flash for text reasoning and tool use. Token 
 latency_s = 8
 quality = 3
 pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.0006 USD", count = "max_tokens" }
+price_source = "https://platform.minimax.io/docs/guides/pricing"
+price_checked = "2026-12-18"
 # Charged at these per-1000-token rates once the reply reports its usage.
 usage = { input = "0.00015 USD", output = "0.0006 USD" }
 

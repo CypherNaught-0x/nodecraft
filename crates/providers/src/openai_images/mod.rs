@@ -7,7 +7,7 @@ mod response;
 mod tests;
 
 use crate::secrets::Secret;
-use crate::{BoxFuture, Completed, ErrorKind, Http, JobHandle, JobProgress, Provider, ProviderError, ProviderJob, Submission};
+use crate::{BoxFuture, Completed, ErrorKind, Http, JobHandle, JobProgress, Provider, ProviderError, ProviderJob, Submission, SubmitContext};
 use std::sync::Arc;
 
 pub const SUNBURST: &str = "gpt-image-2.5-sunburst-2026-09-08";
@@ -127,11 +127,28 @@ impl OpenAiImages {
     fn origin(&self) -> &str {
         self.base.as_ref().map_or(ORIGIN, |base| base.as_str())
     }
-    async fn perform(&self, job: &ProviderJob) -> Result<Completed, ProviderError> {
+    async fn perform(&self, job: &ProviderJob, context: Option<&SubmitContext>) -> Result<Completed, ProviderError> {
         let prepared = request::prepare(job, &self.limits)?;
         let request = prepared.encode(&self.key, &self.limits, self.origin())?;
-        let reply = self.http.send_no_redirect(request).await?;
-        response::parse(reply, prepared.n, prepared.format, prepared.background, &self.limits)
+        // One request, never replayed: from here a lost reply may hide billed images.
+        if let Some(context) = context {
+            context.paid();
+        }
+        let reply = self.http.send_no_redirect(request).await.map_err(|e| crate::reason::lost(e, "OpenAI", "the images may have been made and billed"))?;
+        if reply.is_success() {
+            return response::parse(reply, prepared.n, prepared.format, prepared.background, &self.limits);
+        }
+        let refused = reply.body.len() <= self.limits.response_bytes && crate::openai_error::refusal_kind(&reply).is_some();
+        let why = if refused { crate::openai_error::why(&reply, &self.key) } else { String::new() };
+        if refused && let Some(context) = context {
+            context.refused();
+        }
+        response::parse(reply, prepared.n, prepared.format, prepared.background, &self.limits).map_err(|mut error| {
+            if refused {
+                error.message = crate::reason::because(&error.message, &why);
+            }
+            crate::common::uncertain(error, refused)
+        })
     }
 }
 impl Provider for OpenAiImages {
@@ -145,9 +162,12 @@ impl Provider for OpenAiImages {
         false
     }
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
-        // Deliberately retain Provider's conservative legacy delivery entry: invocation taints
-        // before constructing this future. The new transport operation is not a no-send proof.
-        Box::pin(async move { self.perform(job).await.map(Submission::Finished) })
+        Box::pin(async move { self.perform(job, None).await.map(Submission::Finished) })
+    }
+    fn submit_with_delivery<'a>(&'a self, job: &'a ProviderJob, context: &'a SubmitContext) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+        // This constructor is pure; perform marks the paid request before it sends it.
+        context.arm();
+        Box::pin(async move { self.perform(job, Some(context)).await.map(Submission::Finished) })
     }
     fn poll<'a>(&'a self, _handle: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
         Box::pin(async { Err(ProviderError::new(ErrorKind::NotFound, "image requests finish at submit; no resumable handle exists")) })

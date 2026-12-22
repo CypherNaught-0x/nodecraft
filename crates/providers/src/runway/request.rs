@@ -1,6 +1,5 @@
 use super::*;
 use crate::JobInput;
-use base64::Engine as _;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -34,7 +33,7 @@ fn image(mime: &str, bytes: &[u8], limits: Limits) -> Result<String, ProviderErr
         return Err(invalid("Runway image MIME does not match its bytes"));
     }
     nodecraft_media::decode_image(bytes, &cap).map_err(|_| invalid("Runway input image is damaged or exceeds its decode limit"))?;
-    let size = bytes
+    bytes
         .len()
         .checked_add(2)
         .and_then(|v| v.checked_div(3))
@@ -42,13 +41,7 @@ fn image(mime: &str, bytes: &[u8], limits: Limits) -> Result<String, ProviderErr
         .and_then(|v| v.checked_add(mime.len().saturating_add(13)))
         .filter(|v| *v <= 5 * MIB)
         .ok_or_else(|| invalid("Runway encoded image exceeds its data URI limit"))?;
-    let mut out = String::new();
-    out.try_reserve_exact(size).map_err(|_| invalid("Runway image encoding allocation refused"))?;
-    out.push_str("data:");
-    out.push_str(mime);
-    out.push_str(";base64,");
-    base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut out);
-    Ok(out)
+    crate::common::data_uri(mime, bytes).ok_or_else(|| invalid("Runway image encoding allocation refused"))
 }
 pub(super) fn prepare(job: &ProviderJob, limits: Limits) -> Result<Prepared<'_>, ProviderError> {
     if !model(&job.model) || job.inputs.len() > 2 || job.params.len() > 3 || job.idempotency_key.len() > 256 {

@@ -789,6 +789,7 @@ impl Runs {
                     say("The held result is on the canvas.".into());
                     self.failed.remove(&(canvas, node));
                 }
+                RunNotice::CutShort { reason, .. } => say(format!("A result is incomplete: {reason}")),
                 RunNotice::Refused { reason } => say(format!("The run didn't start: {reason}")),
                 RunNotice::Unsaved { reason } => say(format!("Runs can't be kept for a restart: {reason}")),
                 RunNotice::Estimated { request, unquoted, .. } => tick.estimated.push(Estimated::Answered { request, unquoted }),

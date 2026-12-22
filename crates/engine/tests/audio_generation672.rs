@@ -119,9 +119,10 @@ fn a_prompt_runs_through_kokoro_and_leaves_one_sound() {
     let request = json!({"canvas":C,"mode":"selected","nodes":[CARD]});
     let q = session.dispatch("run.quote", &request).unwrap();
     assert_eq!(q["allowed"], true, "{q}");
-    assert_ne!(q["complete"], true, "Kokoro bills by usage, so the quote is never complete: {q}");
+    // 0.02 USD per 1,000 characters, 23 of them; fal does the counting, so it is the most.
+    assert_eq!((&q["complete"], &q["totals"]["USD"]["micros"], &q["up_to"]), (&json!(true), &json!(460), &json!([CARD])), "{q}");
     let mut start = request;
-    start["accept"] = json!({"token":q["token"],"partial":true,"unpriced_jobs":1,"amounts":{}});
+    start["accept"] = json!({"token":q["token"],"amounts":{"USD":460}});
     session.dispatch("run.start", &start).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut notices = Vec::new();

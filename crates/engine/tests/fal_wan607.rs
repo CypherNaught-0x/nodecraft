@@ -130,15 +130,15 @@ fn wire(f: &mut Fixture, n: u8, from: NodeId, port: &str) {
     f.session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
 }
 
-/// Quotes (fal bills by usage, so the quote is incomplete), accepts, runs, and returns the body
+/// Quotes the most fal can charge for the clip's seconds, accepts, runs, and returns the body
 /// fal received.
-fn run(f: &mut Fixture) -> serde_json::Value {
+fn run(f: &mut Fixture, micros: u64) -> serde_json::Value {
     let request = json!({"canvas":C,"mode":"selected","nodes":[CARD]});
     let q = f.session.dispatch("run.quote", &request).unwrap();
     assert_eq!(q["allowed"], true, "{q}");
-    assert_ne!(q["complete"], true, "an unknown price is never shown as complete: {q}");
+    assert_eq!((&q["complete"], &q["totals"]["USD"]["micros"], &q["up_to"]), (&json!(true), &json!(micros), &json!([CARD])), "{q}");
     let mut start = request;
-    start["accept"] = json!({"token":q["token"],"partial":true,"unpriced_jobs":1,"amounts":{}});
+    start["accept"] = json!({"token":q["token"],"amounts":{"USD":micros}});
     f.session.dispatch("run.start", &start).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut notices = Vec::new();
@@ -182,7 +182,7 @@ fn first_and_last_frames_reach_their_own_fields() {
     let mut f = fixture("fal.wan22-i2v", nodecraft_providers::fal::WAN_I2V);
     wire(&mut f, 10, FIRST, "first_frame");
     wire(&mut f, 11, LAST, "last_frame");
-    let body = run(&mut f);
+    let body = run(&mut f, 240_000);
     assert_eq!(body["prompt"], "A paper boat on a pond");
     let (first, last) = (png(90), png(200));
     let (sent_first, sent_last) = (data(&body, "image_url", "image/png", first.len()), data(&body, "end_image_url", "image/png", last.len()));
@@ -195,7 +195,7 @@ fn a_portrait_and_speech_reach_their_own_fields() {
     let mut f = fixture("fal.wan22-s2v", nodecraft_providers::fal::WAN_S2V);
     wire(&mut f, 10, FIRST, "portrait");
     wire(&mut f, 11, SPEECH, "speech");
-    let body = run(&mut f);
+    let body = run(&mut f, 500_000);
     data(&body, "audio_url", "audio/wav", TONE.len());
     data(&body, "image_url", "image/png", png(90).len());
     assert!(body.get("image_url").is_some() && body.get("end_image_url").is_none());
