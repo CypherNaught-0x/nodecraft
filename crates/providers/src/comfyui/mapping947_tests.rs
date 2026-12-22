@@ -17,7 +17,7 @@ struct Wire {
 }
 impl Http for Wire {
     fn send(&self, r: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
-        let path = r.url.split("8188").nth(1).unwrap_or_default();
+        let path = r.url.split_once("8188").unwrap_or_default().1;
         let body = if path == "/object_info" {
             INFO.as_bytes().to_vec()
         } else if path == "/queue" {
