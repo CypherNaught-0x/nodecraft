@@ -134,13 +134,14 @@ impl Control {
         state.phase = ExportPhase::Completed;
         state.cancellable = false;
     }
-    /// `drawn` of `total` slides are drawn; refuses once the export is cancelled.
+    /// `completed` of `total` slides are done with, `written` of them to files of their own and
+    /// `failed` not; refuses once the export is cancelled.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn drawing(&self, drawn: u32, total: u32) -> Result<(), Error> {
+    pub(crate) fn drawing(&self, completed: u32, total: u32, written: u32, failed: u32) -> Result<(), Error> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.cancel.check()?;
         state.phase = ExportPhase::Drawing;
-        state.progress = Some(ExportProgress { completed: drawn, total, written: 0, failed: 0 });
+        state.progress = Some(ExportProgress { completed, total, written, failed });
         Ok(())
     }
     #[cfg(all(unix, not(target_arch = "wasm32")))]

@@ -1,4 +1,5 @@
-//! One background file at a time, including numbered Export All continuations.
+//! One background file at a time, including numbered Export All continuations; a deck's slides
+//! are one job that writes them all.
 use super::{MAX_NUMBERS, NodeCraftApp, empty_boxes, font_notice, gap_notice, numbered};
 use crate::app::notices::NoticeKind;
 use nodecraft_engine::export_job::{ExportPhase, ExportResult, ExportWatch};
@@ -22,6 +23,8 @@ pub(super) struct Work {
     session: Arc<()>,
     project: ProjectId,
     folder: Option<PathBuf>,
+    /// One job writes every file: how many there are and were written is in its status.
+    together: bool,
     files: VecDeque<Item>,
     current: Option<Current>,
     next: usize,
@@ -45,6 +48,7 @@ impl Work {
             session: app.session.view_identity(),
             project: app.session.document().id(),
             folder: None,
+            together: false,
             files: VecDeque::from([Item { command, params, base: short_name(&path), attempts: 0 }]),
             current: None,
             next: 1,
@@ -63,6 +67,7 @@ impl Work {
             session: app.session.view_identity(),
             project: app.session.document().id(),
             folder: Some(folder),
+            together: false,
             total: files.len(),
             files: files.into_iter().map(|(params, base)| Item { command, params, base, attempts: 0 }).collect(),
             current: None,
@@ -76,8 +81,13 @@ impl Work {
             gaps: 0,
         }
     }
+    /// A deck's slides as images in `folder`, which `params` name.
+    pub(super) fn slides(app: &NodeCraftApp, params: Json, folder: PathBuf) -> Self {
+        let into = short_name(&folder);
+        Self { folder: Some(folder), together: true, ..Self::file(app, "deck.export_images", params, into.into()) }
+    }
     fn failed(&mut self, name: &str, message: String) {
-        self.failed.get_or_insert_with(|| if self.folder.is_some() { format!("{name}: {message}") } else { message });
+        self.failed.get_or_insert_with(|| if self.folder.is_some() && !self.together { format!("{name}: {message}") } else { message });
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn watch(&self) -> Option<ExportWatch> {
@@ -98,12 +108,26 @@ impl Work {
         self.files.clear();
     }
     fn settle(&mut self, current: Current, outcome: Option<ExportResult>) -> bool {
+        if self.together
+            && let Some(progress) = current.watch.status().progress
+        {
+            self.total = progress.total as usize;
+            if matches!(outcome, Some(ExportResult::Cancelled)) {
+                self.written = progress.written as usize;
+            }
+        }
         self.settle_outcome(current.item, &current.name, outcome)
     }
     fn settle_outcome(&mut self, item: Item, name: &str, outcome: Option<ExportResult>) -> bool {
         match outcome {
             Some(ExportResult::Exported { details, .. }) => {
-                self.written = self.written.saturating_add(1);
+                let files = details.get("files").and_then(Json::as_array).map_or(1, Vec::len);
+                self.written = self.written.saturating_add(files);
+                if let Some(slide) = details.get("failed").and_then(|failed| failed.get(0)) {
+                    let number = slide.get("number").and_then(Json::as_u64).unwrap_or(0);
+                    let message = slide.get("message").and_then(Json::as_str).unwrap_or("it couldn't be exported");
+                    self.failed("", format!("slide {number}: {message}"));
+                }
                 let listed = |field: &str| details.get(field).and_then(Json::as_array).map_or(0, Vec::len);
                 self.boxes = self.boxes.saturating_add(listed("missing"));
                 self.fonts = self.fonts.saturating_add(listed("font_fallbacks"));
@@ -111,7 +135,7 @@ impl Work {
             }
             Some(ExportResult::Cancelled) => self.cancel(),
             _ if self.cancel_requested => {}
-            Some(ExportResult::Failed { name_taken: true, .. }) if self.folder.is_some() => self.retry(item),
+            Some(ExportResult::Failed { name_taken: true, .. }) if self.folder.is_some() && !self.together => self.retry(item),
             Some(ExportResult::Failed { error, .. }) => self.failed(name, error.message),
             _ => self.failed(name, "The export result is no longer available; export again.".into()),
         }
@@ -130,14 +154,14 @@ impl Work {
     }
     fn notice(&self) -> String {
         if self.cancel_requested {
-            return if self.folder.is_none() {
+            return if self.folder.is_none() || (self.together && self.written == 0) {
                 "Export cancelled; no file was written.".into()
             } else {
                 format!("Export cancelled after {} of {} files; completed files were kept.", self.written, self.total)
             };
         }
         let text = match &self.failed {
-            Some(why) if self.folder.is_none() => why.clone(),
+            Some(why) if self.folder.is_none() || (self.together && self.written == 0) => why.clone(),
             Some(why) => format!("Exported {} of {} files; {why}", self.written, self.total),
             None if self.folder.is_none() => format!("Exported {}.", self.single_name),
             None => format!("Exported {} files.", self.written),
@@ -185,7 +209,7 @@ impl NodeCraftApp {
             self.notify(work.notice_kind(), work.notice());
             return;
         };
-        let name = if let Some(folder) = &work.folder {
+        let name = if let Some(folder) = work.folder.as_ref().filter(|_| !work.together) {
             let name = numbered(&item.base, work.next);
             work.next = work.next.saturating_add(1);
             item.attempts = item.attempts.saturating_add(1);
@@ -265,7 +289,11 @@ impl NodeCraftApp {
                     ExportPhase::Completed => "Export finished",
                 };
                 ui.label(phase);
-                ui.label(format!("{} ({} of {})", current.name, work.written.saturating_add(1), work.total));
+                ui.label(if work.together {
+                    format!("Images into {}", current.name)
+                } else {
+                    format!("{} ({} of {})", current.name, work.written.saturating_add(1), work.total)
+                });
                 if let (ExportPhase::Drawing, Some(progress)) = (status.phase, &status.progress)
                     && progress.total > 1
                 {
@@ -329,6 +357,7 @@ mod tests {
             session: Arc::new(()),
             project: ProjectId::from_bytes([1; 16]),
             folder: Some(PathBuf::from("public-export")),
+            together: false,
             files: VecDeque::from([item()]),
             current: None,
             next: 2,

@@ -3,8 +3,8 @@
 //! frame; the browser build says export needs the desktop app. Saving every item of a result
 //! (#581) asks for a folder instead and never replaces a file already there. A Timeline's
 //! interchange archive (#166) is asked for the same way and written by
-//! `timeline.export_interchange`, and a Deck's slides (#692) by `deck.export`: a PDF to one file,
-//! PNGs into a folder.
+//! `timeline.export_interchange`, and a Deck's slides (#692) by `deck.export` to one file, or by
+//! `deck.export_images` as PNGs into a folder.
 use super::NodeCraftApp;
 use nodecraft_types::{CanvasId, GenerationId, NodeId};
 use serde_json::json;
@@ -43,6 +43,9 @@ pub(super) enum Target {
     /// The command that writes each file, its params without the path, and the suggested file
     /// name each is numbered from.
     Folder(&'static str, Vec<(serde_json::Value, String)>),
+    /// Every slide of a deck as its own image, written by one `deck.export_images` with these
+    /// params, so all of them are the deck as it is when the folder is chosen.
+    Slides(serde_json::Value),
 }
 
 /// Most numbers tried for one file before a folder export gives up on it.
@@ -157,8 +160,7 @@ impl NodeCraftApp {
             self.pick_export(Target::File("deck.export", json!({"canvas": canvas, "id": id, "format": "png", "slide": slide})), &name);
             return;
         }
-        let files = slides.into_iter().map(|slide| (json!({"canvas": canvas, "id": id, "format": "png", "slide": slide}), name.clone())).collect();
-        self.pick_export(Target::Folder("deck.export", files), "");
+        self.pick_export(Target::Slides(json!({"canvas": canvas, "id": id, "name": stem})), "");
     }
 
     pub(super) fn pick_export(&mut self, target: Target, name: &str) {
@@ -166,7 +168,7 @@ impl NodeCraftApp {
             self.notice = self.notices.warning("Another export is in progress; finish or cancel that first.");
             return;
         }
-        let folder = matches!(target, Target::Folder(..) | Target::Results(..) | Target::Card(..));
+        let folder = matches!(target, Target::Folder(..) | Target::Slides(..) | Target::Results(..) | Target::Card(..));
         let future = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.export_pick(name, folder))) {
             Ok(Some(future)) => future,
             Ok(None) => {
@@ -245,6 +247,11 @@ impl NodeCraftApp {
                     return;
                 }
                 self.exports.work = Some(work::Work::file(self, command, params, path));
+                self.poll_export_work(ctx);
+            }
+            Target::Slides(mut params) => {
+                params["folder"] = json!(path);
+                self.exports.work = Some(work::Work::slides(self, params, path));
                 self.poll_export_work(ctx);
             }
             Target::Folder(command, files) => {

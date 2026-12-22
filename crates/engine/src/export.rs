@@ -18,6 +18,9 @@ pub enum Exported {
     Timeline(Box<crate::interchange_job::Recipe>),
     /// A deck's slides drawn as a PNG or a PDF (`deck.export`, #692).
     Slides(Box<crate::deck_export::SlidesExport>),
+    /// A deck's slides, each drawn as a PNG of its own in the folder the path names, called
+    /// `name` and a number (`deck.export_images`).
+    SlideImages { slides: Box<crate::deck_export::SlidesExport>, name: String },
 }
 
 /// Longest export path, in bytes.
@@ -80,6 +83,9 @@ fn write_controlled(
     if let Some(control) = control {
         control.phase(crate::export_job::ExportPhase::Checking)?;
     }
+    if let Exported::SlideImages { slides, name } = what {
+        return crate::deck_export::write_images(assets, slides, name, path, control);
+    }
     check(path)?;
     if path.is_dir() {
         return Err(Error::new(ErrorKind::InvalidInput, "the export path is a folder; name a file in it"));
@@ -130,16 +136,16 @@ fn write_controlled(
             bundle.check_assets(assets)?;
         }
         Exported::Slides(_) => {}
-        Exported::Timeline(_) => return Err(Error::new(ErrorKind::Internal, "the timeline export wasn't prepared")),
+        Exported::Timeline(_) | Exported::SlideImages { .. } => return Err(unprepared()),
     }
     // Slides are drawn before the file appears, so a slide that can't be drawn leaves nothing.
     let drawn = match what {
         Exported::Slides(slides) => {
             let total = u32::try_from(slides.slides.len()).unwrap_or(u32::MAX);
-            let step = |drawn: usize| control.map_or(Ok(()), |control| control.drawing(u32::try_from(drawn).unwrap_or(u32::MAX), total));
+            let step = |drawn: usize| control.map_or(Ok(()), |control| control.drawing(u32::try_from(drawn).unwrap_or(u32::MAX), total, 0, 0));
             Some(crate::deck_export::render(assets, slides, &cancel, &step)?)
         }
-        Exported::Asset(_) | Exported::Bundle(_) | Exported::Timeline(_) => None,
+        Exported::Asset(_) | Exported::Bundle(_) | Exported::Timeline(_) | Exported::SlideImages { .. } => None,
     };
     if let Some(control) = control {
         control.phase(crate::export_job::ExportPhase::Writing)?;
@@ -167,7 +173,7 @@ fn write_controlled(
                     .map(|()| bytes.len() as u64)
                     .map_err(|_| Error::new(ErrorKind::Internal, "the file couldn't be written"))
             }
-            Exported::Timeline(_) => Err(Error::new(ErrorKind::Internal, "the timeline export wasn't prepared")),
+            Exported::Timeline(_) | Exported::SlideImages { .. } => Err(unprepared()),
         };
         if copied.is_ok()
             && let Some(control) = control
@@ -193,6 +199,11 @@ fn write_controlled(
             (None, Ok(_)) => io_error(error.kind()),
         }),
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn unprepared() -> Error {
+    Error::new(ErrorKind::Internal, "the export wasn't prepared")
 }
 
 /// Copy one asset into a *held* file descriptor using the same verifying copy as history.export.

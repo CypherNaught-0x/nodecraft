@@ -361,3 +361,96 @@ fn drawing_stops_between_slides_once_cancelled() {
     assert!(TransferCancel::is_cancellation(&stopped), "{stopped:?}");
     assert_eq!(*drawn.borrow(), [0, 1], "the second slide is never drawn");
 }
+
+fn images(folder: &std::path::Path, extra: Json) -> Json {
+    let mut p = json!({"canvas": CANVAS, "id": DECK, "folder": folder, "name": "Talk"});
+    if let (Json::Object(p), Json::Object(extra)) = (&mut p, extra) {
+        p.extend(extra);
+    }
+    p
+}
+
+/// One job holds every slide as it was when the export was asked for: slides changed or removed
+/// while earlier ones are drawn are written as they were.
+#[test]
+fn images_are_all_of_the_deck_as_it_was_asked_for() {
+    let mut s = session();
+    let before = tempfile::tempdir().unwrap();
+    let out = s.dispatch("deck.export_images", &images(before.path(), json!({}))).unwrap();
+    assert_eq!(out["files"], json!([{"slide": "one", "file": "Talk-1.png"}, {"slide": "two", "file": "Talk-2.png"}]));
+    assert_eq!((&out["slides"], out.get("failed")), (&json!(2), None));
+    assert_eq!(out["missing"], json!([{"slide": "one", "layer": "gone"}, {"slide": "two", "layer": "lost"}]));
+    let read = |dir: &tempfile::TempDir, name: &str| std::fs::read(dir.path().join(name)).unwrap();
+    assert_eq!(out["bytes"], json!(read(&before, "Talk-1.png").len() + read(&before, "Talk-2.png").len()));
+    // Each is the picture deck.export draws of it.
+    let single = before.path().join("one.png");
+    s.dispatch("deck.export", &params(&single, json!({"format": "png", "slide": "one"}))).unwrap();
+    assert_eq!(std::fs::read(&single).unwrap(), read(&before, "Talk-1.png"));
+
+    let runner = std::sync::Arc::new(Held::default());
+    s.set_export_runner(runner.clone());
+    let after = tempfile::tempdir().unwrap();
+    s.dispatch("deck.export_images", &images(after.path(), json!({"background": true}))).unwrap();
+    s.dispatch("deck.slide_remove", &json!({"canvas": CANVAS, "id": DECK, "slide": "two"})).unwrap();
+    s.dispatch("deck.layer_update", &json!({"canvas": CANVAS, "id": DECK, "slide": "one", "layer": "title", "set": {"content": {"text": "Changed"}}})).unwrap();
+    s.dispatch("node.param_set", &json!({"canvas": CANVAS, "id": DECK, "name": "width", "value": {"type": "unsigned", "value": "300"}})).unwrap();
+    let job = runner.0.lock().unwrap().take().unwrap();
+    job.run();
+    let status = s.dispatch("export.status", &json!({})).unwrap()["export"].clone();
+    let mut expected = out.clone();
+    expected["state"] = json!("exported");
+    assert_eq!(status["result"], expected);
+    assert_eq!(status["progress"], json!({"completed": 2, "total": 2, "written": 2, "failed": 0}));
+    for name in ["Talk-1.png", "Talk-2.png"] {
+        assert_eq!(read(&after, name), read(&before, name), "{name}");
+    }
+}
+
+#[test]
+fn images_never_replace_a_file_and_go_on_past_a_slide_that_cannot_be_drawn() {
+    let mut s = session();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("Talk-1.png"), b"mine").unwrap();
+    let out = s.dispatch("deck.export_images", &images(dir.path(), json!({"slides": ["two", "one"]}))).unwrap();
+    assert_eq!(out["files"], json!([{"slide": "two", "file": "Talk-2.png"}, {"slide": "one", "file": "Talk-3.png"}]), "in the order asked for");
+    assert_eq!(std::fs::read(dir.path().join("Talk-1.png")).unwrap(), b"mine");
+
+    let context = s.context(crate::commands::Phase::Dispatch);
+    let asked = images(dir.path(), json!({}));
+    let crate::commands::Effect::Export { what: crate::export::Exported::SlideImages { slides: mut what, .. }, .. } =
+        super::export_images(&context, &asked).unwrap()
+    else {
+        panic!("slide images")
+    };
+    // A layer the compositor refuses, which no command would store.
+    what.slides[0].1.layers[0].width = f64::NAN;
+    let out = super::write_images(s.assets(), &what, "Bad", dir.path(), None).unwrap();
+    assert_eq!(out["files"], json!([{"slide": "two", "file": "Bad-1.png"}]));
+    assert_eq!((&out["failed"][0]["slide"], &out["failed"][0]["number"]), (&json!("one"), &json!(1)));
+    assert_eq!(out["missing"], json!([{"slide": "two", "layer": "lost"}]), "only what is in the files written");
+    // With nothing written the reason is the error.
+    what.slides.truncate(1);
+    assert_eq!(super::write_images(s.assets(), &what, "None", dir.path(), None).unwrap_err().kind, ErrorKind::InvalidInput);
+}
+
+#[test]
+fn an_image_export_is_refused_or_cancelled_without_a_file() {
+    let mut s = session();
+    let dir = tempfile::tempdir().unwrap();
+    let mut refused = |p: Json| s.dispatch("deck.export_images", &p).unwrap_err().kind;
+    assert_eq!(refused(images(std::path::Path::new("relative"), json!({}))), ErrorKind::InvalidInput);
+    assert_eq!(refused(images(&dir.path().join("gone"), json!({}))), ErrorKind::NotFound);
+    assert_eq!(refused(images(dir.path(), json!({"slides": ["one", "nope"]}))), ErrorKind::NotFound);
+    assert_eq!(refused(images(dir.path(), json!({"slides": []}))), ErrorKind::InvalidInput);
+    for name in ["", " ", "../up", "a/b", "a\\b", ".hidden", "a:b", "a\n", &"x".repeat(201)] {
+        assert_eq!(refused(images(dir.path(), json!({"name": name}))), ErrorKind::InvalidInput, "{name:?}");
+    }
+    let runner = std::sync::Arc::new(Held::default());
+    s.set_export_runner(runner.clone());
+    let reply = s.dispatch("deck.export_images", &images(dir.path(), json!({"background": true}))).unwrap();
+    s.dispatch("export.cancel", &json!({"id": reply["pending"]})).unwrap();
+    let job = runner.0.lock().unwrap().take().unwrap();
+    job.run();
+    assert_eq!(s.dispatch("export.status", &json!({})).unwrap()["export"]["result"], json!({"state": "cancelled"}));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}

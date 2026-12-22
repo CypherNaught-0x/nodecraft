@@ -165,6 +165,64 @@ fn a_deck_exports_on_the_worker_and_says_what_it_left_empty() {
     assert_eq!(nodecraft_media::probe_document(&pdf, &Default::default()).unwrap().pages, 1, "the slides there were when it was asked for");
 }
 
+/// PNGs of every slide are the deck as it was when the folder was chosen, whatever is edited while
+/// they are drawn.
+#[test]
+fn slides_exported_as_pngs_leave_out_edits_made_meanwhile() {
+    let _serial = super::export_tests::EXPORT_TESTS.lock().unwrap();
+    let mut h = with_deck();
+    open(&mut h);
+    h.get_by_label("Add slide").click();
+    h.run_steps(3);
+    let expected = tempfile::tempdir().unwrap();
+    export(&mut h, "Slides as PNGs…", expected.path().to_path_buf());
+
+    let runner = std::sync::Arc::new(super::export_tests::Held::default());
+    h.state_mut().exports.runner = Some(runner.clone());
+    let dir = tempfile::tempdir().unwrap();
+    begin_export(&mut h, "Slides as PNGs…", dir.path().to_path_buf());
+    assert!(h.query_by_label_contains("Images into").is_some(), "{:?}", h.state().notice);
+    if let Some(root) = std::env::var_os("NODECRAFT_SCREENSHOT_DIR") {
+        h.render().unwrap().save(std::path::PathBuf::from(root).join("deck-export-images-working.png")).unwrap();
+    }
+    // One slide goes and the other changes before either is drawn.
+    let slides: Vec<String> = stored(&h).slides.iter().map(|slide| slide.id.clone()).collect();
+    let canvas = h.state().canvas;
+    let session = &mut h.state_mut().session;
+    session.dispatch("deck.slide_remove", &json!({"canvas": canvas, "id": DECK, "slide": slides[1]})).unwrap();
+    session.dispatch("node.param_set", &json!({"canvas": canvas, "id": DECK, "name": "width", "value": {"type": "unsigned", "value": "640"}})).unwrap();
+    h.run_steps(3);
+    assert_eq!(stored(&h).slides.len(), 1);
+
+    let job = runner.0.lock().unwrap().take().unwrap();
+    job.run();
+    super::export_tests::finish(&mut h);
+    assert!(runner.0.lock().unwrap().is_none(), "one job draws them all");
+    assert_eq!(h.state().notice.as_deref(), Some("Exported 2 files."));
+    for name in ["Talk-1.png", "Talk-2.png"] {
+        assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), std::fs::read(expected.path().join(name)).unwrap(), "{name}");
+    }
+
+    // A folder that went away says so, and a cancel says nothing was written.
+    h.get_by_label("Add slide").click();
+    h.run_steps(3);
+    let gone = dir.path().join("gone");
+    begin_export(&mut h, "Slides as PNGs…", gone);
+    let job = runner.0.lock().unwrap().take().unwrap();
+    job.run();
+    super::export_tests::finish(&mut h);
+    assert_eq!(h.state().notice.as_deref(), Some("the export folder doesn't exist"));
+    let empty = tempfile::tempdir().unwrap();
+    begin_export(&mut h, "Slides as PNGs…", empty.path().to_path_buf());
+    h.get_by_label("Cancel export").click();
+    h.run_steps(2);
+    let job = runner.0.lock().unwrap().take().unwrap();
+    job.run();
+    super::export_tests::finish(&mut h);
+    assert_eq!(h.state().notice.as_deref(), Some("Export cancelled; no file was written."));
+    assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
+}
+
 #[test]
 fn slides_export_as_a_pdf_or_pngs_from_the_editor() {
     let _serial = super::export_tests::EXPORT_TESTS.lock().unwrap();
