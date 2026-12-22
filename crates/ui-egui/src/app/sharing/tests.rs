@@ -986,6 +986,12 @@ fn a_window_that_stopped_sharing_resumes_in_the_same_room() {
     titled(&mut joiner, card, "Theirs");
     let alone = NodeId::from_bytes([0x85; 16]);
     text_note(&mut owner, alone);
+    // A mistyped token doesn't lose the room.
+    owner.sharing.as_mut().unwrap().panel.token = "too short".into();
+    owner.session.dispatch("share.resume", &json!({})).unwrap();
+    owner.tick_sharing(&egui::Context::default());
+    assert_eq!(chip(&owner), "Share");
+    owner.sharing.as_mut().unwrap().panel.token.clear();
     owner.session.dispatch("share.resume", &json!({})).unwrap();
     until(&mut [&mut owner, &mut joiner], |apps| chip(apps[0]) == "Live" && title(apps[0], card) == "Theirs" && holds(apps[1], alone));
     assert_eq!(link(&owner), shared);

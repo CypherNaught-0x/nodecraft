@@ -190,6 +190,11 @@ impl NodeCraftApp {
         if sharing.live.is_some() {
             return Err(Error::new(ErrorKind::Conflict, "this project is shared live already"));
         }
+        // One that isn't a token is said before the room is taken, which could then be lost.
+        let typed = sharing.panel.token.trim();
+        if !typed.is_empty() {
+            typed.parse::<AccessToken>()?;
+        }
         if let Some(Last { link, links, held, .. }) = sharing.last.take() {
             let links = Links::restore(&links)?;
             return self.enter_again(ctx, link, links, held);
