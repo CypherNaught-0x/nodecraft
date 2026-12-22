@@ -207,8 +207,8 @@ read the saved addresses without keys or the installation salt. `file.open`, `fi
 `file.save_as` and `file.cancel` are agent commands, admitted only inside allowed folders (see
 the bridge section above, #423). `history.export` writes a result to a file anywhere on the
 machine, so it is human-only for the same reason (#557), as are `timeline.export_interchange` and
-`deck.export` (#692) with `deck.export_images`. `history.copy` puts a result on the person's clipboard, where their next paste
-takes it from, so it is human-only too (#831). `run.record` writes results the host ran, and
+`deck.export` (#692) with `deck.export_images`, and `file.save_copy`, which writes a copy of the whole project.
+`history.copy` puts a result on the person's clipboard, where their next paste takes it from, so it is human-only too (#831). `run.record` writes results the host ran, and
 `usage.reconcile_ownership` records a person's judgement about historical charges against their
 own provider records (#325), as does `usage.resolve_charge` for what a reconciled charge was billed
 (#332), and `usage.resolve_unresolved` for what an ordinary unresolved charge was billed (#298);
@@ -241,9 +241,10 @@ imported from a file the person picked, and none of them can be granted or run.
 a person runs them; agents can list links with `share.links` and take one back with
 `share.link_revoke` (#121). `canvas.set_private` is human only too: a canvas made shared again
 reaches everyone in the room, and undo can't take it back. So is `project.remove_unused_media`,
-which shortens undo for good; agents can read how full a project is with `project.storage`. Sharing a project live (`share.start`)
-and opening someone else's (`share.join`) are the person's call too; agents can read how it is
-going with `share.status`, which also lists who else is in the room and where (#120), and end it
+which shortens undo for good; agents can read how full a project is with `project.storage`.
+Sharing a project live (`share.start`, or `share.resume` in its last room) and opening someone
+else's (`share.join`) are the person's call too; agents can read how it is going with
+`share.status`, which also lists who else is in the room and where (#120), and end it
 with `share.stop` (#698). A new
 command stays hidden until it is added to one of the
 lists, and a test fails until then.

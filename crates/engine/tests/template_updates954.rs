@@ -97,6 +97,12 @@ fn index(entries: &[&templates::Entry]) -> Vec<u8> {
     serde_json::to_vec(&json!({"schema_version":1,"templates":entries})).unwrap()
 }
 
+/// `index.json.sig` as `cargo xtask template-sign` writes it.
+fn sign(key: &ed25519_dalek::SigningKey, serial: u64, index: &[u8]) -> Vec<u8> {
+    use ed25519_dalek::Signer;
+    let message = [update::SIGNATURE_CONTEXT, &serial.to_be_bytes(), index].concat();
+    [&serial.to_be_bytes()[..], &key.sign(&message).to_bytes()].concat()
+}
 fn session() -> Session {
     Session::new(nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([0x95; 16]), "Updates").unwrap()).unwrap()
 }
@@ -378,13 +384,10 @@ fn template_updates954_one_update_downloads_at_most_the_limit() {
 
 #[test]
 fn template_updates954_signed_index_is_checked_when_the_source_has_keys() {
-    use ed25519_dalek::Signer;
     let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
     let (entry, bytes) = versioned("generate-text", 2);
     let body = index(&[&entry]);
-    let mut message = update::SIGNATURE_CONTEXT.to_vec();
-    message.extend_from_slice(&body);
-    let good = key.sign(&message).to_bytes().to_vec();
+    let good = sign(&key, 5, &body);
     let fixture = serve(routes(vec![
         ("index.json", Reply::Body(200, body.clone())),
         ("index.json.sig", Reply::Body(200, good)),
@@ -397,7 +400,10 @@ fn template_updates954_signed_index_is_checked_when_the_source_has_keys() {
     assert!(host.available(&entry));
 
     let other = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
-    for signature in [other.sign(&message).to_bytes().to_vec(), vec![1, 2, 3]] {
+    // The serial is signed too: an old signature can't pass as a newer one.
+    let mut relabelled = sign(&key, 5, &body);
+    relabelled[7] = 6;
+    for signature in [sign(&other, 5, &body), sign(&key, 5, b"another"), relabelled, vec![1, 2, 3]] {
         let fixture = serve(routes(vec![("index.json", Reply::Body(200, body.clone())), ("index.json.sig", Reply::Body(200, signature))]));
         let mut host = Host::new(session());
         let error = host.run("templates.update", &Source::loopback(&fixture.base).unwrap().with_keys(vec![key.verifying_key()])).unwrap_err();
@@ -469,13 +475,10 @@ fn template_updates954_a_cached_record_contradicting_the_cached_index_is_dropped
 
 #[test]
 fn template_updates954_signed_mode_reverifies_the_cached_index_signature() {
-    use ed25519_dalek::Signer;
     let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
     let (entry, bytes) = versioned("generate-text", 2);
     let body = index(&[&entry]);
-    let mut message = update::SIGNATURE_CONTEXT.to_vec();
-    message.extend_from_slice(&body);
-    let signature = key.sign(&message).to_bytes().to_vec();
+    let signature = sign(&key, 5, &body);
     let fixture = serve(routes(vec![
         ("index.json", Reply::Body(200, body)),
         ("index.json.sig", Reply::Body(200, signature)),
@@ -497,6 +500,58 @@ fn template_updates954_signed_mode_reverifies_the_cached_index_signature() {
     let mut restarted = session();
     let problems = templates::disk::install_keyed(&mut restarted, Box::new(FileCache::new(data.path())), &[key.verifying_key()]);
     assert!(problems.iter().any(|problem| problem.contains("signed")), "{problems:#?}");
+}
+
+/// The scheme's test vector, which `cargo xtask template-sign`'s own test checks too.
+#[test]
+fn the_index_signature_matches_the_publishing_tool() {
+    let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let hex: String = sign(&key, 258, b"{}").iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        hex,
+        "00000000000001025f6bcf863aa447f677f4cf9fe049da6f5bad5c3583c44e3d6c4e17d99e91085589c8559c00763fb51780f4235772bd6b44ffed92b9eb4af1fff39df5b33ab60a"
+    );
+}
+
+/// Whoever can serve the address could send an older signed list again, hiding newer versions:
+/// it is refused, also after a restart, and what is here stays.
+#[test]
+fn an_older_signed_index_is_refused_also_after_a_restart() {
+    let key = ed25519_dalek::SigningKey::from_bytes(&[12; 32]);
+    let keys = vec![key.verifying_key()];
+    let (old, old_bytes) = versioned("generate-text", 2);
+    let (new, new_bytes) = versioned("generate-text", 3);
+    let serve_index = |entry: &templates::Entry, bytes: &[u8], serial: u64| {
+        let body = index(&[entry]);
+        let signature = sign(&key, serial, &body);
+        serve(routes(vec![
+            ("index.json", Reply::Body(200, body)),
+            ("index.json.sig", Reply::Body(200, signature)),
+            (entry.file.as_str(), Reply::Body(200, bytes.to_vec())),
+        ]))
+    };
+    let data = tempfile::tempdir().unwrap();
+    let mut host = Host::new(session());
+    templates::disk::install_keyed(&mut host.session, Box::new(FileCache::new(data.path())), &keys);
+    let fixture = serve_index(&new, &new_bytes, 8);
+    host.run("templates.update", &Source::loopback(&fixture.base).unwrap().with_keys(keys.clone())).unwrap();
+    let mut restarted = Host::new(session());
+    templates::disk::install_keyed(&mut restarted.session, Box::new(FileCache::new(data.path())), &keys);
+    for host in [&mut host, &mut restarted] {
+        for command in ["templates.update", "template.refresh"] {
+            let fixture = serve_index(&old, &old_bytes, 7);
+            let error = host.run(command, &Source::loopback(&fixture.base).unwrap().with_keys(keys.clone())).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Conflict, "{error:?}");
+        }
+        assert!(host.available(&new) && !host.available(&old));
+        let listing: templates::catalog::Listing = serde_json::from_value(host.session.dispatch("template.list", &json!({})).unwrap()).unwrap();
+        assert!(listing.templates.contains(&new));
+        // The same list again, and a newer one, are taken.
+        for serial in [8, 9] {
+            let fixture = serve_index(&new, &new_bytes, serial);
+            host.run("templates.update", &Source::loopback(&fixture.base).unwrap().with_keys(keys.clone())).unwrap();
+        }
+    }
 }
 
 #[test]
@@ -531,13 +586,10 @@ fn template_updates954_incomplete_pairs_left_by_a_cut_off_write_are_removed_not_
 
 #[test]
 fn template_updates954_a_signed_single_step_refresh_keeps_the_cached_signature() {
-    use ed25519_dalek::Signer;
     let key = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
     let (entry, _) = versioned("generate-text", 2);
     let body = index(&[&entry]);
-    let mut message = update::SIGNATURE_CONTEXT.to_vec();
-    message.extend_from_slice(&body);
-    let signature = key.sign(&message).to_bytes().to_vec();
+    let signature = sign(&key, 5, &body);
     let fixture = serve(routes(vec![("index.json", Reply::Body(200, body.clone())), ("index.json.sig", Reply::Body(200, signature.clone()))]));
     let data = tempfile::tempdir().unwrap();
     let mut host = Host::new(session());

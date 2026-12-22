@@ -39,6 +39,8 @@ impl Listing {
 pub struct Catalog {
     stamp: u64,
     remote: Vec<Entry>,
+    /// The serial of the newest signed index taken; an older one is refused.
+    serial: Option<u64>,
     cached: VecDeque<(Entry, Arc<[u8]>)>,
 }
 impl Catalog {
@@ -69,6 +71,20 @@ impl Catalog {
         }
         self.bump()?;
         self.remote = remote;
+        Ok(())
+    }
+    /// [`Self::install_index`] for one signed with `signature`, already verified. One older than
+    /// the index held is refused: whoever serves an old one again can't hide newer versions.
+    pub(super) fn install_signed_index(&mut self, bytes: &[u8], signature: Option<&[u8]>) -> Result<(), Error> {
+        let serial = signature.and_then(super::update::serial);
+        if serial.is_some() && serial < self.serial {
+            return Err(Error::new(
+                ErrorKind::Conflict,
+                "The template repository sent an older list than the one already here; keeping the newer one. Try again later",
+            ));
+        }
+        self.install_index(bytes)?;
+        self.serial = serial.or(self.serial);
         Ok(())
     }
     pub fn requested(&self, identity: &Identity) -> Result<Entry, Error> {
@@ -166,7 +182,7 @@ pub fn install_index(session: &mut Session, bytes: &[u8]) -> Result<(), Error> {
 }
 /// [`install_index`], storing the index's verified signature beside it.
 pub fn install_signed_index(session: &mut Session, bytes: &[u8], signature: Option<&[u8]>) -> Result<(), Error> {
-    update(session, |catalog| catalog.install_index(bytes))?;
+    update(session, |catalog| catalog.install_signed_index(bytes, signature))?;
     super::disk::persist_index(session, bytes, signature);
     Ok(())
 }

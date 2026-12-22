@@ -77,6 +77,7 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("providers.settings_get", "This site's provider server addresses"),
     ("providers.settings_set", "Saves this site's provider server addresses"),
     ("share.start", "Shares this project live with others"),
+    ("share.resume", "Shares this project again in its last room"),
     ("share.stop", "Leaves the live session; your copy stays"),
     ("share.status", "How live sharing is going"),
     ("share.links", "Links others join this project with"),
