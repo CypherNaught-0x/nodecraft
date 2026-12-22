@@ -22,6 +22,18 @@ ask, the prompt is followed as if it had been queued, so a short outage doesn't 
 result. The job's handle carries a mark (`comfy_partner_v1`), so this holds after a restart too.
 Other workflows keep their retries.
 
+**An old key helps only while the server remembers it.** [Nothing already paid for is bought
+twice](2026-12-22-paid-results-survive.md) has a card's next run ask for a lost job under its old
+key, which is right here too: the prompt's id comes from the key, and the server is searched for it
+before anything is sent. But a restarted server has forgotten every prompt, and would run it again.
+So an adapter can say that a job may be billed again (`Provider::may_bill_again`,
+`SubmitContext::may_bill_again`). Its card then says so instead of promising a free second try, and
+a prompt the server said it doesn't have is bought under a new key, with a charge of its own.
+
+**What proves that nothing was spent.** With the key turned on for a server, a run that ends before
+its prompt is sent, or that gets ComfyUI's own validation error (HTTP 400 with a typed `error`),
+releases its charge. Every other answer, a redirect included, keeps it.
+
 **A key that can't be used blocks only partner workflows.** With no key stored, or an address it
 may not go to, the rest of the server works as before.
 

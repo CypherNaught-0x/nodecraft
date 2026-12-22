@@ -297,6 +297,9 @@ pub struct Billed {
     /// Nothing of the last attempt was taken: the provider refused it, or it was never sent. It
     /// left nothing of its own, but says nothing about a job sent under `key` before.
     pub refused: bool,
+    /// Sent again under `key`, the job is found only while its provider remembers it, and could
+    /// otherwise run and be billed once more ([`nodecraft_providers::Provider::may_bill_again`]).
+    pub bills_again: bool,
 }
 
 /// Longest idempotency key sent to a provider.
@@ -1259,9 +1262,12 @@ impl JobRunner for ProviderRunner {
                         // deadline: none is sent again under this key. A cancel before the reply came
                         // stopped nothing at the provider: whatever has that key there is still so.
                         let asked_to_stop = failure.handle.is_some() && matches!(failure.error.kind, ErrorKind::Cancelled | ErrorKind::Expired);
+                        // Nor is one whose provider forgot it: the key would buy it again, unseen.
+                        let forgotten = failure.bills_again && failure.error.kind == ErrorKind::NotFound;
                         let resend = queued.provider.provider().retry_ambiguous_submit()
                             && !failure.finished
                             && !asked_to_stop
+                            && !forgotten
                             && (failure.handle.is_some() || failure.uncertain);
                         let left = failure.unfinished().cloned();
                         {
@@ -1277,7 +1283,18 @@ impl JobRunner for ProviderRunner {
                                     failure.error.kind,
                                     ErrorKind::Malformed | ErrorKind::TooLarge | ErrorKind::UnsupportedInput | ErrorKind::BlockedContent | ErrorKind::JobFailed
                                 );
-                                s.billed.insert(job_id, Billed { key: key.clone(), handle: left, resend, unusable, answered: failure.answered, refused });
+                                s.billed.insert(
+                                    job_id,
+                                    Billed {
+                                        key: key.clone(),
+                                        handle: left,
+                                        resend,
+                                        unusable,
+                                        answered: failure.answered,
+                                        refused,
+                                        bills_again: failure.bills_again,
+                                    },
+                                );
                                 s.over.remove(&job_id);
                             } else {
                                 s.billed.remove(&job_id);

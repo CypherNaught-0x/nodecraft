@@ -11,13 +11,22 @@ const PARTNER_INFO: &str = r#"{
   "SaveImage": {"input": {"required": {"images": ["IMAGE", {}], "filename_prefix": ["STRING", {}]}}, "output": [], "output_node": true}
 }"#;
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Trouble {
     None,
     /// Each prompt runs out of memory once its partner node is done.
     Memory,
     /// The connection drops once a prompt was taken, and the next read of the queue fails too.
     Outage,
+    /// The server takes the first prompt and is restarted, so it doesn't know it any more.
+    Restarted,
+    /// The connection drops once a prompt was taken, and the server lists it only while it isn't
+    /// `away`.
+    Unlisted,
+    /// Once a prompt was taken, the server can't be reached for this many requests.
+    Away(usize),
+    /// The person turned the choice on, but stored no key.
+    NoKey,
 }
 
 /// [`Server`] whose text-to-image node is a partner's.
@@ -25,6 +34,7 @@ struct PartnerServer {
     server: Server,
     trouble: Trouble,
     away: std::sync::atomic::AtomicBool,
+    failed: std::sync::atomic::AtomicUsize,
 }
 impl PartnerServer {
     fn prompts(&self) -> Vec<serde_json::Value> {
@@ -46,6 +56,35 @@ impl Http for PartnerServer {
                 return Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::Network, "the connection was closed")) });
             }
         }
+        let lost = |after: Option<u64>| {
+            let error = ProviderError { retry_after_ms: after, ..ProviderError::new(nodecraft_providers::ErrorKind::Network, "the connection was closed") };
+            Box::pin(async move { Err(error) })
+        };
+        let history = r.url.contains("/history/").then(|| r.url.rsplit('/').next().unwrap_or_default().to_owned());
+        match self.trouble {
+            Trouble::Restarted => {
+                if let Some(id) = &history
+                    && self.prompts().iter().position(|sent| sent["prompt_id"] == id.as_str()).is_none_or(|index| index == 0)
+                {
+                    return answer(b"{}".to_vec());
+                }
+            }
+            Trouble::Unlisted => {
+                if r.url.ends_with("/prompt") {
+                    self.server.requests.lock().unwrap().push(r);
+                    return lost(None);
+                }
+                if history.is_some() && self.away.load(std::sync::atomic::Ordering::SeqCst) {
+                    return answer(b"{}".to_vec());
+                }
+            }
+            Trouble::Away(requests)
+                if !r.url.ends_with("/prompt") && !self.prompts().is_empty() && self.failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < requests =>
+            {
+                return lost(Some(1));
+            }
+            _ => {}
+        }
         if self.trouble == Trouble::Memory && r.url.contains("/history/") {
             let id = r.url.rsplit('/').next().unwrap_or_default().to_owned();
             if !self.prompts().iter().any(|sent| sent["prompt_id"] == id.as_str()) {
@@ -62,14 +101,28 @@ impl Http for PartnerServer {
     }
 }
 
-/// Runs `card` on such a server with the key, agreeing to the quote; the quote, what the run
-/// reported, and the server.
+/// `card` on such a server with the key, its jobs tried `attempts` times.
+fn placed_with(card: Card, trouble: Trouble, attempts: u32) -> (Session, RunHost, Arc<PartnerServer>) {
+    let server = Server { requests: Mutex::default(), png: png() };
+    let server = Arc::new(PartnerServer { server, trouble, away: (trouble == Trouble::Unlisted).into(), failed: 0.into() });
+    let partners = match trouble {
+        Trouble::NoKey => PartnerNodes::Unavailable("no Comfy key is stored".into()),
+        _ => PartnerNodes::Key(nodecraft_providers::secrets::Secret::new(KEY).unwrap()),
+    };
+    let comfy = ComfyProvider::new("http://127.0.0.1:8188", None, "fixture-salt", server.clone(), Arc::new(|| 0)).unwrap().with_partner_nodes(partners);
+    let (session, host) = placed_on(card, comfy, attempts);
+    (session, host, server)
+}
+
+/// Runs `card` on such a server, agreeing to the quote; the quote, what the run reported, and the
+/// server.
 fn run(card: Card, trouble: Trouble) -> (serde_json::Value, Vec<RunNotice>, Arc<PartnerServer>) {
-    let server = Arc::new(PartnerServer { server: Server { requests: Mutex::default(), png: png() }, trouble, away: false.into() });
-    let comfy = ComfyProvider::new("http://127.0.0.1:8188", None, "fixture-salt", server.clone(), Arc::new(|| 0))
-        .unwrap()
-        .with_partner_nodes(PartnerNodes::Key(nodecraft_providers::secrets::Secret::new(KEY).unwrap()));
-    let (mut session, mut host) = placed_on(card, comfy, 3);
+    let (mut session, mut host, server) = placed_with(card, trouble, 3);
+    let (quote, notices) = go(&mut session, &mut host);
+    (quote, notices, server)
+}
+
+fn go(session: &mut Session, host: &mut RunHost) -> (serde_json::Value, Vec<RunNotice>) {
     let mut request = json!({"canvas":C,"mode":"selected","nodes":[CARD]});
     let quote = session.dispatch("run.quote", &request).unwrap();
     let unpriced = u64::from(quote["complete"] == false);
@@ -78,7 +131,7 @@ fn run(card: Card, trouble: Trouble) -> (serde_json::Value, Vec<RunNotice>, Arc<
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut notices = Vec::new();
     loop {
-        notices.extend(host.pump(&mut session));
+        notices.extend(host.pump(session));
         if !host.is_busy() {
             break;
         }
@@ -87,7 +140,7 @@ fn run(card: Card, trouble: Trouble) -> (serde_json::Value, Vec<RunNotice>, Arc<
     }
     assert!(!format!("{notices:?} {quote}").contains(KEY));
     assert!(!serde_json::to_string(session.document()).unwrap().contains(KEY), "the project never holds the key");
-    (quote, notices, server)
+    (quote, notices)
 }
 
 fn partner_card() -> Card {
@@ -136,4 +189,69 @@ fn a_short_outage_does_not_lose_a_paid_result() {
     assert!(!notices.iter().any(|n| matches!(n, RunNotice::Failed { .. } | RunNotice::Refused { .. })), "{notices:?}");
     assert!(!server.away.load(std::sync::atomic::Ordering::SeqCst), "the first look at the queue failed");
     assert_eq!(server.prompts().len(), 1);
+}
+
+fn is_fine(notices: &[RunNotice]) -> bool {
+    !notices.iter().any(|n| matches!(n, RunNotice::Failed { .. } | RunNotice::Refused { .. }))
+}
+
+/// Whether the last job counts as possibly charged, which keeps it out of "Retry failed".
+fn may_be_charged(session: &mut Session) -> bool {
+    let jobs = session.dispatch("run.jobs", &json!({})).unwrap();
+    jobs["jobs"].as_array().unwrap().last().unwrap()["may_have_been_charged"].as_bool().unwrap()
+}
+
+/// A server only knows a prompt until it is restarted. Its card doesn't promise that running it
+/// again is free, and the next run is a purchase of its own, not one hidden under the old key.
+#[test]
+fn a_paid_prompt_the_server_forgot_is_not_said_to_be_free_to_ask_for_again() {
+    let (mut session, mut host, server) = placed_with(partner_card(), Trouble::Restarted, 3);
+    let (_, notices) = go(&mut session, &mut host);
+    let said = failure(&notices);
+    assert!(said.contains("check your Comfy account before you run it again"), "{said}");
+    assert!(!said.contains("without paying twice"), "{said}");
+    assert!(may_be_charged(&mut session));
+    let (_, notices) = go(&mut session, &mut host);
+    assert!(is_fine(&notices), "{notices:?}");
+    let prompts = server.prompts();
+    assert_eq!(prompts.len(), 2);
+    assert_ne!(prompts[0]["prompt_id"], prompts[1]["prompt_id"], "bought again under a key, and a charge, of its own");
+}
+
+/// A prompt whose answer was lost and that the server didn't list yet is looked for before it is
+/// sent again, and the card says what running it again does.
+#[test]
+fn a_paid_prompt_that_turns_up_later_is_found_by_the_next_run() {
+    let (mut session, mut host, server) = placed_with(partner_card(), Trouble::Unlisted, 3);
+    let (_, notices) = go(&mut session, &mut host);
+    let said = failure(&notices);
+    assert!(said.contains("looks for it first") && said.contains("may cost a second time"), "{said}");
+    assert!(!said.contains("without paying twice"), "{said}");
+    assert!(may_be_charged(&mut session));
+    server.away.store(false, std::sync::atomic::Ordering::SeqCst);
+    let (_, notices) = go(&mut session, &mut host);
+    assert!(is_fine(&notices), "{notices:?}");
+    assert_eq!(server.prompts().len(), 1, "found, not bought again");
+}
+
+/// A paid prompt is followed through an outage however many requests fail, though a ComfyUI server
+/// that went away is otherwise reported soon.
+#[test]
+fn a_long_outage_does_not_end_a_paid_prompt() {
+    let (mut session, mut host, server) = placed_with(partner_card(), Trouble::Away(12), 1);
+    let (_, notices) = go(&mut session, &mut host);
+    assert!(is_fine(&notices), "{notices:?}");
+    assert!(server.failed.load(std::sync::atomic::Ordering::SeqCst) > 12);
+    assert_eq!(server.prompts().len(), 1);
+}
+
+/// Without a key nothing is sent, so nothing may have been charged.
+#[test]
+fn a_partner_run_stopped_before_it_was_sent_costs_nothing() {
+    let (mut session, mut host, server) = placed_with(partner_card(), Trouble::NoKey, 3);
+    let (_, notices) = go(&mut session, &mut host);
+    let said = failure(&notices);
+    assert!(said.contains("no Comfy key is stored") && !said.contains("may have been charged"), "{said}");
+    assert!(!may_be_charged(&mut session));
+    assert!(server.prompts().is_empty());
 }

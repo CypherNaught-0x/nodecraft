@@ -478,9 +478,16 @@ impl ComfyProvider {
         Err(ProviderError::new(ErrorKind::UnsupportedInput, "this job failed on the server too many times"))
     }
 
-    /// Queues `job` once (see the module's notes); `previews` asks for pictures while it runs, and
-    /// `charged` says that the person was told it costs money.
-    async fn queue(&self, job: &ProviderJob, previews: bool, charged: bool) -> Result<Submission, ProviderError> {
+    /// Queues `job` once (see the module's notes). `context` says whether pictures are wanted while
+    /// it runs and whether the person was told it costs money, and hears what a failure proves:
+    /// where partner nodes can't be paid for by accident, nothing sent means nothing spent.
+    async fn queue(&self, job: &ProviderJob, context: &crate::SubmitContext) -> Result<Submission, ProviderError> {
+        if matches!(self.partners, partner::PartnerNodes::Off) {
+            context.unknown();
+        } else {
+            context.arm();
+        }
+        let charged = context.charge_accepted();
         let data = output_selection::save(Value::Null, job)?;
         let (prompt_id, already) = self.choose_prompt_id(&job.idempotency_key).await?;
         if already {
@@ -505,15 +512,16 @@ impl ComfyProvider {
         self.connect_progress().await;
         let mut request = PromptRequest::new(workflow, self.client_id.clone());
         request.prompt_id = Some(prompt_id.clone());
-        let pictures = previews && self.live.as_ref().is_some_and(progress::Live::pictures);
+        let pictures = context.wants_previews() && self.live.as_ref().is_some_and(progress::Live::pictures);
         if pictures {
             // Servers make no previews unless they were started with a method or are asked here.
             request.extra_data.insert(PREVIEW_METHOD.into(), Value::String("auto".into()));
         }
         let key = self.partners.key().filter(|_| partner::first(&request.workflow, &catalog).is_some());
         let (queued_id, data) = match key {
-            Some(key) => (self.send_with_key(&mut request, key, &prompt_id).await?, partner::mark(data)),
+            Some(key) => (self.send_with_key(&mut request, key, &prompt_id, context).await?, partner::mark(data)),
             None => {
+                context.unknown();
                 let response = self.send(self.server.prompt(&request).map_err(comfy_error)?, MAX_PROMPT_REPLY_BYTES, None).await?;
                 (comfy::parse_prompt_response(response.status, &response.body).map_err(comfy_error)?.prompt_id, data)
             }
@@ -530,22 +538,36 @@ impl ComfyProvider {
     /// isn't tried again, which could pay twice: the server is asked whether it has the prompt.
     /// If it can't be reached for that either, the prompt is followed as if it had been queued, so
     /// polling finds it once the server is back.
-    async fn send_with_key(&self, request: &mut PromptRequest, key: &crate::secrets::Secret, prompt_id: &str) -> Result<String, ProviderError> {
+    async fn send_with_key(
+        &self,
+        request: &mut PromptRequest,
+        key: &crate::secrets::Secret,
+        prompt_id: &str,
+        context: &crate::SubmitContext,
+    ) -> Result<String, ProviderError> {
         request.extra_data.insert(partner::KEY_FIELD.into(), Value::String(key.expose().to_owned()));
         let http = self.server.prompt(request).map(|prompt| self.http_request(prompt, MAX_PROMPT_REPLY_BYTES, None)).map_err(comfy_error);
         request.extra_data.remove(partner::KEY_FIELD);
-        let unclear = match self.http.send_no_redirect(http?).await {
+        let http = http?;
+        context.paid();
+        context.may_bill_again();
+        let unclear = match self.http.send_no_redirect(http).await {
             Ok(reply) => {
                 let body = self.partners.scrub_body(reply.body);
-                match comfy::parse_prompt_response(reply.status, &body).map_err(comfy_error) {
+                let answer = comfy::parse_prompt_response(reply.status, &body);
+                if matches!(&answer, Err(ComfyError::Server { status: 400, kind: Some(_), .. })) {
+                    // ComfyUI's own verdict on a workflow it checked and didn't queue.
+                    context.refused();
+                }
+                match answer.map_err(comfy_error) {
                     Ok(queued) => return Ok(queued.prompt_id),
                     Err(_) if (300..400).contains(&reply.status) => {
                         return Err(ProviderError::new(
                             ErrorKind::UnsupportedInput,
-                            "the server answered with another address, and your Comfy key isn't sent on to one; nothing was run. Use the address it redirects to",
+                            "the server answered with another address, and your Comfy key isn't sent on to one. Use the address it redirects to",
                         ));
                     }
-                    // Refused: nothing was queued.
+                    // Turned away, by the server or something in front of it.
                     Err(error) if (400..500).contains(&reply.status) => return Err(error),
                     Err(error) => error,
                 }
@@ -683,8 +705,9 @@ fn finished(entry: &HistoryEntry) -> Result<Vec<FileRef>, ProviderError> {
     Ok(files)
 }
 
-// Deliberately uses Provider's conservative evidence default: submission can query history,
-// fetch catalogs, upload inputs and dispatch a prompt. A local later error proves no absence.
+// Deliberately uses the conservative evidence of Provider's default, except where the Comfy key can
+// go along: submission can query history, fetch catalogs, upload inputs and dispatch a prompt. A
+// local later error proves no absence.
 impl Provider for ComfyProvider {
     fn id(&self) -> &str {
         "comfyui"
@@ -697,12 +720,15 @@ impl Provider for ComfyProvider {
     }
 
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
-        Box::pin(async move { self.queue(job, false, false).await.map_err(|e| self.partners.scrub(e)) })
+        Box::pin(async move { self.queue(job, &crate::SubmitContext::new()).await.map_err(|e| self.partners.scrub(e)) })
     }
 
     fn submit_with_delivery<'a>(&'a self, job: &'a ProviderJob, context: &'a crate::SubmitContext) -> BoxFuture<'a, Result<Submission, ProviderError>> {
-        context.unknown();
-        Box::pin(async move { self.queue(job, context.wants_previews(), context.charge_accepted()).await.map_err(|e| self.partners.scrub(e)) })
+        Box::pin(async move { self.queue(job, context).await.map_err(|e| self.partners.scrub(e)) })
+    }
+
+    fn may_bill_again(&self, handle: &JobHandle) -> bool {
+        partner::marked(&handle.data)
     }
 
     fn poll<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {

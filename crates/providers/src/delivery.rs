@@ -2,6 +2,7 @@
 //! This is an audited adapter contract, not a sandbox for arbitrary Rust side effects.
 use crate::http::{ChunkSink, Http, HttpRequest, HttpResponse};
 use crate::{BoxFuture, ProviderError};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Default)]
@@ -36,6 +37,8 @@ pub struct SubmitContext {
     preview: Option<Mutex<Option<crate::Output>>>,
     /// The person was told, and agreed, that this job costs money.
     charged: bool,
+    /// See [`Self::may_bill_again`].
+    bills_again: AtomicBool,
 }
 
 /// Most bytes of streamed text one submit reports; the rest of a longer answer arrives only with
@@ -99,11 +102,19 @@ pub(crate) struct SubmitNotAccepted;
 
 impl SubmitContext {
     pub(crate) fn new() -> Self {
-        Self { state: Arc::default(), poll_deadline_ms: None, text: None, stager: None, preview: None, charged: false }
+        Self { state: Arc::default(), poll_deadline_ms: None, text: None, stager: None, preview: None, charged: false, bills_again: AtomicBool::new(false) }
     }
     /// A context that collects a text answer as it streams, for [`Self::take_text`].
     pub(crate) fn streaming_text() -> Self {
-        Self { state: Arc::default(), poll_deadline_ms: None, text: Some(Mutex::default()), stager: None, preview: None, charged: false }
+        Self {
+            state: Arc::default(),
+            poll_deadline_ms: None,
+            text: Some(Mutex::default()),
+            stager: None,
+            preview: None,
+            charged: false,
+            bills_again: AtomicBool::new(false),
+        }
     }
     /// The host's local polling duration, for adapters that also support server lifetime limits.
     /// Server creation and local polling start at different instants.
@@ -138,6 +149,15 @@ impl SubmitContext {
     /// that a job would spend some must refuse it when this is false.
     pub(crate) fn charge_accepted(&self) -> bool {
         self.charged
+    }
+    /// Notes that the request about to be sent could be billed once more if it were sent again under
+    /// its key ([`crate::Provider::may_bill_again`]).
+    pub(crate) fn may_bill_again(&self) {
+        self.bills_again.store(true, Ordering::Relaxed);
+    }
+    /// Whether [`Self::may_bill_again`] was noted.
+    pub(crate) fn bills_again(&self) -> bool {
+        self.bills_again.load(Ordering::Relaxed)
     }
     /// Collects previews of a result while it arrives, for [`Self::take_preview`], when `on`.
     pub(crate) fn with_previews(mut self, on: bool) -> Self {

@@ -286,3 +286,54 @@ fn a_prompt_the_server_already_has_is_followed_as_paid() {
     let again = submit(&p, &job(true), true).unwrap();
     assert_eq!((first.remote_id == again.remote_id, marked(&again.data), server.prompts().len()), (true, true, 1));
 }
+
+/// Time that passes only while something waits.
+struct Skipping(std::sync::atomic::AtomicU64);
+impl crate::Clock for Skipping {
+    fn sleep(&self, ms: u64) -> BoxFuture<'static, ()> {
+        self.0.fetch_add(ms, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async {})
+    }
+    fn now_ms(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+struct Never;
+impl crate::CancelSignal for Never {
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+    fn cancelled(&self) -> BoxFuture<'_, ()> {
+        Box::pin(futures::future::pending())
+    }
+}
+
+/// Only ComfyUI's own verdict on a workflow, or never having sent one, proves that nothing was
+/// spent. Anything else may have been, and sending it again may spend it again.
+#[test]
+fn what_a_failed_partner_run_says_about_its_cost() {
+    let verdict = r#"{"error": {"type": "prompt_outputs_failed_validation", "message": "bad", "details": ""}, "node_errors": {}}"#;
+    // The server, its key, and whether the run may have cost something.
+    let cases = [
+        (Answer::Queued, PartnerNodes::Unavailable("no Comfy key is stored".into()), false),
+        (Answer::Status(400, verdict.into()), with_key(), false),
+        (Answer::Status(400, "<html>bad request</html>".into()), with_key(), true),
+        (Answer::Status(500, verdict.into()), with_key(), true),
+        (Answer::Status(307, String::new()), with_key(), true),
+        (Answer::Lost, with_key(), true),
+    ];
+    let fails = |server: &Arc<Server>, partners, workflow: ProviderJob| {
+        let limits = crate::RunLimits { charged: true, ..Default::default() };
+        block_on(crate::run_to_completion(&provider(server, partners), &workflow, &Never, &Skipping(0.into()), limits, |_| {})).unwrap_err()
+    };
+    for (answer, partners, may_cost) in cases {
+        let failure = fails(&Server::new(answer, false, None), partners, job(true));
+        assert_eq!((failure.uncertain, failure.bills_again, failure.handle.is_some()), (may_cost, may_cost, false), "{failure:?}");
+    }
+    // Taken, then forgotten.
+    let failure = fails(&Server::new(Answer::Queued, false, None), with_key(), job(true));
+    assert!(failure.handle.is_some() && failure.bills_again && failure.unfinished().is_none(), "{failure:?}");
+    // The server's own nodes cost nothing, however often they run.
+    let failure = fails(&Server::new(Answer::Lost, false, None), with_key(), job(false));
+    assert!(failure.uncertain && !failure.bills_again, "{failure:?}");
+}
