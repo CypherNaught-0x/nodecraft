@@ -1144,6 +1144,40 @@ fn the_file_menu_saves_a_copy_of_a_joined_project() {
     assert!(!closes(&mut h), "it changed since the copy");
 }
 
+/// What was typed in a custom shader's editor and not applied is in this window only and no copy
+/// has it: the question before closing says so, and so does the notice once a copy is saved.
+#[test]
+fn a_copy_says_that_unapplied_shader_changes_arent_in_it() {
+    use egui_kittest::kittest::Queryable;
+    const LACKS: &str = "The unapplied changes to a custom shader aren't in the copy.";
+    let _serial = super::super::export_tests::EXPORT_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let mut joined = app(&Rc::default());
+    joined.keep_copy.joined();
+    let shader = NodeId::from_bytes([0x94; 16]);
+    let card = json!({"canvas": joined.canvas, "id": shader, "kind": nodecraft_nodes::shader::ID, "pos": {"x": 0, "y": 0}});
+    joined.session.dispatch("node.create", &card).unwrap();
+    let mut h = window(joined);
+    assert!(!closes(&mut h));
+    assert!(h.query_by_label(LACKS).is_none(), "nothing was typed");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+
+    h.state_mut().open_shader_editor(shader);
+    h.state_mut().shader_editor.as_mut().unwrap().draft.source.push_str("// more");
+    h.state_mut().put_shader_aside();
+    assert!(!closes(&mut h));
+    h.get_by_label(LACKS);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+
+    h.state_mut().exports.answer = Some(dir.path().join("kept.ncraft"));
+    h.state_mut().start_save_copy();
+    h.run_steps(2);
+    super::super::export_tests::finish(&mut h);
+    assert_eq!(h.state().notice.clone(), Some(format!("Saved a copy as kept.ncraft. {LACKS}")));
+}
+
 /// A link that only lets its holder look doesn't let them keep the project: they aren't asked,
 /// and the command stays refused once the sharing has ended.
 #[test]
