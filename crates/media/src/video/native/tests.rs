@@ -1228,7 +1228,7 @@ fn actual_a_cut_without_sound_joins_cuts_with_sound() {
             assert!(if *tone { level > 1000 } else { level < 100 }, "{name}: {level} from {from} s to {to} s");
         }
     }
-    drop(video);
+    drop((video, silent, heard, muted));
     assert!(service.begin_shutdown().wait_blocking(Duration::from_secs(10)).is_ok());
 }
 /// 400 seconds of picture with a stereo tone until 5 s and from 380 s, and nothing recorded between.
