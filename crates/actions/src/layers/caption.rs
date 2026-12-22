@@ -1,7 +1,7 @@
 //! Captions (#574): a line or a few of text laid out as a text layer is, filled over an optional
 //! outline, and placed in a video frame. Only the part of the frame the text covers is drawn, so
 //! a video compositor can lay the picture over its frames where it says.
-use super::{Align, Content, Fonts, Layer, bad, paint, text, within};
+use super::{Align, Content, Fonts, Layer, bad, paint, quoted, text, within};
 use crate::image::{ImageError, ImageLimits, Raster};
 use vello_cpu::kurbo::{Affine, Join, Stroke};
 use vello_cpu::{Level, Pixmap, RenderContext, RenderSettings, Resources};
@@ -43,13 +43,46 @@ pub const MAX_CAPTION_TEXT: usize = 4096;
 /// Widest outline, in frame pixels.
 pub const MAX_CAPTION_STROKE: f64 = 256.0;
 
-/// The caption `style` in a `width`×`height` frame, kept a twentieth of the frame from its
-/// edges; None when none of it falls in the frame.
-pub fn caption(style: &CaptionStyle<'_>, width: u32, height: u32, limits: ImageLimits) -> Result<Option<PlacedCaption>, ImageError> {
-    limits.validate()?;
-    if style.text.len() > MAX_CAPTION_TEXT {
-        return Err(bad("caption text"));
+/// Why a caption isn't drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptionError {
+    /// No font here has these characters. A video takes minutes to render, so a gap in its
+    /// words is refused before it starts rather than found in the result.
+    Characters(Vec<String>),
+    Image(ImageError),
+}
+
+impl From<ImageError> for CaptionError {
+    fn from(error: ImageError) -> Self {
+        Self::Image(error)
     }
+}
+
+impl std::fmt::Display for CaptionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Characters(missing) => write!(f, "no font here has {}", quoted(missing)),
+            Self::Image(error) => error.fmt(f),
+        }
+    }
+}
+impl std::error::Error for CaptionError {}
+
+/// Refuses a caption with characters none of `fonts` has, without drawing it.
+pub fn check(text: &str, font: &str, fonts: &Fonts<'_>) -> Result<(), CaptionError> {
+    if text.len() > MAX_CAPTION_TEXT {
+        return Err(bad("caption text").into());
+    }
+    let missing = text::string_report(text, font, fonts)?.missing;
+    if missing.is_empty() { Ok(()) } else { Err(CaptionError::Characters(missing)) }
+}
+
+/// The caption `style` in a `width`×`height` frame, kept a twentieth of the frame from its
+/// edges; None when none of it falls in the frame. One with characters none of `fonts` has is
+/// refused.
+pub fn caption(style: &CaptionStyle<'_>, fonts: &Fonts<'_>, width: u32, height: u32, limits: ImageLimits) -> Result<Option<PlacedCaption>, CaptionError> {
+    limits.validate()?;
+    check(style.text, style.font, fonts)?;
     within(style.size, super::MIN_TEXT_SIZE, super::MAX_TEXT_SIZE, "text size")?;
     let outline = match style.stroke {
         Some((_, w)) => {
@@ -59,7 +92,7 @@ pub fn caption(style: &CaptionStyle<'_>, width: u32, height: u32, limits: ImageL
         None => 0.0,
     };
     if width == 0 || height == 0 || width > limits.edge || height > limits.edge || u64::from(width) * u64::from(height) > limits.pixels {
-        return Err(ImageError::Dimensions);
+        return Err(ImageError::Dimensions.into());
     }
     let mut layer = Layer {
         id: "caption".into(),
@@ -84,7 +117,7 @@ pub fn caption(style: &CaptionStyle<'_>, width: u32, height: u32, limits: ImageL
             color: String::new(),
         },
     };
-    let (tw, th) = text::text_size(&layer, &Fonts::default())?;
+    let (tw, th) = text::text_size(&layer, fonts)?;
     layer.width = tw;
     layer.height = th;
     let (fw, fh) = (f64::from(width), f64::from(height));
@@ -119,13 +152,13 @@ pub fn caption(style: &CaptionStyle<'_>, width: u32, height: u32, limits: ImageL
     };
     let out_bytes = u64::from(w) * u64::from(h) * 4;
     if out_bytes.saturating_mul(2) > limits.working_bytes {
-        return Err(ImageError::Dimensions);
+        return Err(ImageError::Dimensions.into());
     }
     if (out_bytes / 2).saturating_add((style.text.len() as u64).saturating_mul(4096)) > limits.work {
-        return Err(ImageError::WorkLimit);
+        return Err(ImageError::WorkLimit.into());
     }
-    let (Ok(pw), Ok(ph)) = (u16::try_from(w), u16::try_from(h)) else { return Err(ImageError::Dimensions) };
-    let path = text::outline(&layer, &Fonts::default())?;
+    let (Ok(pw), Ok(ph)) = (u16::try_from(w), u16::try_from(h)) else { return Err(ImageError::Dimensions.into()) };
+    let path = text::outline(&layer, fonts)?;
     let mut ctx = RenderContext::new_with(pw, ph, RenderSettings { level: Level::baseline(), num_threads: 0 });
     ctx.set_transform(Affine::translate((left - f64::from(x), top - f64::from(y))));
     if let Some((c, _)) = style.stroke.filter(|_| outline > 0.0) {
@@ -168,10 +201,29 @@ mod tests {
         [p[at], p[at + 1], p[at + 2], p[at + 3]]
     }
 
+    fn draw(style: &CaptionStyle<'_>, width: u32, height: u32, limits: ImageLimits) -> Result<Option<PlacedCaption>, CaptionError> {
+        caption(style, &Fonts::default(), width, height, limits)
+    }
+
+    #[test]
+    fn a_caption_with_characters_no_font_has_is_refused_naming_them() {
+        let limits = ImageLimits::default();
+        let refused = draw(&style("Hello \u{3053}\u{3093}\u{3053}"), 640, 360, limits).unwrap_err();
+        assert_eq!(refused, CaptionError::Characters(vec!["\u{3053}".into(), "\u{3093}".into()]), "each once, in order");
+        assert_eq!(refused.to_string(), "no font here has “\u{3053}” (U+3053) or “\u{3093}” (U+3093)");
+        // Lato has Cyrillic and accents, composed or not.
+        for text in ["\u{416}", "\u{e9}", "e\u{301}", "one\ttwo\r\nthree", "zero\u{200b}width\u{fe0f}"] {
+            let placed = draw(&style(text), 640, 360, limits).unwrap().unwrap();
+            assert!(placed.raster.pixels().chunks(4).any(|p| p[3] > 0), "{text:?}");
+        }
+        // Nothing but space is a caption with nothing to draw, not one that can't be.
+        assert!(draw(&style(" \u{3000}\u{a0}"), 640, 360, limits).is_ok());
+    }
+
     #[test]
     fn a_caption_is_drawn_where_it_sits_with_its_outline() {
         let limits = ImageLimits::default();
-        let placed = caption(&style("Hello"), 640, 360, limits).unwrap().unwrap();
+        let placed = draw(&style("Hello"), 640, 360, limits).unwrap().unwrap();
         let (w, h) = (placed.raster.width(), placed.raster.height());
         assert!([placed.x, placed.y, w, h].iter().all(|n| n.is_multiple_of(2)), "{placed:?}");
         assert!(placed.x + w <= 640 && placed.y + h <= 360);
@@ -188,12 +240,12 @@ mod tests {
 
         // No outline: no black; at the top, on the left.
         let plain = CaptionStyle { stroke: None, align: Align::Left, vertical: Vertical::Top, ..style("Hello") };
-        let placed = caption(&plain, 640, 360, limits).unwrap().unwrap();
+        let placed = draw(&plain, 640, 360, limits).unwrap().unwrap();
         assert!(placed.x <= 32 && placed.y <= 18, "{placed:?}");
         let pixels = placed.raster.pixels();
         assert!(!pixels.chunks(4).any(|p| p == [0, 0, 0, 255]));
         let right = CaptionStyle { align: Align::Right, vertical: Vertical::Middle, ..plain };
-        let placed = caption(&right, 640, 360, limits).unwrap().unwrap();
+        let placed = draw(&right, 640, 360, limits).unwrap().unwrap();
         assert!(placed.x + placed.raster.width() > 600 && placed.y > 120 && placed.y < 180, "{placed:?}");
     }
 
@@ -201,15 +253,15 @@ mod tests {
     fn a_caption_wider_than_the_frame_is_cut_to_it_and_bad_styles_are_refused() {
         let limits = ImageLimits::default();
         let long = "A long caption that runs past both sides of a small frame";
-        let placed = caption(&style(long), 64, 64, limits).unwrap().unwrap();
+        let placed = draw(&style(long), 64, 64, limits).unwrap().unwrap();
         assert_eq!((placed.x, placed.raster.width()), (0, 64));
-        assert!(caption(&CaptionStyle { size: f64::NAN, ..style("x") }, 64, 64, limits).is_err());
-        assert!(caption(&CaptionStyle { stroke: Some(([0; 4], -1.0)), ..style("x") }, 64, 64, limits).is_err());
-        assert!(caption(&style(&"x".repeat(MAX_CAPTION_TEXT + 1)), 64, 64, limits).is_err());
-        assert!(caption(&style("x"), 0, 64, limits).is_err());
-        assert!(caption(&style("x"), 65_536, 65_536, limits).is_err());
+        assert!(draw(&CaptionStyle { size: f64::NAN, ..style("x") }, 64, 64, limits).is_err());
+        assert!(draw(&CaptionStyle { stroke: Some(([0; 4], -1.0)), ..style("x") }, 64, 64, limits).is_err());
+        assert!(draw(&style(&"x".repeat(MAX_CAPTION_TEXT + 1)), 64, 64, limits).is_err());
+        assert!(draw(&style("x"), 0, 64, limits).is_err());
+        assert!(draw(&style("x"), 65_536, 65_536, limits).is_err());
         // An odd frame still gets an even picture inside it.
-        let placed = caption(&style(long), 63, 63, limits).unwrap().unwrap();
+        let placed = draw(&style(long), 63, 63, limits).unwrap().unwrap();
         assert!(placed.raster.width().is_multiple_of(2) && placed.x + placed.raster.width() <= 63);
     }
 }
