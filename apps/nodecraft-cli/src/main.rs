@@ -97,10 +97,10 @@ commands:
                   folder (named by a hash of the room id, never the id) and come back after a
                   restart. A room nobody used for --keep-days (default 30) is forgotten, and
                   past --store-max-gib (default 8) or 256 rooms a room that grows takes the place
-                  of those used longest ago, if nobody used them for 7 days. It speaks plain ws://, which the desktop app uses. Given a
-                  certificate chain and its private key (PEM) it also serves wss:// on
-                  --tls-listen (default: the next port), which a browser on an HTTPS page
-                  needs; both reach the same rooms.
+                  of those used longest ago, if nobody used them for 7 days. It speaks plain
+                  ws://, which the desktop app uses. Given a certificate chain and its private
+                  key (PEM) it also serves wss:// on --tls-listen (default: the next port), which
+                  a browser on an HTTPS page needs; both reach the same rooms.
                   With --access-token-file, only who has the token in that file (16 to 256
                   characters) can share a project here; joining one needs none. One address
                   may have --per-address-connections (default 64) connections and

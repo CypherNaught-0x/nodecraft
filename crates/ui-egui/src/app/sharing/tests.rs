@@ -490,6 +490,7 @@ fn share_token_visual() {
             .with_size(Vec2::new(1200.0, 800.0))
             .with_max_steps(60)
             .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), owner);
+        crate::theme::apply(&h.ctx, theme);
         h.run();
         crate::app::topbar_tests::reveal(&mut h, "Share");
         h.get_by_label("Share").click();
