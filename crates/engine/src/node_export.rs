@@ -26,6 +26,9 @@ struct NodeRequest {
     /// Write on the shared background export worker; see `export.local_run`.
     #[serde(default)]
     background: bool,
+    /// Store how each image was made with it: a person's setting, not part of the card.
+    #[serde(default)]
+    recipe: bool,
 }
 
 fn invalid(message: &'static str) -> Error {
@@ -114,6 +117,7 @@ fn request(c: &Context<'_>, parameters: &Json) -> Result<Request, Error> {
         on_collision: Some(on_collision),
         format: Some(FormatRequest::default()),
         background: p.background,
+        recipe: p.recipe,
     })
 }
 
@@ -138,18 +142,19 @@ fn schema() -> Json {
         "required":["canvas","node"],
         "properties":{"canvas":uuid,"node":uuid,
             "background":{"type":"boolean","default":false,
-                "description":"Write on the background export worker and return {pending:id}; poll export.status and stop with export.cancel."}}})
+                "description":"Write on the background export worker and return {pending:id}; poll export.status and stop with export.cancel."},
+            "recipe":{"type":"boolean","default":false,"description":"Store how each image was made, as export.local_run does."}}})
 }
 
 const PLAN_DOC: &str = "Preview what an Export to folder card (media.export) would write, without writing. Params: {canvas:uuid, \
-    node:uuid}. The sources are the active results wired into the card (each item of a list output), its template, \
+    node:uuid, recipe?:bool}. The sources are the active results wired into the card (each item of a list output), its template, \
     on_collision and format parameters, and its subfolder inside the folder a person chose for the card in the desktop app. \
     Returns the same entries as export.local_plan, plus existing: how many intended names already exist in the \
     folder (what overwrite would replace; null when unknown). Without a chosen folder it is Unsupported: only a person can choose one, \
     in the desktop app, so callers without an export host (MCP, the CLI, the in-canvas agent) always get Unsupported.";
 
 const RUN_DOC: &str = "Write what an Export to folder card (media.export) describes into the folder a person chose for it. \
-    Params: {canvas:uuid, node:uuid, background?:bool}. Same request, outcome and guarantees as export.local_run; the card \
+    Params: {canvas:uuid, node:uuid, background?:bool, recipe?:bool}. Same request, outcome and guarantees as export.local_run; the card \
     itself never runs, so runs, recompute, undo and autosave never write files. No dialogs; without a chosen folder it is \
     Unsupported.";
 

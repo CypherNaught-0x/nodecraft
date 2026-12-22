@@ -149,6 +149,13 @@ impl HeldResult {
         }
     }
 
+    /// Its provider cut it short: kept with its settings, which a later retry records.
+    pub(super) fn mark_cut_short(&mut self) {
+        if let Some(recipe) = &mut self.recipe {
+            recipe.cut_short();
+        }
+    }
+
     fn record(&self) -> HeldRecord {
         HeldRecord {
             project: self.project,
@@ -486,6 +493,9 @@ pub(super) fn hold(held: &Mutex<Held>, result: HeldResult) -> u64 {
 /// [`hold`]s a result put together from the jobs of `spares`, whose records go once it has its
 /// own: whatever happens in between, the result is on disk once at least.
 pub(super) fn hold_spared(held: &Mutex<Held>, mut result: HeldResult, spares: Vec<SpareKey>) -> u64 {
+    if result.completed.cut_short.is_some() {
+        result.mark_cut_short();
+    }
     result.say_what_is_missing();
     if result
         .completed

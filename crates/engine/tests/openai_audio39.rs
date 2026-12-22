@@ -318,6 +318,7 @@ fn openai_realtime_speech_cut_short_is_held_and_charged_what_it_reports() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(matches!(history(&session).last().unwrap().outputs.as_slice(), [Value::Media(a)] if a.mime.essence() == "audio/wav"));
+    assert!(history(&session).last().unwrap().settings[0].cut_short, "recorded later, it is still cut short");
     assert_eq!(charged(), [4_060]);
 }
 
@@ -333,6 +334,8 @@ fn a_host_without_a_queue_records_speech_cut_short_and_says_so() {
     assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: CARD }), "{notices:?}");
     assert!(notices.contains(&RunNotice::CutShort { canvas: C, node: CARD, reason: STOPPED.into() }), "{notices:?}");
     assert!(host.held_results().is_empty());
+    let made = session.document().canvases().get(&C).unwrap().nodes().get(&CARD).unwrap().history.last().unwrap();
+    assert_eq!(made.settings.iter().map(|job| job.cut_short).collect::<Vec<_>>(), [true]);
 }
 
 #[test]

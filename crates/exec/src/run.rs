@@ -18,7 +18,8 @@ use crate::planner::{InputSource, MAX_LIST_ITEMS, MAX_PLAN_INPUT_BYTES, MAX_STEP
 use crate::scheduler::{self, JobId, Lane, Outcome, RetryPolicy, Start};
 use crate::staleness::{InputHasher, MAX_QUERY_BYTES};
 use nodecraft_graph::{
-    Canvas, Change, Generation, Incomplete, JobInput, JobSettings, MAX_HISTORY, MAX_NODE_BYTES, MAX_SENT_SEEDS, Missing, MissingItem, Node, SentKey,
+    Canvas, CatalogEntry, Change, Generation, Incomplete, JobInput, JobSettings, MAX_HISTORY, MAX_NODE_BYTES, MAX_SENT_SEEDS, Missing, MissingItem, Node,
+    SentKey,
 };
 use nodecraft_nodes::{InputValue, JobSpec, PlanCtx, Registry};
 use nodecraft_types::{BillableUnits, CanvasId, Error, ErrorKind, GenerationId, NodeId, ParamValues, Value};
@@ -153,6 +154,8 @@ struct StepState {
 struct JobState {
     step: NodeId,
     work: JobSpec,
+    /// The catalog entry of a model call's model when the job was made, recorded with its settings.
+    catalog: Option<CatalogEntry>,
     done: bool,
     /// It reported its result (a repeated report is no result let go).
     reported: bool,
@@ -164,6 +167,8 @@ struct JobState {
     billable_units: Option<BillableUnits>,
     /// Provider-reported execution duration in milliseconds; never a monetary charge.
     execution_ms: Option<u64>,
+    /// Its provider cut its result short, recorded with its settings.
+    cut_short: bool,
     /// The key it may have been billed under without finishing (#517), kept with its item when
     /// the item fails.
     billed_key: Option<String>,
@@ -567,6 +572,14 @@ impl Run {
         }
     }
 
+    /// Notes that `job`'s provider cut its result short, so its settings aren't taken for those
+    /// of a whole one. Call before [`Run::job_done`].
+    pub fn job_cut_short(&mut self, job: JobId) {
+        if let Some(state) = self.jobs.get_mut(&job).filter(|state| !state.done) {
+            state.cut_short = true;
+        }
+    }
+
     /// `job` is about to fail although the provider may have billed it, under `key` (#517): a
     /// reply lost on submit, or a job it accepted whose outputs failed here. A fanned step keeps
     /// the key with the item, so running the item again sends the job under it rather than
@@ -889,6 +902,7 @@ impl Run {
             Ok(lanes) => lanes,
             Err(error) => return (self.fail(node, error.message), Vec::new()),
         };
+        let catalog = kinds.get(&instance.kind).ok().and_then(|kind| kind.catalog_entry(instance));
         let mut progress = Progress::default();
         let mut ids = Vec::with_capacity(jobs.len());
         let mut asked = asked.into_iter();
@@ -903,6 +917,7 @@ impl Run {
                 id,
                 JobState {
                     step: node,
+                    catalog: if matches!(work, JobSpec::Generate { .. }) { catalog.clone() } else { None },
                     work,
                     done: false,
                     reported: false,
@@ -910,6 +925,7 @@ impl Run {
                     output_bytes: 0,
                     billable_units: None,
                     execution_ms: None,
+                    cut_short: false,
                     billed_key: None,
                     key,
                     asked: asked.next().flatten(),
@@ -1343,8 +1359,14 @@ impl Run {
                 let item = items.as_ref().map(|_| u32::try_from(cell).map_err(|_| "a job's item is out of range")).transpose()?;
                 source_versions.append(cell, nodecraft_nodes::timeline::provenance::source_versions(params, inputs, item));
             }
-            if let Some(JobState { work: JobSpec::Generate { provider, instance, model, params, inputs, .. }, billable_units, execution_ms, .. }) =
-                self.jobs.get(&job)
+            if let Some(JobState {
+                work: JobSpec::Generate { provider, instance, model, params, inputs, .. },
+                catalog,
+                billable_units,
+                execution_ms,
+                cut_short,
+                ..
+            }) = self.jobs.get(&job)
             {
                 let item = if items.is_some() { Some(u32::try_from(cell).map_err(|_| "a job's item is out of range")?) } else { None };
                 let inputs = inputs.iter().map(|input| JobInput { role: input.role.clone(), value: input.value.clone() }).collect();
@@ -1353,11 +1375,13 @@ impl Run {
                     provider: provider.clone(),
                     instance: *instance,
                     model: model.clone(),
+                    catalog: catalog.clone(),
                     params: params.clone(),
                     inputs,
                     item,
                     billable_units: *billable_units,
                     execution_ms: *execution_ms,
+                    cut_short: *cut_short,
                 });
             }
             let outputs = self.jobs.get_mut(&job).map(|j| release(&mut self.held_bytes, j)).unwrap_or_default();

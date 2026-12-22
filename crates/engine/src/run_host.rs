@@ -2163,7 +2163,10 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
     let assets::Delivery { completion: mut delivery, prepared, .. } = lock(&active.mailbox).deliveries.remove(&job).ok_or("the model's result went missing")?;
     let Some(JobSpec::Generate { node: step, outputs: routes, .. }) = active.run.work(job) else { return Err("the job is not a model call".into()) };
     let step = *step;
-    let (converted, notice) = match delivery.completed.cut_short.take() {
+    let cut_short = delivery.completed.cut_short.take();
+    let partial = cut_short.is_some();
+    let template = lock(&active.templates).get(&job).cloned();
+    let (converted, notice) = match cut_short {
         Some(reason) if !active.record_cut_short => (Err(reason), None),
         cut_short => {
             let converted = convert(session, &active.run, job, routes, &delivery.completed, prepared);
@@ -2175,21 +2178,30 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
     };
     if converted.is_ok() {
         active.cut_short.extend(notice);
+        if partial {
+            active.run.job_cut_short(job);
+        }
     }
-    let Some(template) = lock(&active.templates).get(&job).cloned() else { return converted.map(|outputs| (outputs, delivery.completed.usage)) };
+    let Some(template) = template else { return converted.map(|outputs| (outputs, delivery.completed.usage)) };
     let sent = sent_key(active, job, &template);
-    let kept = |reason: String, completed: Completed| held::HeldResult {
-        project: template.project,
-        canvas: template.canvas,
-        node: template.node,
-        provider: template.target.adapter().to_owned(),
-        model: template.model.clone(),
-        reason,
-        completed,
-        routes: template.routes.clone(),
-        recipe: template.recipe.clone(),
-        part: None,
-        sent: vec![sent.clone()],
+    let kept = |reason: String, completed: Completed| {
+        let mut result = held::HeldResult {
+            project: template.project,
+            canvas: template.canvas,
+            node: template.node,
+            provider: template.target.adapter().to_owned(),
+            model: template.model.clone(),
+            reason,
+            completed,
+            routes: template.routes.clone(),
+            recipe: template.recipe.clone(),
+            part: None,
+            sent: vec![sent.clone()],
+        };
+        if partial {
+            result.mark_cut_short();
+        }
+        result
     };
     match converted {
         Ok(outputs) => {

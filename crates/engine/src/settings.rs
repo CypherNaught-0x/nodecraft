@@ -49,6 +49,16 @@ pub struct NodeCraftSettings {
     pub share: ShareSettings,
     pub budgets: BudgetSettings,
     pub automation: AutomationSettings,
+    pub export: ExportSettings,
+}
+
+/// What exported images hold besides the picture.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportSettings {
+    /// Store how an image was made with it ([`crate::recipe`]). Off unless the person turns it on;
+    /// no command changes it.
+    pub include_recipe: bool,
 }
 
 /// Settings › Automation (#116): the desktop app's built-in MCP server. Its bearer token lives in

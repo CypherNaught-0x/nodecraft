@@ -141,3 +141,20 @@ fn mesh928_model_changes_keep_the_saved_view_in_the_node_owned_contract() {
     let resolved = kind.validate_instance(&changed, false).unwrap();
     assert!(resolved.identity_values().all(|(name, _)| !NAMES.contains(&name.as_str())));
 }
+
+#[test]
+fn a_models_catalog_version_follows_its_definition() {
+    let entry = |kind: &GenerationKind, id: &str| kind.entry(id).unwrap();
+    // The same definition has the same version in every build of the kind.
+    let first = entry(&kind(), "image");
+    assert_eq!(first, entry(&kind(), "image"));
+    assert_eq!((first.model.as_str(), first.version.len()), ("image", 32));
+    assert_ne!(first.version, entry(&kind(), "views").version);
+    // A role that changed behind the same id is another version.
+    let changed = GenerationKind::mesh(vec![model("image", "image-to-mesh", vec![role("image", Modality::Image, 1, 4, false)])], [22; 32]).unwrap();
+    assert_ne!(first.version, entry(&changed, "image").version);
+    assert_eq!(kind().entry("missing"), None);
+    // A node names the entry of the model it selects.
+    let node = kind().instantiate_instance(ID, Default::default(), &[("model".into(), Value::Text("image".into()))].into()).unwrap();
+    assert_eq!(kind().catalog_entry(&node), Some(first));
+}

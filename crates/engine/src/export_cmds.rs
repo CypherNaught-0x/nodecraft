@@ -25,6 +25,9 @@ struct ExportParams {
     /// The UI opts in; headless callers retain the synchronous result by default.
     #[serde(default)]
     background: bool,
+    /// Store how the image was made with it.
+    #[serde(default)]
+    recipe: bool,
 }
 
 fn export(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
@@ -44,7 +47,8 @@ fn export(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     if c.assets.descriptor(&asset.hash).is_none() {
         return Err(Error::new(ErrorKind::NotFound, "the result's retained asset is unavailable"));
     }
-    Ok(Effect::Export { what: crate::export::Exported::Asset(asset.clone()), path: p.path, overwrite: p.overwrite, background: p.background })
+    let recipe = p.recipe.then(|| crate::recipe::of(c, p.canvas, p.id, p.generation, leaf.fan, asset)).flatten();
+    Ok(Effect::Export { what: crate::export::Exported::Asset(asset.clone(), recipe), path: p.path, overwrite: p.overwrite, background: p.background })
 }
 
 fn enabled(c: &Context<'_>, value: &Json) -> Result<(), Error> {
@@ -58,7 +62,7 @@ fn schema() -> Json {
         "properties": {"canvas": uuid, "id": uuid, "generation": uuid, "port": {"type": "string", "maxLength": 256},
             "item": {"type": "integer", "minimum": 0, "maximum":crate::export_leaves::MAX_VISITED-1},
             "path": {"type": "string", "minLength": 1, "maxLength": crate::export::MAX_PATH_BYTES},
-            "overwrite": {"type": "boolean"}, "background": {"type":"boolean"}}})
+            "overwrite": {"type": "boolean"}, "background": {"type":"boolean"}, "recipe": {"type": "boolean"}}})
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -69,7 +73,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: schema,
-            params_doc: "{canvas, id: NodeId, generation, port?: output name, item?: flattened export-leaf index (all non-list values count), path: absolute file path, overwrite?: bool, background?: bool} -> {bytes} or {pending: id}; background requires an export runner and verifies/copies off the UI thread. export.status retains the terminal result; export.cancel accepts cancellation before finishing atomic publication. Defaults are synchronous and no replacement. A Soul ID (a trained style of family soul-2) is refused: it works only on the Higgsfield account that trained it, so it is never written out as a portable file. Desktop only.",
+            params_doc: "{canvas, id: NodeId, generation, port?: output name, item?: flattened export-leaf index (all non-list values count), path: absolute file path, overwrite?: bool, background?: bool, recipe?: bool} -> {bytes, recipe?, old_recipe?} or {pending: id}; with `recipe` an image keeps how it was made: a PNG inside the file, another format in `<file name>.recipe.json` beside it (export.recipe_preview shows exactly what). The result's `recipe` says what became of it: state embedded, sidecar (file), not_recorded (reason) or not_saved (reason); the image is exported either way. An overwrite that leaves no new recipe file beside the image removes the replaced image's own: old_recipe is then removed, or kept when that failed. When no image was replaced, a recipe file already under its name is never touched: old_recipe is left, and that file may describe another image. background requires an export runner and verifies/copies off the UI thread. export.status retains the terminal result; export.cancel accepts cancellation before finishing atomic publication. Defaults are synchronous and no replacement. A Soul ID (a trained style of family soul-2) is refused: it works only on the Higgsfield account that trained it, so it is never written out as a portable file. Desktop only.",
             enabled,
             run: export,
         },
@@ -79,7 +83,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: || json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"required":[],"properties":{}}),
-            params_doc: "{} -> {export: null | {id, phase, cancellable, result}}; path-free status of the latest background export; optional progress has completed/total/written/failed counts. result.state is exported (bytes, and for a deck slides, missing, font_fallbacks and missing_characters, with files and failed for deck.export_images), results (per-file report and manifest name), batch (outcome: the export.local_run/export.node_run per-entry result with counts), cancelled or failed (error).",
+            params_doc: "{} -> {export: null | {id, phase, cancellable, result}}; path-free status of the latest background export; optional progress has completed/total/written/failed counts, and for a deck's images recipes_left, how many recipe files were already there under a new file's name. result.state is exported (bytes, for an image recipe? and old_recipe?, and for a deck slides, missing, font_fallbacks, missing_characters and old_recipe?, with files (each with its own old_recipe?) and failed for deck.export_images), results (per-file report and manifest name), batch (outcome: the export.local_run/export.node_run per-entry result with counts), cancelled or failed (error).",
             enabled: |_, value| {
                 let _: Empty = params(value)?;
                 Ok(())

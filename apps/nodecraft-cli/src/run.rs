@@ -550,7 +550,13 @@ pub fn export(session: &mut Session, canvas: CanvasId, nodes: &[NodeId], out: &P
             }
         }
         written.push(match outcome {
-            Ok((path, done)) => json!({"node": node, "port": port, "item": item, "path": path, "bytes": done["bytes"]}),
+            Ok((path, done)) => {
+                let mut result = json!({"node": node, "port": port, "item": item, "path": path, "bytes": done["bytes"]});
+                if let Some(old) = done.get("old_recipe").filter(|old| !old.is_null()) {
+                    result["old_recipe"] = old.clone();
+                }
+                result
+            }
             Err(error) => json!({"node": node, "port": port, "item": item, "status": "failed", "reason": error.message}),
         });
     }
@@ -693,6 +699,9 @@ pub fn report_text(report: &Value) -> String {
     for result in report["results"].as_array().into_iter().flatten() {
         if let Some(path) = result["path"].as_str() {
             out.push_str(&format!("wrote {path}\n"));
+            if result["old_recipe"] == "left" {
+                out.push_str("  a recipe file with this name was already there; it may describe another image\n");
+            }
         } else if let Some(reason) = result["reason"].as_str() {
             out.push_str(&format!("{}: not exported: {reason}\n", result["node"].as_str().unwrap_or_default()));
         } else if let Some(text) = result["text"].as_str() {

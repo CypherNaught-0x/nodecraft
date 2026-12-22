@@ -88,8 +88,14 @@ fn a_paid_run_needs_consent_then_runs_and_exports_its_result() {
     assert!(name.starts_with("red-square-") && name.ends_with("-out-1.png"), "{name}");
     assert_eq!(std::fs::metadata(&path).unwrap().len(), result["bytes"].as_u64().unwrap());
 
-    // A second export never replaces the first: it takes the next free name.
+    assert!(result.get("old_recipe").is_none(), "{result}");
+
+    // A second export never replaces the first: it takes the next free name. A recipe file there
+    // whose image was moved away is left, and said.
+    std::fs::write(dir.path().join(name.replace("-out-1.png", "-out-1-2.png.recipe.json")), r#"{"nodecraft_recipe": 1}"#).unwrap();
     let again = export(&mut session, C, &[N], &out).unwrap();
+    assert_eq!(again[0]["old_recipe"], "left", "{again:?}");
+    assert!(report_text(&json!({"results": again})).contains("it may describe another image"));
     let second = again[0]["path"].as_str().unwrap();
     assert!(second.ends_with("-out-1-2.png") && std::fs::metadata(&path).is_ok(), "{again:?}");
     assert_eq!(out_folder(&dir.path().join("nowhere")).unwrap_err().kind, ErrorKind::NotFound);

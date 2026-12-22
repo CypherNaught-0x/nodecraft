@@ -16,6 +16,8 @@ Use an existing output folder. Without `--node`, ordinary projects run stale/nev
 the selected canvas; `--canvas <id>` chooses among multiple canvases, and repeated `--node <id>`
 chooses targets with their stale upstream. `inspect` lists their ids. Media exports use the
 engine's `history.export`, choosing a fresh filename on collision. Text results appear in the report.
+A NodeCraft recipe file (`<file name>.recipe.json`) already in the folder under a new file's name is
+never touched; that result then has `"old_recipe": "left"`, as the recipe may describe another image.
 
 Published Techniques can run from a project or the desktop's local library:
 

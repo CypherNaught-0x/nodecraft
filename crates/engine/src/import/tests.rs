@@ -67,7 +67,7 @@ fn text_and_images_become_source_nodes_in_a_row_as_one_undo_step() {
     let image = png();
     let files = [Incoming { name: "notes.txt", bytes: "A forest at dawn".as_bytes() }, Incoming { name: "photo.png", bytes: &image }];
     let imported = import_files(&mut s, C, AT, 300.0, &files, &ids(2)).unwrap();
-    assert_eq!(imported, Imported { nodes: ids(2), skipped: vec![] });
+    assert_eq!(imported, Imported { nodes: ids(2), ..Default::default() });
     let text = node(&s, ids(2)[0]);
     assert_eq!((text.kind.as_str(), text.params.get("text")), ("source.text", Some(&Value::Text("A forest at dawn".into()))));
     assert_eq!((text.pos.x, text.pos.y), (10.0, 20.0));

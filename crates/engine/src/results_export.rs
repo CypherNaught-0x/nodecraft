@@ -1,5 +1,7 @@
 //! Explicit workflow-result saves. Only a trusted, ephemeral ExportHost grants folder writes.
 //! Plans snapshot history references/provenance; writes never run as graph edits or replay.
+#[cfg(unix)]
+use crate::recipe::store;
 use crate::{
     commands::{CommandSpec, Context, Effect, params},
     local_export::ExportHost,
@@ -8,7 +10,7 @@ use crate::{
 use nodecraft_format::export::MAX_COLLISION_SUFFIX;
 use nodecraft_format::{
     AssetStore,
-    export::{ExportName, MAX_ENTRIES, NameFields, Template},
+    export::{ExportName, ExportRecipe, MAX_ENTRIES, NameFields, OldRecipe, RecipeOutcome, Template},
 };
 use nodecraft_graph::{Generation, JobSettings, Node};
 use nodecraft_types::{AssetRef, CanvasId, Error, ErrorKind, GenerationId, NodeId, Value};
@@ -49,6 +51,9 @@ struct Request {
     destination: String,
     #[serde(default)]
     template: Option<String>,
+    /// Store how each image was made with it.
+    #[serde(default)]
+    recipe: bool,
 }
 #[doc(hidden)]
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -58,6 +63,12 @@ pub struct Plan {
     entries: Vec<Entry>,
     scope: History,
 }
+impl Plan {
+    /// The recipes it stores with its images.
+    pub(crate) fn recipes(&self) -> impl Iterator<Item = &ExportRecipe> {
+        self.entries.iter().filter_map(|entry| entry.recipe.as_ref())
+    }
+}
 #[cfg_attr(not(unix), allow(dead_code))]
 struct Entry {
     name: Option<ExportName>,
@@ -65,6 +76,7 @@ struct Entry {
     source: Source,
     provenance: Json,
     error: Option<String>,
+    recipe: Option<ExportRecipe>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Source {
@@ -83,6 +95,12 @@ pub struct FileOutcome {
     pub bytes: u64,
     pub state: String,
     pub reason: Option<String>,
+    /// What became of the recipe, when one was asked for and the file is an image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<RecipeOutcome>,
+    /// What became of a recipe file that was there already, under this image's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_recipe: Option<OldRecipe>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Report {
@@ -177,6 +195,7 @@ struct Builder<'a, 'b> {
     entries: Vec<Entry>,
     remaining: usize,
     folder: &'a str,
+    recipe: bool,
 }
 impl Builder<'_, '_> {
     fn add(&mut self, node: &Node, generation: &Generation, port: &str, item: Option<usize>, fan: Option<usize>, value: &Value) -> Result<(), Error> {
@@ -211,7 +230,8 @@ impl Builder<'_, '_> {
         };
         let error = error.or_else(|| self.context.assets.descriptor(&asset.hash).is_none().then(|| "This result's stored media is missing".into()));
         let provenance = provenance(generation, fan, self.folder, &mut self.remaining)?;
-        self.entries.push(Entry { name, asset: Some(asset.clone()), source, provenance, error });
+        let recipe = self.recipe.then(|| crate::recipe::for_export(self.context, &node.kind, generation, fan, asset)).flatten();
+        self.entries.push(Entry { name, asset: Some(asset.clone()), source, provenance, error, recipe });
         Ok(())
     }
 }
@@ -238,7 +258,8 @@ fn build(c: &Context<'_>, parameters: &Json, write: bool) -> Result<Plan, Error>
     if selected.len() != request.nodes.len() || selected.iter().any(|n| !canvas.nodes().contains_key(n)) {
         return Err(invalid("The selected nodes are duplicated or no longer available"));
     }
-    let mut builder = Builder { context: c, template, entries: Vec::new(), remaining: MAX_MANIFEST - 256 * 1024, folder: &request.destination };
+    let mut builder =
+        Builder { context: c, template, entries: Vec::new(), remaining: MAX_MANIFEST - 256 * 1024, folder: &request.destination, recipe: request.recipe };
     let mut budget = crate::export_leaves::Budget::default();
     if !targets.is_empty() {
         for target in targets {
@@ -277,12 +298,13 @@ fn build(c: &Context<'_>, parameters: &Json, write: bool) -> Result<Plan, Error>
 }
 fn preview(plan: &Plan) -> Json {
     json!({"total":plan.entries.len(),"ready":plan.entries.iter().filter(|e|e.error.is_none()).count(),"history":plan.scope,"never_overwrite":true,
-        "names_may_receive_suffix":true,"manifest":"workflow-results.json","examples":plan.entries.iter().take(8).map(|e|json!({"node":e.source.node,"generation":e.source.generation,"file":e.name.as_ref().map(ExportName::file_name),"error":e.error})).collect::<Vec<_>>()})
+        "names_may_receive_suffix":true,"manifest":"workflow-results.json","recipes":plan.entries.iter().filter(|e|matches!(e.recipe,Some(ExportRecipe::Text(_)))).count(),
+        "images":plan.entries.iter().filter(|e|e.recipe.is_some()).take(8).map(|e|json!({"node":e.source.node,"generation":e.source.generation,"port":e.source.port,"item":e.source.item,"file":e.name.as_ref().map(ExportName::file_name)})).collect::<Vec<_>>(),"examples":plan.entries.iter().take(8).map(|e|json!({"node":e.source.node,"generation":e.source.generation,"file":e.name.as_ref().map(ExportName::file_name),"error":e.error})).collect::<Vec<_>>()})
 }
 fn schema() -> Json {
     let uuid = json!({"type":"string","format":"uuid"});
     json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"required":["canvas","destination"],"properties":{
-        "canvas":uuid,"nodes":{"type":"array","maxItems":256,"items":uuid},"history":{"enum":["all","active"]},"destination":{"type":"string","minLength":1,"maxLength":4096},"template":{"type":"string","minLength":1,"maxLength":128},
+        "canvas":uuid,"nodes":{"type":"array","maxItems":256,"items":uuid},"history":{"enum":["all","active"]},"destination":{"type":"string","minLength":1,"maxLength":4096},"template":{"type":"string","minLength":1,"maxLength":128},"recipe":{"type":"boolean"},
         "targets":{"type":"array","maxItems":MAX_ENTRIES,"items":{"type":"object","additionalProperties":false,"required":["node","generation"],"properties":{"node":uuid,"generation":uuid,"port":{"type":"string","maxLength":256},"item":{"type":"integer","minimum":0,"maximum":crate::export_leaves::MAX_VISITED-1}}}}}})
 }
 pub fn specs() -> Vec<CommandSpec> {
@@ -293,7 +315,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: schema,
-            params_doc: "{canvas,nodes?:NodeId[] (empty=all),history?:all|active (default all),targets?:[{node,generation,port?,item?}],destination:absolute authorized folder,template?:filename tokens} -> {total,ready,examples,manifest}. Preview only; explicit targets and nodes are mutually exclusive. item is the depth-first export-leaf index counting all non-list values. Stored original extensions, never overwrite, historical settings only.",
+            params_doc: "{canvas,nodes?:NodeId[] (empty=all),history?:all|active (default all),targets?:[{node,generation,port?,item?}],destination:absolute authorized folder,template?:filename tokens,recipe?:bool} -> {total,ready,recipes,images,examples,manifest}. With recipe, each image keeps how it was made, as history.export stores it; recipes counts those that have one, and images lists the first few so export.recipe_preview can show theirs. Preview only; explicit targets and nodes are mutually exclusive. item is the depth-first export-leaf index counting all non-list values. Stored original extensions, never overwrite, historical settings only.",
             enabled: |c, v| build(c, v, false).map(|_| ()),
             run: |c, v| build(c, v, false).map(|p| Effect::None { result: preview(&p) }),
         },
@@ -324,6 +346,8 @@ pub(crate) fn run(assets: &AssetStore, plan: Plan, control: &crate::export_job::
             bytes: 0,
             state: "not_started".into(),
             reason: None,
+            recipe: None,
+            old_recipe: None,
         };
         if control.cancel.check().is_err() {
             report.cancelled = true;
@@ -334,9 +358,21 @@ pub(crate) fn run(assets: &AssetStore, plan: Plan, control: &crate::export_job::
                 outcome.reason = Some(reason.clone());
             } else if let (Some(name), Some(asset)) = (&entry.name, &entry.asset) {
                 control.progress(report.entries.len() as u32, total as u32, report.written() as u32, report.failed() as u32);
-                let written = publish_numbered(&destination, name, &control.cancel, |file| copy(assets, asset, file, &control.cancel));
+                let mut copied = store::Copied::Done(None);
+                let written = publish_numbered(&destination, name, &control.cancel, |file| {
+                    let (bytes, done) = copy(assets, asset, entry.recipe.as_ref(), file, &control.cancel)?;
+                    copied = done;
+                    Ok(bytes)
+                });
                 match written {
                     Ok((file, bytes, warning)) => {
+                        outcome.recipe = match copied {
+                            store::Copied::Done(done) => done,
+                            store::Copied::Beside(text) => Some(beside(&destination, &file, text)),
+                        };
+                        if !matches!(outcome.recipe, Some(RecipeOutcome::Sidecar { .. })) {
+                            outcome.old_recipe = destination.clear_old(&store::sidecar_name(&file), false);
+                        }
                         outcome.file = Some(file);
                         outcome.bytes = bytes;
                         outcome.reason = warning;
@@ -407,10 +443,34 @@ fn publish_numbered(
     }
     Err(invalid("Too many files already use this name; choose a different pattern"))
 }
+/// The recipe file beside a saved image. The image is already in place, so this small write
+/// finishes even when the save was cancelled meanwhile. It never replaces a file; one that
+/// already holds this very recipe is as good as written.
 #[cfg(unix)]
-fn copy(assets: &AssetStore, asset: &AssetRef, file: &mut std::fs::File, cancel: &nodecraft_format::asset_source::TransferCancel) -> Result<u64, Error> {
+fn beside(destination: &crate::local_export::secure::Destination<'_>, image: &str, text: &str) -> RecipeOutcome {
+    let file = store::sidecar_name(image);
+    if destination.holds(&file, text) {
+        return RecipeOutcome::Sidecar { file };
+    }
+    let written = destination.publish_new(&file, &Default::default(), |out| {
+        out.write_all(text.as_bytes()).map_err(|e| crate::export::io_error(e.kind()))?;
+        Ok(text.len() as u64)
+    });
+    match written {
+        Ok(_) => RecipeOutcome::Sidecar { file },
+        Err(error) => store::not_saved(&error),
+    }
+}
+#[cfg(unix)]
+fn copy<'a>(
+    assets: &AssetStore,
+    asset: &AssetRef,
+    recipe: Option<&'a ExportRecipe>,
+    file: &mut std::fs::File,
+    cancel: &nodecraft_format::asset_source::TransferCancel,
+) -> Result<(u64, store::Copied<'a>), Error> {
     let lease = crate::export::Wait::worker(cancel).read(|| assets.open_export_verified(asset, cancel, &Default::default()))?;
-    lease.copy_to(file, cancel, &Default::default())
+    store::copy(asset, recipe, file, |out| lease.copy_to(out, cancel, &Default::default()))
 }
 
 #[cfg(all(test, unix))]

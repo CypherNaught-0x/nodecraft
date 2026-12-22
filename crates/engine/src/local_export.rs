@@ -34,9 +34,9 @@
 use crate::commands::{CommandSpec, Context, Effect, params};
 use nodecraft_format::asset_source::TransferCancel;
 use nodecraft_format::export::{
-    Collision, EntryOutcome, EntryState, ExportName, ExportOutcome, ExportPlan, ExportSource, FORMAT_CAPABILITY, FormatAction, MAX_COLLISION_SUFFIX,
-    MAX_DESTINATION_BYTES, MAX_ENTRIES, MAX_ITEM_INDEX, MAX_MIME_BYTES, MAX_NAME_BYTES, MAX_TEMPLATE_BYTES, NameFields, PlannedEntry, TEMPLATE_TOKENS,
-    Template, media_for, reasons,
+    Collision, EntryOutcome, EntryState, ExportName, ExportOutcome, ExportPlan, ExportRecipe, ExportSource, FORMAT_CAPABILITY, FormatAction,
+    MAX_COLLISION_SUFFIX, MAX_DESTINATION_BYTES, MAX_ENTRIES, MAX_ITEM_INDEX, MAX_MIME_BYTES, MAX_NAME_BYTES, MAX_TEMPLATE_BYTES, NameFields, PlannedEntry,
+    TEMPLATE_TOKENS, Template, media_for, reasons,
 };
 use nodecraft_graph::Node;
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId};
@@ -265,6 +265,9 @@ pub(crate) struct Request {
     /// headless callers keep the synchronous result.
     #[serde(default)]
     pub(crate) background: bool,
+    /// Store how each image was made with it.
+    #[serde(default)]
+    pub(crate) recipe: bool,
 }
 
 /// The title a `{title}` token uses: the person's own title, or the kind's last part.
@@ -313,7 +316,7 @@ pub(crate) fn build_request(c: &Context<'_>, request: &Request, for_write: bool)
     let mut entries = Vec::new();
     for (index, source) in request.sources.iter().enumerate() {
         let position = u32::try_from(index).map_err(|_| Error::new(ErrorKind::InvalidInput, "too many results to export"))?.saturating_add(1);
-        entries.push(resolve(c, request.canvas, nodes, source, position, &template, action));
+        entries.push(resolve(c, request, nodes, source, position, &template, action));
     }
     Ok(ExportPlan { destination, collision: request.on_collision.unwrap_or_default(), format, entries })
 }
@@ -333,13 +336,14 @@ fn refused(source: ExportSource, reason: &str) -> PlannedEntry {
 /// the node's.
 fn resolve(
     c: &Context<'_>,
-    canvas: CanvasId,
+    batch: &Request,
     nodes: &BTreeMap<NodeId, Node>,
     source: &Source,
     position: u32,
     template: &Template,
     action: FormatAction,
 ) -> PlannedEntry {
+    let canvas = batch.canvas;
     let request = ExportSource { canvas, node: source.node, port: source.port.clone(), item: source.item, generation: None };
     if source.item.is_some_and(|item| item > MAX_ITEM_INDEX) {
         return refused(request, reasons::ITEM_OUT_OF_RANGE);
@@ -381,7 +385,11 @@ fn resolve(
         hash,
     };
     match template.render(&fields, &mime) {
-        Ok(name) => PlannedEntry::Ready { source: held, name, mime, bytes, action, asset },
+        Ok(name) => {
+            let fan = item.and_then(|item| crate::history_cmds::fan_of(node, active, &source.port, item));
+            let recipe = batch.recipe.then(|| crate::recipe::of(c, canvas, source.node, active, fan, &asset)).flatten().map(Box::new);
+            PlannedEntry::Ready { source: held, name, mime, bytes, action, asset, recipe }
+        }
         // The message stays a fixed one: a template and a node title are caller- and file-supplied,
         // and neither belongs in a report.
         Err(_) => refused(held, reasons::NAME_FAILED),
@@ -401,7 +409,7 @@ pub(crate) fn planned_json(plan: &ExportPlan) -> Value {
         .entries
         .iter()
         .map(|entry| match entry {
-            PlannedEntry::Ready { source, name, mime, bytes, action, .. } => {
+            PlannedEntry::Ready { source, name, mime, bytes, action, recipe, .. } => {
                 let (file, state, reason) = match assigned.next().unwrap_or_else(|| Err(reasons::NAME_FAILED.to_owned())) {
                     Ok(Some(file)) => (file, "planned", None),
                     Ok(None) => (name.file_name(), "skipped", Some(reasons::SKIPPED.to_owned())),
@@ -420,6 +428,7 @@ pub(crate) fn planned_json(plan: &ExportPlan) -> Value {
                     "action": action.name(),
                     "state": state,
                     "reason": reason,
+                    "recipe": recipe.as_ref().map(|recipe| matches!(**recipe, ExportRecipe::Text(_))),
                 })
             }
             PlannedEntry::Failed { source, reason } => json!({
@@ -474,6 +483,8 @@ fn entry_json(entry: &EntryOutcome) -> Value {
         "reason": entry.reason,
         "bytes": entry.bytes,
         "action": entry.action.map(|action| action.name()),
+        "recipe": entry.recipe,
+        "old_recipe": entry.old_recipe,
     })
 }
 
@@ -500,6 +511,8 @@ fn request_schema() -> Value {
                 "description":"original writes the stored bytes unchanged. convert and vectorise exist so a form can state what is unavailable; both are refused in this build."},
             "mime":{"type":"string","maxLength":MAX_MIME_BYTES,"description":"Required by convert and vectorise; a lowercase type/subtype."}},
             "required":["mode"],"additionalProperties":false},
+        "recipe":{"type":"boolean","default":false,
+            "description":"Store how each image was made: inside a PNG, or in `<file name>.recipe.json` beside another image. export.recipe_preview shows what is stored."},
         "background":{"type":"boolean","default":false,
             "description":"Write on the background export worker and return {pending:id}; poll export.status and stop with export.cancel."}},
         "required":["canvas","sources","destination"],"additionalProperties":false})
@@ -507,11 +520,14 @@ fn request_schema() -> Value {
 
 const PLAN_DOC: &str = "Preview a batch local export without writing anything. Params: {canvas:uuid, sources:[{node:uuid, \
     port:string, item?:int}], destination:string, template?:string, on_collision?:skip|overwrite|numbered, \
-    format?:{mode:original|convert|vectorise, mime?:string}}. A source's active generation is its payload; history \
+    format?:{mode:original|convert|vectorise, mime?:string}, recipe?:bool}. A source's active generation is its payload; history \
     is never exported, and a text result or a Soul ID (bound to the account that trained it) is refused exactly as history.export refuses it. Returns each file's name \
     with the node and generation it came from, and why any source cannot be written. Names are predicted from the \
     batch alone: whether a file already exists in the folder is only checked when the export runs. Pass-through \
-    only: no conversion is performed or implied.";
+    only: no conversion is performed or implied. With recipe, each image keeps how it was made, as history.export stores \
+    it: an entry's `recipe` is whether it has one here, and what became of it in the run's result. An overwrite \
+    that leaves no new recipe beside the file removes the replaced image's; `old_recipe` then says removed, or kept when it couldn't be. It says left for a recipe file that was there without an \
+    image: that one is never touched, and may describe another image.";
 
 const RUN_DOC: &str = "Write a batch of results into a folder the app has authorized. Same params as \
     export.local_plan. Each asset is hash-verified and copied through a pinned folder descriptor. Overwrite stages \
@@ -558,7 +574,9 @@ pub fn specs() -> Vec<CommandSpec> {
 pub(crate) fn run(assets: &nodecraft_format::AssetStore, plan: &ExportPlan, host: &ExportHost) -> Result<ExportOutcome, Error> {
     #[cfg(unix)]
     {
-        let outcome = host.pinned_destination(&plan.destination).and_then(|destination| run_pinned(assets, plan, host.cancel(), &destination, &|_| {}));
+        let outcome = host
+            .pinned_destination(&plan.destination)
+            .and_then(|destination| run_pinned(assets, plan, &crate::export::Wait::caller(host.cancel()), &destination, &|_| {}));
         // A cancel stops the export it was pressed for, and must not stop the next one, even when
         // this one was refused before it began.
         host.cancel().reset();
@@ -589,17 +607,18 @@ pub(crate) fn run_background(
         control.progress(done, total, count(EntryState::Written), count(EntryState::Failed));
     };
     report(&ExportOutcome::default());
-    run_pinned(assets, plan, &control.cancel, &destination, &report)
+    run_pinned(assets, plan, &crate::export::Wait::worker(&control.cancel), &destination, &report)
 }
 
 #[cfg(unix)]
 fn run_pinned(
     assets: &nodecraft_format::AssetStore,
     plan: &ExportPlan,
-    cancel: &TransferCancel,
+    wait: &crate::export::Wait<'_>,
     destination: &secure::Destination<'_>,
     progress: &dyn Fn(&ExportOutcome),
 ) -> Result<ExportOutcome, Error> {
+    let cancel = wait.cancel;
     let mut outcome = ExportOutcome::default();
     // Cancelled before the first file: nothing is written, and nothing is left behind to find.
     let mut stopped = cancel.check().is_err();
@@ -621,7 +640,7 @@ fn run_pinned(
             continue;
         }
         match entry {
-            PlannedEntry::Ready { source, name, action, asset, .. } => {
+            PlannedEntry::Ready { source, name, action, asset, recipe, .. } => {
                 let choice = assigned.next().unwrap_or_else(|| Err(reasons::NAME_FAILED.to_owned()));
                 let target = match choice {
                     Err(reason) => {
@@ -635,8 +654,17 @@ fn run_pinned(
                     }
                     Ok(Some(target)) => target,
                 };
-                match destination.write(assets, asset, &target, plan.collision == Collision::Overwrite) {
-                    Ok(bytes) => outcome.entries.push(outcome_of(source, Some(target), EntryState::Written, None, bytes, Some(*action))),
+                match destination.write(assets, asset, recipe.as_deref(), &target, plan.collision == Collision::Overwrite, wait) {
+                    Ok((bytes, recipe, old_recipe)) => {
+                        let entry = outcome_of(source, Some(target), EntryState::Written, None, bytes, Some(*action));
+                        outcome.entries.push(EntryOutcome { recipe, old_recipe, ..entry });
+                    }
+                    // Cancelled while it waited for storage: nothing of it was written.
+                    Err(error) if TransferCancel::is_cancellation(&error) => {
+                        stopped = true;
+                        outcome.cancelled = true;
+                        outcome.entries.push(not_started(entry));
+                    }
                     Err(error) => outcome.entries.push(outcome_of(source, Some(target), EntryState::Failed, Some(&error.message), 0, None)),
                 }
             }
@@ -657,7 +685,7 @@ fn run_pinned(
 
 #[cfg(unix)]
 fn outcome_of(source: &ExportSource, file: Option<String>, state: EntryState, reason: Option<&str>, bytes: u64, action: Option<FormatAction>) -> EntryOutcome {
-    EntryOutcome { source: source.clone(), file, state, reason: reason.map(str::to_owned), bytes, action }
+    EntryOutcome { source: source.clone(), file, state, reason: reason.map(str::to_owned), bytes, action, recipe: None, old_recipe: None }
 }
 
 /// The outcome an entry gets when the export never reached it.

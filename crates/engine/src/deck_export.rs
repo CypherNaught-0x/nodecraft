@@ -9,9 +9,11 @@
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
 use crate::deck_cmds;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::export::Wait;
+use crate::{export::Wait, export_job::ExportProgress, recipe::store};
 use nodecraft_actions::deck::{self, Drawable};
 use nodecraft_actions::layers::Frame;
+#[cfg(not(target_arch = "wasm32"))]
+use nodecraft_format::export::OldRecipe;
 use nodecraft_types::{AssetRef, CanvasId, Error, ErrorKind, NodeId};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -325,17 +327,25 @@ fn write_images_with(
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let total = count(what.slides.len());
     let mut found = Rendered::default();
-    let mut files: Vec<(&str, String)> = Vec::new();
+    // Each slide written, its file and what became of a recipe file already there under its name.
+    let mut files: Vec<(&str, String, Option<OldRecipe>)> = Vec::new();
     let mut failed: Vec<(&str, usize, Error)> = Vec::new();
     let (mut bytes, mut next) = (0u64, 1usize);
     for (at, (slide, drawn)) in what.slides.iter().enumerate() {
+        let progress = |completed: usize, files: &[(&str, String, Option<OldRecipe>)], failed: usize| ExportProgress {
+            completed: count(completed),
+            total,
+            written: count(files.len()),
+            failed: count(failed),
+            recipes_left: count(files.iter().filter(|(.., old)| old.is_some()).count()),
+        };
         if let Some(control) = control {
-            control.drawing(count(at), total, count(files.len()), count(failed.len()))?;
+            control.drawing(progress(at, &files, failed.len()))?;
         }
         // Said as soon as it is so: after a cancel nothing else would.
-        let settled = |files: usize, failed: usize| {
+        let settled = |files: &[(&str, String, Option<OldRecipe>)], failed: usize| {
             if let Some(control) = control {
-                control.drawn(count(files.saturating_add(failed)), total, count(files), count(failed));
+                control.drawn(progress(files.len().saturating_add(failed), files, failed));
             }
         };
         let mut notes = Rendered::default();
@@ -346,18 +356,20 @@ fn write_images_with(
             Ok(image) => image,
             Err(error) => {
                 failed.push((slide, at.saturating_add(1), error));
-                settled(files.len(), failed.len());
+                settled(&files, failed.len());
                 continue;
             }
         };
         match write_numbered(folder, name, &mut next, &image, write_new) {
             Ok(file) => {
-                files.push((slide, file));
-                settled(files.len(), failed.len());
+                // A slide has no recipe and never replaces a file, so one there is another picture's.
+                let old = store::clear_old(&folder.join(&file), None, false);
+                files.push((slide, file, old));
+                settled(&files, failed.len());
             }
             Err(error) => {
                 failed.push((slide, at.saturating_add(1), error));
-                settled(files.len(), failed.len());
+                settled(&files, failed.len());
                 break;
             }
         }
@@ -375,14 +387,17 @@ fn write_images_with(
         return Err(error.clone());
     }
     let mut result = json!({"bytes": bytes, "slides": what.slides.len(),
-        "files": files.iter().map(|(slide, file)| json!({"slide": slide, "file": file})).collect::<Vec<_>>()});
+        "files": files.iter().map(|(slide, file, old)| match old {
+            Some(old) => json!({"slide": slide, "file": file, "old_recipe": old}),
+            None => json!({"slide": slide, "file": file}),
+        }).collect::<Vec<_>>()});
     if !failed.is_empty()
         && let Some(result) = result.as_object_mut()
     {
         let entries = failed.iter().map(|(slide, number, error)| json!({"slide": slide, "number": number, "message": error.message}));
         result.insert("failed".into(), entries.collect());
     }
-    Ok(what.noted(result, &found, |slide| files.iter().any(|(written, _)| *written == slide)))
+    Ok(what.noted(result, &found, |slide| files.iter().any(|(written, ..)| *written == slide)))
 }
 
 /// Writes `bytes` as the first `name-N.png` from `next` on that isn't there yet, and returns its
@@ -525,7 +540,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: schema,
-            params_doc: "{canvas, id: Deck NodeId, format: \"png\" | \"pdf\", slide?: slide id (required for png), path: absolute file path, overwrite?: bool (default false), background?: bool (default false)} -> {bytes, slides, missing: [{slide, layer}], font_fallbacks?: [{slide, layer, font, resolved: \"lato\"}], missing_characters?: [{slide, layer, characters: [text]}]} or {pending: id}; draws slides at the deck's size, as the presenter shows them, and writes one slide as a PNG, or the named slide or every slide as the pages of one PDF. A source layer whose node shows nothing, or whose image is missing, damaged or too large, draws as an empty box and is listed in missing. Imported deck fonts draw as in the presenter; missing or unreadable fonts use Lato and each visible affected text layer is listed in font_fallbacks. Characters a layer's font and Lato lack draw with one of this computer's fonts; those no font here has are left as spaces and listed in missing_characters. Refuses a file that's already there unless `overwrite`, a missing folder, a full disk, and a PDF over 1 GiB of pixels, leaving nothing half written. background:true needs an export runner and draws on the export worker: export.status then counts the slides drawn and ends with {state: exported} and the same fields, and export.cancel stops it between slides. Desktop only.",
+            params_doc: "{canvas, id: Deck NodeId, format: \"png\" | \"pdf\", slide?: slide id (required for png), path: absolute file path, overwrite?: bool (default false), background?: bool (default false)} -> {bytes, slides, missing: [{slide, layer}], font_fallbacks?: [{slide, layer, font, resolved: \"lato\"}], missing_characters?: [{slide, layer, characters: [text]}], old_recipe?} or {pending: id}; draws slides at the deck's size, as the presenter shows them, and writes one slide as a PNG, or the named slide or every slide as the pages of one PDF. A source layer whose node shows nothing, or whose image is missing, damaged or too large, draws as an empty box and is listed in missing. Imported deck fonts draw as in the presenter; missing or unreadable fonts use Lato and each visible affected text layer is listed in font_fallbacks. Characters a layer's font and Lato lack draw with one of this computer's fonts; those no font here has are left as spaces and listed in missing_characters. Slides carry no recipe: a NodeCraft recipe file beside a picture that `overwrite` replaced is removed with it (old_recipe is removed, or kept when that failed), and one already there when no file was replaced stays (left) and may describe another image. Refuses a file that's already there unless `overwrite`, a missing folder, a full disk, and a PDF over 1 GiB of pixels, leaving nothing half written. background:true needs an export runner and draws on the export worker: export.status then counts the slides drawn and ends with {state: exported} and the same fields, and export.cancel stops it between slides. Desktop only.",
             enabled,
             run: export,
         },
@@ -535,7 +550,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: images_schema,
-            params_doc: "{canvas, id: Deck NodeId, slides?: [slide id] (default: every slide), folder: absolute path of a folder that exists, name: what each file is called before its number, background?: bool (default false)} -> {bytes, slides, files: [{slide, file}], failed?: [{slide, number, message}], missing, font_fallbacks?, missing_characters?} or {pending: id}; draws each slide at the deck's size and writes it as <name>-1.png, <name>-2.png and so on, stepping past files already there and never replacing one. Every slide is captured when the command runs, so later edits are in none of the files. A slide that can't be drawn is listed in failed with its place in the export and the rest are still written; a file that can't be written ends the export. slides counts those asked for. missing, font_fallbacks and missing_characters are as in deck.export. background:true needs an export runner: export.status then counts the slides drawn and the files written, and export.cancel stops it between slides, keeping the files already written. Desktop only.",
+            params_doc: "{canvas, id: Deck NodeId, slides?: [slide id] (default: every slide), folder: absolute path of a folder that exists, name: what each file is called before its number, background?: bool (default false)} -> {bytes, slides, files: [{slide, file, old_recipe?}], failed?: [{slide, number, message}], missing, font_fallbacks?, missing_characters?} or {pending: id}; draws each slide at the deck's size and writes it as <name>-1.png, <name>-2.png and so on, stepping past files already there and never replacing one. Every slide is captured when the command runs, so later edits are in none of the files. A slide that can't be drawn is listed in failed with its place in the export and the rest are still written; a file that can't be written ends the export. slides counts those asked for. old_recipe is left when a NodeCraft recipe file was already there under the new file's name: it stays, and may describe another image. missing, font_fallbacks and missing_characters are as in deck.export. background:true needs an export runner: export.status then counts the slides drawn and the files written, and export.cancel stops it between slides, keeping the files already written. Desktop only.",
             enabled: images_enabled,
             run: export_images,
         },

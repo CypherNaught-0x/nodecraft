@@ -29,8 +29,9 @@ pub enum ExportPhase {
 pub enum ExportResult {
     Exported {
         bytes: u64,
-        /// What else the command returns when it runs in the foreground: a deck export's slides
-        /// and the parts it couldn't draw as asked.
+        /// What else the command returns when it runs in the foreground: what became of an image's
+        /// recipe (`recipe`, `old_recipe`), or a deck export's slides and the parts it couldn't
+        /// draw as asked.
         #[serde(flatten)]
         details: serde_json::Map<String, serde_json::Value>,
     },
@@ -69,6 +70,14 @@ pub struct ExportProgress {
     pub total: u32,
     pub written: u32,
     pub failed: u32,
+    /// How many recipe files were already there under the name of a slide written, for a deck's
+    /// images. A result lists them; after a cancel only this says so.
+    #[serde(skip_serializing_if = "none")]
+    pub recipes_left: u32,
+}
+
+fn none(count: &u32) -> bool {
+    *count == 0
 }
 
 /// A read-only receipt remains observable after its Session is replaced or dropped. It
@@ -144,25 +153,25 @@ impl Control {
     /// `completed` of `total` slides are done with, `written` of them to files of their own and
     /// `failed` not; refuses once the export is cancelled.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn drawing(&self, completed: u32, total: u32, written: u32, failed: u32) -> Result<(), Error> {
+    pub(crate) fn drawing(&self, progress: ExportProgress) -> Result<(), Error> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.cancel.check()?;
         state.phase = ExportPhase::Drawing;
-        state.progress = Some(ExportProgress { completed, total, written, failed });
+        state.progress = Some(progress);
         Ok(())
     }
     /// What [`Control::drawing`] counts, once a slide is done with. Kept after a cancel too: a
     /// file that was written stays, so the count must have it.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn drawn(&self, completed: u32, total: u32, written: u32, failed: u32) {
+    pub(crate) fn drawn(&self, progress: ExportProgress) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.progress = Some(ExportProgress { completed, total, written, failed });
+        state.progress = Some(progress);
     }
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     pub(crate) fn progress(&self, completed: u32, total: u32, written: u32, failed: u32) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.phase = ExportPhase::Writing;
-        state.progress = Some(ExportProgress { completed, total, written, failed });
+        state.progress = Some(ExportProgress { completed, total, written, failed, recipes_left: 0 });
     }
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     pub(crate) fn finalizing(&self) {
