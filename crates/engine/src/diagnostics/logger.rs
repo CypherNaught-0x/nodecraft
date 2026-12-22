@@ -71,8 +71,16 @@ impl log::Log for Logger {
     fn flush(&self) {}
 }
 
+/// The system's name and version, such as `Windows 11 (build 26100)`.
+#[cfg(windows)]
+fn system() -> Option<String> {
+    let version = windows_version::OsVersion::current();
+    Some(windows_name(version.major, version.build, windows_version::is_server()))
+}
+
 /// The system's name and version from the file it keeps them in, such as `macOS 26.1` or
-/// `Fedora Linux 43`. `None` on Windows, which has no such file.
+/// `Fedora Linux 43`.
+#[cfg(not(windows))]
 fn system() -> Option<String> {
     let read = |path: &str| {
         use std::io::Read;
@@ -89,6 +97,17 @@ fn system() -> Option<String> {
     }
 }
 
+/// Windows 11 still calls itself 10; its builds start at 22000.
+#[cfg(any(windows, test))]
+pub(super) fn windows_name(major: u32, build: u32, server: bool) -> String {
+    match (server, major) {
+        (true, _) => format!("Windows Server (build {build})"),
+        (false, 10) if build >= 22_000 => format!("Windows 11 (build {build})"),
+        (false, _) => format!("Windows {major} (build {build})"),
+    }
+}
+
+#[cfg(any(not(windows), test))]
 pub(super) fn macos_version(plist: &str) -> Option<String> {
     let (_, after) = plist.split_once("<key>ProductVersion</key>")?;
     let (_, after) = after.split_once("<string>")?;
@@ -96,6 +115,7 @@ pub(super) fn macos_version(plist: &str) -> Option<String> {
     Some(format!("macOS {}", version.trim()))
 }
 
+#[cfg(any(not(windows), test))]
 pub(super) fn linux_name(release: &str) -> Option<String> {
     let name = release.lines().find_map(|line| line.strip_prefix("PRETTY_NAME="))?;
     Some(name.trim().trim_matches(['"', '\'']).to_owned())

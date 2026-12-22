@@ -32,5 +32,6 @@ A warning went to a terminal most people never see, and a crash left nothing beh
   so there, and `warnings` is null, instead of telling that there were none.
 - **NodeCraft's own folder** stays readable in messages only for the files NodeCraft makes there and names in
   them. `NODECRAFT_CONFIG_DIR` may name a folder that holds a person's projects too.
-- On Windows the report names the system without its version: finding it out needs a new
-  dependency or another process.
+- **Windows' version** comes from `windows-version`, Microsoft's small crate around the system call
+  (MIT or Apache-2.0). Windows 10 and 11 differ only in the build number, and asking the system
+  ourselves would need `unsafe`.

@@ -245,4 +245,15 @@ fn the_system_s_version_is_read_from_its_file() {
         Some("Fedora Linux 43 (Workstation Edition)")
     );
     assert_eq!(logger::linux_name("ID=x"), None);
+    for (major, build, server, want) in [
+        (10, 19_045, false, "Windows 10 (build 19045)"),
+        (10, 22_000, false, "Windows 11 (build 22000)"),
+        (10, 26_100, false, "Windows 11 (build 26100)"),
+        (10, 20_348, true, "Windows Server (build 20348)"),
+        (12, 30_000, false, "Windows 12 (build 30000)"),
+    ] {
+        let name = logger::windows_name(major, build, server);
+        assert_eq!(name, want);
+        assert_eq!(Redacted::system_name(&name).unwrap().as_str(), want, "the report shows it as it is");
+    }
 }
