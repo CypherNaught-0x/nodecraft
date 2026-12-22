@@ -151,7 +151,7 @@ fn live_sharing_is_asked_of_the_host_with_a_checked_relay_and_link() {
     assert!(!bad.message.contains(&"ab".repeat(8)), "{}", bad.message);
     s.dispatch("share.start", &json!({})).unwrap();
     s.dispatch("share.start", &json!({"relay": " ws://relay.example "})).unwrap();
-    // The browser reaches a relay over TLS (#699); the desktop refuses one when it connects.
+    // Over TLS, from the browser (#699) and the desktop alike.
     s.dispatch("share.start", &json!({"relay": "wss://relay.example"})).unwrap();
     s.dispatch("share.join", &json!({"link": format!("  {room}\n")})).unwrap();
     s.dispatch("share.resume", &json!({})).unwrap();
