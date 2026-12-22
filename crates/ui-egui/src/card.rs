@@ -80,6 +80,8 @@ pub enum Intent {
         value: Option<Value>,
     },
     Model,
+    /// Review changing to this model, the one that replaces a model its provider switches off.
+    ReplaceModel(String),
     History(HistoryIntent),
     /// Quote a run of this card and ask before starting it (#83).
     Generate,

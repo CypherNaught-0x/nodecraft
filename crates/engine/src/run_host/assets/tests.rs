@@ -136,6 +136,7 @@ fn small_png() -> Arc<[u8]> {
 struct Answer {
     png: Mutex<Arc<[u8]>>,
     wait: AtomicBool,
+    cut_short: AtomicBool,
     creates: AtomicUsize,
 }
 impl Provider for Answer {
@@ -151,7 +152,8 @@ impl Provider for Answer {
             Ok(if self.wait.load(Ordering::SeqCst) {
                 JobProgress::Running { fraction: None, message: None, partial: None }
             } else {
-                JobProgress::Done(Completed::new(vec![Output::Bytes { mime: "image/png".into(), bytes: self.png.lock().unwrap().clone() }]))
+                let made = Completed::new(vec![Output::Bytes { mime: "image/png".into(), bytes: self.png.lock().unwrap().clone() }]);
+                JobProgress::Done(Completed { cut_short: self.cut_short.load(Ordering::SeqCst).then(|| "it stops before the end".into()), ..made })
             })
         })
     }
@@ -214,7 +216,8 @@ fn fixture_on(on: Arc<dyn Runtime>, runtime: Arc<Threads>) -> Fixture {
     let mut services = Services::default();
     host.register(&mut services).unwrap();
     session = session.with_services(services);
-    let answer = Arc::new(Answer { png: Mutex::new(large_png()), wait: AtomicBool::new(false), creates: AtomicUsize::new(0) });
+    let answer =
+        Arc::new(Answer { png: Mutex::new(large_png()), wait: AtomicBool::new(false), cut_short: AtomicBool::new(false), creates: AtomicUsize::new(0) });
     let mut routing = ProviderRouting::new();
     let binding = routing.bind_default(answer.clone()).unwrap();
     routing.select(N, "fal", binding.target()).unwrap();
@@ -298,6 +301,28 @@ fn a_small_result_is_sealed_by_its_worker_while_the_pump_and_edits_go_on() {
     gate.release();
     f.done();
     assert!(f.host.held_results().is_empty());
+    f.exact();
+    f.runtime.idle();
+}
+
+/// A result its provider cut short was copied to disk by its worker like any other, and is held all
+/// the same: nothing of it is in the project until the person keeps it, whole and unpaid.
+#[test]
+fn a_cut_short_result_sealed_by_its_worker_is_held_and_can_be_kept() {
+    let mut f = fixture();
+    *f.answer.png.lock().unwrap() = small_png();
+    f.answer.cut_short.store(true, Ordering::SeqCst);
+    let gate = Arc::new(Gate::default());
+    f.host.preparation_hook = Some(gate.hook());
+    f.start();
+    f.until(|_| gate.entered());
+    gate.release();
+    f.done();
+    let held = f.host.held_results();
+    assert_eq!(held.iter().map(|result| result.reason.as_str()).collect::<Vec<_>>(), ["it stops before the end"]);
+    assert_eq!(f.session.assets().len(), 1, "only the picture it was made from");
+    f.session.dispatch("run.held_retry", &json!({"id": held[0].id})).unwrap();
+    f.until(|f| f.host.held_results().is_empty());
     f.exact();
     f.runtime.idle();
 }
@@ -588,4 +613,35 @@ fn topaz37_dropped_held_writer_clears_busy_but_keeps_original_in_memory() {
     assert_eq!(view.id, id);
     assert!(!view.saved);
     assert_eq!(view.outputs, 1);
+}
+
+/// Held for another reason (a cancel, a closed project), a result its provider cut short still
+/// says it is incomplete, in the queue and in the saved record.
+#[test]
+fn a_cut_short_result_held_for_another_reason_still_says_it_is_incomplete() {
+    let store = crate::held_store::MemoryHeld::default();
+    let held = crate::run_host::held::new(Arc::new(DroppedWorker));
+    super::super::lock(&held).open(Box::new(store.clone())).unwrap();
+    let audio = Completed::new(vec![Output::Bytes { mime: "audio/wav".into(), bytes: Arc::from([1, 2, 3].as_slice()) }]);
+    crate::run_host::held::hold(
+        &held,
+        crate::run_host::held::HeldResult {
+            project: ProjectId::from_bytes([137; 16]),
+            canvas: C,
+            node: N,
+            provider: "openai-audio".into(),
+            model: "openai-audio.realtime-mini".into(),
+            reason: "cancelled while keeping a completed paid result".into(),
+            completed: Completed { cut_short: Some("the speech stops before the text ends".into()), ..audio },
+            routes: Vec::new(),
+            recipe: None,
+        },
+    );
+    let expected = "cancelled while keeping a completed paid result; the speech stops before the text ends";
+    let reopened = crate::run_host::held::new(Arc::new(DroppedWorker));
+    super::super::lock(&reopened).open(Box::new(store)).unwrap();
+    for held in [held, reopened] {
+        let reasons: Vec<_> = super::super::lock(&held).views().iter().map(|result| result.reason.clone()).collect();
+        assert_eq!(reasons, [expected]);
+    }
 }

@@ -160,7 +160,8 @@ impl Runner {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
             }),
         };
-        let host = RunHost::new(runtime, budget).with_previews(previews);
+        // Held results end with the CLI, so one cut short is kept with the others and said to be.
+        let host = RunHost::new(runtime, budget).with_previews(previews).with_cut_short_recorded();
         Ok(Self { host, tokio: Some(tokio), progress: None })
     }
 
@@ -248,7 +249,8 @@ impl Runner {
     }
 
     /// Runs `targets` with their stale upstream (every stale card when empty) once `quote`'s
-    /// price is agreed to, and waits until the run ends. Returns each step's outcome.
+    /// price is agreed to, and waits until the run ends. Returns each step's outcome; a step whose
+    /// provider cut its result short is listed as `recorded` and again as `cut_short`.
     pub fn run(&mut self, session: &mut Session, canvas: CanvasId, targets: &[NodeId], quote: &Value, consent: Consent) -> Result<Vec<Value>, Error> {
         self.run_within(session, canvas, targets, quote, consent, None)
     }
@@ -292,6 +294,7 @@ impl Runner {
                     RunNotice::Recorded { node, .. } => steps.push(json!({"node": node, "status": "recorded"})),
                     RunNotice::Partial { node, reason, .. } => partial.push((node, reason)),
                     RunNotice::Failed { node, reason, .. } => steps.push(json!({"node": node, "status": "failed", "reason": reason})),
+                    RunNotice::CutShort { node, reason, .. } => steps.push(json!({"node": node, "status": "cut_short", "reason": reason})),
                     RunNotice::Cancelled { node, .. } | RunNotice::Stopped { node, .. } => steps.push(json!({"node": node, "status": "cancelled"})),
                     RunNotice::Unaccounted { node, reason, .. } => steps.push(json!({"node": node, "status": "unaccounted", "reason": reason})),
                     // Cancelling at the deadline refuses a run still waiting to start.

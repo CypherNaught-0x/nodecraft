@@ -218,7 +218,8 @@ results with `run.held` and retry or place them with `run.held_retry` and `run.h
 Agents follow the host's jobs with `run.jobs` and stop one with `run.cancel` (#167), or everything
 or one card with `run.cancel_all`. `run.jobs` gives state, queue position and progress where the
 provider says, `elapsed_ms` and `typical_ms` (how long the job has been working and how long its
-model usually takes, when known), `may_be_billed` (it reached the
+model usually takes, when known), `estimate` (with `up_to` when it is the most the job can cost, not
+what it will cost), `may_be_billed` (it reached the
 provider and wasn't proven refused, finished or not: count these when tallying spend) and
 `may_have_been_charged` (it ended without a kept result, failed or cancelled, and may still be
 billed). A `skipped` row is a card that never got a job because it, or a card it waits on, was

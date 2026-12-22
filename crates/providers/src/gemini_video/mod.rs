@@ -103,7 +103,8 @@ impl GeminiVideo {
             request.header("User-Agent", crate::USER_AGENT).secret_header("x-goog-api-key", self.key.expose()).max_response_bytes(self.limits.response_bytes);
         let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, about))?;
         if let Some(context) = create
-            && response::refused_create(&reply, self.limits)
+            && reply.body.len() <= self.limits.response_bytes
+            && crate::gemini_error::refused_create(&reply)
         {
             context.refused();
         }
@@ -122,7 +123,7 @@ impl GeminiVideo {
         let reply = self.send(create, About::Create, context).await?;
         match response::created(&reply.body, self.limits, &self.key)? {
             response::Created::Inline(bytes, usage) => {
-                Ok(Submission::Finished(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage, notice: None }))
+                Ok(Submission::Finished(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage, notice: None, cut_short: None }))
             }
             response::Created::File(id, usage) => Ok(Submission::Queued(JobHandle { remote_id: id, data: handle_data(usage) })),
         }
@@ -136,7 +137,7 @@ impl GeminiVideo {
             response::FileState::Active => {
                 drop(reply);
                 let bytes = self.download(&handle.remote_id).await?;
-                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage, notice: None }))
+                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage, notice: None, cut_short: None }))
             }
             response::FileState::Processing => {
                 Ok(JobProgress::Running { fraction: None, message: Some("Gemini is preparing the video".into()), partial: None })
@@ -162,13 +163,15 @@ impl GeminiVideo {
         })?;
         if !reply.is_success() {
             // Otherwise retryable: the file stays for two days, so a billed video is never given
-            // up on one failed download.
-            let (kind, why) = match reply.status {
-                401 | 403 => (ErrorKind::Auth, "the key was refused, but the video was billed"),
-                404 | 410 => (ErrorKind::NotFound, "the file is gone, but the video was billed; Google keeps files for two days"),
-                _ => (ErrorKind::Server, "the video was billed"),
-            };
-            return Err(ProviderError::new(kind, format!("the Gemini video download failed (HTTP {}); {why}", reply.status)));
+            // up on one failed download. The next poll asks about the file again, and says so if it
+            // is gone.
+            let status = reply.status;
+            let mut error = crate::common::undelivered(&reply, format!("the Gemini video download failed (HTTP {status}); the video was billed"));
+            if matches!(status, 401 | 403) {
+                error.kind = ErrorKind::Auth;
+                error.message = format!("the Gemini video download failed (HTTP {status}); the key was refused, but the video was billed");
+            }
+            return Err(error);
         }
         response::video(reply.body, self.limits)
     }

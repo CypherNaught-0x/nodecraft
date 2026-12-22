@@ -2,7 +2,7 @@
 //! Nothing here touches the network.
 use super::*;
 use crate::JobInput;
-use base64::Engine as _;
+use crate::common::count;
 use serde_json::{Value, json};
 
 /// What one Seedance model takes.
@@ -52,18 +52,11 @@ fn image(mime: &str, bytes: &[u8], role: &str, l: Limits, total: &mut usize) -> 
         return Err(invalid("a Seedance image is 300 to 6000 pixels a side, at most 2.5 times as wide as tall or tall as wide"));
     }
     *total = total.checked_add(bytes.len()).filter(|n| *n <= l.total_image_bytes).ok_or_else(|| invalid("the Seedance images are too large together"))?;
-    let url = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
+    let url = crate::common::data_uri(mime, bytes).ok_or_else(|| invalid("there isn't enough memory to send a Seedance image"))?;
     Ok(json!({"type": "image_url", "image_url": {"url": url}, "role": role}))
 }
 fn choice<'a>(job: &'a ProviderJob, name: &str, allowed: &[&str]) -> Result<Option<&'a str>, ProviderError> {
-    match job.params.get(name) {
-        None => Ok(None),
-        Some(value) => value.as_str().filter(|v| allowed.contains(v)).map(Some).ok_or_else(|| invalid(format!("unknown Seedance {name} for this model"))),
-    }
-}
-/// The catalog's whole numbers arrive as decimal text.
-fn count(value: &Value) -> Option<u64> {
-    value.as_u64().or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+    crate::common::choice(job.params.get(name), allowed).map_err(|_| invalid(format!("unknown Seedance {name} for this model")))
 }
 fn flag(value: &Value) -> Option<bool> {
     value.as_bool().or_else(|| match value.as_str() {

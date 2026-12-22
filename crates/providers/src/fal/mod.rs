@@ -152,16 +152,8 @@ fn status(r: &HttpResponse, cap: usize) -> Result<(), ProviderError> {
     }
     let kind = crate::ProviderError::from_status(r.status, b"").kind;
     let mut error = ProviderError::new(kind, format!("the fal request failed (HTTP {}); it may have been billed", r.status));
-    error.retry_after_ms = retry_after(r);
+    error.retry_after_ms = crate::common::retry_after(r);
     Err(error)
-}
-/// The wait fal asked for, in milliseconds, when it is a plain number of seconds up to an hour.
-fn retry_after(r: &HttpResponse) -> Option<u64> {
-    r.header("retry-after")
-        .filter(|value| value.len() <= 16)
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .and_then(|seconds| seconds.checked_mul(1000))
-        .filter(|millis| *millis <= 3_600_000)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Model {
@@ -739,10 +731,7 @@ impl Fal {
             // links, so one failed fetch never gives it up.
             if !reply.is_success() {
                 response_bounds(&reply, limits.output_bytes)?;
-                let mut error =
-                    ProviderError::new(ErrorKind::Server, format!("the fal result download failed (HTTP {}); the request was billed", reply.status));
-                error.retry_after_ms = retry_after(&reply);
-                return Err(error);
+                return Err(crate::common::undelivered(&reply, format!("the fal result download failed (HTTP {}); the request was billed", reply.status)));
             }
             status(&reply, limits.output_bytes)?;
             if reply.body.is_empty() || f.size.is_some_and(|n| usize::try_from(n).ok() != Some(reply.body.len())) {

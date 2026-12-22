@@ -855,6 +855,7 @@ impl Runs {
                     self.failed.remove(&(canvas, node));
                     self.stopped.remove(&(canvas, node));
                 }
+                RunNotice::CutShort { reason, .. } => say(format!("A result is incomplete: {reason}")),
                 RunNotice::Refused { reason } => say(format!("The run didn't start: {reason}")),
                 RunNotice::Unsaved { reason } => say(format!("Runs can't be kept for a restart: {reason}")),
                 RunNotice::Estimated { request, unquoted, .. } => tick.estimated.push(Estimated::Answered { request, unquoted }),

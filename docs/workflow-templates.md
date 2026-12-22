@@ -154,6 +154,11 @@ follow the external repository authoring/release instructions, review the graph/
 diff and run its pinned validator. The author performs no generation, network request or credential
 read. No screenshots are committed.
 
+The author now writes `openai.gpt-6-luna` where version 1 of eight starters uses
+`openai.gpt-4.1-mini`, which OpenAI switches off on January 14, 2027. Publish their version 2 and move
+the pin before that day; see `docs/decisions/2026-12-22-model-retirement.md`. An authored starter that
+uses a model with an announced end fails `templates952_authored_starters_use_no_model_with_an_announced_end`.
+
 ## Updates, offline availability and validation
 
 A fresh native or browser installation embeds the complete pinned set from the data-only

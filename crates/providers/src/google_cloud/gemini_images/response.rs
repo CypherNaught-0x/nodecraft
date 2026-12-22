@@ -1,7 +1,7 @@
 //! `generateContent` replies: the images inline in the first candidate on success, a block
 //! reason or a finish reason when there are none, Google's error body otherwise.
 pub(super) use super::super::refusal::refused;
-use super::super::refusal::status;
+use super::super::refusal::why;
 use super::*;
 use crate::{HttpResponse, Output, Usage};
 use base64::Engine as _;
@@ -73,11 +73,7 @@ fn failure(r: &HttpResponse, project: &str, bearer: &str) -> ProviderError {
         _ => ErrorKind::Server,
     };
     let message = match r.status {
-        // A bad image or setting: Google's explanation is what the person needs.
-        400 => match status(&r.body) {
-            Some((_, message)) if !message.is_empty() => format!("Google Cloud refused the Gemini image request: {}", said(&message, bearer)),
-            _ => "Google Cloud refused the Gemini image request".into(),
-        },
+        400 => "Google Cloud refused the Gemini image request".into(),
         401 => "Google Cloud refused the service account's token".into(),
         403 => format!(
             "Google Cloud refused the service account: check that the Vertex AI API is enabled in project {project} and the account has the Vertex AI User role"
@@ -87,13 +83,9 @@ fn failure(r: &HttpResponse, project: &str, bearer: &str) -> ProviderError {
         _ => "the Gemini image request failed".into(),
     };
     let billed = if refused(r) { "" } else { "; it may have been billed" };
-    let mut error = ProviderError::new(kind, format!("{message} (HTTP {}){billed}", r.status));
-    error.retry_after_ms = r
-        .header("retry-after")
-        .filter(|s| s.len() <= 16)
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .and_then(|n| n.checked_mul(1000))
-        .filter(|n| *n <= 3_600_000);
+    let what = crate::reason::because(&format!("{message} (HTTP {})", r.status), &why(r, bearer));
+    let mut error = ProviderError::new(kind, format!("{what}{billed}"));
+    error.retry_after_ms = crate::common::retry_after(r);
     error
 }
 
@@ -182,5 +174,5 @@ pub(super) fn parse(r: &HttpResponse, l: Limits, project: &str, bearer: &str) ->
     }
     let metadata = reply.usage_metadata.unwrap_or_default();
     let usage = Usage { input_tokens: metadata.prompt_token_count, output_tokens: metadata.candidates_token_count, ..Usage::default() };
-    Ok(Completed { outputs, usage, notice: None })
+    Ok(Completed { outputs, usage, notice: None, cut_short: None })
 }

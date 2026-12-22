@@ -16,6 +16,8 @@ description="Moderation failures may be billed. Create up to ten images at an ex
 latency_s=30
 quality=3
 pricing={type="per_unit_by_choice",unit="image",count="num_images",param="image_preset",prices={"low-1k"="0.04 USD","low-2k"="0.06 USD","medium-1k"="0.06 USD","medium-2k"="0.08 USD"}}
+price_source="https://fal.ai/grok-imagine-image-2.0"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="text-to-image"
@@ -55,6 +57,8 @@ description="Moderation failures may be billed. Edit one to five references into
 latency_s=30
 quality=3
 pricing={type="per_unit_by_choice",unit="image",count="num_images",param="image_preset",prices={"low-1k"="0.04 USD","low-2k"="0.06 USD","medium-1k"="0.06 USD","medium-2k"="0.08 USD"},input_fee={role="images",price="0.01 USD"}}
+price_source="https://fal.ai/grok-imagine-image-2.0"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="image-to-image"
@@ -94,6 +98,8 @@ description="Moderation failures may be billed. Create a 1–15 second MP4 with 
 latency_s=120
 quality=3
 pricing={type="per_unit_by_choice",unit="second",count="duration_seconds",param="resolution",prices={"480p"="0.08 USD","720p"="0.14 USD","1080p"="0.25 USD"}}
+price_source="https://fal.ai/grok-imagine-video-1.5"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="text-to-video"
@@ -127,6 +133,8 @@ description="Moderation failures may be billed. Create a 1–15 second MP4 with 
 latency_s=120
 quality=3
 pricing={type="per_unit_by_choice",unit="second",count="duration_seconds",param="resolution",prices={"480p"="0.08 USD","720p"="0.14 USD","1080p"="0.25 USD"},input_fee={role="first_frame",price="0.01 USD"}}
+price_source="https://fal.ai/grok-imagine-video-1.5"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="image-to-video"

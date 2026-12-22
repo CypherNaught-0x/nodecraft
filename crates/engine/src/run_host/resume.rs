@@ -113,6 +113,7 @@ impl Resumes {
         runtime: &Arc<dyn Runtime>,
         budget: &JobBudget,
         store: Arc<nodecraft_format::AssetStore>,
+        up_to: bool,
     ) -> Result<(), Box<(Submitted, String)>> {
         let runner = self.runner(runtime, budget);
         let id = JobId(self.next);
@@ -136,7 +137,7 @@ impl Resumes {
         self.next = self.next.saturating_add(1);
         let cancel = CancelToken::default();
         self.preparation.register(id, store, entry.routes.clone());
-        self.jobs.live.insert(id, view(&entry, id));
+        self.jobs.live.insert(id, view(&entry, id, up_to));
         self.jobs.started(id, 1);
         let start = Start { job: id, lane, attempt: 1, idempotency_key: entry.key.clone() };
         let stopped = entry.stopped;
@@ -171,10 +172,10 @@ impl Resumes {
     }
 
     /// The view of a restored job that ends without being followed, because it was stopped.
-    pub(super) fn never_followed(&mut self, entry: &Submitted) -> JobView {
+    pub(super) fn never_followed(&mut self, entry: &Submitted, up_to: bool) -> JobView {
         let id = JobId(self.next);
         self.next = self.next.saturating_add(1);
-        JobView { state: JobState::Cancelled, ..view(entry, id) }
+        JobView { state: JobState::Cancelled, ..view(entry, id, up_to) }
     }
 
     /// Asks a restored job to stop; whether it was one.
@@ -332,11 +333,13 @@ impl Resumes {
 }
 
 /// A restored job as the queue shows it: it was sent before the restart.
-fn view(entry: &Submitted, id: JobId) -> JobView {
+/// `up_to`: the entry's estimate is the most the job can cost.
+fn view(entry: &Submitted, id: JobId, up_to: bool) -> JobView {
     JobView {
         provider: Some(entry.target.adapter().to_owned()),
         model: Some(entry.model.clone()),
         estimate: entry.estimate,
+        up_to: up_to && entry.estimate.is_some(),
         sent: true,
         reported_sent: true,
         ..JobView::new(JobKey { run: RESUMED_RUN, job: id }, entry.canvas, entry.node, false)
@@ -354,10 +357,11 @@ fn failed(notice: &RunNotice) -> JobState {
 /// the card is still there. A result that can't be recorded, its project's included when that
 /// isn't open, is held (#369); a held result is retried or placed only once its project is open.
 fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, held: &Mutex<Held>) -> RunNotice {
-    let assets::Delivery { completion: delivery, prepared, .. } = delivery;
+    let assets::Delivery { completion: mut delivery, prepared, .. } = delivery;
     let (canvas, node) = (entry.canvas, entry.node);
     let outcome = match &entry.recipe {
         _ if session.document().id() != entry.project => Err("it finished after a restart, but its project isn't open, so it wasn't recorded".into()),
+        _ if delivery.completed.cut_short.is_some() => Err(delivery.completed.cut_short.take().unwrap_or_default()),
         Some(recipe) => record_prepared(session, canvas, node, &entry.routes, recipe, &delivery.completed, prepared),
         None => Err("it finished after a restart, but its step needs other jobs' results too, so it wasn't recorded".into()),
     };

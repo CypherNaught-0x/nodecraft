@@ -187,14 +187,8 @@ impl Kling {
     /// The result link is on Kling's storage: fetched without the key.
     async fn download(&self, url: &str, image: bool) -> Result<(String, Arc<[u8]>), ProviderError> {
         let request = HttpRequest::get(url).header("User-Agent", crate::USER_AGENT).max_response_bytes(self.limits.output_bytes).timeout_ms(300_000);
-        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, About::Status))?;
-        if !reply.is_success() {
-            // Retryable whatever the status: the next poll reads the link again, so a billed
-            // result is never given up on one failed fetch.
-            let mut error = ProviderError::new(ErrorKind::Server, format!("the Kling result download failed (HTTP {}); the task was billed", reply.status));
-            error.retry_after_ms = ProviderError::from_status(reply.status, b"").retry_after_ms;
-            return Err(error);
-        }
+        let failed = |status| format!("the Kling result download failed (HTTP {status}); the task was billed");
+        let reply = crate::common::download(self.http.as_ref(), request, |e| transport(e, About::Status), failed).await?;
         response::result(reply.body, image, self.limits)
     }
 }

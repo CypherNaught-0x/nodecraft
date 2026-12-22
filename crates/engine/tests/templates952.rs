@@ -248,6 +248,21 @@ fn templates952_inventory_covers_every_reachable_builtin_node_kind_and_all_named
         assert!(features.contains(required), "missing {required}");
     }
 }
+/// The bundled archives are published from the external templates repository, so these move with
+/// its next version and this pin. They must before 14 January 2027, when their text model ends;
+/// then this list becomes empty and stays so.
+#[test]
+fn templates952_only_the_starters_known_to_need_a_new_version_use_a_model_that_is_ending() {
+    let catalog = nodecraft_catalog::Catalog::builtin().unwrap();
+    let ending: BTreeSet<String> = templates::entries()
+        .unwrap()
+        .into_iter()
+        .filter(|entry| !crate::templates952_author::ending_models(&templates::load(&entry.id).unwrap(), &catalog).is_empty())
+        .map(|entry| entry.id)
+        .collect();
+    let known = ["batch-cross", "batch-zip", "csv-batch", "document-prompt", "folder", "generate-text", "prompt-helper", "prompt-list"];
+    assert_eq!(ending.iter().map(String::as_str).collect::<Vec<_>>(), known);
+}
 #[test]
 fn templates952_add_is_atomic_undoable_rejects_repeats_and_preserves_unsaved_work_and_assets() {
     let mut project = Project::new(ProjectId::from_bytes([95; 16]), "Unsaved work").unwrap();

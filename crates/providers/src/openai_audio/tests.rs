@@ -138,7 +138,7 @@ fn invalid_inputs_never_cross_the_paid_boundary() {
         cases.push(j);
     }
     let mut realtime = job(SPEECH);
-    realtime.model = "gpt-realtime-2.1-mini".into();
+    realtime.model = "gpt-realtime-2.1".into();
     cases.push(realtime);
     for j in cases {
         let (result, http, context) = run(&j, reply(200, MP3));

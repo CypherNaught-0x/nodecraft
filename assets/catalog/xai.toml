@@ -24,6 +24,8 @@ description = "xAI's flagship for code and everything else: tool calling, config
 latency_s = 15
 quality = 4
 pricing = { type = "by_usage", currency = "USD" }
+price_source = "https://docs.x.ai/developers/pricing"
+price_checked = "2026-11-08"
 # Charged at these per-1000-token rates once the reply reports its usage.
 usage = { input = "0.002 USD", output = "0.006 USD", long = { above = 199999, input = "0.004 USD", output = "0.012 USD" } }
 
@@ -70,6 +72,8 @@ description = "Lower-cost Grok text model with a 1M context. Usage pricing: no u
 latency_s = 10
 quality = 3
 pricing = { type = "by_usage", currency = "USD" }
+price_source = "https://docs.x.ai/developers/pricing"
+price_checked = "2026-11-08"
 # Charged at these per-1000-token rates once the reply reports its usage.
 usage = { input = "0.00125 USD", output = "0.0025 USD", long = { above = 199999, input = "0.0025 USD", output = "0.005 USD" } }
 

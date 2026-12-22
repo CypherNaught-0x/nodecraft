@@ -11,6 +11,8 @@ description = "Create an MP4 from text with Luma Ray 3.2. Per-second estimate by
 latency_s=90
 quality=3
 pricing={type="per_unit_by_choice",unit="second",count="duration_seconds",param="resolution",prices={"540p"="0.10 USD","720p"="0.20 USD","1080p"="0.40 USD"}}
+price_source="https://fal.ai/models/luma/agent/ray/v3.2/text-to-video"
+price_checked="2026-10-24"
 
 [[model.modes]]
 id="text-to-video"
@@ -50,6 +52,8 @@ description = "Animate a first frame toward an optional last frame with Luma Ray
 latency_s=90
 quality=3
 pricing={type="per_unit_by_choice",unit="second",default_count=5,param="resolution",prices={"540p"="0.10 USD","720p"="0.20 USD","1080p"="0.40 USD"}}
+price_source="https://fal.ai/models/luma/agent/ray/v3.2/image-to-video"
+price_checked="2026-10-24"
 
 [[model.modes]]
 id="image-to-video"

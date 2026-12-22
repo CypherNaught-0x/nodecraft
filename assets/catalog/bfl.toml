@@ -12,6 +12,8 @@ description = "Compact FLUX.2 image generation from a prompt. Priced by output m
 latency_s=10
 quality=3
 pricing={type="per_output_megapixel",width="width",height="height",first="0.014 USD",additional="0.001 USD"}
+price_source="https://bfl.ai/pricing"
+price_checked="2026-11-06"
 [[model.modes]]
 id="text-to-image"
 output="image"
@@ -45,6 +47,8 @@ description = "Larger compact FLUX.2 image generation from a prompt. Priced by o
 latency_s=10
 quality=3
 pricing={type="per_output_megapixel",width="width",height="height",first="0.015 USD",additional="0.002 USD"}
+price_source="https://bfl.ai/pricing"
+price_checked="2026-11-06"
 [[model.modes]]
 id="text-to-image"
 output="image"
@@ -73,6 +77,8 @@ description = "FLUX.2 pro image generation from a prompt. Priced by output megap
 latency_s=20
 quality=4
 pricing={type="per_output_megapixel",width="width",height="height",first="0.03 USD",additional="0.015 USD"}
+price_source="https://bfl.ai/pricing"
+price_checked="2026-11-06"
 [[model.modes]]
 id="text-to-image"
 output="image"
@@ -101,6 +107,8 @@ description = "FLUX.2 max, BFL's highest-quality image generation, from a prompt
 latency_s=30
 quality=5
 pricing={type="per_output_megapixel",width="width",height="height",first="0.07 USD",additional="0.03 USD"}
+price_source="https://bfl.ai/pricing"
+price_checked="2026-11-06"
 [[model.modes]]
 id="text-to-image"
 output="image"
@@ -129,6 +137,8 @@ description = "FLUX.2 flex image generation from a prompt at BFL's default steps
 latency_s=30
 quality=4
 pricing={type="per_output_megapixel",width="width",height="height",first="0.05 USD",additional="0.05 USD"}
+price_source="https://bfl.ai/pricing"
+price_checked="2026-11-06"
 [[model.modes]]
 id="text-to-image"
 output="image"
@@ -157,6 +167,8 @@ description = "Edit one image (PNG, JPEG or WebP, up to 10 MiB) as a prompt desc
 latency_s=20
 quality=4
 pricing={type="per_call",price="0.04 USD"}
+price_source="https://bfl.ai/pricing"
+price_checked="2026-11-06"
 [[model.modes]]
 id="image-to-image"
 output="image"
@@ -175,6 +187,8 @@ description = "Edit one image (PNG, JPEG or WebP, up to 10 MiB) as a prompt desc
 latency_s=20
 quality=5
 pricing={type="per_call",price="0.08 USD"}
+price_source="https://bfl.ai/pricing"
+price_checked="2026-11-06"
 [[model.modes]]
 id="image-to-image"
 output="image"
