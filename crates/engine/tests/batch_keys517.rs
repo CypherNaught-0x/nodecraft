@@ -126,6 +126,9 @@ enum Mode {
     Overloaded,
     /// Queues it; the provider is overloaded, whatever it is asked, a cancel too.
     Swamped,
+    /// Runs it and loses the reply, then turns away whatever is sent under its key as one request
+    /// too many: a proven refusal, which says nothing about the job it already has.
+    LoseThenRefuse,
     /// Queues it; the provider made it but can't hand it over, as with a download link that
     /// expired: every poll fails on its side.
     Gone,
@@ -200,6 +203,18 @@ fn queued(key: &str) -> Submission {
     Submission::Queued(JobHandle { remote_id: key.into(), data: serde_json::Value::Null })
 }
 
+/// Answers every request with "too many requests".
+struct TooMany;
+impl nodecraft_providers::Http for TooMany {
+    fn send(&self, _: nodecraft_providers::HttpRequest) -> BoxFuture<'_, Result<nodecraft_providers::HttpResponse, ProviderError>> {
+        let body = br#"{"detail": "too many requests"}"#.to_vec();
+        Box::pin(async { Ok(nodecraft_providers::HttpResponse { status: 429, headers: vec![], body }) })
+    }
+    fn send_no_redirect(&self, request: nodecraft_providers::HttpRequest) -> BoxFuture<'_, Result<nodecraft_providers::HttpResponse, ProviderError>> {
+        self.send(request)
+    }
+}
+
 fn overloaded() -> ProviderError {
     ProviderError { retry_after_ms: Some(1), ..ProviderError::new(ErrorKind::Busy, "overloaded, try again later") }
 }
@@ -210,6 +225,25 @@ impl Provider for Keeper {
     }
     fn retry_ambiguous_submit(&self) -> bool {
         !self.ignores_keys.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn submit_with_delivery<'a>(
+        &'a self,
+        job: &'a ProviderJob,
+        context: &'a nodecraft_providers::SubmitContext,
+    ) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+        let known = self.jobs.lock().unwrap().contains_key(&job.idempotency_key);
+        if !known || self.mode(&prompt_of(job)) != Mode::LoseThenRefuse {
+            return self.submit(job);
+        }
+        self.sent.lock().unwrap().push(job.idempotency_key.clone());
+        // Only NodeCraft's own adapters can prove a refusal, so one of them reads it.
+        Box::pin(async move {
+            let key = nodecraft_providers::secrets::Secret::new("fixture-key-not-real").unwrap();
+            let limited = nodecraft_providers::bfl::Bfl::new(key, Arc::new(TooMany));
+            let params = json!({"width": 64, "height": 64}).as_object().cloned().unwrap();
+            let request = ProviderJob { model: nodecraft_providers::bfl::MODEL.into(), params, ..job.clone() };
+            limited.submit_with_delivery(&request, context).await
+        })
     }
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
         let key = job.idempotency_key.clone();
@@ -224,7 +258,7 @@ impl Provider for Keeper {
                     self.hold(&key, &prompt, false);
                     Ok(Submission::Finished(Completed::new(vec![image()])))
                 }
-                Mode::LoseReply => {
+                Mode::LoseReply | Mode::LoseThenRefuse => {
                     self.hold(&key, &prompt, false);
                     Err(ProviderError::new(ErrorKind::Network, "the connection dropped"))
                 }
@@ -301,9 +335,7 @@ fn fixture_on(keeper: &Keeper, prompt: &str) -> Fixture {
 }
 
 fn fixture_priced(keeper: &Keeper, prompt: &str, pricing: &str) -> Fixture {
-    let keeper = keeper.clone();
-    let snapshot = GenerationCatalog::new(RunCatalog::new(catalog(pricing)).unwrap()).unwrap();
-    let kinds = snapshot.registry().unwrap();
+    let kinds = GenerationCatalog::new(RunCatalog::new(catalog(pricing)).unwrap()).unwrap().registry().unwrap();
     let mut project = Project::new(ProjectId::from_bytes([74; 16]), "Batch keys").unwrap();
     Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
     let values = [("model".into(), Value::Text(MODEL.into())), ("prompt".into(), Value::Text(prompt.into()))].into();
@@ -313,17 +345,26 @@ fn fixture_priced(keeper: &Keeper, prompt: &str, pricing: &str) -> Fixture {
     for node in [batch, painter] {
         Change::AddNode { canvas: C, node }.apply(&mut project).unwrap();
     }
+    fixture_with(keeper, project, UsageLog::default(), pricing, 1)
+}
+
+/// `project` open in a new session, with a new host that has `usage` and tries a job `attempts`
+/// times.
+fn fixture_with(keeper: &Keeper, project: Project, usage: UsageLog, pricing: &str, attempts: u32) -> Fixture {
+    let keeper = keeper.clone();
+    let snapshot = GenerationCatalog::new(RunCatalog::new(catalog(pricing)).unwrap()).unwrap();
+    let kinds = snapshot.registry().unwrap();
     let mut resources = Resources::default();
     resources.insert(snapshot.clone());
     resources.insert(snapshot.run_catalog());
     let budget = JobBudget {
-        log: Arc::new(Mutex::new(UsageLog::default())),
+        log: Arc::new(Mutex::new(usage)),
         budgets: Arc::new(Mutex::new(Budgets::default())),
         session: "batch-keys".into(),
         wall_clock_ms: Arc::new(|| 0),
     };
     let runtime = Threads::new();
-    let host = RunHost::new(runtime.clone(), budget.clone()).with_retry(RetryPolicy { max_attempts: 1, ..Default::default() });
+    let host = RunHost::new(runtime.clone(), budget.clone()).with_retry(RetryPolicy { max_attempts: attempts, ..Default::default() });
     let mut services = Services::default();
     host.register(&mut services).unwrap();
     host.register_resolution(&mut services).unwrap();
@@ -674,6 +715,79 @@ fn a_cancel_that_reaches_the_provider_ends_the_job_it_followed() {
     assert_eq!((made(&f), keeper.sent().len(), keeper.billed()), (1, 2, 2));
 }
 
+#[test]
+fn a_job_followed_again_stays_possibly_charged_whatever_its_check_answers() {
+    let keeper = Keeper::default();
+    let mut f = fixture_on(&keeper, "a fox");
+    keeper.set("a fox", Mode::LockedOut);
+    for n in 1..=3 {
+        run(&mut f);
+        assert!(f.host.possibly_charged().contains(&(C, PAINTER)), "run {n}: a refused key says nothing about the job it has");
+    }
+    keeper.set("a fox", Mode::Answer);
+    run(&mut f);
+    assert!(f.host.possibly_charged().is_empty());
+}
+
+#[test]
+fn a_request_turned_away_doesnt_forget_the_job_an_earlier_one_may_have_bought() {
+    // On its own: the lost reply's job is asked for again and again, and fetched in the end.
+    let keeper = Keeper::default();
+    let mut f = fixture_on(&keeper, "a fox");
+    keeper.set("a fox", Mode::LoseThenRefuse);
+    run(&mut f);
+    for n in 1..=6 {
+        let reason = failure(&run(&mut f));
+        assert!(reason.contains("rate limited") && reason.contains("without paying twice"), "{n}: {reason}");
+        assert!(f.host.possibly_charged().contains(&(C, PAINTER)), "{n}");
+    }
+    assert_eq!(statuses(&f), [Charge::Unresolved], "the refusals release nothing");
+    keeper.set("a fox", Mode::Answer);
+    run(&mut f);
+    assert_eq!((made(&f), keeper.billed(), statuses(&f)), (1, 1, vec![Charge::Actual]));
+
+    // Turned away by the retry within the same run.
+    let keeper = Keeper::default();
+    let project = fixture_on(&keeper, "a fox").session.document().clone();
+    let mut f = fixture_with(&keeper, project, UsageLog::default(), PER_CALL, 3);
+    keeper.set("a fox", Mode::LoseThenRefuse);
+    let reason = failure(&run(&mut f));
+    assert!(reason.contains("without paying twice"), "{reason}");
+    assert_eq!((keeper.sent().len(), statuses(&f)), (3, vec![Charge::Unresolved]));
+    keeper.set("a fox", Mode::Answer);
+    run(&mut f);
+    assert_eq!((made(&f), keeper.billed(), statuses(&f)), (1, 1, vec![Charge::Actual]));
+}
+
+#[test]
+fn a_batch_item_turned_away_keeps_its_key_in_the_partial_result() {
+    let mut f = fixture();
+    f.keeper.set("an owl", Mode::LoseThenRefuse);
+    run(&mut f);
+    let (_, kept) = missing_owl(&f);
+    assert_eq!(kept.len(), 1);
+    // Later launches, which have only the partial result to go by.
+    for _ in 0..2 {
+        let (keeper, usage) = (f.keeper.clone(), f.budget.log.lock().unwrap().clone());
+        f = fixture_with(&keeper, f.session.document().clone(), usage, PER_CALL, 1);
+        run(&mut f);
+        assert_eq!(missing_owl(&f), (Missing::Failed, kept.clone()), "the refusal says nothing about the owl's job");
+    }
+    // A run cancelled before it asks says nothing either.
+    f.runtime.pause();
+    start(&mut f);
+    f.host.pump(&mut f.session);
+    f.host.cancel_all();
+    f.runtime.resume();
+    drive(&mut f);
+    assert_eq!(missing_owl(&f).1, kept);
+
+    f.keeper.set("an owl", Mode::Answer);
+    run(&mut f);
+    assert!(active(&f).incomplete.is_none());
+    assert_eq!((f.keeper.sent().last(), f.keeper.billed()), (kept.first(), 2), "the owl's job is the one already paid for");
+}
+
 /// Pumps until `done`.
 fn pump_until(f: &mut Fixture, what: &str, done: impl Fn(&Fixture) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -730,13 +844,9 @@ fn a_charge_whose_result_cant_be_fetched_is_decided_and_its_card_runs_afresh() {
 fn a_batch_item_whose_charge_was_decided_runs_afresh() {
     use nodecraft_engine::run_journal::MemoryJournal;
     // Decided after its first failure, when the partial result has the item's key, or its second.
-    for (mode, failures, outcome) in [
-        (Mode::Gone, 1, "settled"),
-        (Mode::Gone, 1, "released"),
-        (Mode::Gone, 2, "settled"),
-        (Mode::LoseReply, 1, "settled"),
-        (Mode::LoseReply, 1, "released"),
-    ] {
+    for (mode, failures, outcome) in
+        [(Mode::Gone, 1, "settled"), (Mode::Gone, 1, "released"), (Mode::Gone, 2, "settled"), (Mode::LoseReply, 1, "settled"), (Mode::LoseReply, 1, "released")]
+    {
         let case = format!("{mode:?}, {outcome} after {failures}");
         let journal = MemoryJournal::default();
         let mut f = fixture();

@@ -1400,11 +1400,12 @@ impl Run {
         } else {
             let mut items = Vec::with_capacity(missing.len());
             for (item, (why, _)) in missing {
-                let mut missing = MissingItem::new(u32::try_from(*item).map_err(|_| "a job's item is out of range")?, *why);
-                if *why == Missing::Failed {
-                    missing.keys = billed.get(item).cloned().unwrap_or_default();
-                }
-                items.push(missing);
+                let item_index = u32::try_from(*item).map_err(|_| "a job's item is out of range")?;
+                let keys = billed.get(item).cloned().unwrap_or_default();
+                // Only a failed item has keys. One cancelled although a job of it may have been
+                // billed, in this run or before it, counts as failed, so that job is asked for again.
+                let why = if keys.is_empty() { *why } else { Missing::Failed };
+                items.push(MissingItem { keys, ..MissingItem::new(item_index, why) });
             }
             Some(Incomplete { missing: items })
         };

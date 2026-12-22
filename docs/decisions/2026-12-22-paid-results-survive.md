@@ -42,6 +42,10 @@ Amends the records on partial batches (2026-10-20, #480 and #517), resumed runs 
   - With no handle (the reply to the submit was lost), the job is sent again under its old key,
     and only to a provider that answers a known key with the job it already has
     (`retry_ambiguous_submit`). At any other provider it is bought again, with its own charge.
+  - A provider that turns such a resend away (too many requests, a model it has switched off)
+    proves only that this request bought nothing. It says nothing about the job sent before, so
+    that job, or the key in its partial result, is kept and its charge stays unresolved. The same
+    goes for a run that ends before it asks. The card counts as possibly charged throughout.
   - An answer that can't be used is asked for once more, then the job is bought again.
   - Some results never come: a download link expired, or the key now belongs to another account.
     After `MAX_ANSWERS` (5) runs or launches in which the provider answered without giving the

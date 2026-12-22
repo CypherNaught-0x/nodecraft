@@ -269,8 +269,8 @@ struct State {
     invocations: HashMap<u64, (JobId, Attempt)>,
     next_invocation: u64,
     metadata: HashMap<Attempt, RetainedMetadata>,
-    /// Jobs whose last attempt failed although the provider may have billed it (#517), until the
-    /// run host takes them ([`ProviderRunner::take_billed`]).
+    /// Jobs whose last attempt failed although the provider may have billed it (#517), or was
+    /// refused, until the run host takes them ([`ProviderRunner::take_billed`]).
     billed: HashMap<JobId, Billed>,
     /// Jobs whose provider was asked last time and left nothing to ask for again.
     over: std::collections::HashSet<JobId>,
@@ -293,6 +293,9 @@ pub struct Billed {
     /// has, a fault of its own. False when it was out of reach, or put the request off (a rate
     /// limit, an overload).
     pub answered: bool,
+    /// Nothing of the last attempt was taken: the provider refused it, or it was never sent. It
+    /// left nothing of its own, but says nothing about a job sent under `key` before.
+    pub refused: bool,
 }
 
 /// Longest idempotency key sent to a provider.
@@ -798,13 +801,15 @@ impl ProviderRunner {
     /// (#517): a job the provider accepted that didn't finish here (no connection, a failed
     /// download, an output that can't be read) without the provider reporting it failed or
     /// stopped, or a reply lost on submit by a provider whose policy allows sending it again.
-    /// The host keeps it for a later run that asks for the same. Take it before [`Self::forget`].
+    /// The host keeps it for a later run that asks for the same. An attempt the provider refused
+    /// is reported as well ([`Billed::refused`]), for a job an earlier run may have been billed
+    /// for. Take it before [`Self::forget`].
     pub fn take_billed(&self, id: JobId) -> Option<Billed> {
         self.lock().billed.remove(&id)
     }
 
     /// Whether `id`'s provider was asked for it and left nothing to ask for again (it failed or
-    /// stopped the job, doesn't know it, or refused it), rather than `id` having ended before
+    /// stopped the job, or doesn't know it), rather than `id` having ended before
     /// that. Ask before [`Self::forget`].
     pub fn is_over(&self, id: JobId) -> bool {
         self.lock().over.contains(&id)
@@ -1255,12 +1260,18 @@ impl JobRunner for ProviderRunner {
                         let left = failure.unfinished().cloned();
                         {
                             let mut s = lock();
-                            if resend || left.is_some() {
+                            let refused = failure.handle.is_none() && !failure.uncertain;
+                            // A refused attempt takes nothing back from an earlier one of this job
+                            // whose reply was lost.
+                            let earlier = refused && s.billed.get(&job_id).is_some_and(|billed| !billed.refused && billed.key == key);
+                            if earlier {
+                                // Still to be asked for, as that attempt left it.
+                            } else if resend || left.is_some() || refused {
                                 let unusable = matches!(
                                     failure.error.kind,
                                     ErrorKind::Malformed | ErrorKind::UnsupportedInput | ErrorKind::BlockedContent | ErrorKind::JobFailed
                                 );
-                                s.billed.insert(job_id, Billed { key: key.clone(), handle: left, resend, unusable, answered: failure.answered });
+                                s.billed.insert(job_id, Billed { key: key.clone(), handle: left, resend, unusable, answered: failure.answered, refused });
                                 s.over.remove(&job_id);
                             } else {
                                 s.billed.remove(&job_id);

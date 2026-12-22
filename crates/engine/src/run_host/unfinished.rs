@@ -174,6 +174,15 @@ pub(super) fn recall(session: &Session, active: &mut Active, budget: &JobBudget,
     Some(job)
 }
 
+/// Keeps what an earlier run left of `job`, which ends before its provider was asked, as it was.
+pub(super) fn never_asked(active: &mut Active, job: JobId, recalled: Option<Unfinished>) {
+    active.run.job_unanswered(job);
+    if let Some(kept) = recalled {
+        lock(&active.shared).keep_unfinished(kept);
+        active.journal_changed = true;
+    }
+}
+
 /// Keeps what is left of `job`, which ended without a result, before the run lets go of it; what
 /// its card should say, if running it again can still get a result that may be paid for.
 pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
@@ -183,12 +192,15 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
     let recalled = active.recalled.remove(&job);
     let Some(billed) = active.runner.provider.take_billed(job) else {
         // Never asked for (cancelled while it waited, say): kept as it was.
-        if let Some(kept) = recalled.filter(|_| !active.runner.provider.is_over(job)) {
-            lock(&active.shared).keep_unfinished(kept);
-            active.journal_changed = true;
+        if !active.runner.provider.is_over(job) {
+            never_asked(active, job, recalled);
         }
         return None;
     };
+    // A plain refusal leaves nothing. One of a job sent again leaves what the earlier run did.
+    if billed.refused && recalled.is_none() && !active.run.is_sent_again(job) {
+        return None;
+    }
     let template = lock(&active.templates).get(&job).cloned()?;
     let answered = template.answered.saturating_add(u32::from(billed.answered));
     // An answer that can't be used is asked for once more, and one that brings no result a few
@@ -199,6 +211,9 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
     }
     if billed.resend {
         active.run.job_may_be_billed(job, &billed.key);
+    }
+    if billed.refused || !billed.answered {
+        active.run.job_unanswered(job);
     }
     let mut shared = lock(&active.shared);
     let staged = shared.staging.get(&(active.seq, job)).and_then(|entry| entry.staged.clone()).filter(|_| billed.handle.is_none());

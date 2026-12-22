@@ -1410,6 +1410,7 @@ fn advance(
         }
         if active.cancelled {
             for spec in progress.jobs {
+                active.run.job_unanswered(spec.id);
                 pending.push_back(active.run.job_cancelled(session.kinds(), spec.id, CANCELLED));
             }
             continue;
@@ -1424,9 +1425,8 @@ fn advance(
             match prepare(session, active, budget, &mut spec) {
                 Ok(()) => ready.push(spec),
                 Err(reason) => {
-                    if let Some(kept) = active.recalled.remove(&spec.id) {
-                        lock(&active.shared).keep_unfinished(kept);
-                    }
+                    let recalled = active.recalled.remove(&spec.id);
+                    unfinished::never_asked(active, spec.id, recalled);
                     active.live.remove(&spec.id);
                     active.jobs.end(spec.id, JobState::Failed { reason: reason.clone(), cause: None });
                     pending.push_back(active.run.job_failed(session.kinds(), spec.id, &reason));
@@ -1495,6 +1495,12 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
                 .map_or((None, None), |job| (Some(job.entry.handle.clone()).filter(|handle| !handle.remote_id.is_empty()), job.entry.staged.clone()));
             if let Some(job) = recalled {
                 active.recalled.insert(spec.id, job);
+            }
+            // The provider may have taken it in an earlier run, whatever it answers now.
+            if active.run.is_sent_again(spec.id)
+                && let Some(view) = active.jobs.live.get_mut(&spec.id)
+            {
+                (view.sent, view.reported_sent) = (true, true);
             }
             let queued = active.run.queued_job_with_media(spec.id, &spec.idempotency_key, session.assets()).map_err(|e| e.message)?;
             let price = queued.charged_price();

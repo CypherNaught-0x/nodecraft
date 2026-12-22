@@ -51,6 +51,21 @@ impl Run {
         Some(JobRequest { digest: Blake3::from_bytes(*hasher.finalize().as_bytes()), drawn })
     }
 
+    /// Whether `job` goes under a key an earlier run may have been billed under.
+    pub fn is_sent_again(&self, job: JobId) -> bool {
+        self.jobs.get(&job).is_some_and(|state| state.key.is_some())
+    }
+
+    /// `job` is about to end without the provider having said anything about it. When it went (or
+    /// was to go) under a key kept from an earlier run, its item keeps that key, unlike after a
+    /// second answer that can't be used ([`Run::job_may_be_billed`]). Call before
+    /// [`Run::job_failed`] or [`Run::job_cancelled`].
+    pub fn job_unanswered(&mut self, job: JobId) {
+        if let Some(state) = self.jobs.get_mut(&job).filter(|state| !state.done && state.key.is_some()) {
+            state.billed_key.clone_from(&state.key);
+        }
+    }
+
     /// Sends `job` under a key of its own rather than the one a partial result kept with its item,
     /// for a host that knows the old job is settled. Returns the new key; `None`, changing
     /// nothing, when it has no kept key. Call before the job is queued.
