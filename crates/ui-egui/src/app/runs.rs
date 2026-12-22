@@ -219,6 +219,9 @@ impl Maker {
 /// Whether a card can be quoted now.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Route {
+    /// These providers can't run, and why, by setup slot. Nothing is quoted; each is tried afresh
+    /// next time.
+    NotReady(Vec<(String, Readiness)>),
     /// Its provider is routed (or it needs none): quote it.
     Ready,
     /// Its provider is being set up; [`Tick::ready`] names the card once it is.
@@ -626,7 +629,7 @@ impl Runs {
             match self.setup.readiness(&adapter) {
                 Some(Readiness::Ready) => {}
                 Some(other) => {
-                    unready.push(other.message(provider_setup::slot_adapter(&adapter)).unwrap_or_default());
+                    unready.push((adapter.clone(), other.clone()));
                     // Tried afresh next time: the person may add the key or the server meanwhile.
                     self.setup.forget(&adapter);
                 }
@@ -636,9 +639,8 @@ impl Runs {
                 }
             }
         }
-        // Every provider that can't run is named at once, not one per attempt.
         if !unready.is_empty() {
-            return Err(Error::new(ErrorKind::Unsupported, unready.join(" ")));
+            return Ok(Route::NotReady(unready));
         }
         if !pending.is_empty() {
             self.waiting = Some(Waiting { canvas, nodes: ids.to_vec(), kind, pending, settings: settings.clone() });

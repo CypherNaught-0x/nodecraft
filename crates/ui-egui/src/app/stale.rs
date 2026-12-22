@@ -269,9 +269,9 @@ impl NodeCraftApp {
             for id in shown.dismissed {
                 self.notices.dismiss(id, &mut self.notice);
             }
-            if let Some((id, command)) = shown.action {
+            if let Some((id, target)) = shown.action {
                 self.notices.dismiss(id, &mut self.notice);
-                self.dispatch_live_palette_command(ui.ctx(), command);
+                self.notice_action(ui.ctx(), target);
             }
             for (open, id) in [(self.palette.is_some(), "quick_add_palette"), (self.turn_into.is_some(), "turn_into_menu")] {
                 if open {

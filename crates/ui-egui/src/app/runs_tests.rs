@@ -451,6 +451,23 @@ fn a_provider_without_its_key_says_what_to_do_and_asks_again_next_time() {
     press(&mut h, Role::Button, "Generate");
     frames_until(&mut h, |app| app.notice.as_deref() != Some(super::runs::SETTING_UP));
     assert_eq!(*asked.lock().unwrap(), 2);
+    // The notice opens the panel on the account that needs the key.
+    click(&mut h, "Open API keys");
+    assert!(h.state().keys.open);
+    assert_eq!(h.state().keys.typed_account(), "mock");
+}
+
+#[test]
+fn a_comfyui_card_without_a_server_leads_to_where_servers_are_set_up() {
+    let mut h = scene(Box::new(|_, _| Err(Readiness::NotSetUp("add a server".into()))));
+    // As the ComfyUI adapter's own readiness: only it leads to the ComfyUI panel.
+    h.state_mut().providers_not_ready(&[("comfyui".into(), Readiness::NotSetUp("add a server".into()))]);
+    h.run();
+    click(&mut h, "Open ComfyUI");
+    assert!(h.state().comfy_server.open);
+    h.state_mut().providers_not_ready(&[("mock".into(), Readiness::Failed("the keychain is locked".into()))]);
+    h.run();
+    assert!(h.query_by_label("Open API keys").is_none() && h.query_by_label("Open ComfyUI").is_none(), "nowhere useful to go");
 }
 
 /// A maker that answers once per message on the returned gate, counting what it built.

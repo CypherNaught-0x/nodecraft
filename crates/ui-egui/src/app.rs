@@ -398,6 +398,7 @@ mod mesh_saved;
 mod metrics;
 mod models;
 mod navigation;
+mod notice_actions;
 mod notices;
 use notices::NoticeKind;
 mod option_fetch;

@@ -932,8 +932,9 @@ cue: each kind has its own icon and a coloured edge `notice_edge` wide.
 Up to three show at once, newest on top, in the bottom-left notice area (above the staleness
 check and the hidden-draft reminder). A timed notice's clock waits while the pointer is over it
 or one of its buttons has focus. Every notice has a close button (AccessKit "Dismiss notice";
-Escape dismisses the focused one, and nothing else answers that Escape) and may carry one command button, which runs its command by id
-as the palette would (a staleness check that lost its context offers **Check again**). The same
+Escape dismisses the focused one, and nothing else answers that Escape) and may carry one button, which runs a command by id as the
+palette would (a staleness check that lost its context offers **Check again**) or goes to where the
+problem is: API keys with the account filled in, or the ComfyUI panel. The same
 message again moves to the top instead of showing twice. Notices are view state.
 
 In code, `NodeCraftApp::notice` stays the latest message; `self.notice = self.notices.error(…)`

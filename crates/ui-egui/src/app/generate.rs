@@ -304,11 +304,18 @@ impl NodeCraftApp {
             }
             let settings = self.provider_settings();
             let stale = self.stale_badges.as_ref().map(|badges| &badges.nodes).cloned().unwrap_or_default();
-            if let Some(runs) = &mut self.runs
-                && runs.route(&mut self.session, self.canvas, &nodes, kind, &stale, &settings)? == super::runs::Route::Waiting
-            {
-                self.notice = Some(super::runs::SETTING_UP.into());
-                return Ok(());
+            if let Some(runs) = &mut self.runs {
+                match runs.route(&mut self.session, self.canvas, &nodes, kind, &stale, &settings)? {
+                    super::runs::Route::Ready => {}
+                    super::runs::Route::Waiting => {
+                        self.notice = Some(super::runs::SETTING_UP.into());
+                        return Ok(());
+                    }
+                    super::runs::Route::NotReady(unready) => {
+                        self.providers_not_ready(&unready);
+                        return Ok(());
+                    }
+                }
             }
         }
         let (command, request) = kind.quote_request(self.canvas, &nodes);
@@ -577,14 +584,8 @@ impl NodeCraftApp {
         }
         if open_keys || open_comfy {
             self.keys.open |= open_keys;
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.comfy_server.open |= open_comfy;
-            }
-            // The browser build has no ComfyUI panel of its own: its providers panel sets servers up.
-            #[cfg(target_arch = "wasm32")]
-            if open_comfy && let Some(providers) = &mut self.browser_providers {
-                providers.open = true;
+            if open_comfy {
+                self.open_comfy_setup();
             }
             close = true;
         }

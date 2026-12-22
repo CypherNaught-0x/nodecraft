@@ -192,6 +192,20 @@ impl Default for KeysPanel {
 }
 
 impl KeysPanel {
+    /// Opens the panel to add a key for `account`, unless one is being typed for another.
+    pub(crate) fn open_for(&mut self, account: &str) {
+        self.open = true;
+        if self.key.is_empty() {
+            self.account = account.to_owned();
+        }
+    }
+
+    /// The account the next key is for, as typed.
+    #[cfg(test)]
+    pub(crate) fn typed_account(&self) -> &str {
+        &self.account
+    }
+
     /// Whether a request is waiting for the keychain within its timeout.
     pub fn is_waiting(&self) -> bool {
         self.pending.values().any(|request| !request.overdue)
