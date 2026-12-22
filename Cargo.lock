@@ -3637,6 +3637,8 @@ version = "0.6.0"
 dependencies = [
  "blake3",
  "craft-pdf",
+ "crc32fast",
+ "flate2",
  "image",
  "kurbo 0.13.1",
  "quick-xml",
@@ -3651,6 +3653,7 @@ dependencies = [
 name = "nodecraft-nodes"
 version = "0.6.0"
 dependencies = [
+ "blake3",
  "nodecraft-comfy",
  "nodecraft-graph",
  "nodecraft-provider-testkit",

@@ -142,10 +142,20 @@ impl HeldResult {
     /// Moves what its provider didn't deliver into its reason, whatever else that says: the reason
     /// is all that is shown, and all that is saved of it.
     fn say_what_is_missing(&mut self) {
+        if self.completed.cut_short.is_some() {
+            self.mark_cut_short();
+        }
         for missing in [self.completed.cut_short.take(), self.completed.notice.take()].into_iter().flatten() {
             if !self.reason.contains(&missing) {
                 self.reason = format!("{}; {missing}", self.reason);
             }
+        }
+    }
+
+    /// Its provider cut it short: kept with its settings, which a later retry records.
+    pub(super) fn mark_cut_short(&mut self) {
+        if let Some(recipe) = &mut self.recipe {
+            recipe.cut_short();
         }
     }
 
@@ -1014,5 +1024,48 @@ mod tests {
         let next = new(Arc::new(Inline));
         lock(&next).open(Box::new(store)).unwrap();
         assert_eq!(reasons(&next), [(4, format!("{INTERRUPTED}{lacks}"))]);
+    }
+
+    /// A variation's result that its provider cut short, all that is left after a crash: recorded
+    /// at the next launch, its settings still say so, so no image is exported with their recipe.
+    #[test]
+    fn a_spare_cut_short_keeps_that_in_its_settings() {
+        let id = NodeId::from_bytes([3; 16]);
+        let settings = nodecraft_graph::JobSettings {
+            provider: "p".into(),
+            instance: None,
+            model: "m".into(),
+            catalog: None,
+            params: BTreeMap::new(),
+            inputs: Vec::new(),
+            item: None,
+            billable_units: None,
+            execution_ms: None,
+            cut_short: false,
+        };
+        let recipe = ResumeRecipe {
+            node: id,
+            generation: nodecraft_types::GenerationId::from_bytes([4; 16]),
+            input_hash: None,
+            settings: Some(settings),
+            ports: Vec::new(),
+            later: Vec::new(),
+        };
+        let store = crate::held_store::MemoryHeld::default();
+        let stopped = new(Arc::new(Inline));
+        lock(&stopped).open(Box::new(store.clone())).unwrap();
+        for (job, cut_short) in [(1, Some("it stops early")), (2, None)] {
+            spare(&stopped, (1, JobId(job)), HeldResult { recipe: Some(recipe.clone()), ..part(job, cut_short, None) }, Room::All);
+        }
+        let next = new(Arc::new(Inline));
+        lock(&next).open(Box::new(store)).unwrap();
+        let marks: Vec<_> = lock(&next)
+            .entries
+            .iter()
+            .map(|entry| {
+                (entry.result.sent.clone(), entry.result.recipe.as_ref().and_then(|recipe| recipe.settings.as_ref()).map(|settings| settings.cut_short))
+            })
+            .collect();
+        assert_eq!(marks, [(vec!["nodecraft:1".to_owned()], Some(true)), (vec!["nodecraft:2".to_owned()], Some(false))]);
     }
 }

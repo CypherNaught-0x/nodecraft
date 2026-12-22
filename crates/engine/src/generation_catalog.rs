@@ -194,6 +194,15 @@ impl GenerationCatalog {
     pub fn model(&self, kind: &str, id: &str) -> Option<&GenerationModel> {
         self.kind(kind).ok()?.model(id)
     }
+    /// The version of model `id`'s definition, as results record it.
+    pub(crate) fn version(&self, kind: &str, id: &str) -> Option<String> {
+        self.kind(kind).ok()?.entry(id).map(|entry| entry.version)
+    }
+    /// The first model `wanted` accepts, with its card kind: `first`'s models before the others'.
+    pub(crate) fn find(&self, first: &str, wanted: impl Fn(&GenerationModel) -> bool) -> Option<(&'static str, &GenerationModel)> {
+        let of = |own: bool| self.0.kinds.iter().filter(move |kind| (kind_for(kind.output()) == Some(first)) == own);
+        of(true).chain(of(false)).find_map(|kind| Some((kind_for(kind.output())?, kind.models().find(|model| wanted(model))?)))
+    }
     /// Every model a card of `kind` can select, by id.
     pub fn models(&self, kind: &str) -> impl Iterator<Item = &GenerationModel> {
         self.kind(kind).ok().into_iter().flat_map(GenerationKind::models)

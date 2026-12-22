@@ -266,6 +266,9 @@ struct ImportParams {
     params: Option<Vec<String>>,
 }
 
+/// Why a workflow can't be imported yet, for a frontend that offers to read the nodes.
+pub const NODES_UNREAD: &str = "NodeCraft hasn't read the ComfyUI server's nodes yet; refresh them (comfy.nodes.refresh), then import again";
+
 fn import(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     let p: ImportParams = params(value)?;
     if !(p.pos.x.is_finite() && p.pos.y.is_finite() && p.pos.x.abs() <= MAX_COORDINATE && p.pos.y.abs() <= MAX_COORDINATE) {
@@ -281,10 +284,7 @@ fn import(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
         return Err(invalid("the title is longer than 256 characters"));
     }
     let Some(ComfyNodes(catalog)) = c.resources.get::<ComfyNodes>() else {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
-            "NodeCraft hasn't read the ComfyUI server's nodes yet; refresh them (comfy.nodes.refresh), then import again",
-        ));
+        return Err(Error::new(ErrorKind::Unsupported, NODES_UNREAD));
     };
     let (mut node, warnings) = card(catalog, c.kinds, p.id, &p.workflow, p.params.as_deref())?;
     node.pos = p.pos;
@@ -302,6 +302,22 @@ fn import(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     let changes = Changeset::new(vec![Change::AddNode { canvas: p.canvas, node }]);
     c.preview_changes(&changes)?;
     Ok(Effect::Edit { changes, result, gesture: None })
+}
+
+/// The change that adds the card for a workflow found in an image (`recipe.rebuild`), through the
+/// same checks as an import, and what to tell the caller.
+pub(crate) fn card_changes(c: &Context<'_>, canvas: nodecraft_types::CanvasId, id: NodeId, at: Position, workflow: &str) -> Result<(Changeset, Value), Error> {
+    let Some(ComfyNodes(catalog)) = c.resources.get::<ComfyNodes>() else {
+        return Err(Error::new(ErrorKind::Unsupported, NODES_UNREAD));
+    };
+    let (mut node, warnings) = card(catalog, c.kinds, id, workflow, None)?;
+    node.pos = at;
+    let result = json!({
+        "placed": [{"id": id, "kind": node.kind, "model": null}],
+        "sources": [],
+        "notes": warnings.iter().take(MAX_WARNINGS).collect::<Vec<_>>(),
+    });
+    Ok((Changeset::new(vec![Change::AddNode { canvas, node }]), result))
 }
 
 /// Whether dropped or pasted text is a ComfyUI workflow file, in either format: an editor save (`nodes` and

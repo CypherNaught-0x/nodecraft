@@ -52,7 +52,7 @@ pub(super) enum Target {
 const MAX_NUMBERS: usize = 1000;
 
 /// The `history.export` params for item `item` of output `port` of a result.
-fn export_params(canvas: CanvasId, id: NodeId, generation: GenerationId, port: Option<String>, item: Option<usize>) -> serde_json::Value {
+pub(super) fn export_params(canvas: CanvasId, id: NodeId, generation: GenerationId, port: Option<String>, item: Option<usize>) -> serde_json::Value {
     let mut params = json!({"canvas": canvas, "id": id, "generation": generation});
     if let Some(port) = port {
         params["port"] = json!(port);
@@ -61,6 +61,15 @@ fn export_params(canvas: CanvasId, id: NodeId, generation: GenerationId, port: O
         params["item"] = json!(item);
     }
     params
+}
+
+/// One image of an export plan, as the recipe preview takes it: its file name and its result.
+fn recipe_target(canvas: CanvasId, entry: &serde_json::Value) -> (String, serde_json::Value) {
+    let mut params = json!({"canvas": canvas, "id": entry["node"], "generation": entry["generation"], "port": entry["port"]});
+    if !entry["item"].is_null() {
+        params["item"] = entry["item"].clone();
+    }
+    (entry["file"].as_str().unwrap_or("image").to_owned(), params)
 }
 
 /// `name` numbered `n`: `result.png` becomes `result-2.png`.
@@ -132,7 +141,8 @@ impl NodeCraftApp {
     /// Asks where to save output `port` (item `item`) of result `generation` of node `id`,
     /// suggesting `name`.
     pub(super) fn start_export(&mut self, canvas: CanvasId, id: NodeId, generation: GenerationId, port: Option<String>, item: Option<usize>, name: &str) {
-        let params = export_params(canvas, id, generation, port, item);
+        let mut params = export_params(canvas, id, generation, port, item);
+        params["recipe"] = json!(self.include_recipe());
         self.pick_export(Target::File("history.export", params), name);
     }
 
@@ -144,7 +154,15 @@ impl NodeCraftApp {
     /// Asks for a folder and saves each of `targets` (output port, item, suggested name) of
     /// result `generation` of node `id` into it, numbered in order past files already there.
     pub(super) fn start_export_all(&mut self, canvas: CanvasId, id: NodeId, generation: GenerationId, targets: Vec<(Option<String>, Option<usize>, String)>) {
-        let files = targets.into_iter().map(|(port, item, name)| (export_params(canvas, id, generation, port, item), name)).collect();
+        let recipe = self.include_recipe();
+        let files = targets
+            .into_iter()
+            .map(|(port, item, name)| {
+                let mut params = export_params(canvas, id, generation, port, item);
+                params["recipe"] = json!(recipe);
+                (params, name)
+            })
+            .collect();
         self.pick_export(Target::Folder("history.export", files), "");
     }
 

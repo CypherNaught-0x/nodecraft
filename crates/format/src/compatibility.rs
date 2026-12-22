@@ -338,11 +338,13 @@ mod tests {
             provider: "mock".into(),
             instance: None,
             model: "mock-model".into(),
+            catalog: None,
             params: Default::default(),
             inputs: Vec::new(),
             item: None,
             billable_units: None,
             execution_ms: None,
+            cut_short: false,
         });
         set.history.push(job);
         nodes.push(set);

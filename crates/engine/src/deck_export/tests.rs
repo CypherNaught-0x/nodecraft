@@ -75,6 +75,48 @@ fn pixels(png: &[u8]) -> (u32, u32, Vec<u8>) {
     (rgba.width(), rgba.height(), rgba.into_raw())
 }
 
+/// A slide has no recipe of its own, so one beside the picture it replaces goes with that picture.
+#[test]
+fn a_slide_that_replaces_a_picture_takes_its_recipe_file_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("one.png");
+    let recipe = dir.path().join("one.png.recipe.json");
+    std::fs::write(&path, b"an image").unwrap();
+    std::fs::write(&recipe, r#"{"nodecraft_recipe": 1, "jobs": []}"#).unwrap();
+    let mut s = session();
+    let slide = params(&path, json!({"format": "png", "slide": "one", "overwrite": true}));
+    let out = s.dispatch("deck.export", &slide).unwrap();
+    assert_eq!((&out["old_recipe"], out.get("recipe")), (&json!("removed"), None));
+    assert!(!recipe.exists());
+    let png = std::fs::read(&path).unwrap();
+    assert!(crate::recipe::find(&mut std::io::Cursor::new(&png)).unwrap().is_none());
+    assert_eq!(s.dispatch("deck.export", &slide).unwrap().get("old_recipe"), None);
+}
+
+/// A recipe file whose picture was moved away stays when a slide takes that name, and is told of.
+#[test]
+fn a_recipe_file_under_a_slides_name_is_left_and_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let recipe = r#"{"nodecraft_recipe": 1, "jobs": []}"#;
+    std::fs::write(dir.path().join("Talk-1.png.recipe.json"), recipe).unwrap();
+    std::fs::write(dir.path().join("Talk-2.png.recipe.json"), "my notes").unwrap();
+    let mut s = session();
+    let files = json!([{"slide": "one", "file": "Talk-1.png", "old_recipe": "left"}, {"slide": "two", "file": "Talk-2.png"}]);
+    assert_eq!(s.dispatch("deck.export_images", &images(dir.path(), json!({}))).unwrap()["files"], files);
+    assert_eq!(std::fs::read_to_string(dir.path().join("Talk-1.png.recipe.json")).unwrap(), recipe);
+
+    // In the background the status says the same, and counts it while it runs.
+    std::fs::remove_file(dir.path().join("Talk-1.png")).unwrap();
+    std::fs::remove_file(dir.path().join("Talk-2.png")).unwrap();
+    let runner = std::sync::Arc::new(Held::default());
+    s.set_export_runner(runner.clone());
+    s.dispatch("deck.export_images", &images(dir.path(), json!({"background": true}))).unwrap();
+    runner.0.lock().unwrap().take().unwrap().run();
+    let status = s.dispatch("export.status", &json!({})).unwrap()["export"].clone();
+    assert_eq!(status["result"]["files"], files);
+    assert_eq!(status["progress"], json!({"completed": 2, "total": 2, "written": 2, "failed": 0, "recipes_left": 1}));
+}
+
 #[test]
 fn a_slide_exports_as_the_presenter_draws_it() {
     let dir = tempfile::tempdir().unwrap();

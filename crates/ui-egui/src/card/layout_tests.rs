@@ -139,6 +139,7 @@ fn harness(zoom: f32, ppp: f32, control: ParamControl, enabled: bool) -> Harness
                 prompt_overlay: true,
                 variations: Default::default(),
                 export_folder: None,
+                include_recipe: false,
                 links: None,
             };
             if let Some(r) = show(ui, &view, &state.node, card, &mut state.editor, false, t) {

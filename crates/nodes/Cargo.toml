@@ -16,6 +16,8 @@ nodecraft-graph = { workspace = true }
 nodecraft-comfy = { workspace = true }
 nodecraft-types.workspace = true
 serde.workspace = true
+# Versions of catalog model definitions, recorded with results (docs/decisions/2026-12-22-recipes-in-images.md).
+blake3.workspace = true
 # Custom shader specs stored in node config (#90).
 serde_json.workspace = true
 

@@ -54,6 +54,8 @@ impl Metrics {
                 })
                 .sum::<f32>()
         });
+        // An Export to folder card's own rows: its folder, its buttons and the recipe choice.
+        let controls = controls + if node.kind == nodecraft_nodes::export::ID { 3.0 * (t.body_size + t.control_gap * 2.0) } else { 0.0 };
         let composer = if composer { t.composer_body_height - t.card_padding * 2.0 } else { 0.0 };
         let parameters = (controls + composer).max(t.control_row_height / 2.0).min(t.card_max_height - t.card_padding * 2.0);
         let shows = nodecraft_engine::split::preview_image_of(node).is_some()
