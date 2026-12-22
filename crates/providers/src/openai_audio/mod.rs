@@ -1,7 +1,9 @@
-//! OpenAI's synchronous speech and file transcription APIs (#39). The speech model is
-//! supported only until 2027-01-06; Realtime synthesis is a different, unsupported API.
+//! OpenAI's speech and file transcription (#39). The speech endpoint's last model stops on
+//! 2027-01-06; the replacement OpenAI names speaks over the Realtime API instead ([`realtime`]).
+pub mod realtime;
 mod request;
 mod response;
+pub mod socket;
 #[cfg(test)]
 mod tests;
 
@@ -10,6 +12,8 @@ use crate::{BoxFuture, Completed, ErrorKind, Http, JobHandle, JobProgress, Provi
 use std::sync::Arc;
 
 pub const SPEECH: &str = "gpt-4o-mini-tts-2025-12-15";
+/// Realtime speech, over a WebSocket.
+pub const REALTIME: &str = "gpt-realtime-2.1-mini";
 pub const TRANSCRIBE: &str = "gpt-transcribe";
 const ROOT: &str = "https://api.openai.com/v1/audio";
 const INPUT_BYTES: usize = 25_000_000;
@@ -25,12 +29,25 @@ fn malformed(message: &'static str) -> ProviderError {
 pub struct OpenAiAudio {
     key: Secret,
     http: Arc<dyn Http>,
+    /// Opens Realtime connections; none in a browser.
+    sockets: Option<Arc<dyn socket::Sockets>>,
 }
 impl OpenAiAudio {
     pub fn new(key: Secret, http: Arc<dyn Http>) -> Self {
-        Self { key, http }
+        #[cfg(not(target_arch = "wasm32"))]
+        let sockets: Option<Arc<dyn socket::Sockets>> = Some(Arc::new(socket::native::NativeSockets));
+        #[cfg(target_arch = "wasm32")]
+        let sockets = None;
+        Self { key, http, sockets }
+    }
+    /// Opens Realtime connections with `sockets` instead.
+    pub fn with_sockets(self, sockets: Arc<dyn socket::Sockets>) -> Self {
+        Self { sockets: Some(sockets), ..self }
     }
     async fn perform(&self, job: &ProviderJob, context: Option<&SubmitContext>) -> Result<Completed, ProviderError> {
+        if job.model == REALTIME {
+            return self.speak(job, context).await;
+        }
         let request = request::prepare(job)?
             .header("User-Agent", crate::USER_AGENT)
             .secret_header("Authorization", format!("Bearer {}", self.key.expose()))

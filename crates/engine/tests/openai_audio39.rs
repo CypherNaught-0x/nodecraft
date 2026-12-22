@@ -14,7 +14,14 @@ use nodecraft_exec::{
 };
 use nodecraft_graph::{Canvas, Change, Edge, Endpoint, Project};
 use nodecraft_nodes::generation::{AUDIO_KIND, TEXT_KIND};
-use nodecraft_providers::{BoxFuture, ErrorKind, Http, HttpRequest, HttpResponse, ProviderError, openai_audio::OpenAiAudio, secrets::Secret};
+use nodecraft_providers::{
+    BoxFuture, ErrorKind, Http, HttpRequest, HttpResponse, ProviderError,
+    openai_audio::{
+        OpenAiAudio,
+        socket::{Socket, Sockets},
+    },
+    secrets::Secret,
+};
 use nodecraft_types::{AssetRef, CanvasId, EdgeId, MediaMeta, NodeId, ProjectId, Value};
 use serde_json::json;
 use std::{
@@ -84,15 +91,10 @@ impl Runtime for Threads {
         u64::try_from(self.0.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 }
-fn run(speech: bool, reply: Reply) {
+/// A session with one `kind` card, run by `adapter`.
+fn open(kind: &str, params: nodecraft_types::ParamValues, adapter: OpenAiAudio) -> (Session, RunHost, JobBudget) {
     let snapshot = GenerationCatalog::builtin().unwrap();
     let kinds = snapshot.registry().unwrap();
-    let model = if speech { "openai-audio.mini-tts" } else { "openai-audio.transcribe" };
-    let kind = if speech { AUDIO_KIND } else { TEXT_KIND };
-    let mut params: nodecraft_types::ParamValues = [("model".into(), Value::Text(model.into())), ("prompt".into(), Value::Text("A paper boat.".into()))].into();
-    if speech {
-        params.insert("instructions".into(), Value::Text("🌊".repeat(4096)));
-    }
     let card = kinds.get(kind).unwrap().instantiate_instance(CARD, Default::default(), &params).unwrap();
     let mut project = Project::new(ProjectId::from_bytes([39; 16]), "Public audio fixture").unwrap();
     Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
@@ -105,13 +107,37 @@ fn run(speech: bool, reply: Reply) {
         RunHost::new(Arc::new(Threads(Instant::now())), budget.clone()).with_retry(RetryPolicy { max_attempts: 3, base_delay_ms: 1, max_delay_ms: 2 });
     let mut services = Services::default();
     host.register(&mut services).unwrap();
-    let http = Arc::new(Transport { reply, requests: Mutex::default() });
     let mut routing = ProviderRouting::new();
-    let binding = routing.bind_default(Arc::new(OpenAiAudio::new(Secret::new("fixture-not-real").unwrap(), http.clone()))).unwrap();
+    let binding = routing.bind_default(Arc::new(adapter)).unwrap();
     routing.select(CARD, "openai-audio", binding.target()).unwrap();
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
     session.set_provider_routing(routing).unwrap();
     host.install(&mut session);
+    (session, host, budget)
+}
+/// Runs what was started to its end.
+fn finish(session: &mut Session, host: &mut RunHost) -> Vec<RunNotice> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut notices = vec![];
+    loop {
+        notices.extend(host.pump(&mut session));
+        if !host.is_busy() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{notices:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    notices
+}
+fn run(speech: bool, reply: Reply) {
+    let model = if speech { "openai-audio.mini-tts" } else { "openai-audio.transcribe" };
+    let kind = if speech { AUDIO_KIND } else { TEXT_KIND };
+    let mut params: nodecraft_types::ParamValues = [("model".into(), Value::Text(model.into())), ("prompt".into(), Value::Text("A paper boat.".into()))].into();
+    if speech {
+        params.insert("instructions".into(), Value::Text("🌊".repeat(4096)));
+    }
+    let http = Arc::new(Transport { reply, requests: Mutex::default() });
+    let (mut session, mut host, budget) = open(kind, params, OpenAiAudio::new(Secret::new("fixture-not-real").unwrap(), http.clone()));
     if !speech {
         let hash = session.import_asset(WAV).unwrap();
         let source = session
@@ -140,16 +166,7 @@ fn run(speech: bool, reply: Reply) {
     assert!(session.dispatch("run.start", &request).is_err(), "unknown cost requires explicit acceptance");
     request["accept"] = json!({"token":quote["token"],"amounts":{},"partial":true,"unpriced_jobs":1});
     session.dispatch("run.start", &request).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut notices = vec![];
-    loop {
-        notices.extend(host.pump(&mut session));
-        if !host.is_busy() {
-            break;
-        }
-        assert!(Instant::now() < deadline, "{notices:?}");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    let notices = finish(&mut session, &mut host);
     let node = session.document().canvases().get(&C).unwrap().nodes().get(&CARD).unwrap();
     let failed = matches!(reply, Reply::Lost | Reply::Refused(..));
     if failed {
@@ -202,4 +219,59 @@ fn openai_audio39_auth_and_quota_refusals_do_not_retry_in_the_actual_host() {
     for (status, code) in [(401, "invalid_api_key"), (429, "insufficient_quota"), (429, "credit_balance_exhausted")] {
         run(true, Reply::Refused(status, code));
     }
+}
+
+/// OpenAI's Realtime API saying one short text aloud.
+struct Speaks(Mutex<Vec<serde_json::Value>>);
+struct Line(Arc<Speaks>, usize);
+impl Sockets for Arc<Speaks> {
+    fn open(&self, _: String, _: Vec<(String, String)>) -> BoxFuture<'static, Result<Box<dyn Socket>, ProviderError>> {
+        let line = Line(self.clone(), 0);
+        Box::pin(async move { Ok(Box::new(line) as Box<dyn Socket>) })
+    }
+}
+impl Socket for Line {
+    fn send(&mut self, text: String) -> BoxFuture<'_, Result<(), ProviderError>> {
+        self.0.0.lock().unwrap().push(serde_json::from_str(&text).unwrap());
+        Box::pin(async { Ok(()) })
+    }
+    fn receive(&mut self) -> BoxFuture<'_, Result<String, ProviderError>> {
+        let events = [
+            json!({"type": "session.created"}),
+            json!({"type": "session.updated"}),
+            json!({"type": "response.output_audio.delta", "delta": "AAABAAIA"}),
+            json!({"type": "response.done", "response": {"status": "completed", "usage": {
+                "input_tokens": 100, "output_tokens": 200, "output_token_details": {"audio_tokens": 200}}}}),
+        ];
+        let event = events[self.1].to_string();
+        self.1 += 1;
+        Box::pin(async move { Ok(event) })
+    }
+}
+
+#[test]
+fn openai_realtime_speech_records_audio_and_charges_what_it_reports() {
+    let server = Arc::new(Speaks(Mutex::default()));
+    let http = Arc::new(Transport { reply: Reply::Lost, requests: Mutex::default() });
+    let adapter = OpenAiAudio::new(Secret::new("fixture-not-real").unwrap(), http.clone()).with_sockets(Arc::new(server.clone()));
+    let params = [("model".into(), Value::Text("openai-audio.realtime-mini".into())), ("prompt".into(), Value::Text("A paper boat.".into()))].into();
+    let (mut session, mut host, budget) = open(AUDIO_KIND, params, adapter);
+    let mut request = json!({"canvas": C, "mode": "selected", "nodes": [CARD]});
+    let quote = session.dispatch("run.quote", &request).unwrap();
+    request["accept"] = accept(&quote);
+    session.dispatch("run.start", &request).unwrap();
+    let notices = finish(&mut session, &mut host);
+    assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: CARD }), "{notices:?}");
+    let node = session.document().canvases().get(&C).unwrap().nodes().get(&CARD).unwrap();
+    assert!(matches!(node.history.last().unwrap().outputs.as_slice(), [Value::Media(a)] if a.mime.essence() == "audio/wav"));
+    let sent = server.0.lock().unwrap();
+    assert_eq!(sent.iter().map(|event| event["type"].as_str().unwrap()).collect::<Vec<_>>(), ["session.update", "response.create"]);
+    assert!(http.requests.lock().unwrap().is_empty(), "no HTTP request");
+    // 100 text tokens at 0.60 USD and 200 audio tokens at 20 USD per million.
+    let log = budget.log.lock().unwrap();
+    assert_eq!(log.entries().map(|entry| entry.amount.micros).collect::<Vec<_>>(), [4_060]);
+}
+/// Consent to exactly this quote.
+fn accept(quote: &serde_json::Value) -> serde_json::Value {
+    json!({"token": quote["token"], "amounts": {}, "partial": true, "unpriced_jobs": 1})
 }

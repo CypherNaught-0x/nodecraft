@@ -19,8 +19,8 @@ http = ["dep:reqwest", "dep:tokio"]
 # rig-core), Anthropic, and Amazon Bedrock with a Bedrock API key or AWS credentials, signed with
 # SigV4 by the pure-Rust `aws` module (hmac, sha2; web-time for the clock in the browser too).
 llm = ["dep:rig-core", "dep:hmac", "dep:sha2", "dep:web-time"]
-# Synchronous OpenAI speech synthesis and file transcription.
-openai-audio = []
+# OpenAI speech (over the Realtime API's WebSocket on the desktop) and file transcription.
+openai-audio = ["dep:base64", "dep:tungstenite", "dep:native-tls", "dep:rustls", "dep:rustls-platform-verifier"]
 # Direct Google text through the existing OpenAI-compatible chat client, and video to text through
 # the Interactions API with inline base64 video (#84).
 gemini-llm = ["llm", "dep:base64"]
@@ -107,9 +107,13 @@ rig-core = { version = "=0.46.0", optional = true, default-features = false }
 # Windows ARM64, where aws-lc needs clang-cl); rustls with aws-lc on Linux; `fetch` in the browser.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 reqwest = { workspace = true, optional = true, features = ["native-tls"] }
+# The Realtime API's wss:// socket, on the TLS stack and certificates reqwest already uses here.
+native-tls = { version = "0.2.18", optional = true }
 [target.'cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))'.dependencies]
 reqwest = { workspace = true, optional = true, features = ["rustls"] }
-# ComfyUI's progress socket (plain ws://; the browser build polls instead).
+rustls = { version = "0.23.46", optional = true, default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
+rustls-platform-verifier = { version = "0.7.1", optional = true }
+# ComfyUI's progress socket (plain ws://; the browser build polls instead) and the Realtime API's.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tungstenite = { workspace = true, optional = true }
 # The clock for a stalled reply (feature `http`); reqwest already runs on it.

@@ -19,23 +19,37 @@ pub(super) fn refusal_kind(reply: &HttpResponse) -> Option<ErrorKind> {
         400 if kind == Some("invalid_request_error") && !matches!(code, Some("content_policy_violation" | "content_filter")) => {
             Some(ErrorKind::UnsupportedInput)
         }
-        429 if kind == Some("insufficient_quota")
-            || matches!(
-                code,
-                Some(
-                    "insufficient_quota"
-                        | "credit_balance_exhausted"
-                        | "organization_spend_limit_exceeded"
-                        | "project_spend_limit_exceeded"
-                        | "organization_usage_limit_exceeded"
-                )
-            ) =>
-        {
-            Some(ErrorKind::Budget)
-        }
-        429 if matches!(code, Some("rate_limit_exceeded" | "slow_down")) || kind == Some("rate_limit_error") => Some(ErrorKind::RateLimited),
+        429 => code_kind(code.unwrap_or_default(), kind.unwrap_or_default()).filter(|kind| matches!(kind, ErrorKind::Budget | ErrorKind::RateLimited)),
         _ => None,
     }
+}
+
+/// The kind of a documented refusal that made nothing, by its error code and type: the same words
+/// over HTTP and in a Realtime `error` event.
+pub(super) fn code_kind(code: &str, kind: &str) -> Option<ErrorKind> {
+    match (code, kind) {
+        ("content_policy_violation" | "content_filter", _) => None,
+        (
+            "insufficient_quota"
+            | "credit_balance_exhausted"
+            | "organization_spend_limit_exceeded"
+            | "project_spend_limit_exceeded"
+            | "organization_usage_limit_exceeded",
+            _,
+        )
+        | (_, "insufficient_quota") => Some(ErrorKind::Budget),
+        ("rate_limit_exceeded" | "slow_down", _) | (_, "rate_limit_error") => Some(ErrorKind::RateLimited),
+        ("invalid_api_key", _) | (_, "authentication_error") => Some(ErrorKind::Auth),
+        (_, "invalid_request_error") => Some(ErrorKind::UnsupportedInput),
+        _ => None,
+    }
+}
+
+/// A reply that isn't a success, such as a refused WebSocket handshake.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn refused(reply: &HttpResponse) -> ProviderError {
+    let kind = refusal_kind(reply).unwrap_or_else(|| ProviderError::from_status(reply.status, b"").kind);
+    ProviderError::new(kind, format!("OpenAI refused the connection (HTTP {}); check the key and the account", reply.status))
 }
 
 pub(super) fn parse(reply: HttpResponse, model: &str) -> Result<Completed, ProviderError> {

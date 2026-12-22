@@ -9,7 +9,7 @@ provider"). API keys live in the OS keychain (#80), never in project files or lo
 | **Deepgram** | `deepgram` | API key (`Authorization: Token`), keychain account `deepgram` | English audio file → text | Nova-3, smart formatting, unknown usage cost, no uncertain replay. See below. |
 | **Black Forest Labs** | `bfl` | BFL API key in account `bfl` (`x-key`) | FLUX.2 klein 4B and 9B, pro, max and flex text → PNG; FLUX.1 Kontext pro and max image editing → PNG (#1060) | Direct queued generation with resumable cluster polling, bounded downloads and a quote by output megapixels (#1062); no automatic ambiguous submit replay or remote cancellation. See below. |
 | **OpenAI** (Chat Completions) | `llm` | API key (`Authorization: Bearer`) | text → text, image + text → text, streaming | No idempotency keys on chat: a retried prompt may be billed again. Builtin catalog (`assets/catalog/openai.toml`, #503): GPT-6.1 Sol, GPT-6 Luna, GPT-4.1 mini, text → text and up to 16 images + text → text (#592), quoted at the output price on `max_tokens` (input billed on top; GPT-6.1 Sol and GPT-6 Luna at their 1.5x rate for prompts over 272K tokens, so the quote stays an upper bound); only GPT-4.1 mini offers `temperature`. |
-| **OpenAI Audio** | `openai-audio` | existing `openai` API key (`Authorization: Bearer`) | text → MP3, audio file → text | Unknown upfront usage price; no automatic paid replay. Speech model shuts down January 6, 2027; Realtime is not supported. See below. |
+| **OpenAI Audio** | `openai-audio` | existing `openai` API key (`Authorization: Bearer`) | text → WAV (Realtime API) or MP3, audio file → text | No automatic paid replay. The MP3 speech model shuts down January 6, 2027; the Realtime model replaces it. See below. |
 | **Hugging Face Inference Providers** | `huggingface` | HF token with Inference Providers permission, keychain account `huggingface` | text → text, streaming | GPT OSS 120B through the explicit Groq route; direct router with the existing chat client, unknown usage price, no ambiguous replay. See below. |
 | **OpenAI Images** | `openai-images` | supplied OpenAI API key (`Authorization: Bearer`) | generate, ordered references/edit, first-image alpha-mask inpaint, sizes/quality/transparency/N | Two dated GPT Image 2.5 models; usage price unknown; no ambiguous automatic submit replay, remote cancellation or builtin browser transport. See below. |
 | **Gemini Images** | `gemini-images` | supplied Gemini API key (`x-goog-api-key`) | generation and ordered reference editing | Three stable Gemini models, unknown usage price; bounded inline JPEG outputs. |
@@ -1972,20 +1972,38 @@ and [pricing](https://deepgram.com/pricing).
 ## OpenAI speech and file transcription (`openai-audio`)
 
 Add an OpenAI key under **API keys → openai**. The native host binds it to the
-`openai-audio` catalog provider. Choose **OpenAI speech (ends Jan 6, 2027)** on a Generate audio
+`openai-audio` catalog provider. Choose **OpenAI Realtime speech** on a Generate audio
 card with a prompt, or connect a recording to a Generate text card and choose **OpenAI file
 transcription**. These use the same quote, acceptance, budget and result-history commands as
 other generated media. The adapter compiles for wasm, but a custom browser host must supply
 transport/routing; the shipping browser does not configure paid credentials here.
 
-Speech uses `gpt-4o-mini-tts-2025-12-15` at `/v1/audio/speech`, a built-in voice, speed from
-0.25 to 4 and an optional style instruction. Input is limited to 4,096 characters and output
-is MP3. The catalog identifies it as AI-generated speech; disclose that to listeners.
-**OpenAI has deprecated these speech models and will shut them down on January 6, 2027.**
-Migration is needed before that date. The suggested Realtime replacement is a separate API,
-not a model accepted by this endpoint, and is not implemented here. See the
-[speech guide](https://developers.openai.com/api/docs/guides/text-to-speech) and
-[deprecation notice](https://developers.openai.com/api/docs/deprecations), checked 2026-10-24.
+**OpenAI Realtime speech** (`openai-audio.realtime-mini`) runs `gpt-realtime-2.1-mini`, the
+replacement OpenAI names for its speech models, over the Realtime API: one `wss://` session per
+job, one response, 24 kHz mono audio saved as WAV. Voices are alloy, ash, ballad, cedar, coral,
+echo, marin, sage, shimmer and verse; speed is 0.25 to 1.5; instructions say how to speak. Input is
+limited to 4,096 characters.
+
+- It is a conversational model told to read the text aloud. **OpenAI says the words may not match
+  the text exactly**, so listen before publishing. Disclose to listeners that the voice is
+  AI-generated.
+- Opening the session costs nothing; the job counts as paid from the moment a response is asked
+  for. A refusal that made nothing releases the charge; anything lost after that point is kept as
+  possibly billed and never sent again by itself.
+- The finished run is charged the tokens OpenAI reports, at the
+  [published prices](https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini).
+- The socket uses the operating system's certificates and connects directly: it does not go
+  through an HTTP proxy, and a browser cannot use it.
+
+**OpenAI speech** (`openai-audio.mini-tts`) is `gpt-4o-mini-tts-2025-12-15` at `/v1/audio/speech`,
+returning MP3. **OpenAI shuts it down on January 6, 2027.** From that day (UTC) NodeCraft no longer
+offers it and refuses a run before anything is sent, naming the replacement. A saved card keeps the
+model until you change it: **Model ending soon** (later **Model switched off**) on the card opens
+the change for review. Voice, speed and instructions carry over; the voices fable, nova and onyx,
+and speeds above 1.5, don't exist on the replacement and go back to its defaults, which the review
+says. See the [deprecation notice](https://developers.openai.com/api/docs/deprecations) and the
+[Realtime guide](https://developers.openai.com/api/docs/guides/realtime-conversations), checked
+2026-12-22.
 
 Transcription uses current `gpt-transcribe` at `/v1/audio/transcriptions`, uploading one MP3,
 WAV, FLAC, Ogg or M4A recording up to 25 MB, plus an optional context prompt. It returns plain
@@ -1994,7 +2012,7 @@ translation, diarization or realtime transcription. See the
 [file transcription guide](https://developers.openai.com/api/docs/guides/speech-to-text).
 
 Both entries show **Usage based (USD)**, requiring acceptance of one unpriced job; there is
-no guaranteed price ceiling. Speech does not return billable token counts here. Transcription
+no guaranteed price ceiling. The MP3 speech model does not return billable token counts. Transcription
 records [the published $0.0045/minute rate](https://developers.openai.com/api/docs/models/gpt-transcribe)
 only if its response includes valid duration usage; otherwise the cost remains unknown.
 Requests never automatically replay after an uncertain paid submission, do not follow
