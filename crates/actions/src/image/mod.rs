@@ -9,12 +9,14 @@ mod prepared;
 mod raster;
 pub use prepared::{PreparedAxes, PreparedImageOperation, PreparedLayout, PreparedMatcher};
 mod validate;
+mod wide;
 use color::Pixel;
 pub use executor::CpuExecutor;
-pub use params::ImageRequest;
 pub(crate) use geometry::{shrink, shrink_work};
+pub use params::ImageRequest;
 pub(crate) use raster::buffer;
 pub use raster::{Raster, RasterView};
+pub use wide::{EXACT_SIGMA, WIDE_MARGIN, WideBlur};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageError {

@@ -727,3 +727,93 @@ fn conservative_decode_orientation_and_rgba_overlap_is_reserved() {
     assert!(super::decode::reserve(packed, 8, ImageLimits { working_bytes: 4139, ..l() }).is_err());
     assert_eq!(super::decode::reserve(packed, 8, ImageLimits { working_bytes: 4140, ..l() }).unwrap(), 12);
 }
+
+/// Test pictures a wide blur must treat as the Gaussian itself does.
+fn wide_blur_sources(w: u32, h: u32) -> Vec<(&'static str, Raster)> {
+    let make = |paint: &dyn Fn(u32, u32) -> [u8; 4]| {
+        let pixels: Vec<[u8; 4]> = (0..w * h).map(|i| paint(i % w, i / w)).collect();
+        raster(w, h, &pixels)
+    };
+    let grey = |v: u8| [v, v, v, 255];
+    vec![
+        ("edge", make(&|x, _| grey(if x < w / 3 { 0 } else { 255 }))),
+        ("lines", make(&|x, y| grey(if (x + y) % 7 < 2 { 255 } else { 20 }))),
+        ("checks", make(&|x, y| grey(if (x / 5 + y / 5) % 2 == 0 { 230 } else { 0 }))),
+        ("dot", make(&|x, y| grey(if x.abs_diff(w / 2) < 3 && y.abs_diff(h / 2) < 3 { 255 } else { 0 }))),
+        (
+            "noise",
+            make(&|x, y| {
+                let n = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)).wrapping_mul(2_654_435_761);
+                [(n >> 8) as u8, (n >> 16) as u8, (n >> 24) as u8, 255]
+            }),
+        ),
+        ("cut out", make(&|x, y| if (x / 9 + y / 9) % 2 == 0 { [250, 40, 10, 255] } else { [0, 0, 0, 0] })),
+    ]
+}
+
+#[test]
+fn a_wide_gaussian_matches_the_exact_one_within_two_levels() {
+    let mut worst = 0;
+    for (w, h) in [(97, 61), (40, 200)] {
+        for (name, src) in wide_blur_sources(w, h) {
+            for sigma in [4.01, 5.3, 6., 9.7, 16., 31., 64.] {
+                let exact = super::blur::exact(&src, sigma);
+                let quick = image(req(Blur::Gaussian { sigma }), &src);
+                for (i, (a, b)) in exact.pixels().iter().zip(quick.pixels()).enumerate() {
+                    worst = worst.max(a.abs_diff(*b));
+                    assert!(a.abs_diff(*b) <= 2, "{name} {w}x{h} sigma {sigma} byte {i}: exact {a}, wide {b}");
+                }
+            }
+        }
+    }
+    println!("worst difference {worst}");
+}
+
+#[test]
+fn a_wide_gaussian_keeps_flat_colour_and_works_on_the_smallest_images() {
+    for (w, h) in [(1, 1), (1, 9), (9, 1), (3, 2)] {
+        let src = flat(w, h, [23, 87, 190, 73]);
+        for sigma in [4.5, 64.] {
+            close(image(req(Blur::Gaussian { sigma }), &src).pixels(), src.pixels(), 1);
+        }
+    }
+    let clear = image(req(Blur::Gaussian { sigma: 20. }), &flat(12, 12, [90, 10, 200, 0]));
+    assert!(clear.pixels().iter().all(|v| *v == 0));
+}
+
+#[test]
+fn every_strength_is_admitted_on_the_largest_image() {
+    for sigma in [2., 4., 4.01, 6.3, 16., 40., 64.] {
+        for (w, h) in [(1920, 1080), (4000, 3000), (4096, 4096), (16384, 1024)] {
+            let bytes = u64::from(w) * u64::from(h) * 4;
+            for blur in [
+                Blur::Gaussian { sigma },
+                Blur::TiltShift { sigma, focus: Point::default(), angle: 0., band_width: 0.2, falloff: 0.1 },
+                Blur::TargetColor { sigma, matcher: Matcher::default(), selection: Selection::Matched },
+            ] {
+                let request = req(blur);
+                let plan = super::geometry::layout(&request, w, h, None).unwrap();
+                assert_eq!(super::validate::admit(&request, &plan, bytes, l()), Ok(()), "{request:?} on {w}x{h}");
+            }
+        }
+    }
+    // The stronger the blur, the less the reduced copy costs.
+    let work = |sigma| super::blur::cost(4000, 3000, &Blur::Gaussian { sigma }).unwrap().0;
+    assert!(work(64.) < work(8.) && work(8.) < work(4.), "{} {} {}", work(64.), work(8.), work(4.));
+}
+
+#[test]
+fn a_wide_gaussian_reserves_its_scratch_and_stops_when_asked() {
+    let src = flat(300, 200, [1, 2, 3, 255]);
+    let request = req(Blur::Gaussian { sigma: 20. });
+    let (_, scratch) = super::blur::cost(300, 200, &Blur::Gaussian { sigma: 20. }).unwrap();
+    let peak = 300 * 200 * 4 * 2 + 4096 + scratch;
+    let run = |working_bytes| request.execute(ImageInputs::single(&src), &mut CpuExecutor::serial(), ImageLimits { working_bytes, ..l() });
+    assert!(matches!(run(peak - 1), Err(ImageError::ScratchLimit)));
+    assert!(run(peak).is_ok());
+    let checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = checks.clone();
+    let mut exec = CpuExecutor::serial().with_cancel_check(std::sync::Arc::new(move || seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 40));
+    assert!(matches!(request.execute(ImageInputs::single(&src), &mut exec, l()), Err(ImageError::Cancelled)));
+    assert!(checks.load(std::sync::atomic::Ordering::Relaxed) < 50, "it stops at the next row");
+}

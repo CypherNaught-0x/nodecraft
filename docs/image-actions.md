@@ -1,10 +1,11 @@
-# Image actions: CPU reference, version 1
+# Image actions: CPU reference, version 2
 
 `nodecraft_actions::image` supplies pure, fallible SDR image operations and typed parameter data.
 They have stable library action IDs. The app runs them as action node kinds (`nodes::action`,
-#410) through `engine::action_exec`, on the CPU (`CpuExecutor`), and recomputes them live after an
-edit (#88). The GPU implementations compare with this reference in #89 but are not used by the app
-yet. Shared descriptor generation belongs to #162. This document is the normative action-owned
+#410) through `engine::action_exec` and recomputes them live after an edit (#88). The desktop app
+runs them on the GPU (#1058), held to this reference (#89); the CLI, the server and the browser
+run the reference itself, on the CPU (`CpuExecutor`). Version 2 computes wide Gaussians on a
+reduced copy ([Wide Gaussians](#wide-gaussians)); everything else is as in version 1. Shared descriptor generation belongs to #162. This document is the normative action-owned
 inventory that that contract must express; it is not a second schema implementation.
 
 ## Inputs and entry points
@@ -22,7 +23,7 @@ present exactly for `image.overlay`; base and overlay roles cannot be swapped by
 copying either input, and keeps the original slice extents charged through normalization and
 execution. `execute_decoded` accepts borrowed `media::image::DynamicImage`s, checks their actual
 buffer capacities and supports 8/16-bit gray, gray-alpha, RGB and RGBA. Normalization explicitly
-quantizes 16-bit channels to 8-bit. Float/HDR images are unsupported in version 1.
+quantizes 16-bit channels to 8-bit. Float/HDR images are unsupported.
 
 `execute_encoded` probes before decoding, using action-derived media limits. It validates request
 parameters, displayed dimensions, pixels, color model, output geometry, work and scratch before
@@ -150,7 +151,7 @@ pixel. Anchors distribute removed/added extent with nearest rounding, ties towar
 
 Solid padding is a full canvas background with unchanged subject pixels source-over it, including
 through subject transparency. Blurred padding does the same with its cover-scaled/blurred source
-background and retained alpha. Version 1 materializes RGBA8 after cover resize and again after
+background and retained alpha. The reference materializes RGBA8 after cover resize and again after
 Gaussian blur, then composites and encodes the final output; those two intermediate quantizations
 are part of the reference semantics. Tilt-shift and target-color blur instead fuse Gaussian
 filtering and their post-mix before encoding. A no-growth pad still composites; it is not
@@ -182,7 +183,7 @@ center taps are explicit. Invalid controls reject even when another control make
 
 | Kind | Valid creation values and limits | CPU definition |
 |---|---|---|
-| `gaussian` | sigma 2 | Separable Gaussian; radius ceil(3*sigma), at most 192; 385 taps |
+| `gaussian` | sigma 2 | Up to sigma 4, a separable Gaussian of radius ceil(3*sigma); above it, [a wide Gaussian](#wide-gaussians) |
 | `box` | radius 2, integer [0,128] | Uniform square; horizontal/vertical running sums |
 | `motion` | length 8 in [0,256] pixels, angle 0 in [-360,360], samples 17 in [1,129] | Uniform line centered on each pixel; endpoints included; one sample means center |
 | `radial` | mode `spin`, center (.5,.5), amount 0 in [0,1], samples 17 in [1,129] | `spin` averages angles -90*amount..90*amount; `zoom` averages radial factors 1-amount..1; one sample uses midpoint |
@@ -197,6 +198,25 @@ angle is i*pi*(3-sqrt(5)), radial fraction sqrt((i-.5)/(N-1)); hexagon scales th
 cos(pi/6)/cos(angle mod (pi/3)-pi/6). Equal weights, no random state. Bilateral does not modify its
 guide during traversal. Tilt band is centered at focus, no blur inside band_width/2, then a
 linear ramp to full blur across falloff. Target-color masks are not recomputed from blurred pixels.
+
+### Wide Gaussians
+
+Above sigma 4 (the Gaussian of `gaussian`, `tilt_shift`, `target_color` and blurred padding) the
+image is blurred on a reduced copy, so a stronger blur costs less rather than more
+([decision](decisions/2026-12-22-wide-gaussians-on-a-reduced-copy.md)). With `k = floor(sigma/2)`:
+
+1. Reduce by `k` in premultiplied linear light. A reduced pixel is a weighted mean of the `3k - 2`
+   source pixels a side around its block; the weights are a box of `k` convolved with itself twice.
+   Pixels past the image repeat its edge. Two more reduced pixels are kept on every side.
+2. Blur the reduced copy with a separable Gaussian of variance `(sigma^2 + 1/4) / k^2 - 1/2`, in
+   reduced pixels, and radius three of its sigmas rounded up.
+3. Enlarge with the quadratic B-spline over the three nearest reduced pixels on each axis.
+
+The spreads of the three steps add up to `sigma^2` exactly. Against the
+Gaussian summed out to six sigmas the result stays within two channel units (tested on hard edges,
+points, noise and transparency at several strengths). Version 1 stopped at three sigmas, which
+beside a hard edge between black and white left it up to five units off. Nothing is encoded between the steps. Tilt-shift and target-color blur mix in
+the original at full resolution afterwards, so their focused parts keep every detail.
 
 ## Limits, CPU execution and validation
 
@@ -213,7 +233,8 @@ passes and compound stages. Preflight precedes output allocation. Gaussian and b
 row rings rather than full-frame float copies; box uses running sums. Worker callbacks allocate no
 per-pixel buffers; all concurrent scratch is reserved together. Duplicate shares physical storage
 but charges N times logical RGBA bytes plus collection metadata before creating references.
-A too-expensive request returns `WorkLimit`; it never silently substitutes a cheaper algorithm.
+A too-expensive request returns `WorkLimit`; how a request is computed depends on its settings
+alone, never on what is left of a budget. Every Gaussian strength fits the largest image.
 Errors return no partial output. Actual allocated output capacity is checked, not assumed from
 `shrink_to_fit`. Small-budget tests prove preflight using allocation counters rather than huge images.
 
@@ -251,9 +272,8 @@ choose a host's quota or require a clock.
 
 `nodecraft_gpu::image::GpuExecutor` executes the same 13 typed request families, including all
 eight blur variants, on wgpu. It accepts the canonical immutable `Raster`/`ImageInputs` and
-returns the same `ImageResult`. This is a usable headless library backend. The app's action
-cards and live recompute (#88) run the CPU executor instead; nothing in the engine calls
-`GpuExecutor` yet. Custom shader cards (#90) are the app's GPU action path. The GPU API does not currently add encoded/decoded/view
+returns the same `ImageResult`. The desktop app runs its action cards and live recompute (#88) on
+it, falling back to the CPU ([decision](decisions/2026-11-06-image-actions-on-gpu.md)). The GPU API does not currently add encoded/decoded/view
 normalization adapters. Media decoding and SDR normalization remain CPU responsibilities.
 
 `request()` acquires a fresh compatible adapter and matching device/queue together.
@@ -293,6 +313,7 @@ repeated horizontal work. At most 128 allocation-free candidates are checked. Ho
 retain the CPU reference's f32 stage; box sums restart at each stripe's global origin. Blurred
 padding stores an immutable packed cover stage, writes quantized blur into the output, then
 composites only after all stripes finish. Later halos never read already-blurred cover pixels.
+Wide Gaussians take no stripes: their reduced copy is kept whole, twice, and is small.
 Area resampling uses bounded hierarchical block sums rather than one million-term f32 chain.
 
 The GPU's footprint can exceed CPU row-ring storage. Full packed buffers, device binding limits,

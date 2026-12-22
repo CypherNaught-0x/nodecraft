@@ -67,6 +67,18 @@ impl PreparedImageOperation<'_> {
         let rect = |r: super::geometry::Rect| [r.x, r.y, r.width, r.height];
         PreparedLayout { width: p.width, height: p.height, source_rect: rect(p.rect), overlay_rect: p.overlay.map(rect), covered: p.covered() }
     }
+    /// How this operation's Gaussian is computed on a reduced copy; None when it has none, or one
+    /// computed exactly.
+    pub fn wide_blur(&self) -> Option<super::WideBlur> {
+        let (w, h) = (self.plan.width, self.plan.height);
+        match self.request {
+            ImageRequest::Blur { options } => super::blur::wide(w, h, options),
+            ImageRequest::Aspect { options: Aspect { mode: AspectMode::Pad { padding: Padding::Blurred { sigma } }, .. } } => {
+                super::blur::wide(w, h, &Blur::Gaussian { sigma: *sigma })
+            }
+            _ => None,
+        }
+    }
     pub fn identity(&self) -> bool {
         if super::geometry::identity(self.request, self.inputs.source, &self.plan) {
             return true;
