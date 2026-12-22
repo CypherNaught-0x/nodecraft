@@ -321,13 +321,7 @@ fn what_a_newer_version_wrote_is_kept_and_counted() {
 
     // This version works on card 1 and removes card 2.
     let mut here = took.project.clone();
-    edit(
-        &mut here,
-        vec![
-            Change::SetNodeTitle { canvas: cid(), id: nid(1), title: "Renamed".into() },
-            Change::RemoveNode { canvas: cid(), id: nid(2) },
-        ],
-    );
+    edit(&mut here, vec![Change::SetNodeTitle { canvas: cid(), id: nid(1), title: "Renamed".into() }, Change::RemoveNode { canvas: cid(), id: nid(2) }]);
     let update = older.publish(&here).unwrap().unwrap();
     newer.receive(&update).unwrap();
     let card_1 = text_at(&newer, NODES, &at(&nid(1))).unwrap();

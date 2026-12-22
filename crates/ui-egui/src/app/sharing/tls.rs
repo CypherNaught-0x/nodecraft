@@ -19,21 +19,22 @@ pub(super) trait Secure: Read + Write + Send {}
 impl<T: Read + Write + Send> Secure for T {}
 
 /// Said for every handshake that fails: the platforms' own words differ, and may name the host.
-const REFUSED: &str = "a secure connection to the relay can't be set up; its certificate may be out of date, for another address, or not trusted by this computer";
+const REFUSED: &str =
+    "a secure connection to the relay can't be set up; its certificate may be out of date, for another address, or not trusted by this computer";
 const NO_TLS: &str = "this computer's secure connections can't be used";
 
 /// Shakes hands over `tcp`, under its timeouts, with the relay at `host`.
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) fn secure(host: &str, tcp: TcpStream, trust: &Trust) -> Result<Box<dyn Secure>, String> {
-    let mut builder = native_tls::TlsConnector::builder();
-    match trust {
-        Trust::System => {}
+    let connector = match trust {
+        Trust::System => native_tls::TlsConnector::new(),
         #[cfg(test)]
         Trust::Only(ca) => {
-            builder.disable_built_in_roots(true).add_root_certificate(native_tls::Certificate::from_pem(ca).map_err(|e| e.to_string())?);
+            let ca = native_tls::Certificate::from_pem(ca).map_err(|e| e.to_string())?;
+            native_tls::TlsConnector::builder().disable_built_in_roots(true).add_root_certificate(ca).build()
         }
     }
-    let connector = builder.build().map_err(|_| NO_TLS.to_owned())?;
+    .map_err(|_| NO_TLS.to_owned())?;
     match connector.connect(host, tcp) {
         Ok(stream) => Ok(Box::new(stream)),
         Err(native_tls::HandshakeError::Failure(_)) => Err(REFUSED.into()),

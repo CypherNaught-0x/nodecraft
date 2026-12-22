@@ -324,9 +324,19 @@ fn connect(relay: &str, trust: &Trust) -> Result<Socket, String> {
     let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
     let addresses = (host.as_str(), port).to_socket_addrs().map_err(|_| "the relay's host can't be found".to_string())?;
     let mut last = "the relay's host has no address".to_string();
+    // Why the relay turned this down says more than that another of its addresses isn't there.
+    let mut answered = false;
     for address in addresses {
-        let opened = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).map_err(|e| io_said(&e)).and_then(|tcp| open_stream(&host, tcp, secure, trust));
-        match opened {
+        let tcp = match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
+            Ok(tcp) => tcp,
+            Err(_) if answered => continue,
+            Err(e) => {
+                last = io_said(&e);
+                continue;
+            }
+        };
+        answered = true;
+        match open_stream(&host, tcp, secure, trust) {
             Ok(stream) => match tungstenite::client::client_with_config(request.clone(), stream, Some(config())) {
                 Ok((socket, _)) => {
                     socket.get_ref().tcp.set_read_timeout(Some(POLL)).map_err(|e| io_said(&e))?;
@@ -567,12 +577,46 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
         std::fs::write(at("leaf.ext"), "basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n").unwrap();
+        // Its own settings, as not every machine with an `openssl` has the file it looks for.
+        std::fs::write(at("req.cnf"), "[req]\ndistinguished_name=name\n[name]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n")
+            .unwrap();
         let openssl = |args: &[&str]| std::process::Command::new("openssl").args(args).output();
         let steps: [&[&str]; 3] = [
-            &["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=NodeCraft test CA", "-keyout", &at("ca.key"), "-out", &at("ca.pem")],
-            &["req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-keyout", &at("key.pem"), "-out", &at("leaf.csr")],
             &[
-                "x509", "-req", "-in", &at("leaf.csr"), "-CA", &at("ca.pem"), "-CAkey", &at("ca.key"), "-CAcreateserial", "-days", "1", "-extfile", &at("leaf.ext"), "-out",
+                "req",
+                "-x509",
+                "-config",
+                &at("req.cnf"),
+                "-extensions",
+                "ca",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=NodeCraft test CA",
+                "-keyout",
+                &at("ca.key"),
+                "-out",
+                &at("ca.pem"),
+            ],
+            &["req", "-config", &at("req.cnf"), "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-keyout", &at("key.pem"), "-out", &at("leaf.csr")],
+            &[
+                "x509",
+                "-req",
+                "-in",
+                &at("leaf.csr"),
+                "-CA",
+                &at("ca.pem"),
+                "-CAkey",
+                &at("ca.key"),
+                "-CAcreateserial",
+                "-days",
+                "1",
+                "-extfile",
+                &at("leaf.ext"),
+                "-out",
                 &at("cert.pem"),
             ],
         ];

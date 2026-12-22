@@ -218,7 +218,15 @@ mod tests {
 
     #[test]
     fn a_plain_relay_beyond_the_local_network_is_in_the_open() {
-        for relay in ["ws://relay.example:7070", "ws://8.8.8.8/", "ws://172.32.0.1", "ws://[2001:db8::1]:7070/", "ws://127.example.com", "ws://10.example", "ws://localhost.example"] {
+        for relay in [
+            "ws://relay.example:7070",
+            "ws://8.8.8.8/",
+            "ws://172.32.0.1",
+            "ws://[2001:db8::1]:7070/",
+            "ws://127.example.com",
+            "ws://10.example",
+            "ws://localhost.example",
+        ] {
             assert!(sent_in_the_open(relay), "{relay}");
         }
         for relay in [

@@ -1370,7 +1370,7 @@ fn written_by_newer(net: &mut Net, from: Peer, edit: impl FnOnce(&mut yrs::Trans
     let before = doc.transact().state_vector();
     edit(&mut doc.transact_mut());
     let update = doc.transact().encode_diff_v1(&before);
-    let outs = net.room.handle(from, Frame::Update(update));
+    let outs = net.room.handle(from, Frame::Update(update.clone()));
     net.queue.extend(outs);
     net.settle();
 }
@@ -1411,5 +1411,8 @@ fn a_newer_version_in_the_room_is_said_and_a_newer_format_is_only_read() {
         assert!(net.session(id).dispatch("node.add", &add_card).is_err(), "{id} would damage it");
     }
     net.settle();
-    assert_eq!(net.session(1).document(), &net.person(2).session.as_ref().unwrap().document().clone());
+    let theirs = net.session(2).document().clone();
+    assert_eq!(net.session(1).document(), &theirs);
 }
+    // The relay sends nobody their own; here that one has it from the newer version beside it.
+    net.queue.push(Out::Send(from, Frame::Update(update)));

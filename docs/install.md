@@ -99,10 +99,14 @@ Encrypt) and it serves `wss://` too, on the next port or `--tls-listen`:
 nodecraft-cli relay --listen 0.0.0.0:7342 --tls-cert fullchain.pem --tls-key privkey.pem
 ```
 
-Browsers then use `wss://<host>:7343/`, and desktop peers keep `ws://<host>:7342/`, which the
-desktop client uses; both reach the same rooms. A link shared from the desktop app names its
-`ws://` address: for a browser on an HTTPS page, change its start to `wss://<host>:7343/` and keep
-the `#room=` or `#link=` part. A TLS proxy in front of the relay works as well.
+Browsers and the desktop app then use `wss://<host>:7343/`; `ws://<host>:7342/` reaches the same
+rooms without encryption. A link names the address it was shared through: for a browser on an
+HTTPS page, change a `ws://` link's start to `wss://<host>:7343/` and keep the `#room=` or `#link=`
+part. A TLS proxy in front of the relay works as well.
+
+The desktop app takes an address without its start as `wss://`, or as `ws://` when it is this
+machine or the local network, and warns when a project goes over `ws://` anywhere else. The
+relay's certificate must be one the computer trusts.
 
 A relay keeps its rooms only in memory unless you start it with a store folder:
 `nodecraft-cli relay --store <folder>` keeps each room, its share links and its media there, so
@@ -131,7 +135,7 @@ nodecraft-cli relay --listen 0.0.0.0:7342 --access-token-file relay-token
 
 They enter it once under **Share › Access token**; NodeCraft keeps it in the keychain, for that
 relay. People who join a project need no token. Over plain `ws://` the token travels unencrypted,
-as the project itself does. NodeCraft 0.6.0 and older can join projects on such a relay but can't
+as the project itself does: give people the `wss://` address. NodeCraft 0.6.0 and older can join projects on such a relay but can't
 share one.
 
 `--room-max-mib <n>` bounds how large one project's document, and its media, may each grow (at
