@@ -65,14 +65,15 @@ const READING: Duration = Duration::from_secs(15);
 /// How long an encoder may get nowhere before it is stopped: long enough for a slow machine to
 /// work through a heavy stretch, short enough that a stuck one doesn't hold the queue.
 const STALLED: Duration = Duration::from_secs(300);
-/// The one fixed VP9 encoding every output uses.
+/// The one VP9 encoding every output uses; [`compose::encoding`] sets the threads, the columns
+/// and the quality.
 const VP9: &[&str] = &[
     "-c:v",
     "libvpx-vp9",
     "-threads:v",
     "2",
     "-row-mt",
-    "0",
+    "1",
     "-tile-columns",
     "0",
     "-tile-rows",
@@ -1328,7 +1329,7 @@ impl Context {
             "scale=iw:ih:flags=bilinear:in_range=pc:out_range=pc:out_color_matrix=bt709,format=yuv444p,colorspace=iall=bt709:itrc=srgb:irange=pc:all=bt709:range=tv:format=yuv420p:fast=0:dither=none",
         ]);
         args.extend(process::args(REPORT));
-        args.extend(process::args(&compose::encoding(spec.quality)));
+        args.extend(process::args(&compose::encoding(spec.quality, spec.width)));
         args.extend(process::args(&["-fps_mode", "passthrough", "-frames:v", &spec.count.to_string()]));
         args.extend(process::args(TAGS));
         args.extend(process::args(&["-fs", &quota.to_string()]));

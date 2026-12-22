@@ -230,7 +230,7 @@ impl Context {
         args.push(self.compose_name(script)?);
         args.extend(process::args(REPORT));
         args.extend(process::args(&["-map", "[vout]", "-map", "[aout]", "-sn", "-dn"]));
-        args.extend(process::args(&encoding(spec.quality)));
+        args.extend(process::args(&encoding(spec.quality, spec.frame.width)));
         args.extend(process::args(&["-fps_mode", "passthrough", "-c:a", "libopus", "-b:a", "128000", "-ar", "48000", "-ac", "2"]));
         args.extend(process::args(TAGS));
         args.extend(process::args(&["-fs", &self.config.limits.output.to_string()]));
@@ -253,15 +253,32 @@ fn script_option(mut probe: impl FnMut(&'static str) -> Result<()>) -> Result<&'
     Err(VideoError::Unsupported)
 }
 
-/// The VP9 encoding every output uses, at `quality`.
-pub(super) fn encoding(quality: timeline::Quality) -> Vec<&'static str> {
+/// The VP9 encoding every output uses, at `quality`, for a picture `width` across.
+pub(super) fn encoding(quality: timeline::Quality, width: u32) -> Vec<&'static str> {
+    encoding_on(quality, width, std::thread::available_parallelism().map_or(2, std::num::NonZero::get))
+}
+
+/// [`encoding`] on a machine with `cores`. Rows are encoded side by side; a picture over 1080p is
+/// also cut into columns, as rows alone don't keep the threads busy there. The threads only change
+/// how long it takes: with rows side by side the picture comes out the same with any number, so a
+/// render doesn't depend on the machine. More than eight don't make it faster.
+fn encoding_on(quality: timeline::Quality, width: u32, cores: usize) -> Vec<&'static str> {
     let (crf, bits) = quality.vp9();
+    let threads = match cores {
+        0..=3 => "2",
+        4..=5 => "4",
+        6..=7 => "6",
+        _ => "8",
+    };
+    let columns = if width >= 2560 { "2" } else { "0" };
     let mut name = "";
     VP9.iter()
         .map(|arg| {
             let value = match name {
                 "-crf" => crf,
                 "-b:v" => bits,
+                "-threads:v" => threads,
+                "-tile-columns" => columns,
                 _ => *arg,
             };
             name = arg;

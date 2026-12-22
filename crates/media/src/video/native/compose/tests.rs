@@ -86,6 +86,19 @@ fn a_render_may_take_longer_the_more_pixels_it_has() {
     assert_eq!(render_budget(0, 0, (0, 0), 0), Duration::from_secs(120));
 }
 
+#[test]
+fn an_encoder_gets_the_threads_the_machine_has_and_columns_only_when_wide() {
+    let value = |args: &[&str], name: &str| args.iter().position(|a| *a == name).and_then(|at| args.get(at + 1)).map(|v| (*v).to_owned()).unwrap();
+    for (cores, threads) in [(0, "2"), (1, "2"), (4, "4"), (6, "6"), (8, "8"), (128, "8")] {
+        let args = encoding_on(timeline::Quality::default(), 1920, cores);
+        assert_eq!(value(&args, "-threads:v"), threads, "{cores} cores");
+        assert_eq!(value(&args, "-row-mt"), "1");
+    }
+    for (width, columns) in [(16, "0"), (1920, "0"), (2560, "2"), (4096, "2")] {
+        assert_eq!(value(&encoding_on(timeline::Quality::default(), width, 8), "-tile-columns"), columns, "{width} wide");
+    }
+}
+
 fn sources(ctx: &mut Context) -> (VideoAsset, AudioAsset, StillAsset) {
     let (pin, _) = ctx.record(1).unwrap();
     let video = VideoAsset {

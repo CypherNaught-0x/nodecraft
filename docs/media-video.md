@@ -85,6 +85,10 @@ and packet owners also retain it through acknowledgement. Alpha is composited ag
 background in linear sRGB before converting to opaque BT709 VP9; transparency is not discarded
 silently or falsely preserved by yuv420p.
 
+The encoder uses the machine's cores, from two to eight threads, with rows encoded side by side and
+four columns from 2560 pixels wide. The number of threads changes how long a render takes, not the
+picture.
+
 There is one POST-free encode process, not one process per frame. Completion requires successful
 write/exit, strict final size and a probe verifying the actual decoded frame count and geometry.
 A partial valid file, a quota-truncated file or exit zero alone is not success. Results retain
