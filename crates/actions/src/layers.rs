@@ -17,9 +17,11 @@ use vello_cpu::{Level, Pixmap, RenderContext, RenderSettings, Resources, color};
 
 pub mod caption;
 mod fonts;
+mod shaping;
 mod text;
-pub use fonts::{BUILTIN_FONT, FontInfo, Fonts, MAX_FONT_BYTES, MAX_FONTS, font_info, same_name};
-pub use text::text_size;
+pub use fonts::{BUILTIN_FONT, FallbackFont, FallbackFonts, FontInfo, Fonts, MAX_FONT_BYTES, MAX_FONTS, font_characters, font_draws, font_info, same_name};
+pub use shaping::{TextReport, blank as needs_no_glyph, script_tag};
+pub use text::{string_report, text_report, text_size};
 
 /// Most layers one node holds.
 pub const MAX_LAYERS: usize = 64;
@@ -156,6 +158,30 @@ fn is_one(v: &f64) -> bool {
 }
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
+}
+
+/// Most characters a message names.
+const NAMED: usize = 5;
+
+/// `characters` as a message names them: “é” (U+00E9), so one the app's own font lacks can still
+/// be told apart, with the rest counted.
+pub fn quoted(characters: &[String]) -> String {
+    let named: Vec<String> = characters
+        .iter()
+        .take(NAMED)
+        .map(|c| {
+            let codes: Vec<String> = c.chars().take(4).map(|c| format!("U+{:04X}", u32::from(c))).collect();
+            format!("“{c}” ({})", codes.join(" "))
+        })
+        .collect();
+    let more = characters.len().saturating_sub(NAMED);
+    if more > 0 {
+        return format!("{} or {more} more", named.join(", "));
+    }
+    match named.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => named.join(", "),
+    }
 }
 
 fn bad(what: &'static str) -> ImageError {

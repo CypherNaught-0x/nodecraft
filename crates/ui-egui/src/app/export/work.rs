@@ -1,5 +1,5 @@
 //! One background file at a time, including numbered Export All continuations.
-use super::{MAX_NUMBERS, NodeCraftApp, empty_boxes, font_notice, numbered};
+use super::{MAX_NUMBERS, NodeCraftApp, empty_boxes, font_notice, gap_notice, numbered};
 use crate::app::notices::NoticeKind;
 use nodecraft_engine::export_job::{ExportPhase, ExportResult, ExportWatch};
 use nodecraft_types::ProjectId;
@@ -30,10 +30,11 @@ pub(super) struct Work {
     failed: Option<String>,
     single_name: String,
     cancel_requested: bool,
-    /// Sources drawn as empty boxes, and text layers drawn with another font, in the files
-    /// written (`deck.export`).
+    /// Sources drawn as empty boxes, text layers drawn with another font, and those with
+    /// characters no font has, in the files written (`deck.export`).
     boxes: usize,
     fonts: usize,
+    gaps: usize,
 }
 pub(super) fn short_name(path: &std::path::Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().chars().take(80).collect()).unwrap_or_default()
@@ -54,6 +55,7 @@ impl Work {
             cancel_requested: false,
             boxes: 0,
             fonts: 0,
+            gaps: 0,
         }
     }
     pub(super) fn folder(app: &NodeCraftApp, command: &'static str, files: Vec<(Json, String)>, folder: PathBuf) -> Self {
@@ -71,6 +73,7 @@ impl Work {
             cancel_requested: false,
             boxes: 0,
             fonts: 0,
+            gaps: 0,
         }
     }
     fn failed(&mut self, name: &str, message: String) {
@@ -104,6 +107,7 @@ impl Work {
                 let listed = |field: &str| details.get(field).and_then(Json::as_array).map_or(0, Vec::len);
                 self.boxes = self.boxes.saturating_add(listed("missing"));
                 self.fonts = self.fonts.saturating_add(listed("font_fallbacks"));
+                self.gaps = self.gaps.saturating_add(listed("missing_characters"));
             }
             Some(ExportResult::Cancelled) => self.cancel(),
             _ if self.cancel_requested => {}
@@ -138,7 +142,7 @@ impl Work {
             None if self.folder.is_none() => format!("Exported {}.", self.single_name),
             None => format!("Exported {} files.", self.written),
         };
-        format!("{text}{}{}", empty_boxes(self.boxes), font_notice(self.fonts))
+        format!("{text}{}{}{}", empty_boxes(self.boxes), font_notice(self.fonts), gap_notice(self.gaps))
     }
 }
 impl NodeCraftApp {
@@ -335,6 +339,7 @@ mod tests {
             cancel_requested: false,
             boxes: 0,
             fonts: 0,
+            gaps: 0,
         };
         work.cancel();
         assert!(work.settle_outcome(

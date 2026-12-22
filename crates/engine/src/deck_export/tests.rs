@@ -213,6 +213,20 @@ fn deck693_export_draws_imported_outlines_in_png_and_pdf_and_undo_restores_fallb
 }
 
 #[test]
+fn an_export_names_the_characters_it_left_out() {
+    let mut s = session();
+    let dir = tempfile::tempdir().unwrap();
+    let export = |s: &mut Session, text: &str, name: &str| {
+        s.dispatch("deck.layer_update", &json!({"canvas": CANVAS, "id": DECK, "slide": "one", "layer": "title", "set": {"content": {"text": text}}})).unwrap();
+        s.dispatch("deck.export", &params(&dir.path().join(name), json!({"format": "png", "slide": "one"}))).unwrap()
+    };
+    let out = export(&mut s, "Hi \u{3053}\u{3093}\u{3053}", "gaps.png");
+    assert_eq!(out["missing_characters"], json!([{"slide": "one", "layer": "title", "characters": ["\u{3053}", "\u{3093}"]}]));
+    let out = export(&mut s, "Hi \u{416}\u{e9}", "whole.png");
+    assert!(out.get("missing_characters").is_none(), "{out}");
+}
+
+#[test]
 fn deck693_export_reports_each_visible_font_fallback_separately_from_missing_images() {
     let mut s = session();
     request_lito(&mut s);

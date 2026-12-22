@@ -1,9 +1,10 @@
-//! Text layers: shaped with `harfrust`, outlined with `skrifa`, laid out in the layer's own box.
-//! Lines break only at newlines; each line is aligned within the box's width, and the first
-//! line's top sits at the box's top.
+//! Text layers: laid out by `shaping`, outlined with `skrifa`, in the layer's own box. Lines
+//! break only at newlines; each line is aligned within the box's width, and the first line's top
+//! sits at the box's top.
 use super::{
     Align, Content, Layer, bad,
     fonts::{Fonts, guarded},
+    shaping::{Setting, TextReport, lay_out, report},
 };
 use crate::image::ImageError;
 use skrifa::MetadataProvider;
@@ -45,76 +46,34 @@ impl OutlinePen for Pen<'_> {
     }
 }
 
-struct Style<'a> {
-    text: &'a str,
-    font: &'a str,
-    size: f64,
-    line_spacing: f64,
-    tracking: f64,
-    align: Align,
-}
-
-fn style(layer: &Layer) -> Result<Style<'_>, ImageError> {
+fn setting(layer: &Layer) -> Result<(Setting<'_>, Align), ImageError> {
     match &layer.content {
         Content::Text { text, font, size, line_spacing, tracking, align, .. } => {
-            Ok(Style { text, font, size: *size, line_spacing: *line_spacing, tracking: *tracking, align: *align })
+            Ok((Setting { text, font, size: *size, line_spacing: *line_spacing, tracking: *tracking }, *align))
         }
         _ => Err(bad("text layer")),
     }
 }
 
-struct Glyph {
-    id: u32,
-    x: f64,
-    y: f64,
-}
-
-struct Line {
-    glyphs: Vec<Glyph>,
-    width: f64,
-}
-
-struct Laid {
-    lines: Vec<Line>,
-    ascent: f64,
-    line_height: f64,
-}
-
-fn lay_out<'f>(style: &Style<'_>, fonts: &Fonts<'f>) -> Result<(skrifa::FontRef<'f>, Laid), ImageError> {
-    let font = fonts.resolve(style.font)?;
-    let size = style.size as f32;
-    let metrics = font.metrics(Size::new(size), LocationRef::default());
-    let units = f64::from(metrics.units_per_em.max(1));
-    let px = style.size / units;
-    let ascent = f64::from(metrics.ascent);
-    let natural = f64::from(metrics.ascent - metrics.descent + metrics.leading);
-    let line_height = natural * style.line_spacing;
-    let shaper_data = harfrust::ShaperData::new(&font);
-    let shaper = shaper_data.shaper(&font).instance(None).build();
-    let mut lines = Vec::new();
-    for text in style.text.split('\n') {
-        let mut buffer = harfrust::UnicodeBuffer::new();
-        buffer.push_str(text.trim_end_matches('\r'));
-        buffer.guess_segment_properties();
-        let shaped = shaper.shape(buffer, harfrust::ShapeOptions::new());
-        let mut glyphs = Vec::new();
-        let mut pen = 0.0;
-        for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-            glyphs.push(Glyph { id: info.glyph_id, x: pen + f64::from(pos.x_offset) * px, y: f64::from(pos.y_offset) * px });
-            pen += f64::from(pos.x_advance) * px + style.tracking * style.size;
-        }
-        // Tracking adds space between characters, not after the last one.
-        let width = if glyphs.is_empty() { 0.0 } else { (pen - style.tracking * style.size).max(0.0) };
-        lines.push(Line { glyphs, width });
+/// What a text layer needs beyond its own font and Lato: the characters no font here has, and
+/// the fonts found for the rest. Empty for a layer that isn't text.
+pub fn text_report(layer: &Layer, fonts: &Fonts<'_>) -> Result<TextReport, ImageError> {
+    match &layer.content {
+        Content::Text { text, font, .. } => string_report(text, font, fonts),
+        _ => Ok(TextReport::default()),
     }
-    Ok((font, Laid { lines, ascent, line_height }))
+}
+
+/// [`text_report`] for `text` in the font named `font`.
+pub fn string_report(text: &str, font: &str, fonts: &Fonts<'_>) -> Result<TextReport, ImageError> {
+    guarded(|| report(text, font, fonts))
 }
 
 /// The box a text layer's text needs, drawn with its font from `fonts`: its widest line, and its
 /// lines' height.
 pub fn text_size(layer: &Layer, fonts: &Fonts<'_>) -> Result<(f64, f64), ImageError> {
-    let style = style(layer)?;
-    let (_, laid) = guarded(|| lay_out(&style, fonts))?;
+    let (setting, _) = setting(layer)?;
+    let laid = guarded(|| lay_out(&setting, fonts))?;
     let width = laid.lines.iter().map(|l| l.width).fold(0.0, f64::max);
     let count = laid.lines.len().max(1) as f64;
     Ok((width.ceil().max(1.0), (laid.line_height * count).ceil().max(1.0)))
@@ -122,24 +81,25 @@ pub fn text_size(layer: &Layer, fonts: &Fonts<'_>) -> Result<(f64, f64), ImageEr
 
 /// A text layer's glyph outlines, in its own box.
 pub(super) fn outline(layer: &Layer, fonts: &Fonts<'_>) -> Result<BezPath, ImageError> {
-    let style = style(layer)?;
-    guarded(|| draw(layer, &style, fonts))
+    let (setting, align) = setting(layer)?;
+    guarded(|| draw(layer, &setting, align, fonts))
 }
 
-fn draw(layer: &Layer, style: &Style<'_>, fonts: &Fonts<'_>) -> Result<BezPath, ImageError> {
-    let (font, laid) = lay_out(style, fonts)?;
-    let outlines = font.outline_glyphs();
-    let settings = || DrawSettings::unhinted(Size::new(style.size as f32), LocationRef::default());
+fn draw(layer: &Layer, setting: &Setting<'_>, align: Align, fonts: &Fonts<'_>) -> Result<BezPath, ImageError> {
+    let laid = lay_out(setting, fonts)?;
+    let outlines: Vec<_> = laid.faces().into_iter().map(|face| face.map(|font| font.outline_glyphs())).collect();
+    let settings = || DrawSettings::unhinted(Size::new(setting.size as f32), LocationRef::default());
     let mut path = BezPath::new();
     for (row, line) in laid.lines.iter().enumerate() {
-        let left = match style.align {
+        let left = match align {
             Align::Left => 0.0,
             Align::Center => (layer.width - line.width) / 2.0,
             Align::Right => layer.width - line.width,
         };
         let baseline = laid.ascent + laid.line_height * row as f64;
-        for glyph in &line.glyphs {
-            let Some(outline) = outlines.get(skrifa::GlyphId::new(glyph.id)) else { continue };
+        // Glyph 0 is a font's box for a character it lacks, which is never drawn.
+        for glyph in line.glyphs.iter().filter(|glyph| glyph.id != 0) {
+            let Some(outline) = outlines.get(glyph.face).and_then(Option::as_ref).and_then(|o| o.get(skrifa::GlyphId::new(glyph.id))) else { continue };
             let mut pen = Pen { path: &mut path, x: left + glyph.x, y: baseline - glyph.y };
             // A glyph that won't draw is left out rather than failing the whole layer.
             let _ = outline.draw(settings(), &mut pen);

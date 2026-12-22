@@ -39,9 +39,10 @@ pub struct SlidesExport {
 }
 
 impl SlidesExport {
-    /// The export's result once `bytes` are written; `unreadable` are the image sources drawing
-    /// found it couldn't use.
-    pub(crate) fn result(&self, bytes: u64, unreadable: &[(String, String)], font_fallbacks: &[(String, String, String)]) -> Json {
+    /// The export's result once `bytes` are written, with what drawing the slides found.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn result(&self, bytes: u64, drawn: &Rendered) -> Json {
+        let Rendered { unreadable, font_fallbacks, missing_characters, .. } = drawn;
         let missing: Vec<Json> = self.missing.iter().chain(unreadable).map(|(slide, layer)| json!({"slide": slide, "layer": layer})).collect();
         let mut result = json!({"bytes": bytes, "slides": self.slides.len(), "missing": missing});
         if !font_fallbacks.is_empty()
@@ -57,6 +58,12 @@ impl SlidesExport {
                 ),
             );
         }
+        if !missing_characters.is_empty()
+            && let Some(result) = result.as_object_mut()
+        {
+            let entries = missing_characters.iter().map(|(slide, layer, characters)| json!({"slide": slide, "layer": layer, "characters": characters}));
+            result.insert("missing_characters".into(), entries.collect());
+        }
         result
     }
 }
@@ -68,6 +75,8 @@ pub(crate) struct Rendered {
     pub bytes: Vec<u8>,
     pub unreadable: Vec<(String, String)>,
     pub font_fallbacks: Vec<(String, String, String)>,
+    /// The characters no font here has, drawn as spaces, by slide and text layer.
+    pub missing_characters: Vec<(String, String, Vec<String>)>,
 }
 
 #[derive(Deserialize)]
@@ -137,7 +146,7 @@ pub(crate) fn render(
     step: &dyn Fn(usize) -> Result<(), Error>,
 ) -> Result<Rendered, Error> {
     use nodecraft_actions::image::ImageLimits;
-    use nodecraft_actions::layers::{Content, Fonts, font_info};
+    use nodecraft_actions::layers::{Content, Fonts, font_info, text_report};
     let limits = ImageLimits::default();
     // Use the editor's validation and bounds before retaining font payloads for the export.
     let payloads: Vec<_> = what
@@ -150,7 +159,8 @@ pub(crate) fn render(
             Some((name, bytes))
         })
         .collect();
-    let mut fonts = Fonts::default();
+    // This computer's fonts draw what these and Lato lack.
+    let mut fonts = Fonts::default().with_fallback(crate::text_fonts::fallback());
     for (name, bytes) in &payloads {
         let _ = fonts.add(name, bytes);
     }
@@ -158,15 +168,22 @@ pub(crate) fn render(
     let mut pages = Vec::new();
     let mut unreadable = Vec::new();
     let mut font_fallbacks = Vec::new();
+    let mut missing_characters = Vec::new();
     for (at, (slide, drawn)) in what.slides.iter().enumerate() {
         step(at)?;
         for layer in &drawn.layers {
             if layer.visible
                 && layer.opacity > 0.0
                 && let Content::Text { font, .. } = &layer.content
-                && !fonts.has(font)
             {
-                font_fallbacks.push((slide.clone(), layer.id.clone(), font.clone()));
+                if !fonts.has(font) {
+                    font_fallbacks.push((slide.clone(), layer.id.clone(), font.clone()));
+                }
+                // A font too damaged to look through fails the drawing below, which says so.
+                let missing = text_report(layer, &fonts).map(|report| report.missing).unwrap_or_default();
+                if !missing.is_empty() {
+                    missing_characters.push((slide.clone(), layer.id.clone(), missing));
+                }
             }
         }
         let (raster, boxed) = draw(assets, what.frame, drawn, &fonts, limits, cancel)?;
@@ -183,7 +200,7 @@ pub(crate) fn render(
     if bytes.len() > MAX_EXPORT_BYTES {
         return Err(too_large());
     }
-    Ok(Rendered { bytes, unreadable, font_fallbacks })
+    Ok(Rendered { bytes, unreadable, font_fallbacks, missing_characters })
 }
 
 /// One slide drawn at its frame size, and the image layers it drew as empty boxes because their
@@ -286,7 +303,7 @@ pub fn specs() -> Vec<CommandSpec> {
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: schema,
-        params_doc: "{canvas, id: Deck NodeId, format: \"png\" | \"pdf\", slide?: slide id (required for png), path: absolute file path, overwrite?: bool (default false), background?: bool (default false)} -> {bytes, slides, missing: [{slide, layer}], font_fallbacks?: [{slide, layer, font, resolved: \"lato\"}]} or {pending: id}; draws slides at the deck's size, as the presenter shows them, and writes one slide as a PNG, or the named slide or every slide as the pages of one PDF. A source layer whose node shows nothing, or whose image is missing, damaged or too large, draws as an empty box and is listed in missing. Imported deck fonts draw as in the presenter; missing or unreadable fonts use Lato and each visible affected text layer is listed in font_fallbacks. Refuses a file that's already there unless `overwrite`, a missing folder, a full disk, and a PDF over 1 GiB of pixels, leaving nothing half written. background:true needs an export runner and draws on the export worker: export.status then counts the slides drawn and ends with {state: exported} and the same fields, and export.cancel stops it between slides. Desktop only.",
+        params_doc: "{canvas, id: Deck NodeId, format: \"png\" | \"pdf\", slide?: slide id (required for png), path: absolute file path, overwrite?: bool (default false), background?: bool (default false)} -> {bytes, slides, missing: [{slide, layer}], font_fallbacks?: [{slide, layer, font, resolved: \"lato\"}], missing_characters?: [{slide, layer, characters: [text]}]} or {pending: id}; draws slides at the deck's size, as the presenter shows them, and writes one slide as a PNG, or the named slide or every slide as the pages of one PDF. A source layer whose node shows nothing, or whose image is missing, damaged or too large, draws as an empty box and is listed in missing. Imported deck fonts draw as in the presenter; missing or unreadable fonts use Lato and each visible affected text layer is listed in font_fallbacks. Characters a layer's font and Lato lack draw with one of this computer's fonts; those no font here has are left as spaces and listed in missing_characters. Refuses a file that's already there unless `overwrite`, a missing folder, a full disk, and a PDF over 1 GiB of pixels, leaving nothing half written. background:true needs an export runner and draws on the export worker: export.status then counts the slides drawn and ends with {state: exported} and the same fields, and export.cancel stops it between slides. Desktop only.",
         enabled,
         run: export,
     }]

@@ -41,6 +41,9 @@ fn settings_are_read_and_checked_before_any_video_is_imported() {
     assert_eq!(job(WATERMARK, &image, 2), Ok(Job::Watermark { mark: Mark::Image { width: 125 }, spot: (1, 0), margin: 40, opacity: 700 }));
     assert!(job(WATERMARK, &image, 1).unwrap_err().contains("mark input"));
     assert!(job(WATERMARK, &planned(WATERMARK, &[("mark_text", text("  "))]), 1).unwrap_err().contains("text"));
+    // Named before the video is read, rather than drawn as a box over every frame.
+    let refused = job(WATERMARK, &planned(WATERMARK, &[("mark_text", text("\u{a9} \u{3053}"))]), 1).unwrap_err();
+    assert!(refused.contains("\u{3053}") && refused.contains("U+3053") && !refused.contains("\u{a9}"), "{refused}");
     assert_eq!(job(DUPLICATE, &planned(DUPLICATE, &[]), 1), Ok(Job::Duplicate(2)));
     for id in [GRADE, FILTER, KEY, WATERMARK, DUPLICATE] {
         assert!(job(id, &planned(id, &[]), 0).unwrap_err().contains("connect a video"), "{id}");

@@ -4,6 +4,7 @@
 //! (but Duplicate): browsers have no video service.
 use super::video::thousandths;
 use super::{LocalActions, number, word};
+use nodecraft_actions::layers::{BUILTIN_FONT, caption};
 use nodecraft_exec::run::Watch;
 use nodecraft_nodes::video_look::{DUPLICATE, FILTER, GRADE, KEY, MAX_COPIES, WATERMARK};
 use nodecraft_types::{ParamValues, Value};
@@ -119,9 +120,12 @@ fn job(action: &str, params: &ParamValues, inputs: usize) -> Result<Job, String>
                     if text.is_empty() {
                         return Err("type the watermark's text first".into());
                     }
-                    if text.len() > nodecraft_actions::layers::caption::MAX_CAPTION_TEXT {
+                    if text.len() > caption::MAX_CAPTION_TEXT {
                         return Err("the watermark's text is too long".into());
                     }
+                    // Before the video is read or rendered, which can take minutes.
+                    caption::check(text, BUILTIN_FONT, &super::layers::drawable(&[]))
+                        .map_err(|e| format!("the watermark can't be drawn: {e}; change the text, or use a picture as the watermark"))?;
                     Mark::Text { text: text.to_owned(), size: per_mille(params, "text_size", 1.0, 30.0)?, color: rgba(params, "text_color")? }
                 }
                 "image" => {
@@ -300,8 +304,9 @@ mod native {
                                 color: [r, g, b, alpha],
                                 stroke: None,
                             };
-                            let drawn = draw::caption(&style, size.0, size.1, nodecraft_actions::image::ImageLimits::default())
-                                .map_err(|e| format!("the watermark can't be drawn: {e}"))?;
+                            let drawn =
+                                draw::caption(&style, &super::super::layers::drawable(&[]), size.0, size.1, nodecraft_actions::image::ImageLimits::default())
+                                    .map_err(|e| format!("the watermark can't be drawn: {e}"))?;
                             if let Some(drawn) = drawn {
                                 let shape = (drawn.raster.width(), drawn.raster.height());
                                 let (x, y) = (corner(spot.0, shape.0, size.0, margin), corner(spot.1, shape.1, size.1, margin));

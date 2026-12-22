@@ -263,6 +263,15 @@ fn font_notice(count: usize) -> String {
     }
 }
 
+/// What a notice adds for text layers with characters no font here has.
+fn gap_notice(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => " 1 text layer has characters no font here has; they are left out.".into(),
+        n => format!(" {n} text layers have characters no font here has; they are left out."),
+    }
+}
+
 /// What a notice adds for sources drawn as empty boxes.
 fn empty_boxes(count: usize) -> String {
     match count {

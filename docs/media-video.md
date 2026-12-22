@@ -248,7 +248,7 @@ and such a kind is offered in Turn into only when its required ports' media are 
 | `video.grade` Grade video | a video | Brightness (-1 to 1), contrast and saturation (0 to 3) and gamma (0.1 to 4). |
 | `video.filter` Video effect | a video | Black and white, sepia, negative, blur (up to 50 px), sharpen or vignette. |
 | `video.key` Key out a colour | a video, and a picture behind | Takes a colour out (similarity and edge softness) and shows the picture, fitted, behind it, or a plain colour when none is connected. |
-| `video.watermark` Watermark video | a video, and a picture | Text (drawn with the caption renderer, its size a share of the height) or the connected picture (its width a share of the video's) at a corner, an edge or the centre, a margin in, at an opacity, for the whole video. |
+| `video.watermark` Watermark video | a video, and a picture | Text (drawn with the caption renderer, its size a share of the height; characters no font here has are refused before anything renders) or the connected picture (its width a share of the video's) at a corner, an edge or the centre, a margin in, at an opacity, for the whole video. |
 | `video.duplicate` Duplicate video | a video | The same video 2 to 16 times as a list, for branching; nothing is rendered, so it runs anywhere. |
 
 ### Split and extract sound

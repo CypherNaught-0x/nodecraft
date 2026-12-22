@@ -25,9 +25,19 @@ pub(crate) fn sources(params: &ParamValues) -> Vec<String> {
     }
 }
 
+/// The fonts `held` draws with, and this computer's for what they and Lato lack.
+pub(super) fn drawable(held: &[(String, Vec<u8>)]) -> layers::Fonts<'_> {
+    let mut fonts = layers::Fonts::default().with_fallback(crate::text_fonts::fallback());
+    for (name, bytes) in held {
+        // A font that can't be read draws as Lato, as a missing one does.
+        let _ = fonts.add(name, bytes);
+    }
+    fonts
+}
+
 impl LocalActions {
     /// The bytes of each font the node holds, by name; a font that can't be read is left out.
-    fn fonts(&self, params: &ParamValues) -> Vec<(String, Vec<u8>)> {
+    pub(super) fn fonts(&self, params: &ParamValues) -> Vec<(String, Vec<u8>)> {
         let Some(Value::List(fonts)) = params.get(nodecraft_nodes::layers::FONTS_PARAM) else { return Vec::new() };
         fonts
             .iter()
@@ -82,11 +92,7 @@ impl LocalActions {
             });
         }
         let bytes = self.fonts(params);
-        let mut fonts = layers::Fonts::default();
-        for (name, bytes) in &bytes {
-            // A font that can't be read draws as Lato, as a missing one does.
-            let _ = fonts.add(name, bytes);
-        }
+        let fonts = drawable(&bytes);
         let out = layers::composite_controlled(frame, &resolved, &images, &fonts, 1.0, limits, self.work_check().as_ref())
             .map_err(|e| self.control_error(format!("image.layers failed: {e}")))?;
         self.stage(&out)

@@ -82,6 +82,27 @@ fn a_timeline_without_tools_or_clips_says_what_to_do() {
     assert!(actions.staged_videos().is_empty());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_caption_no_font_can_draw_is_refused_before_anything_is_rendered() {
+    let actions = LocalActions::new(AssetStore::default());
+    let video = Value::Media(AssetRef { hash: Blake3::from_bytes([7; 32]), mime: "video/mp4".parse().unwrap(), meta: MediaMeta::default() });
+    let run = |text: &str, enabled: bool| {
+        let clips = serde_json::json!({"clips": [], "captions": [
+            {"id": "one", "text": "Hello \u{416}\u{e9}", "start_us": 0, "end_us": 1000},
+            {"id": "two", "text": text, "start_us": 0, "end_us": 1000, "enabled": enabled},
+        ]});
+        actions.execute(nodecraft_nodes::timeline::ID, &planned(&clips.to_string(), &["n1"]), std::slice::from_ref(&video)).unwrap_err()
+    };
+    let refused = run("Hi \u{3053}\u{3093}", true);
+    assert!(refused.contains("caption 2") && refused.contains("\u{3053}") && refused.contains("U+3093") && refused.contains("add a font"), "{refused}");
+    // Said before the missing ffmpeg is, so before any of its work.
+    assert!(!refused.contains("[media]"), "{refused}");
+    for fine in [run("Hi \u{3053}\u{3093}", false), run("Hi", true)] {
+        assert!(fine.contains("[media]"), "{fine}");
+    }
+}
+
 /// A small test-pattern MP4 with a tone, made by the ffmpeg under test.
 #[cfg(not(target_arch = "wasm32"))]
 fn clip(ffmpeg: &std::path::Path, seconds: u32) -> Vec<u8> {

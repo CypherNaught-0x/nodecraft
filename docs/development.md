@@ -138,6 +138,13 @@ means a required context that a branch's workflow never publishes leaves that pu
 forever, so adding the contexts first would freeze every open pull request. Land the workflow, let the
 open pull requests pick it up, then add the two contexts. The four there now keep their exact names.
 
+## Text and this computer's fonts
+
+Text draws with the font it names, then the bundled Lato, then, in the desktop app and the CLI, this
+computer's own fonts ([decision](decisions/2026-12-22-text-falls-back-to-system-fonts.md)).
+`NODECRAFT_SYSTEM_FONTS=0` leaves the last out, which shows what another computer without them would
+draw. Tests never turn them on.
+
 ## Image actions on the GPU
 
 The desktop app runs built-in image actions on the GPU and falls back to the CPU reference

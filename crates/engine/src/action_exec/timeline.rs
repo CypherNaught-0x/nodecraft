@@ -104,6 +104,15 @@ pub(super) mod native {
         }
     }
 
+    /// Refuses a timeline with a caption no font here can draw, naming its characters.
+    fn check_captions(timeline: &Timeline, fonts: &nodecraft_actions::layers::Fonts<'_>) -> Result<(), String> {
+        for (n, c) in timeline.captions.iter().enumerate().filter(|(_, c)| c.enabled) {
+            nodecraft_actions::layers::caption::check(&c.text, &c.font, fonts)
+                .map_err(|e| format!("caption {} can't be drawn: {e}; add a font that does to the Timeline card, or change the text", n.saturating_add(1)))?;
+        }
+        Ok(())
+    }
+
     /// Where `clip` sits in the frame, as the video service takes it.
     fn placement(clip: &nodecraft_nodes::timeline::Clip) -> Placement {
         let p = clip.placement();
@@ -390,6 +399,7 @@ pub(super) mod native {
             &self,
             service: &VideoService,
             timeline: &Timeline,
+            fonts: &nodecraft_actions::layers::Fonts<'_>,
             frame: super::Frame,
             duration_us: u64,
             watch: Watch<'_>,
@@ -416,7 +426,7 @@ pub(super) mod native {
                     color: color(&c.color)?,
                     stroke: if c.stroke_width > 0 { Some((color(&c.stroke)?, f64::from(c.stroke_width))) } else { None },
                 };
-                let placed = draw::caption(&style, frame.width, frame.height, nodecraft_actions::image::ImageLimits::default())
+                let placed = draw::caption(&style, fonts, frame.width, frame.height, nodecraft_actions::image::ImageLimits::default())
                     .map_err(|e| format!("caption {number} can't be drawn: {e}"))?;
                 let Some(placed) = placed else { continue };
                 let job = service.stage_still(Arc::from(placed.raster.pixels()), placed.raster.width(), placed.raster.height()).map_err(|(error, _)| error);
@@ -449,6 +459,10 @@ pub(super) mod native {
             if resolved.len() > MAX_CLIPS {
                 return Err(format!("the timeline has {} enabled clips; it renders at most {MAX_CLIPS}: disable or remove some", resolved.len()));
             }
+            // Before anything is imported or rendered, which can take minutes.
+            let held = self.fonts(params);
+            let fonts = super::super::layers::drawable(&held);
+            check_captions(&timeline, &fonts)?;
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to render timelines")?;
             let service = service(tools, watch.cancelled)?;
             // One input at a time: its bytes are dropped once the service holds its own copy.
@@ -515,7 +529,7 @@ pub(super) mod native {
                 .map_err(|_| "the timeline is longer than an hour".to_owned())?
                 .with_quality(quality);
             let duration_us = spec.duration_us();
-            let captions = self.captions(&service, &timeline, frame, duration_us, watch)?;
+            let captions = self.captions(&service, &timeline, &fonts, frame, duration_us, watch)?;
             let spec = spec.with_captions(captions).map_err(|_| "the captions can't be drawn over the picture".to_owned())?;
             self.render(&service, spec, (frame.width, frame.height), watch)
         }

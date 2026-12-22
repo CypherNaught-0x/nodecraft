@@ -127,12 +127,14 @@ fn render(ctx: &egui::Context, layer: &Layer, scale: f64, fonts: &Fonts<'_>, key
         working_bytes: pixels.saturating_mul(16),
         ..Default::default()
     };
+    let report = layers::text_report(layer, fonts).unwrap_or_default();
     match layers::render_layer(layer, fonts, scale, limits) {
         Ok((raster, pad)) => {
             let image = egui::ColorImage::from_rgba_unmultiplied([raster.width() as usize, raster.height() as usize], raster.pixels());
-            Rendered { key, texture: Some(ctx.load_texture(format!("deck-thumbnail-{}", layer.id), image, egui::TextureOptions::LINEAR)), pad }
+            let texture = Some(ctx.load_texture(format!("deck-thumbnail-{}", layer.id), image, egui::TextureOptions::LINEAR));
+            Rendered { key, texture, pad, report }
         }
-        Err(_) => Rendered { key, texture: None, pad: 0.0 },
+        Err(_) => Rendered { key, texture: None, pad: 0.0, report },
     }
 }
 
@@ -278,7 +280,9 @@ impl Cache {
             let response = ui.interact(input.view.rect_to_screen(input.origin, rect), ui.id().with(("deck_thumbnail", id, index)), Sense::hover());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("Deck slide {}", index.saturating_add(1))));
             let fallback = if entry.missing_font { "\nSome preview fonts use Lato." } else { "" };
-            response.on_hover_text(format!("{} · {}{fallback}", index.saturating_add(1), slide.name));
+            let gaps = drawn.layers.iter().any(|layer| entry.textures.get(&(slide.id.clone(), layer.id.clone())).is_some_and(|r| !r.report.missing.is_empty()));
+            let gaps = if gaps { "\nSome characters are in no font here and are left out." } else { "" };
+            response.on_hover_text(format!("{} · {}{fallback}{gaps}", index.saturating_add(1), slide.name));
         }
         let label = match (parsed.writable, parsed.total) {
             (false, _) => "Newer deck version".to_owned(),
