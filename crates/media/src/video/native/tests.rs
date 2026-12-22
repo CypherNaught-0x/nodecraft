@@ -1254,7 +1254,7 @@ fn actual_sound_after_a_long_pause_is_heard_where_it_was() {
     // The tone's last whole frame runs a little into the second slice, which is why it isn't looked at.
     assert!(wave.peaks.iter().enumerate().all(|(i, p)| i == 1 || (*p > 40) == (i == 0 || i >= 76)), "{:?}", wave.peaks);
     // A render of all of it, of the part from inside the pause, and of a part with no sound at all.
-    for (in_s, out_s, tones) in [(0, 400, [4, 382].as_slice()), (10, 400, &[372]), (100, 170, &[]), (100, 104, &[])] {
+    for (in_s, out_s, tones) in [(0, 400, [4, 382].as_slice()), (10, 400, &[372]), (100, 230, &[]), (100, 104, &[])] {
         let part = ComposeClip::new(video.clone(), in_s * 1_000_000, out_s * 1_000_000).unwrap();
         let spec = ComposeSpec::new(64, 48, (2, 1), [0, 0, 0], vec![part]).unwrap().with_quality(Quality::Draft);
         let render = finished(&mut service.compose(spec).unwrap()).unwrap();
