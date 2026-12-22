@@ -1,7 +1,7 @@
 //! Live progress from the server's WebSocket (#9). The server sends progress for the prompts a
 //! client queued to the socket opened with that client's id, so the socket is opened before a
 //! prompt is queued and drained whenever a run is polled. Progress is a bonus: a socket that
-//! can't be opened (a `wss://` server, a browser, a proxy that refuses upgrades) leaves polling
+//! can't be opened (a browser, a proxy that refuses upgrades, a bad certificate) leaves polling
 //! to report queue position and completion, as before.
 //!
 //! [`Feeds`] opens sockets; [`native`] is the desktop and CLI one. Trackers live in memory, so a
@@ -276,11 +276,15 @@ impl Live {
     }
 }
 
-/// Sockets over a plain TCP connection, opened on a short-lived thread so the run's task never
-/// blocks. `wss://` isn't supported (the workspace's WebSocket client has no TLS): those servers
-/// report progress by polling only.
+#[cfg(not(target_arch = "wasm32"))]
+mod tls;
+
+/// Sockets over TCP, with TLS for `wss://`, opened on a short-lived thread so the run's task never
+/// blocks. A server whose certificate isn't trusted gets no socket, and so no header: its runs
+/// report progress by polling, if its HTTPS works at all.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native {
+    use super::tls::{self, Secure, Stream};
     use super::{Feed, Feeds, MAX_PICTURE_BYTES};
     use crate::provider::BoxFuture;
     use crate::{ErrorKind, ProviderError};
@@ -313,11 +317,11 @@ pub mod native {
         pub pictures: bool,
     }
 
-    type Opened = Result<WebSocket<TcpStream>, ProviderError>;
+    type Opened = Result<WebSocket<Stream>, ProviderError>;
 
     enum NativeFeed {
         Opening(Receiver<Opened>),
-        Open(Box<WebSocket<TcpStream>>),
+        Open(Box<WebSocket<Stream>>),
     }
 
     /// A socket, and whether its pictures are kept.
@@ -348,7 +352,7 @@ pub mod native {
             let on_open = ready.clone();
             let pictures = self.pictures;
             let opener = std::thread::Builder::new().name("comfy-progress".into()).spawn(move || {
-                let _ = result_tx.send(connect(&url, &headers, pictures));
+                let _ = result_tx.send(connect(&url, &headers, pictures, tls::SHIPPED, None));
                 wake(&on_open);
             });
             // If the timer can't start, the opener's bounded timeouts still wake the caller.
@@ -382,18 +386,21 @@ pub mod native {
     }
 
     /// Opens `url`; `pictures` tells the server this client reads pictures that name their prompt.
-    fn connect(url: &str, headers: &[(String, String)], pictures: bool) -> Opened {
+    /// `secure` is the TLS for `wss://`, and `root` one more certificate to trust, for tests.
+    fn connect(url: &str, headers: &[(String, String)], pictures: bool, secure: Secure, root: Option<&[u8]>) -> Opened {
         let mut request = url.into_client_request().map_err(|_| failed("address isn't usable"))?;
-        if request.uri().scheme_str() != Some("ws") {
-            return Err(ProviderError::new(ErrorKind::UnsupportedInput, "progress over wss:// isn't supported; runs report progress by polling"));
-        }
+        let over_tls = match request.uri().scheme_str() {
+            Some("ws") => false,
+            Some("wss") => true,
+            _ => return Err(failed("address isn't usable")),
+        };
         for (name, value) in headers {
             let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| failed("header name isn't valid"))?;
             let value = HeaderValue::from_str(value).map_err(|_| failed("header value isn't valid"))?;
             request.headers_mut().insert(name, value);
         }
         let host = request.uri().host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_owned();
-        let port = request.uri().port_u16().unwrap_or(80);
+        let port = request.uri().port_u16().unwrap_or(if over_tls { 443 } else { 80 });
         let addresses = (host.as_str(), port).to_socket_addrs().map_err(|_| failed("host can't be found"))?;
         let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE_BYTES)).max_frame_size(Some(MAX_MESSAGE_BYTES));
         for address in addresses {
@@ -403,16 +410,25 @@ pub mod native {
             if stream.set_read_timeout(Some(CONNECT_TIMEOUT)).is_err() || stream.set_write_timeout(Some(CONNECT_TIMEOUT)).is_err() {
                 continue;
             }
+            // Nothing is sent before the server has proved who it is, the token least of all.
+            let stream = if over_tls { secure(&host, stream, root).map(Stream::Tls) } else { Some(Stream::Plain(stream)) };
+            let Some(stream) = stream else { continue };
             if let Ok((mut socket, _)) = tungstenite::client::client_with_config(request.clone(), stream, Some(config)) {
                 // Read by servers that know it, as the first message; older ones ignore it.
                 if pictures {
                     socket.send(Message::text(FEATURE_FLAGS)).map_err(|_| failed("was lost"))?;
                 }
-                socket.get_ref().set_nonblocking(true).map_err(|_| failed("couldn't be set up"))?;
+                socket.get_ref().tcp().set_nonblocking(true).map_err(|_| failed("couldn't be set up"))?;
                 return Ok(socket);
             }
         }
         Err(failed("couldn't be opened"))
+    }
+
+    /// [`Feeds::open`] at once, with this TLS and trusting `root` too.
+    #[cfg(test)]
+    pub(super) fn open_with(secure: Secure, url: &str, headers: &[(String, String)], root: Option<&[u8]>) -> Result<Box<dyn Feed>, ProviderError> {
+        connect(url, headers, false, secure, root).map(|socket| Box::new(Socket { feed: NativeFeed::Open(Box::new(socket)), pictures: false }) as Box<dyn Feed>)
     }
 
     impl Feed for Socket {
@@ -750,7 +766,151 @@ pub(crate) mod tests {
                 assert_eq!(said, serde_json::json!({"type": "feature_flags", "data": {"supports_preview_metadata": true}}));
             }
         }
-        let tls = block_on(native::NativeFeeds::default().open("wss://127.0.0.1:1/ws".into(), vec![]));
-        assert!(tls.is_err());
+    }
+
+    /// A server whose HTTPS doesn't work, or that isn't there, refuses the socket; the run then
+    /// polls.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_secure_address_that_isnt_secure_opens_nothing() {
+        for (_, stack) in stacks() {
+            refuses_what_isnt_secure(stack);
+        }
+    }
+
+    /// The TLS each platform's builds ship with, tried on this one: its own, and rustls.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn stacks() -> [(&'static str, tls::Secure); 2] {
+        [("shipped", tls::SHIPPED), ("rustls", tls::with_rustls::connect)]
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn refuses_what_isnt_secure(stack: tls::Secure) {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("wss://{}/ws?clientId=c", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let mut got = vec![0u8; 4096];
+            let read = stream.read(&mut got).unwrap_or(0);
+            got.truncate(read);
+            // Not TLS: what a plain server would say.
+            let _ = std::io::Write::write_all(&mut stream, b"HTTP/1.1 400 Bad Request\r\n\r\n");
+            got
+        });
+        assert!(native::open_with(stack, &url, &[("authorization".into(), "Bearer fixture-secret".into())], None).is_err());
+        let got = server.join().unwrap();
+        assert!(!got.windows(14).any(|w| w == b"fixture-secret"), "the token isn't sent before the connection is secure");
+        assert!(native::open_with(stack, "wss://127.0.0.1:1/ws", &[], None).is_err());
+        assert!(native::open_with(stack, "https://127.0.0.1:1/ws", &[], None).is_err());
+    }
+
+    /// `wss://` with a certificate made for the test, on a TLS server from the `openssl` command
+    /// (its other end is this test, over pipes): the socket opens only when the certificate is
+    /// trusted and names the host, and then the token and the messages go through it. Without
+    /// `openssl` the test says so and passes.
+    #[cfg(unix)]
+    #[test]
+    fn a_secure_socket_reads_a_server_whose_certificate_is_trusted() {
+        use std::io::{Read, Write};
+        use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+        struct Pipes(ChildStdout, ChildStdin);
+        impl Read for Pipes {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.0.read(buf)
+            }
+        }
+        impl Write for Pipes {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.1.write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.1.flush()
+            }
+        }
+        /// Stops the server when the test ends, however it ends.
+        struct Stop(Child);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let openssl = |args: &str| {
+            Command::new("openssl").args(args.split(' ')).current_dir(dir.path()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success())
+        };
+        std::fs::write(dir.path().join("leaf.ext"), "basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n").unwrap();
+        for step in [
+            "req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 -subj /CN=NodeCraft-test-CA",
+            "x509 -in ca.pem -outform der -out ca.der",
+            "req -newkey rsa:2048 -nodes -keyout leaf.key -out leaf.csr -subj /CN=localhost",
+            "x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out leaf.pem -days 2 -extfile leaf.ext",
+        ] {
+            match openssl(step) {
+                Ok(made) => assert!(made, "{step}"),
+                Err(_) => return eprintln!("skipped: no openssl to make a test certificate"),
+            }
+        }
+        let root = std::fs::read(dir.path().join("ca.der")).unwrap();
+        let serve = || {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let child = Command::new("openssl")
+                .args(["s_server", "-quiet", "-accept", &port.to_string(), "-cert", "leaf.pem", "-key", "leaf.key"])
+                .current_dir(dir.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            (port, Stop(child))
+        };
+        // Until the server listens, a connection is refused.
+        let open = |stack: tls::Secure, url: &str, root: Option<&[u8]>| {
+            let headers = [("authorization".to_owned(), "Bearer fixture-token".to_owned())];
+            let mut last = native::open_with(stack, url, &headers, root);
+            for _ in 0..20 {
+                if last.is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                last = native::open_with(stack, url, &headers, root);
+            }
+            last
+        };
+
+        for (name, stack) in stacks() {
+            let (port, mut server) = serve();
+            let mut pipes = Pipes(server.0.stdout.take().unwrap(), server.0.stdin.take().unwrap());
+            assert!(open(stack, &format!("wss://localhost:{port}/ws"), None).is_err(), "{name}: nobody vouches for this certificate");
+            assert!(open(stack, &format!("wss://127.0.0.1:{port}/ws"), Some(&root)).is_err(), "{name}: it is for another host");
+            let answering = std::thread::spawn(move || {
+                let mut token = None;
+                #[allow(clippy::result_large_err)] // tungstenite's own error type.
+                let mut socket = tungstenite::accept_hdr(&mut pipes, |request: &tungstenite::handshake::server::Request, response| {
+                    token = request.headers().get("authorization").map(|v| v.to_str().unwrap().to_owned());
+                    Ok(response)
+                })
+                .unwrap();
+                socket.send(tungstenite::Message::text("first")).unwrap();
+                socket.send(tungstenite::Message::text("x".repeat(200_000))).unwrap();
+                socket.flush().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                token
+            });
+            let mut feed = open(stack, &format!("wss://localhost:{port}/ws"), Some(&root)).unwrap();
+            assert_eq!(read(feed.as_mut(), 2), [Message::Text("first".into()), Message::Text("x".repeat(200_000))]);
+            assert_eq!(feed.drain(10).unwrap(), [], "{name}: a quiet socket doesn't hold the caller up");
+            assert_eq!(answering.join().unwrap().as_deref(), Some("Bearer fixture-token"));
+            drop(server);
+            let lost = (0..100).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                feed.drain(10).is_err()
+            });
+            assert!(lost, "{name}: a server that went away is noticed");
+        }
     }
 }

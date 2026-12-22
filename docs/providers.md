@@ -1835,6 +1835,15 @@ side, or that isn't a JPEG, PNG or WebP is dropped. Servers that don't say which
 belongs to have it shown only while exactly one of NodeCraft's prompts is running there. The
 command line and the browser don't ask for pictures, and a run resumed after a restart has none.
 
+## ComfyUI progress over HTTPS
+
+A server at an `https://` address reports progress over a secure WebSocket (`wss://`), as one at
+`http://` does over a plain one. The certificate must be one this computer trusts, for that host,
+as for every other request; a private certificate authority works once it is in the system's
+certificate store. The server's token is sent only after that check. A proxy that doesn't pass
+WebSocket upgrades on leaves runs to polling, which reports the queue and the result but no
+fraction, node name or picture.
+
 ## Comfy Cloud workflows
 
 The optional `comfy-cloud` adapter (#16, #865) runs ComfyUI workflows on Comfy's hosted GPUs through
