@@ -1,0 +1,76 @@
+name: Nightly
+
+# What the pull request checks leave out because it is slow or needs something of its own: the
+# panic hunt (AGENTS.md, "Never crash"), the GPU image actions against the CPU reference, and the
+# size of the browser build. Daily on main, and by hand on any branch that touches one of them.
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  RUST_BACKTRACE: 1
+
+defaults:
+  run:
+    # With pipefail, which the default shell leaves out: a failing test must not hide behind tee.
+    shell: bash
+
+jobs:
+  panic-hunt:
+    name: panic hunt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Every command with hostile parameters
+        run: |
+          cargo test -p nodecraft-engine --test panic_hunt -- --ignored | tee "$RUNNER_TEMP/tests.txt"
+          # A renamed or no longer ignored test must not turn this green with nothing run.
+          grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/tests.txt"
+
+  gpu:
+    name: GPU image actions (software Vulkan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the software Vulkan driver
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+      - name: Rust (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: The GPU library against the CPU reference
+        run: |
+          cargo test -p nodecraft-gpu -- --ignored | tee "$RUNNER_TEMP/tests.txt"
+          grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/tests.txt"
+      - name: The app's GPU path against the CPU reference
+        if: '!cancelled()'
+        run: |
+          cargo test -p nodecraft-engine --lib image_gpu -- --ignored --nocapture | tee "$RUNNER_TEMP/tests.txt"
+          grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/tests.txt"
+
+  web:
+    name: Web package size
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/web-tools
+      # Fails over the per-file cap of common static hosts, and warns from 90% of it.
+      - name: Build and package the static site
+        run: packaging/web/package.sh

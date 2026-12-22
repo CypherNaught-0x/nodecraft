@@ -8,7 +8,27 @@ use skrifa::{FontRef, MetadataProvider, string::StringId};
 
 /// The bundled font's name, and the fallback for any font that isn't available.
 pub const BUILTIN_FONT: &str = "lato";
-static LATO: &[u8] = include_bytes!("../../../../assets/fonts/Lato-Regular.ttf");
+
+/// The bundled font's file.
+#[cfg(not(target_arch = "wasm32"))]
+fn lato() -> &'static [u8] {
+    include_bytes!("../../../../assets/fonts/Lato-Regular.ttf")
+}
+
+/// The bundled font's file, unpacked from the copy `build.rs` compressed. Empty if that fails,
+/// which reads as a damaged font.
+#[cfg(target_arch = "wasm32")]
+fn lato() -> &'static [u8] {
+    static LATO: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+        let mut font = Vec::new();
+        let packed: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/lato.ttf.z"));
+        match std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(packed), &mut font) {
+            Ok(_) => font,
+            Err(_) => Vec::new(),
+        }
+    });
+    &LATO
+}
 
 /// Largest font file a project imports, in bytes.
 pub const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
@@ -117,7 +137,7 @@ impl<'a> Fonts<'a> {
     pub(super) fn resolve(&self, name: &str) -> Result<FontRef<'a>, ImageError> {
         match self.faces.iter().find(|(n, _)| same_name(n, name)) {
             Some((_, font)) => Ok(font.clone()),
-            None => FontRef::new(LATO).map_err(|_| bad("font")),
+            None => FontRef::new(lato()).map_err(|_| bad("font")),
         }
     }
 }
