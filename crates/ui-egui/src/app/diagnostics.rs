@@ -94,13 +94,11 @@ impl NodeCraftApp {
                 ui.horizontal_wrapped(|ui| {
                     copy = ui.add(crate::floating::primary_button("Copy", t)).on_hover_text("Put this text on the clipboard").clicked();
                     refresh = ui.button("Refresh").on_hover_text("Read the latest warnings").clicked();
-                    let button = ui
+                    folder = ui
                         .add_enabled(blocked.is_none(), egui::Button::new("Open log folder"))
-                        .on_hover_text("Show the full log, with the same things left out");
-                    folder = match &blocked {
-                        Some(why) => button.on_disabled_hover_text(why).clicked(),
-                        None => button.clicked(),
-                    };
+                        .on_hover_text("Show the full log, with the same things left out")
+                        .on_disabled_hover_text(blocked.as_deref().unwrap_or_default())
+                        .clicked();
                 });
             });
         if copy {
