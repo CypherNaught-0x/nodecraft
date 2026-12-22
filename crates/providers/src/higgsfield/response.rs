@@ -44,14 +44,13 @@ pub(super) fn check(r: &HttpResponse, l: Limits, about: About, leaks: impl Fn(&s
     }
     let detail = detail(&r.body);
     let message = said(detail.as_deref().unwrap_or("no details"), &leaks);
-    let lower = message.to_ascii_lowercase();
     let (kind, retry_ms, text) = match r.status {
         _ if reused_key(r.status, detail.as_deref()) => (
             ErrorKind::UnsupportedInput,
             None,
             "Higgsfield already took a request under this run's key with other inputs, most likely an earlier attempt whose reply was lost. It may have been billed; check Higgsfield before running again".to_owned(),
         ),
-        400 if lower.contains("concurrent") => (ErrorKind::RateLimited, Some(15_000), format!("Higgsfield is running as many requests as this account allows: {message}")),
+        400 if detail.as_deref().is_some_and(|detail| detail.to_ascii_lowercase().contains("concurrent")) => (ErrorKind::RateLimited, Some(15_000), format!("Higgsfield is running as many requests as this account allows: {message}")),
         400 | 422 => (ErrorKind::UnsupportedInput, None, format!("Higgsfield refused the request: {message}")),
         401 => (ErrorKind::Auth, None, "Higgsfield refused the key; check the key ID and secret".to_owned()),
         403 => (ErrorKind::Budget, None, format!("Higgsfield refused the request for credit: {message}")),

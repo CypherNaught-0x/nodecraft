@@ -54,16 +54,23 @@ fn kind(status: &str, http: u16) -> ErrorKind {
 fn failure(r: &HttpResponse, key: &Secret) -> ProviderError {
     let secret = key.expose().as_bytes();
     let echoed = !secret.is_empty() && r.body.windows(secret.len()).any(|w| w == secret);
-    let (kind, message) = if echoed {
-        (ProviderError::from_status(r.status, b"").kind, format!("ElevenLabs failed (HTTP {}): (message withheld)", r.status))
-    } else if let Some((status, message)) = detail(&r.body) {
+    let detail = detail(&r.body);
+    // What kind of error it is doesn't depend on whether its words can be shown.
+    let kind = match &detail {
+        Some((status, _)) => kind(status, r.status),
+        None if validation(&r.body).is_some() => ErrorKind::UnsupportedInput,
+        None => ProviderError::from_status(r.status, b"").kind,
+    };
+    let message = if echoed {
+        format!("ElevenLabs failed (HTTP {}): (message withheld)", r.status)
+    } else if let Some((status, message)) = detail {
         let status = said(&status, key);
-        (kind(&status, r.status), format!("ElevenLabs refused the request (HTTP {}, {status}): {}", r.status, said(&message, key)))
+        format!("ElevenLabs refused the request (HTTP {}, {status}): {}", r.status, said(&message, key))
     } else if let Some(messages) = validation(&r.body) {
-        (ErrorKind::UnsupportedInput, format!("ElevenLabs refused the request (HTTP {}): {}", r.status, said(&messages.join("; "), key)))
+        format!("ElevenLabs refused the request (HTTP {}): {}", r.status, said(&messages.join("; "), key))
     } else {
         let excerpt = crate::error::excerpt(&r.body);
-        (ProviderError::from_status(r.status, b"").kind, crate::reason::because(&format!("ElevenLabs failed (HTTP {})", r.status), &said(&excerpt, key)))
+        crate::reason::because(&format!("ElevenLabs failed (HTTP {})", r.status), &said(&excerpt, key))
     };
     let mut error = ProviderError::new(kind, message);
     error.retry_after_ms = crate::common::retry_after(r);
