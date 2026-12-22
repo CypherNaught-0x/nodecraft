@@ -156,6 +156,7 @@ impl AssetContext {
         if self.supports_large_assets() { MAX_LARGE_TOTAL_ASSET_BYTES } else { crate::MAX_TOTAL_ASSET_BYTES as u64 }
     }
     /// Refuses `bytes` more in one more file where [`Self::retained_usage`] leaves no room.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn check_room(&self, bytes: u64) -> Result<(), Error> {
         let (count, retained) = self.retained_usage()?;
         if count >= crate::MAX_ASSETS || retained.checked_add(bytes).is_none_or(|n| n > self.retained_limit()) {
