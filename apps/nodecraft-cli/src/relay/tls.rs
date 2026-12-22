@@ -165,6 +165,12 @@ mod with_rustls {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     use rustls::{ServerConfig, ServerConnection};
+    // The cryptography under it: aws-lc where the relay ships with rustls. Elsewhere only the
+    // tests build this, with ring, which needs no further tools to build.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    use rustls::crypto::aws_lc_rs::default_provider;
+    #[cfg(any(windows, target_os = "macos"))]
+    use rustls::crypto::ring::default_provider;
     use std::io::{Error, ErrorKind, Read, Result as IoResult, Write};
     use std::sync::Arc;
     use std::time::Instant;
@@ -172,15 +178,6 @@ mod with_rustls {
     use super::{Accept, Secured, Socket};
 
     pub struct Acceptor(Arc<ServerConfig>);
-
-    /// The cryptography under it: aws-lc where the relay ships with rustls. Elsewhere only the
-    /// tests build this, with ring, which needs no further tools to build.
-    fn provider() -> rustls::crypto::CryptoProvider {
-        #[cfg(not(any(windows, target_os = "macos")))]
-        return rustls::crypto::aws_lc_rs::default_provider();
-        #[cfg(any(windows, target_os = "macos"))]
-        rustls::crypto::ring::default_provider()
-    }
 
     impl Acceptor {
         pub fn new(cert: &[u8], key: &[u8]) -> Result<Self, String> {
@@ -190,7 +187,7 @@ mod with_rustls {
                 return Err("the certificate file holds no certificate".into());
             }
             let key = PrivateKeyDer::from_pem_slice(key).map_err(|_| "the key file isn't a PEM private key".to_owned())?;
-            let config = ServerConfig::builder_with_provider(Arc::new(provider()))
+            let config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
                 .with_safe_default_protocol_versions()
                 .map_err(|_| "the relay's TLS can't start".to_owned())?
                 .with_no_client_auth()
