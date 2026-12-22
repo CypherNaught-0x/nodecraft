@@ -477,6 +477,32 @@ fn a_paid_prompt_stopped_during_an_outage_keeps_its_result_after_a_restart() {
     assert_eq!((results(&session), server.prompts().len()), (1, 1), "{notices:?}");
 }
 
+/// The key is removed after a paid prompt's answer was lost. The prompt is still one that may have
+/// been paid for: a "not found" page doesn't end it.
+#[test]
+fn a_paid_prompt_found_again_without_the_key_is_not_lost_to_a_page() {
+    for partners in [PartnerNodes::Off, PartnerNodes::Unavailable("no Comfy key is stored".into())] {
+        let (server, journal) = (PartnerServer::new(Trouble::Unlisted), MemoryJournal::default());
+        let (mut session, mut host) = launch(&server, Holds::New(partner_card()), &journal);
+        let (_, notices) = go(&mut session, &mut host);
+        assert!(failure(&notices).contains("looks for it first"), "{notices:?}");
+
+        server.away.store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut routing = ProviderRouting::new();
+        let binding = routing.bind_default(Arc::new(server.with(partners.clone()))).unwrap();
+        routing.select(CARD, comfy_workflow::PROVIDER, binding.target()).unwrap();
+        session.set_provider_routing(routing).unwrap();
+        // Found under its old id, and then the tunnel answers.
+        *server.front.lock().unwrap() = Some(Front { path: "/history", after: 1, status: 404, body: "no tunnel here" });
+        let (_, notices) = go(&mut session, &mut host);
+        assert!(failure(&notices).contains("ComfyUI didn't answer at the server's address"), "{partners:?}: {notices:?}");
+        *server.front.lock().unwrap() = None;
+        let (_, notices) = go(&mut session, &mut host);
+        assert!(is_fine(&notices), "{partners:?}: {notices:?}");
+        assert_eq!((server.prompts().len(), results(&session)), (1, 1), "{partners:?}");
+    }
+}
+
 /// Without a key nothing is sent, so nothing may have been charged.
 #[test]
 fn a_partner_run_stopped_before_it_was_sent_costs_nothing() {

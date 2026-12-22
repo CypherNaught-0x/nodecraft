@@ -48,6 +48,10 @@ that was paid for, and the next run would buy it again. So a stop that finds it 
 as at Runway and Seedance, and its result is fetched. The server is asked once more after an
 interrupt, because the prompt may finish before the interrupt arrives.
 
+**Paid stays paid without the key.** Whether an earlier run may have paid for a prompt follows from
+the run having been quoted as costing money, not from the key: it may have been removed, or the
+keychain locked, since then.
+
 **What proves that nothing was spent.** With the key turned on for a server, a run that ends before
 its prompt is sent, or that gets ComfyUI's own validation error (HTTP 400 with a typed `error`),
 releases its charge. Every other answer, a redirect included, keeps it.

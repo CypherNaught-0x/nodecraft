@@ -502,16 +502,17 @@ impl ComfyProvider {
             context.arm();
         }
         let charged = context.charge_accepted();
-        let may_have_paid = charged && !matches!(self.partners, partner::PartnerNodes::Off);
-        if may_have_paid {
+        if charged {
             // Said before anything can fail: an earlier run of this job may have sent it.
             context.may_bill_again();
         }
+        // An earlier run may have paid for this job, even if the key was removed or can't be read now.
+        let may_have_paid = charged || self.partners.key().is_some();
         let data = output_selection::save(Value::Null, job)?;
         let (prompt_id, already) = self.choose_prompt_id(&job.idempotency_key, may_have_paid).await?;
         if already {
-            // What it holds isn't read again here: with a key it may have spent credits.
-            let data = if self.partners.key().is_some() { partner::mark(data) } else { data };
+            // What it holds isn't read again here.
+            let data = if may_have_paid { partner::mark(data) } else { data };
             return Ok(Submission::Queued(JobHandle { data, ..handle_for(&prompt_id) }));
         }
         let mut catalog = self.catalog().await?;

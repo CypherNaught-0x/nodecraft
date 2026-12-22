@@ -368,6 +368,25 @@ fn a_paid_prompt_that_already_finished_is_not_stopped() {
     block_on(p.cancel(&handle)).unwrap();
 }
 
+/// What a run may have paid for doesn't change when its key is removed, or can't be read, before the
+/// card runs again.
+#[test]
+fn a_paid_prompt_is_followed_as_paid_without_the_key_too() {
+    for partners in [PartnerNodes::Off, PartnerNodes::Unavailable("no Comfy key is stored".into())] {
+        let server = Server::new(Answer::Queued, false, Some(succeeded()));
+        let first = submit(&provider(&server, with_key()), &job(true), true).unwrap();
+        let p = provider(&server, partners.clone());
+        *server.fronted.lock().unwrap() = Some(("/history", Answer::Status(404, "no tunnel here".into())));
+        let context = crate::SubmitContext::new().with_charge(true);
+        let error = block_on(p.submit_with_delivery(&job(true), &context)).unwrap_err();
+        assert!(error.kind == ErrorKind::Network && context.bills_again(), "{partners:?}: {error}");
+        *server.fronted.lock().unwrap() = None;
+        let again = submit(&p, &job(true), true).unwrap();
+        assert_eq!((again.remote_id == first.remote_id, marked(&again.data)), (true, true), "{partners:?}");
+        assert_eq!(server.prompts().len(), 1, "{partners:?}");
+    }
+}
+
 /// Some servers list the key in their queue, which an error page can quote.
 #[test]
 fn an_error_while_following_or_cancelling_never_shows_the_key() {

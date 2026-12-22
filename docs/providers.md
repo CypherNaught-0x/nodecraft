@@ -1992,6 +1992,8 @@ needs the account's API key. To run them on a server of yours from the desktop a
   sends a new one only if the server doesn't have it. A server forgets its prompts when it is
   restarted, so the card says that this may cost a second time. A run that was stopped before
   anything was sent, or that ComfyUI's own check of the workflow refused, keeps no charge.
+  Removing the key, or turning the setting off, before the card runs again changes none of this for
+  a prompt that may already have been paid for.
 - **Without the key**, such a workflow is sent as before, and the server refuses its partner nodes
   unless it has a key of its own. The error then says what to turn on.
 
