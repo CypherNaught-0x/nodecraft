@@ -32,7 +32,7 @@ else from the recorded settings:
 
 Which account or server ran the job, what it billed, how long it took, card and project titles and
 imported ComfyUI workflows are left out. The preview (`export.recipe_preview`) shows exactly the
-bytes that are stored, and says what was left out.
+contents that are stored, and says what was left out.
 
 **Where it goes.** In a PNG it is one uncompressed `iTXt` chunk, keyword `NodeCraft recipe`,
 straight after the header: the first one a reader meets, and the image data and every other chunk

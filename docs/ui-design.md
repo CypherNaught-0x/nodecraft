@@ -990,10 +990,10 @@ the buttons.
 and the Export to folder card. It stores how an image was made with it, inside a PNG or in a
 `<file name>.recipe.json` beside another image. It is off until the person turns it on, then
 remembered (`[export] include_recipe`), and never changes the project. **Preview recipe…** beside it
-shows exactly what would be stored, in words and as the stored text, what was left out, and whether
+shows exactly what would be stored, in words and as JSON, what was left out, and whether
 the file already holds a workflow ComfyUI saved in it, which every export keeps. After an export
 the notice says where the recipe went or why there is none; a recipe that couldn't be saved makes
-it a warning, and the image is saved either way. The browser build has no switch yet: it doesn’t
+it a warning, and the image is saved either way. The browser build has no switch yet: it doesn't
 export results. It does offer to rebuild dropped images.
 
 A dropped or pasted picture that says how it was made (a NodeCraft recipe or a ComfyUI workflow) is

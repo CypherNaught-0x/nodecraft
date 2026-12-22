@@ -427,7 +427,7 @@ fn contents(ui: &mut egui::Ui, name: &str, shown: &Json, t: &Tokens) {
     let size = shown["bytes"].as_u64().unwrap_or(0);
     let place =
         if shown["stored"] == "in_image" { "inside the PNG file".to_owned() } else { format!("in a small file beside the image, {}{SIDECAR}", clip(name, 80)) };
-    ui.add(egui::Label::new(muted(format!("Stored {place} ({size} bytes)."))).wrap());
+    ui.add(egui::Label::new(muted(format!("Goes {place} ({size} bytes)."))).wrap());
     for (index, job) in recipe["jobs"].as_array().into_iter().flatten().enumerate() {
         ui.add_space(t.control_gap);
         ui.push_id(index, |ui| {
@@ -461,7 +461,7 @@ fn contents(ui: &mut egui::Ui, name: &str, shown: &Json, t: &Tokens) {
         ui.add(egui::Label::new(muted(format!("Left out: {}.", left_out.join("; ")))).wrap());
     }
     ui.add_space(t.control_gap);
-    egui::CollapsingHeader::new("Everything stored").id_salt("recipe_text").show(ui, |ui| {
+    egui::CollapsingHeader::new("Everything in it").id_salt("recipe_text").show(ui, |ui| {
         let text = serde_json::to_string_pretty(recipe).unwrap_or_default();
         ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap().selectable(true));
     });

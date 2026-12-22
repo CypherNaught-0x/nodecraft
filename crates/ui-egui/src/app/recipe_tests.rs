@@ -215,9 +215,9 @@ fn the_preview_shows_what_is_stored_and_holds_the_same_choice() {
     for label in [MODEL, "openai-images", "1536x1024", "A red fox in the snow, like [removed]"] {
         h.get_by_label(label);
     }
-    h.get_by_label_contains("Stored inside the PNG file");
+    h.get_by_label_contains("Goes inside the PNG file");
     h.get_by_label("Left out: web addresses, file paths, email addresses or keys in the prompt.");
-    press(&mut h, "Everything stored");
+    press(&mut h, "Everything in it");
     h.run();
     h.get_by_label_contains("\"nodecraft_recipe\": 1");
     evidence(&mut h, "4-preview-all");
