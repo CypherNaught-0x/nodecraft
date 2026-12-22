@@ -1100,17 +1100,10 @@ impl RunHost {
             return Ok(());
         }
         let active = self.runs.iter_mut().find(|active| active.seq == key.run).ok_or_else(gone)?;
-        active.preparation.cancel(key.job);
-        let view = active.jobs.live.get_mut(&key.job).ok_or_else(gone)?;
-        if view.cancel_requested {
-            return Ok(());
-        }
-        let handle = active.handle.as_ref().ok_or_else(gone)?;
-        handle.cancel(CancelScope::Jobs(vec![key.job])).map_err(|_| gone())?;
-        view.cancel_requested = true;
-        let node = view.node;
-        remember_stopped(active, |job| job == key.job);
-        if active.run.ends_step(key.job) {
+        let node = stop_job(active, key.job).ok_or_else(gone)?;
+        if let Some(node) = node
+            && active.run.ends_step(key.job)
+        {
             let progress = active.run.stop_card(node, CANCELLED);
             active.stops.push(progress);
         }
@@ -1138,12 +1131,15 @@ impl RunHost {
                 any = true;
             }
         }
-        // Its own jobs, sent or not, and those of the cards waiting on it that weren't sent.
-        let live = self.runs.iter().flat_map(|active| active.jobs.live.values().map(move |view| (view, active.run.is_stopped(view.node))));
+        // Its own jobs, sent or not, and those of the cards waiting on it with a request to send.
+        let live = self
+            .runs
+            .iter()
+            .flat_map(|active| active.jobs.live.values().map(move |view| (view, active.run.is_stopped(view.node) && has_a_request_to_send(active, view))));
         let resumed = self.resumes.jobs.live.values().map(|view| (view, false));
         let keys: Vec<JobKey> = live
             .chain(resumed)
-            .filter(|(view, stopped)| view.canvas == canvas && !view.cancel_requested && (view.node == node || (*stopped && !view.sent)))
+            .filter(|(view, unsent)| view.canvas == canvas && !view.cancel_requested && (view.node == node || *unsent))
             .map(|(view, _)| view.key)
             .collect();
         for key in keys {
@@ -1367,6 +1363,7 @@ impl RunHost {
             canvas: active.canvas,
             after: Arc::clone(&active.order),
             waiting: active.left.waiting.clone(),
+            to_send: active.jobs.live.values().filter(|view| has_a_request_to_send(active, view)).map(|view| view.key).collect(),
         });
         let (jobs, runs) = (self.jobs(), runs.collect());
         lock(&self.job_board).publish(jobs, parked, runs);
@@ -1607,6 +1604,28 @@ fn stop(active: &mut Active) -> Progress {
     }
     remember_stopped(active, |_| true);
     active.run.stop_all(CANCELLED)
+}
+
+/// Asks live job `job` to stop. Its card when it was asked now, `Some(None)` when it had been
+/// before, and `None` when it has ended.
+fn stop_job(active: &mut Active, job: JobId) -> Option<Option<NodeId>> {
+    active.preparation.cancel(job);
+    let view = active.jobs.live.get_mut(&job)?;
+    if view.cancel_requested {
+        return Some(None);
+    }
+    active.handle.as_ref()?.cancel(CancelScope::Jobs(vec![job])).ok()?;
+    view.cancel_requested = true;
+    let node = view.node;
+    remember_stopped(active, |stopped| stopped == job);
+    Some(Some(node))
+}
+
+/// Whether live job `view` would still send a request: one that waits for its turn, or to try
+/// again, unless its provider has it and it is only asked about. [`JobView::sent`] doesn't say:
+/// an earlier run, or an earlier attempt, may have sent one.
+fn has_a_request_to_send(active: &Active, view: &JobView) -> bool {
+    !view.sent || (!matches!(view.state, JobState::Running { .. }) && !active.runner.provider.has_handle(view.key.job))
 }
 
 /// Marks the jobs `which` picks as stopped in what is saved of them, so a restart doesn't undo it.
@@ -1988,6 +2007,11 @@ fn absorb(
             }
             Event::Retrying { job, next_attempt, error, .. } => {
                 active.jobs.retrying(job, next_attempt, &error);
+                // Its card was stopped behind another one while this attempt was out: that is the
+                // last one, unless the next only asks for what the provider has.
+                if active.jobs.live.get(&job).is_some_and(|view| active.run.is_stopped(view.node) && has_a_request_to_send(active, view)) {
+                    stop_job(active, job);
+                }
                 continue;
             }
             Event::Queued { .. } => continue,

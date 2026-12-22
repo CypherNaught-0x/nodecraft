@@ -816,6 +816,16 @@ impl ProviderRunner {
         self.lock().over.contains(&id)
     }
 
+    /// Whether the next attempt at `id` follows a job its provider has, by its handle, rather than
+    /// sending a request.
+    pub fn has_handle(&self, id: JobId) -> bool {
+        let s = self.lock();
+        s.jobs.get(&id).is_some_and(|q| {
+            let Attempt { provider, key, .. } = s.registered(q.queued.provider.target(), q.queued.job.idempotency_key.clone());
+            s.handles.contains_key(&(provider, key))
+        })
+    }
+
     /// Drops a finished job's registration and handle (call when the scheduler forgets it).
     pub fn forget(&self, id: JobId) {
         self.settle(id);

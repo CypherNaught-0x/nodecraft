@@ -9,8 +9,10 @@ Now the run remembers the stop. From then on:
 - **No new job is sent for the card in that run**: not its later steps, remaining items or
   variations, whatever becomes of the job that is out.
 - **Cards that wait on it aren't sent either**, however far down. Cards that don't wait on it carry
-  on, and results already made are kept (a finished first step of a technique is held, as any paid
-  result its card can't take).
+  on. A job of theirs that waits in the queue, or to try again, is stopped, even one whose request an
+  earlier run or attempt may have sent. One that is running, or is only asked about because the
+  provider has it, goes on. Results already made are kept (a finished first step of a technique is
+  held, as any paid result its card can't take).
 - **They read as stopped, not failed**: `RunNotice::Stopped`, a `run.jobs` row with `skipped: true`
   and "Stopped" under the card. No budget is held for them, since a job reserves its cost only when it
   starts.
