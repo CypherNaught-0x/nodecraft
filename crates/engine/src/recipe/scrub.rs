@@ -131,8 +131,12 @@ fn rest_of_path(words: &[(&str, &str)], at: usize, before: Option<char>) -> usiz
     end
 }
 
-/// Whether `word` holds the mark that closes a quote, and not an apostrophe inside a word.
+/// Whether `word` holds the mark that closes a quote, and not an apostrophe inside a word. Only
+/// the marks that are also apostrophes can be that: `Corp"as` ends the quote.
 fn closes(word: &str, closer: char) -> bool {
+    if !matches!(closer, '\'' | '\u{2019}') {
+        return word.contains(closer);
+    }
     word.match_indices(closer).any(|(at, mark)| !word.get(at.saturating_add(mark.len())..).is_some_and(|rest| rest.starts_with(joins)))
 }
 
@@ -558,6 +562,9 @@ mod tests {
             ("/Users/jane/my cat.png at night", "[removed] [removed] at night"),
             ("\"/Users/jane/my secret project\" at night", "\"[removed] [removed] [removed]\" at night"),
             ("'/Users/jane/cat.png' and 'my dog'", "'[removed]' and 'my dog'"),
+            ("\"/Users/jane/Acme Corp\"as a poster", "\"[removed] [removed] a poster"),
+            ("\u{201c}/Users/jane/Acme Corp\u{201d}as a poster", "\u{201c}[removed] [removed] a poster"),
+            ("'/Users/jane/Jane's cats of 2020' at night", "'[removed] [removed] [removed] [removed]' at night"),
             ("\"/Users/jane/x and a dog\nat night, 1/2 light", "\"[removed] and a dog\nat night, 1/2 light"),
         ] {
             assert_eq!(text(written), (kept.to_owned(), true), "{written}");
