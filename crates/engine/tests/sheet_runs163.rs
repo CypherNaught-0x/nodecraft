@@ -516,6 +516,23 @@ fn a_row_whose_accepted_job_was_blocked_or_lost_its_key_is_not_retried() {
     assert_eq!(retry(&f, &failed), [all[2]]);
 }
 
+/// A service that answers at once names no job, and its filter may withhold what the model already
+/// made: blocked content that isn't a proven refusal is left for the person as well.
+#[test]
+fn a_row_blocked_in_the_reply_itself_is_not_retried() {
+    let model = |kind| MockModel { fail: Some(MockFailure::Submit(kind)), ..MockModel::new(MockOutput::Image) };
+    let models = [("mock-image".to_owned(), model(ErrorKind::BlockedContent)), ("mock-flaky".to_owned(), model(ErrorKind::UnsupportedInput))];
+    let mock = MockProvider::new("mock", models);
+    let mut f = launch(&mock, &[("a red mug", PAINTER), ("a blue mug", FLAKY)], Launch::default());
+    let all = f.rows.clone();
+    start(&mut f, &all);
+    let failed = failures(&drive(&mut f));
+    assert_eq!(failed, all.iter().copied().collect());
+    let holds = RetryHolds::of(SHEET, &f.host.jobs(), &f.host.held_results(), f.host.possibly_charged());
+    assert_eq!(holds.maybe_charged, [all[0]].into());
+    assert_eq!(retry(&f, &failed), [all[1]]);
+}
+
 /// Retrying a partial row asks only for the items it lacks (#480).
 #[test]
 fn retrying_a_partial_row_asks_only_for_its_missing_items() {

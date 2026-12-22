@@ -23,6 +23,12 @@
   images. Only an explicit `true` in a list as long as the pictures counts, so a change on fal's
   side can't lose a paid picture. A job whose every picture was filtered ends as blocked content;
   it may still have been charged, and is not run again.
+- **A cause proves a refusal only when it answers the create.** Blocked content, a wrong key or
+  missing credit reported about a job the provider already took says nothing about whether it was
+  billed: the filter may have withheld a finished result, or only the status check was refused. Such
+  a job counts as possibly charged (`JobView::may_have_been_charged`), so "Retry failed" leaves it
+  out. The same goes for blocked content in the reply of a service that answers at once, unless
+  the adapter proved a refusal: that reply may come after the model ran.
 - **Kling's `external_task_id` is a reference, not idempotency.** Kling now documents it for images
   as well, so every create sends it. Kling says it must be unique within an account but not what a
   repeated one does. Nothing relies on it: a create is never sent twice. This corrects the

@@ -76,7 +76,8 @@ pub struct JobView {
     /// The provider refused to stop the job, or didn't confirm it did: it may still run and be
     /// billed, so it is followed to its end.
     pub cancel_refused: bool,
-    /// The provider itself reported the job (submitted, queued or running), so it was sent.
+    /// The provider itself reported the job (submitted, queued or running), or answered it with
+    /// blocked content it may have made first, so it was sent and may be billed.
     pub(crate) reported_sent: bool,
     /// The text answer so far, while it streams (#504), at most
     /// [`nodecraft_providers::MAX_STREAMED_TEXT`] bytes. View state: only the finished answer is
@@ -367,7 +368,7 @@ impl Reports {
     pub(crate) fn note(&mut self, job: JobId, attempt: u32, update: &RunUpdate) {
         let report = self.0.entry(job).or_default();
         match update {
-            RunUpdate::Submitted(_) => report.sent = true,
+            RunUpdate::Submitted(_) | RunUpdate::Withheld => report.sent = true,
             RunUpdate::Progress(JobProgress::Queued { position }) => {
                 report.sent = true;
                 report.latest = Some(Latest::Waiting(*position));
