@@ -1,0 +1,483 @@
+//! Recipes on exported images: the person's remembered *Include recipe* choice, the preview of
+//! what an image would carry, and the offer to rebuild the cards of a dropped image that says how
+//! it was made. The engine builds, reads and checks recipes; this only asks and shows.
+use super::NodeCraftApp;
+use crate::{app::notices::NoticeKind, floating, ids, theme::Tokens};
+use egui::{Pos2, Rect, Vec2};
+use nodecraft_engine::comfy_workflow_cmds::NODES_UNREAD;
+use nodecraft_engine::recipe::{Offer, Rebuildable, SIDECAR};
+use nodecraft_format::export::RecipeOutcome;
+use nodecraft_types::{CanvasId, NodeId};
+use serde_json::{Value as Json, json};
+use std::{collections::VecDeque, sync::Arc};
+
+/// The switch's label wherever images are exported.
+pub(crate) const INCLUDE: &str = "Include recipe";
+pub(crate) const PREVIEW: &str = "Preview recipe…";
+pub(crate) const INCLUDE_HINT: &str =
+    "Store how each image was made with it: the model, its settings and the prompt. Never keys, web addresses, file paths or account details.";
+/// The preview window.
+pub(super) const QUESTION: &str = "nodecraft.recipe_preview";
+/// What a ComfyUI offer needs before it can be taken.
+const NODES_NEEDED: &str = "NodeCraft hasn’t read your ComfyUI server’s nodes yet. Read them, then choose Rebuild as cards again.";
+/// The most images one preview steps through.
+pub(in crate::app) const MAX_PREVIEWS: usize = 32;
+/// The most offers kept: as many as one drop makes.
+const MAX_OFFERS: usize = 8;
+/// What `recipe.rebuild` leaves left of the first card for the cards it takes inputs from.
+const SOURCE_COLUMN: f32 = 400.0;
+/// How far `recipe.rebuild` puts each card below the last.
+const CARD_ROW: f32 = 560.0;
+
+#[derive(Default)]
+pub(super) struct Recipes {
+    /// The person's choice, kept in the app settings.
+    pub(super) include: bool,
+    preview: Option<Preview>,
+    offers: VecDeque<Offered>,
+}
+
+/// The images whose recipes the open preview shows.
+struct Preview {
+    session: Arc<()>,
+    /// Each image's file name, when it has one yet, and its `export.recipe_preview` params.
+    images: Vec<(String, Json)>,
+    at: usize,
+    shown: Option<(usize, Result<Json, String>)>,
+}
+
+struct Offered {
+    session: Arc<()>,
+    canvas: CanvasId,
+    /// Where the file was dropped, for one that became no card.
+    at: Pos2,
+    offer: Offer,
+}
+
+/// What a notice says about the recipes of one export.
+#[derive(Default)]
+pub(in crate::app) struct Tally {
+    stored: usize,
+    beside: Option<String>,
+    missing: Option<String>,
+    unsaved: Option<String>,
+}
+impl Tally {
+    pub(super) fn add(&mut self, outcome: &RecipeOutcome) {
+        match outcome {
+            RecipeOutcome::Embedded => self.stored = self.stored.saturating_add(1),
+            RecipeOutcome::Sidecar { file } => {
+                self.stored = self.stored.saturating_add(1);
+                self.beside.get_or_insert_with(|| file.clone());
+            }
+            RecipeOutcome::NotRecorded { reason } => {
+                self.missing.get_or_insert_with(|| reason.clone());
+            }
+            RecipeOutcome::NotSaved { reason } => {
+                self.unsaved.get_or_insert_with(|| reason.clone());
+            }
+        }
+    }
+    /// The same from a batch export's result, where outcomes are JSON.
+    pub(super) fn of_entries(entries: &Json) -> Self {
+        let mut tally = Self::default();
+        for recipe in entries.as_array().into_iter().flatten().map(|entry| &entry["recipe"]) {
+            let text = |key: &str| recipe[key].as_str().unwrap_or("unknown").chars().take(200).collect::<String>();
+            match recipe["state"].as_str() {
+                Some("embedded") => tally.add(&RecipeOutcome::Embedded),
+                Some("sidecar") => tally.add(&RecipeOutcome::Sidecar { file: text("file") }),
+                Some("not_recorded") => tally.add(&RecipeOutcome::NotRecorded { reason: text("reason") }),
+                Some("not_saved") => tally.add(&RecipeOutcome::NotSaved { reason: text("reason") }),
+                _ => {}
+            }
+        }
+        tally
+    }
+    /// Whether a recipe the person asked for, and that exists, was lost.
+    pub(super) fn failed(&self) -> bool {
+        self.unsaved.is_some()
+    }
+    /// The sentence to add, empty when no recipe was asked for. `one` for a single file.
+    pub(super) fn sentence(&self, one: bool) -> String {
+        let mut text = match (&self.beside, self.stored, one) {
+            (_, 0, _) => String::new(),
+            (Some(file), _, true) => format!(" Its recipe is in {file}."),
+            (None, _, true) => " Its recipe is inside.".into(),
+            (_, 1, false) => " 1 image has its recipe.".into(),
+            (_, n, false) => format!(" {n} images have their recipes."),
+        };
+        if let Some(reason) = &self.missing {
+            text.push_str(&if one { format!(" No recipe: {reason}.") } else { format!(" Some have no recipe: {reason}.") });
+        }
+        if let Some(reason) = &self.unsaved {
+            text.push_str(&if one { format!(" Its recipe wasn\u{2019}t saved: {reason}.") } else { format!(" Some recipes weren\u{2019}t saved: {reason}.") });
+        }
+        text
+    }
+}
+
+fn clip(text: &str, chars: usize) -> String {
+    let mut short: String = text.chars().take(chars).collect();
+    if text.chars().nth(chars).is_some() {
+        short.push('…');
+    }
+    short
+}
+
+impl NodeCraftApp {
+    pub(in crate::app) fn include_recipe(&self) -> bool {
+        self.recipes.include
+    }
+
+    /// The person's choice, kept for every later export and the next start.
+    pub(in crate::app) fn set_include_recipe(&mut self, include: bool) {
+        self.recipes.include = include;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(store) = &mut self.store
+            && store.get().export.include_recipe != include
+        {
+            store.update(|settings| settings.export.include_recipe = include);
+        }
+    }
+
+    /// [`Self::set_include_recipe`] from a menu, which closes: says what it means.
+    pub(in crate::app) fn include_recipe_chosen(&mut self, include: bool) {
+        self.set_include_recipe(include);
+        self.notice = self.notices.success(if include { "Exported images now include their recipe." } else { "Exported images no longer include a recipe." });
+    }
+
+    /// Opens the preview on `images`: a name to show, and the params that name the result.
+    pub(in crate::app) fn preview_recipes(&mut self, mut images: Vec<(String, Json)>) {
+        images.truncate(MAX_PREVIEWS);
+        if images.is_empty() {
+            self.notice = self.notices.warning("There is no image here to show a recipe for.");
+            return;
+        }
+        self.recipes.preview = Some(Preview { session: self.session.view_identity(), images, at: 0, shown: None });
+    }
+
+    /// The preview window; `true` while it owns input.
+    pub(in crate::app) fn recipe_overlay(&mut self, ctx: &egui::Context) -> bool {
+        let Some(mut preview) = self.recipes.preview.take() else { return false };
+        if !Arc::ptr_eq(&preview.session, &self.session.view_identity()) {
+            return false;
+        }
+        let at = preview.at.min(preview.images.len().saturating_sub(1));
+        let Some((name, params)) = preview.images.get(at) else { return false };
+        if preview.shown.as_ref().is_none_or(|(shown, _)| *shown != at) {
+            preview.shown = Some((at, self.session.dispatch("export.recipe_preview", params).map_err(|error| error.message)));
+        }
+        let t = *self.theme.tokens();
+        let (mut close, mut step, mut include) = (false, None, self.recipes.include);
+        let keys = floating::answer_keys(ctx, egui::Id::new(QUESTION), None, floating::Keys::EnterAndEscape);
+        close |= keys.enter || keys.escape;
+        let modal = floating::question(ctx, egui::Id::new(QUESTION), "Recipe", &t).show(ctx, |ui| {
+            ui.set_width(floating::question_width(ctx, &t));
+            ui.heading("Recipe");
+            if preview.images.len() > 1 {
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(at > 0, egui::Button::new("Previous image")).clicked() {
+                        step = Some(at.saturating_sub(1));
+                    }
+                    ui.label(format!("{} of {}", at.saturating_add(1), preview.images.len()));
+                    if ui.add_enabled(at.saturating_add(1) < preview.images.len(), egui::Button::new("Next image")).clicked() {
+                        step = Some(at.saturating_add(1));
+                    }
+                });
+            }
+            match preview.shown.as_ref().map(|(_, shown)| shown) {
+                Some(Ok(shown)) => {
+                    // The heading, the steps and the two rows below stay on the screen.
+                    let room = (floating::question_height(ctx, &t) - 5.0 * t.toolbar_height).max(t.toolbar_height);
+                    egui::ScrollArea::vertical().max_height(room).show(ui, |ui| contents(ui, name, shown, &t));
+                }
+                Some(Err(error)) => {
+                    ui.colored_label(t.danger, error);
+                }
+                None => {}
+            }
+            ui.separator();
+            ui.checkbox(&mut include, INCLUDE).on_hover_text(INCLUDE_HINT);
+            close |= ui.add(floating::primary_button("Done", &t)).clicked();
+        });
+        if include != self.recipes.include {
+            self.set_include_recipe(include);
+        }
+        if close || modal.backdrop_response.clicked() {
+            ctx.request_repaint();
+            return true;
+        }
+        if let Some(step) = step {
+            preview.at = step;
+            ctx.request_repaint();
+        }
+        self.recipes.preview = Some(preview);
+        true
+    }
+
+    /// Keeps what dropped or pasted files say about how they were made, to offer their cards.
+    pub(in crate::app) fn offer_rebuilds(&mut self, offers: Vec<Offer>, at: nodecraft_graph::Position) {
+        // A sheet's rows are its own; dropped images only feed them.
+        if self.on_sheet() {
+            return;
+        }
+        let session = self.session.view_identity();
+        for offer in offers {
+            if let Err(reason) = &offer.what {
+                let text = format!("{} says how it was made, but that can\u{2019}t be used: {}.", clip(&offer.name, 60), reason.trim_end_matches('.'));
+                self.notice = self.notices.add(NoticeKind::Warning, self.notice.take(), text, false);
+                continue;
+            }
+            if self.recipes.offers.len() >= MAX_OFFERS {
+                self.recipes.offers.pop_front();
+            }
+            self.recipes.offers.push_back(Offered { session: session.clone(), canvas: self.canvas, at: Pos2::new(at.x, at.y), offer });
+        }
+    }
+
+    /// Forgets offers of another project and of images that are gone (an undone drop).
+    pub(in crate::app) fn keep_current_offers(&mut self) {
+        if self.recipes.offers.is_empty() {
+            return;
+        }
+        let session = self.session.view_identity();
+        let document = self.session.document();
+        self.recipes.offers.retain(|offered| {
+            Arc::ptr_eq(&offered.session, &session)
+                && document.canvases().get(&offered.canvas).is_some_and(|canvas| offered.offer.node.is_none_or(|id| canvas.nodes().contains_key(&id)))
+        });
+    }
+
+    pub(in crate::app) fn has_offer(&self) -> bool {
+        self.recipes.offers.front().is_some_and(|offered| offered.canvas == self.canvas)
+    }
+
+    /// The first offer, in the notice corner. It waits for an answer; nothing else does.
+    pub(in crate::app) fn show_offer(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+        if !self.has_offer() {
+            return;
+        }
+        let more = self.recipes.offers.len().saturating_sub(1);
+        let Some(offered) = self.recipes.offers.front() else { return };
+        let (title, detail) = words(&offered.offer);
+        let (mut rebuild, mut dismiss, mut dismiss_all) = (false, false, false);
+        let label = ui.add(egui::Label::new(egui::RichText::new(title).strong()).wrap());
+        ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        ui.add(egui::Label::new(egui::RichText::new(detail).color(t.text_muted)).wrap());
+        ui.horizontal_wrapped(|ui| {
+            rebuild = ui.button("Rebuild as cards").clicked();
+            dismiss = ui.button("Not now").clicked();
+            if more > 0 {
+                dismiss_all = ui.button(format!("Skip all {}", more.saturating_add(1))).clicked();
+            }
+        });
+        if dismiss_all {
+            self.recipes.offers.clear();
+        } else if dismiss {
+            self.recipes.offers.pop_front();
+        } else if rebuild {
+            self.rebuild_offered();
+        }
+        if dismiss || dismiss_all || rebuild {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Makes the first offer's cards beside its image. The offer stays when that fails, so it can
+    /// be tried again (after reading a server's nodes, say).
+    fn rebuild_offered(&mut self) {
+        let Some(offered) = self.recipes.offers.front() else { return };
+        let Ok(what) = &offered.offer.what else { return };
+        let t = self.theme.tokens();
+        let canvas = offered.canvas;
+        let document = self.session.document();
+        let nodes = document.canvases().get(&canvas).map(|canvas| canvas.nodes());
+        let beside = offered.offer.node.and_then(|id| nodes.and_then(|nodes| nodes.get(&id))).map(|node| super::payload_rect(&self.session, node, t));
+        let start = beside.map_or(offered.at, |rect| rect.right_top() + Vec2::new(4.0 * t.card_padding, 0.0));
+        let (left, rows) = match what {
+            Rebuildable::Recipe { sources, calls, .. } => (if *sources { SOURCE_COLUMN } else { 0.0 }, *calls),
+            Rebuildable::Workflow(_) => (0.0, 1),
+        };
+        let size = Vec2::new(left + t.card_width, CARD_ROW * rows.clamp(1, nodecraft_engine::recipe::MAX_JOBS) as f32);
+        let taken: Vec<Rect> = nodes.into_iter().flat_map(|nodes| nodes.values()).map(|node| super::payload_rect(&self.session, node, t)).collect();
+        let first = free(start, size, &taken, t.card_padding) + Vec2::new(left, 0.0);
+        let Some(id) = ids::node_id(document, ("rebuild", self.session.revision(), first.x.to_bits(), first.y.to_bits())) else {
+            self.notice = self.notices.error("Couldn't allocate a node id; try again.");
+            return;
+        };
+        let at = json!({"x": first.x, "y": first.y});
+        let title = clip(offered.offer.name.rsplit_once('.').map_or(offered.offer.name.as_str(), |(stem, _)| stem), 80);
+        let (command, params) = match what {
+            Rebuildable::Recipe { text, .. } => ("recipe.rebuild", json!({"canvas": canvas, "id": id, "at": at, "recipe": text})),
+            Rebuildable::Workflow(text) => ("comfy.workflow.import", json!({"canvas": canvas, "id": id, "pos": at, "workflow": text, "title": title})),
+        };
+        match self.session.dispatch(command, &params) {
+            Ok(result) => {
+                self.recipes.offers.pop_front();
+                let placed: Vec<NodeId> = result["placed"].as_array().into_iter().flatten().filter_map(|card| card["id"].as_str()?.parse().ok()).collect();
+                let cards = if placed.is_empty() { vec![id] } else { placed.clone() };
+                self.selection.replace(cards.iter().copied().collect());
+                self.bring_into_view(canvas, &cards);
+                self.notices.retract(NODES_NEEDED, &mut self.notice);
+                self.tell_rebuilt(&result, placed.len().max(1));
+            }
+            Err(error) if error.message == NODES_UNREAD => {
+                self.notice = self.notices.with_action(NoticeKind::Warning, NODES_NEEDED, "Read nodes", "comfy.nodes.refresh");
+            }
+            Err(error) => self.notice = self.notices.error(error.message),
+        }
+    }
+
+    /// Moves the view to `cards` when they aren't all on screen, zooming out if they need it.
+    fn bring_into_view(&mut self, canvas: CanvasId, cards: &[NodeId]) {
+        let t = self.theme.tokens();
+        let nodes = self.session.document().canvases().get(&canvas).map(|canvas| canvas.nodes());
+        let rects = cards.iter().filter_map(|id| nodes?.get(id)).map(|node| super::payload_rect(&self.session, node, t));
+        let Some(bounds) = rects.reduce(|a, b| a.union(b)) else { return };
+        let viewport = self.navigation.usable(self.viewport, t);
+        if viewport.contains_rect(self.view.rect_to_screen(self.viewport.min, bounds)) {
+            return;
+        }
+        let zoom = self.view.zoom;
+        let mut view = self.view;
+        if view.fit(viewport, bounds, t.fit_padding + t.title_min_screen_px + t.handle_min_screen_radius).is_none() {
+            return;
+        }
+        if view.zoom > zoom {
+            view = self.view;
+            if !view.center_on(viewport, f64::from(bounds.center().x), f64::from(bounds.center().y)) {
+                return;
+            }
+        }
+        self.view = view;
+    }
+
+    fn tell_rebuilt(&mut self, result: &Json, cards: usize) {
+        let added = if cards == 1 {
+            "Added the card. Run it when you\u{2019}re ready.".to_owned()
+        } else {
+            format!("Added {cards} cards. Run them when you\u{2019}re ready.")
+        };
+        let notes: Vec<&str> = result["notes"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
+        let kind = if notes.is_empty() { NoticeKind::Success } else { NoticeKind::Warning };
+        let mut text = added;
+        for note in notes.iter().take(4) {
+            text.push_str(&format!("\n{}.", capital(&clip(note, 240))));
+        }
+        if notes.len() > 4 {
+            text.push_str(&format!("\nAnd {} more.", notes.len().saturating_sub(4)));
+        }
+        self.notify(kind, text);
+    }
+}
+
+/// An offer's two lines.
+fn words(offer: &Offer) -> (String, String) {
+    let name = clip(&offer.name, 60);
+    match &offer.what {
+        Ok(Rebuildable::Recipe { models, calls, .. }) => {
+            let mut listed = models.iter().take(3).map(|model| clip(model, 60)).collect::<Vec<_>>().join(", ");
+            if models.len() > 3 {
+                listed.push_str(&format!(" and {} more", models.len().saturating_sub(3)));
+            }
+            let cards = if *calls == 1 { "1 card".to_owned() } else { format!("{calls} cards") };
+            (format!("{name} has a NodeCraft recipe"), format!("{cards} using {listed}. Nothing runs until you run it."))
+        }
+        Ok(Rebuildable::Workflow(_)) => {
+            (format!("{name} has a ComfyUI workflow"), "It becomes one card that runs the workflow on your server. Nothing runs until you run it.".into())
+        }
+        Err(reason) => (name, reason.clone()),
+    }
+}
+
+/// The first place at or below `start` where `size` covers none of `taken`.
+fn free(start: Pos2, size: Vec2, taken: &[Rect], gap: f32) -> Pos2 {
+    let mut at = start;
+    // Each step passes at least one card, so this many are enough.
+    for _ in 0..=taken.len().min(4096) {
+        let wanted = Rect::from_min_size(at, size).expand(gap);
+        match taken.iter().filter(|rect| wanted.intersects(**rect)).map(|rect| rect.bottom()).reduce(f32::max) {
+            Some(bottom) if bottom.is_finite() && bottom + 2.0 * gap > at.y => at.y = bottom + 2.0 * gap,
+            _ => break,
+        }
+    }
+    at
+}
+
+/// What a recipe holds, in words, then the stored text itself.
+fn contents(ui: &mut egui::Ui, name: &str, shown: &Json, t: &Tokens) {
+    let muted = |text: String| egui::RichText::new(text).color(t.text_muted);
+    let recipe = &shown["recipe"];
+    if recipe.is_null() {
+        ui.label("This image has no recipe.");
+        let reason = shown["reason"].as_str().unwrap_or("it is unavailable");
+        ui.add(egui::Label::new(muted(format!("Why: {reason}. The image is still exported."))).wrap());
+        return;
+    }
+    let size = shown["bytes"].as_u64().unwrap_or(0);
+    let place =
+        if shown["stored"] == "in_image" { "inside the PNG file".to_owned() } else { format!("in a small file beside the image, {}{SIDECAR}", clip(name, 80)) };
+    ui.add(egui::Label::new(muted(format!("Stored {place} ({size} bytes)."))).wrap());
+    for (index, job) in recipe["jobs"].as_array().into_iter().flatten().enumerate() {
+        ui.add_space(t.control_gap);
+        ui.push_id(index, |ui| {
+            egui::Grid::new("recipe_job").num_columns(2).spacing([t.card_padding, t.control_gap]).show(ui, |ui| {
+                let mut row = |label: &str, value: String| {
+                    ui.label(muted(clip(label, 40)));
+                    ui.add(egui::Label::new(clip(&value, 600)).wrap());
+                    ui.end_row();
+                };
+                row("Model", plain(&job["model"]));
+                row("Provider", plain(&job["provider"]));
+                if let Some(version) = job["catalog_version"].as_str() {
+                    row("Catalog version", clip(version, 12));
+                }
+                for input in job["inputs"].as_array().into_iter().flatten() {
+                    let value = match input["text"].as_str() {
+                        Some(text) => text.to_owned(),
+                        None => format!("{}, content hash {}", plain(&input["type"]), clip(&plain(&input["blake3"]), 12)),
+                    };
+                    row(&heading(&plain(&input["role"])), value);
+                }
+                for (name, value) in job["params"].as_object().into_iter().flatten() {
+                    row(&heading(name), plain(value));
+                }
+            });
+        });
+    }
+    let left_out: Vec<&str> = shown["left_out"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
+    if !left_out.is_empty() {
+        ui.add_space(t.control_gap);
+        ui.add(egui::Label::new(muted(format!("Left out: {}.", left_out.join("; ")))).wrap());
+    }
+    ui.add_space(t.control_gap);
+    egui::CollapsingHeader::new("Everything stored").id_salt("recipe_text").show(ui, |ui| {
+        let text = serde_json::to_string_pretty(recipe).unwrap_or_default();
+        ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap().selectable(true));
+    });
+}
+
+/// A setting's or input's name as a label.
+fn heading(name: &str) -> String {
+    capital(&name.replace('_', " "))
+}
+
+/// `text` starting with a capital.
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect()
+}
+
+/// A stored value as text.
+fn plain(value: &Json) -> String {
+    match value {
+        Json::String(text) => text.clone(),
+        Json::Bool(true) => "on".into(),
+        Json::Bool(false) => "off".into(),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+#[path = "recipe_tests.rs"]
+pub(in crate::app) mod tests;

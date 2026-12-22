@@ -257,7 +257,8 @@ struct ImportParams {
     params: Option<Vec<String>>,
 }
 
-const NODES_UNREAD: &str = "NodeCraft hasn't read the ComfyUI server's nodes yet; refresh them (comfy.nodes.refresh), then import again";
+/// Why a workflow can't be imported yet, for a frontend that offers to read the nodes.
+pub const NODES_UNREAD: &str = "NodeCraft hasn't read the ComfyUI server's nodes yet; refresh them (comfy.nodes.refresh), then import again";
 
 fn import(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     let p: ImportParams = params(value)?;

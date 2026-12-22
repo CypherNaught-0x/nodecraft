@@ -28,6 +28,8 @@ pub(super) struct Work {
     total: usize,
     written: usize,
     failed: Option<String>,
+    /// What became of the recipes, when the person asked for them.
+    recipes: crate::app::recipe::Tally,
     single_name: String,
     cancel_requested: bool,
 }
@@ -46,6 +48,7 @@ impl Work {
             total: 1,
             written: 0,
             failed: None,
+            recipes: Default::default(),
             single_name: short_name(&path),
             cancel_requested: false,
         }
@@ -61,6 +64,7 @@ impl Work {
             next: 1,
             written: 0,
             failed: None,
+            recipes: Default::default(),
             single_name: String::new(),
             cancel_requested: false,
         }
@@ -91,7 +95,12 @@ impl Work {
     }
     fn settle_outcome(&mut self, item: Item, name: &str, outcome: Option<ExportResult>) -> bool {
         match outcome {
-            Some(ExportResult::Exported { .. }) => self.written = self.written.saturating_add(1),
+            Some(ExportResult::Exported { recipe, .. }) => {
+                self.written = self.written.saturating_add(1);
+                if let Some(recipe) = &recipe {
+                    self.recipes.add(recipe);
+                }
+            }
             Some(ExportResult::Cancelled) => self.cancel(),
             _ if self.cancel_requested => {}
             Some(ExportResult::Failed { name_taken: true, .. }) if self.folder.is_some() => self.retry(item),
@@ -108,6 +117,7 @@ impl Work {
             // A single file can still be written after `failed` says the project changed.
             Some(_) if self.written == 0 => NoticeKind::Error,
             Some(_) => NoticeKind::Warning,
+            None if self.recipes.failed() => NoticeKind::Warning,
             None => NoticeKind::Success,
         }
     }
@@ -122,8 +132,8 @@ impl Work {
         match &self.failed {
             Some(why) if self.folder.is_none() => why.clone(),
             Some(why) => format!("Exported {} of {} files; {why}", self.written, self.total),
-            None if self.folder.is_none() => format!("Exported {}.", self.single_name),
-            None => format!("Exported {} files.", self.written),
+            None if self.folder.is_none() => format!("Exported {}.{}", self.single_name, self.recipes.sentence(true)),
+            None => format!("Exported {} files.{}", self.written, self.recipes.sentence(false)),
         }
     }
 }
@@ -311,6 +321,7 @@ mod tests {
             total: 3,
             written: 1,
             failed: None,
+            recipes: Default::default(),
             single_name: String::new(),
             cancel_requested: false,
         };

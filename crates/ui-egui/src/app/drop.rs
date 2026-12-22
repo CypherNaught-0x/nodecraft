@@ -147,6 +147,7 @@ impl NodeCraftApp {
                 }
                 // Only files left out are told: a partial drop is a warning.
                 self.notice = batch.skipped.notice(&imported).and_then(|notice| self.notices.warning(notice));
+                self.offer_rebuilds(imported.offers, pending.position);
             }
             Err(e) => self.notice = self.notices.error(e.message),
         }

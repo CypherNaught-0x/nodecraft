@@ -798,14 +798,14 @@ impl NodeCraftApp {
                                 [(_, port, item, name)] => {
                                     if ui.button("Download").on_hover_text("Save this result to a file").clicked() {
                                         save_intent = shown_result.map(|generation| crate::result_save::Target {
-                                            generation: generation.id, port: port.clone(), item: *item, label: name.clone(), name: name.clone(),
+                                            generation: generation.id, port: port.clone(), item: *item, label: name.clone(), name: name.clone(), image: false,
                                         }.file());
                                     }
                                 }
                                 many => {
                                     ui.menu_button("Download", |ui| {
                                         let targets = crate::result_save::active(node);
-                                        save_intent = crate::result_save::menu(ui, &targets, t);
+                                        save_intent = crate::result_save::menu(ui, &targets, self.recipes.include, t);
                                         ui.separator();
                                         if ui.button(format!("All {} to a folder…", many.len())).clicked() {
                                             download_all = true;

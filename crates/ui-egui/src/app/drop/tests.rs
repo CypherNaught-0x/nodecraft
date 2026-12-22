@@ -382,3 +382,112 @@ fn files_dropped_onto_a_sheet_become_its_sources() {
     h.run();
     assert!(h.state().session.document().canvases().get(&sheet).unwrap().nodes().is_empty(), "one undo step");
 }
+
+/// Drops a picture and rebuilds what it says made it: the picture is added either way, the offer
+/// waits for an answer, and the cards land beside it without running.
+#[test]
+fn a_dropped_picture_offers_to_rebuild_its_cards() {
+    use crate::app::recipe::tests::{evidence, png, press};
+    let recipe = serde_json::json!({"nodecraft_recipe": 1, "app": "1.0.0", "jobs": [{"kind": "generation.image", "provider": "openai-images",
+        "model": "openai-images.flare", "provider_model": "gpt-image-2.5-flare-2026-09-08",
+        "params": {"size": "1536x1024", "quality": "high", "gone": 3},
+        "inputs": [{"role": "prompt", "text": "A red fox in the snow"}]}]})
+    .to_string();
+    let mut with_recipe = nodecraft_media::PngTextWriter::new(Vec::new(), nodecraft_engine::recipe::KEYWORD, &recipe).unwrap();
+    std::io::Write::write_all(&mut with_recipe, &png()).unwrap();
+    let made = with_recipe.finish().unwrap().0;
+    let mut spoilt = nodecraft_media::PngTextWriter::new(Vec::new(), nodecraft_engine::recipe::KEYWORD, "{\"nodecraft_recipe\": 9}").unwrap();
+    std::io::Write::write_all(&mut spoilt, &png()).unwrap();
+    let spoilt = spoilt.finish().unwrap().0;
+
+    let (mut h, _worker) = drop_harness();
+    let scratch = Scratch::new("recipe");
+    let fox = scratch.write("fox.png", &made);
+    let plain = scratch.write("plain.png", &png());
+    let before = nodes(&h).len();
+    drop_at(&mut h, Pos2::new(700.0, 150.0), std::slice::from_ref(&plain));
+    h.run();
+    assert!(!h.state().has_offer(), "a plain picture offers nothing");
+
+    drop_at(&mut h, Pos2::new(700.0, 420.0), std::slice::from_ref(&fox));
+    h.run();
+    assert_eq!(nodes(&h).len(), before + 2, "the picture is added as a picture");
+    let picture = h.state().selection.nodes().first().and_then(|id| nodes(&h).into_iter().find(|node| node.id == *id)).expect("the picture");
+    h.get_by_label("fox.png has a NodeCraft recipe");
+    h.get_by_label("1 card using openai-images.flare. Nothing runs until you run it.");
+    evidence(&mut h, "9-drop-offer");
+    // It waits: notices time out, this doesn't.
+    h.input_mut().time = Some(1000.0);
+    h.run();
+    press(&mut h, "Rebuild as cards");
+    h.run();
+    assert!(!h.state().has_offer());
+    let card = nodes(&h).into_iter().find(|node| node.kind == "generation.image" && node.history.is_empty()).expect("the rebuilt card");
+    let text = |value: &str| nodecraft_types::Value::Text(value.into());
+    assert_eq!((card.params.get("prompt"), card.params.get("quality")), (Some(&text("A red fox in the snow")), Some(&text("high"))));
+    assert!(card.pos.x > picture.pos.x && (card.pos.y - picture.pos.y).abs() < 2000.0, "beside its picture");
+    assert!(h.state().selection.contains(card.id));
+    let told = h.state().notice.clone().unwrap_or_default();
+    assert!(told.starts_with("Added the card. Run it when you\u{2019}re ready.\nThe setting") && told.contains("gone"), "{told}");
+    evidence(&mut h, "10-rebuilt");
+    // One undo takes the card away and leaves the picture.
+    let canvas = h.state().canvas;
+    h.state_mut().session.dispatch("edit.undo", &serde_json::json!({})).unwrap();
+    let left = h.state().session.document().canvases()[&canvas].nodes();
+    assert!(!left.contains_key(&card.id) && left.contains_key(&picture.id));
+
+    // Declined, and undone with its picture.
+    drop_at(&mut h, Pos2::new(300.0, 150.0), &[fox.clone(), fox.clone()]);
+    h.run();
+    press(&mut h, "Not now");
+    h.run();
+    assert!(h.state().has_offer(), "one more");
+    h.state_mut().session.dispatch("edit.undo", &serde_json::json!({})).unwrap();
+    h.run();
+    assert!(!h.state().has_offer(), "its picture is gone");
+
+    // What can't be used is said, not offered.
+    drop_at(&mut h, Pos2::new(300.0, 150.0), &[scratch.write("later.png", &spoilt)]);
+    h.run();
+    assert!(!h.state().has_offer());
+    let notice = h.state().notice.clone().unwrap_or_default();
+    assert!(notice.starts_with("later.png says how it was made, but that can\u{2019}t be used:") && notice.contains("newer NodeCraft"), "{notice}");
+}
+
+/// A ComfyUI picture's workflow goes through the ordinary workflow import, which needs the
+/// server's nodes: until they are read the offer says so and stays.
+#[test]
+fn a_dropped_comfyui_picture_offers_its_workflow() {
+    use crate::app::recipe::tests::{evidence, png, press};
+    let workflow =
+        r#"{"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "a red fox"}}, "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}}}"#;
+    let mut picture = nodecraft_media::PngTextWriter::new(Vec::new(), "prompt", workflow).unwrap();
+    std::io::Write::write_all(&mut picture, &png()).unwrap();
+    let (mut h, _worker) = drop_harness();
+    let scratch = Scratch::new("comfy-picture");
+    let path = scratch.write("comfy_00001_.png", &picture.finish().unwrap().0);
+    drop_at(&mut h, Pos2::new(700.0, 300.0), &[path]);
+    h.run();
+    h.get_by_label("comfy_00001_.png has a ComfyUI workflow");
+    press(&mut h, "Rebuild as cards");
+    h.run();
+    assert!(h.state().has_offer(), "still there to try again");
+    let notice = h.state().notice.clone().unwrap_or_default();
+    assert!(notice.contains("hasn\u{2019}t read your ComfyUI server\u{2019}s nodes"), "{notice}");
+    h.get_by_label("Read nodes");
+    evidence(&mut h, "11-comfy-offer-needs-nodes");
+
+    let info = br#"{"CLIPTextEncode": {"input": {"required": {"text": ["STRING", {}]}}, "output": ["IMAGE"]},
+        "SaveImage": {"input": {"required": {"images": ["IMAGE", {}]}}, "output": [], "output_node": true}}"#;
+    let catalog = nodecraft_engine::comfy_workflow_cmds::NodeCatalog::parse(info).unwrap().0;
+    nodecraft_engine::comfy_workflow_cmds::finish(&mut h.state_mut().session, 1, Ok(Arc::new(catalog).into()));
+    press(&mut h, "Rebuild as cards");
+    h.run();
+    let card = nodes(&h).into_iter().find(|n| n.kind == nodecraft_nodes::comfy_workflow::ID).expect("the workflow's card");
+    assert_eq!(card.title, "comfy_00001_");
+    assert!(!h.state().has_offer());
+    assert!(!h.state().notice.as_deref().unwrap_or_default().contains("hasn"), "the old warning went");
+    let shown = h.state().view.rect_to_screen(h.state().viewport.min, h.state().painted[&card.id]);
+    assert!(h.state().viewport.contains_rect(shown), "the new card is on screen: {shown:?}");
+    evidence(&mut h, "12-comfy-rebuilt");
+}

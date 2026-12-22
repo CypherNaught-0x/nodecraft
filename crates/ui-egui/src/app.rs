@@ -399,7 +399,9 @@ mod metrics;
 mod models;
 mod navigation;
 mod notices;
+mod recipe;
 use notices::NoticeKind;
+pub(crate) use recipe::{INCLUDE as INCLUDE_RECIPE, INCLUDE_HINT as INCLUDE_RECIPE_HINT, PREVIEW as PREVIEW_RECIPE};
 mod option_fetch;
 mod order;
 #[cfg(not(target_arch = "wasm32"))]
@@ -509,6 +511,8 @@ pub struct NodeCraftApp {
     pub notice: Option<String>,
     /// What the canvas shows for `notice` and the typed notices beside it (#1110); view state.
     notices: notices::Notices,
+    /// The *Include recipe* choice, its preview, and offers to rebuild dropped images.
+    recipes: recipe::Recipes,
     stale_snapshot: Option<stale::StaleSnapshot>,
     /// Which cards show a stale badge, as of a revision (#211).
     stale_badges: Option<stale_badges::StaleBadges>,
@@ -939,6 +943,7 @@ impl NodeCraftApp {
             Theme::Light => ThemeKind::Light,
         };
         self.canvas_prefs = settings.canvas.clone();
+        self.recipes.include = settings.export.include_recipe;
         self.apply_interface_size(settings.appearance.interface_size);
         self.key_accounts = settings.keys.clone();
         self.set_budget_caps(settings.budgets.clone());
@@ -1272,6 +1277,7 @@ impl NodeCraftApp {
             viewport: Rect::NOTHING,
             notice: None,
             notices: notices::Notices::default(),
+            recipes: Default::default(),
             stale_snapshot: None,
             stale_badges: None,
             mask_badges: None,
@@ -1392,6 +1398,7 @@ impl NodeCraftApp {
         let mut next = Self::from_session(session, canvas)?;
         next.theme = self.theme;
         next.canvas_prefs = self.canvas_prefs.clone();
+        next.recipes.include = self.recipes.include;
         // Retain bounded dirty/orphan discussion drafts with their original Session token.
         // New host services and view caches belong to the replacement Session.
         let mut discussions = std::mem::take(&mut self.comments);
@@ -1487,6 +1494,8 @@ impl NodeCraftApp {
             return;
         }
         let file_owns_input = self.results_overlay(ui.ctx()) || self.card_export_overlay(ui.ctx()) || self.export_overlay(ui.ctx()) || file_owns_input;
+        // Drawn after the results window, which can open it: it goes on top.
+        let file_owns_input = self.recipe_overlay(ui.ctx()) || file_owns_input;
         self.videos.poll(ui.ctx());
         self.audios.poll(ui.ctx());
         self.meshes.poll();
@@ -2113,6 +2122,7 @@ impl NodeCraftApp {
                         mesh,
                         outdated,
                         export_folder: export_folders.get(&node.id).cloned(),
+                        include_recipe: self.recipes.include,
                         links: Some(card::PortLinks { canvas, kinds, peers: &port_peers }),
                         variations: card::generate::Variations {
                             cards: canvas.variation_cards(),
@@ -2248,7 +2258,7 @@ impl NodeCraftApp {
                                 &self.session.view_identity(),
                             );
                             ui.add_enabled_ui(owned && !file_owns_input && !file_menu_owns_input, |ui| {
-                                if let Some(intent) = crate::result_save::menu(ui, &targets, t) {
+                                if let Some(intent) = crate::result_save::menu(ui, &targets, self.recipes.include, t) {
                                     intents.push((node.id, Intent::History(intent)));
                                 }
                             });
@@ -2804,6 +2814,14 @@ impl NodeCraftApp {
                 }
                 Intent::Export => {
                     self.export_card(id);
+                    continue;
+                }
+                Intent::IncludeRecipe(include) => {
+                    self.set_include_recipe(include);
+                    continue;
+                }
+                Intent::PreviewRecipe => {
+                    self.preview_card_recipes(id);
                     continue;
                 }
                 Intent::Video(intent) => {
@@ -3372,6 +3390,14 @@ impl NodeCraftApp {
             }
             HistoryIntent::Export { generation, port, item, name } => {
                 self.start_export(self.canvas, id, generation, port, item, &name);
+                return None;
+            }
+            HistoryIntent::IncludeRecipe(include) => {
+                self.include_recipe_chosen(include);
+                return None;
+            }
+            HistoryIntent::PreviewRecipe { generation, port, item, name } => {
+                self.preview_recipes(vec![(name, export::export_params(self.canvas, id, generation, port, item))]);
                 return None;
             }
             HistoryIntent::SaveToFolder { generation, port, item } => {

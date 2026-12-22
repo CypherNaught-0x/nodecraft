@@ -289,7 +289,8 @@ fn build(c: &Context<'_>, parameters: &Json, write: bool) -> Result<Plan, Error>
 }
 fn preview(plan: &Plan) -> Json {
     json!({"total":plan.entries.len(),"ready":plan.entries.iter().filter(|e|e.error.is_none()).count(),"history":plan.scope,"never_overwrite":true,
-        "names_may_receive_suffix":true,"manifest":"workflow-results.json","recipes":plan.entries.iter().filter(|e|matches!(e.recipe,Some(ExportRecipe::Text(_)))).count(),"examples":plan.entries.iter().take(8).map(|e|json!({"node":e.source.node,"generation":e.source.generation,"file":e.name.as_ref().map(ExportName::file_name),"error":e.error})).collect::<Vec<_>>()})
+        "names_may_receive_suffix":true,"manifest":"workflow-results.json","recipes":plan.entries.iter().filter(|e|matches!(e.recipe,Some(ExportRecipe::Text(_)))).count(),
+        "images":plan.entries.iter().filter(|e|e.recipe.is_some()).take(8).map(|e|json!({"node":e.source.node,"generation":e.source.generation,"port":e.source.port,"item":e.source.item,"file":e.name.as_ref().map(ExportName::file_name)})).collect::<Vec<_>>(),"examples":plan.entries.iter().take(8).map(|e|json!({"node":e.source.node,"generation":e.source.generation,"file":e.name.as_ref().map(ExportName::file_name),"error":e.error})).collect::<Vec<_>>()})
 }
 fn schema() -> Json {
     let uuid = json!({"type":"string","format":"uuid"});
@@ -305,7 +306,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: schema,
-            params_doc: "{canvas,nodes?:NodeId[] (empty=all),history?:all|active (default all),targets?:[{node,generation,port?,item?}],destination:absolute authorized folder,template?:filename tokens,recipe?:bool} -> {total,ready,recipes,examples,manifest}. With recipe, each image keeps how it was made, as history.export stores it; recipes counts those that have one. Preview only; explicit targets and nodes are mutually exclusive. item is the depth-first export-leaf index counting all non-list values. Stored original extensions, never overwrite, historical settings only.",
+            params_doc: "{canvas,nodes?:NodeId[] (empty=all),history?:all|active (default all),targets?:[{node,generation,port?,item?}],destination:absolute authorized folder,template?:filename tokens,recipe?:bool} -> {total,ready,recipes,images,examples,manifest}. With recipe, each image keeps how it was made, as history.export stores it; recipes counts those that have one, and images lists the first few so export.recipe_preview can show theirs. Preview only; explicit targets and nodes are mutually exclusive. item is the depth-first export-leaf index counting all non-list values. Stored original extensions, never overwrite, historical settings only.",
             enabled: |c, v| build(c, v, false).map(|_| ()),
             run: |c, v| build(c, v, false).map(|p| Effect::None { result: preview(&p) }),
         },

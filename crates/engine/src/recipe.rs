@@ -138,7 +138,7 @@ pub fn build(card: &str, generation: &Generation, fan: Option<usize>, catalog: O
     let jobs: Vec<&JobSettings> =
         generation.settings.iter().filter(|job| fan.is_none_or(|n| job.item.is_none_or(|item| usize::try_from(item) == Ok(n)))).collect();
     if jobs.is_empty() {
-        return Err("no settings were recorded with this result, so it has no recipe".into());
+        return Err("no settings were recorded with this result".into());
     }
     let mut left_out = LeftOut::default();
     let mut kept = Vec::new();
@@ -362,7 +362,8 @@ pub struct Offer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Rebuildable {
     /// A checked recipe's text, for `recipe.rebuild`, and the models it names.
-    Recipe { text: String, models: Vec<String>, calls: usize },
+    /// `sources` says whether its cards would take inputs besides their prompts.
+    Recipe { text: String, models: Vec<String>, calls: usize, sources: bool },
     /// A ComfyUI workflow, for `comfy.workflow.import`.
     Workflow(String),
 }
@@ -386,7 +387,8 @@ impl Offer {
 }
 impl Rebuildable {
     fn of(recipe: &Recipe, text: String) -> Self {
-        Self::Recipe { text, models: recipe.models().into_iter().map(shown).collect(), calls: recipe.calls() }
+        let sources = recipe.jobs.iter().flat_map(|job| &job.inputs).any(|input| input.role != nodecraft_nodes::generation::PROMPT || input.text.is_none());
+        Self::Recipe { text, models: recipe.models().into_iter().map(shown).collect(), calls: recipe.calls(), sources }
     }
 }
 

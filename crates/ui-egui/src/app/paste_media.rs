@@ -80,6 +80,7 @@ impl NodeCraftApp {
                 } else {
                     self.selection.replace(imported.nodes.iter().copied().collect());
                     self.notice = None;
+                    self.offer_rebuilds(imported.offers, at);
                 }
             }
             Err(error) => self.notice = self.notices.error(error.message),
