@@ -549,6 +549,12 @@ impl Provider for ComfyProvider {
         "comfyui"
     }
 
+    /// None: a long render on the user's own machine is wanted, and stopping it only loses work.
+    /// Cancelling still works, and a server that went away or forgot the prompt ends the job.
+    fn job_deadline_ms(&self, _host_limit_ms: u64) -> Option<u64> {
+        None
+    }
+
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
         Box::pin(async move {
             let data = output_selection::save(Value::Null, job)?;

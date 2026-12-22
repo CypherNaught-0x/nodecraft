@@ -458,6 +458,15 @@ contracts, not a sandbox for unrelated side effects in arbitrary Rust code. Dire
 Result APIs and the usage log format are unchanged. No message text, HTTP status or connection
 heuristic establishes nonbilling.
 
+## How long a job may take
+
+A job that a provider queues has two limits (`task::RunLimits`). It may run for one hour, counted
+from when the provider first says it is running; before that it may wait in the provider's queue
+for six hours. A provider that never says a job is running is held to the longer of the two.
+Past a limit NodeCraft asks the provider to cancel, and the step fails as expired; it may already
+have been charged. A provider can set its own running limit (`Provider::job_deadline_ms`). A local
+ComfyUI server has none: a long video may render for as long as it takes, and **Cancel** stops it.
+
 ## Provider quotes
 
 A catalog model priced `by_usage` has no price before it runs. When its provider can say what a job
@@ -897,8 +906,8 @@ Replicate asks for a 2-second queued/running poll interval, subject to the host'
 interval and retry/backoff policy. Creation sends `Cancel-After` using the host's
 `RunLimits::deadline_ms` duration, rounded upward to whole seconds. Durations outside 5 seconds
 to 24 hours are rejected before sending a prediction. Direct `Provider::submit` uses the usual
-one-hour default. This is a server lifetime measured from prediction creation, whereas the local
-deadline begins when polling starts; they are separate clocks. Neither is proof of nonbilling.
+one-hour default. This is a server lifetime measured from prediction creation, queue included, whereas
+the local deadline begins when the prediction starts running; they are separate clocks. Neither is proof of nonbilling.
 Polling, restored handles, output downloads and cancellation never reset the server lifetime.
 The local deadline still requests best-effort cancellation when a handle exists.
 

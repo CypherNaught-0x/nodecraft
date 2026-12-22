@@ -181,6 +181,13 @@ pub trait Provider: MaybeSendSync {
         true
     }
 
+    /// How long one of its jobs may run before NodeCraft stops it, given the host's limit.
+    /// `None`: as long as it takes, for a provider that runs on the user's own machine, where a
+    /// long render is wanted and stopping it only loses work.
+    fn job_deadline_ms(&self, host_limit_ms: u64) -> Option<u64> {
+        Some(host_limit_ms)
+    }
+
     /// The most of one run's jobs this adapter takes at once, when it sets its own; the engine
     /// captures it with the routing binding as the cap on the adapter's scheduler lane. A plugin
     /// provider's is its template's `limits.concurrency` (#174). `None` keeps the default.
