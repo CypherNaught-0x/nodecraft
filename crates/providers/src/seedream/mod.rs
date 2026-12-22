@@ -115,16 +115,19 @@ impl Seedream {
         let prepared = request::prepare(job, self.limits)?;
         let req = prepared.encode(&self.key, self.limits)?;
         // Local validation/encoding proves no request was attempted. The trait method
-        // itself may have effects before returning its future, so taint before invoking it.
+        // itself may have effects before returning its future, so mark it before invoking it.
+        // This is the scope's only request, so a documented refusal can clear the mark.
         if let Some(context) = context {
-            context.unknown();
+            context.paid();
         }
-        let reply = self
-            .http
-            .send_no_redirect(req)
-            .await
-            .map_err(|e| ProviderError::new(e.kind, "Seedream transport failed; processing or billing may have occurred"))?;
-        response::parse(reply, self.limits)
+        let reply = self.http.send_no_redirect(req).await.map_err(|e| crate::reason::lost(e, "Seedream", "processing or billing may have occurred"))?;
+        if reply.body.len() <= self.limits.response_bytes
+            && crate::modelark::refused_create(&reply)
+            && let Some(context) = context
+        {
+            context.refused();
+        }
+        response::parse(reply, self.limits, &self.key)
     }
 }
 impl Provider for Seedream {

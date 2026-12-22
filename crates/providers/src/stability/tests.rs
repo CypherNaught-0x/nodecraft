@@ -396,3 +396,22 @@ fn stability36_wav_chunk_sizes_padding_extensions_and_sample_alignment_are_valid
         assert!(wav::validate(&bytes, Some(30)).is_err());
     }
 }
+
+#[test]
+fn stability_each_problem_names_the_setting_or_input_at_fault() {
+    let said = |model: &str, params: serde_json::Value| {
+        let mut j = job(model);
+        j.params = params.as_object().unwrap().clone();
+        request::prepare(&j).err().map(|error| error.message).unwrap_or_default()
+    };
+    assert_eq!(said(AUDIO, json!({"duration_seconds": 381})), "the Stability AI setting duration_seconds must be from 1 to 380");
+    assert_eq!(said(CORE, json!({"output_format": "private"})), "the Stability AI setting output_format must be one of png, jpeg, webp");
+    assert_eq!(said(CORE, json!({"seed": "x"})), "the Stability AI setting seed must be a whole number that isn't negative");
+    assert!(said(CORE, json!({"private": 1})).contains("aspect_ratio, negative_prompt"));
+    let mut small = job(FAST_3D);
+    small.inputs = vec![JobInput::Media { role: "image".into(), mime: "image/png".into(), bytes: png(63).into() }];
+    assert_eq!(request::prepare(&small).err().unwrap().message, "a Stable Fast 3D image must be at least 64 x 64 pixels");
+    let mut blank = job(CORE);
+    blank.inputs = vec![JobInput::Text { role: "prompt".into(), text: " ".into() }];
+    assert_eq!(request::prepare(&blank).err().unwrap().message, "Stability AI needs a prompt");
+}

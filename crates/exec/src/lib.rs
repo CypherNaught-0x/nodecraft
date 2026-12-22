@@ -12,6 +12,7 @@ pub mod admission;
 pub mod cost;
 pub mod driver;
 pub mod fanout;
+pub mod lanes;
 pub mod mentions;
 pub mod node_mentions;
 pub mod planner;
