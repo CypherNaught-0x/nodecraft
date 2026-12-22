@@ -142,7 +142,11 @@ together they land.
 Other workflows cover what the legs leave out:
 
 - **Nightly** runs `panic_hunt`, the GPU parity tests on a software Vulkan driver, and the web
-  package with its size limit. Run it by hand on a branch that touches any of them.
+  package with its size limit. It then
+  [starts that package in headless Chrome](#starting-the-packaged-browser-app) and checks that
+  unsaved work is offered back after a crash, which no pull request check does. Run it by hand on a
+  branch that touches any of them, the browser app (`apps/nodecraft-web`) or its recovery storage
+  (`crates/ui-egui/src/app/web_journal/`).
 - **Dependencies** checks `Cargo.lock` against `deny.toml` with
   [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (advisories, licences, sources), when a
   manifest or the lockfile changes and once a day. Locally: `cargo deny check`. An advisory needs an
