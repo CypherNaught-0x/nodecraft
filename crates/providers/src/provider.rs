@@ -181,9 +181,11 @@ pub trait Provider: MaybeSendSync {
         true
     }
 
-    /// The most of one run's jobs this adapter takes at once, when it sets its own; the engine
-    /// captures it with the routing binding as the cap on the adapter's scheduler lane. A plugin
-    /// provider's is its template's `limits.concurrency` (#174). `None` keeps the default.
+    /// The most jobs this adapter takes at once over every run, when it sets its own; the engine
+    /// captures it with the routing binding as the cap on the adapter's scheduler lane. Set it
+    /// when the provider documents a limit on an account and refuses what goes over it, so a
+    /// batch waits its turn. A plugin provider's is its template's `limits.concurrency` (#174).
+    /// `None` keeps the scheduler's default for each run.
     fn max_jobs_at_once(&self) -> Option<usize> {
         None
     }

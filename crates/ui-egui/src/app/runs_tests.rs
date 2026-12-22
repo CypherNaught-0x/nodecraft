@@ -420,6 +420,46 @@ fn a_running_card_says_so_until_its_run_ends() {
     h.get_by_label_contains("Generating ");
 }
 
+/// A provider that reports no progress: the card and the queue say how long the job has taken
+/// and what is usual for its model, so a normal wait doesn't look like a stuck one.
+#[test]
+fn a_silent_job_shows_its_time_against_the_usual() {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    slow.silent = true;
+    let mut h = scene_in(&MOCK_IMAGE.replacen("latency_s = 0", "latency_s = 120", 1), "mock-square", making(image(slow)), |_, _| {});
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    let status = |app: &NodeCraftApp| app.runs.as_ref().and_then(|runs| runs.card_status(C, N)).unwrap_or_default();
+    frames_until(&mut h, |app| status(app) == "Generating…");
+    let later = |h: &mut Harness<'static, NodeCraftApp>, ms| {
+        super::runs::LATER_MS.set(ms);
+        let ctx = h.ctx.clone();
+        h.state_mut().tick_runs(&ctx);
+        // The queue fits its longer text over the next frames.
+        h.run();
+    };
+    later(&mut h, 100_000);
+    assert!(status(h.state()).starts_with("Generating 1:4") && status(h.state()).ends_with(", usually about 2 min"), "{}", status(h.state()));
+    h.get_by_label_contains("usually about 2 min");
+    open_queue(&mut h);
+    assert_eq!(h.get_all_by_label_contains("usually about 2 min").count(), 2, "on the card and in the queue");
+    shot(&mut h, "job-time-usual");
+    later(&mut h, 400_000);
+    assert!(status(h.state()).ends_with(", longer than the usual 2 min"), "{}", status(h.state()));
+    assert!(h.ctx.content_rect().contains_rect(h.get_by_role_and_label(Role::Button, "Cancel").rect()), "the queue stays in the window");
+    shot(&mut h, "job-time-longer");
+    super::runs::LATER_MS.set(0);
+}
+
+/// Saves what the window shows when `NODECRAFT_SHOTS` names a folder, to look at.
+fn shot(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
+    if let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") {
+        h.render().unwrap().save(std::path::Path::new(&folder).join(format!("{name}.png"))).unwrap();
+    }
+}
+
 #[test]
 fn a_failed_run_is_shown_on_its_card_with_the_reason() {
     let mut refusing = MockModel::new(MockOutput::Image);

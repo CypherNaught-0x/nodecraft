@@ -769,11 +769,14 @@ pub(crate) mod native {
             cancelled.cancel();
             assert!(TransferCancel::is_cancellation(&checked.confirm(&path, &cancelled).unwrap_err()));
             std::fs::write(&path, b"two").unwrap();
+            // Written later than the first version, which a coarse clock may not show by itself.
+            touch(3);
             assert!(crate::is_changed_on_disk(&checked.confirm(&path, &cancel).unwrap_err()));
             // Gone, it replaces nothing; back with other content, it is someone's.
             std::fs::remove_file(&path).unwrap();
             checked.confirm(&path, &cancel).unwrap();
             std::fs::write(&path, b"new").unwrap();
+            touch(4);
             assert!(crate::is_changed_on_disk(&checked.confirm(&path, &cancel).unwrap_err()));
         }
         /// Without a usable modification time the content decides, every time.

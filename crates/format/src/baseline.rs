@@ -18,6 +18,11 @@ pub(crate) fn changed_on_disk() -> Error {
 
 /// Cheap evidence that a file is untouched. A difference proves nothing (a sync client may only
 /// have moved its times), so the content decides then.
+///
+/// Equal stamps leave one gap: a write of just as many bytes in the same tick of the system's clock
+/// (up to some 16 ms) as the one recorded. Reading the file each time would close it, but a save
+/// would then read a whole project between its last look and the replacement, and leave far more
+/// time for another program to write unseen.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Stamp {
     bytes: u64,
@@ -174,6 +179,8 @@ mod native {
             assert_eq!(seen.check(&path, &cancel).unwrap(), FileChange::Unchanged);
             for other in [&b"two"[..], b"longer", b""] {
                 std::fs::write(&path, other).unwrap();
+                // This test is quicker than some clocks: Windows may give both writes one time.
+                File::options().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::now() + Duration::from_secs(1)).unwrap();
                 assert_eq!(seen.check(&path, &cancel).unwrap(), FileChange::Changed);
             }
         }

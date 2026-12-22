@@ -16,14 +16,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::wasm_bindgen::{JsCast as _, closure::Closure};
+use nodecraft_engine::collab::refused_for_now;
 use nodecraft_sync::MAX_FRAME_BYTES;
 use nodecraft_types::Error;
 use web_sys::{BinaryType, CloseEvent, MessageEvent, WebSocket};
+use web_time::Instant;
 
 use super::Event;
 
 /// The longest wait between tries.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+const FIRST_BACKOFF: Duration = Duration::from_secs(1);
+/// A connection that lasted this long was no failed try: refused after it, the wait starts over.
+const STEADY: Duration = Duration::from_secs(60);
 /// Bytes of frames waiting for the app; a relay that sends more before the app takes them is
 /// dropped, so a flood can't fill memory. The same as the desktop's.
 const INBOX_BYTES: usize = 2 * MAX_FRAME_BYTES;
@@ -52,6 +57,10 @@ struct State {
     /// The next try.
     timer: Option<Timer>,
     backoff: Duration,
+    /// The wait before the open connection's try, and when it opened: a relay that can't take
+    /// this peer now isn't asked again every second.
+    before: Duration,
+    opened: Option<Instant>,
     events: VecDeque<Event>,
     /// Bytes of frames in `events`.
     queued: usize,
@@ -112,7 +121,9 @@ impl Connection {
             open: false,
             retired: None,
             timer: None,
-            backoff: Duration::from_secs(1),
+            backoff: FIRST_BACKOFF,
+            before: FIRST_BACKOFF,
+            opened: None,
             events: VecDeque::new(),
             queued: 0,
             hidden: document.as_ref().is_some_and(web_sys::Document::hidden),
@@ -215,7 +226,8 @@ fn opened(state: &Weak<RefCell<State>>) {
     let Ok(mut held) = state.try_borrow_mut() else { return };
     held.n = held.n.saturating_add(1);
     held.open = true;
-    held.backoff = Duration::from_secs(1);
+    held.before = std::mem::replace(&mut held.backoff, FIRST_BACKOFF);
+    held.opened = Some(Instant::now());
     let n = held.n;
     held.events.push_back(Event::Connected(n));
     let wake = Arc::clone(&held.wake);
@@ -236,13 +248,21 @@ fn received(state: &Weak<RefCell<State>>, event: &MessageEvent) {
     if !held.open {
         return;
     }
+    let bytes = array.to_vec();
+    if let Some(why) = refused_for_now(&bytes) {
+        if held.opened.is_some_and(|at| at.elapsed() < STEADY) {
+            held.backoff = held.before;
+        }
+        drop(held);
+        return lost(&state, &why);
+    }
     let cost = len.saturating_add(FRAME_COST);
     if held.queued.saturating_add(cost) > INBOX_BYTES {
         drop(held);
         return lost(&state, "the relay sent more than NodeCraft could take in");
     }
     held.queued = held.queued.saturating_add(cost);
-    held.events.push_back(Event::Frame(array.to_vec()));
+    held.events.push_back(Event::Frame(bytes));
     let wake = Arc::clone(&held.wake);
     drop(held);
     wake();
@@ -265,7 +285,7 @@ fn shown_or_hidden(state: &Weak<RefCell<State>>) {
         }
     } else {
         held.timer = None;
-        held.backoff = Duration::from_secs(1);
+        held.backoff = FIRST_BACKOFF;
         drop(held);
         connect(&state);
     }

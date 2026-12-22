@@ -26,8 +26,9 @@ use super::*;
 use nodecraft_engine::access::Access;
 use nodecraft_engine::collab::{Collab, JoinLink, Key, LINKS_SERVICE, Links, Taken, joining, relay_address};
 use nodecraft_engine::live_cmds::LIVE_SERVICE;
+use nodecraft_engine::secrets::{Account, Secret, SecretStore};
 use nodecraft_engine::session::DocumentLineage;
-use nodecraft_sync::Role;
+use nodecraft_sync::{AccessToken, Role};
 use std::collections::VecDeque;
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
@@ -66,6 +67,9 @@ enum Event {
     /// Connection `n` is open; its first frame is the app's hello.
     Connected(u64),
     Frame(Vec<u8>),
+    /// More has come of a large frame that isn't here whole yet. The browser doesn't say.
+    #[cfg(not(target_arch = "wasm32"))]
+    Arriving,
     /// The connection closed or couldn't open; the next try is in `retry`.
     Dropped {
         why: String,
@@ -144,6 +148,9 @@ pub(crate) struct Panel {
     pub(crate) open: bool,
     show_link: bool,
     relay: String,
+    /// What the relay asks of who shares a project on it, as typed; kept in the keychain once
+    /// used, and gone from here.
+    token: String,
     join: String,
     /// The Soul IDs the project holds, for the document and revision they were counted at.
     bound: Option<((nodecraft_types::ProjectId, u64), nodecraft_engine::soul_ids::Handles)>,
@@ -155,13 +162,15 @@ pub(crate) struct Sharing {
     live: Option<Live>,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     open_window: OpenWindow,
+    /// Where the relays' access tokens are kept.
+    keys: Arc<dyn SecretStore>,
     pub(crate) panel: Panel,
 }
 
 impl Sharing {
     /// Sharing with `open_window`, and the `share.session` and `share.links` handlers it answers
     /// through.
-    pub(crate) fn new(open_window: OpenWindow) -> (Self, [(&'static str, Handler); 2]) {
+    pub(crate) fn new(open_window: OpenWindow, keys: Arc<dyn SecretStore>) -> (Self, [(&'static str, Handler); 2]) {
         let shared = Rc::new(RefCell::new(Shared { status: json!({"state": "off"}), ..Shared::default() }));
         let desk: Rc<RefCell<Desk>> = Rc::default();
         let asks = Rc::clone(&shared);
@@ -175,7 +184,7 @@ impl Sharing {
             let role = desk.role;
             desk.links.request(role, request, now())
         });
-        let sharing = Self { shared, desk, live: None, open_window, panel: Panel::default() };
+        let sharing = Self { shared, desk, live: None, open_window, keys, panel: Panel::default() };
         (sharing, [(LIVE_SERVICE, session), (LINKS_SERVICE, links)])
     }
 
@@ -325,6 +334,23 @@ fn ask(shared: &Rc<RefCell<Shared>>, request: &serde_json::Value) -> Result<serd
     }
 }
 
+/// The token to share through `relay` with: the one `typed` (as read and as text), which is kept
+/// for the next time, else the one kept. The keychain may ask the person first, so this runs
+/// away from the window.
+fn access(keys: &dyn SecretStore, relay: &str, typed: Option<(AccessToken, String)>) -> Option<AccessToken> {
+    let account = Account::server("relay", relay).ok()?;
+    match typed {
+        Some((token, text)) => {
+            let kept = Secret::new(&text).and_then(|secret| keys.set(&account, &secret));
+            if let Err(error) = kept {
+                log::warn!("the relay's access token isn't kept: {error}");
+            }
+            Some(token)
+        }
+        None => keys.get(&account).ok()??.expose().parse().ok(),
+    }
+}
+
 /// Whether this build can reach `relay`, told when asked rather than after: the desktop has no
 /// TLS, so no `wss://`; a page served over https may open only `wss://`, or `ws://` to this
 /// machine.
@@ -404,8 +430,12 @@ pub(crate) fn open_window(link: &str) -> Result<(), Error> {
 
 impl NodeCraftApp {
     /// Live sharing, its services registered on `services`; `None`, logged, if they can't be.
-    pub(super) fn register_sharing(services: &mut nodecraft_engine::commands::Services, open_window: OpenWindow) -> Option<Sharing> {
-        let (sharing, handlers) = Sharing::new(open_window);
+    pub(super) fn register_sharing(
+        services: &mut nodecraft_engine::commands::Services,
+        open_window: OpenWindow,
+        keys: Arc<dyn SecretStore>,
+    ) -> Option<Sharing> {
+        let (sharing, handlers) = Sharing::new(open_window, keys);
         for (id, handler) in handlers {
             if let Err(error) = services.register(id, handler) {
                 log::warn!("live sharing unavailable: {}", error.message);
@@ -447,10 +477,21 @@ impl NodeCraftApp {
         if sharing.live.is_some() {
             return Err(Error::new(ErrorKind::Conflict, "this project is shared live already"));
         }
+        // One that isn't a token stays in its field, to be put right.
+        let typed = Some(sharing.panel.token.trim()).filter(|token| !token.is_empty()).map(str::parse::<AccessToken>).transpose()?;
+        let typed = typed.map(|token| (token, std::mem::take(&mut sharing.panel.token)));
+        let (keys, at) = (Arc::clone(&sharing.keys), relay.to_owned());
         let (project, revision) = (self.session.document().clone(), self.session.revision());
         let room = link.clone();
         let large = self.session.assets().context().supports_large_assets();
-        sharing.begin(ctx, link, move || room.share_project(&project, revision), false, large)?;
+        let make = move || {
+            let collab = room.share_project(&project, revision)?;
+            Ok(match access(&*keys, &at, typed) {
+                Some(token) => collab.with_access(token),
+                None => collab,
+            })
+        };
+        sharing.begin(ctx, link, make, false, large)?;
         sharing.panel.open = true;
         if let Some(live) = &mut sharing.live {
             live.lineage = Some(self.session.document_lineage());
@@ -558,6 +599,8 @@ impl NodeCraftApp {
                     }
                     Event::Dropped { why, retry } => live.state = State::Reconnecting { why, at: Instant::now() + retry },
                     Event::Frame(_) => {}
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Event::Arriving => {}
                 }
             }
             if let Some(why) = report.ended {
@@ -718,6 +761,12 @@ fn idle(ui: &mut egui::Ui, t: &Tokens, panel: &mut Panel, command: &mut Option<(
     ui.horizontal(|ui| {
         ui.label("Relay");
         ui.add(egui::TextEdit::singleline(&mut panel.relay).hint_text(RELAY_HINT).desired_width(t.minimap_height * 1.5));
+    });
+    ui.horizontal(|ui| {
+        let label = ui.label("Access token");
+        ui.add(egui::TextEdit::singleline(&mut panel.token).password(true).hint_text("Only if the relay asks for one").desired_width(t.minimap_height * 1.5))
+            .labelled_by(label.id)
+            .on_hover_text("Whoever runs the relay gives it to you. NodeCraft keeps it in your keychain. People who join don't need it.");
     });
     if ui.add_enabled(!panel.relay.trim().is_empty(), egui::Button::new("Share")).clicked() {
         *command = Some(("share.start", json!({"relay": panel.relay.trim()})));
