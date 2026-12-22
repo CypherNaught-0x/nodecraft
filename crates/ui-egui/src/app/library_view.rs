@@ -514,7 +514,7 @@ impl NodeCraftApp {
     /// Dispatches `command` (`technique.place`, `library.place` or `shader.place`) with `params` for a new node
     /// centred in the view, and selects it.
     fn place_technique(&mut self, t: &Tokens, command: &str, mut params: Json) -> Result<(), Error> {
-        let usable = self.navigation.usable(self.viewport, t);
+        let usable = self.usable_canvas(t);
         let centre = self.view.to_world(self.viewport.min, usable.center());
         if !canvas::valid_rect(usable) || !centre.is_finite() {
             return Err(Error::new(ErrorKind::Conflict, "There is no canvas space to place it in."));
@@ -527,7 +527,6 @@ impl NodeCraftApp {
         fields.insert("id".into(), json!(id));
         fields.insert("pos".into(), pos);
         self.centered_command(command, &mut params, id)?;
-        self.selection.only(id);
         Ok(())
     }
 }

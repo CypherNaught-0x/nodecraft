@@ -247,6 +247,7 @@ fn run_events_map_to_kinds_in_one_place() {
         RunNotice::Started { canvas, nodes: vec![node] },
         RunNotice::Recorded { canvas, node },
         RunNotice::Cancelled { canvas, node },
+        RunNotice::Stopped { canvas, node },
         RunNotice::Finished { canvas },
         RunNotice::Estimated { request: 1, canvas, quoted: 1, unquoted: 0 },
         RunNotice::NotEstimated { request: 1, reason: reason() },

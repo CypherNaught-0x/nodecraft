@@ -250,7 +250,7 @@ impl NodeCraftApp {
         let (mut apply, mut reload, mut read, mut cancel) = (false, false, false, false);
         // A tool the person works in beside the canvas: a floating panel (#1116). Escape closes
         // it; the shell takes that key before the canvas reads it (`tool_escape`).
-        if std::mem::take(&mut self.tool_escape) == Some(super::ToolEscape::Mapping) {
+        if self.tool_escape.take_if(|tool| *tool == super::ToolEscape::Mapping).is_some() {
             return;
         }
         crate::floating::panel(ctx, "Workflow fields", mapping_panel_id(editor.canvas, editor.node), crate::floating::Home::CenterTop, t)

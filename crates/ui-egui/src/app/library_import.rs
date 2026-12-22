@@ -21,6 +21,7 @@ use super::folder_import::{clean, read_bounded};
 use super::library_browsers::{ImportLine, ImportReport};
 use crate::video::import::{Probe, WAIT};
 use crate::{ids, theme::Tokens};
+use egui::Vec2;
 use nodecraft_engine::import::{FileState, Incoming, MAX_FILES, MAX_PROJECT_MEDIA_BYTES, ProbedMovie, import_library};
 use nodecraft_engine::url_import::Fetched;
 use nodecraft_graph::Position;
@@ -426,8 +427,11 @@ impl NodeCraftApp {
         }
         let incoming: Vec<Incoming<'_>> =
             read.iter().filter_map(|file| file.bytes.as_ref().ok().map(|bytes| Incoming { name: &file.name, bytes: &bytes[..] })).collect();
-        let at = Position { x: centre.x, y: centre.y };
         let step = t.card_width + t.card_padding * 4.0;
+        // `at` is the first card's centre and the others follow to its right, in a clear row.
+        let along = Vec2::new(step * incoming.len().saturating_sub(1) as f32 * 0.5, 0.0);
+        let first = self.free_spot(centre + along, Vec2::new(step * incoming.len().max(1) as f32, step)) - along;
+        let at = Position { x: first.x, y: first.y };
         let imported = if incoming.is_empty() {
             Ok(Default::default())
         } else {
@@ -477,6 +481,7 @@ impl NodeCraftApp {
         };
         let nodes = imported.nodes();
         if !nodes.is_empty() {
+            self.bring_into_view(&nodes);
             self.selection.replace(nodes.into_iter().collect());
         }
         self.notice = None;

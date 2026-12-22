@@ -959,8 +959,10 @@ impl JobRunner for ProviderRunner {
                     close(budget, &old);
                 }
             }
-            // A separate cancelled Start owns no active invocation's lease or metadata.
-            if signal.is_cancelled() {
+            // A separate cancelled Start owns no active invocation's lease or metadata. A job restored
+            // by its handle goes on: it was sent before the restart, so its provider is asked to stop
+            // it, and it is followed to its end when that is refused.
+            if signal.is_cancelled() && !(queued.resume_only && handle.is_some()) {
                 let mut s = lock();
                 let active = s.invocations.values().any(|(id, active)| *id == job_id && active.provider == attempt.provider && active.base == attempt.base);
                 if !active {

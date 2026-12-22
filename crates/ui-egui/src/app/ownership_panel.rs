@@ -15,6 +15,7 @@
 //! estimate. The person resolves one the same way, with an optional note of what they checked,
 //! and confirms `usage.resolve_unresolved`; the host refuses while a run might still settle it.
 use super::*;
+use nodecraft_engine::provider_names::provider_name;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -439,7 +440,7 @@ fn unsettled(ui: &mut egui::Ui, listing: &Value, t: &Tokens, action: &mut Option
     egui::ScrollArea::vertical().id_salt("unsettled_scroll").max_height(t.minimap_height * 2.0).show(ui, |ui| {
         egui::Grid::new("unsettled_charges").num_columns(4).spacing([t.control_gap * 2.0, t.control_gap]).striped(true).show(ui, |ui| {
             for (index, charge) in rows.iter().enumerate() {
-                ui.label(format!("{} · {}", text(charge, "/provider"), text(charge, "/model"))).on_hover_text(format!(
+                ui.label(format!("{} · {}", provider_name(text(charge, "/provider")), text(charge, "/model"))).on_hover_text(format!(
                     "Session {}, node {}, recorded at {} ms since 1970",
                     short(text(charge, "/session")),
                     text(charge, "/node"),
@@ -485,7 +486,7 @@ fn unresolved(ui: &mut egui::Ui, listing: &Value, t: &Tokens, action: &mut Optio
     egui::ScrollArea::vertical().id_salt("unresolved_scroll").max_height(t.minimap_height * 2.0).show(ui, |ui| {
         egui::Grid::new("unresolved_charges").num_columns(4).spacing([t.control_gap * 2.0, t.control_gap]).striped(true).show(ui, |ui| {
             for (index, charge) in rows.iter().enumerate() {
-                ui.label(format!("{} · {}", text(charge, "/provider"), text(charge, "/model"))).on_hover_text(format!(
+                ui.label(format!("{} · {}", provider_name(text(charge, "/provider")), text(charge, "/model"))).on_hover_text(format!(
                     "Session {}, node {}, recorded at {} ms since 1970",
                     short(text(charge, "/session")),
                     text(charge, "/node"),
@@ -511,7 +512,7 @@ fn resolve_view(ui: &mut egui::Ui, resolving: &Resolving, t: &Tokens, action: &m
     if ui.button("All charges").clicked() {
         *action = Some(Action::Back);
     }
-    ui.heading(format!("{} · {}", text(c, "/provider"), text(c, "/model")));
+    ui.heading(format!("{} · {}", provider_name(text(c, "/provider")), text(c, "/model")));
     egui::Grid::new("resolve_charge").num_columns(2).spacing([t.control_gap * 2.0, t.control_gap]).show(ui, |ui| {
         for (label, value) in [
             ("Idempotency key", text(c, "/key").to_owned()),
@@ -612,7 +613,7 @@ fn group_view(ui: &mut egui::Ui, group: &Group, t: &Tokens, action: &mut Option<
                 if ui.checkbox(&mut other, "Other total").changed() {
                     *action = Some(Action::Toggle(provider.clone(), key.clone()));
                 }
-                ui.label(format!("{provider} · {}", text(charge, "/model"))).on_hover_text(format!(
+                ui.label(format!("{} · {}", provider_name(&provider), text(charge, "/model"))).on_hover_text(format!(
                     "Node {}, recorded at {} ms since 1970",
                     text(charge, "/node"),
                     count(charge, "/at_ms")

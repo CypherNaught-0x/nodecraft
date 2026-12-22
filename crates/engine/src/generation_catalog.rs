@@ -327,7 +327,7 @@ pub(crate) fn validate_plan(
         // cloning descriptors/values or substituting a local prompt for a required edge.
         let model = match node.params.get(MODEL) {
             Some(nodecraft_types::Value::Text(id)) => id,
-            _ => return Err(Error::new(ErrorKind::InvalidInput, "generation model selection is missing")),
+            _ => return Err(Error::new(ErrorKind::InvalidInput, "no model is chosen; choose one on the card")),
         };
         if let Some(definition) = catalog.model(&node.kind, model).filter(|model| model.provider == "azure-openai") {
             // Resolve the same defaults, conditions and submission values as the generation

@@ -84,7 +84,7 @@ fn headless_run_job_commands_say_where_jobs_run() {
     let jobs = commands.iter().find(|c| c["id"] == "run.jobs").unwrap();
     assert_eq!(jobs["ready"], false);
     assert!(jobs["not_ready_because"].as_str().unwrap().contains("nodecraft-cli mcp --bridge"), "{jobs}");
-    for (id, params) in [("run.jobs", json!({})), ("run.cancel", json!({"run":1,"job":1}))] {
+    for (id, params) in [("run.jobs", json!({})), ("run.cancel", json!({"run":1,"job":1})), ("run.cancel_all", json!({"accept_loss":true}))] {
         let result = call(&mut server, "command_run", json!({"id":id,"params":params}));
         assert_eq!(result["isError"], true, "{id}");
         let text = result["content"][0]["text"].as_str().unwrap();

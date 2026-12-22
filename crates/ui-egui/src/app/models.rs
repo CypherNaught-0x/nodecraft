@@ -215,6 +215,12 @@ impl NodeCraftApp {
         self.bulk.targets_dirty(self.canvas, ids) || ids.iter().any(|id| self.editors.get(id).is_some_and(EditorState::has_uncommitted))
     }
 
+    /// Whether card `id` has a saved model, known to the catalog or not.
+    fn model_chosen(&self, id: NodeId) -> bool {
+        let node = self.session.document().canvases().get(&self.canvas).and_then(|canvas| canvas.nodes().get(&id));
+        node.is_some_and(|node| node.params.contains_key(nodecraft_nodes::generation::MODEL))
+    }
+
     /// Called before all canvas shortcut/gesture owners. A closing/Apply pass remains owned.
     pub(super) fn model_overlay(&mut self, ui: &mut egui::Ui) -> bool {
         self.model_frame_owned = self.model_choice.is_some();
@@ -332,7 +338,11 @@ impl NodeCraftApp {
                                 ui.label(format!(
                                     "{}: {} to {}",
                                     target.id,
-                                    target.previous_model.as_deref().unwrap_or("Unavailable saved model"),
+                                    target.previous_model.as_deref().unwrap_or(if self.model_chosen(target.id) {
+                                        "Unavailable saved model"
+                                    } else {
+                                        card::NO_MODEL
+                                    }),
                                     preview.model
                                 ));
                                 for dropped in &target.dropped {

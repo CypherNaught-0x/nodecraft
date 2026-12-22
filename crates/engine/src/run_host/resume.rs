@@ -139,31 +139,10 @@ impl Resumes {
         self.next = self.next.saturating_add(1);
         let cancel = CancelToken::default();
         self.preparation.register(id, store, entry.routes.clone());
-        let view = JobView {
-            key: JobKey { run: RESUMED_RUN, job: id },
-            canvas: entry.canvas,
-            node: entry.node,
-            provider: Some(entry.target.adapter().to_owned()),
-            model: Some(entry.model.clone()),
-            estimate: entry.estimate,
-            up_to: up_to && entry.estimate.is_some(),
-            state: JobState::Queued,
-            sent: true,
-            cancel_requested: false,
-            cancel_refused: false,
-            note: None,
-            reported_sent: true,
-            partial: None,
-            partial_attempt: 0,
-            unrefused_attempt: false,
-            preview: None,
-            made: None,
-            detail: None,
-            timing: Default::default(),
-        };
-        self.jobs.live.insert(id, view);
+        self.jobs.live.insert(id, view(&entry, id, up_to));
         self.jobs.started(id, 1);
         let start = Start { job: id, lane, attempt: 1, idempotency_key: entry.key.clone() };
+        let stopped = entry.stopped;
         self.live.insert(id, (entry, cancel.clone()));
         let mailbox = Arc::clone(&self.mailbox);
         let clock = Arc::clone(runtime);
@@ -187,13 +166,25 @@ impl Resumes {
             assets::prepare_delivery(Arc::clone(&mailbox), id, preparation).await;
             lock(&mailbox).outcomes.push((id, outcome));
         }));
+        if stopped {
+            // Stopped before the restart: ask the provider again.
+            self.cancel(id);
+        }
         Ok(())
+    }
+
+    /// The view of a restored job that ends without being followed, because it was stopped.
+    pub(super) fn never_followed(&mut self, entry: &Submitted, up_to: bool) -> JobView {
+        let id = JobId(self.next);
+        self.next = self.next.saturating_add(1);
+        JobView { state: JobState::Cancelled, ..view(entry, id, up_to) }
     }
 
     /// Asks a restored job to stop; whether it was one.
     pub(super) fn cancel(&mut self, job: JobId) -> bool {
         self.preparation.cancel(job);
-        let Some((_, cancel)) = self.live.get(&job) else { return false };
+        let Some((entry, cancel)) = self.live.get_mut(&job) else { return false };
+        entry.stopped = true;
         cancel.cancel();
         if let Some(view) = self.jobs.live.get_mut(&job) {
             view.cancel_requested = true;
@@ -323,6 +314,8 @@ impl Resumes {
                 }
                 (Outcome::Cancelled, None) => {
                     forget();
+                    // Stopped before the runner took its charge over: it may still be billed.
+                    super::settle_unresolved(budget, &entry);
                     self.jobs.end(id, JobState::Cancelled);
                     notices.push(RunNotice::Cancelled { canvas, node });
                     ended.push(Ended::Settled);
@@ -358,6 +351,20 @@ fn left(runner: Option<&ProviderRunner>, id: JobId, transient: bool) -> Left {
         // Refused here before its provider was asked (the usage log couldn't take it, say).
         None if transient || runner.is_some_and(|runner| !runner.is_over(id)) => Left::There { answered: false },
         None => Left::Nothing,
+    }
+}
+
+/// A restored job as the queue shows it: it was sent before the restart.
+/// `up_to`: the entry's estimate is the most the job can cost.
+fn view(entry: &Submitted, id: JobId, up_to: bool) -> JobView {
+    JobView {
+        provider: Some(entry.target.adapter().to_owned()),
+        model: Some(entry.model.clone()),
+        estimate: entry.estimate,
+        up_to: up_to && entry.estimate.is_some(),
+        sent: true,
+        reported_sent: true,
+        ..JobView::new(JobKey { run: RESUMED_RUN, job: id }, entry.canvas, entry.node, false)
     }
 }
 

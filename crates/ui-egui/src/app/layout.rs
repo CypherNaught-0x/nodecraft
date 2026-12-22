@@ -85,12 +85,17 @@ impl NodeCraftApp {
         let size = card::world_size_with_roles(node, descriptor, roles.as_ref(), t);
         nodecraft_graph::Position { x: node.pos.x - size.x * 0.5, y: node.pos.y - size.y * 0.5 }
     }
-    /// Preview the command's pure construction, then publish once at the measured center.
+    /// Previews the command's pure construction, then publishes it once at the free spot nearest
+    /// the middle of the view, measured, selected and in view.
     pub(super) fn centered_command(&mut self, command: &str, params: &mut Json, id: NodeId) -> Result<Json, Error> {
         let node = self.session.preview_created_node(command, params, id)?;
         let size = payload_rect(&self.session, &node, self.theme.tokens()).size();
-        params["pos"] = json!({"x": node.pos.x - size.x * 0.5, "y": node.pos.y - size.y * 0.5});
-        self.session.dispatch(command, params)
+        let centre = self.free_spot(Pos2::new(node.pos.x, node.pos.y), size);
+        params["pos"] = json!({"x": centre.x - size.x * 0.5, "y": centre.y - size.y * 0.5});
+        let result = self.session.dispatch(command, params)?;
+        self.selection.only(id);
+        self.bring_into_view(&[id]);
+        Ok(result)
     }
 }
 impl NodeCraftApp {

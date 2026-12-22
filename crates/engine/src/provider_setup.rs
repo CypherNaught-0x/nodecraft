@@ -45,8 +45,10 @@ pub enum Readiness {
 }
 
 impl Readiness {
-    /// What to tell the person about `adapter`, or `None` when it is ready.
+    /// What to tell the person about `adapter`, by the name people know it by, or `None` when it
+    /// is ready.
     pub fn message(&self, adapter: &str) -> Option<String> {
+        let adapter = crate::provider_names::provider_name(adapter);
         match self {
             Readiness::Ready => None,
             Readiness::NeedsKey { account } => Some(format!("{adapter} needs an API key: add one for “{account}” in API keys.")),
@@ -294,7 +296,8 @@ fn custom_base(adapter: &str, env: &HostEnv<'_>) -> Result<Option<nodecraft_prov
 /// Where the person edits `adapter`'s custom base URL, in this host's words.
 fn where_base_urls(adapter: &str) -> String {
     if cfg!(target_arch = "wasm32") {
-        format!("its custom base URL (Providers, Custom endpoints: {adapter})")
+        let label = crate::custom_endpoints::endpoint(adapter).map_or(adapter, |entry| entry.label);
+        format!("its custom base URL (Providers, Custom endpoints: {label})")
     } else {
         format!("its custom base URL in settings ([providers.base_urls] {adapter} in config.toml)")
     }
@@ -532,7 +535,12 @@ impl ProviderSetup {
                 let provider = match self.readiness.get(slot) {
                     Some(Readiness::Ready) => self.adapters.get(slot).ok_or_else(|| Error::new(ErrorKind::Internal, "a ready adapter is missing"))?,
                     Some(other) => return Err(Error::new(ErrorKind::Unsupported, other.message(slot_adapter(slot)).unwrap_or_default())),
-                    None => return Err(Error::new(ErrorKind::NotFound, format!("{slot} hasn't been set up in this session"))),
+                    None => {
+                        return Err(Error::new(
+                            ErrorKind::NotFound,
+                            format!("{} hasn't been set up in this session", crate::provider_names::provider_name(slot_adapter(slot))),
+                        ));
+                    }
                 };
                 let binding = match comfy_slot_server(slot) {
                     Some(name) => {

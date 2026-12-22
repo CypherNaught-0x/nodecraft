@@ -76,6 +76,7 @@ fn the_assets_tab_shows_a_thumbnail_filters_by_kind_and_inserts_the_asset_in_one
     assert!(wait_for(&mut h, "Thumbnail of Holiday photo"));
 
     let before = h.state().session.document().clone();
+    let expected = h.state().view.to_world(h.state().viewport.min, h.state().usable_canvas(h.state().theme.tokens()).center());
     h.get_by_label("Insert").click();
     h.run();
     let cards = holding(&h, &asset);
@@ -84,9 +85,7 @@ fn the_assets_tab_shows_a_thumbnail_filters_by_kind_and_inserts_the_asset_in_one
     assert_eq!(h.state().selection.nodes().iter().copied().collect::<Vec<_>>(), [inserted]);
     let node = canvas(&h).nodes().get(&inserted).unwrap();
     assert_eq!(node.kind, "source.image");
-    let expected = h.state().view.to_world(h.state().viewport.min, h.state().navigation.usable(h.state().viewport, h.state().theme.tokens()).center());
-    let rect = payload_rect(&h.state().session, node, h.state().theme.tokens());
-    assert!((rect.center() - expected).length() < 1.0, "centred in the view: {:?} vs {expected:?}", rect.center());
+    super::free_spot::assert_placed(h.state(), node, expected);
     h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
     assert_eq!(h.state().session.document(), &before, "inserting is one undo step");
 }

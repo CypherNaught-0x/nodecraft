@@ -215,17 +215,25 @@ own provider records (#325), as does `usage.resolve_charge` for what a reconcile
 agents can still review those charges with `usage.ownership`, `usage.unsettled` and
 `usage.unresolved`. `run.held_discard` lets a held paid result go for good (#369); agents can list held
 results with `run.held` and retry or place them with `run.held_retry` and `run.held_place`.
-Agents follow the host's jobs with `run.jobs` and stop one with `run.cancel` (#167). `run.jobs`
-gives state, queue position and progress where the provider says, `elapsed_ms` and `typical_ms` (how
-long the job has been working and how long its model usually takes, when known), `estimate` (with `up_to`
-when it is the most the job can cost, not what it will cost), `may_be_billed` (it reached the
+Agents follow the host's jobs with `run.jobs` and stop one with `run.cancel` (#167), or everything
+or one card with `run.cancel_all`. `run.jobs` gives state, queue position and progress where the
+provider says, `elapsed_ms` and `typical_ms` (how long the job has been working and how long its
+model usually takes, when known), `estimate` (with `up_to` when it is the most the job can cost, not
+what it will cost), `may_be_billed` (it reached the
 provider and wasn't proven refused, finished or not: count these when tallying spend) and
 `may_have_been_charged` (it ended without a kept result, failed or cancelled, and may still be
-billed). A failed local job, such as a video render, may also give `detail`: what the tool it ran
+billed). A `skipped` row is a card that never got a job because it, or a card it waits on, was
+stopped. A failed local job, such as a video render, may also give `detail`: what the tool it ran
 said, in a few lines without paths. A finished job may give `note`: the files it made that were too
-large or too many to fetch, and where they still are. Neither command spends money. A job not yet sent is cancelled as asked; one already sent is
-cancelled only with `accept_loss: true`, since a cancel is no refund: its result may be billed and
+large or too many to fetch, and where they still are. None of these commands spends money. A job not
+yet sent is cancelled as asked; one already sent is cancelled only with `accept_loss: true` (which
+`run.cancel_all` always asks for, saying how many were sent), since a cancel is no refund: its
+result may be billed and
 lost, and getting it again means paying again. A provider that can't stop it is followed to its end.
+A stopped card stays stopped for that run: its later steps and every card that waits on it are never
+sent, even when the provider finishes the job it already had. `waiting` counts the cards that had no
+job yet and won't get one. A run accepted moments ago has no jobs at all: `run.cancel_all` drops it
+unsent, or stops the one card in it, and counts it in `not_started`.
 Standalone `nodecraft-cli mcp` runs no jobs; connect to the app with `--bridge`. The
 `plugins.*` changes (import, update, reload, enable, disable, rollback, uninstall, prune) read package files
 and decide what extends the app, like installing software, so only a person runs them; agents can
@@ -361,7 +369,9 @@ and returns `{pending: id}`; `app.update_status` then reports this build's versi
 newer release is on the update channel in settings (#123), and under `install` where an install
 the person started stands (#540). Agents can't download or install updates: `app.install_update`
 and `app.restart_to_update` are not MCP tools, so replacing the app and restarting it stays the
-person's choice. The standalone CLI and the browser build report the check unavailable.
+person's choice, and so does whether it checks at startup (`app.update_checks_on` and
+`app.update_checks_off`). Opening the palette or the shortcuts list over their work
+(`view.palette`, `view.shortcuts`) is theirs too. The standalone CLI and the browser build report the check unavailable.
 
 **Diagnostics:** `app.diagnostics` returns what a bug report needs (rec-6): `text` for people, and the
 same as fields: version, system, graphics card, FFmpeg, the latest warnings and how the session

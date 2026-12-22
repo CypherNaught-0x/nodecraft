@@ -1427,6 +1427,90 @@ fn a_refused_open_from_the_palette_is_not_remembered_as_recent() {
     assert_eq!(crate::palette::recent(&h.ctx), [crate::palette::Target::Command("file.open")]);
 }
 
+/// A shader that isn't applied isn't in the project: opening another one must not leave it behind
+/// unsaid, and a save says that it isn't in the file.
+#[test]
+fn unapplied_shader_changes_hold_back_opening_and_are_mentioned_after_saving() {
+    let dir = Scratch::new("shader-draft");
+    let target = saved(&dir, "target.ncraft", 61);
+    let source = dir.file("source.ncraft");
+    let mut app = dir.app("journal");
+    let shader = NodeId::from_bytes([62; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": app.canvas, "id": shader, "kind": nodecraft_nodes::shader::ID, "pos": {"x": 0, "y": 0}})).unwrap();
+    let calls = stub(&mut app, vec![Some(source.clone()), Some(target.clone())]);
+    let mut h = harness(app);
+    settle(&mut h);
+    h.state_mut().open_shader_editor(shader);
+    h.state_mut().shader_editor.as_mut().unwrap().draft.source.push_str("oops");
+    h.state_mut().put_shader_aside();
+    let ctx = h.ctx.clone();
+
+    assert!(h.state_mut().begin_file("file.save_as", &ctx), "a shader that doesn't compile yet mustn't hold back a save");
+    settle(&mut h);
+    assert!(source.is_file());
+    assert!(h.state().notice.as_deref().is_some_and(|n| n.contains("aren't applied yet")), "{:?}", h.state().notice);
+
+    assert!(!h.state_mut().begin_file("file.open", &ctx));
+    assert_eq!(calls.get(), 1, "no picker opened");
+    assert!(h.state().notice.as_deref().is_some_and(|n| n.contains("Apply or revert")), "{:?}", h.state().notice);
+    h.step();
+    h.query_all_by_label("Show shader").next().unwrap().click();
+    settle(&mut h);
+    assert!(h.state().shader_editor.as_ref().is_some_and(|editor| editor.node == shader && editor.draft.source.contains("oops")));
+    h.get_by_label("Revert").click();
+    settle(&mut h);
+    assert!(h.state_mut().begin_file("file.open", &ctx));
+    settle(&mut h);
+    assert_eq!(h.state().session.file_status().location, Some(nodecraft_format::StorageLocation::Path(target)));
+}
+
+/// Another surface can open a project while the shader editor is up. What was typed belongs to the
+/// project it was typed in, even when the other one has a card with the same id.
+#[test]
+fn a_shader_draft_stays_with_its_project_when_another_is_opened_under_the_editor() {
+    let dir = Scratch::new("shader-project");
+    let shader = NodeId::from_bytes([63; 16]);
+    // Two projects whose canvas and card have the same ids.
+    let paths = [98, 99].map(|id| {
+        let canvas = CanvasId::from_bytes([1; 16]);
+        let node = nodecraft_nodes::Registry::builtins().unwrap().get(nodecraft_nodes::shader::ID).unwrap().instantiate_instance(
+            shader,
+            Default::default(),
+            &Default::default(),
+        );
+        let mut project = Project::new(ProjectId::from_bytes([id; 16]), "Shader drafts").unwrap();
+        Change::AddCanvas { canvas: Canvas::new(canvas, "Canvas") }.apply(&mut project).unwrap();
+        Change::AddNode { canvas, node: node.unwrap() }.apply(&mut project).unwrap();
+        let path = dir.file(&format!("project-{id}.ncraft"));
+        let snapshot = nodecraft_format::Snapshot { project, assets: Default::default(), epoch: 0 };
+        std::fs::write(&path, nodecraft_format::encode(&snapshot).unwrap()).unwrap();
+        path
+    });
+    let open = |h: &mut Harness<'static, NodeCraftApp>, path: &PathBuf| {
+        h.state_mut().session.dispatch("file.open", &json!({"location": path.to_str().unwrap(), "discard_dirty": true})).unwrap();
+        settle(h);
+    };
+    let mut h = harness(dir.app("journal"));
+    settle(&mut h);
+    open(&mut h, &paths[0]);
+    let first = h.state().session.document().id();
+    h.state_mut().open_shader_editor(shader);
+    h.state_mut().shader_editor.as_mut().unwrap().draft.source.push_str("oops");
+    settle(&mut h);
+
+    open(&mut h, &paths[1]);
+    assert_ne!(h.state().session.document().id(), first);
+    assert!(h.state().shader_editor.is_none(), "it was the other project's card");
+    assert_eq!(h.state().unapplied_shader(), None);
+    h.state_mut().open_shader_editor(shader);
+    assert!(!h.state().shader_editor.as_ref().unwrap().draft.source.contains("oops"));
+    settle(&mut h);
+
+    open(&mut h, &paths[0]);
+    h.state_mut().open_shader_editor(shader);
+    assert!(h.state().shader_editor.as_ref().unwrap().draft.source.contains("oops"), "it is back with its project");
+}
+
 /// A saved project with an edit of its own, whose file something else has since replaced.
 fn changed_on_disk(dir: &Scratch, outcomes: Vec<Option<PathBuf>>) -> (Harness<'static, NodeCraftApp>, PathBuf, Vec<u8>) {
     let theirs = std::fs::read(saved(dir, "theirs.ncraft", 60)).unwrap();
@@ -1480,6 +1564,30 @@ fn saving_over_a_file_changed_on_disk_asks_what_to_do() {
         if choice != "Save anyway" {
             assert_eq!(std::fs::read(&file).unwrap(), theirs, "{choice} leaves the other version alone");
         }
+    }
+}
+/// Both ways to save out of the question say, as any save does, that a shader's changes aren't in
+/// the file.
+#[test]
+fn saving_out_of_a_changed_file_question_mentions_unapplied_shader_changes() {
+    for choice in ["Save a copy…", "Save anyway"] {
+        let dir = Scratch::new("changed-shader");
+        let (mut h, _, _) = changed_on_disk(&dir, vec![Some(dir.file("copy.ncraft"))]);
+        let shader = NodeId::from_bytes([62; 16]);
+        let app = h.state_mut();
+        app.session
+            .dispatch("node.create", &json!({"canvas": app.canvas, "id": shader, "kind": nodecraft_nodes::shader::ID, "pos": {"x": 0, "y": 0}}))
+            .unwrap();
+        app.open_shader_editor(shader);
+        app.shader_editor.as_mut().unwrap().draft.source.push_str("oops");
+        app.put_shader_aside();
+        settle(&mut h);
+        h.get_by_label(choice).click();
+        settle(&mut h);
+        settle(&mut h);
+        assert!(!h.state().session.file_status().dirty, "{choice} saved: {:?}", h.state().notice);
+        assert!(h.state().notice.as_deref().is_some_and(|n| n.contains("aren't applied yet")), "{choice}: {:?}", h.state().notice);
+        assert_eq!(h.state().unapplied_shader().map(|(_, node)| node), Some(shader), "{choice} keeps what was typed");
     }
 }
 /// Enter takes the answer that loses nothing; Escape saves nothing and keeps the edits.
