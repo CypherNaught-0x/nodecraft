@@ -338,6 +338,7 @@ fn box_geometry(painted: &BTreeMap<NodeId, Rect>, session: &Session, cache: &mut
 pub(crate) mod admission;
 
 mod app_mode;
+mod appearance;
 pub mod automation;
 mod batch_review;
 mod browser_providers;
@@ -1472,6 +1473,7 @@ impl NodeCraftApp {
     }
 
     fn show_frame(&mut self, ui: &mut egui::Ui) {
+        self.theme_frame(ui);
         self.keep_canvas();
         // Before anything reads the keyboard: Ctrl+Alt+= must not also zoom the canvas.
         self.ui_scale_frame(ui.ctx());

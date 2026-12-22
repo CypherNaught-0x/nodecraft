@@ -614,11 +614,27 @@ impl State {
     }
 }
 
-/// Install the theme on a context. Call once at startup and on theme change.
+/// Install the theme on a context. [`NodeCraftApp`](crate::NodeCraftApp) calls it for its own
+/// window, at startup and in its frame when the theme changes.
 pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
+    // egui keeps a style per light and dark mode, and follows the system between them unless told.
+    ctx.set_theme(match kind {
+        ThemeKind::Dark => egui::Theme::Dark,
+        ThemeKind::Light => egui::Theme::Light,
+    });
     ctx.set_visuals(visuals(kind));
     let label = kind.tokens().label_size;
     ctx.all_styles_mut(|style| style_text(style, label));
+    ctx.data_mut(|data| data.insert_temp(applied_id(), kind));
+}
+
+fn applied_id() -> egui::Id {
+    egui::Id::new("nodecraft.theme.applied")
+}
+
+/// The theme [`apply`] last installed on `ctx`, if any.
+pub fn applied(ctx: &egui::Context) -> Option<ThemeKind> {
+    ctx.data(|data| data.get_temp(applied_id()))
 }
 
 /// egui's `Small` text (`.small()`, 9 pt by default) is never smaller than a card label (#1124).
