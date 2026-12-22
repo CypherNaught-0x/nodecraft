@@ -449,8 +449,10 @@ impl Room {
                     self.wanted.remove(&hash).unwrap_or_default().into_keys().filter(|peer| *peer != from && self.peers.contains_key(peer)).collect();
                 // Past what the room keeps, nobody else gets it from the room; whoever asks
                 // later is sent to an editor who has it.
-                let keep = !self.assets.contains_key(&hash) && self.keeps(bytes.len());
-                let asset = Kept(Arc::new(Frame::AssetPut { hash, bytes }));
+                let kept = self.assets.get(&hash).cloned();
+                let keep = kept.is_none() && self.keeps(bytes.len());
+                // Of one the room keeps already, its own copy goes out, not another.
+                let asset = kept.unwrap_or_else(|| Kept::new(hash, bytes));
                 let out = if askers.is_empty() { Vec::new() } else { vec![Out::Share(askers, asset.frame())] };
                 if keep {
                     self.keep(hash, asset);

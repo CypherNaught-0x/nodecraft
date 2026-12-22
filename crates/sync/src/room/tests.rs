@@ -557,6 +557,24 @@ fn an_asset_named_many_times_in_one_ask_is_sent_once_and_not_copied() {
     assert!(Arc::ptr_eq(first, second), "both are the room's one copy");
 }
 
+/// An asset sent again reaches whoever still waits for it as the copy the room keeps.
+#[test]
+fn an_asset_sent_again_is_passed_on_as_the_rooms_own_copy() {
+    let mut room = Room::new();
+    for peer in 1..=2 {
+        room.join(peer);
+    }
+    let bytes = b"image".to_vec();
+    let hash = *blake3::hash(&bytes).as_bytes();
+    room.handle(1, Frame::AssetPut { hash, bytes: bytes.clone() });
+    room.handle(2, Frame::AssetFrom { hash, offset: 0, len: 5 });
+    let out = room.handle(1, Frame::AssetPut { hash, bytes });
+    let [Out::Share(to, sent)] = &out[..] else { panic!("{out:?}") };
+    assert_eq!(to[..], [2]);
+    let kept = room.assets().next().unwrap().1.frame();
+    assert!(Arc::ptr_eq(sent, &kept));
+}
+
 #[test]
 fn an_update_for_many_peers_is_one_copy() {
     let mut room = Room::new();

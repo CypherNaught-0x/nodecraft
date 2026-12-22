@@ -7,8 +7,8 @@
 //!
 //! The store is bounded: a room nobody used for `keep` is forgotten, and when what a save would
 //! add goes past the most rooms or bytes, the rooms used longest ago go first, if nobody used
-//! them for [`MIN_AGE`]. A room someone is in is never forgotten. What is read back is hostile: sizes are capped before reading, and the
-//! room checks what it restores ([`Room::restore`]).
+//! them for [`MIN_AGE`]. A room someone is in is never forgotten. What is read back is hostile:
+//! sizes are capped before reading, and the room checks what it restores ([`Room::restore`]).
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};

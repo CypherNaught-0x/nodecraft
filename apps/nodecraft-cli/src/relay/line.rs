@@ -42,6 +42,8 @@ const MAX_ASSETS: usize = 4096;
 /// connection that holds more than its share ([`INCOMING_SHARE`]) is dropped.
 const MAX_INCOMING_BYTES: usize = 1 << 30;
 const INCOMING_SHARE: usize = 4 << 20;
+/// What a ping or pong from a client takes on the wire beyond its payload.
+const CONTROL_HEAD: usize = 6;
 
 /// Bytes held by all connections together.
 #[derive(Clone, Default)]
@@ -197,10 +199,16 @@ impl Watched {
         self.stream.tcp()
     }
 
-    /// A message came whole.
+    /// Everything that came is dealt with.
     fn whole(&mut self) {
-        self.incoming.0.fetch_sub(self.unfinished, Ordering::SeqCst);
-        self.unfinished = 0;
+        self.dealt_with(self.unfinished);
+    }
+
+    /// `bytes` of what came are held no longer.
+    fn dealt_with(&mut self, bytes: usize) {
+        let bytes = bytes.min(self.unfinished);
+        self.incoming.0.fetch_sub(bytes, Ordering::SeqCst);
+        self.unfinished = self.unfinished.saturating_sub(bytes);
     }
 }
 
@@ -270,6 +278,9 @@ pub struct Line {
     pinged: Instant,
     /// How long a peer may say nothing at all before the line ends; it is asked well before.
     silent: Duration,
+    /// The last pass gave a message, which counts as coming in until the next: whoever took it
+    /// may have had to wait for the rooms.
+    given: bool,
 }
 
 impl Line {
@@ -277,11 +288,14 @@ impl Line {
     pub fn new(socket: WebSocket<Watched>, queue: Arc<Queue>, silent: Duration) -> Option<Self> {
         socket.get_ref().tcp().set_write_timeout(Some(WRITE_SLICE)).ok()?;
         let _ = socket.get_ref().tcp().set_nodelay(true);
-        Some(Self { socket, queue, sending: None, stalled: None, pinged: Instant::now(), silent })
+        Some(Self { socket, queue, sending: None, stalled: None, pinged: Instant::now(), silent, given: false })
     }
 
     /// Sends some of what waits, then reads for a moment.
     pub fn pass(&mut self) -> Heard {
+        if std::mem::take(&mut self.given) {
+            self.socket.get_mut().whole();
+        }
         let left = match self.send() {
             Sent::All => false,
             Sent::Some => true,
@@ -296,13 +310,19 @@ impl Line {
         }
         self.socket.get_mut().until = Instant::now().checked_add(wait);
         match self.socket.read() {
-            Ok(message) => {
+            Ok(Message::Binary(bytes)) => {
+                self.given = true;
+                Heard::Frame(bytes)
+            }
+            Ok(Message::Close(_)) => Heard::Ended,
+            // These may come between the pieces of a message, which is still held.
+            Ok(Message::Ping(payload) | Message::Pong(payload)) => {
+                self.socket.get_mut().dealt_with(payload.len().saturating_add(CONTROL_HEAD));
+                Heard::Nothing
+            }
+            Ok(_) => {
                 self.socket.get_mut().whole();
-                match message {
-                    Message::Binary(bytes) => Heard::Frame(bytes),
-                    Message::Close(_) => Heard::Ended,
-                    _ => Heard::Nothing,
-                }
+                Heard::Nothing
             }
             Err(tungstenite::Error::Io(error)) if error.kind() == IoKind::WouldBlock => Heard::Nothing,
             Err(_) => Heard::Ended,

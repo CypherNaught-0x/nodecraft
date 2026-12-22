@@ -323,3 +323,49 @@ fn the_status_line_counts_and_names_nobody() {
     rooms.handle(1, Frame::AssetPut { hash: *blake3::hash(b"x").as_bytes(), bytes: b"x".to_vec() });
     assert_eq!(rooms.status(0), "In use: 1 of 64 projects, 1 people, 1 of 2048 MiB held, 1 of 1024 MiB on its way out, 0 MiB on its way in.");
 }
+
+/// What a peer has sent of a message counts until the message is dealt with, whatever comes
+/// between its pieces; what comes between counts no longer than it is looked at.
+#[test]
+fn an_unfinished_message_counts_until_it_is_dealt_with() {
+    use tungstenite::protocol::frame::Frame as Piece;
+    use tungstenite::protocol::frame::coding::{Data, OpCode};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let client = thread::spawn(move || connect(&url));
+    let (stream, _) = listener.accept().unwrap();
+    let coming = Meter::default();
+    let socket = tungstenite::accept(Watched::new(Stream::Plain(stream), coming.clone())).unwrap();
+    let mut client = client.join().unwrap();
+    let mut line = Line::new(socket, Arc::new(Queue::default()), SILENT).unwrap();
+    let pass_until = |line: &mut Line, done: &dyn Fn(&Heard) -> bool| {
+        for _ in 0..500 {
+            let heard = line.pass();
+            if done(&heard) {
+                return;
+            }
+            assert!(matches!(heard, Heard::Nothing), "the line ended, or gave a message early");
+        }
+        panic!("never came");
+    };
+    // The handshake is dealt with once a first message is.
+    client.send(Message::binary(vec![1])).unwrap();
+    pass_until(&mut line, &|heard| matches!(heard, Heard::Frame(_)));
+    assert!(coming.bytes() > 0, "it counts while it is dealt with");
+    pass_until(&mut line, &|_| true);
+    assert_eq!(coming.bytes(), 0);
+
+    let len = 300 << 10;
+    client.send(Message::Frame(Piece::message(vec![2; len], OpCode::Data(Data::Binary), false))).unwrap();
+    for _ in 0..200 {
+        client.send(Message::Ping(vec![3; 100].into())).unwrap();
+    }
+    for _ in 0..300 {
+        pass_until(&mut line, &|_| true);
+    }
+    assert!((len..len + 64).contains(&coming.bytes()), "{} bytes counted", coming.bytes());
+    client.send(Message::Frame(Piece::message(vec![4], OpCode::Data(Data::Continue), true))).unwrap();
+    pass_until(&mut line, &|heard| matches!(heard, Heard::Frame(bytes) if bytes.len() == len + 1));
+    pass_until(&mut line, &|_| true);
+    assert_eq!(coming.bytes(), 0);
+}
