@@ -2,7 +2,8 @@ name: Nightly
 
 # What the pull request checks leave out because it is slow or needs something of its own: the
 # panic hunt (AGENTS.md, "Never crash"), the GPU image actions against the CPU reference, and the
-# browser build: its size, and whether it starts. Daily on main, and by hand on any branch that touches one of them.
+# browser build: its size, and whether it starts. Daily on main, and by hand on any branch that
+# touches one of them.
 
 on:
   schedule:
