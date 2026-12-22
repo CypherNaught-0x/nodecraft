@@ -192,6 +192,24 @@ scroll = "pan"        # "zoom": the mouse wheel zooms, horizontal scroll still p
 zoom_speed = 1.0      # 0.25 to 4
 ```
 
+## The log and bug reports
+
+The desktop app keeps a log in the `logs` folder of its settings folder (above): warnings, errors,
+what it says about starting, saving and recovering, and where it panicked. It stays on your
+computer; nothing is sent. **File › Open log folder** shows it.
+
+Every start writes its own file, `nodecraft-<start in UTC>-<process id>.log`. Files are at most
+512 KB; a long session keeps its first and its last two. The ten newest sessions are kept, and older
+files are removed when NodeCraft starts. Only NodeCraft's own log files are touched. With settings
+kept in memory (`NODECRAFT_CONFIG_DIR` empty) no log is written.
+
+For a bug report, choose **File › Copy diagnostics…**. It shows NodeCraft's version, your system
+and graphics card, whether FFmpeg was found, the latest warnings, and how the session before ended.
+Read it, choose **Copy**, and paste it into the report.
+
+Keys, tokens, prompts, quoted text, the paths and queries of links, file paths and your account
+name are left out before a line is written. This works by the shape of the text and leaves out too
+much rather than too little, but no rule finds everything: read the text before you share it.
 
 ## Optional FFmpeg tools
 
