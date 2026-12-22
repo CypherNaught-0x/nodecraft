@@ -172,3 +172,37 @@ fn a_fanned_result_shows_a_row_of_images_per_item() {
     assert_eq!(shown(vec![Value::Text("x".into()), Value::List(vec![Value::Media(svg), Value::Media(asset)])]), (vec![2], 2));
     assert_eq!(shown(vec![Value::Text("x".into())]), (vec![], 0));
 }
+
+/// The slow part runs on a worker, so the document may change under it: tiles go beside the card
+/// where it is by then, and nothing is added for a card that shows another image or is gone.
+#[test]
+fn a_split_cut_elsewhere_follows_its_card_and_refuses_one_that_changed() {
+    let mut s = session(4, 2);
+    let ids = ids(2);
+    let plan = |s: &Session| plan_split(s, &Split { canvas: C, node: SOURCE, rows: 1, columns: 2, ids: &ids, step: (300.0, 200.0) }).unwrap();
+    let cut = |job: SplitJob| std::thread::spawn(move || cut_split(job, &TransferCancel::default())).join().unwrap().unwrap();
+    let job = plan(&s);
+    let before = s.document().clone();
+    let tiles = cut(job);
+    assert_eq!(s.document(), &before, "cutting changes nothing");
+    s.dispatch("node.move", &json!({"canvas": C, "id": SOURCE, "pos": {"x": 50.0, "y": 70.0}})).unwrap();
+    assert_eq!(place_split(&mut s, tiles).unwrap(), ids);
+    assert_eq!(tile(&s, ids[1]), (2, 2, [2, 0], Position { x: 650.0, y: 70.0 }));
+    s.dispatch("edit.undo", &json!({})).unwrap();
+
+    // Another image on the card by the time the tiles are ready.
+    let tiles = cut(plan(&s));
+    let other = s.import_asset(&encode_png(4, 2, &[9; 32], &Limits::default()).unwrap()).unwrap();
+    let asset = Value::Media(AssetRef { hash: other, mime: "image/png".parse().unwrap(), meta: Default::default() });
+    s.dispatch("node.param_set", &json!({"canvas": C, "id": SOURCE, "name": "asset", "value": asset})).unwrap();
+    let before = s.document().clone();
+    let error = place_split(&mut s, tiles).unwrap_err();
+    assert!(error.message.contains("split it again"), "{}", error.message);
+    assert_eq!(s.document(), &before);
+
+    // Cancelled: no tiles.
+    let cancel = TransferCancel::default();
+    cancel.cancel();
+    let stopped = cut_split(plan(&s), &cancel).err().unwrap();
+    assert!(TransferCancel::is_cancellation(&stopped), "{stopped:?}");
+}

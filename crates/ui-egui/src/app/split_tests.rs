@@ -33,6 +33,66 @@ pub(super) fn right_click(h: &mut Harness<'static, NodeCraftApp>, id: NodeId) {
     h.run();
 }
 
+/// Runs until the tiles of a split just asked for are in place, or it said why they aren't.
+fn split(h: &mut Harness<'static, NodeCraftApp>) {
+    h.step();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while h.state().splitting.is_some() {
+        assert!(std::time::Instant::now() < deadline, "the split finishes: {:?}", h.state().notice);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        h.step();
+    }
+    h.run();
+}
+
+/// Opens the split menu on the image and picks 2 × 2.
+fn ask_to_split(h: &mut Harness<'static, NodeCraftApp>) {
+    right_click(h, IMAGE);
+    h.get_by_label_contains("Image tools").hover();
+    h.run();
+    h.get_by_label_contains("Split into grid").hover();
+    h.run();
+    h.run();
+    h.get_by_label("Split into 4 images").click();
+}
+
+/// Cutting tiles happens on a worker: the frame that asks for them doesn't wait, and a panel says
+/// what is going on and can cancel it.
+#[test]
+fn a_split_leaves_the_frame_at_once_and_can_be_cancelled() {
+    let mut h = harness();
+    // Large enough that its tiles can't be ready within the frames below.
+    let side = 3000u32;
+    let pixels: Vec<u8> = (0..side * side).flat_map(|i| [(i % side / 12) as u8, (i / side / 12) as u8, 90, 255]).collect();
+    let png = nodecraft_media::encode_png(side, side, &pixels, &Default::default()).unwrap();
+    let canvas = h.state().canvas;
+    let at = nodecraft_graph::Position { x: 200.0, y: -110.0 };
+    import_files(&mut h.state_mut().session, canvas, at, 300.0, &[Incoming { name: "pic.png", bytes: &png }], &[IMAGE]).unwrap();
+    h.run();
+    let before = h.state().session.document().clone();
+    ask_to_split(&mut h);
+    h.step();
+    h.step();
+    assert!(h.state().splitting.is_some(), "the tiles are cut elsewhere: {:?}", h.state().notice);
+    assert_eq!(h.state().session.document(), &before);
+    assert!(h.query_by_label("Splitting the image into 4…").is_some());
+    if let Some(root) = std::env::var_os("NODECRAFT_SCREENSHOT_DIR") {
+        h.step();
+        h.render().unwrap().save(std::path::PathBuf::from(root).join("split-into-grid-working.png")).unwrap();
+    }
+    h.get_by_label("Cancel split").click();
+    h.step();
+    h.run();
+    assert!(h.state().splitting.is_none());
+    assert_eq!(h.state().notice.as_deref(), Some("Split cancelled; nothing was added."));
+    assert_eq!(h.state().session.document(), &before);
+
+    // Asked again and left alone, it finishes.
+    ask_to_split(&mut h);
+    split(&mut h);
+    assert_eq!(h.state().selection.nodes().len(), 4, "{:?}", h.state().notice);
+}
+
 fn count(h: &Harness<'static, NodeCraftApp>) -> usize {
     h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().len()
 }
@@ -56,7 +116,7 @@ fn the_context_menu_splits_an_image_into_selected_nodes_in_one_undo_step() {
     assert!(h.state_mut().dispatch_layout(&ctx, &json!({"mode":"grid"})).is_err());
     assert_eq!(h.state().session.document(), &before);
     h.get_by_label("Split into 4 images").click();
-    h.run();
+    split(&mut h);
     assert_eq!(count(&h), nodes + 4, "{:?}", h.state().notice);
     assert_eq!(h.state().selection.nodes().len(), 4, "the tiles are selected");
     let app = h.state();

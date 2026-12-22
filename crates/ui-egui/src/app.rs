@@ -586,6 +586,8 @@ pub struct NodeCraftApp {
     /// The split being picked: seen in this frame's open menu, shown on the card next frame.
     split_seen: Option<(NodeId, u32, u32)>,
     split_shown: Option<(NodeId, u32, u32)>,
+    /// The split a worker is cutting tiles for.
+    splitting: Option<split::Splitting>,
     /// The "Turn into" menu after a new noodle was dropped on empty canvas.
     turn_into: Option<TurnInto>,
     topbar: topbar::Topbar,
@@ -1318,6 +1320,7 @@ impl NodeCraftApp {
             split_size: (2, 2),
             split_seen: None,
             split_shown: None,
+            splitting: None,
             turn_into: None,
             topbar: Default::default(),
             model_choice: None,
@@ -1595,6 +1598,7 @@ impl NodeCraftApp {
         self.poll_paste_media(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_folder_import(ui.ctx(), t);
+        self.poll_split(ui.ctx(), t);
         let search_blocks = if model_blocks { true } else { self.search_overlay(ui) };
         let selected_before = self.selection.clone();
         let mut minimap_press = None;
