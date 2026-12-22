@@ -40,6 +40,8 @@ pub mod theme;
 pub mod turn_into;
 pub mod ui_ext;
 pub mod video;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod web_fonts;
 #[cfg(target_arch = "wasm32")]
 mod web_storage;
 

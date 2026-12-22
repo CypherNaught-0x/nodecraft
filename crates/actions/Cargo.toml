@@ -26,3 +26,10 @@ rayon = "1.12"
 
 [dev-dependencies]
 proptest = { workspace = true }
+
+# The browser build carries the bundled font compressed (build.rs, src/layers/fonts.rs).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+flate2 = { workspace = true }
+
+[build-dependencies]
+flate2 = { workspace = true }
