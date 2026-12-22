@@ -40,6 +40,11 @@ before using this transaction. Validation, report/admission or persistence-appen
 not publish a partial node prefix. An uncertain append latches the existing checkpoint-required
 state, rather than claiming external storage rollback.
 
+A model its provider has switched off (`retires`, see `docs/catalog.md`) stays on its card and is
+never substituted automatically either. The card says when it ends and what replaces it; clicking
+that opens the preview above for the replacement. After the day, the old model is listed as
+unavailable with that reason, and both commands refuse it as a destination.
+
 An unavailable saved model is never substituted automatically. Its card offers explicit model
 correction. The preview reports every opaque model override as source-unavailable and preserves
 node-owned values; only confirmed Apply replaces it, and Undo restores the saved state. Unknown

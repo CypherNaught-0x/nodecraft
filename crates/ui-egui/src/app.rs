@@ -2747,6 +2747,13 @@ impl NodeCraftApp {
         {
             self.notice = self.notices.error(error.message);
         }
+        if let Some((id, model)) = intents.iter().find_map(|(id, intent)| match intent {
+            Intent::ReplaceModel(model) => Some((*id, model.clone())),
+            _ => None,
+        }) && let Err(error) = self.review_model(id, &model)
+        {
+            self.notice = self.notices.error(error.message);
+        }
         for (id, intent) in intents {
             // A model-opening click can make a text draft lose focus in this same pass.
             // Preserve its draft; never auto-commit it before constructing the preview.
@@ -2777,7 +2784,7 @@ impl NodeCraftApp {
                 Intent::Variations(count) => ("node.variations_set", json!({"canvas":self.canvas,"id":id,"count":count}), None),
                 Intent::VariationCards(cards) => ("canvas.set_variation_cards", json!({"canvas":self.canvas,"cards":cards}), None),
                 Intent::Cache(enabled) => ("node.cache_set", json!({"canvas":self.canvas,"id":id,"enabled":enabled}), None),
-                Intent::Model => continue,
+                Intent::Model | Intent::ReplaceModel(_) => continue,
                 Intent::Migrate => {
                     self.migrate_card(id);
                     continue;
@@ -3862,6 +3869,8 @@ mod action_tests;
 mod app_mode_tests;
 #[cfg(test)]
 mod audio672_tests;
+#[cfg(test)]
+mod retired_model_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod audio875_tests;

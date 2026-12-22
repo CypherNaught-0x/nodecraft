@@ -124,7 +124,11 @@ impl NodeCraftApp {
             captures.push(snapshot.capture_wiring(live, self.session.kinds(), *id)?);
         }
         let kind = kind.ok_or_else(|| invalid("selected model node is unavailable"))?;
+        let today = self.session.today();
         let mut picker = ModelPicker::for_targets(snapshot.run_catalog().catalog(), |model| {
+            if model.retired(today) {
+                return Err(snapshot.run_catalog().catalog().retirement_notice(model, today).unwrap_or_default());
+            }
             for wiring in &captures {
                 snapshot.validate_destination_wiring(kind, wiring, &model.id, true).map_err(|e| e.message)?;
             }
@@ -150,6 +154,30 @@ impl NodeCraftApp {
         });
         self.model_frame_owned = true;
         Ok(())
+    }
+
+    /// Open the model change for one card at the review of `model`, as if it was chosen in the
+    /// picker: nothing changes until the person applies it.
+    pub(super) fn review_model(&mut self, id: NodeId, model: &str) -> Result<(), Error> {
+        self.open_model_picker(self.canvas, vec![id], self.session.revision())?;
+        let Some(mut choice) = self.model_choice.take() else { return Ok(()) };
+        self.preview_model(&mut choice, model);
+        self.model_choice = Some(choice);
+        Ok(())
+    }
+
+    /// Preview changing the choice's cards to `model`; what can't be previewed is said in it.
+    fn preview_model(&mut self, choice: &mut ModelChoice, model: &str) {
+        match self.session.dispatch("node.model_preview", &json!({"canvas":choice.canvas,"nodes":choice.nodes,"model":model})) {
+            Ok(value) => match serde_json::from_value::<Preview>(value) {
+                Ok(preview) => {
+                    choice.step = Step::Review(preview);
+                    choice.error = None;
+                }
+                Err(_) => choice.error = Some("The complete model preview could not be read. Nothing was changed.".into()),
+            },
+            Err(error) => choice.error = Some(error.message),
+        }
     }
 
     fn server_read(&self) -> ServerRead {
@@ -236,18 +264,7 @@ impl NodeCraftApp {
                     Outcome::Closed => close = true,
                     Outcome::CatalogChanged => choice.stale = true,
                     Outcome::Unavailable(message) => choice.error = Some(message.into()),
-                    Outcome::Chosen(model) => {
-                        match self.session.dispatch("node.model_preview", &json!({"canvas":choice.canvas,"nodes":choice.nodes,"model":model})) {
-                            Ok(value) => match serde_json::from_value::<Preview>(value) {
-                                Ok(preview) => {
-                                    choice.step = Step::Review(preview);
-                                    choice.error = None;
-                                }
-                                Err(_) => choice.error = Some("The complete model preview could not be read. Nothing was changed.".into()),
-                            },
-                            Err(error) => choice.error = Some(error.message),
-                        }
-                    }
+                    Outcome::Chosen(model) => self.preview_model(&mut choice, &model),
                     Outcome::ServerModel { group, name } => {
                         let request = json!({"canvas":choice.canvas,"nodes":choice.nodes,"group":group,"name":name});
                         match self.session.dispatch("comfy.models.preview", &request) {

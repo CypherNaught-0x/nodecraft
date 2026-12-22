@@ -446,7 +446,11 @@ impl ModelPicker {
                             .truncate(),
                         )
                         .on_hover_text("The time hint is configured catalog metadata. Actual waiting time depends on the request and provider load.");
-                        ui.add(egui::Label::new(egui::RichText::new(price_label(model)).color(t.text_muted)).truncate());
+                        let mut facts = price_label(model);
+                        if let Some(retires) = &model.retires {
+                            facts.push_str(&format!(" · Ends {}", retires.on));
+                        }
+                        ui.add(egui::Label::new(egui::RichText::new(facts).color(t.text_muted)).truncate());
                         if let Some(reason) = &choice.unavailable {
                             response.on_disabled_hover_ui(|ui| {
                                 ui.label(reason);

@@ -2,6 +2,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 use nodecraft_engine::{
     Session,
+    calendar::Calendar,
     commands::{Registry, Resources, Services},
     generation_catalog::GenerationCatalog,
     jobs::JobBudget,
@@ -102,6 +103,8 @@ fn open(kind: &str, params: nodecraft_types::ParamValues, adapter: OpenAiAudio) 
     let mut resources = Resources::default();
     resources.insert(snapshot.clone());
     resources.insert(snapshot.run_catalog());
+    // The day these APIs were read: the speech endpoint is still there.
+    resources.insert(Calendar::fixed("2026-12-22".parse().unwrap()));
     let budget = JobBudget { log: Arc::default(), budgets: Arc::default(), session: "audio39".into(), wall_clock_ms: Arc::new(|| 0) };
     let mut host =
         RunHost::new(Arc::new(Threads(Instant::now())), budget.clone()).with_retry(RetryPolicy { max_attempts: 3, base_delay_ms: 1, max_delay_ms: 2 });

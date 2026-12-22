@@ -1,5 +1,6 @@
 //! Model descriptors: what a model makes, from which inputs, with which parameters, at what
 //! price. Catalog files are untrusted data and every descriptor is validated before use.
+use crate::date::Date;
 use crate::pricing::{Pricing, TokenRates, Unit};
 use nodecraft_types::{
     AudioDuration, AudioUse, Currency, DocumentUse, Error, ErrorKind, MAX_AUDIO_MS, Modality, Money, ParamControl, ParamSchema, ParamValues, ReadingUse,
@@ -109,6 +110,22 @@ pub struct ModelDescriptor {
     /// admitted for that card, never offered on others.
     #[serde(default = "offered")]
     pub cards: bool,
+    /// The day the provider switches the model off, once it has announced one. From that day
+    /// (UTC) no card can choose or run it; its entry stays so saved projects open and say what
+    /// to switch to.
+    #[serde(default)]
+    pub retires: Option<Retirement>,
+}
+
+/// An announced end of a model.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Retirement {
+    /// The first day it no longer works.
+    pub on: Date,
+    /// The catalog id of the model to use instead.
+    #[serde(default)]
+    pub replacement: Option<String>,
 }
 
 fn offered() -> bool {
@@ -116,6 +133,11 @@ fn offered() -> bool {
 }
 
 impl ModelDescriptor {
+    /// Whether its provider has switched it off by `today`.
+    pub fn retired(&self, today: Date) -> bool {
+        self.retires.as_ref().is_some_and(|retires| retires.on <= today)
+    }
+
     /// A text mode's reading capabilities (#84) are explicit: a mode that reads video says how
     /// it samples frames, and each promise needs the inputs it is about.
     fn validate_reads(&self, mode: &ModeSpec) -> Result<(), Error> {
@@ -158,6 +180,11 @@ impl ModelDescriptor {
         }
         if !(1..=5).contains(&self.quality) {
             return Err(invalid(id, "quality is 1 to 5"));
+        }
+        if let Some(replacement) = self.retires.as_ref().and_then(|retires| retires.replacement.as_ref())
+            && (!is_id(replacement) || *replacement == self.id)
+        {
+            return Err(invalid(id, "`retires.replacement` is another model's id"));
         }
         if self.modes.is_empty() || self.modes.len() > MAX_MODES {
             return Err(invalid(id, &format!("a model has 1-{MAX_MODES} modes")));

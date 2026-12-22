@@ -338,3 +338,22 @@ fn the_builtin_catalog_selects_deterministically() {
     let selection = catalog.select(&request);
     assert_eq!(selection.ranked.len() + selection.rejected.len(), catalog.card_models().count());
 }
+
+#[test]
+fn a_switched_off_model_is_never_picked() {
+    let mut models: Vec<_> = catalog().models().cloned().collect();
+    let on: crate::Date = "2027-01-06".parse().unwrap();
+    for model in models.iter_mut().filter(|model| model.id == "d.usage") {
+        model.retires = Some(crate::Retirement { on, replacement: None });
+    }
+    let catalog = Catalog::from_models(models).unwrap();
+    let pick = |today: Option<&str>| {
+        let request = Request { wiring: prompt_only(), effort: Effort::Best, today: today.map(|day| day.parse().unwrap()), ..Request::default() };
+        let selection = catalog.select(&request);
+        let retired = selection.rejected.iter().find(|(model, _)| model.id == "d.usage").map(|(_, why)| why.message());
+        (selection.best().unwrap().model.id.clone(), retired)
+    };
+    assert_eq!(pick(None), ("d.usage".into(), None));
+    assert_eq!(pick(Some("2027-01-05")), ("d.usage".into(), None));
+    assert_eq!(pick(Some("2027-01-06")), ("a.great".into(), Some("Its provider switched it off on 6 January 2027".into())));
+}

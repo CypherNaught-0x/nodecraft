@@ -161,7 +161,8 @@ id = "openai.gpt-4.1-mini"
 provider = "openai"
 provider_model = "gpt-4.1-mini-2025-04-14"
 label = "GPT-4.1 mini"
-description = "Fast instruction-following text generation without a reasoning step. Token pricing; shuts down January 14, 2027."
+description = "Fast instruction-following text generation without a reasoning step. Token pricing."
+retires = { on = "2027-01-14", replacement = "openai.gpt-6-luna" }
 # Rough latency hint for a short reply, not measured locally.
 latency_s = 5
 quality = 2

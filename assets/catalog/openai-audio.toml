@@ -79,6 +79,7 @@ description = "Generate speech with controllable delivery. Usage pricing."
 latency_s = 10
 quality = 3
 pricing = { type = "by_usage", currency = "USD" }
+retires = { on = "2027-01-06", replacement = "openai-audio.realtime-mini" }
 [[model.modes]]
 id = "text-to-speech"
 output = "audio"

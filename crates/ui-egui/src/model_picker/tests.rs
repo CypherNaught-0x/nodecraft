@@ -283,7 +283,7 @@ fn openai_audio39_view(before: bool, speech: bool) -> View {
 #[test]
 fn openai_audio39_real_picker_selects_each_modality_with_unknown_price_and_sunset() {
     for (speech, label, id) in
-        [(true, "OpenAI speech (ends Jan 6, 2027)", "openai-audio.mini-tts"), (false, "OpenAI file transcription", "openai-audio.transcribe")]
+        [(true, "OpenAI speech", "openai-audio.mini-tts"), (false, "OpenAI file transcription", "openai-audio.transcribe")]
     {
         let state = openai_audio39_view(false, speech);
         assert_eq!(price_label(state.catalog.get(id).unwrap()), "Usage based (USD)");

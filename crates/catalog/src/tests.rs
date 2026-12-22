@@ -1273,7 +1273,7 @@ fn a_model_cards_dont_offer_is_kept_but_never_picked() {
         let wiring = Wiring::new(output);
         assert!(workflow.modes.iter().any(|mode| mode.output == output));
         assert!(catalog.candidates(&wiring).iter().all(|c| c.model.id != workflow.id));
-        let request = select::Request { wiring, effort: select::Effort::Balanced, budget_per_job: None, providers: None, params: None };
+        let request = select::Request { wiring, effort: select::Effort::Balanced, budget_per_job: None, providers: None, params: None, today: None };
         let selection = catalog.select(&request);
         assert!(selection.ranked.iter().all(|c| c.model.id != workflow.id) && selection.rejected.iter().all(|(m, _)| m.id != workflow.id));
     }
@@ -1391,5 +1391,65 @@ default = { type = "unsigned", value = "1024" }"#;
         (priced("width", "height", "0.014 EUR"), height),
     ] {
         assert!(Catalog::from_toml(&model(&pricing, height)).is_err(), "{pricing} with {height:?}");
+    }
+}
+
+fn day(text: &str) -> Date {
+    text.parse().unwrap()
+}
+
+#[test]
+fn a_model_retires_on_its_day_and_names_its_replacement() {
+    let catalog = Catalog::builtin().unwrap();
+    let old = catalog.get("google-gemini-images.2.5-flash").unwrap();
+    assert!(!old.retired(day("2027-03-14")));
+    assert!(old.retired(day("2027-03-15")), "from the announced day on");
+    assert_eq!(
+        catalog.retirement_notice(old, day("2027-03-14")).unwrap(),
+        "Gemini 2.5 Flash Image (Vertex AI) stops working on 15 March 2027. Switch to Gemini 3.1 Flash-Lite Image (Vertex AI) before then."
+    );
+    assert_eq!(
+        catalog.retirement_notice(old, day("2027-03-15")).unwrap(),
+        "Gemini 2.5 Flash Image (Vertex AI) was switched off by its provider on 15 March 2027. Switch to Gemini 3.1 Flash-Lite Image (Vertex AI)."
+    );
+    let kept = catalog.get("openai-audio.transcribe").unwrap();
+    assert!(!kept.retired(day("9999-12-31")));
+    assert_eq!(catalog.retirement_notice(kept, day("9999-12-31")), None);
+    // Without a replacement in the catalog the person chooses one.
+    let mut alone = old.clone();
+    alone.retires = Some(Retirement { on: day("2027-03-15"), replacement: None });
+    assert!(catalog.retirement_notice(&alone, day("2027-04-01")).unwrap().ends_with("Choose another model."));
+}
+
+#[test]
+fn every_replacement_takes_the_retiring_models_place() {
+    let catalog = Catalog::builtin().unwrap();
+    for model in catalog.models() {
+        let Some(retires) = &model.retires else { continue };
+        let id = retires.replacement.as_deref().unwrap_or_else(|| panic!("{} names what to use instead", model.id));
+        let next = catalog.get(id).unwrap_or_else(|| panic!("{}: {id} isn't in the catalog", model.id));
+        assert!(next.cards && next.retires.is_none(), "{id}");
+        assert_eq!(next.provider, model.provider, "{id} runs with the key the person already has");
+        for mode in &model.modes {
+            let fits = next.modes.iter().any(|other| {
+                other.output == mode.output
+                    && mode.inputs.iter().all(|role| other.inputs.iter().any(|r| r.role == role.role && r.modality == role.modality && r.max >= role.max))
+            });
+            assert!(fits, "{id} can't take the wires of {} {}", model.id, mode.id);
+        }
+    }
+}
+
+#[test]
+fn a_retirement_is_a_real_day_and_another_models_id() {
+    let model = |retires: &str| {
+        Catalog::from_toml(&format!(
+            "[[model]]\nid = \"a.b\"\nprovider = \"a\"\nprovider_model = \"b\"\nlabel = \"B\"\ndescription = \"B\"\nlatency_s = 1\nquality = 1\npricing = {{ type = \"free\" }}\nretires = {retires}\nmodes = [{{ id = \"m\", output = \"text\" }}]\n"
+        ))
+    };
+    assert!(model(r#"{ on = "2027-01-06" }"#).is_ok());
+    assert!(model(r#"{ on = "2027-01-06", replacement = "a.c" }"#).is_ok());
+    for bad in [r#"{ on = "2027-02-30" }"#, r#"{ on = "soon" }"#, r#"{ }"#, r#"{ on = "2027-01-06", replacement = "a.b" }"#, r#"{ on = "2027-01-06", replacement = "A B" }"#, r#"{ on = "2027-01-06", why = "x" }"#] {
+        assert!(model(bad).is_err(), "{bad}");
     }
 }

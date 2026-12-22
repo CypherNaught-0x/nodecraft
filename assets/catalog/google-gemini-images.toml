@@ -137,7 +137,9 @@ id = "google-gemini-images.2.5-flash"
 provider = "google-gemini-images"
 provider_model = "gemini-2.5-flash-image"
 label = "Gemini 2.5 Flash Image (Vertex AI)"
-description = "Legacy Nano Banana image generation and editing. Per-image estimate; Google Cloud retirement is March 15, 2027."
+description = "Legacy Nano Banana image generation and editing. Per-image estimate."
+# https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/model-versions (read 2026-12-22)
+retires = { on = "2027-03-15", replacement = "google-gemini-images.3.1-flash-lite" }
 latency_s = 60
 quality = 3
 pricing = { type = "per_unit", unit = "image", price = "0.0387 USD", default_count = 1 }

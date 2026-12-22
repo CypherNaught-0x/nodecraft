@@ -690,6 +690,10 @@ impl NodeCraftApp {
         let mode = canvas.and_then(|canvas| mode_of(&self.session, canvas, node));
         // A Generate audio card says its prompt as written, so it has nothing to improve (#672).
         let assist = canvas.filter(|_| node.kind != nodecraft_nodes::generation::AUDIO_KIND).map(|canvas| assistable(canvas, node));
+        let retiring = match node.params.get(nodecraft_nodes::generation::MODEL) {
+            Some(Value::Text(id)) => self.session.retiring(id),
+            _ => None,
+        };
         let mut expand = false;
         let mut improve = false;
         // The shown result's media, for Download (#581).
@@ -723,6 +727,18 @@ impl NodeCraftApp {
                             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, r.enabled(), format!("Model {short}")));
                             if r.clicked() {
                                 intents.push((id, Intent::Model));
+                            }
+                            if let Some(retiring) = &retiring {
+                                let (text, color) = if retiring.over { ("Model switched off", t.danger) } else { ("Model ending soon", t.stale) };
+                                let enabled = editable(nodecraft_nodes::generation::MODEL);
+                                let r = ui
+                                    .add_enabled(enabled, egui::Button::new(egui::RichText::new(text).color(color)))
+                                    .on_hover_text(format!("{} Click to review the change.", retiring.notice))
+                                    .on_disabled_hover_text(&retiring.notice);
+                                if r.clicked() {
+                                    // Without a named replacement the person chooses one.
+                                    intents.push((id, retiring.replacement.clone().map_or(Intent::Model, Intent::ReplaceModel)));
+                                }
                             }
                             match &mode {
                                 Some(Mode::Chosen { label, references }) => {

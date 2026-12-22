@@ -72,6 +72,15 @@ default = { type = "unsigned", value = "1" }
   the one card kind that names it. `comfyui.workflow` is the only such model: the ComfyUI
   workflow card runs the workflow imported onto it, takes its settings from that workflow, and
   so has no parameters and no input roles. Without the key, cards offer the model.
+- **Announced ends.** `retires = { on = "2027-01-06", replacement = "openai-audio.realtime-mini" }`
+  records the first day a model no longer works and, when the provider names one, the catalog id to
+  use instead. Until then pickers show the date. From that day (UTC) no picker or model selection
+  offers the model, no card can be switched to it, and a run of it is refused before anything is
+  sent, with a message naming the date and the replacement. **Keep the entry**: saved projects
+  resolve their model by its id. The replacement must be in the catalog and take the retiring
+  model's place on a card: the same card kind, no input the retiring one didn't need, and at least
+  as many references. Give both models matching `parameter_contract` meanings for the settings that
+  mean the same, so the change carries them over.
 - **Parameters** use the node parameter schema (`ParamControl` in `crates/types`): resolutions,
   aspect ratios and durations are `choice` or numeric controls. Integer values are written as
   strings (`"28"`) so 64-bit values survive JSON.

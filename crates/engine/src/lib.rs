@@ -16,6 +16,7 @@ pub mod build_info;
 pub mod bulk_cmds;
 pub mod cache;
 pub mod cache_cmds;
+pub mod calendar;
 pub mod clipboard_cmds;
 pub mod collab;
 pub mod comfy_models;

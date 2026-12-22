@@ -41,6 +41,8 @@ ed25519-dalek = { workspace = true }
 # Fallible live execution identities; Web Crypto on wasm, OS entropy natively.
 getrandom = { version = "=0.3.4", features = ["wasm_js"] }
 serde_path_to_error.workspace = true
+# Today's date (when a model retires) on the web too, where std's clock panics.
+web-time = "=1.1.0"
 # Element bundles (#765): one library entry and its images in a stored ZIP.
 zip.workspace = true
 

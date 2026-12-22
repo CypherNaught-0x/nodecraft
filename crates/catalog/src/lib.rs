@@ -7,11 +7,13 @@
 //!
 //! Layer and allowed dependencies: `docs/architecture.md`, enforced by `cargo xtask layers`.
 
+pub mod date;
 pub mod model;
 pub mod pricing;
 pub mod select;
 
-pub use model::{InputRole, ModeSpec, ModelDescriptor};
+pub use date::Date;
+pub use model::{InputRole, ModeSpec, ModelDescriptor, Retirement};
 pub use pricing::{LongPrompt, Price, Pricing, TokenRates, Unit};
 pub use select::{Choice, Effort, MAX_MULTIPLE, Rejected, Request, Selection};
 
@@ -153,6 +155,20 @@ impl Catalog {
     /// The models cards offer: every model but those with `cards = false`.
     pub fn card_models(&self) -> impl Iterator<Item = &ModelDescriptor> {
         self.models.values().filter(|model| model.cards)
+    }
+
+    /// What a person is told about a model its provider switches off, before and after the day:
+    /// what happens when, and which model to use instead. `None` when no date is announced.
+    pub fn retirement_notice(&self, model: &ModelDescriptor, today: Date) -> Option<String> {
+        let retires = model.retires.as_ref()?;
+        let instead = retires.replacement.as_deref().map(|id| self.get(id).map_or(id, |model| model.label.as_str()));
+        let (label, on) = (&model.label, retires.on);
+        Some(match (model.retired(today), instead) {
+            (true, Some(instead)) => format!("{label} was switched off by its provider on {on}. Switch to {instead}."),
+            (true, None) => format!("{label} was switched off by its provider on {on}. Choose another model."),
+            (false, Some(instead)) => format!("{label} stops working on {on}. Switch to {instead} before then."),
+            (false, None) => format!("{label} stops working on {on}. Choose another model before then."),
+        })
     }
 
     pub fn len(&self) -> usize {
