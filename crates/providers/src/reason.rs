@@ -28,10 +28,11 @@ pub(crate) fn said(text: &str, leaks: impl Fn(&str) -> bool) -> String {
 }
 fn holds_link_or_token(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    ["://", "www.", "base64,", "bearer ", "signature=", "token=", "x-amz-", "x-goog-"].iter().any(|mark| lower.contains(mark))
+    ["://", "www.", "base64,", "bearer ", "signature=", "token=", "key=", "x-amz-", "x-goog-"].iter().any(|mark| lower.contains(mark))
         // The start of every signed web token.
         || text.contains("eyJ")
-        || text.split(' ').any(|word| word.chars().nth(MAX_WORD).is_some())
+        // A link's query, even when the link leaves out its scheme.
+        || text.split(' ').any(|word| word.chars().nth(MAX_WORD).is_some() || word.split_once('?').is_some_and(|(_, query)| query.contains('=')))
 }
 /// `what`, then the reason when there is one.
 pub(crate) fn because(what: &str, why: &str) -> String {
@@ -99,6 +100,8 @@ mod tests {
             "can't fetch https://cdn.example/x.png?X-Amz-Signature=abc",
             "can't fetch HTTPS://cdn.example/x.png",
             "see www.example.test",
+            "can't fetch cdn.example.test/x.png?sig=abc",
+            "bad api_key=abc",
             "got data:image/png;base64,AAAA",
             "Authorization: Bearer abcdef",
             "Signature=abcdef",

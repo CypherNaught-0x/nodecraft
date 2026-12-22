@@ -72,6 +72,8 @@ mod provider;
 // Each adapter uses the parts its provider's replies need.
 #[cfg(any(
     feature = "bfl",
+    feature = "comfy-cloud",
+    feature = "elevenlabs",
     feature = "fal",
     feature = "gemini-video",
     feature = "google-cloud",

@@ -12,12 +12,9 @@ use serde::Deserialize;
 struct Synthesized {
     audio_content: String,
 }
-/// Google's own words, cleaned and shortened, unless they echo the token.
+/// Google's own words, safe to show.
 fn said(text: &str, bearer: &str) -> String {
-    if !bearer.is_empty() && text.contains(bearer) {
-        return "(message withheld)".into();
-    }
-    text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(300).collect::<String>().trim().to_owned()
+    crate::reason::said(text, |text| !bearer.is_empty() && text.contains(bearer))
 }
 
 fn failure(r: &HttpResponse, project: &str, bearer: &str) -> ProviderError {

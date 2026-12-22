@@ -37,12 +37,9 @@ pub(super) fn refused(r: &HttpResponse) -> bool {
     }
 }
 
-/// ElevenLabs's own words, cleaned and shortened, unless they echo the key.
+/// ElevenLabs's own words, safe to show.
 fn said(text: &str, key: &Secret) -> String {
-    if text.contains(key.expose()) {
-        return "(message withheld)".into();
-    }
-    text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(300).collect::<String>().trim().to_owned()
+    crate::reason::said(text, |text| text.contains(key.expose()))
 }
 fn kind(status: &str, http: u16) -> ErrorKind {
     match status {

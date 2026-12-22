@@ -22,13 +22,9 @@ struct ErrorBody {
     message: Option<String>,
 }
 
-/// Comfy's own message, cleaned and shortened, unless it echoes the key.
+/// Comfy's own message, safe to show.
 fn said(message: Option<&str>, key: &Secret) -> String {
-    let text = message.unwrap_or_default();
-    if text.contains(key.expose()) {
-        return "(message withheld)".into();
-    }
-    text.chars().filter(|c| !c.is_control()).take(300).collect()
+    crate::reason::said(message.unwrap_or_default(), |text| text.contains(key.expose()))
 }
 
 fn kind(code: &str, status: u16) -> ErrorKind {
