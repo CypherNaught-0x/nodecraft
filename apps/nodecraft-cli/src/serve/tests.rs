@@ -630,8 +630,11 @@ impl nodecraft_providers::Provider for Picky {
 
 /// A server of [`painting`] whose provider makes `output`, asked to run it once.
 fn painted(lines: Option<&'static str>, output: nodecraft_provider_testkit::mock::MockOutput) -> (Served, Value) {
-    use nodecraft_provider_testkit::mock::{MockModel, MockProvider};
-    let mock = MockProvider::new("fal", [("fal-ai/ideogram/v3".to_owned(), MockModel::new(output))]);
+    painted_by(lines, nodecraft_provider_testkit::mock::MockModel::new(output))
+}
+
+fn painted_by(lines: Option<&'static str>, model: nodecraft_provider_testkit::mock::MockModel) -> (Served, Value) {
+    let mock = nodecraft_provider_testkit::mock::MockProvider::new("fal", [("fal-ai/ideogram/v3".to_owned(), model)]);
     let load = move || {
         let maker = move || -> Result<Box<crate::quote::Maker<'static>>, nodecraft_types::Error> {
             let mock = mock.clone();
@@ -670,6 +673,21 @@ fn a_run_that_finished_in_part_gives_what_it_made() {
         assert!(status == 200 && head.contains("X-Content-Mime: image/png") && bytes.starts_with(b"\x89PNG"), "{head}");
     }
     assert_eq!(served.request("GET", &format!("/runs/{id}/outputs/{}", missing[0]["n"]), &[], "").0, 404);
+}
+
+#[test]
+fn a_result_whose_charge_cant_be_logged_is_listed_with_the_failure() {
+    // It bills in a currency the estimate isn't in, so the usage log refuses the charge.
+    let mut model = nodecraft_provider_testkit::mock::MockModel::new(nodecraft_provider_testkit::mock::MockOutput::Image);
+    model.cost = Some(nodecraft_types::Money::new(nodecraft_types::Currency::EUR, 30_000));
+    let (served, run) = painted_by(None, model);
+    assert_eq!(run["status"], "failed", "{run}");
+    let steps = run["steps"].as_array().unwrap();
+    assert!(steps.iter().any(|step| step["status"] == "unaccounted" && step["reason"].as_str().is_some_and(|why| why.contains("charge"))), "{run}");
+    let [output] = run["outputs"].as_array().unwrap().as_slice() else { panic!("{run}") };
+    assert_eq!(output["mime"], "image/png", "{run}");
+    let (status, _, bytes) = served.request("GET", output["url"].as_str().unwrap(), &[], "");
+    assert!(status == 200 && bytes.starts_with(b"\x89PNG"), "{status}");
 }
 
 #[test]
