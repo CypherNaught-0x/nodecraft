@@ -646,18 +646,18 @@ impl RunHost {
 
     /// Ends a restored job that was stopped before the provider was known to have it, without
     /// sending it again. It may have been sent before the restart, so its charge stays unresolved,
-    /// and it is kept: running its card again asks for it under its old key instead of buying
-    /// another. It is shown once, when its charge stops being open.
+    /// and it is kept until a person decides that charge, whether or not its price is known: running
+    /// its card again asks for it under its old key instead of buying another. It is shown once.
     fn give_up_stopped(&mut self, entry: Submitted, up_to: bool) {
         self.journal_changed = true;
-        let charge = lock(&self.budget.log).charge_target(&entry.target, &entry.sent_key()).map(|charge| charge.status);
-        if matches!(charge, None | Some(Charge::Estimate)) {
-            settle_unresolved(&self.budget, &entry);
+        settle_unresolved(&self.budget, &entry);
+        if !entry.ended {
             let view = self.resumes.never_followed(&entry, up_to);
             keep_recent(&mut self.recent, &mut self.charged, std::iter::once(view));
             self.held.push(RunNotice::Cancelled { canvas: entry.canvas, node: entry.node });
         }
-        if entry.priced && matches!(charge, Some(Charge::Estimate | Charge::Unresolved)) {
+        let decided = lock(&self.budget.log).is_decided(&entry.target, &entry.sent_key());
+        if entry.priced && !decided {
             lock(&self.journal).keep_unfinished(unfinished::Unfinished::restored(entry));
         }
     }
@@ -1872,6 +1872,7 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
                 answered,
                 staged: None,
                 stopped: false,
+                ended: false,
                 plugin: session.plugins().provider(queued.provider.target().adapter()).map(|p| crate::run_journal::PluginGrant::of(&p.stamp)),
                 request: active.run.job_request(spec.id),
             };

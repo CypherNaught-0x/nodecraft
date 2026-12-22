@@ -123,7 +123,9 @@ impl Unfinished {
 }
 
 impl Shared {
-    pub(super) fn keep_unfinished(&mut self, job: Unfinished) {
+    /// Keeps `job`, which ended here and was shown so, for a later run and the next launch.
+    pub(super) fn keep_unfinished(&mut self, mut job: Unfinished) {
+        job.entry.ended = true;
         self.unfinished.retain(|kept| (&kept.entry.target, &kept.entry.key) != (&job.entry.target, &job.entry.key));
         if self.unfinished.len() >= MAX_UNFINISHED {
             self.unfinished.remove(0);

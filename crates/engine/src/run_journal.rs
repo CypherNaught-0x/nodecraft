@@ -88,6 +88,10 @@ pub struct Submitted {
     /// to stop it again, and a request that may not have been sent yet isn't sent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+    /// It ended here without its result, and was shown so. It is kept for its card's next run, and a
+    /// launch that doesn't follow it says nothing more about it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
     /// For a plugin provider's job, the grant it was sent under (#174): after a restart it is
     /// followed only if that same grant still stands. A plugin job saved without one (by an
     /// earlier NodeCraft) is given up rather than followed under whatever grant stands now.

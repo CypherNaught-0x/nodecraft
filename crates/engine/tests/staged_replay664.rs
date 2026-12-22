@@ -5,6 +5,7 @@
 //! result. Scripted transport, no network.
 #![cfg(not(target_arch = "wasm32"))]
 use futures::future::{AbortHandle, abortable};
+use nodecraft_catalog::Pricing;
 use nodecraft_engine::import::{Incoming, import_files};
 use nodecraft_engine::{
     Session,
@@ -23,7 +24,7 @@ use nodecraft_exec::{
 use nodecraft_graph::{Canvas, Change, Position, Project};
 use nodecraft_nodes::generation::VIDEO_KIND;
 use nodecraft_providers::{BoxFuture, Http, HttpMethod, HttpRequest, HttpResponse, ProviderError, higgsfield::Higgsfield, secrets::Secret};
-use nodecraft_types::{CanvasId, EdgeId, NodeId, ProjectId, Value};
+use nodecraft_types::{CanvasId, Currency, EdgeId, NodeId, ProjectId, Value};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -96,6 +97,8 @@ struct Transport {
     mute_replay: bool,
     /// The connection drops during the first submit, instead of hanging.
     drop_first: bool,
+    /// The card's model has no known price: what it costs shows on the account only.
+    unpriced: bool,
 }
 impl Transport {
     fn matching(&self, f: impl Fn(&HttpRequest) -> bool) -> Vec<HttpRequest> {
@@ -156,6 +159,7 @@ struct Fixture {
     runtime: Arc<Killable>,
     binding: RegisteredProvider,
     budget: JobBudget,
+    unpriced: bool,
 }
 
 fn picture() -> Vec<u8> {
@@ -178,7 +182,11 @@ fn launch(transport: &Arc<Transport>, journal: &MemoryJournal, project_from: Opt
     // The card's price is made a bound, to see that it stays one across a restart.
     let builtin = nodecraft_catalog::Catalog::builtin().unwrap();
     let models = builtin.models().cloned().map(|mut model| {
-        model.up_to |= model.id == MODEL;
+        model.up_to |= model.id == MODEL && !transport.unpriced;
+        if model.id == MODEL && transport.unpriced {
+            model.pricing = Pricing::ByUsage { currency: Currency::USD };
+            (model.price_source, model.price_checked) = (None, None);
+        }
         model
     });
     let catalog = nodecraft_catalog::Catalog::from_models(models).unwrap();
@@ -222,7 +230,7 @@ fn launch(transport: &Arc<Transport>, journal: &MemoryJournal, project_from: Opt
             session.import_asset(bytes).unwrap();
         }
     }
-    Fixture { session, host, runtime, binding, budget }
+    Fixture { session, host, runtime, binding, budget, unpriced: transport.unpriced }
 }
 
 fn pump_until(f: &mut Fixture, what: &str, done: impl Fn(&Fixture) -> bool) -> Vec<RunNotice> {
@@ -245,9 +253,14 @@ fn key(r: &HttpRequest) -> Option<String> {
 fn start(f: &mut Fixture) {
     let request = json!({"canvas": C, "mode": "selected", "nodes": [CARD]});
     let q = f.session.dispatch("run.quote", &request).unwrap();
-    assert_eq!(q["totals"]["USD"]["micros"], 3_405_000, "{q}");
     let mut start = request;
-    start["accept"] = json!({"token": q["token"], "partial": false, "unpriced_jobs": 0, "amounts": {"USD": 3_405_000}});
+    if f.unpriced {
+        assert_eq!((&q["complete"], &q["totals"]), (&json!(false), &json!({})), "{q}");
+        start["accept"] = json!({"token": q["token"], "partial": true, "unpriced_jobs": 1, "amounts": {}});
+    } else {
+        assert_eq!(q["totals"]["USD"]["micros"], 3_405_000, "{q}");
+        start["accept"] = json!({"token": q["token"], "partial": false, "unpriced_jobs": 0, "amounts": {"USD": 3_405_000}});
+    }
     f.session.dispatch("run.start", &start).unwrap();
 }
 
@@ -264,7 +277,8 @@ fn kill_mid_send(transport: &Arc<Transport>, journal: &MemoryJournal) -> Project
     let staged = entry.staged.clone().expect("the request is staged before it is sent");
     let [sent] = transport.submits().try_into().unwrap();
     assert_eq!(staged.body.as_bytes(), sent.body.as_slice(), "the bytes saved are the bytes sent");
-    assert_eq!(saved.usage.entries().map(|e| e.status).collect::<Vec<_>>(), [Charge::Estimate]);
+    let charges: Vec<_> = saved.usage.entries().map(|e| e.status).collect();
+    assert_eq!(charges, if transport.unpriced { vec![] } else { vec![Charge::Estimate] });
 
     // Kill while the POST is in flight; its reply never arrives.
     first.runtime.kill();
@@ -330,10 +344,17 @@ fn a_replay_refused_after_a_restart_stays_possibly_billed() {
 
 /// A card stopped before the restart stays stopped: its request may never have arrived, so sending
 /// it again could be a new paid job. It may also have arrived, so its cost stays unresolved, and
-/// running the card again, after another restart too, asks for that job rather than a new one.
+/// running the card again, after another restart too, asks for that job rather than a new one. A model
+/// without a known price has no charge in the log to tell by, and is kept all the same.
 #[test]
 fn a_stopped_request_is_not_sent_again_after_a_restart() {
-    let transport = Arc::new(Transport::default());
+    for unpriced in [false, true] {
+        a_stopped_request_is_kept(unpriced);
+    }
+}
+
+fn a_stopped_request_is_kept(unpriced: bool) {
+    let transport = Arc::new(Transport { unpriced, ..Transport::default() });
     let journal = MemoryJournal::default();
     let project = kill_mid_send(&transport, &journal);
     let mut saved = journal.saved().unwrap();
@@ -347,10 +368,11 @@ fn a_stopped_request_is_not_sent_again_after_a_restart() {
     assert!(!second.host.is_busy() && !second.host.has_waiting(), "nothing is left running");
     assert_eq!(transport.submits().len(), 1, "not sent again");
     let log = second.budget.log.lock().unwrap().clone();
-    assert_eq!(log.entries().map(|e| e.status).collect::<Vec<_>>(), [Charge::Unresolved], "it may have been billed");
+    let charges: Vec<_> = log.entries().map(|e| e.status).collect();
+    assert_eq!(charges, if unpriced { vec![] } else { vec![Charge::Unresolved] }, "it may have been billed");
     let [view] = second.host.jobs().try_into().unwrap();
     assert!(view.sent && view.may_have_been_charged(), "{view:?}");
-    assert!(view.estimate.is_some() && view.up_to, "what it may have cost is still the most it can cost: {view:?}");
+    assert!(unpriced || view.estimate.is_some() && view.up_to, "what it may have cost is still the most it can cost: {view:?}");
     let saved = journal.saved().unwrap();
     assert!(matches!(saved.submitted.as_slice(), [kept] if kept.stopped), "what may have been paid for is still known: {saved:?}");
     let project = second.session.document().clone();
@@ -369,7 +391,7 @@ fn a_stopped_request_is_not_sent_again_after_a_restart() {
     assert!(key(&first).is_some() && key(&first) == key(&again), "the same job, not a second one");
     assert_eq!(first.body, again.body);
     let charges = third.budget.log.lock().unwrap().entries().map(|e| (e.status, e.cost.micros)).collect::<Vec<_>>();
-    assert_eq!(charges, [(Charge::Actual, 3_405_000)], "paid for once");
+    assert_eq!(charges, if unpriced { vec![] } else { vec![(Charge::Actual, 3_405_000)] }, "paid for once");
     assert!(journal.saved().unwrap().submitted.is_empty(), "settled, so it is let go");
 }
 

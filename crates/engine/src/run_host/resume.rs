@@ -109,7 +109,7 @@ impl Resumes {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         &mut self,
-        entry: Submitted,
+        mut entry: Submitted,
         binding: &RegisteredProvider,
         runtime: &Arc<dyn Runtime>,
         budget: &JobBudget,
@@ -143,6 +143,8 @@ impl Resumes {
         self.jobs.started(id, 1);
         let start = Start { job: id, lane, attempt: 1, idempotency_key: entry.key.clone() };
         let stopped = entry.stopped;
+        // How it ends is news again.
+        entry.ended = false;
         self.live.insert(id, (entry, cancel.clone()));
         let mailbox = Arc::clone(&self.mailbox);
         let clock = Arc::clone(runtime);
