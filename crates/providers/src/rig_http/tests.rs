@@ -79,7 +79,7 @@ fn requests_carry_our_headers_and_none_of_the_crates_own() {
     );
     assert_eq!(sent.secret_headers, ["authorization"]);
     assert_eq!((sent.timeout_ms, sent.max_response_bytes), (1234, 5678));
-    assert_eq!(sent.idle_timeout_ms, crate::llm::STREAM_IDLE_TIMEOUT_MS, "a model may think for minutes between two pieces");
+    assert_eq!(sent.idle_timeout_ms, 10 * 60 * 1000, "a model may send its headers and then think as long as a whole reply may take");
     assert_eq!(sent.body, br#"{"a":1}"#);
     assert!(matches!(t.exchange(), Exchange::Answered { status: 200, .. }));
     assert!(!format!("{t:?}").contains("ours"), "Debug shows no key");
