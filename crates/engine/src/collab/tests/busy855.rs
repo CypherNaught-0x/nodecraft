@@ -2,7 +2,10 @@
 //! wait in memory meanwhile, an ask the storage is too busy for is answered later, and a seal
 //! stops when asked to, or once no card uses its asset any more (#880).
 use super::*;
-use nodecraft_format::asset_source::{AssetRange, AssetSource, MemorySource};
+use nodecraft_format::{
+    ProjectStorage,
+    asset_source::{AssetRange, AssetSource, MemorySource},
+};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -150,7 +153,7 @@ fn an_ask_the_storage_is_too_busy_for_is_answered_later_in_the_session() {
     let storage = nodecraft_format::NativeStorage::new(dir.path().join("unread")).unwrap();
     let unread = nodecraft_format::decode_indexed(&index, storage.asset_context().unwrap()).unwrap().assets;
     let (open, sealing) = seal_held(unread.clone(), 1 << 20, TransferCancel::default());
-    let ask = || vec![Out::Asset(hash, Stretch::Whole)];
+    let ask = || vec![crate::collab::Out::Asset(hash, Stretch::Whole)];
     assert_eq!(answers(&collab.frames(ask(), &unread)), 0, "the storage is busy");
     assert!(collab.puts_off(), "the ask waits rather than being dropped");
     assert!(!collab.owes_assets(), "and isn't tried turn after turn");
