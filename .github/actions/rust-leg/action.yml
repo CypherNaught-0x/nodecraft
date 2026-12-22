@@ -49,9 +49,9 @@ runs:
         sudo apt-get install -y --no-install-recommends \
           libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libasound2-dev
 
-    - name: toolchain
+    - name: toolchain (rust-toolchain.toml, with its components and the wasm target)
       shell: bash
-      run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup target add wasm32-unknown-unknown
+      run: rustup toolchain install --no-self-update
 
     - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
 

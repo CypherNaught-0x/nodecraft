@@ -1,0 +1,8 @@
+# The one Rust version this workspace is built with: locally (rustup reads this file), in CI, in the
+# performance job and in releases. `rust-version` in Cargo.toml says the same, so there is no older
+# minimum nobody tests. Bump both in a pull request of their own (docs/development.md).
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

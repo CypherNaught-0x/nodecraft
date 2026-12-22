@@ -2,8 +2,11 @@
 
 ## Prerequisites
 
-- Rust stable ≥ 1.97.1 (`rustup toolchain install stable`) with `rustfmt`, `clippy` and the wasm
-  target: `rustup target add wasm32-unknown-unknown`.
+- [rustup](https://rustup.rs). [`rust-toolchain.toml`](../rust-toolchain.toml) names the Rust
+  version, `rustfmt`, `clippy` and the wasm target, and rustup installs them the first time you run
+  `cargo` here. For an editor, add `rustup component add rust-src rust-analyzer`. CI and releases use
+  the same file, so a new Rust release can't turn a green tree red. To move to one, change the
+  version there and `rust-version` in `Cargo.toml` together, and fix what clippy finds in that change.
 - Linux: the usual eframe/wgpu system libraries (X11/Wayland, xkbcommon, Vulkan or GL drivers).
 - Optional: [cargo-nextest](https://nexte.st) for faster test runs (`.config/nextest.toml`).
 

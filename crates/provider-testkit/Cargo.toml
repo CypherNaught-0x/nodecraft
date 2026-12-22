@@ -15,7 +15,6 @@ workspace = true
 default = []
 
 [dependencies]
-# Explicit canonical workspace path: disabling inherited defaults needs Cargo 1.99,
-# beyond our 1.95 MSRV. Do not change other consumers' adapter defaults.
-nodecraft-providers = { path = "../providers", default-features = false, features = ["testkit"] }
+# Only the test tooling: the adapters' defaults stay off here.
+nodecraft-providers = { workspace = true, default-features = false, features = ["testkit"] }
 nodecraft-types = { workspace = true }

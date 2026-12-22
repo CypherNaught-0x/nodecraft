@@ -158,7 +158,7 @@ jobs:
           git diff --check "${MERGE_BASE:?the scope job reported no merge base}" \
             "${HEAD_SHA:?this is not a pull request event}"
       - name: toolchain
-        run: rustup toolchain install stable --profile minimal
+        run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: decision records
         run: cargo run -p xtask -- decisions
