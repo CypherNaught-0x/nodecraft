@@ -12,7 +12,9 @@ on now:
   are the *value* of a button, not part of its name, so names stay what people and tests know them by.
   A size never depends on the state, so nothing moves under the pointer.
 - **A question is laid out by `floating::ask`.** The main answer is at the far right and first for the
-  Tab key, Cancel is beside it, and an answer that loses something stands `apart` at the far left. The
+  Tab key, Cancel is beside it, and an answer that loses something stands `apart` at the far left. Only
+  one can: Changed on disk has two, and its Save anyway stands beyond Cancel. A question that merely
+  confirms a loss that was asked for (Delete tag) has it as its main answer, in red. The
   row is laid out from the right, so the main answer is where the eye ends whatever the others say.
   What a run costs is in the facts box above the answers and again on the button that spends it. Which
   keys answer is unchanged ([question or tool](2026-11-08-dialogs-question-or-tool.md)).

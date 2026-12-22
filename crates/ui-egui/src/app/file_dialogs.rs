@@ -715,11 +715,11 @@ impl NodeCraftApp {
                             if controls::button("Save").look(Look::Primary).show(ui, &t).clicked() {
                                 choice = Some(0);
                             }
-                            if controls::button("Discard").look(Look::Danger).show(ui, &t).clicked() {
-                                choice = Some(1);
-                            }
                             if controls::button("Cancel").look(Look::Quiet).show(ui, &t).clicked() {
                                 choice = Some(2);
+                            }
+                            if crate::floating::apart(ui, &t, controls::button("Discard").look(Look::Danger)).clicked() {
+                                choice = Some(1);
                             }
                         });
                     });
@@ -769,14 +769,16 @@ impl NodeCraftApp {
                 if controls::button("Save a copy…").look(Look::Primary).show(ui, &t).clicked() {
                     answer = Some(ChangedAnswer::SaveCopy);
                 }
+                if controls::button("Cancel").look(Look::Quiet).show(ui, &t).clicked() {
+                    answer = Some(ChangedAnswer::Cancel);
+                }
+                // Two answers lose something. Reload, which loses the work in this window, stands
+                // apart; Save anyway replaces the other version, and Cancel keeps it from the main answer.
                 if controls::button("Save anyway").show(ui, &t).clicked() {
                     answer = Some(ChangedAnswer::SaveAnyway);
                 }
-                if controls::button("Reload").show(ui, &t).clicked() {
+                if crate::floating::apart(ui, &t, controls::button("Reload").look(Look::Danger)).clicked() {
                     answer = Some(ChangedAnswer::Reload);
-                }
-                if controls::button("Cancel").look(Look::Quiet).show(ui, &t).clicked() {
-                    answer = Some(ChangedAnswer::Cancel);
                 }
             });
         });

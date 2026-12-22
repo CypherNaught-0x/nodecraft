@@ -132,15 +132,15 @@ impl NodeCraftApp {
                 Ask::Closing => "This project is in this window only, and goes when you close it. Others who have it keep theirs.",
             });
             if !lacks.is_empty() {
-                ui.label(egui::RichText::new(lacks.trim_start()).color(t.stale));
+                crate::feedback::remark(ui, &t, crate::feedback::Tone::Warning, lacks.trim_start());
             }
             crate::floating::answers(ui, &t, |ui| {
                 save |= controls::button("Save a copy…").look(Look::Primary).show(ui, &t).clicked();
                 match ask {
                     Ask::Ended => stay |= controls::button("Not now").look(Look::Quiet).show(ui, &t).clicked(),
                     Ask::Closing => {
-                        leave = controls::button("Close without a copy").look(Look::Danger).show(ui, &t).clicked();
                         stay |= controls::button("Cancel").look(Look::Quiet).show(ui, &t).clicked();
+                        leave = crate::floating::apart(ui, &t, controls::button("Close without a copy").look(Look::Danger)).clicked();
                     }
                 }
             });

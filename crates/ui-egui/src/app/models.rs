@@ -313,6 +313,7 @@ impl NodeCraftApp {
                     let modal = crate::floating::question(ui.ctx(), egui::Id::new("nodecraft.model_review"), "Review model change", &t).show(ui.ctx(), |ui| {
                         ui.set_width(width);
                         ui.set_max_height(height);
+                        ui.spacing_mut().item_spacing.y = t.space_s;
                         ui.title("Review model change");
                         ui.label(format!("Change {} node(s) to {}", preview.targets.len(), preview.model));
                         if let Some((_, name)) = &choice.server_model {
@@ -333,29 +334,36 @@ impl NodeCraftApp {
                         let answers_id = egui::Id::new("nodecraft.model_review.answers");
                         let answers = ui.data(|data| data.get_temp::<f32>(answers_id)).unwrap_or(t.space_m + t.control_height);
                         let footer = answers + ui.spacing().item_spacing.y;
-                        let report_height = (height - ui.min_rect().height() - footer - ui.spacing().item_spacing.y).max(0.0).min(t.comments_height);
-                        egui::ScrollArea::vertical().max_height(report_height).min_scrolled_height(report_height).show(ui, |ui| {
-                            for target in &preview.targets {
-                                ui.label(format!(
-                                    "{}: {} to {}",
-                                    target.id,
-                                    target.previous_model.as_deref().unwrap_or(if self.model_chosen(target.id) {
-                                        "Unavailable saved model"
-                                    } else {
-                                        card::NO_MODEL
-                                    }),
-                                    preview.model
-                                ));
-                                for dropped in &target.dropped {
-                                    ui.label(format!("Drop {}: {}", dropped.param, reason_label(&dropped.reason)));
+                        let room = height - ui.min_rect().height() - footer - ui.spacing().item_spacing.y - t.space_m * 2.0;
+                        let report_height = room.max(0.0).min(t.comments_height);
+                        let nodes = self.session.document().canvases().get(&choice.canvas).map(|canvas| canvas.nodes());
+                        crate::floating::facts(ui, &t, |ui| {
+                            egui::ScrollArea::vertical().max_height(report_height).min_scrolled_height(report_height).show(ui, |ui| {
+                                for target in &preview.targets {
+                                    let card = nodes.and_then(|nodes| nodes.get(&target.id)).map_or_else(
+                                        || target.id.to_string(),
+                                        |node| card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor())),
+                                    );
+                                    ui.label(format!(
+                                        "{card}: {} to {}",
+                                        target.previous_model.as_deref().unwrap_or(if self.model_chosen(target.id) {
+                                            "Unavailable saved model"
+                                        } else {
+                                            card::NO_MODEL
+                                        }),
+                                        preview.model
+                                    ));
+                                    for dropped in &target.dropped {
+                                        ui.label(format!("Drop {}: {}", dropped.param, reason_label(&dropped.reason)));
+                                    }
+                                    for name in &target.reset {
+                                        ui.label(format!("Reset {name}: hidden or disabled under the destination's rules"));
+                                    }
+                                    for name in &target.defaults {
+                                        ui.label(format!("Use destination default: {name}"));
+                                    }
                                 }
-                                for name in &target.reset {
-                                    ui.label(format!("Reset {name}: hidden or disabled under the destination's rules"));
-                                }
-                                for name in &target.defaults {
-                                    ui.label(format!("Use destination default: {name}"));
-                                }
-                            }
+                            })
                         });
                         let above = ui.min_rect().bottom();
                         crate::floating::answers(ui, &t, |ui| {
@@ -363,14 +371,12 @@ impl NodeCraftApp {
                             if controls::button("Apply model change").look(Look::Primary).enabled(why_not).show(ui, &t).clicked() {
                                 apply = true;
                             }
-                            if controls::button("Cancel model change").look(Look::Quiet).show(ui, &t).clicked() {
+                            if controls::button("Cancel").name("Cancel model change").look(Look::Quiet).show(ui, &t).clicked() {
                                 close = true;
                             }
-                            if controls::button("Back to models").look(Look::Quiet).show(ui, &t).clicked() {
-                                back = true;
-                            }
+                            back |= crate::floating::apart(ui, &t, controls::button("Back to models").look(Look::Quiet)).clicked();
                         });
-                        // Three of them don't fit in one row; the report gives way.
+                        // In a narrow window they take more than one row; the report gives way.
                         let height = ui.min_rect().bottom() - above - ui.spacing().item_spacing.y;
                         ui.data_mut(|data| data.insert_temp(answers_id, height));
                     });

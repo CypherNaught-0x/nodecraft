@@ -140,6 +140,7 @@ fn dirty_cancel_discard_and_save_before_open_preserve_exact_work() {
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
         settle(&mut h);
         h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Save changes before opening?");
+        crate::app::panel_check::check_answers(&h, "Save", &["Cancel"], "Discard");
         h.get_by_label(choice).click();
         settle(&mut h);
         if choice == "Cancel" {
@@ -1539,6 +1540,7 @@ fn saving_over_a_file_changed_on_disk_asks_what_to_do() {
         let copy = dir.file("copy.ncraft");
         let (mut h, file, theirs) = changed_on_disk(&dir, vec![Some(copy.clone())]);
         assert!(h.query_by_label_contains("It was last written on").is_some(), "with the file's date");
+        crate::app::panel_check::check_answers(&h, "Save a copy…", &["Cancel", "Save anyway"], "Reload");
         h.get_by_label(choice).click();
         settle(&mut h);
         settle(&mut h);

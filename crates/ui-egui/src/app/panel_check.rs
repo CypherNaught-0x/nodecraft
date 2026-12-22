@@ -113,6 +113,23 @@ pub(super) fn check_question(h: &Harness<'static, NodeCraftApp>, id: egui::Id, w
     assert!(crossing.is_empty(), "{what}:\n{}", crossing.join("\n"));
 }
 
+/// The answers of the open question: `main` is far right, `others` follow to its left in that order,
+/// and `lost`, which loses something, is far left with room before the next one.
+pub(super) fn check_answers(h: &Harness<'static, NodeCraftApp>, main: &str, others: &[&str], lost: &str) {
+    use egui_kittest::kittest::Queryable;
+    let dialog = h.get_by_role(Role::Dialog);
+    let place = |name: &str| dialog.get_by_role_and_label(Role::Button, name).rect();
+    let (edge, first, last) = (dialog.rect(), place(main), place(lost));
+    assert!((edge.right() - first.right() - (last.left() - edge.left())).abs() < 1.0, "{main} {first:?} and {lost} {last:?} in {edge:?}");
+    let mut left = first.left();
+    for name in others {
+        let rect = place(name);
+        assert!(rect.right() < left && rect.center().y == first.center().y, "{name} {rect:?}");
+        left = rect.left();
+    }
+    assert!(last.right() + 8.0 < left, "{lost} {last:?} stands apart");
+}
+
 /// A menu (the File menu, #1123): it is open, lies on the screen, and none of its own on-screen
 /// controls cross another. `id` is its popup's id; `what` names the case in a failure. Call it on
 /// a settled harness.

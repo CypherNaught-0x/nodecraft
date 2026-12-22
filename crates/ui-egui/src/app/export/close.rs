@@ -110,10 +110,12 @@ impl NodeCraftApp {
                 ui.label("NodeCraft will quit after the export releases its files.");
             }
             crate::floating::answers(ui, &tokens, |ui| {
+                let (words, look) = if asking { ("Keep exporting", Look::Primary) } else { ("Keep app open", Look::Secondary) };
+                stay = controls::button(words).look(look).show(ui, &tokens).clicked();
                 if asking {
-                    cancel_and_quit = controls::button("Cancel export and quit").look(Look::Danger).show(ui, &tokens).clicked();
+                    let quit = controls::button("Cancel export and quit").look(Look::Danger);
+                    cancel_and_quit = crate::floating::apart(ui, &tokens, quit).clicked();
                 }
-                stay = controls::button(if asking { "Keep exporting" } else { "Keep app open" }).show(ui, &tokens).clicked();
             });
         });
         if stay {

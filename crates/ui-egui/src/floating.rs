@@ -498,7 +498,8 @@ pub fn answers<R>(ui: &mut egui::Ui, t: &Tokens, add: impl FnOnce(&mut egui::Ui)
 }
 
 /// An answer that loses something, at the far left of [`answers`], where it can't be hit in place of
-/// another one. In a narrow window it comes last instead.
+/// another one; also a way back to the step before, which is no answer. Draw it last. In a narrow
+/// window it stands below the others instead.
 pub fn apart(ui: &mut egui::Ui, t: &Tokens, answer: controls::Button<'_>) -> egui::Response {
     let room = ui.available_rect_before_wrap();
     if room.width() < answer.width(ui, t) {

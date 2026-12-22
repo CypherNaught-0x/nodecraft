@@ -338,9 +338,8 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
     let since = if offer.earlier { "An older recovery copy is still here." } else { "NodeCraft ended with unsaved work last time." };
     ui.label(format!("{since} {what}"));
     if found.damaged {
-        ui.label(
-            egui::RichText::new("Recovery stopped at an incomplete or damaged record. Only complete changes before that point are included.").color(t.danger),
-        );
+        let text = "Recovery stopped at an incomplete or damaged record. Only complete changes before that point are included.";
+        crate::feedback::inline_error(ui, t, text);
     }
     let date = |at: Option<SystemTime>| at.and_then(super::when::date).unwrap_or_else(|| "at an unknown time".to_owned());
     let change = offer.saved.as_ref().map(|saved| saved.change);
@@ -352,18 +351,12 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
                 ui.label(format!("{file}: last saved {}", date(saved.written)));
             }
             FileChange::Changed => {
-                ui.label(
-                    egui::RichText::new(format!("{file}: last saved {}, and it isn't the version this work was made from", date(saved.written)))
-                        .color(t.danger),
-                );
+                let text = format!("{file}: last saved {}, and it isn't the version this work was made from", date(saved.written));
+                crate::feedback::inline_error(ui, t, &text);
             }
             FileChange::Missing => {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{file}: not there now. If it's on a drive or server that is disconnected, connect it and this question updates."
-                    ))
-                    .color(t.danger),
-                );
+                let text = format!("{file}: not there now. If it's on a drive or server that is disconnected, connect it and this question updates.");
+                crate::feedback::inline_error(ui, t, &text);
             }
         },
         _ if offer.file_unknown => {

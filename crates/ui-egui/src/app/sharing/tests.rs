@@ -1071,7 +1071,7 @@ fn a_joined_project_can_be_kept_when_the_sharing_ends_and_when_the_window_closes
 
     // Closing while it is shared is held; Cancel goes on.
     assert!(!closes(&mut h), "the window would take the project with it");
-    h.get_by_label("Close without a copy");
+    crate::app::panel_check::check_answers(&h, "Save a copy…", &["Cancel"], "Close without a copy");
     h.get_by_label("Cancel").click();
     h.run_steps(3);
     assert!(!asked(&h));

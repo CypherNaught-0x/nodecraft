@@ -427,6 +427,7 @@ fn results966_replaced_session_cannot_abandon_the_old_export_on_quit() {
     h.step();
     assert!(old.status().result.is_none());
     assert!(request_close(&mut h), "the retained batch receipt still owns quit after Session replacement");
+    crate::app::panel_check::check_answers(&h, "Keep exporting", &[], "Cancel export and quit");
     h.get_by_label("Cancel export and quit").click();
     h.run_steps(2);
     assert!(!close_commands(&h).contains(&egui::ViewportCommand::Close));

@@ -37,6 +37,7 @@ fn actual_card_pointer_preview_apply_is_one_atomic_undo_without_run_consent() {
     choose(&mut h);
     assert_eq!(h.state().session.document(), &before);
     crate::app::panel_check::check_question(&h, egui::Id::new("nodecraft.model_review"), "Review model change");
+    crate::app::panel_check::check_answers(&h, "Apply model change", &["Cancel model change"], "Back to models");
     h.get_by_label("Apply model change").click();
     h.run();
     assert!(h.state().model_choice.is_none());

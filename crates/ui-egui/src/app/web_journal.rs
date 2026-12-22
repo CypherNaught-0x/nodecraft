@@ -599,9 +599,10 @@ impl NodeCraftApp {
                     };
                     ui.label(format!("{since} ended with unsaved work. {what}"));
                     if found.damaged {
-                        ui.label(
-                            egui::RichText::new("Recovery stopped at an incomplete or damaged record. Only complete changes before that point are included.")
-                                .color(t.danger),
+                        crate::feedback::inline_error(
+                            ui,
+                            t,
+                            "Recovery stopped at an incomplete or damaged record. Only complete changes before that point are included.",
                         );
                     }
                     ui.label(

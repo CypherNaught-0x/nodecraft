@@ -972,9 +972,18 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 - `floating::ask` lays a question out, and every question uses it: 440 points wide (`dialog_width`),
   its title, one or two sentences, what it is about in a quiet box (`floating::facts`: a price, the
   number of runs), then its `answers`. The main answer is at the far right, Cancel to its left as a
-  `Quiet` button, and an answer that loses something is `apart`, at the far left. Answers are verbs
-  ("Discard and open"), and one that can't be given says why on hover. A question taller than the
-  window scrolls, answers included.
+  `Quiet` button, and an answer that loses something is `apart`, at the far left: Discard, Reload,
+  Close without a copy, Cancel export and quit. Two cases differ. Changed on disk has a second one,
+  Save anyway, which replaces the other version: it stands beyond Cancel, never beside the main
+  answer. And where the question only confirms the one thing that was asked for (Discard and open,
+  Replace files, Delete tag), that thing is the main answer, in red (`DangerFinal`). A way back to
+  the step before (Back to models) is `apart` as well. Answers are verbs ("Discard and open"), and one
+  that can't be given says why on hover. A question taller than the window scrolls, answers included.
+- What a run costs is a list in the box: each card and its model at the left, its price at the right,
+  and the total below when there are several. More than six cards, or a quote that doesn't list every
+  step, is one line with the number of them and the whole price.
+- A **problem** is said by `feedback::remark` (`inline_error` for an error): a warning or error icon in
+  `stale` or `danger`, then the sentence in `text`. Whole sentences are not amber or red.
 - A **tool** the person works alongside is a floating panel (`floating::panel`); the fixed Shared
   parameters panel is `floating::pinned`. Escape closes the frontmost of Workflow fields, Batch
   items and Keyboard shortcuts, taken before the canvas reads it, but only when no other Escape owner is active: a
@@ -1108,8 +1117,7 @@ kind is chosen beside the summary. Run events from the engine map to a kind in o
 success); several in one frame show the first message with the most severe kind.
 
 An error that belongs to one control (a card's parameter, the model picker's or model review's
-choice) is not a notice: it uses `feedback::inline_error`, the `Error` icon beside the message in
-`danger`. A failed run's status under its card and its row in the queue panel lead with the
+choice) is not a notice: it uses `feedback::inline_error`, the `Error` icon in `danger` beside the message. A failed run's status under its card and its row in the queue panel lead with the
 `Error` icon too.
 
 ## Keyboard shortcuts

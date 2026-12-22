@@ -76,13 +76,30 @@ impl NodeCraftApp {
             self.notice = self.notices.warning("The tag changed or was removed. Open its controls again.");
             return false;
         }
+        let namesake = self
+            .session
+            .document()
+            .canvases()
+            .get(&editor.canvas)
+            .is_some_and(|canvas| canvas.tags().values().any(|tag| tag.id != editor.original.id && tag.title == editor.original.title));
         let t = self.theme.tokens();
         let mut submit = false;
         let mut cancel = false;
         let title = if editor.deleting { "Delete tag?" } else { "Rename tag" };
         let modal = crate::floating::ask(ui.ctx(), egui::Id::new("tag_definition"), title, t, |ui| {
-            ui.label(crate::tags::label(&editor.original.title));
-            ui.label(egui::RichText::new(editor.original.id.to_string()).small().color(t.text_muted));
+            crate::floating::facts(ui, t, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().interact_size.y = t.icon_size;
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(t.icon_size), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), t.space_xs, t.tag_color(editor.original.color.as_deref()));
+                    let name = ui.add(egui::Label::new(crate::type_roles::Role::Name.text(crate::tags::label(&editor.original.title), t.text)).wrap());
+                    name.on_hover_text(editor.original.id.to_string());
+                });
+                // Another tag here is called the same: only this tells them apart.
+                if namesake {
+                    ui.label(crate::type_roles::Role::Hint.text(editor.original.id.to_string(), t.text_muted));
+                }
+            });
             if editor.deleting {
                 ui.label("This removes the tag from every card in this canvas.");
                 ui.label("Undo restores the tag and its cards. Select it again to restore its filter choice.");
@@ -101,13 +118,13 @@ impl NodeCraftApp {
                 }
             }
             if let Some(error) = &editor.error {
-                ui.label(egui::RichText::new(error).color(t.danger));
+                crate::feedback::inline_error(ui, t, error);
             }
             crate::floating::answers(ui, t, |ui| {
                 let (words, look) = if editor.deleting { ("Delete tag", Look::DangerFinal) } else { ("Save tag name", Look::Primary) };
                 let why_not = (!editor.deleting && editor.title.len() > 4096).then_some("The name is too long");
                 submit |= controls::button(words).look(look).enabled(why_not).show(ui, t).clicked();
-                cancel = controls::button("Cancel tag edit").look(Look::Quiet).show(ui, t).clicked();
+                cancel = controls::button("Cancel").name("Cancel tag edit").look(Look::Quiet).show(ui, t).clicked();
             });
         });
         if submit {
@@ -252,8 +269,8 @@ mod tests {
             h.run();
             assert!(!h.state().session.document().canvases().get(&h.state().canvas).unwrap().tags().contains_key(&TAG));
             assert_eq!(h.state().selection, selected);
-            h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
-            h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+            h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
+            h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
             assert_eq!(h.state().session.document(), &original);
         }
     }
@@ -281,6 +298,16 @@ mod tests {
             let other = h.get_by_label(&format!("{}\nYellow", TagId::from_bytes([18; 16]))).rect();
             assert!(renamed.top() > other.top(), "rename reorders rows while their exact IDs stay stable");
             controls(&mut h, "Zinc", "Delete tag…");
+            let named = |h: &Harness<'static, NodeCraftApp>| h.get_by_role(Role::Dialog).query_by_label_contains(&TAG.to_string()).is_some();
+            assert!(!named(&h), "its name says which tag it is");
+            // Unless another one is called the same.
+            let canvas = h.state().canvas;
+            let twin = json!({"id": TagId::from_bytes([18; 16]), "title": "Zinc", "color": "yellow"});
+            h.state_mut().session.dispatch("tag.put", &json!({"canvas": canvas, "tag": twin})).unwrap();
+            h.run();
+            assert!(named(&h));
+            h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
+            h.run();
             h.get_by_role_and_label(Role::Button, "Cancel tag edit").click();
             h.run();
             assert!(h.state().session.document().canvases().get(&h.state().canvas).unwrap().tags().contains_key(&TAG));
@@ -289,11 +316,11 @@ mod tests {
             h.run();
             assert!(!h.state().tag_filter.active());
             assert_eq!(h.state().selection, selected);
-            h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+            h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
             h.run();
             assert!(h.state().session.document().canvases().get(&h.state().canvas).unwrap().tags().contains_key(&TAG));
             assert!(!h.state().tag_filter.active(), "undo restores document state, not the dropped transient filter choice");
-            h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+            h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
             assert_eq!(h.state().session.document(), &original);
         }
     }
