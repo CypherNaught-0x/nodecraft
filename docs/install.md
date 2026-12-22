@@ -212,6 +212,8 @@ name are left out before a line is written. This works by the shape of the text 
 much rather than too little, but no rule finds everything: read the text before you share it.
 
 ## Optional FFmpeg tools
+Of paths in NodeCraft's settings folder, those of its own files stay readable, as
+`<app-folder>/recovery/…`; anything else in that folder is left out like any other path.
 
 The desktop app plays videos on cards with a user-installed FFmpeg and ffprobe; it does not
 bundle or install them. At startup it resolves each tool in this order: an absolute

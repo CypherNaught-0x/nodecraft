@@ -24,5 +24,7 @@ A warning went to a terminal most people never see, and a crash left nothing beh
   the next session's report says when that line is missing.
 - **`app.diagnostics` reads, a person copies.** Nothing is sent. Agents get the same report over MCP. The
   in-canvas agent asks first in Assist mode, since what it reads goes to a model's provider.
+- **NodeCraft's own folder** stays readable in messages only for the files NodeCraft makes there and names in
+  them. `NODECRAFT_CONFIG_DIR` may name a folder that holds a person's projects too.
 - On Windows the report names the system without its version: finding it out needs a new
   dependency or another process.

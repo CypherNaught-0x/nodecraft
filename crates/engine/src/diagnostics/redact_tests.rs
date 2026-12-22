@@ -200,10 +200,50 @@ fn paths_go_but_nodecraft_s_own_folder_stays_readable() {
         // A folder with `: ` in its name ends the first path early; the rest is still a path.
         ("can't open /srv/Acme: 2026/fox.ncraft", "can't open <path>: <path>"),
         ("no access for maria.k here", "no access for <user> here"),
+        ("no access for maria.k.", "no access for <user>."),
+        ("(Maria.K), maria.k-2, maria.k", "(<user>), <user>-2, <user>"),
+        ("maria.kay, annamaria.k and mariaxk", "maria.kay, annamaria.k and mariaxk"),
         ("write to maria@example.com or <jo@example.org>", "write to <email> or <email>"),
     ] {
         assert_eq!(redacted(text), want, "{text:?}");
     }
+}
+
+#[test]
+fn an_account_name_with_a_space_goes_too() {
+    let named = |name: &str| Redactor::new(None, Some(&Path::new("/Users").join(name)));
+    let maria = named("Maria Kowalski");
+    for (text, want) in [
+        ("no access for Maria Kowalski here", "no access for <user> here"),
+        ("no access for maria kowalski.", "no access for <user>."),
+        ("Maria Kowalski", "<user>"),
+        ("owner=Maria Kowalski;Maria Kowalskis", "owner=<user>;Maria Kowalskis"),
+        ("Maria", "Maria"),
+    ] {
+        assert_eq!(maria.redact(text).as_str(), want, "{text:?}");
+    }
+    assert_eq!(named("Jürgen Müller").redact("kein Zugriff für JÜRGEN MÜLLER, sorry").as_str(), "kein Zugriff für <user>, sorry");
+    assert_eq!(named("anna-lena").redact("no access for anna-lena- or anna-lena").as_str(), "no access for <user>- or <user>");
+}
+
+#[test]
+fn a_person_s_files_in_nodecraft_s_folder_are_left_out() {
+    // `NODECRAFT_CONFIG_DIR` may name a folder that holds more than settings.
+    let shared = Redactor::new(Some(Path::new("/Users/maria.k")), Some(Path::new("/Users/maria.k")));
+    for (text, want) in [
+        ("saved /Users/maria.k/Client X/Fox Shoot.ncraft: disk full", "saved <path>: disk full"),
+        ("saved /Users/maria.k/Client.ncraft", "saved <path>"),
+        ("saved /Users/maria.k/recovery of Client X/fox.ncraft; 2 files", "saved <path>; 2 files"),
+        ("kept /Users/maria.k/recovery/kept-1.journal", "kept <app-folder>/recovery/kept-1.journal"),
+        ("moved to /Users/maria.k/config.toml.bak", "moved to <app-folder>/config.toml.bak"),
+        ("settings: /Users/maria.k/config.toml (variable)", "settings: <app-folder>/config.toml (variable)"),
+        ("settings folder /Users/maria.k: not writable", "settings folder <app-folder>: not writable"),
+        ("settings folder /Users/maria.k/", "settings folder <app-folder>/"),
+    ] {
+        assert_eq!(shared.redact(text).as_str(), want, "{text:?}");
+    }
+    let elsewhere = Redactor::new(Some(Path::new("/srv/work")), None);
+    assert_eq!(elsewhere.redact("saved /srv/work/Client X/a.ncraft, then /srv/work/logs/x").as_str(), "saved <path>");
 }
 
 #[test]

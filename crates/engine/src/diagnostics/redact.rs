@@ -7,7 +7,8 @@
 //!
 //! - text in quotes or backticks: a name, a prompt, a value read from a file;
 //! - a link's path, query and account (its scheme and host stay);
-//! - file paths, except those in NodeCraft's own folder, which start with `<app-folder>` then;
+//! - file paths, except those NodeCraft makes in its own folder, which start with `<app-folder>`
+//!   then;
 //! - e-mail addresses and the account name on this computer;
 //! - words that look like a key, a hash or an id;
 //! - the whole message when it names a credential or a prompt before a value (`key=…`,
@@ -28,6 +29,9 @@ const MAX_LINES: usize = 6;
 
 /// Stands in for NodeCraft's settings folder.
 const APP_FOLDER: &str = "<app-folder>";
+/// What NodeCraft makes there and messages name. Anything else may be the person's: they can choose
+/// a folder that holds their projects too. `config.toml` also has copies, such as `config.toml.bak`.
+const APP_FILES: [&str; 6] = ["config.toml", "control", "logs", "plugins", "recovery", "updates"];
 const PATH: &str = "<path>";
 const LINK: &str = "<link>";
 const HIDDEN: &str = "<hidden>";
@@ -102,7 +106,7 @@ impl Redactor {
         let ordinary = ["root", "user", "admin", "home", "test", "runner", "nodecraft", "default", "public"];
         let user = home
             .and_then(Path::file_name)
-            .map(|name| name.to_string_lossy().into_owned())
+            .map(|name| clean(&name.to_string_lossy()))
             .filter(|name| name.chars().count() > 2 && !ordinary.contains(&name.to_ascii_lowercase().as_str()));
         Self { app_folder: folders, home: home.filter(|path| named(path)).map(|path| path.to_string_lossy().into_owned()), user }
     }
@@ -133,10 +137,7 @@ impl Redactor {
             let in_key = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '=' | '~');
             let line = runs(&line, in_key, |token| looks_random(token).then_some(HIDDEN));
             let line = match &self.user {
-                Some(user) => {
-                    let in_name = |c: char| c.is_alphanumeric() || user.contains(c);
-                    runs(&line, in_name, |name| name.eq_ignore_ascii_case(user).then_some(USER))
-                }
+                Some(user) => without_name(&line, user),
                 None => line,
             };
             lines.push(line);
@@ -237,7 +238,45 @@ fn clean(text: &str) -> String {
         .collect()
 }
 
-/// `text` with [`APP_FOLDER`] for each `folder` that stands as a whole folder name.
+/// `line` with [`USER`] for each `name` in it that isn't part of a longer word. The name may hold
+/// spaces and punctuation, so what stands around it decides.
+fn without_name(line: &str, name: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    let mut in_word = false;
+    while let Some(c) = rest.chars().next() {
+        let after = if in_word { None } else { after_name(rest, name) };
+        if let Some(after) = after.filter(|after| !after.starts_with(char::is_alphanumeric)) {
+            out.push_str(USER);
+            rest = after;
+            continue;
+        }
+        out.push(c);
+        in_word = c.is_alphanumeric();
+        rest = rest.get(c.len_utf8()..).unwrap_or_default();
+    }
+    out
+}
+
+/// What follows `name` at the start of `text`, in capitals or not.
+fn after_name<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    if name.is_empty() {
+        return None;
+    }
+    let mut rest = text.chars();
+    name.chars().all(|want| rest.next().is_some_and(|c| c == want || c.to_lowercase().eq(want.to_lowercase()))).then(|| rest.as_str())
+}
+
+/// Whether `rest`, what follows NodeCraft's folder in a path, names something of [`APP_FILES`], or
+/// nothing more.
+fn is_app_file(rest: &str) -> bool {
+    let Some(inside) = rest.strip_prefix(is_separator) else { return true };
+    let first = inside.split(|c: char| is_separator(c) || matches!(c, ':' | ';' | ',' | ')')).next().unwrap_or_default();
+    first.is_empty() || first.starts_with("config.toml") || APP_FILES.contains(&first)
+}
+
+/// `text` with [`APP_FOLDER`] for each `folder` that stands as a whole folder name, and before
+/// something of the person's in it.
 fn without_folder(text: &str, folder: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -247,7 +286,7 @@ fn without_folder(text: &str, folder: &str) -> String {
         let whole = after.chars().next().is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ')));
         out.push_str(before);
         // Left as it is, the path rules take it out whole.
-        out.push_str(if whole { APP_FOLDER } else { folder });
+        out.push_str(if whole && is_app_file(after) { APP_FOLDER } else { folder });
         rest = after;
     }
     out.push_str(rest);
