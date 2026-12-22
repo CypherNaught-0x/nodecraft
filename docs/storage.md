@@ -189,8 +189,8 @@ errors are not classified by error message and do not blanket-latch all conflict
 
 Native operation serialization uses a nonblocking try_lock: overlapping operations return
 Busy rather than waiting; it does not move synchronous storage I/O off the UI thread. What arrives by
-itself is sealed on its own thread without that lock (`AssetStore::seal_aside`), so that a result
-never makes an edit or a save Busy. Save
+itself is sealed on a thread of its own without that lock (`AssetStore::seal_aside`), so that a result
+never makes an edit or a save Busy, nor holds a thread that polls other jobs. Save
 may retain a private prepared base plus a same-directory publication stage alongside the old
 file, and self-contained recovery keeps its own archive/journal owners. Streaming bounds
 transfer buffers, not total disk copies; off-UI cancellation/progress and copy reduction remain

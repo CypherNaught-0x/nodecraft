@@ -127,3 +127,57 @@ fn content_at_hand_is_read_while_a_long_copy_holds_the_store() {
     }
     drop(gate);
 }
+/// Runs `work`, which a pack in progress mustn't hold up, and cancels it if it waits all the same.
+fn without_waiting<T>(work: impl FnOnce(&TransferCancel) -> Result<T, Error>) -> Result<T, Error> {
+    let cancel = TransferCancel::default();
+    let (done, waiting) = std::sync::mpsc::channel::<()>();
+    let watched = &cancel;
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            if waiting.recv_timeout(std::time::Duration::from_secs(5)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                watched.cancel();
+            }
+        });
+        let result = work(&cancel);
+        drop(done);
+        result
+    })
+}
+#[test]
+fn a_result_waits_for_a_running_pack_only_when_there_is_no_room_for_its_file() {
+    let (_dir, workspace, mut store) = setup();
+    for value in 0..24 {
+        import(&mut store, value, 4096);
+    }
+    let context = store.context().clone();
+    let packing = context.0.packing.lock().unwrap();
+    let source = |value: u32| AssetRange::new(Arc::new(MemorySource::new(Arc::from(value.to_le_bytes()))), 0, 4).unwrap();
+    while workspace.quota().backing_count().unwrap() < COMPACT_BEFORE_IMPORT {
+        let next = source(1000 + store.len() as u32);
+        let sealed = without_waiting(|cancel| store.seal_aside(&next, cancel, &StreamMetrics::default())).unwrap();
+        store.adopt_sealed(sealed).unwrap();
+    }
+    assert_eq!(store.len(), 30);
+    // Now it has to wait, and stops waiting when it is cancelled; so does the one behind it.
+    let cancel = TransferCancel::default();
+    std::thread::scope(|scope| {
+        let waiting: Vec<_> = (0..2)
+            .map(|n| {
+                scope.spawn({
+                    let (store, cancel, next) = (&store, &cancel, source(n));
+                    move || store.seal_aside(&next, cancel, &StreamMetrics::default())
+                })
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(waiting.iter().all(|waiting| !waiting.is_finished()));
+        cancel.cancel();
+        for waiting in waiting {
+            assert!(waiting.join().unwrap().is_err());
+        }
+    });
+    drop(packing);
+    let sealed = store.seal_aside(&source(5000), &TransferCancel::default(), &StreamMetrics::default()).unwrap();
+    store.adopt_sealed(sealed).unwrap();
+    assert!(workspace.quota().backing_count().unwrap() < 24, "it packed first");
+}

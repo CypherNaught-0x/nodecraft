@@ -177,6 +177,11 @@ fn empty() -> Project {
     project
 }
 fn fixture() -> Fixture {
+    let runtime = Threads::new();
+    fixture_on(runtime.clone(), runtime)
+}
+/// A fixture whose host runs on `on`.
+fn fixture_on(on: Arc<dyn Runtime>, runtime: Arc<Threads>) -> Fixture {
     let _ = large_png(); // Authored data before the controlled timing interval.
     let dir = tempfile::tempdir().unwrap();
     let mut session = Session::with_storage(
@@ -204,9 +209,8 @@ fn fixture() -> Fixture {
             &json!({"canvas":C,"edge":{"id":EdgeId::from_bytes([140;16]),"from":{"node":IMAGE,"port":"out"},"to":{"node":N,"port":"image"},"order":0}}),
         )
         .unwrap();
-    let runtime = Threads::new();
     let budget = JobBudget { log: Arc::default(), budgets: Arc::default(), session: "worker137".into(), wall_clock_ms: Arc::new(|| 0) };
-    let host = RunHost::new(runtime.clone(), budget);
+    let host = RunHost::new(on, budget);
     let mut services = Services::default();
     host.register(&mut services).unwrap();
     session = session.with_services(services);
@@ -296,6 +300,67 @@ fn a_small_result_is_sealed_by_its_worker_while_the_pump_and_edits_go_on() {
     assert!(f.host.held_results().is_empty());
     f.exact();
     f.runtime.idle();
+}
+
+/// One thread for every task, as the app's few are when several results arrive at once.
+struct OneThread(tokio::runtime::Handle, Instant);
+impl OneThread {
+    /// The runtime ends when the sender is dropped.
+    fn new() -> (Self, tokio::sync::oneshot::Sender<()>) {
+        let tokio = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let handle = tokio.handle().clone();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || tokio.block_on(stopped));
+        (Self(handle, Instant::now()), stop)
+    }
+    /// Whether the thread is free to poll another job.
+    fn is_free(&self) -> bool {
+        let (send, polled) = std::sync::mpsc::channel();
+        self.0.spawn(async move {
+            let _ = send.send(());
+        });
+        polled.recv_timeout(Duration::from_secs(5)).is_ok()
+    }
+}
+impl Runtime for OneThread {
+    fn spawn(&self, task: TaskFuture<()>) {
+        self.0.spawn(task);
+    }
+    fn sleep(&self, ms: u64) -> TaskFuture<()> {
+        let timer = self.0.spawn(tokio::time::sleep(Duration::from_millis(ms)));
+        Box::pin(async move {
+            let _ = timer.await;
+        })
+    }
+    fn now_ms(&self) -> u64 {
+        self.1.elapsed().as_millis().try_into().unwrap_or(u64::MAX)
+    }
+}
+/// A result that waits for the disk holds none of the threads that poll the other jobs.
+#[test]
+fn the_runtime_goes_on_while_a_result_is_prepared() {
+    let (on, _stop) = OneThread::new();
+    let on = Arc::new(on);
+    let mut f = fixture_on(on.clone(), Threads::new());
+    let gate = Arc::new(Gate::default());
+    f.host.preparation_hook = Some(gate.hook());
+    f.start();
+    f.until(|_| gate.entered());
+    assert!(on.is_free());
+    gate.still_blocked();
+    // Its card goes meanwhile, so the result is held; putting it on the canvas prepares it again.
+    f.session.dispatch("node.remove", &json!({"canvas":C,"id":N})).unwrap();
+    gate.release();
+    f.done();
+    let id = f.host.held_results()[0].id;
+    let gate = Arc::new(Gate::default());
+    f.host.held_preparation.hook = Some(gate.hook());
+    f.session.dispatch("run.held_place", &json!({"id":id})).unwrap();
+    f.until(|_| gate.entered());
+    assert!(on.is_free());
+    gate.still_blocked();
+    gate.release();
+    f.until(|f| f.host.held_results().is_empty());
 }
 
 #[test]

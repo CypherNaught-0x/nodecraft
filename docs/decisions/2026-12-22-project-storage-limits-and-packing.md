@@ -13,9 +13,11 @@ what would join it is about as large, so each byte is rewritten a few times over
 every pack. It holds neither the operation lock nor the staging gate while it copies. Only an import
 that finds 30 files in use still packs by itself, first.
 
-**Results are sealed by the thread that received them.** `AssetStore::seal_aside` copies, hashes and
+**Results are sealed on threads of their own.** `AssetStore::seal_aside` copies, hashes and
 syncs a result without the operation lock or the staging gate, so nothing else is told that storage is
-busy. The pump only adopts receipts. This covers model results of any size and the images and
+busy. It waits for a pack only when there is no room for one more file, and cancelling ends the wait.
+Each result gets a thread for this: the run host's runtime has two, which poll every other job. The
+pump only adopts receipts. This covers model results of any size and the images and
 videos local actions make. A small result whose sealing fails is still taken in by the pump: a full
 disk must not lose what was paid for.
 

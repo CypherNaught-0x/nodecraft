@@ -60,16 +60,18 @@ impl AssetStore {
     }
 
     /// [`Self::seal`] beside everything else: edits, saves and imports go on meanwhile, and none
-    /// of them is told the storage is busy, nor is this one. Several at once take turns. For what
-    /// arrives by itself, such as a model's result.
+    /// of them is told the storage is busy, nor is this one. Several at once take turns, and one
+    /// that finds no room for another file packs first or waits for the pack that is running, so
+    /// call it on a thread that may block. `cancel` ends the waiting too. For what arrives by
+    /// itself, such as a model's result.
     pub fn seal_aside(&self, source: &AssetRange, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<SealedAsset, Error> {
         self.check_sealable(source)?;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _turn = self.context.0.sealing.lock().map_err(|_| crate::asset_context::unavailable())?;
+            let _turn = super::pack::wait_for(&self.context.0.sealing, cancel)?;
             cancel.check()?;
             self.context.prune_cache()?;
-            self.context.compact_waiting(cancel, metrics)?;
+            self.context.compact_for_one_more(cancel, metrics)?;
             let workspace = self.context.0.workspace.as_ref().ok_or_else(crate::asset_context::unavailable)?;
             self.context.check_room(source.byte_len())?;
             let sealed = workspace.seal_copy_aside(source, cancel, metrics)?;

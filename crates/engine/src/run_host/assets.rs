@@ -1,8 +1,12 @@
-//! A result's conversion, copy into private storage and sync run in its job's worker; the pump,
-//! on the UI thread, only adopts receipts. Hosts without private storage keep small results in
-//! memory, which costs the pump nothing worth moving.
+//! A result's conversion, copy into private storage and sync run on a thread of their own, before
+//! its job is reported as done; the pump, on the UI thread, only adopts receipts. The runtime's
+//! threads are few and poll every other job, so none of them is held for a disk. Hosts without
+//! private storage keep small results in memory, which costs the pump nothing worth moving.
 use crate::{Session, generate, jobs::CompletionDelivery};
-use nodecraft_exec::{driver::Runtime, scheduler::JobId};
+use nodecraft_exec::{
+    driver::{Runtime, aside},
+    scheduler::JobId,
+};
 use nodecraft_format::{AssetStore, asset_source::TransferCancel};
 #[cfg(not(target_arch = "wasm32"))]
 use nodecraft_format::{
@@ -12,9 +16,13 @@ use nodecraft_format::{
 use nodecraft_nodes::GenerateOutput;
 use nodecraft_providers::{Completed, Output};
 use nodecraft_types::{Blake3, Value};
-use std::{collections::BTreeMap, sync::Arc, task::Poll};
 #[cfg(not(target_arch = "wasm32"))]
-use std::{collections::BTreeSet, sync::Mutex};
+use std::collections::BTreeSet;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    task::Poll,
+};
 #[cfg(test)]
 pub(super) type Hook = Arc<dyn Fn() + Send + Sync>;
 #[cfg(not(target_arch = "wasm32"))]
@@ -47,6 +55,30 @@ impl Prepared {
             import_small(session, hash, bytes)?;
         }
         Ok(self.made.outputs)
+    }
+}
+/// A mailbox that keeps what model jobs delivered.
+pub(super) trait Deliveries: Send + 'static {
+    fn deliveries(&mut self) -> &mut BTreeMap<JobId, Delivery>;
+}
+/// Prepares what `job` delivered to `mailbox`, if that is worth it, before the job is reported as
+/// done. The thread leaves its answer in the mailbox itself, whatever became of the caller.
+pub(super) async fn prepare_delivery<M: Deliveries>(mailbox: Arc<Mutex<M>>, job: JobId, worker: Worker) {
+    let work = super::lock(&mailbox).deliveries().get(&job).filter(|delivery| delivery.preparing).map(|delivery| delivery.completion.completed.clone());
+    let Some(completed) = work else { return };
+    let answers = Arc::clone(&mailbox);
+    let answered = aside(move || {
+        let prepared = worker.prepare(job, &completed);
+        if let Some(delivery) = super::lock(&answers).deliveries().get_mut(&job) {
+            delivery.prepared = Some(prepared);
+            delivery.preparing = false;
+        }
+    });
+    if answered.await.is_none()
+        && let Some(delivery) = super::lock(&mailbox).deliveries().get_mut(&job)
+    {
+        // Without a thread the pump still takes in a small result; a large one is held.
+        delivery.preparing = false;
     }
 }
 fn large(completed: &Completed) -> bool {
@@ -108,7 +140,26 @@ pub(super) struct LocalSeals {
     ready: Mutex<BTreeMap<Blake3, SealedAsset>>,
 }
 impl LocalSeals {
-    /// Seals what `actions` staged and `store` doesn't hold. On the job's thread.
+    /// Whether [`Self::seal`] has anything to do. Never waits: when another job's results are
+    /// being sealed it may have.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn has_work(&self, actions: &crate::action_exec::LocalActions, store: &AssetStore) -> bool {
+        if !store.context().supports_large_assets() {
+            return false;
+        }
+        let staged = actions.staged();
+        let videos = actions.staged_videos();
+        let mut made = staged.hashes().copied().chain(videos.iter().map(|(hash, _)| *hash)).filter(|hash| !store.contains(hash));
+        match self.done.try_lock() {
+            Ok(done) => made.any(|hash| !done.contains(&hash)),
+            Err(_) => made.next().is_some(),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn has_work(&self, _: &crate::action_exec::LocalActions, _: &AssetStore) -> bool {
+        false
+    }
+    /// Seals what `actions` staged and `store` doesn't hold. Blocks: see [`aside`].
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn seal(&self, actions: &crate::action_exec::LocalActions, store: &AssetStore) {
         if !store.context().supports_large_assets() {
@@ -169,10 +220,10 @@ pub(super) struct Delivery {
     pub preparing: bool,
 }
 impl Delivery {
-    /// Called on the job worker: retain the paid original before potentially slow preparation.
-    pub(super) fn new(completion: CompletionDelivery, job: JobId, worker: &Worker) -> (Self, Option<Completed>) {
-        let work = worker.takes(job, &completion.completed).then(|| completion.completed.clone());
-        (Self { completion, preparing: work.is_some(), prepared: None }, work)
+    /// Retains the paid original before its potentially slow preparation ([`prepare_delivery`]).
+    pub(super) fn new(completion: CompletionDelivery, job: JobId, worker: &Worker) -> Self {
+        let preparing = worker.takes(job, &completion.completed);
+        Self { completion, preparing, prepared: None }
     }
 }
 /// The owner cancels on close/drop. Workers clone the map, never the owning scope.
@@ -340,8 +391,10 @@ impl Actions {
             let cancel = input.cancel.clone();
             let (send, done) = std::sync::mpsc::sync_channel(1);
             runtime.spawn(Box::pin(async move {
-                let prepared = prepare(&input, &result.completed);
-                let _ = send.send(prepared);
+                // Dropped unsent, as when its thread can't start, it reads as a stopped worker.
+                if let Some(prepared) = aside(move || prepare(&input, &result.completed)).await {
+                    let _ = send.send(prepared);
+                }
             }));
             self.pending.insert(id, Pending { done, cancel });
             Poll::Pending

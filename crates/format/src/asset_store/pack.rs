@@ -37,6 +37,18 @@ pub(super) fn choose<T>(count: u64, mut groups: Vec<Group<T>>) -> Vec<Group<T>> 
     chosen
 }
 
+/// Takes `lock` once it is free, looking at `cancel` meanwhile: its holder may be copying for long.
+pub(super) fn wait_for<'a>(lock: &'a Mutex<()>, cancel: &TransferCancel) -> Result<std::sync::MutexGuard<'a, ()>, Error> {
+    loop {
+        match lock.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::WouldBlock) => cancel.check()?,
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err(unavailable()),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 struct Record {
     hash: Blake3,
     /// Keeps the asset's identity, and so its cache record, through the copy.
@@ -61,7 +73,7 @@ impl AssetContext {
             return Ok(());
         }
         // One running in the background is nearly done with the same work.
-        let _packing = self.0.packing.lock().map_err(|_| unavailable())?;
+        let _packing = wait_for(&self.0.packing, cancel)?;
         let count = workspace.quota().backing_count()?;
         if count < threshold {
             return Ok(());
@@ -86,20 +98,27 @@ impl AssetContext {
     pub(crate) fn compact_aside(&self, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<bool, Error> {
         let workspace = self.0.workspace.as_ref().ok_or_else(unavailable)?;
         let Ok(_packing) = self.0.packing.try_lock() else { return Ok(false) };
-        self.compact_locked(workspace, cancel, metrics)
+        self.compact_locked(workspace, COMPACT_BEFORE_OUTPUT, cancel, metrics)
     }
-    /// [`Self::compact_aside`], after a pack that is running now, for whoever needs the room.
-    pub(super) fn compact_waiting(&self, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<bool, Error> {
+    /// [`Self::compact_aside`] for one more file, once there is no room for it without packing.
+    /// Until then a pack that is running, which may copy gigabytes, isn't waited for.
+    pub(super) fn compact_for_one_more(&self, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<bool, Error> {
         let workspace = self.0.workspace.as_ref().ok_or_else(unavailable)?;
-        if workspace.quota().backing_count()? < COMPACT_BEFORE_OUTPUT {
+        if workspace.quota().backing_count()? < COMPACT_BEFORE_IMPORT {
             return Ok(false);
         }
-        let _packing = self.0.packing.lock().map_err(|_| unavailable())?;
-        self.compact_locked(workspace, cancel, metrics)
+        let _packing = wait_for(&self.0.packing, cancel)?;
+        self.compact_locked(workspace, COMPACT_BEFORE_IMPORT, cancel, metrics)
     }
-    fn compact_locked(&self, workspace: &crate::NativeAssetWorkspace, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<bool, Error> {
+    fn compact_locked(
+        &self,
+        workspace: &crate::NativeAssetWorkspace,
+        threshold: u64,
+        cancel: &TransferCancel,
+        metrics: &StreamMetrics,
+    ) -> Result<bool, Error> {
         let count = workspace.quota().backing_count()?;
-        if count < COMPACT_BEFORE_OUTPUT {
+        if count < threshold {
             return Ok(false);
         }
         let chosen = choose(count, self.groups()?);

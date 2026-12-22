@@ -47,7 +47,7 @@ use crate::run_cmds::{AuthorizedRun, BudgetState, PreparedRun, UsageSnapshot};
 use crate::run_jobs::{JobKey, JobState, JobView, MAX_RECENT, Reports, RunJobs};
 use crate::run_journal::{JOURNAL_VERSION, Journal, JournalStore, MAX_PARKED_LAUNCHES, Submitted};
 use nodecraft_exec::cost::{Budgets, Charge, Spent, UsageLog};
-use nodecraft_exec::driver::{CancelToken, Handle, JobRunner, Runtime, TaskFuture, driver};
+use nodecraft_exec::driver::{CancelToken, Handle, JobRunner, Runtime, TaskFuture, aside, driver};
 use nodecraft_exec::run::{Progress, RunOptions, SourceRunner, StepResult, take_outputs};
 use nodecraft_exec::scheduler::{CancelScope, Event, JobId, Outcome, RetryPolicy, Scheduler, Start};
 use nodecraft_nodes::{GenerateOutput, JobSpec};
@@ -173,9 +173,17 @@ struct Mailbox {
     ended: bool,
 }
 
+impl assets::Deliveries for Mailbox {
+    fn deliveries(&mut self) -> &mut BTreeMap<JobId, assets::Delivery> {
+        &mut self.deliveries
+    }
+}
+
 /// Runs a job on the provider runner or the source runner, whichever it was registered with.
 struct Either {
     provider: Arc<ProviderRunner>,
+    mailbox: Arc<Mutex<Mailbox>>,
+    preparation: assets::Worker,
     sources: SourceRunner,
     local: Mutex<BTreeSet<JobId>>,
     actions: Arc<LocalActions>,
@@ -185,15 +193,21 @@ struct Either {
 impl JobRunner for Either {
     fn run(&self, start: Start, cancel: CancelToken) -> TaskFuture<Outcome> {
         if !lock(&self.local).contains(&start.job) {
-            return self.provider.run(start, cancel);
+            let (job, mailbox, preparation) = (start.job, Arc::clone(&self.mailbox), self.preparation.clone());
+            let run = self.provider.run(start, cancel);
+            return Box::pin(async move {
+                let outcome = run.await;
+                assets::prepare_delivery(mailbox, job, preparation).await;
+                outcome
+            });
         }
         let job = self.sources.run(start, cancel);
         let (actions, assets, seals) = (Arc::clone(&self.actions), Arc::clone(&self.assets), Arc::clone(&self.seals));
         Box::pin(async move {
             let outcome = job.await;
             // Before the pump learns of it, so that adopting the media is all that is left to do.
-            if matches!(outcome, Outcome::Done) {
-                seals.seal(&actions, &assets);
+            if matches!(outcome, Outcome::Done) && seals.has_work(&actions, &assets) {
+                aside(move || seals.seal(&actions, &assets)).await;
             }
             outcome
         })
@@ -1057,15 +1071,8 @@ impl RunHost {
             Arc::clone(&self.runtime),
             self.limits,
             Arc::new(move |job, delivery| {
-                let (delivery, work) = assets::Delivery::new(delivery, job, &prepare);
+                let delivery = assets::Delivery::new(delivery, job, &prepare);
                 lock(&sink).deliveries.insert(job, delivery);
-                if let Some(completed) = work {
-                    let result = prepare.prepare(job, &completed);
-                    if let Some(delivery) = lock(&sink).deliveries.get_mut(&job) {
-                        delivery.prepared = Some(result);
-                        delivery.preparing = false;
-                    }
-                }
             }),
             Arc::new(move |job, sent: Sent<'_>, update: RunUpdate| {
                 // Hashed here, on the job's thread, not under the lock nor on the UI thread.
@@ -1094,6 +1101,8 @@ impl RunHost {
         let asset_source = Arc::new(session.assets().clone());
         let runner = Arc::new(Either {
             provider: Arc::new(provider),
+            mailbox: Arc::clone(&mailbox),
+            preparation: preparation.worker(),
             sources,
             local: Mutex::default(),
             actions: Arc::clone(&actions),
