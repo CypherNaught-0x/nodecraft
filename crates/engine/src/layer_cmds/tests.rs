@@ -378,3 +378,27 @@ fn an_asset_larger_than_a_font_may_be_is_refused() {
     let refused = s.dispatch("layers.font_add", &params).unwrap_err();
     assert!(refused.message.contains("larger than 16 MiB"), "{refused:?}");
 }
+
+#[test]
+fn the_list_names_the_characters_a_run_would_leave_out() {
+    let mut s = session();
+    let asked = json!({"canvas": CANVAS, "id": EDITOR});
+    s.dispatch("layers.add", &json!({"canvas": CANVAS, "id": EDITOR, "layer": title()})).unwrap();
+    let plain = s.dispatch("layers.list", &asked).unwrap();
+    assert!(plain.get("missing_characters").is_none() && plain.get("borrowed_fonts").is_none(), "{plain}");
+    let mut update = |set: Json| {
+        s.dispatch("layers.update", &json!({"canvas": CANVAS, "id": EDITOR, "layer": "title", "set": set})).unwrap();
+        s.dispatch("layers.list", &asked).unwrap()
+    };
+    // Lato has Cyrillic and accents, and no kana.
+    let gaps = update(json!({"content": {"text": "\u{416}\u{e9} \u{3053}\u{3093}\u{3053}"}}));
+    assert_eq!(gaps["missing_characters"], json!([{"layer": "title", "characters": ["\u{3053}", "\u{3093}"]}]));
+    let hidden = update(json!({"visible": false}));
+    assert!(hidden.get("missing_characters").is_none(), "a hidden layer leaves nothing out");
+    // A font the card holds draws them.
+    update(json!({"visible": true, "content": {"font": "Lito"}}));
+    let kana = font(&mut s, &crate::action_exec::timeline::tests::with_kana(&lito()));
+    s.dispatch("layers.font_add", &kana).unwrap();
+    let drawn = s.dispatch("layers.list", &asked).unwrap();
+    assert!(drawn.get("missing_characters").is_none(), "{drawn}");
+}

@@ -26,7 +26,7 @@ pub(crate) fn sources(params: &ParamValues) -> Vec<String> {
 }
 
 /// The fonts `held` draws with, and this computer's for what they and Lato lack.
-pub(super) fn drawable(held: &[(String, Vec<u8>)]) -> layers::Fonts<'_> {
+pub(crate) fn drawable(held: &[(String, Vec<u8>)]) -> layers::Fonts<'_> {
     let mut fonts = layers::Fonts::default().with_fallback(crate::text_fonts::fallback());
     for (name, bytes) in held {
         // A font that can't be read draws as Lato, as a missing one does.
