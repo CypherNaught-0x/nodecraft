@@ -1,10 +1,11 @@
 //! Join links (#698): where a shared project is and what lets someone in, as one line of text
-//! to send a person. `ws://relay.example:7070/#room=<64 hex>` comes in by the room id, as its
-//! owner; `ws://relay.example:7070/#link=<64 hex>` through a share link, in its role.
+//! to send a person. `wss://relay.example/#room=<64 hex>` comes in by the room id, as its
+//! owner; `wss://relay.example/#link=<64 hex>` through a share link, in its role.
 //!
 //! What follows the `#` is the capability. A link's `Debug` output leaves it out, no error
 //! repeats a link, and only [`JoinLink::reveal`] writes one out whole.
 use std::fmt;
+use std::net::IpAddr;
 use std::str::FromStr;
 
 use nodecraft_sync::{LinkKey, RoomId};
@@ -87,7 +88,7 @@ impl JoinLink {
 impl FromStr for JoinLink {
     type Err = Error;
     fn from_str(value: &str) -> Result<Self, Error> {
-        let unreadable = || Error::new(ErrorKind::InvalidInput, "a join link is a ws:// relay address, then #room= or #link= and 64 hex digits");
+        let unreadable = || Error::new(ErrorKind::InvalidInput, "a join link is a ws:// or wss:// relay address, then #room= or #link= and 64 hex digits");
         let (relay, key) = value.trim().split_once('#').ok_or_else(unreadable)?;
         let key = if let Some(room) = key.strip_prefix("room=") {
             Key::Room(room.parse().map_err(|_| unreadable())?)
@@ -108,9 +109,7 @@ impl fmt::Debug for JoinLink {
 }
 
 /// A relay address as NodeCraft connects to it: `ws://` or `wss://`, a host, at most
-/// [`MAX_RELAY_BYTES`], and nothing but visible ASCII. Errors don't repeat the address. The
-/// browser reaches a `wss://` relay (#699), through a TLS proxy in front of it; the desktop app
-/// refuses one when it connects.
+/// [`MAX_RELAY_BYTES`], and nothing but visible ASCII. Errors don't repeat the address.
 pub fn relay_address(value: &str) -> Result<String, Error> {
     let value = value.trim();
     if value.len() > MAX_RELAY_BYTES {
@@ -124,6 +123,60 @@ pub fn relay_address(value: &str) -> Result<String, Error> {
         return Err(Error::new(ErrorKind::InvalidInput, "a relay address is ws:// or wss:// and a host, with an optional port and path"));
     }
     Ok(value.to_owned())
+}
+
+/// A relay address as a person gives it to share through: as [`relay_address`], or without its
+/// start, which is then `wss://`, or `ws://` for a relay on this machine or the local network,
+/// where a certificate is rare.
+pub fn relay_to_share(value: &str) -> Result<String, Error> {
+    let value = value.trim();
+    let start = value.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    if value.is_empty() || value.contains("://") || ["ws", "wss", "http", "https"].contains(&start.as_str()) {
+        return relay_address(value);
+    }
+    let open = relay_address(&format!("ws://{value}"))?;
+    if sent_in_the_open(&open) { relay_address(&format!("wss://{value}")) } else { Ok(open) }
+}
+
+/// Whether what goes through `relay` can be read on its way: a `ws://` address that isn't on this
+/// machine or the local network. A name that says neither counts as somewhere else.
+pub fn sent_in_the_open(relay: &str) -> bool {
+    relay.strip_prefix("ws://").is_some_and(|rest| !is_near(host(rest)))
+}
+
+/// Whether `relay` is a `ws://` address on this machine, which browsers let an https page open.
+pub fn on_this_machine(relay: &str) -> bool {
+    relay.strip_prefix("ws://").is_some_and(|rest| is_here(host(rest)))
+}
+
+/// The host of `rest`, an address past its scheme.
+fn host(rest: &str) -> &str {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    }
+}
+
+fn is_here(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    match host.parse::<IpAddr>() {
+        Ok(address) => address.to_canonical().is_loopback(),
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    }
+}
+
+fn is_near(host: &str) -> bool {
+    if is_here(host) {
+        return true;
+    }
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    match host.parse::<IpAddr>().map(|address| address.to_canonical()) {
+        Ok(IpAddr::V4(address)) => address.is_private() || address.is_link_local(),
+        Ok(IpAddr::V6(address)) => address.is_unique_local() || address.is_unicast_link_local(),
+        // A name with no dot, or under a name kept for local networks, is looked up on this one.
+        Err(_) => !host.contains('.') || [".local", ".lan", ".internal", ".home.arpa"].iter().any(|end| host.ends_with(end)),
+    }
 }
 
 #[cfg(test)]
@@ -142,6 +195,58 @@ mod tests {
         }
         let made = JoinLink::new_room("ws://relay.example").unwrap();
         assert_eq!(made.reveal().parse::<JoinLink>().unwrap(), made);
+    }
+
+    #[test]
+    fn an_address_without_its_start_is_secure_unless_it_is_near() {
+        for (given, address) in [
+            ("relay.example", "wss://relay.example"),
+            (" relay.example:7343/share ", "wss://relay.example:7343/share"),
+            ("8.8.8.8:7070", "wss://8.8.8.8:7070"),
+            ("localhost:7070", "ws://localhost:7070"),
+            ("192.168.1.20:7070", "ws://192.168.1.20:7070"),
+            ("studio.local", "ws://studio.local"),
+            ("ws://relay.example", "ws://relay.example"),
+            ("wss://localhost", "wss://localhost"),
+        ] {
+            assert_eq!(relay_to_share(given).unwrap(), address);
+        }
+        for bad in ["", "  ", "wss:/relay", "http:relay.example", "http://relay.example", "me@relay.example", "re lay", "/share", "relay#room"] {
+            assert!(relay_to_share(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_plain_relay_beyond_the_local_network_is_in_the_open() {
+        for relay in [
+            "ws://relay.example:7070",
+            "ws://8.8.8.8/",
+            "ws://172.32.0.1",
+            "ws://[2001:db8::1]:7070/",
+            "ws://127.example.com",
+            "ws://10.example",
+            "ws://localhost.example",
+        ] {
+            assert!(sent_in_the_open(relay), "{relay}");
+        }
+        for relay in [
+            "wss://relay.example",
+            "ws://127.0.0.1:7070/",
+            "ws://LOCALHOST",
+            "ws://[::1]:7070",
+            "ws://10.0.0.4",
+            "ws://172.16.0.1",
+            "ws://192.168.1.2:9/x",
+            "ws://169.254.7.7",
+            "ws://[fd00::7]",
+            "ws://[fe80::1]:7070",
+            "ws://studio",
+            "ws://studio.local:7070",
+        ] {
+            assert!(!sent_in_the_open(relay), "{relay}");
+        }
+        assert!(on_this_machine("ws://127.0.0.1:7070/") && on_this_machine("ws://sub.localhost") && on_this_machine("ws://[::1]"));
+        assert!(!on_this_machine("ws://127.example.com") && !on_this_machine("ws://10.0.0.4") && !on_this_machine("wss://localhost"));
     }
 
     #[test]

@@ -692,7 +692,8 @@ impl Session {
     /// A save's successful completion, inline or settled from the background (#450): only now
     /// may the host treat this document's recovery copy as superseded.
     fn saved(&mut self, pending: PendingSave) {
-        self.file_lifecycle.saved();
+        // Every change waits for a save still writing, so what was saved is the document as it is.
+        self.file_lifecycle.saved(self.revision);
         self.assets.retain(&pending.roots);
         self.admission_identity = Arc::new(());
         self.execution.advance(pending.next);
@@ -783,6 +784,19 @@ impl Session {
             }),
             ..Default::default()
         })
+    }
+    /// The file this document was opened from or last saved to, by a hash of its bytes, so a host
+    /// can tell later whether a file is that one, an older or another copy. `None` for a document
+    /// that never was a file's, or was recovered: it needn't be as any file has it. Edits since
+    /// then don't change it ([`crate::file_cmds::FileStatus::dirty`]).
+    pub fn saved_file(&self) -> Option<nodecraft_types::Blake3> {
+        self.persistence.as_ref().and_then(|p| p.file())
+    }
+    /// The [`Self::revision`] whose document this session last saved, which is what the file
+    /// [`Self::saved_file`] names holds, however much was changed since. `None` until this session
+    /// saves it, also for a document it opened.
+    pub fn saved_revision(&self) -> Option<u64> {
+        self.file_lifecycle.saved_revision()
     }
     /// Host lifecycle boundary (#1053): while `held`, the session is waiting for storage the
     /// host is making safe to take over, and every change, from any surface, is refused as
@@ -1204,7 +1218,14 @@ impl Session {
     pub fn impact(&self, id: &str, params: &Value) -> Result<crate::impact::Impact, Error> {
         let spec = *self.registry.get(id)?;
         let effect = Self::describe(&spec, &self.context(Phase::Dispatch), params)?;
-        let impact = crate::impact::Impact::of(&effect)?;
+        let names = crate::impact::Namer { document: &self.document, kinds: &self.kinds };
+        // The log says what happened on this computer. It only reads, but the in-canvas agent, which
+        // sends what it reads to its model, asks first where it asks at all.
+        let impact = if id == crate::diagnostics_cmds::REPORT {
+            crate::impact::Impact::Host(crate::impact::reading_diagnostics())
+        } else {
+            crate::impact::Impact::of(&effect, params, &names)?
+        };
         // As dispatch: only pure reads go past an open.
         if let Some(refusal) = self.refusing()
             && !matches!(
@@ -1224,10 +1245,18 @@ impl Session {
         }
         match effect {
             Effect::Edit { .. } | Effect::Undo | Effect::Redo => {
-                guard(|| self.prepare(effect))?;
+                let prepared = guard(|| self.prepare(effect))?;
+                return Ok(crate::impact::Impact::Edit(names.between(&prepared.document)));
             }
             Effect::Place { media, changes, result, .. } if media.iter().all(|hash| self.assets.contains(hash)) => {
-                guard(|| self.prepare(Effect::Edit { changes, result, gesture: None }))?;
+                let prepared = guard(|| self.prepare(Effect::Edit { changes, result, gesture: None }))?;
+                return Ok(crate::impact::Impact::Edit(names.between(&prepared.document)));
+            }
+            // Its files come from a library first, so what it leaves is worked out without them.
+            Effect::Place { changes, .. } => {
+                let mut after = self.document.clone();
+                guard(|| changes.apply(&mut after).map(|_| ()))?;
+                return Ok(crate::impact::Impact::Edit(names.between(&after)));
             }
             _ => {}
         }
@@ -1680,7 +1709,8 @@ impl Session {
         }
         self.document = prepared.document;
         self.assets = prepared.assets;
-        self.state = prepared.state;
+        // A state of its own: two that no save holds aren't the same one.
+        self.state = if prepared.state == NEVER_SAVED { revision } else { prepared.state };
         self.publish(revision, command, prepared.next_execution_generation, prepared.next_identity);
         Ok(prepared.result)
     }

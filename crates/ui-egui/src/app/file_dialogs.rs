@@ -255,6 +255,9 @@ impl NodeCraftApp {
         if status.available {
             return None;
         }
+        if let Some(why) = self.keep_copy.why_no_file() {
+            return Some(why);
+        }
         self.files
             .storage_problem
             .as_ref()
@@ -807,14 +810,19 @@ impl NodeCraftApp {
         let mut clear = false;
         let mut import_folder = false;
         let mut save_results = false;
+        let mut save_copy = false;
         let mut focus_owner = false;
         let mut storage = false;
+        let mut diagnostics = false;
+        let mut log_folder = false;
         if self.files.menu_open {
+            let log_blocked = self.log_folder_blocked();
             let unavailable = self.file_unavailable_message();
             let owner_busy = self.storage_owner_blocked();
             let focus_enabled = owner_busy && self.session.enabled("file.focus_owner", &json!({})).is_ok();
             let importing = self.folder_import_busy();
             let paths = self.files.projects.recent();
+            let copies = self.session.access().copies();
             let shortcut = |id: &str| self.session.registry().specs().find(|spec| spec.id == id).and_then(|spec| spec.shortcut);
             let entries = [
                 ("file.open", "Open…", shortcut("file.open"), crate::icons::Icon::Open),
@@ -884,6 +892,8 @@ impl NodeCraftApp {
                         action = Some(*id);
                     }
                 }
+                let refused = copies.as_ref().err().map(|error| error.message.as_str());
+                save_copy = super::topbar::menu_item(ui, crate::icons::Icon::Save, "Save a copy…", None, refused, t).clicked();
                 ui.separator();
                 save_results = ui
                     .add_enabled(super::folder_saving_unavailable().is_none(), crate::icons::Icon::Save.button(ui, "Save workflow results…", t))
@@ -897,6 +907,10 @@ impl NodeCraftApp {
                     .clicked();
                 ui.separator();
                 storage = super::topbar::storage_item(ui, t).clicked();
+                diagnostics = super::topbar::menu_item(ui, crate::icons::Icon::Info, "Copy diagnostics…", None, None, t)
+                    .on_hover_text("Shows what a bug report needs, for you to read and copy")
+                    .clicked();
+                log_folder = super::topbar::menu_item(ui, crate::icons::Icon::Open, "Open log folder", None, log_blocked.as_deref(), t).clicked();
             });
             if !open {
                 self.files.menu_open = false;
@@ -908,12 +922,22 @@ impl NodeCraftApp {
                 Err(error) => self.notice = self.notices.error(error.message),
             }
         }
-        let owns = was_open || self.files.menu_open || action.is_some() || recent.is_some() || import_folder || save_results || storage;
-        if action.is_some() || recent.is_some() || import_folder || save_results || focus_owner || storage {
+        let chosen = action.is_some() || recent.is_some() || import_folder || save_results || save_copy || storage || diagnostics || log_folder;
+        let owns = was_open || self.files.menu_open || chosen;
+        if chosen || focus_owner {
             self.files.menu_open = false;
+        }
+        if save_copy {
+            self.start_save_copy();
         }
         if storage {
             self.project_storage.open();
+        }
+        if diagnostics {
+            self.open_diagnostics();
+        }
+        if log_folder {
+            self.open_log_folder();
         }
         if save_results {
             self.start_results_save(None);

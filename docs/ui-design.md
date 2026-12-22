@@ -586,8 +586,10 @@ the canvas takes the rest of the window. Its left edge drags it between `agent_m
 points) and `agent_max_fraction` (half) of the window, so a small window keeps half its width for
 the canvas (#1115); the sidebar never goes below its minimum. Its header shows the mode (Assist/Auto) and Clear, then a muted line
 with the model and what auto mode has accepted of its budget; notices use `danger`. Steps waiting
-for approval show what they would do (read, change the project, run and its price) with Approve
-and Decline; Esc or Cancel stops the agent while it works.
+for approval say in words what they would do, a line each: cards by name, values before and after,
+files, what a run runs and its price. Lines that remove or replace something come first, in
+`danger`; all parameters are under Details. Several steps are approved together or one at a time
+(Approve all, Approve next), or declined ([decision](decisions/2026-12-22-agent-approval-words.md)). Esc or Cancel stops the agent while it works.
 
 ## Local text action previews
 
@@ -636,7 +638,8 @@ there as over a canvas.
 
 **File** opens the File menu below it (below More once File has moved there): Open…, Open
 recent ▸ (the recent projects, each with Remove, then Clear recent projects), Save, Save as…,
-then Save workflow results… and Import folder…, then Project storage…. Shortcuts show on the right as this platform
+then Save workflow results… and Import folder…, then Project storage…, Copy diagnostics… (its text
+is shown in a panel, and copied from there) and Open log folder. Shortcuts show on the right as this platform
 spells them, and in each entry's accessible name ("Open… (Ctrl+O)"). The entries run the same
 flows as the shortcuts and the palette (`file.open`, `file.save`, `file.save_as`, the results save,
 the folder import, opening a recent project). An entry that can't run now stays listed, disabled,
@@ -644,8 +647,8 @@ and says why on hover; without project storage the reason also heads the menu, w
 other window when another window owns storage. The menu is `file_menu_width` wide, it and its
 Open recent list scroll in a short window, and it closes on Escape, when an entry is chosen, or on
 a click outside, which never reaches the canvas (a click on another top-bar entry or a panel's
-control still acts, as before). The browser's File menu offers Open…, Save, Save as… and Project storage…, with
-the same rules: while it is open the canvas gets no keys or clicks.
+control still acts, as before). The browser's File menu offers Open…, Save, Save as…, Project storage… and
+Copy diagnostics…, with the same rules: while it is open the canvas gets no keys or clicks.
 
 **Project storage** (from the File menu or the palette) shows how much of its limits the project and
 its recovery copy use, each as a line over a bar. From 80% a line and its bar turn `stale`, File
@@ -659,7 +662,10 @@ button; **Change budgets…** shows only when a budget refuses the run.
 **Tag filter** opens the tag panel below the row, and closes it again. While a filter is active the
 entry shows the match count beside its label and in its accessible name ("Tag filter (3
 matches)"). Sharing status is
-available on Share's tooltip and collaborator avatars are in its panel. See the
+available on Share's tooltip and collaborator avatars are in its panel. For a project that was
+shared before, the panel offers Resume sharing beside New room, or says why this isn't the file to
+go back with. The end of a joined session, and
+closing its window, ask in a centred question whether to keep a copy. See the
 [layout and ownership decision](decisions/2026-10-27-unified-top-bar.md) and the
 [small-window decision](decisions/2026-11-08-small-window-layout.md).
 
@@ -913,6 +919,7 @@ and no crossing controls inside their `Dialog` node.
 | Image viewer | the toolbar's Expand | floating panel | `runs_tests` (with the layout check), `preview_tests` (a tall image at 1000 × 700 and 1600 × 900) |
 | Batch items | a fanned card's menu, Review items… | floating panel | `batch_review_tests` (with the layout check; at 640 × 400 with Escape) |
 | Workflow fields | a ComfyUI workflow card's menu, Edit workflow fields… | floating panel | `comfy_mapping::tests` (with the layout check; at 640 × 400 with Escape) |
+| Copy diagnostics | File menu, Copy diagnostics…; palette `app.diagnostics` | floating panel | `diagnostics::tests` (with the layout check, at 640 × 400, 1000 × 700 and 1600 × 900; copies what it shows, private text left out, Refresh, close) |
 | File menu | top bar, File (first entry) | menu | `file_dialogs::tests` (`panel_check::check_menu` at 1000 × 700 and 1600 × 900; Open recent, Remove, Clear; disabled with reasons), `small_windows1115_tests` (640 × 400: below File, Open recent lists entries, Escape), `ui_scale_tests` (150 % and 200 %, with Open recent) |
 | Tags panel | top bar, Tag filter | pinned chrome | `small_windows1115_tests` (opens below the row, closes, the count badge) |
 | Choose a model | a card's Choose model… or Change model… | floating panel | `models::comfy970_tests` (with the layout check, while searching), `models::tests` (640 × 400, Escape; a failed choice shows at its top) |

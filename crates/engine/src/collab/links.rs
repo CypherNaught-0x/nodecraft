@@ -43,6 +43,23 @@ enum Request {
     },
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Kept {
+    links: Vec<KeptLink>,
+    revoked: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeptLink {
+    id: String,
+    role: Role,
+    name: String,
+    #[serde(default)]
+    expires: Option<u64>,
+}
+
 /// The owner's share links, by hash, and those taken back. The relay keeps links only while the
 /// room is open, so each connection sends them again ([`Links::again`]).
 #[derive(Default)]
@@ -131,6 +148,33 @@ impl Links {
         frames
     }
 
+    /// The links and those taken back, to keep across a restart ([`Links::restore`]): their
+    /// hashes and terms, never a key.
+    pub fn kept(&self) -> Value {
+        let links: Vec<Value> = self.links.iter().map(|(hash, grant)| entry(hash, grant)).collect();
+        json!({"links": links, "revoked": self.revoked.iter().map(hex).collect::<Vec<_>>()})
+    }
+
+    /// The links [`Links::kept`] made `kept` of. One that isn't readable, or more than a room may
+    /// have, is an error: a link lost without a word could no longer be taken back.
+    pub fn restore(kept: &Value) -> Result<Self, Error> {
+        let unreadable = || Error::new(ErrorKind::InvalidInput, "the share links kept for this project aren't readable");
+        let kept: Kept = serde_json::from_value(kept.clone()).map_err(|_| unreadable())?;
+        if kept.links.len() > MAX_LINKS || kept.revoked.len() > MAX_REVOKED {
+            return Err(unreadable());
+        }
+        let mut links = Self::default();
+        for KeptLink { id, role, name, expires } in kept.links {
+            let grant = Grant { role, name, expires };
+            grant.validate()?;
+            links.links.insert(unhex(&id).ok_or_else(unreadable)?, grant);
+        }
+        for id in &kept.revoked {
+            links.revoked.push(unhex(id).ok_or_else(unreadable)?);
+        }
+        Ok(links)
+    }
+
     fn put(&mut self, hash: [u8; 32], grant: Grant) {
         self.revoked.retain(|old| *old != hash);
         self.links.insert(hash, grant.clone());
@@ -155,6 +199,18 @@ fn entry(hash: &[u8; 32], grant: &Grant) -> Value {
     json!({"id": hex(hash), "role": grant.role.as_str(), "name": grant.name, "expires": grant.expires})
 }
 
-fn hex(bytes: &[u8; 32]) -> String {
+pub(super) fn unhex(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (index, byte) in out.iter_mut().enumerate() {
+        let at = index.checked_mul(2)?;
+        *byte = u8::from_str_radix(text.get(at..at.checked_add(2)?)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+pub(super) fn hex(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

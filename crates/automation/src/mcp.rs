@@ -180,6 +180,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "providers.settings_get",
     "app.check_updates",
     "app.update_status",
+    // What a bug report needs, with keys, prompts, links and paths left out (rec-6); read-only.
+    "app.diagnostics",
     // Where the desktop app's built-in server listens; never its token (#116).
     "automation.mcp_server_status",
     // The window's interface size (#1107): view state of this installation, never the document
@@ -368,6 +370,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
 /// unresolved charge cost, or that it was never billed (#298). `plugins.*` changes read package files and
 /// decide what extends the app (#172): a person's decision, like installing software.
 pub const HUMAN_ONLY: &[&str] = &[
+    // It opens a window of the system's file manager (rec-6).
+    "app.open_log_folder",
     // It drops undo steps, which are the person's way back from what an agent did.
     "project.remove_unused_media",
     // Moving OS focus belongs to the person; the narrow desktop owner channel uses dispatch.
@@ -429,6 +433,7 @@ pub const HUMAN_ONLY: &[&str] = &[
     // What lands on the person's clipboard is what they paste next: theirs to put there (#831).
     "history.copy",
     "deck.export",
+    "file.save_copy",
     "deck.export_images",
     // Writing result files into a folder is a person's decision, for the same reason `file.save`
     // is: the destination is outside the project and outside undo (#98).
@@ -450,6 +455,7 @@ pub const HUMAN_ONLY: &[&str] = &[
     "canvas.set_private",
     // Sharing the project, or opening someone else's, is the person's call (#698).
     "share.start",
+    "share.resume",
     "share.join",
     // Compose opens an empty draft in the person's window and takes their keyboard focus for
     // them to type into; an agent writes a discussion with `comment.create` instead (#360).

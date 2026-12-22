@@ -425,3 +425,28 @@ fn undo_after_another_peers_edit_leaves_the_file_unsaved() {
     s.dispatch("edit.redo", &json!({})).unwrap();
     assert!(s.file_status().dirty);
 }
+
+/// Undoing past a peer's edit leads back to nothing a save holds (#696). A save made there holds
+/// that document alone, not the next one an undo leads to: that used to count as saved, so its
+/// change could be closed away without a question, and a shared room was kept with the wrong file.
+#[test]
+fn a_save_between_undo_steps_after_a_peers_edit_holds_only_that_document() {
+    let (mut s, storage) = setup();
+    for x in [1, 2, 3] {
+        let mut params = movement(x);
+        params.as_object_mut().unwrap().remove("gesture");
+        s.dispatch("node.move", &params).unwrap();
+    }
+    let theirs = nodecraft_graph::Canvas::new(nodecraft_types::CanvasId::from_bytes([0x77; 16]), "Theirs");
+    s.apply_remote(nodecraft_graph::Changeset::new(vec![nodecraft_graph::Change::AddCanvas { canvas: theirs }])).unwrap();
+    s.dispatch("edit.undo", &json!({})).unwrap();
+    assert!(s.file_status().dirty);
+    s.dispatch("file.save_as", &json!({"location":"first.ncraft"})).unwrap();
+    assert!(!s.file_status().dirty);
+    let revision = s.revision();
+    assert_eq!(s.saved_revision(), Some(revision));
+    s.dispatch("edit.undo", &json!({})).unwrap();
+    assert_ne!(saved(&storage, "first.ncraft").project, *s.document());
+    assert!(s.file_status().dirty, "the undo isn't in the file");
+    assert_eq!(s.saved_revision(), Some(revision), "what the file holds is still what was saved");
+}

@@ -367,11 +367,14 @@ fn every_top_bar_panel_opens_on_a_sheet() {
         opened.push(label);
     }
     assert!(opened.contains(&"Automation") && opened.contains(&"Budgets") && opened.contains(&"API keys"), "{opened:?}");
-    // The File menu's own panel is one of them.
+    // The File menu's own panels are among them.
     let before = crate::floating::shown(&h.ctx).len();
     h.state_mut().project_storage.open();
     h.run();
     assert_eq!(crate::floating::shown(&h.ctx).len(), before + 1, "Project storage opens");
+    h.state_mut().open_diagnostics();
+    h.run();
+    assert_eq!(crate::floating::shown(&h.ctx).len(), before + 2, "Copy diagnostics opens");
 }
 
 #[test]

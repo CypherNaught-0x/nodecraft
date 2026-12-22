@@ -139,6 +139,10 @@ impl NodeCraftApp {
         if matches!(id, "run.changed" | "run.workflow") {
             return self.run_whole_command(id);
         }
+        // The text is shown before it is copied (rec-6).
+        if id == nodecraft_engine::diagnostics_cmds::REPORT {
+            return self.open_diagnostics();
+        }
         // The review is read a page at a time in its panel.
         #[cfg(not(target_arch = "wasm32"))]
         if id == "usage.ownership" || id == "usage.unresolved" {

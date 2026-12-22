@@ -17,6 +17,10 @@ and relays of 0.6.0 work with these.
   next pass, so once in a room the socket is written to without waiting. A short write timeout
   won't do: Windows doesn't say what a write that timed out had sent, and asks for the connection
   to be closed.
+- **The desktop app sends them the same way**, 16 KiB at a time, and reads in between: what others
+  do shows while an image goes out, and an app and a relay with much to send each other never wait
+  for one another. Its writes do wait, for up to ten seconds a piece, and a frame that was cut off
+  is never gone on with on the next connection. The browser's own WebSocket does this by itself.
 - **The relay drives rustls itself**, a step at a time, instead of through its ready-made stream.
   That one reads inside a write, and when something came and nothing could go out it says it took
   nothing, which reads as a closed connection. Here a write never reads, and one that can take

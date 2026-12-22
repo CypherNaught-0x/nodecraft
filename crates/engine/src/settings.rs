@@ -351,7 +351,7 @@ impl ProviderSettings {
 #[serde(default)]
 pub struct ShareSettings {
     /// The relay `share.start` shares through when it isn't given one, such as
-    /// `ws://relay.example:7070`; `nodecraft-cli relay` runs one.
+    /// `wss://relay.example`; `nodecraft-cli relay` runs one.
     pub relay: Option<String>,
 }
 
