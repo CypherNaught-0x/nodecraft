@@ -180,7 +180,9 @@ mod tests {
         ticks(&mut compactor, QUIET * 3);
         assert_eq!(workspace.quota().backing_count().unwrap(), 1);
     }
-    /// With 30 files open and no room for a pack, a result still has two files left.
+    /// With 30 files open and no room for a pack and its reserve, a result takes another file. The
+    /// last one is kept for a pack, which may then use the reserve; without room even so, the
+    /// result is refused for the disk space it needs, and goes in once that is there.
     #[test]
     fn a_result_is_sealed_on_a_disk_with_no_room_for_a_pack() {
         let dir = tempfile::tempdir().unwrap();
@@ -190,9 +192,18 @@ mod tests {
             import(&mut store, value, 64);
         }
         workspace.set_free_space(Some(0));
-        let source = AssetRange::new(Arc::new(crate::asset_source::MemorySource::new(Arc::from(*b"late"))), 0, 4).unwrap();
-        let sealed = store.seal_aside(&source, &TransferCancel::default(), &StreamMetrics::default()).unwrap();
-        store.adopt_sealed(sealed).unwrap();
-        assert_eq!(workspace.quota().backing_count().unwrap(), 31);
+        let mut late = |bytes: [u8; 4]| {
+            let source = AssetRange::new(Arc::new(crate::asset_source::MemorySource::new(Arc::from(bytes))), 0, 4).unwrap();
+            let sealed = store.seal_aside(&source, &TransferCancel::default(), &StreamMetrics::default())?;
+            store.adopt_sealed(sealed)?;
+            Ok::<_, nodecraft_types::Error>(workspace.quota().backing_count().unwrap())
+        };
+        assert_eq!(late(*b"late").unwrap(), 31);
+        let refused = late(*b"last").unwrap_err();
+        assert!(refused.kind == nodecraft_types::ErrorKind::Busy && refused.message.contains("free disk space"), "{refused:?}");
+        assert_eq!(workspace.quota().backing_count().unwrap(), 31, "the last file is still there for a pack");
+        // Far less than the reserve, but the copy fits.
+        workspace.set_free_space(Some(1 << 20));
+        assert!(late(*b"last").unwrap() < 16);
     }
 }

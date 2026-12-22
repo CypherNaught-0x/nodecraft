@@ -18,6 +18,8 @@ that finds the disk full breaks the recovery journal until the next save.
 **Results are sealed on threads of their own.** `AssetStore::seal_aside` copies, hashes and
 syncs a result without the operation lock or the staging gate, so nothing else is told that storage is
 busy. It waits for a pack only when there is no room for one more file, and cancelling ends the wait.
+The last of the open files is left for a pack, which needs one itself. That pack may use the 1 GiB
+too; if the disk has no room even so, the result is held with a message that says how much to free.
 Each result gets a thread for this: the run host's runtime has two, which poll every other job. The
 pump only adopts receipts. This covers model results of any size and the images and
 videos local actions make. A small result whose sealing fails is still taken in by the pump: a full

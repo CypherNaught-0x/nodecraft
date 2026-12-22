@@ -11,6 +11,8 @@ use super::*;
 pub(crate) const COMPACT_BEFORE_OUTPUT: u64 = 24;
 /// The count at which an import can't go on without packing.
 pub(super) const COMPACT_BEFORE_IMPORT: u64 = 30;
+/// The count at which only a pack still fits, since it opens a file before it closes any.
+const ONLY_A_PACK: u64 = crate::disk_quota::MAX_BACKINGS - 1;
 /// What a pack beside the session leaves free on the disk, for the recovery journal and a save:
 /// an edit that finds the disk full breaks the journal.
 const SPARE: u64 = 1 << 30;
@@ -111,22 +113,35 @@ impl AssetContext {
     pub(crate) fn compact_aside(&self, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<Compacted, Error> {
         let workspace = self.0.workspace.as_ref().ok_or_else(unavailable)?;
         let Ok(_packing) = self.0.packing.try_lock() else { return Ok(Compacted::Nothing) };
-        self.compact_locked(workspace, COMPACT_BEFORE_OUTPUT, cancel, metrics)
+        self.compact_locked(workspace, COMPACT_BEFORE_OUTPUT, SPARE, cancel, metrics)
     }
     /// [`Self::compact_aside`] for one more file, once there is no room for it without packing.
-    /// Until then a pack that is running, which may copy gigabytes, isn't waited for.
-    pub(super) fn compact_for_one_more(&self, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<Compacted, Error> {
+    /// Until then a pack that is running, which may copy gigabytes, isn't waited for. The last file
+    /// is a pack's: rather than give it away, this uses the disk's last space, and refuses when
+    /// that isn't enough.
+    pub(super) fn compact_for_one_more(&self, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<(), Error> {
         let workspace = self.0.workspace.as_ref().ok_or_else(unavailable)?;
         if workspace.quota().backing_count()? < COMPACT_BEFORE_IMPORT {
-            return Ok(Compacted::Nothing);
+            return Ok(());
         }
         let _packing = wait_for(&self.0.packing, cancel)?;
-        self.compact_locked(workspace, COMPACT_BEFORE_IMPORT, cancel, metrics)
+        let last = workspace.quota().backing_count()? >= ONLY_A_PACK;
+        match self.compact_locked(workspace, COMPACT_BEFORE_IMPORT, if last { 0 } else { SPARE }, cancel, metrics)? {
+            Compacted::NoSpace(needed) if last => Err(Error::new(
+                ErrorKind::Busy,
+                format!(
+                    "Not enough free disk space to store another media file: about {} must be free. Free some space, then try again.",
+                    crate::space::size(needed)
+                ),
+            )),
+            _ => Ok(()),
+        }
     }
     fn compact_locked(
         &self,
         workspace: &crate::NativeAssetWorkspace,
         threshold: u64,
+        spare: u64,
         cancel: &TransferCancel,
         metrics: &StreamMetrics,
     ) -> Result<Compacted, Error> {
@@ -140,7 +155,7 @@ impl AssetContext {
             return Ok(Compacted::Nothing);
         }
         // The copy is written before the files it replaces go.
-        let needed = chosen.iter().fold(SPARE, |sum, group| sum.saturating_add(group.bytes));
+        let needed = chosen.iter().fold(spare, |sum, group| sum.saturating_add(group.bytes));
         if workspace.free_space().is_some_and(|free| free < needed) {
             return Ok(Compacted::NoSpace(needed));
         }
