@@ -1499,6 +1499,44 @@ fn enter_saves_a_copy_and_escape_leaves_a_changed_file_question() {
         assert_eq!(std::fs::read(&file).unwrap(), theirs);
     }
 }
+/// An edit that arrives while the question is open (a colleague's, in a shared project) doesn't
+/// take it away: the answer is about the project as it is then.
+#[test]
+fn edits_that_arrive_while_a_changed_file_is_asked_about_keep_the_question() {
+    let dir = Scratch::new("changed-shared");
+    let (mut h, file, theirs) = changed_on_disk(&dir, Vec::new());
+    assert!(h.query_by_label_contains("those made since this question opened").is_none());
+    for n in [70, 71] {
+        let node = nodecraft_graph::Node::new(NodeId::from_bytes([n; 16]), "source.text");
+        let canvas = h.state().canvas;
+        h.state_mut().session.apply_remote(nodecraft_graph::Changeset::new(vec![nodecraft_graph::Change::AddNode { canvas, node }])).unwrap();
+        settle(&mut h);
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "a.ncraft changed on disk");
+        assert!(h.query_by_label_contains("those made since this question opened included").is_some(), "Reload would lose them");
+        assert_eq!(std::fs::read(&file).unwrap(), theirs);
+    }
+    h.get_by_label("Save anyway").click();
+    settle(&mut h);
+    settle(&mut h);
+    let written = nodecraft_format::decode(&std::fs::read(&file).unwrap()).unwrap().project;
+    let nodes = written.canvases().values().flat_map(|canvas| canvas.nodes().keys()).copied().collect::<Vec<_>>();
+    assert!([61, 70, 71].iter().all(|n| nodes.contains(&NodeId::from_bytes([*n; 16]))), "{:?}", h.state().notice);
+    assert!(!h.state().session.file_status().dirty);
+}
+/// Another project opened from elsewhere meanwhile isn't the one that was asked about.
+#[test]
+fn a_changed_file_question_goes_with_its_project() {
+    let dir = Scratch::new("changed-replaced");
+    let target = saved(&dir, "target.ncraft", 62);
+    let bytes = std::fs::read(&target).unwrap();
+    let (mut h, file, theirs) = changed_on_disk(&dir, Vec::new());
+    h.state_mut().session.dispatch("file.open", &json!({"location": target.to_str().unwrap(), "discard_dirty": true})).unwrap();
+    settle(&mut h);
+    settle(&mut h);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "a.ncraft changed on disk").is_none());
+    assert!(h.state().notice.as_deref().unwrap().contains("nothing was saved"), "{:?}", h.state().notice);
+    assert_eq!((std::fs::read(&file).unwrap(), std::fs::read(&target).unwrap()), (theirs, bytes));
+}
 /// "Save changes before opening?" → Save meets the same question, and the open still follows.
 #[test]
 fn saving_before_an_open_asks_about_a_changed_file_and_then_opens() {

@@ -60,6 +60,9 @@ struct Changed {
     /// The location a Save As named, which was that same file.
     save_as: Option<PathBuf>,
     then_open: Option<PathBuf>,
+    /// The document asked about: the answers hold for its later edits (a colleague's, a finished
+    /// run's), but not for another one opened meanwhile.
+    document: nodecraft_engine::session::DocumentLineage,
 }
 enum ChangedAnswer {
     SaveCopy,
@@ -483,7 +486,7 @@ impl NodeCraftApp {
         {
             // Asked even if the project was edited meanwhile: the save didn't happen either way.
             // What was to open next is dropped then, as after any save the project outran.
-            let changed = Changed { file, save_as: saved_path, then_open: then_open.filter(|_| unchanged) };
+            let changed = Changed { file, save_as: saved_path, then_open: then_open.filter(|_| unchanged), document: self.session.document_lineage() };
             self.files.pending = Some(Pending { stamp: Stamp::capture(self), phase: Phase::Changed(changed) });
             return;
         }
@@ -661,16 +664,20 @@ impl NodeCraftApp {
                 self.file_progress(ctx);
             }
             Phase::Changed(changed) => {
-                if !pending.stamp.matches(self) {
-                    self.notice = self.notices.warning("The project changed while NodeCraft asked how to save it. Nothing was saved; save it again.");
+                let same_session = Arc::ptr_eq(&pending.stamp.session, &self.session.view_identity());
+                if !same_session || !self.session.is_current_document(&changed.document) {
+                    self.notice = self.notices.warning("Another project was opened while NodeCraft asked how to save this one, so nothing was saved.");
                 } else {
-                    let answer = self.changed_question(ctx, &changed);
+                    let edited = pending.stamp.revision != self.session.revision();
+                    let answer = self.changed_question(ctx, &changed, edited);
+                    // The answer is about the project as it is now, edits since the question included.
+                    let stamp = Stamp::capture(self);
                     progressed = answer.is_some();
                     match answer {
                         Some(ChangedAnswer::SaveCopy) => {
-                            self.start_picker(pending.stamp, Purpose::Save { then_open: changed.then_open });
+                            self.start_picker(stamp, Purpose::Save { then_open: changed.then_open });
                         }
-                        Some(ChangedAnswer::SaveAnyway) => self.start_file_save(changed.save_as, changed.then_open, pending.stamp, true),
+                        Some(ChangedAnswer::SaveAnyway) => self.start_file_save(changed.save_as, changed.then_open, stamp, true),
                         Some(ChangedAnswer::Reload) => self.open_selected(changed.file, true),
                         Some(ChangedAnswer::Cancel) => {}
                         None => self.files.pending = Some(Pending { stamp: pending.stamp, phase: Phase::Changed(changed) }),
@@ -714,8 +721,9 @@ impl NodeCraftApp {
         true
     }
     /// What to do about a project file that something else changed. Enter keeps both versions,
-    /// the only answer that loses nothing; Escape leaves everything as it is.
-    fn changed_question(&self, ctx: &egui::Context, changed: &Changed) -> Option<ChangedAnswer> {
+    /// the only answer that loses nothing; Escape leaves everything as it is. `edited` while the
+    /// project has changed since the question was first asked.
+    fn changed_question(&self, ctx: &egui::Context, changed: &Changed, edited: bool) -> Option<ChangedAnswer> {
         let t = *self.theme.tokens();
         let id = egui::Id::new("nodecraft.file_changed");
         let name = file_name(&changed.file);
@@ -732,9 +740,10 @@ impl NodeCraftApp {
                 ))
                 .color(t.text),
             );
+            let since = if edited { ", those made since this question opened included" } else { "" };
             ui.label(
                 egui::RichText::new(format!(
-                    "Save a copy keeps both versions. Save anyway replaces {name} with this window's project. Reload opens {name} and discards this window's unsaved changes."
+                    "Save a copy keeps both versions. Save anyway replaces {name} with this window's project. Reload opens {name} and discards this window's unsaved changes{since}."
                 ))
                 .color(t.text_muted),
             );
