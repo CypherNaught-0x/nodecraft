@@ -103,7 +103,7 @@ pub(super) struct Disk {
     /// The room being read for the open document, with its key from the keychain, which may ask
     /// the person first.
     opening: Option<(DocumentLineage, Receiver<Result<Opened, Error>>)>,
-    /// The last writing of which file goes with a room: the next one waits for it.
+    /// The last reading or writing of what is kept: the next one waits for it.
     writing: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -263,14 +263,20 @@ impl NodeCraftApp {
             let (project, file, relay, keys, wake) = (self.session.document().id(), *file, room.relay.clone(), Arc::clone(&sharing.keys), ctx.clone());
             let lineage = lineage.clone();
             let (to, from) = channel();
-            std::thread::Builder::new()
+            let before = sharing.disk.writing.take();
+            let reading = std::thread::Builder::new()
                 .name("nodecraft-share-resume".into())
                 .spawn(move || {
+                    // A save just made is named by what is kept first: `file` is that one.
+                    if let Some(before) = before {
+                        let _ = before.join();
+                    }
                     // Gone only if the person stopped meanwhile.
                     let _ = to.send(open(&rooms, &*keys, project, file, &relay));
                     wake.request_repaint();
                 })
                 .map_err(|e| Error::new(ErrorKind::Unsupported, format!("can't start live sharing: {e}")))?;
+            sharing.disk.writing = Some(reading);
             sharing.disk.opening = Some((lineage, from));
             return Ok(());
         }
@@ -364,6 +370,11 @@ impl NodeCraftApp {
             // It says so once all it was asked is done, a save kept a moment ago included.
             let _ = live.worker.finish().and_then(|finishing| finishing.wait(deadline));
         } else {
+            // A room still being opened isn't gone back to any more. Its thread may be waiting for the
+            // keychain to ask the person, and what was saved meanwhile needn't.
+            if sharing.disk.opening.take().is_some() {
+                sharing.disk.writing = None;
+            }
             if let Some(last) = sharing.last.as_mut().filter(|last| file.is_some() && last.file != file) {
                 let Some(held) = last.wait_until(deadline) else { return };
                 last.held = held;
@@ -394,8 +405,13 @@ impl Last {
 #[cfg(not(target_arch = "wasm32"))]
 impl Sharing {
     /// Keeps which file the last room goes with up with the session, when it was saved while it
-    /// wasn't shared: that file goes on from what was agreed as the one before it did.
+    /// wasn't shared: that file goes on from what was agreed as the one before it did. While the
+    /// room is being opened with the file before, that one stays: the new one is kept once it is
+    /// shared again, or here if it can't be.
     fn saved_since(&mut self, session: &Session) {
+        if self.disk.opening() {
+            return;
+        }
         let Some(rooms) = self.disk.rooms.clone() else { return };
         let Some(file) = session.saved_file().filter(|_| self.live.is_none() && !session.file_status().dirty) else { return };
         let project = session.document().id();

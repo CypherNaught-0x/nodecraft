@@ -1485,3 +1485,74 @@ fn a_save_between_changes_made_here_is_kept_as_it_was_saved() {
     until(&mut [&mut owner, &mut joiner], |apps| title(apps[0], card) == "After");
     assert_eq!(title(&joiner, card), "After", "what they made of it isn't put back");
 }
+
+/// A keychain that asks the person first, and waits for the answer while `asking` is held.
+struct Asking {
+    keys: Arc<MemoryStore>,
+    asking: Mutex<()>,
+}
+
+impl SecretStore for Asking {
+    fn get(&self, account: &Account) -> Result<Option<Secret>, nodecraft_engine::secrets::SecretError> {
+        let _answered = self.asking.lock().unwrap();
+        self.keys.get(account)
+    }
+    fn set(&self, account: &Account, secret: &Secret) -> Result<(), nodecraft_engine::secrets::SecretError> {
+        self.keys.set(account, secret)
+    }
+    fn delete(&self, account: &Account) -> Result<bool, nodecraft_engine::secrets::SecretError> {
+        self.keys.delete(account)
+    }
+}
+
+/// Going back into the room is asked for while a save is still writing, which ends before the
+/// keychain has given the room's key. The file on disk was then another one than the room was asked
+/// for with, and going back was refused as from another copy. Closing instead keeps the room with
+/// what was saved.
+#[test]
+fn a_save_that_ends_while_the_room_is_being_opened_doesnt_stop_going_back() {
+    let relay = relay();
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryStore::default());
+    let file = dir.path().join("shared.ncraft");
+    let [card, first, second] = [0xe7, 0xe8, 0xe9].map(|n| NodeId::from_bytes([n; 16]));
+    let (mut owner, mut joiner, held) = owner_and_joiner(dir.path(), &keys, &relay, card);
+    let shared = link(&owner);
+    owner.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap(), "background": true})).unwrap();
+    held.write();
+    owner.session.finish_file().unwrap().unwrap();
+    until(&mut [&mut owner], |apps| goes_on(apps[0], dir.path()));
+    drop(owner);
+
+    let ctx = egui::Context::default();
+    let asking = Arc::new(Asking { keys: Arc::clone(&keys), asking: Mutex::default() });
+    let mut opening = |journal: &str, added: NodeId| {
+        let mut owner = stored(dir.path(), journal, &keys, Some(&file));
+        owner.sharing.as_mut().unwrap().keys = asking.clone();
+        let held = Arc::new(Held::default());
+        owner.session.set_save_runner(held.clone());
+        owner.tick_sharing(&ctx);
+        text_note(&mut owner, added);
+        owner.session.dispatch("file.save", &json!({"background": true})).unwrap();
+        owner.session.dispatch("share.resume", &json!({})).unwrap();
+        owner.tick_sharing(&ctx);
+        held.write();
+        assert_eq!(owner.session.poll_file().unwrap().unwrap()["saved"], true);
+        for _ in 0..20 {
+            owner.tick_sharing(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(chip(&owner), "Connecting…");
+        owner
+    };
+    let unanswered = asking.asking.lock().unwrap();
+    let mut owner = opening("second", first);
+    owner.close_sharing();
+    assert!(goes_on(&owner, dir.path()), "what was saved is kept with the room at the close");
+    drop(owner);
+    let mut owner = opening("third", second);
+    drop(unanswered);
+    until(&mut [&mut owner, &mut joiner], |apps| chip(apps[0]) == "Live" && holds(apps[1], first) && holds(apps[1], second));
+    assert_eq!(link(&owner), shared);
+    until(&mut [&mut owner], |apps| goes_on(apps[0], dir.path()));
+}
