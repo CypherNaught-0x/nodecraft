@@ -98,18 +98,33 @@ impl NodeCraftApp {
 /// A badge's text, kept at a readable size on screen however far out the canvas is zoomed. Where
 /// that would take more than half the card's width, the run status needs the room and `short`
 /// says it instead.
-fn label(painter: &egui::Painter, view: &CanvasView, card: Rect, text: &str, short: &str, t: &Tokens) -> Arc<egui::Galley> {
-    let size = crate::card::overview::text_size(t.label_size, view.zoom, t);
-    let lay = |text: &str| painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), t.card_fill);
+fn label(painter: &egui::Painter, view: &CanvasView, card: Rect, (text, short): (&str, &str), t: &Tokens) -> Arc<egui::Galley> {
+    let font = crate::card::overview::text_size(t.label_size, view.zoom, t);
+    let lay = |text: &str| painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(font), t.card_fill);
     let full = lay(text);
-    if size > t.label_size && full.size().x > card.width() * 0.5 { lay(short) } else { full }
+    if font > t.label_size && full.size().x > card.width() * 0.5 { lay(short) } else { full }
+}
+
+/// What the badges say, and the short form each has.
+const STALE: (&str, &str) = ("Stale ↻", "↻");
+const UNCHECKED: (&str, &str) = ("Can't check", "?");
+
+/// The size of the badge around `text`.
+fn size(text: &egui::Galley, t: &Tokens) -> Vec2 {
+    text.size() + Vec2::new(t.control_gap * 2.0, t.control_gap)
+}
+
+/// How wide the badge a card shows is, whichever form it takes: the run status beside it ends
+/// before it. `unchecked`: the "can't check" badge rather than the stale one.
+pub(super) fn width(painter: &egui::Painter, view: &CanvasView, card: Rect, unchecked: bool, t: &Tokens) -> f32 {
+    size(&label(painter, view, card, if unchecked { UNCHECKED } else { STALE }, t), t).x
 }
 
 /// Paints the badge under a stale card's bottom-right corner, in world space like the run
 /// status opposite it. Returns whether it was clicked.
 pub(super) fn badge(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasView, viewport: Rect, card: Rect, id: NodeId, t: &Tokens) -> bool {
-    let galley = label(painter, view, card, "Stale ↻", "↻", t);
-    let size = galley.size() + Vec2::new(t.control_gap * 2.0, t.control_gap);
+    let galley = label(painter, view, card, STALE, t);
+    let size = size(&galley, t);
     let rect = Rect::from_min_size(card.right_bottom() + Vec2::new(-size.x, t.control_gap), size);
     let response = ui.interact(
         crate::theme::badge_hit(view.rect_to_screen(viewport.min, rect), t.min_target, view.rect_to_screen(viewport.min, card).bottom()),
@@ -132,8 +147,8 @@ pub(super) fn badge(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasView, v
 /// input and why. It offers no refresh: a run would hit the same failure.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn unchecked_badge(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasView, viewport: Rect, card: Rect, id: NodeId, hover: &str, t: &Tokens) {
-    let galley = label(painter, view, card, "Can't check", "?", t);
-    let size = galley.size() + Vec2::new(t.control_gap * 2.0, t.control_gap);
+    let galley = label(painter, view, card, UNCHECKED, t);
+    let size = size(&galley, t);
     let rect = Rect::from_min_size(card.right_bottom() + Vec2::new(-size.x, t.control_gap), size);
     painter.rect_filled(rect, size.y / 2.0, t.danger);
     painter.galley(rect.center() - galley.size() / 2.0, galley, t.card_fill);

@@ -2186,6 +2186,14 @@ impl NodeCraftApp {
                         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &name));
                         response.on_hover_text(name);
                     }
+                    // A card being refreshed keeps its stale result until the run records, but
+                    // offers no second refresh meanwhile.
+                    let running = self.runs.as_ref().is_some_and(|runs| runs.is_running(self.canvas, node.id));
+                    // A mask whose image drifted shows that instead of the stale badge: refreshing
+                    // it would paint the old strokes onto the new image.
+                    let drift = self.mask_badges.as_ref().and_then(|badges| badges.masks.get(&node.id).copied());
+                    let unchecked = self.stale_badges.as_ref().and_then(|badges| badges.unchecked.as_ref()).filter(|(id, _)| *id == node.id);
+                    let stale = !running && self.stale_badges.as_ref().is_some_and(|badges| badges.nodes.contains(&node.id));
                     if let Some(runs) = &self.runs
                         && let Some(status) = queue_panel::card_status(runs, self.canvas, node.id, t)
                     {
@@ -2199,9 +2207,15 @@ impl NodeCraftApp {
                             pos.x += icon.width() + t.control_gap;
                         }
                         // Kept readable zoomed out, it no longer fits beside its neighbours: it
-                        // stays under its own card, clear of a stale badge in the other corner.
-                        let badged = self.stale_badges.as_ref().is_some_and(|badges| badges.nodes.contains(&node.id));
-                        let room = r.rect.right() - pos.x - if badged { size * 2.0 } else { 0.0 };
+                        // stays under its own card, clear of the badge in the other corner.
+                        let badge = match drift {
+                            Some(drift) => mask_badges::width(&tag_painter, drift, t) + t.control_gap,
+                            None if unchecked.is_some() || stale => {
+                                stale_badges::width(&tag_painter, &self.view, r.rect, unchecked.is_some(), t) + t.control_gap
+                            }
+                            None => 0.0,
+                        };
+                        let room = r.rect.right() - pos.x - badge;
                         let room = if size > t.label_size { room } else { f32::INFINITY };
                         let galley = card::overview::one_line(&tag_painter, &label, size, room, color);
                         let text = Rect::from_min_size(pos, galley.size());
@@ -2230,22 +2244,13 @@ impl NodeCraftApp {
                             stop = Some(node.id);
                         }
                     }
-                    // A card being refreshed keeps its stale result until the run records, but
-                    // offers no second refresh meanwhile.
-                    let running = self.runs.as_ref().is_some_and(|runs| runs.is_running(self.canvas, node.id));
-                    // A mask whose image drifted shows that instead: refreshing it would paint the
-                    // old strokes onto the new image.
-                    if let Some(drift) = self.mask_badges.as_ref().and_then(|badges| badges.masks.get(&node.id).copied()) {
+                    if let Some(drift) = drift {
                         if mask_badges::badge(ui, &tag_painter, &self.view, viewport, r.rect, node.id, drift, t) && !canvas_blocks {
                             mask_request = Some(node.id);
                         }
-                    } else if let Some((_, hover)) = self.stale_badges.as_ref().and_then(|badges| badges.unchecked.as_ref()).filter(|(id, _)| *id == node.id) {
+                    } else if let Some((_, hover)) = unchecked {
                         stale_badges::unchecked_badge(ui, &tag_painter, &self.view, viewport, r.rect, node.id, hover, t);
-                    } else if !running
-                        && self.stale_badges.as_ref().is_some_and(|badges| badges.nodes.contains(&node.id))
-                        && stale_badges::badge(ui, &tag_painter, &self.view, viewport, r.rect, node.id, t)
-                        && !canvas_blocks
-                    {
+                    } else if stale && stale_badges::badge(ui, &tag_painter, &self.view, viewport, r.rect, node.id, t) && !canvas_blocks {
                         refresh = Some(node.id);
                     }
                     if self.tag_filter.active() {

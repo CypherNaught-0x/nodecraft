@@ -7,6 +7,13 @@ use egui_kittest::Harness;
 /// The text painted inside a card, as `(text, screen rect, font size on screen)`.
 fn painted(h: &Harness<'static, NodeCraftApp>, id: NodeId) -> Vec<(String, Rect)> {
     let card = on_screen(h, id);
+    let mut out = texts(h);
+    out.retain(|(_, rect)| card.expand(0.5).contains_rect(*rect));
+    out
+}
+
+/// Every text painted, with where it is on screen.
+pub(super) fn texts(h: &Harness<'static, NodeCraftApp>) -> Vec<(String, Rect)> {
     fn walk(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
         match shape {
             egui::Shape::Text(text) => out.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
@@ -16,7 +23,6 @@ fn painted(h: &Harness<'static, NodeCraftApp>, id: NodeId) -> Vec<(String, Rect)
     }
     let mut out = Vec::new();
     h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut out));
-    out.retain(|(_, rect)| card.expand(0.5).contains_rect(*rect));
     out
 }
 
@@ -30,15 +36,15 @@ fn says(h: &Harness<'static, NodeCraftApp>, id: NodeId, text: &str) -> bool {
 }
 
 #[test]
-fn a_zoomed_out_card_says_its_kind_and_whether_it_has_run() {
+fn a_zoomed_out_card_says_its_kind_and_whether_it_has_a_result() {
     let mut h = chain_harness();
     for zoom in [0.54, 0.4, 0.3] {
         h.state_mut().view.zoom = zoom;
         h.run();
         assert!(says(&h, chain_id(1), "Text"), "a source says its kind at {zoom}: {:?}", painted(&h, chain_id(1)));
-        assert!(!says(&h, chain_id(1), card::overview::NOT_RUN), "a source has nothing to run");
+        assert!(!says(&h, chain_id(1), "No result yet"), "a source has nothing to run");
         assert!(says(&h, chain_id(2), "Relay"), "an action says its kind at {zoom}");
-        assert!(says(&h, chain_id(2), card::overview::NOT_RUN), "and that it hasn't run at {zoom}: {:?}", painted(&h, chain_id(2)));
+        assert!(says(&h, chain_id(2), "No result yet"), "and that it has no result at {zoom}: {:?}", painted(&h, chain_id(2)));
         for (text, rect) in painted(&h, chain_id(2)) {
             assert!(rect.height() >= 8.0, "{text} stays readable at {zoom}: {rect:?}");
         }

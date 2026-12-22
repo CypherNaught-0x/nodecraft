@@ -758,6 +758,43 @@ fn shoot(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
     }
 }
 
+/// Zoomed out, the reason a card failed ends before the badge in its other corner, whichever form
+/// the badge takes.
+#[test]
+fn a_failure_ends_before_the_badge_beside_it() {
+    let provider = stubborn();
+    provider.go.store(true, Ordering::SeqCst);
+    let made = provider.clone();
+    let mut h = scene(Box::new(move |_, _| Ok(Arc::new(made.clone()))));
+    generated(&mut h);
+    h.state_mut().session.dispatch("node.param_set", &json!({"canvas": C, "id": N, "name": "prompt", "value": Value::Text("A blue square".into())})).unwrap();
+    provider.fails.store(true, Ordering::SeqCst);
+    h.state_mut().request_runs(vec![N], super::generate::RunKind::Generate).unwrap();
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
+    for forms in [["Stale ↻", "↻"], ["Can't check", "?"]] {
+        for zoom in [0.3, 0.35, 0.4, 0.45, 0.5, 0.54] {
+            h.state_mut().view.zoom = zoom;
+            h.run();
+            if forms[0] == "Can't check" {
+                let badges = h.state_mut().stale_badges.as_mut().unwrap();
+                badges.nodes.clear();
+                badges.unchecked = Some((N, "It can't be checked".into()));
+                h.run();
+            }
+            let texts = super::overview_tests::texts(&h);
+            let badge =
+                texts.iter().find(|(text, _)| forms.contains(&text.as_str())).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("no badge at {zoom}: {texts:?}"));
+            // The status is the other text on the badge's line.
+            let status = texts.iter().find(|(text, rect)| text.starts_with('R') && rect.y_range().intersects(badge.y_range())).map(|(_, rect)| *rect);
+            let status = status.unwrap_or_else(|| panic!("no status at {zoom}: {texts:?}"));
+            assert!(status.right() <= badge.left(), "the reason runs under {forms:?} at {zoom}: {status:?} {badge:?}");
+        }
+    }
+    shoot(&mut h, "failed-and-stale-zoomed-out.png");
+}
+
 #[test]
 fn a_running_card_has_a_button_that_stops_it() {
     let mut slow = MockModel::new(MockOutput::Image);

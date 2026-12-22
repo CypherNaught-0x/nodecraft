@@ -308,7 +308,8 @@ any zoom. See [the decision](decisions/2026-12-18-card-controls-editing-zoom.md)
 - Card text is laid out at whole-point sizes so continuous zooming doesn't rasterise a new glyph
   size every frame. Below 55% zoom a card shows its title and, instead of its controls, an overview:
   a thumbnail of its image, or else its kind and whether it has a result (`card::overview`).
-  Titles, the overview's words, the run status and the stale badge stay at least 9 screen points
+  Titles, the overview's words, the run status and the stale badge (which the status ends before)
+  stay at least 9 screen points
   even at 15%; body controls appear only at readable scale. A line that no longer fits is left out,
   down to a bar in the colour of what the card makes.
 - Cards outside the viewport are not painted.

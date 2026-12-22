@@ -8,7 +8,7 @@ ends up there, which made the view meant for finding your way around the least i
 
 - a thumbnail of the card's image (the first one, for a gallery), or else
 - the card's kind, under a bar in the colour of what it makes, and whether it has a result
-  ("Has a result", "Not run yet") when it is one that runs.
+  ("Has a result", "No result yet") when it is one that runs.
 
 Its words, like the title, keep 9 screen points at any zoom, and so do the run status and stale
 badge under the card. What no longer fits is left out rather than shrunk or spilled over a
