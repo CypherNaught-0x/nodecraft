@@ -121,9 +121,9 @@ returns the same verified `RenderedVideo` as a render. It shares the single rend
 - **Sound.** Only the first AAC, Opus, Vorbis, MP3 or FLAC stream of a clip is used, resampled to
   48 kHz stereo. It keeps its place against the picture: a sound that starts late, or stops for a
   while, is silent there however long that lasts. FFmpeg holds the silence it fills in in memory,
-  so a clip longer than a minute is filled a minute at a time, cut where its samples meet. A clip
-  with no usable audio, or a muted one, contributes silence, so the output always has an Opus track.
-  Transitions use `acrossfade`.
+  so a clip longer than two minutes is filled two minutes at a time, cut where its samples meet. A
+  clip with no usable audio, a muted one, or a cut with no sound in it contributes silence, so the
+  output always has an Opus track. Transitions use `acrossfade`.
 - **Capabilities.** On top of what opening the service checks, compose needs the `xfade`,
   `acrossfade`, `tpad` and `anullsrc` filters, the `libopus` encoder, and a decoder for each audio
   codec in use. It fails as Unsupported without them.

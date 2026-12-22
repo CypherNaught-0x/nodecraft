@@ -66,6 +66,7 @@ mod tests {
             preview: None,
             made: None,
             detail: None,
+            timing: Default::default(),
         }
     }
 

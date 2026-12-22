@@ -1,0 +1,42 @@
+name: Dependencies
+
+# Security advisories, licences and sources of everything in Cargo.lock, checked with cargo-deny
+# against deny.toml: when a change touches the lockfile or a manifest, and every day, because a new
+# advisory arrives without any change here. A failure means an advisory needs an update or a
+# reasoned entry in deny.toml.
+
+on:
+  pull_request:
+    paths: ['**/Cargo.toml', Cargo.lock, deny.toml, .github/workflows/dependencies.yml]
+  push:
+    branches: [main]
+    paths: ['**/Cargo.toml', Cargo.lock, deny.toml, .github/workflows/dependencies.yml]
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependencies-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  deny:
+    name: advisories, licences and sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_DENY_VERSION: 0.20.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: cargo-deny
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version "$CARGO_DENY_VERSION"
+      - name: cargo deny check
+        run: cargo deny --locked check --hide-inclusion-graph

@@ -1,9 +1,9 @@
 //! A template's `limits.concurrency` (#174): the most requests the host sends one plugin
 //! provider at once.
 //!
-//! The scheduler caps how many of one run's jobs a plugin provider holds (the routing binding
-//! carries the template's limit as its lane's cap), but runs don't share a scheduler, and jobs
-//! followed again after a restart run outside one. A [`RequestGate`] is shared by everything that
+//! The scheduler caps how many jobs a plugin provider holds over every run (the routing binding
+//! carries the template's limit as its lane's cap), but jobs followed again after a restart run
+//! outside it. A [`RequestGate`] is shared by everything that
 //! sends to one plugin provider, so its requests stay within the limit however many runs and
 //! restored jobs use it. A request waits for a slot before anything about it is decided, so a
 //! wait that is given up sends nothing and bills nothing.

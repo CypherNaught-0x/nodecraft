@@ -67,11 +67,12 @@ fn text_lato_has_is_laid_out_as_one_run_wherever_it_is_drawn() {
         for tracking in [0.0, 0.13] {
             let laid = lay_out(&set(text, tracking), &Fonts::default()).unwrap();
             // The line shaped whole, as text was before any other font could join in.
-            let data = ShaperData::new(&lato);
+            let font = for_shaper(&lato).unwrap();
+            let data = ShaperData::new(&font);
             let mut buffer = UnicodeBuffer::new();
             buffer.push_str(text);
             buffer.guess_segment_properties();
-            let shaped = data.shaper(&lato).build().shape(buffer, harfrust::ShapeOptions::new());
+            let shaped = data.shaper(&font).build().shape(buffer, harfrust::ShapeOptions::new());
             let px = 40.0 / f64::from(lato.metrics(Size::new(40.0), LocationRef::default()).units_per_em);
             let (mut pen, mut expected) = (0.0, Vec::new());
             for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
@@ -117,6 +118,39 @@ fn a_font_found_for_what_lato_lacks_draws_only_that() {
     // A font that maps a character to an empty glyph, as colour emoji fonts do, doesn't have it.
     let empty = only("Empty", lato_for(&[('\u{1f600}', ' ')]));
     assert_eq!(super::report("\u{1f600}", BUILTIN_FONT, &empty).unwrap().missing, ["\u{1f600}"]);
+}
+
+/// `fonts` as one collection file, which computers keep many of their fonts in.
+fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"ttcf\0\x01\0\0".to_vec();
+    out.extend((fonts.len() as u32).to_be_bytes());
+    let mut at = (12 + 4 * fonts.len()) as u32;
+    let mut bodies = Vec::new();
+    for font in fonts {
+        out.extend(at.to_be_bytes());
+        // Tables are found from the start of the file, not of their font.
+        let mut font = font.clone();
+        for table in 0..usize::from(u16::from_be_bytes([font[4], font[5]])) {
+            let offset = 12 + 16 * table + 8;
+            let from = u32::from_be_bytes(font[offset..offset + 4].try_into().unwrap());
+            font[offset..offset + 4].copy_from_slice(&(from + at).to_be_bytes());
+        }
+        font.resize(font.len().next_multiple_of(4), 0);
+        at += font.len() as u32;
+        bodies.extend(font);
+    }
+    out.extend(bodies);
+    out
+}
+
+/// The shaper is handed the same font of a collection as everything else reads.
+#[test]
+fn a_font_from_a_collection_is_shaped_as_itself() {
+    let file = collection(&[lato_for(&[('\u{5d0}', 'C')]), lato_for(&[('\u{3053}', 'A'), ('\u{3093}', 'B')])]);
+    let found = |index| Fonts::default().with_fallback(Some(Arc::new(Only(FallbackFont { name: "Kana".into(), data: file.clone().into(), index }))));
+    assert_eq!(read("x\u{3053}\u{3093}x", &found(1), "ABCx"), ["xABx"]);
+    assert_eq!(read("\u{5d0}", &found(0), "ABCx"), ["C"]);
+    assert_eq!(report("\u{3053}", BUILTIN_FONT, &found(0)).unwrap().missing, ["\u{3053}"]);
 }
 
 #[test]

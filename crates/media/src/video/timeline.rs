@@ -792,8 +792,9 @@ fn thousandths(v: u32) -> String {
 }
 /// Seconds of a clip's sound whose silences are filled in one go. `aresample` holds the silence it
 /// makes in memory, and drops the rest of the sound when that passes FFmpeg's allocation limit, so
-/// a longer sound is filled a piece at a time. A piece of silence takes 23 MB.
-const PIECE_SECONDS: u64 = 60;
+/// a longer sound is filled a piece at a time. Every piece reads the whole sound, so more of them
+/// take longer; a piece of silence takes 46 MB, and still fits when the buffer doubles to grow.
+const PIECE_SECONDS: u64 = 120;
 /// Reads `media_us` of input `k`'s sound from `stream` at 48 kHz stereo, keeping it where it was
 /// against the picture: where it starts late, or stops for a while, there is silence.
 fn aligned(g: &mut String, k: usize, stream: u32, media_us: u64) -> Result<()> {
@@ -826,17 +827,19 @@ fn aligned(g: &mut String, k: usize, stream: u32, media_us: u64) -> Result<()> {
 }
 /// Makes a sound last exactly `us`, with silence after it or its end cut off. The silence is
 /// bounded in itself: `apad` without an end now and then outran the `atrim` after it, and FFmpeg
-/// then encoded silence until it was stopped.
+/// then encoded silence until it was stopped. A sound with nothing in it, such as a cut from before
+/// its first sample, gets its silence without timestamps, and `concat` fails on those: so the
+/// samples, which follow each other without a gap here, are counted from 0. `concat` also hands
+/// sound back in microseconds, so the count is given its unit first.
 fn lasting(us: u64) -> String {
     let t = seconds(us);
-    format!("apad=whole_dur={t},atrim=duration={t}")
+    format!("apad=whole_dur={t},asettb=1/48000,asetpts=N,atrim=duration={t}")
 }
 /// Input `k`'s sound from `stream`, resampled, at its speed, cut to the clip's frames and faded, unlabelled.
 fn sound(g: &mut String, k: usize, stream: u32, span: &Span, frame: Frame) -> Result<()> {
     let shown = shown_us(span.length_us(), frame.fps);
     aligned(g, k, stream, span.media_us())?;
-    write!(g, "{},{},asetpts=PTS-STARTPTS,volume={}.{:03}", tempo(span.speed), lasting(shown), span.volume / 1000, span.volume % 1000)
-        .map_err(|_| VideoError::Limit)?;
+    write!(g, "{},{},volume={}.{:03}", tempo(span.speed), lasting(shown), span.volume / 1000, span.volume % 1000).map_err(|_| VideoError::Limit)?;
     if span.fade_in_us > 0 {
         write!(g, ",afade=t=in:st=0:d={}", seconds(span.fade_in_us)).map_err(|_| VideoError::Limit)?;
     }

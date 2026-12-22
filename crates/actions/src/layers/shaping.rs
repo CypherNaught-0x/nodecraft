@@ -10,6 +10,7 @@
 //!
 //! A variable font found this way is drawn at its regular weight ([`regular`]): some, like Noto
 //! Sans CJK, start at Thin. The font a text names is drawn as its file declares it.
+use super::bad;
 use super::fonts::{FallbackFont, Fonts};
 use crate::image::ImageError;
 use harfrust::{Direction, Script, ShaperData, ShaperInstance, UnicodeBuffer, script};
@@ -297,12 +298,20 @@ fn composes(cluster: &str) -> bool {
     }
 }
 
+/// `font` as the shaper takes it: `harfrust` is built on another version of the font crate than
+/// `skrifa`, whose `FontRef` is a type of its own. Both read the same bytes, and the same font of
+/// a collection.
+fn for_shaper<'a>(font: &FontRef<'a>) -> Result<harfrust::FontRef<'a>, ImageError> {
+    harfrust::FontRef::from_index(font.data().as_bytes(), font.ttc_index().unwrap_or(0)).map_err(|_| bad("font: its tables can't be read"))
+}
+
 fn shapes(font: &FontRef<'_>, cluster: &str) -> bool {
-    let data = ShaperData::new(font);
+    let Ok(font) = for_shaper(font) else { return false };
+    let data = ShaperData::new(&font);
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(cluster);
     buffer.guess_segment_properties();
-    let shaped = data.shaper(font).build().shape(buffer, harfrust::ShapeOptions::new());
+    let shaped = data.shaper(&font).build().shape(buffer, harfrust::ShapeOptions::new());
     !shaped.is_empty() && shaped.glyph_infos().iter().all(|info| info.glyph_id != 0)
 }
 
@@ -392,15 +401,18 @@ pub(super) fn lay_out<'f>(setting: &Setting<'_>, fonts: &Fonts<'f>) -> Result<La
     }
     let size = Size::new(setting.size as f32);
     let metrics: Vec<_> = faces.iter().map(|face| face.as_ref().map(|face| face.font.metrics(size, &face.at))).collect();
-    let data: Vec<_> = faces.iter().zip(&used).map(|(face, used)| face.as_ref().filter(|_| *used).map(|face| ShaperData::new(&face.font))).collect();
-    let instances: Vec<_> =
-        faces.iter().map(|face| face.as_ref().map(|face| ShaperInstance::from_coords(&face.font, face.at.coords().iter().copied()))).collect();
-    let shapers: Vec<_> = faces
+    // What the shaper needs of each font that is used. A used font it can't read is an error, not
+    // text left out.
+    let shaped: Vec<_> = faces
         .iter()
-        .zip(&data)
-        .zip(&instances)
-        .map(|((face, data), instance)| face.as_ref().zip(data.as_ref()).map(|(face, data)| data.shaper(&face.font).instance(instance.as_ref()).build()))
+        .zip(&used)
+        .map(|(face, used)| face.as_ref().filter(|_| *used).map(|face| Ok((for_shaper(&face.font)?, face.at.coords()))).transpose())
+        .collect::<Result<_, ImageError>>()?;
+    let data: Vec<_> = shaped
+        .iter()
+        .map(|face| face.as_ref().map(|(font, at)| (font, ShaperData::new(font), ShaperInstance::from_coords(font, at.iter().copied()))))
         .collect();
+    let shapers: Vec<_> = data.iter().map(|face| face.as_ref().map(|(font, data, instance)| data.shaper(font).instance(Some(instance)).build())).collect();
 
     // The named font sets the lines' height; another that reaches further makes room for itself.
     let (mut ascent, mut natural) = (0.0, 0.0);
@@ -459,8 +471,8 @@ pub(super) fn lay_out<'f>(setting: &Setting<'_>, fonts: &Fonts<'f>) -> Result<La
         out.push(Line { glyphs, width });
     }
     drop(shapers);
-    drop(instances);
     drop(data);
+    drop(shaped);
     drop(faces);
     Ok(Laid { lines: out, ascent, line_height: natural * setting.line_spacing, chosen })
 }

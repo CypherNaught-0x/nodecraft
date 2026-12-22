@@ -2,8 +2,11 @@
 
 ## Prerequisites
 
-- Rust stable ≥ 1.97.1 (`rustup toolchain install stable`) with `rustfmt`, `clippy` and the wasm
-  target: `rustup target add wasm32-unknown-unknown`.
+- [rustup](https://rustup.rs). [`rust-toolchain.toml`](../rust-toolchain.toml) names the Rust
+  version, `rustfmt`, `clippy` and the wasm target, and rustup installs them the first time you run
+  `cargo` here. For an editor, add `rustup component add rust-src rust-analyzer`. CI and releases use
+  the same file, so a new Rust release can't turn a green tree red. To move to one, change the
+  version there and `rust-version` in `Cargo.toml` together, and fix what clippy finds in that change.
 - Linux: the usual eframe/wgpu system libraries (X11/Wayland, xkbcommon, Vulkan or GL drivers).
 - Optional: [cargo-nextest](https://nexte.st) for faster test runs (`.config/nextest.toml`).
 
@@ -131,12 +134,21 @@ which the Linux leg also runs, since `cargo xtask layers` does not include it on
 test files disappear. The reasons, including why this is a job and not `paths-ignore`, are in
 [the decision record](decisions/2026-10-18-rust-ci-skips-prose-only-changes.md).
 
-**Until `rust scope` and `docs gate` are added to the branch ruleset's required status checks, a
-docs-only pull request can merge with nothing required having checked its contents.** [#425](https://github.com/CypherNaught-0x/NodeCraft/issues/425)
-tracks that edit, and it has to happen **after** this workflow reaches `main`: ruleset strict mode
-means a required context that a branch's workflow never publishes leaves that pull request Pending
-forever, so adding the contexts first would freeze every open pull request. Land the workflow, let the
-open pull requests pick it up, then add the two contexts. The four there now keep their exact names.
+All six checks, the three legs, `claim bot tests`, `rust scope` and `docs gate`, are required on
+`main`. The ruleset names them exactly as the workflow does, so renaming a job freezes every open
+pull request until the ruleset follows. Pushes to `main` each get their own run, however close
+together they land.
+
+Other workflows cover what the legs leave out:
+
+- **Nightly** runs `panic_hunt`, the GPU parity tests on a software Vulkan driver, and the web
+  package with its size limit. Run it by hand on a branch that touches any of them.
+- **Dependencies** checks `Cargo.lock` against `deny.toml` with
+  [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (advisories, licences, sources), when a
+  manifest or the lockfile changes and once a day. Locally: `cargo deny check`. An advisory needs an
+  update, or an entry in `deny.toml` that says why it doesn't apply.
+- **Packaging lint** checks the scripts in `packaging/`.
+- **Performance** collects the [performance workloads](performance.md) once a week.
 
 ## Text and this computer's fonts
 

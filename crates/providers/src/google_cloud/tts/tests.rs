@@ -219,6 +219,7 @@ fn errors_map_to_shared_kinds_and_only_canonical_refusals_clear_the_charge() {
         assert_eq!(error.kind, kind, "HTTP {status} {shown}");
         assert!(error.message.contains(&format!("HTTP {status}")), "{}", error.message);
         assert_eq!(scope.finish_error().is_some(), refusal, "HTTP {status} {shown}: refusal evidence");
+        assert_eq!(error.message.ends_with("; it may have been billed"), !refusal, "{}", error.message);
     }
     let t = Transport::new(vec![
         granted(TOKEN),

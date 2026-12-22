@@ -114,6 +114,7 @@ fn job(canvas: CanvasId, node: NodeId, n: u64, state: JobState, sent: bool) -> J
         preview: None,
         made: None,
         detail: None,
+        timing: Default::default(),
     }
 }
 

@@ -21,7 +21,7 @@ nodecraft-plugin-store = { workspace = true }
 nodecraft-nodes = { workspace = true }
 nodecraft-comfy = { workspace = true }
 # Adapters the catalog names (#409); the host builds them in `provider_setup`.
-nodecraft-providers = { workspace = true, features = ["openai-audio", "openai-images", "replicate", "runway", "seedream", "bfl", "gemini-images", "gemini-llm", "huggingface", "gemini-video", "google-veo", "google-tts", "google-gemini-images", "google-gemini-llm", "seedance", "fal", "tripo", "meshy", "higgsfield", "kling", "elevenlabs", "deepgram", "stability", "magnific", "comfy-cloud"] }
+nodecraft-providers = { workspace = true, features = ["all-adapters"] }
 nodecraft-gpu = { workspace = true }
 nodecraft-format = { workspace = true }
 craft-settings = { workspace = true }
@@ -60,7 +60,7 @@ nodecraft-media = { workspace = true, features = ["video"] }
 # Safe, pinned descriptor-relative filesystem calls for folder-authorized exports (#98).
 # rustix is audited and hides platform unsafe; NodeCraft code contains no unsafe.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.5", features = ["fs", "std"] }
+rustix = { version = "=1.1.6", features = ["fs", "std"] }
 
 [dev-dependencies]
 # Guard against allocations proportional to input-derived nested Timeline results.
@@ -68,7 +68,7 @@ allocation-counter = "=0.8.1"
 nodecraft-media = { workspace = true, features = ["fixtures"] }
 nodecraft-provider-testkit = { workspace = true }
 # Exercise the real image adapter through the runner, not only a policy fixture.
-nodecraft-providers = { workspace = true, features = ["openai-audio", "openai-images", "replicate", "runway", "seedream", "bfl", "gemini-images", "gemini-llm", "huggingface", "gemini-video", "google-veo", "google-tts", "google-gemini-images", "google-gemini-llm", "seedance", "fal", "tripo", "meshy", "higgsfield", "kling", "elevenlabs", "deepgram", "stability", "magnific", "comfy-cloud"] }
+nodecraft-providers = { workspace = true, features = ["all-adapters"] }
 nodecraft-format = { workspace = true, features = ["validation-metrics"] }
 tempfile = { workspace = true }
 # Read back what an edit sends base64-encoded (#1060); the version providers pins.
