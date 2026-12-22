@@ -21,8 +21,8 @@ use super::plan::{authorize, plan_cancel, plan_poll, plan_submit, read_poll, rea
 use super::template::Template;
 use crate::secrets::Secret;
 use crate::{
-    BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission,
-    SubmitContext,
+    BoxFuture, Completed, ErrorKind, Http, HttpMethod, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob,
+    Submission, SubmitContext,
 };
 
 /// The most bytes one output download may hold. A plugin's service is the publisher's, so this
@@ -257,7 +257,8 @@ impl Broker {
         }
     }
 
-    async fn progress(&self, handle: &JobHandle) -> Result<JobProgress, ProviderError> {
+    /// What the service says of the job, its output links not fetched.
+    async fn status(&self, handle: &JobHandle) -> Result<JobProgress, ProviderError> {
         if self.leaks(&handle.remote_id) {
             return Err(malformed("the job's id carries the credential"));
         }
@@ -265,9 +266,12 @@ impl Broker {
         if !reply.is_success() {
             return Err(still_billed(self.status_error(&reply)));
         }
-        match read_poll(&self.template, &reply.body, self.key()).map_err(|e| self.scrub(e))? {
+        read_poll(&self.template, &reply.body, self.key()).map_err(|e| self.scrub(e))
+    }
+
+    async fn progress(&self, handle: &JobHandle) -> Result<JobProgress, ProviderError> {
+        match self.status(handle).await? {
             JobProgress::Done(done) => {
-                drop(reply);
                 // The job is billed: a download that may work next time (the next poll may hand
                 // out a fresh link) is retried; one whose output is wrong is not.
                 self.fetch(done).await.map(JobProgress::Done).map_err(|e| {
@@ -389,6 +393,16 @@ impl Provider for Broker {
             let Some(request) = plan_cancel(&self.template, handle)? else {
                 return Err(unsupported("this plugin provider can't cancel a job; it runs to the end and is billed"));
             };
+            // Deleting a job that has finished may delete its result with it.
+            if request.method == HttpMethod::Delete {
+                match self.status(handle).await {
+                    Ok(JobProgress::Done(_)) => return Err(unsupported("the job has already finished and is billed; cancelling it could delete its result")),
+                    Ok(JobProgress::Failed(_)) => return Ok(()),
+                    Err(error) if error.kind == ErrorKind::NotFound => return Ok(()),
+                    Ok(_) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             let reply = self.api(request).await.map_err(still_billed)?;
             if !reply.is_success() {
                 return Err(still_billed(self.status_error(&reply)));

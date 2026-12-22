@@ -254,6 +254,20 @@ fn cancel_goes_to_the_api_origin_or_says_it_cannot() {
     assert!(http.requests().is_empty());
 }
 
+/// A service whose cancel deletes the job may delete what it made with it.
+#[test]
+fn a_deleting_cancel_leaves_a_finished_job_alone() {
+    let deleting = || decode(&with("/cancel/method", json!("DELETE"))).unwrap();
+    let http = Transport::new(vec![reply(200, json!({"status": "succeeded", "output": {"images": [PNG_LINK]}}))]);
+    let error = block_on(broker(deleting(), http.clone()).cancel(&handle())).unwrap_err();
+    assert!(error.message.contains("already finished"), "{}", error.message);
+    assert!(http.requests().iter().all(|r| r.method == HttpMethod::Get), "nothing is deleted");
+
+    let http = Transport::new(vec![reply(200, json!({"status": "running"})), reply(200, json!({}))]);
+    block_on(broker(deleting(), http.clone()).cancel(&handle())).unwrap();
+    assert_eq!(http.requests().iter().map(|r| r.method).collect::<Vec<_>>(), [HttpMethod::Get, HttpMethod::Delete]);
+}
+
 #[test]
 fn only_public_unicast_addresses_are_reachable() {
     let public = ["93.184.215.14", "1.1.1.1", "2606:4700:4700::1111", "2002:5db8:d70e::1", "::ffff:93.184.215.14", "64:ff9b::5db8:d70e"];
