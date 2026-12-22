@@ -13,7 +13,10 @@ enum Action {
     Cancel(nodecraft_engine::run_jobs::JobKey),
     /// Every job that hasn't ended.
     CancelAll,
+    Show(CanvasId, NodeId),
     Retry(NodeId),
+    /// A failed card and the cards that were waiting for it.
+    Continue(Vec<NodeId>),
     Clear,
     /// A held result's command (`run.held_retry`, …) and its id.
     Held(&'static str, u64),
@@ -54,10 +57,11 @@ impl NodeCraftApp {
                 return;
             }
             cancel_all(ui, &jobs, t, &mut action);
+            let left = self.session.document().canvases().get(&self.canvas).and_then(|canvas| runs.left_waiting(canvas));
             egui::ScrollArea::vertical().max_height(t.minimap_height * 2.0).show(ui, |ui| {
                 egui::Grid::new("queue_rows").num_columns(5).spacing([t.control_gap * 2.0, t.control_gap]).striped(true).show(ui, |ui| {
                     for view in &jobs {
-                        self.queue_row(ui, view, t, &mut action);
+                        self.queue_row(ui, view, left.as_ref(), t, &mut action);
                         ui.end_row();
                     }
                 });
@@ -70,6 +74,11 @@ impl NodeCraftApp {
         let result = match action {
             Some(Action::Cancel(key)) => self.runs.as_mut().map_or(Ok(()), |runs| runs.cancel(key)),
             Some(Action::CancelAll) => self.session.dispatch("run.cancel_all", &serde_json::json!({"accept_loss": true})).map(|_| ()),
+            Some(Action::Show(canvas, node)) => {
+                self.show_card(canvas, node);
+                Ok(())
+            }
+            Some(Action::Continue(nodes)) => self.request_runs(nodes, super::generate::RunKind::Continue),
             Some(Action::Retry(node)) => self.request_run(node, super::generate::RunKind::Generate),
             Some(Action::Clear) => {
                 if let Some(runs) = &mut self.runs {
@@ -162,13 +171,17 @@ impl NodeCraftApp {
         ui.separator();
     }
 
-    fn queue_row(&self, ui: &mut egui::Ui, view: &JobView, t: &Tokens, action: &mut Option<Action>) {
+    fn queue_row(&self, ui: &mut egui::Ui, view: &JobView, left: Option<&super::runs::LeftWaiting>, t: &Tokens, action: &mut Option<Action>) {
         let node = self.session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
         let title = node.map_or_else(
             || "Deleted card".to_owned(),
             |node| crate::card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor())),
         );
-        ui.label(title);
+        if node.is_none() {
+            ui.label(title);
+        } else if ui.add(egui::Button::new(title).frame(false)).on_hover_text("Show this card").clicked() {
+            *action = Some(Action::Show(view.canvas, view.node));
+        }
         match (&view.provider, &view.model) {
             (Some(provider), Some(model)) => ui.label(format!("{provider} · {model}")),
             (Some(provider), None) => ui.label(provider.as_str()),
@@ -205,14 +218,21 @@ impl NodeCraftApp {
             }
         } else if matches!(view.state, JobState::Failed { .. } | JobState::Cancelled) && view.provider.is_some() {
             let can = view.canvas == self.canvas && node.is_some() && self.runs.as_ref().is_some_and(|runs| !runs.is_running(view.canvas, view.node));
-            if ui
-                .add_enabled(can, egui::Button::new("Retry"))
-                .on_hover_text("Quote this card again and run it")
-                .on_disabled_hover_text("Open its canvas, and wait for its card to finish running, to retry it")
-                .clicked()
-            {
-                *action = Some(Action::Retry(view.node));
-            }
+            const WAIT: &str = "Open its canvas, and wait for its card to finish running, to retry it";
+            let waiting = left.filter(|_| can).map(|left| left.with(view.node)).filter(|cards| cards.len() > 1);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(can, egui::Button::new("Retry")).on_hover_text("Quote this card again and run it").on_disabled_hover_text(WAIT).clicked() {
+                    *action = Some(Action::Retry(view.node));
+                }
+                // Retry runs this card alone, and what needed its result would still wait.
+                if let Some(cards) = waiting {
+                    let others = cards.len().saturating_sub(1);
+                    let hint = format!("Quote this card and the {others} card{} that couldn't run without it as one run", if others == 1 { "" } else { "s" });
+                    if ui.button(super::generate::CONTINUE).on_hover_text(hint).clicked() {
+                        *action = Some(Action::Continue(cards));
+                    }
+                }
+            });
         } else {
             ui.label("");
         }

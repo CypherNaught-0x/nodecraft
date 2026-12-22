@@ -11,11 +11,17 @@ const MAX_LINES: usize = 8;
 const MAX_LINE_CHARS: usize = 240;
 const MAX_MODEL_CHARS: usize = 32;
 
+/// The queue's button that runs a failed card and what was waiting for it.
+pub(super) const CONTINUE: &str = "Retry and continue";
+
 /// What a run from a card does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RunKind {
     /// Generate: the card alone.
     Generate,
+    /// Retry and continue: a card that failed and the cards that were waiting for it, exactly
+    /// these.
+    Continue,
     /// Refresh a stale result (#211): the card with whatever upstream is stale or has no result.
     Refresh,
     /// Run changed (#965, Command+Enter): every card on the canvas whose result is stale,
@@ -29,7 +35,7 @@ pub(super) enum RunKind {
 impl RunKind {
     pub(super) fn mode(self) -> &'static str {
         match self {
-            Self::Generate => "selected",
+            Self::Generate | Self::Continue => "selected",
             Self::Refresh => "with_upstream",
             Self::Changed => nodecraft_engine::run_cmds::CHANGED_MODE,
             Self::Workflow => nodecraft_engine::run_cmds::WORKFLOW_MODE,
@@ -38,6 +44,7 @@ impl RunKind {
     fn title(self) -> &'static str {
         match self {
             Self::Generate => "Generate",
+            Self::Continue => CONTINUE,
             Self::Refresh => "Refresh",
             Self::Changed => "Run changed",
             Self::Workflow => "Run workflow",
@@ -56,7 +63,7 @@ impl RunKind {
         match self {
             Self::Changed => ("run.changed", json!({"canvas": canvas})),
             Self::Workflow => ("run.workflow", json!({"canvas": canvas})),
-            Self::Generate | Self::Refresh => ("run.quote", json!({"canvas": canvas, "mode": self.mode(), "nodes": nodes})),
+            Self::Generate | Self::Continue | Self::Refresh => ("run.quote", json!({"canvas": canvas, "mode": self.mode(), "nodes": nodes})),
         }
     }
 
@@ -415,7 +422,10 @@ impl NodeCraftApp {
             self.notice = None;
         }
         if let Some((kind, notice)) = tick.notice {
-            self.notice = self.notices.notify(kind, notice);
+            self.notice = match tick.failed {
+                Some((canvas, node)) => self.notices.with_target(kind, notice, "Show card", super::notices::Target::Card(canvas, node)),
+                None => self.notices.notify(kind, notice),
+            };
         }
         for estimated in tick.estimated {
             self.estimated(estimated);

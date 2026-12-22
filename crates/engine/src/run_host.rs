@@ -1465,9 +1465,9 @@ fn absorb(
                     active.jobs.end(job, JobState::Cancelled);
                     active.run.job_cancelled(session.kinds(), job, CANCELLED)
                 } else {
-                    let reason = "skipped because an earlier job failed";
-                    active.jobs.end(job, JobState::Failed { reason: reason.into(), cause: None });
-                    active.run.job_failed(session.kinds(), job, reason)
+                    let reason = format!("{} because an earlier job failed", nodecraft_exec::run::SKIPPED);
+                    active.jobs.end(job, JobState::Failed { reason: reason.clone(), cause: None });
+                    active.run.job_failed(session.kinds(), job, &reason)
                 }
             }
             Event::Started { job, attempt } => {

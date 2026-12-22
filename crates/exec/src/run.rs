@@ -31,6 +31,8 @@ pub const MAX_STEP_JOBS: usize = MAX_LIST_ITEMS;
 pub const MAX_RUN_JOBS: usize = 100_000;
 /// The lane jobs that need no provider run on.
 pub const LOCAL_LANE: &str = "local";
+/// How the reason of every step that failed only because one before it did starts.
+pub const SKIPPED: &str = "skipped";
 
 /// Bounds on what materialising deferred steps may copy. The defaults are the planner's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -753,7 +755,7 @@ impl Run {
             progress.failed.push(StepFailure { node, reason });
             let title = self.title(node);
             let why = skipped.take().unwrap_or("didn't produce a result");
-            queue.extend(dependents.into_iter().map(|d| (d, format!("skipped: “{title}” {why}"))));
+            queue.extend(dependents.into_iter().map(|d| (d, format!("{SKIPPED}: “{title}” {why}"))));
         }
         progress
     }
@@ -1017,7 +1019,7 @@ impl Run {
             for source in inputs.iter().flat_map(|input| &input.from) {
                 match source {
                     InputSource::Step { node: up, .. } if self.steps.get(up).is_some_and(|s| !s.gaps.is_empty()) => {
-                        return Err(format!("skipped: “{}” didn't produce a result for every item", self.title(*up)));
+                        return Err(format!("{SKIPPED}: “{}” didn't produce a result for every item", self.title(*up)));
                     }
                     InputSource::Item { node: up, index, .. } if !left => {
                         if let Some(gap) = self.steps.get(up).and_then(|s| s.gaps.get(index)) {

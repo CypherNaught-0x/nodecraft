@@ -1,5 +1,5 @@
 //! What the button on a notice does: run a command, as the palette would, or go where the notice
-//! says the problem is (API keys, the ComfyUI panel). Going somewhere changes only the
+//! says the problem is (a card, API keys, the ComfyUI panel). Going somewhere changes only the
 //! view, so it is no command.
 use super::notices::{NoticeKind, Target};
 use super::*;
@@ -11,6 +11,7 @@ impl NodeCraftApp {
             Target::Command(id) => {
                 self.dispatch_live_palette_command(ctx, id);
             }
+            Target::Card(canvas, node) => self.show_card(canvas, node),
             Target::Keys(account) => self.keys.open_for(&account),
             Target::Comfy => self.open_comfy_setup(),
         }
@@ -25,6 +26,28 @@ impl NodeCraftApp {
         #[cfg(target_arch = "wasm32")]
         if let Some(providers) = &mut self.browser_providers {
             providers.open = true;
+        }
+    }
+
+    /// Opens the canvas `node` is on, selects it and brings it to the middle, close enough to
+    /// read and edit.
+    pub(super) fn show_card(&mut self, canvas: CanvasId, node: NodeId) {
+        let Some(card) = self.session.document().canvases().get(&canvas).and_then(|canvas| canvas.nodes().get(&node)) else {
+            self.notice = self.notices.warning("That card is no longer in the project.");
+            return;
+        };
+        let t = self.theme.tokens();
+        let at = payload_rect(&self.session, card, t).center();
+        self.open_canvas(canvas);
+        self.selection.only(node);
+        let mut view = self.view;
+        if view.zoom < card::edit_min_zoom(t) {
+            view.zoom = 1.0;
+        }
+        if view.center_on(self.viewport, f64::from(at.x), f64::from(at.y)) {
+            self.view = view;
+            // Placed by hand: the canvas mustn't centre itself on all its cards over it.
+            self.centred = true;
         }
     }
 

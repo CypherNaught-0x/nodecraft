@@ -268,6 +268,12 @@ pub fn failure_hint(cause: Cause, reason: &str) -> &'static str {
     if cause == Cause::UnsupportedInput && nodecraft_providers::is_context_limit_text(reason) { CONTEXT_LIMIT_HINT } else { fix_hint(cause) }
 }
 
+/// Whether a card's run ended with `reason` only because a card before it gave no result: it was
+/// never sent, and runs once that one does.
+pub fn is_skipped(reason: &str) -> bool {
+    reason.starts_with(nodecraft_exec::run::SKIPPED)
+}
+
 /// The cause named by a job's failure reason: a provider error's own prefix, or a budget refusal.
 pub fn cause_of(reason: &str) -> Option<Cause> {
     if crate::jobs::is_budget_refusal(reason) {

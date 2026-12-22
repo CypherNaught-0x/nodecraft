@@ -82,6 +82,8 @@ pub(crate) fn kind_for(event: &nodecraft_engine::run_host::RunNotice) -> Option<
 pub(crate) enum Target {
     /// Runs a command by its id, as the palette would.
     Command(&'static str),
+    /// Shows this card.
+    Card(nodecraft_types::CanvasId, nodecraft_types::NodeId),
     /// Opens API keys to add a key for this account.
     Keys(String),
     /// Opens where ComfyUI servers are set up.

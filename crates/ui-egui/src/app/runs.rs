@@ -249,10 +249,41 @@ pub(super) struct Tick {
     /// Something to tell the person, with its kind: a run that couldn't start or a provider
     /// that can't run.
     pub notice: Option<(NoticeKind, String)>,
+    /// The card `notice` is about, when it says that card failed.
+    pub failed: Option<(CanvasId, NodeId)>,
     /// Providers answered `run.estimate` requests (#663), or they couldn't ask them.
     pub estimated: Vec<Estimated>,
     /// A Soul ID training was recorded, so the account's Soul IDs are worth fetching again (#680).
     pub trained: bool,
+}
+
+/// The cards a run that failed didn't get to, and how the canvas is wired.
+pub(super) struct LeftWaiting {
+    /// The cards whose last run gave nothing, and whether that was only for want of another's.
+    failed: BTreeMap<NodeId, bool>,
+    after: BTreeMap<NodeId, Vec<NodeId>>,
+    before: BTreeMap<NodeId, Vec<NodeId>>,
+}
+
+impl LeftWaiting {
+    /// `node`, the cards that were waiting for its result, and any other failed card those need
+    /// too; only `node` when none was.
+    pub(super) fn with(&self, node: NodeId) -> Vec<NodeId> {
+        let reached = |from: Vec<NodeId>, wires: &BTreeMap<NodeId, Vec<NodeId>>| {
+            let mut seen: BTreeSet<NodeId> = from.iter().copied().collect();
+            let mut next = from;
+            while let Some(id) = next.pop() {
+                next.extend(wires.get(&id).into_iter().flatten().copied().filter(|id| seen.insert(*id)));
+            }
+            seen
+        };
+        let mut cards: BTreeSet<NodeId> = reached(vec![node], &self.after).into_iter().filter(|id| *id == node || self.failed.get(id) == Some(&true)).collect();
+        if cards.len() > 1 {
+            let needed = reached(cards.iter().copied().collect(), &self.before);
+            cards.extend(needed.into_iter().filter(|id| self.failed.contains_key(id)));
+        }
+        cards.into_iter().collect()
+    }
 }
 
 /// How the `run.estimate` that returned `request` ended.
@@ -617,7 +648,7 @@ impl Runs {
     ) -> Result<Route, Error> {
         let (adapters, inner) = adapters_of(session, canvas, settings);
         let mut reached: BTreeSet<NodeId> = match kind {
-            RunKind::Generate => ids.iter().copied().collect(),
+            RunKind::Generate | RunKind::Continue => ids.iter().copied().collect(),
             RunKind::Refresh | RunKind::Changed | RunKind::Workflow => with_upstream(session, canvas, ids, stale),
         };
         // A technique node runs the nodes inlined for it.
@@ -756,6 +787,7 @@ impl Runs {
             }
         }
         let mut told: Vec<(NoticeKind, String)> = self.journal_problem.take().map(|problem| (NoticeKind::Error, problem)).into_iter().collect();
+        let mut failed: Option<(String, (CanvasId, NodeId))> = None;
         for notice in self.host.pump(session) {
             // The kind comes from one place for every run event (#1110).
             let kind = notices::kind_for(&notice).unwrap_or(NoticeKind::Info);
@@ -775,7 +807,18 @@ impl Runs {
                     self.failed.remove(&(canvas, node));
                 }
                 RunNotice::Failed { canvas, node, reason } | RunNotice::Unaccounted { canvas, node, reason } => {
-                    say(format!("A run failed: {reason}"));
+                    let card = session.document().canvases().get(&canvas).and_then(|c| c.nodes().get(&node));
+                    let text = match card {
+                        Some(card) => {
+                            let title = crate::card::title(card, session.kinds().get(&card.kind).ok().map(|kind| kind.descriptor()));
+                            format!("“{title}” failed: {reason}")
+                        }
+                        None => format!("A run failed: {reason}"),
+                    };
+                    if failed.is_none() {
+                        failed = card.is_some().then(|| (text.clone(), (canvas, node)));
+                    }
+                    say(text);
                     self.failed.insert((canvas, node), reason);
                 }
                 RunNotice::Placed { canvas, node } => {
@@ -790,6 +833,7 @@ impl Runs {
             }
         }
         tick.notice = lead(&told);
+        tick.failed = failed.filter(|(text, _)| tick.notice.as_ref().is_some_and(|(_, notice)| notice.starts_with(text.as_str()))).map(|(_, card)| card);
         self.running = self.host.running();
         self.jobs = self.host.jobs();
         self.held = self.host.held_results();
@@ -953,6 +997,23 @@ impl Runs {
             cards.entry(*card).or_default().maybe_charged = true;
         }
         self.cards = cards;
+    }
+
+    /// The cards of `canvas` a failure left without their turn, to offer running them again with
+    /// the card that failed; `None` when there are none.
+    pub(super) fn left_waiting(&self, canvas: &nodecraft_graph::Canvas) -> Option<LeftWaiting> {
+        let failed: BTreeMap<NodeId, bool> =
+            self.failed.iter().filter(|((on, _), _)| *on == canvas.id()).map(|((_, node), why)| (*node, nodecraft_engine::run_jobs::is_skipped(why))).collect();
+        if !failed.values().any(|skipped| *skipped) {
+            return None;
+        }
+        let mut after: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+        let mut before: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+        for edge in canvas.edges().values() {
+            after.entry(edge.from.node).or_default().push(edge.to.node);
+            before.entry(edge.to.node).or_default().push(edge.from.node);
+        }
+        Some(LeftWaiting { failed, after, before })
     }
 
     pub(super) fn failure(&self, canvas: CanvasId, node: NodeId) -> Option<&str> {

@@ -430,8 +430,58 @@ fn a_failed_run_is_shown_on_its_card_with_the_reason() {
     accept(&mut h);
     frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
     h.get_by_label("Run failed: input not supported");
-    assert!(h.state().notice.as_deref().is_some_and(|n| n.starts_with("A run failed")), "{:?}", h.state().notice);
+    let title = crate::card::title(node(h.state()), None);
+    assert!(h.state().notice.as_deref().is_some_and(|n| n.starts_with(&format!("“{title}” failed: "))), "{:?}", h.state().notice);
     assert!(node(h.state()).history.is_empty());
+    // The notice leads back to the card, wherever the canvas has gone meanwhile.
+    h.state_mut().view.pan = Vec2::splat(-9_000.0);
+    h.state_mut().view.zoom = 0.3;
+    h.run();
+    click(&mut h, "Show card");
+    h.run();
+    let app = h.state();
+    assert_eq!(app.selection.nodes(), &[N].into_iter().collect());
+    let at = app.view.rect_to_screen(app.viewport.min, *app.painted.get(&N).unwrap());
+    assert!((at.center() - app.viewport.center()).length() < 1.0, "{at:?}");
+    assert!(app.view.zoom >= crate::card::edit_min_zoom(app.theme.tokens()), "close enough to read");
+}
+
+/// A card that fails stops the ones after it: the queue runs them all again as one quote.
+#[test]
+fn retry_and_continue_quotes_the_failed_card_with_what_was_waiting_for_it() {
+    const LAYERS: NodeId = NodeId::from_bytes([97; 16]);
+    const FLIP: NodeId = NodeId::from_bytes([98; 16]);
+    const APART: NodeId = NodeId::from_bytes([99; 16]);
+    let mut refusing = MockModel::new(MockOutput::Image);
+    refusing.fail = Some(MockFailure::Submit(nodecraft_providers::ErrorKind::Auth));
+    let mock = image(refusing);
+    let mut h = scene(making(mock.clone()));
+    let session = &mut h.state_mut().session;
+    // An image run can make several, which the Layer Editor takes.
+    let (layers, port) = (nodecraft_nodes::layers::ID, nodecraft_nodes::layers::INPUT);
+    for (id, kind, from, y) in
+        [(LAYERS, layers, Some((N, port)), 120.0), (FLIP, "image.flip", Some((LAYERS, "image")), 500.0), (APART, "image.flip", None, 900.0)]
+    {
+        session.dispatch("node.create", &json!({"canvas": C, "id": id, "kind": kind, "pos": {"x": 600.0, "y": y}})).unwrap();
+        if let Some((from, input)) = from {
+            let port = session.document().canvases()[&C].nodes()[&from].outputs[0].name.clone();
+            let mut bytes = *id.as_bytes();
+            bytes[0] ^= 1;
+            let edge = json!({"id": EdgeId::from_bytes(bytes), "from": {"node": from, "port": port}, "to": {"node": id, "port": input}, "order": 0});
+            session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+        }
+    }
+    h.run();
+    h.state_mut().request_runs(vec![N, LAYERS, FLIP], super::generate::RunKind::Generate).unwrap();
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, FLIP).is_some()));
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.contains("” failed: ") && !notice.contains("skipped")), "{:?}", h.state().notice);
+    open_queue(&mut h);
+    click(&mut h, super::generate::CONTINUE);
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    assert_eq!(h.state().run_confirm.as_ref().unwrap().nodes(), [N, LAYERS, FLIP], "exactly the cards that failed or waited");
+    assert_eq!(mock.requests().len(), 1, "nothing is sent until the price is accepted");
 }
 
 #[test]
