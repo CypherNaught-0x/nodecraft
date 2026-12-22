@@ -138,6 +138,8 @@ pub(super) struct Quote {
     resumable: bool,
     /// Steps priced by their provider before running (#663).
     quoted: usize,
+    /// Some step's price is the most it can cost.
+    up_to: bool,
     /// Cards asking for several variations with a pinned seed (#808).
     alike: usize,
     /// Nodes whose cached results are reused without a step or charge.
@@ -191,6 +193,7 @@ impl Quote {
         }
         let resumable = value.get("resumable").and_then(Json::as_array).is_some_and(|nodes| !nodes.is_empty());
         let quoted = value.get("quoted").and_then(Json::as_array).map_or(0, Vec::len);
+        let up_to = value.get("up_to").and_then(Json::as_array).is_some_and(|nodes| !nodes.is_empty());
         let alike = value.get("alike").and_then(Json::as_array).map_or(0, Vec::len);
         let reused = value.get("reused").and_then(Json::as_array).map_or(0, Vec::len);
         let cached_only = reused > 0 && steps.is_empty() && listed;
@@ -211,6 +214,7 @@ impl Quote {
             listed,
             resumable,
             quoted,
+            up_to,
             alike,
             reused,
             steps,
@@ -236,6 +240,7 @@ impl Quote {
         match (self.totals.is_empty(), self.complete) {
             (true, true) => "No charge".into(),
             (true, false) => "Unknown price".into(),
+            (false, true) if self.up_to => format!("Up to {}", self.totals.join(" + ")),
             (false, true) => self.totals.join(" + "),
             (false, false) => format!("{} so far", self.totals.join(" + ")),
         }

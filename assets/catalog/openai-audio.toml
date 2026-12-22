@@ -12,15 +12,18 @@
 # https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini
 # https://developers.openai.com/api/docs/guides/realtime-costs
 # Per 1M tokens: text 0.60 USD in, 0.06 cached, 2.40 out; audio 20 USD out, 20 tokens a second.
+# The most a run can cost: every input byte a token, and every output token audio. A text of up to
+# 1,000 bytes is held to 4,096 output tokens; a longer one to the model's own 32,000.
 [[model]]
 id = "openai-audio.realtime-mini"
 provider = "openai-audio"
 provider_model = "gpt-realtime-2.1-mini"
 label = "OpenAI Realtime speech"
-description = "Read text aloud with controllable delivery, on the desktop and the command line. The words may differ slightly from the text. Token pricing."
+description = "Read text aloud with controllable delivery, on the desktop and the command line. The words may differ slightly from the text. Priced by the tokens it uses."
 latency_s = 10
 quality = 3
-pricing = { type = "by_usage", currency = "USD" }
+pricing = { type = "by_text_length", short_bytes = 1000, short = "0.094 USD", long = "0.67 USD" }
+up_to = true
 [[model.modes]]
 id = "text-to-speech"
 output = "audio"

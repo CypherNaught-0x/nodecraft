@@ -339,6 +339,9 @@ fn builtin_prices_preserve_free_unknown_and_documented_estimates() {
             // Soul ID training's list price per request (#680), checked 2026-10-22.
             assert!(matches!(&model.pricing, Pricing::PerCall { .. }));
             assert_eq!(model.quote(&ParamValues::new()).unwrap(), Some(Money::new(Currency::USD, 2_500_000)));
+        } else if model.up_to {
+            // Upper bounds; each is quoted in prices_measured_by_the_provider_are_quoted_as_the_most_they_can_cost.
+            assert!(BOUNDED.contains(&model.id.as_str()), "{}", model.id);
         } else {
             assert_eq!(model.pricing, Pricing::ByUsage { currency: Currency::USD });
             assert_eq!(model.quote(&ParamValues::new()).unwrap(), None);
@@ -514,6 +517,7 @@ fn the_picker_enables_models_that_take_what_is_wired_and_explains_the_rest() {
             ("openai.gpt-6-luna", false),
             ("openai.gpt-4.1-mini", false),
             ("openai-audio.transcribe", false),
+            ("openai-audio.realtime-mini", false),
             ("openai-audio.mini-tts", false),
             ("perplexity.sonar-pro", false),
             ("perplexity.sonar", false),
@@ -959,7 +963,14 @@ fn fal_catalog_covers_all_five_modalities_without_false_free_quotes() {
         assert!(Wiring::new(output).with(input, 1).fit(m).is_ok());
         let excess = if id == "fal.wan22" { 3 } else { 2 };
         assert!(Wiring::new(output).with(input, excess).fit(m).is_err());
-        assert_eq!(m.quote(&ParamValues::new()).unwrap(), if id == "fal.trellis2" { Some(Money::new(Currency::USD, 250_000)) } else { None });
+        // ESRGAN bills by compute time and Kokoro by a text no parameter holds.
+        let micros = match id {
+            "fal.trellis2" => Some(250_000),
+            "fal.flux-schnell" => Some(6_000),
+            "fal.wan22" => Some(240_000),
+            _ => None,
+        };
+        assert_eq!(m.quote(&ParamValues::new()).unwrap(), micros.map(|micros| Money::new(Currency::USD, micros)), "{id}");
     }
 }
 
@@ -1049,8 +1060,81 @@ fn fal_wan_frames_and_speech_take_what_their_adapter_maps() {
     assert_eq!((audio.role.as_str(), audio.duration, audio.sound), ("speech", nodecraft_types::AudioDuration::Fixed, nodecraft_types::AudioSound::Input));
     assert_eq!(audio.max_ms, Some(7_500), "the longest clip: 120 frames at 16 fps");
     assert!(Wiring::new(Modality::Video).with_inline_prompt().with(Modality::Image, 1).fit(speech).is_err(), "speech is required");
-    for m in [frames, speech] {
-        assert_eq!(m.quote(&ParamValues::new()).unwrap(), None, "fal bills by usage");
+}
+
+/// Models whose provider publishes a unit price but measures the units itself.
+const BOUNDED: [&str; 9] = [
+    "fal.flux-schnell",
+    "fal.flux-lora",
+    "fal.wan22",
+    "fal.wan22-i2v",
+    "fal.wan22-s2v",
+    "fal.kokoro",
+    "kling.v2_5_turbo",
+    "kling.image_v2_1",
+    "openai-audio.realtime-mini",
+];
+
+#[test]
+fn prices_measured_by_the_provider_are_quoted_as_the_most_they_can_cost() {
+    let c = Catalog::builtin().unwrap();
+    let whole = |n: u64| Value::Unsigned(Unsigned(n));
+    let text = |s: &str| Value::Text(s.into());
+    let quote = |id: &str, params: &[(&str, Value)]| {
+        let params: ParamValues = params.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect();
+        c.get(id).unwrap().quote(&params).unwrap().map(|money| money.micros)
+    };
+    for (id, params, micros) in [
+        // 1024 x 1024 is more than a million pixels, so two megapixels at most.
+        ("fal.flux-schnell", vec![], 6_000),
+        ("fal.flux-schnell", vec![("width", whole(512)), ("height", whole(512)), ("num_images", whole(4))], 12_000),
+        ("fal.flux-lora", vec![("num_images", whole(2))], 140_000),
+        // 81 frames at 16 a second are five seconds and a bit.
+        ("fal.wan22", vec![], 240_000),
+        ("fal.wan22", vec![("num_frames", whole(80))], 200_000),
+        ("fal.wan22-i2v", vec![("num_frames", whole(161)), ("resolution", text("720p"))], 880_000),
+        ("fal.wan22-s2v", vec![("num_frames", whole(120)), ("resolution", text("580p"))], 1_200_000),
+        ("kling.v2_5_turbo", vec![], 210_000),
+        ("kling.v2_5_turbo", vec![("duration", text("10")), ("mode", text("pro"))], 700_000),
+        ("kling.image_v2_1", vec![], 14_000),
+        ("openai-audio.realtime-mini", vec![], 670_000),
+    ] {
+        assert_eq!(quote(id, &params), Some(micros), "{id} {params:?}");
+    }
+    assert_eq!(quote("fal.kokoro", &[]), None, "per 1,000 characters, once the text is known");
+    // No unit price, or none published any more: still unknown rather than guessed.
+    for id in ["fal.esrgan", "kling.v2_1_master", "kling.v1_6", "openai-audio.mini-tts", "openai-audio.transcribe"] {
+        assert!(matches!(c.get(id).unwrap().pricing, Pricing::ByUsage { .. }), "{id}");
+    }
+    let bounded: Vec<&str> = c.models().filter(|model| model.up_to).map(|model| model.id.as_str()).collect();
+    assert!(bounded.len() == BOUNDED.len() && bounded.iter().all(|id| BOUNDED.contains(id)), "{bounded:?}");
+}
+
+#[test]
+fn a_most_it_can_cost_needs_a_price_and_text_lengths_a_sane_pair() {
+    let pricing = r#"pricing = { type = "per_unit", unit = "second", price = "0.05 USD", count = "duration", default_count = 5 }"#;
+    let with = |line: &str| Catalog::from_toml(&PRICED.replace(pricing, line)).map(|_| ()).map_err(|error| error.message);
+    assert_eq!(with(&format!("{pricing}\nup_to = true")), Ok(()));
+    for free in ["pricing = { type = \"free\" }", "pricing = { type = \"by_usage\", currency = \"USD\" }"] {
+        assert!(with(&format!("{free}\nup_to = true")).unwrap_err().contains("needs one"), "{free}");
+    }
+    let by_text = |short_bytes: u32, short: &str, long: &str| {
+        format!("pricing = {{ type = \"by_text_length\", short_bytes = {short_bytes}, short = \"{short}\", long = \"{long}\" }}")
+    };
+    assert_eq!(with(&format!("{}\nup_to = true", by_text(1000, "0.1 USD", "0.7 USD"))), Ok(()));
+    assert!(with(&by_text(1000, "0.1 USD", "0.7 USD")).is_err(), "it is only ever an upper bound");
+    for bad in [by_text(0, "0.1 USD", "0.7 USD"), by_text(1, "0 USD", "0.7 USD"), by_text(1, "0.8 USD", "0.7 USD"), by_text(1, "0.1 EUR", "0.7 USD")] {
+        assert!(with(&format!("{bad}\nup_to = true")).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_choice_prices_a_count_only_when_every_option_is_a_whole_number() {
+    let kling = include_str!("../../../assets/catalog/kling.toml");
+    assert!(Catalog::from_toml(kling).is_ok());
+    for bad in ["auto", "0", "7.5"] {
+        let text = kling.replacen("{ value = \"10\"", &format!("{{ value = \"{bad}\""), 1);
+        assert!(Catalog::from_toml(&text).is_err(), "{bad}");
     }
 }
 
@@ -1452,4 +1536,27 @@ fn a_retirement_is_a_real_day_and_another_models_id() {
     for bad in [r#"{ on = "2027-02-30" }"#, r#"{ on = "soon" }"#, r#"{ }"#, r#"{ on = "2027-01-06", replacement = "a.b" }"#, r#"{ on = "2027-01-06", replacement = "A B" }"#, r#"{ on = "2027-01-06", why = "x" }"#] {
         assert!(model(bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn openai_speech_is_offered_until_its_day_and_then_left_out() {
+    let c = Catalog::builtin().unwrap();
+    let old = c.get("openai-audio.mini-tts").unwrap();
+    assert!(!old.retired(day("2027-01-05")) && old.retired(day("2027-01-06")) && old.retired(day("2027-01-07")));
+    let speech = |today| {
+        let mut ids = Vec::new();
+        for model in c.models().filter(|model| model.provider == "openai-audio" && !model.retired(today)) {
+            if Wiring::new(Modality::Audio).with_inline_prompt().fit(model).is_ok() {
+                ids.push(model.id.as_str());
+            }
+        }
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(speech(day("2027-01-05")), ["openai-audio.mini-tts", "openai-audio.realtime-mini"]);
+    assert_eq!(speech(day("2027-01-07")), ["openai-audio.realtime-mini"]);
+    assert_eq!(
+        c.retirement_notice(old, day("2027-01-07")).unwrap(),
+        "OpenAI speech was switched off by its provider on 6 January 2027. Switch to OpenAI Realtime speech."
+    );
 }

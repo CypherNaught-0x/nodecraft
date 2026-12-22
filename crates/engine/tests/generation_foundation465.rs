@@ -55,6 +55,7 @@ fn catalog(unknown: bool) -> Catalog {
         message: "Choose two images for this fixture".into(),
     });
     model.parameter_contract = Some(contract);
+    model.up_to = false;
     model.pricing = if unknown {
         Pricing::ByUsage { currency: Currency::USD }
     } else {

@@ -247,3 +247,22 @@ fn usage_that_does_not_add_up_has_no_cost() {
     // Tokens the details don't break down count at the dearer price.
     assert_eq!(cost(&json!({"input_tokens": 10, "output_tokens": 10})), Some(Money::new(Currency::USD, 206)));
 }
+
+#[test]
+fn the_catalogs_most_a_reading_can_cost_covers_what_the_request_allows() {
+    use nodecraft_catalog::{Catalog, Pricing};
+    let catalog = Catalog::builtin().unwrap();
+    let model = catalog.get("openai-audio.realtime-mini").unwrap();
+    assert_eq!(model.provider_model, REALTIME);
+    let Pricing::ByTextLength { short_bytes, short, long } = &model.pricing else { panic!("{:?}", model.pricing) };
+    assert_eq!(usize::try_from(*short_bytes).unwrap(), SHORT_TEXT_BYTES);
+    // A token is at least one byte, so the bytes sent bound the input; every output token is
+    // priced as audio, the dearest. The model's own limit is 32,000 output tokens.
+    let most = |text: usize, output: u64| {
+        let fixed = prepare(&job("a", json!({}))).unwrap().instructions.len() + " How to speak: ".len();
+        let input = u64::try_from(text + 4 * 4096 + fixed).unwrap();
+        cost(&json!({"input_tokens": input, "output_tokens": output})).unwrap()
+    };
+    assert!(most(SHORT_TEXT_BYTES, u64::from(MAX_TOKENS)).micros <= short.0.micros);
+    assert!(most(4 * 4096, 32_000).micros <= long.0.micros);
+}

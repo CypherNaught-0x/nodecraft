@@ -84,12 +84,13 @@ default = { type = "unsigned", value = "1" }
 - **Parameters** use the node parameter schema (`ParamControl` in `crates/types`): resolutions,
   aspect ratios and durations are `choice` or numeric controls. Integer values are written as
   strings (`"28"`) so 64-bit values survive JSON.
-- **Pricing** is `free`, `by_usage` (`currency`), `per_call` (`price`), `per_source_second`, `per_output_megapixel` or `per_unit` (`unit` = `call`, `image`, `second`,
-  `megapixel`, `thousand_tokens`, `thousand_characters` or `thousand_steps`; `price`; a `count`
+- **Pricing** is `free`, `by_usage` (`currency`), `per_call` (`price`), `per_source_second`, `per_output_megapixel`, `by_text_length` or `per_unit` (`unit` = `call`, `image`, `second`,
+  `second_of_16_frames`, `megapixel`, `thousand_tokens`, `thousand_characters` or `thousand_steps`; `price`; a `count`
   parameter and/or a `default_count` ≥ 1). The count is the parameter's value *after* schema
   defaults, so the quote matches what runs; `count` must be a numeric control (`unsigned`,
-  `integer` or `slider`, not a `choice`, so a priced duration is numeric) whose `min` is at least
-  1 (0 for `thousand_tokens` and `thousand_characters`), with a default or a `default_count`, and
+  `integer` or `slider`) whose `min` is at least
+  1 (0 for `thousand_tokens` and `thousand_characters`), or a `choice` whose every option is a whole
+  number of at least 1 (`"5"`, `"10"`), with a default or a `default_count`, and
   it must be the only parameter that scales the cost. `thousand_*` prices are per 1000 counted
   units; trainers use `thousand_steps`, counted from their steps setting. Prices are decimal strings with a currency,
   at most six decimals, and quotes round up. `call` counts provider jobs, so a preset-priced 3D
@@ -124,8 +125,21 @@ default = { type = "unsigned", value = "1" }
   than one), as Black Forest Labs bills FLUX.2:
   `pricing = { type = "per_output_megapixel", width = "width", height = "height", first = "0.014 USD", additional = "0.001 USD" }`.
   Both settings must be unsigned with defaults; `first` is above zero, and both prices are in one
-  currency.
-  `by_usage` describes composite measured usage without a reliable pre-submit amount. It always
+  currency. `images` names an unsigned setting that says how many images of that size one job makes.
+  `decimal = true` counts megapixels of 1,000,000 pixels: the larger count, for a provider that
+  doesn't say which it means.
+  `second_of_16_frames` counts a setting that is a number of frames as started seconds at 16 frames
+  a second, which is how fal bills Wan 2.2.
+  `by_text_length` (`short_bytes`, `short`, `long`) is the most a speech model billed by tokens can
+  cost: `short` when every text of the step is known and at most `short_bytes` UTF-8 bytes, else
+  `long`. It needs `up_to`.
+- **The most it can cost** (`up_to = true`, optional). Set it when the provider publishes a unit
+  price but measures the units itself, leaves its rounding open, or sells the same units for less in
+  some plans. The price must then be an upper bound: read every open point the dearer way. Pickers,
+  run confirmations and the command line say "up to", `run.quote` lists the node in `up_to`, and the
+  budget reserves the whole amount. A finished run whose provider reports no cost is recorded at
+  that amount. Prefer this over `by_usage` whenever a bound exists.
+- **Unknown prices.** `by_usage` describes composite measured usage without a reliable pre-submit amount. It always
   returns an unknown quote, never zero: finite caps refuse it; an uncapped authorized host must
   make the incomplete price explicit. Token counters are not an exact monetary invoice.
   Check prices against the provider's pricing page when adding or updating a model, and say in

@@ -586,19 +586,25 @@ fn amount(money: Money) -> String {
     if fraction.is_empty() { format!("{whole} {}", String::from(money.currency)) } else { format!("{whole}.{fraction} {}", String::from(money.currency)) }
 }
 fn price_label(model: &ModelDescriptor) -> String {
-    use nodecraft_catalog::Pricing;
     // The picker describes a catalog rate, without a workflow's runtime server evidence.
     // This model's Free rate covers local nodes only, never paid partner nodes (#872).
     if model.id == nodecraft_nodes::comfy_workflow::MODEL_ID {
         return "Workflow dependent; partner cost unknown".into();
     }
+    if model.up_to { format!("Up to {}", rate(model)) } else { rate(model) }
+}
+fn rate(model: &ModelDescriptor) -> String {
+    use nodecraft_catalog::Pricing;
     match &model.pricing {
         Pricing::Free => "Free".into(),
         Pricing::ByUsage { currency } => format!("Usage based ({})", String::from(*currency)),
         Pricing::PerCall { price } => format!("{} / call", amount(price.0)),
         Pricing::PerUnit { unit, price, .. } => format!("{} / {}", amount(price.0), unit_label(*unit)),
         Pricing::PerUnitByChoice { unit, prices, input_fee, .. } => {
-            let mut label = match prices.values().map(|price| price.0).min_by_key(|money| money.micros) {
+            let listed = prices.values().map(|price| price.0);
+            // "Up to" names the dearest choice.
+            let mut label = match if model.up_to { listed.max_by_key(|money| money.micros) } else { listed.min_by_key(|money| money.micros) } {
+                Some(dearest) if model.up_to => format!("{} / {}", amount(dearest), unit_label(*unit)),
                 Some(cheapest) if prices.len() > 1 => format!("From {} / {}", amount(cheapest), unit_label(*unit)),
                 Some(price) => format!("{} / {}", amount(price), unit_label(*unit)),
                 None => format!("Priced per {}", unit_label(*unit)),
@@ -609,8 +615,13 @@ fn price_label(model: &ModelDescriptor) -> String {
             label
         }
         Pricing::PerOutputMegapixel { first, additional, .. } => {
-            format!("{} first MP + {} / extra MP", amount(first.0), amount(additional.0))
+            if first == additional {
+                format!("{} / megapixel", amount(first.0))
+            } else {
+                format!("{} first MP + {} / extra MP", amount(first.0), amount(additional.0))
+            }
         }
+        Pricing::ByTextLength { short, long, .. } => format!("{} for a short text, {} for a long one", amount(short.0), amount(long.0)),
         Pricing::PerSourceSecond { prices, .. } => match prices.values().map(|price| price.0).min_by_key(|money| money.micros) {
             Some(cheapest) if prices.len() > 1 => format!("From {} / second of source", amount(cheapest)),
             Some(price) => format!("{} / second of source", amount(price)),
@@ -622,7 +633,7 @@ fn unit_label(unit: Unit) -> &'static str {
     match unit {
         Unit::Call => "call",
         Unit::Image => "image",
-        Unit::Second => "second",
+        Unit::Second | Unit::SecondOf16Frames => "second",
         Unit::Megapixel => "megapixel",
         Unit::ThousandTokens => "1,000 tokens",
         Unit::ThousandCharacters => "1,000 characters",

@@ -40,7 +40,7 @@ provider"). API keys live in the OS keychain (#80), never in project files or lo
 | **Mira** (inference service) | `llm` | API key (`Authorization: Bearer`), keychain account `mira` | text → text, streaming; **no tools, images or PDFs** | rig's Mira dialect (#1152), at `https://console.mira.network/inference/v1` (Mira's API reference; rig's default host isn't in its docs). The dialect flattens every message to a string and takes no tools, so tools, tool turns, images and PDFs are refused before sending. Catalog `assets/catalog/mira.toml`: `openai/gpt-4o-mini` and `anthropic/claude-sonnet-4-5` (the reference's examples) at an **unknown price** (no published rates); streamed replies report no usage. |
 | **Cohere** (native chat, `/v2/chat`) | `llm` | API key (`Authorization: Bearer`), keychain account `cohere` | text → text, tools, streaming | `Dialect::Cohere` on rig's Cohere chat wire (#1152), not Cohere's OpenAI Compatibility API: only the native reply states `usage.billed_units`, what Cohere charges, and replies settle on it (the `tokens` count includes Cohere's own template). Strict tools map to Cohere's single `strict_tools` flag, sent only when every tool asks for it. Tool plans and thinking aren't kept. Images and PDFs are refused for now. Catalog `assets/catalog/cohere.toml`: `command-a-plus-05-2026` (unknown price: Cohere's pricing page states no per-token API rate for it, so runs need an unpriced-jobs allowance) and `command-r-08-2024` (quoted at the output rate on `max_tokens`). |
 | **ComfyUI** | `comfyui` | none locally; optional auth header for servers behind a proxy | whatever the workflow does (image, video, audio, 3D) | The catalog's FLUX.1 [dev] and SDXL cards run a built-in workflow of core nodes (text-to-image at the card's aspect ratio, or image-to-image from an image scaled to about one megapixel, keeping its shape) with the checkpoint chosen on the card; a checkpoint the server doesn't list is named before anything is uploaded. After the server is read, the model picker's ComfyUI group also lists the server's own models by type (`comfy.models.list`, #970). Only Generate image cards get them. A listed checkpoint runs through the FLUX graph when a word in its name starts with `flux`, and through the SDXL graph otherwise. SD 1.x/2.x names and names whose architecture isn't recognised carry a warning that they may fail. Names that hint at video, audio, SD3, inpainting, refiners, FLUX tool models or other model families are shown as unavailable. LoRAs, VAEs, text encoders, diffusion models and upscalers are listed as unavailable, each with its reason, because no built-in workflow loads them on their own. Imported workflow cards are listed by title, and choosing one places a copy. A name the server doesn't list is refused, never replaced (docs/decisions/2026-11-03-comfy-server-models-in-picker.md). A ComfyUI workflow card (#9, model `comfyui.workflow`, free) carries the workflow imported onto it as a `comfy.workflow` text input and its parameter values as a `comfy.values` text input (a JSON object of `<node>.<input>` to a string, number or boolean); a `comfy.outputs` text input names the output nodes it keeps, and the workflow's other output nodes are dropped before queueing; all three are bounded at 1 MiB and checked, with the workflow, before anything is uploaded. `comfy.workflow.import` places a workflow file (API or UI format) as such a card, read against the server's node list that `comfy.nodes.refresh` (palette: Read ComfyUI server nodes) fetches; dropping the file or pasting its JSON on the canvas does the same. Pasted workflow text is titled Pasted workflow because the text clipboard supplies no filename; a file drop keeps its filename. Several servers can be set up at once (#864): each has a name, an address and an optional cap on how many jobs it takes at once, and one is the default. A ComfyUI card runs on the default unless `comfy.server.use` (the card menu's **ComfyUI server**) names another; a card naming a removed server follows the default. Each server is its own provider instance with its own scheduler lane, so two cards on one canvas run on two machines, and a job restored after a restart goes back to the server it was sent to. In the desktop app the toolbar's **ComfyUI** panel adds, edits, removes and checks servers and picks the default: a check (`comfy.nodes.refresh {server}`) reads a server's nodes and reports its ComfyUI version, first device with free VRAM, and queue (`/system_stats`, `/queue`). Only the default's node list is kept for importing workflows. Changing or removing a server drops only that server's adapter and what was read from it. Other jobs carry an API workflow, `<node>.<input>` value overrides and media inputs (uploaded under content-hash names with the extension the loader lists, e.g. `.mov`, `.mkv`, `.mp3`; a file a loader can't read, such as a sound for `LoadImage`, is refused before anything is uploaded). Video and audio loaders and savers map to Video and Audio, including the video helper suite's `VHS_LoadVideo`, whose upload `/object_info` doesn't flag (#110). Missing custom nodes and models are reported before queueing. Prompt ids are salted per install; retries never queue twice. Only `output` files are results (previews aren't kept), up to 256 MiB per run, the most a run keeps. The returned bytes are sniffed, so an animated WebP lands on an image port. Polling reports queue position and completion; on the desktop and CLI the server's WebSocket (plain `ws://`, opened before each prompt is queued and reopened if lost) adds how far a running prompt is and which node runs. An `https://` server, the browser, or a proxy that refuses upgrades falls back to polling, and a run resumed after a restart shows no fraction until it ends. Servers too old for prompt-scoped `/interrupt` stop whatever runs when you cancel. |
-| **fal.ai** | `fal` | host-supplied key (`Authorization: Key`) | FLUX image/styles, Ideogram image, Wan, Luma Ray and LTX video, Luma Photon image, Kokoro audio, Trellis 3D, ESRGAN upscale, Bria background removal | Explicit live aliases; queue polling/resume, bounded whole-output downloads and best-effort cancellation. Dated estimates for Ideogram, Trellis, style training, image-only Bria and Ray; other quotes are by usage. |
+| **fal.ai** | `fal` | host-supplied key (`Authorization: Key`) | FLUX image/styles, Ideogram image, Wan, Luma Ray and LTX video, Luma Photon image, Kokoro audio, Trellis 3D, ESRGAN upscale, Bria background removal | Explicit live aliases; queue polling/resume, bounded whole-output downloads and best-effort cancellation. Dated estimates for Ideogram, Trellis, style training, image-only Bria and Ray; FLUX, Wan and Kokoro quote the most a run can cost, ESRGAN stays by usage. |
 | **Magnific** | `magnific` | separate `magnific` key (`x-magnific-api-key`) | one image → Precision V2 photo enhancement, 2× or 4× | Native streamed project storage required. Credit-based monetary cost stays unknown and requires consent. Saved task polling, no ambiguous submit replay or remote cancellation; delivery links expire after 30 minutes. See below. |
 | **HeyGen through fal** | `fal` | the existing fal key | supplied speech and one photo → Photo Avatar4, or MP4 → Speed/Precision lip sync | Native streamed storage required. Unknown monetary price with explicit consent; supplied PCM WAV, no TTS/stock voices. See below. |
 | **Pika 2.5 through fal** | `fal` | the existing fal key | prompt and one first frame → 720p video, 5/10 seconds; prompt and 2–5 keyframes → 720p video, 5–25 seconds | Native streamed project storage required; $0.05 a second. No text-to-video (removed by fal); see below. |
@@ -51,7 +51,7 @@ provider"). API keys live in the OS keychain (#80), never in project files or lo
 | **Meshy** | `meshy` | API key (`Authorization: Bearer`) | text → 3D, image → 3D, multi-image → 3D, retexture and remesh a wired GLB | One GLB per task on a Generate 3D card; dated per-task estimates. Tasks can't be cancelled. No automatic paid replay. See below. |
 | **Higgsfield** | `higgsfield` | key id and secret, stored as `id:secret` (`Authorization: Key`) | SOUL 2 text, or text and one scene image, → 1 or 4 images, optionally with an account Soul ID; Kling 2.5 Turbo Pro image → video; Genjutsu motion transfer and object swap (video + images → video); Soul ID training (images → identity) | Credits priced by plan, so SOUL and Kling prices are unknown; the adapter can ask Higgsfield for an estimate. Genjutsu is quoted per second of source at list price, an upper bound. Idempotent submits, replayed after a lost reply; cancel while queued. See below. |
 | **Runway** | `runway` (feature `runway`) | API key (`Authorization: Bearer`, keychain account `runway`) | Gen-4.5 text or first frame → video; Gen-4 Turbo first frame → video | Standard MP4, 2–10 seconds. 0.12/0.05 USD per second before tax. No submission deduplication; uncertain creates are never replayed. See below. |
-| **Kling** | `kling` (feature `kling`) | API key (`Authorization: Bearer`), or access key and secret key stored as `ak:sk`, which sign a 30-minute HS256 token per request | Kling 2.5 Turbo, 2.1 Master and 1.6 text → video and start frame (+ end frame) → video; Kling 1.6 up to four references → video; Kling Image 2.1 text → image | Billed in prepaid Kling units, so no quote before the run. One create per job carrying an `external_task_id` from the idempotency key; never replayed automatically; no remote cancellation. See below. |
+| **Kling** | `kling` (feature `kling`) | API key (`Authorization: Bearer`), or access key and secret key stored as `ak:sk`, which sign a 30-minute HS256 token per request | Kling 2.5 Turbo, 2.1 Master and 1.6 text → video and start frame (+ end frame) → video; Kling 1.6 up to four references → video; Kling Image 2.1 text → image | Kling 2.5 Turbo and Kling Image 2.1 quote the most a run can cost; no price is published for the others any more. One create per job carrying an `external_task_id` from the idempotency key; never replayed automatically; no remote cancellation. See below. |
 | **Comfy Cloud** | `comfy-cloud` (feature `comfy-cloud`) | Comfy API key (`Authorization: Bearer` on v2, `X-API-Key` on `/api/object_info`) | whatever the workflow does, on Comfy-hosted GPUs | The same job shape as ComfyUI. Inputs upload as assets; one idempotency key per run, never charged twice; no automatic paid replay. Partner (API) nodes are not supported. See below. |
 | **Stability AI** | `stability` (feature `stability`) | Bearer API key, keychain account `stability` | Core text → image, Audio 3 Large text → audio, Fast 3D image → GLB | Direct first-party APIs; dated fixed-call estimates. Audio polls/resumes one accepted id; no submission deduplication or confirmed cancellation. Desktop/CLI only. See [details](#stability-ai-direct). |
 
@@ -1061,8 +1061,12 @@ catalog models share it:
   server error, 5002 a timeout, 1305 an IP address the account doesn't allow. A message that echoes the key or a signed token is withheld. Such
   a refusal of the create proves no task was made, unless it names an existing task; a server
   error or lost reply after a create says the task may have been billed.
-- **Cost.** Kling bills prepaid resource units by model, mode and length, so the catalog lists
-  every model as by usage: no price before the run, and finite budgets refuse them.
+- **Cost.** From Kling's price pages for [video](https://kling.ai/document-api/pricing/base/video)
+  and [images](https://kling.ai/document-api/pricing/base/image), read 2026-12-22: Kling 2.5 Turbo is
+  0.042 USD a second in Standard mode and 0.07 USD in Professional, Kling Image 2.1 is 0.014 USD an
+  image. Prepaid packs can be cheaper, so quotes say "up to". Kling 2.1 Master and Kling 1.6 are no
+  longer listed there: they stay by usage, with no price before the run, and finite budgets refuse
+  them.
 - **Cancel.** Kling has no cancel endpoint; a task runs to the end and is billed.
 - **Not verified live.** The official docs refuse scripted reads; the contract follows the
   public mirrors linked below. Open: whether Kling 2.5 Turbo text to video takes Standard mode
@@ -1136,8 +1140,20 @@ the real adapter behind RunHost, stored input resolution and importing the disti
 No live availability or invoice is claimed. The dedicated Image Tool menu is tracked separately
 by #740; this addition supplies the catalog mode and execution path without depending on that PR.
 
-The catalog uses ByUsage USD for FLUX, the Wan models, Kokoro and ESRGAN: unknown is not
-zero/free. Every finite budget cap refuses an unknown paid quote before invocation; an uncapped
+FLUX, the Wan models and Kokoro are quoted at the most they can cost ("up to"), from the unit prices
+on fal's model pages, read 2026-12-22:
+
+| Model | fal bills | The quote counts |
+|---|---|---|
+| FLUX Schnell | 0.003 USD per megapixel, rounded up | megapixels of 1,000,000 pixels, per image |
+| FLUX with a style | 0.035 USD per megapixel, rounded up | the same |
+| Wan 2.2 text to video | 0.04 USD per video second (480p) | started seconds at 16 frames a second |
+| Wan 2.2 image to video | 0.04, 0.06 or 0.08 USD per video second at 480p, 580p, 720p | the same |
+| Wan 2.2 speech to video | 0.10, 0.15 or 0.20 USD per video second at 480p, 580p, 720p | the same |
+| Kokoro | 0.02 USD per 1,000 characters | the prompt's UTF-8 bytes, once it is known |
+
+ESRGAN bills 0.00111 USD per compute second and nobody publishes how long an image takes, so it
+stays ByUsage USD: unknown is not zero/free. Every finite budget cap refuses an unknown paid quote before invocation; an uncapped
 host still needs actual
 run.quote/run.start partial-price consent. Trellis512 has a dated 0.25 USD per-call estimate,
 verified from the [official endpoint](https://fal.ai/models/fal-ai/trellis-2/api?platform=http).
@@ -1155,7 +1171,7 @@ link on `fal.media`, and the adapter returns a style descriptor naming it (provi
 trigger word before a prompt that doesn't already contain it. It accepts only descriptors fal's
 trainer made for `flux-1` whose weights are on `fal.media`; any other is refused before the
 request. The trainer is priced 2 USD per 1000 steps (dated 2026-10-21); FLUX with a style is
-by usage (fal prices it per megapixel). Two things are not yet verified by a live run: whether fal accepts a data-URI zip
+quoted per megapixel (see above). Two things are not yet verified by a live run: whether fal accepts a data-URI zip
 for training (fal's file-input documentation says "You can pass a Base64 data URI as a file input",
 but not for this trainer's archive in particular), and whether every trained weights link is a plain `fal.media` link. A link on
 another host or with a query is refused after the training was paid for, and nothing is kept.
@@ -1990,7 +2006,9 @@ limited to 4,096 characters.
 - Opening the session costs nothing; the job counts as paid from the moment a response is asked
   for. A refusal that made nothing releases the charge; anything lost after that point is kept as
   possibly billed and never sent again by itself.
-- The finished run is charged the tokens OpenAI reports, at the
+- The quote is the most a run can cost: up to 0.094 USD for a text of at most 1,000 bytes, up to
+  0.67 USD for a longer one or one made earlier in the same run. The finished run is charged the
+  tokens OpenAI reports, at the
   [published prices](https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini).
 - The socket uses the operating system's certificates and connects directly: it does not go
   through an HTTP proxy, and a browser cannot use it.
@@ -2011,8 +2029,8 @@ text in the card history. This initial integration does not expose WebM/video co
 translation, diarization or realtime transcription. See the
 [file transcription guide](https://developers.openai.com/api/docs/guides/speech-to-text).
 
-Both entries show **Usage based (USD)**, requiring acceptance of one unpriced job; there is
-no guaranteed price ceiling. The MP3 speech model does not return billable token counts. Transcription
+The MP3 speech model and transcription show **Usage based (USD)**, requiring acceptance of one
+unpriced job; there is no guaranteed price ceiling. The MP3 speech model does not return billable token counts. Transcription
 records [the published $0.0045/minute rate](https://developers.openai.com/api/docs/models/gpt-transcribe)
 only if its response includes valid duration usage; otherwise the cost remains unknown.
 Requests never automatically replay after an uncertain paid submission, do not follow
