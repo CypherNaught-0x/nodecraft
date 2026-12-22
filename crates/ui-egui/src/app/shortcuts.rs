@@ -7,12 +7,13 @@ use nodecraft_engine::shell_view_cmds::{PALETTE, View};
 pub(super) const PANEL_ID: &str = "nodecraft.shortcuts";
 
 /// Keys of the canvas that belong to no command: the clipboard's events, zoom and focus.
-const CANVAS_KEYS: [(&str, &str); 11] = [
+const CANVAS_KEYS: [(&str, &str); 12] = [
     ("Select all cards", "Command+A"),
     ("Copy the selected cards", "Command+C"),
     ("Cut the selected cards", "Command+X"),
     ("Paste", "Command+V"),
     ("Duplicate the selected cards", "Command+D"),
+    ("Rename the focused card", "F2"),
     ("Zoom to 100 %", "Command+0"),
     ("Zoom in", "Command+Plus"),
     ("Zoom out", "Command+Minus"),

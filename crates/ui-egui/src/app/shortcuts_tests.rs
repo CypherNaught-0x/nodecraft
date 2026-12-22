@@ -48,6 +48,7 @@ fn the_list_opens_from_the_palette_and_escape_closes_it() {
     command_k(&mut h);
     choose(&mut h, "Keyboard shortcuts");
     assert!(h.state().shortcuts_open, "{:?}", h.state().notice);
+    assert!(h.query_by_label("Rename the focused card").is_some() && h.query_by_label("F2").is_some());
     assert!(h.query_by_label("Undo").is_some() && h.query_by_label("Add a node under the pointer").is_some());
     let text = crate::shortcut::format_shortcut(&h.ctx, "Command+Z");
     assert!(h.query_by_label(&text).is_some(), "keys read as this platform writes them");
