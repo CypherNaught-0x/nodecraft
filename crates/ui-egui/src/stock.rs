@@ -19,11 +19,14 @@ pub trait StockUi {
     fn field<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R;
     /// `ui.add` for a text field or a number, as tall as the buttons beside it.
     fn add_field(&mut self, widget: impl Field) -> Response;
+    /// `ui.add_enabled`, dimmed when `enabled` is false even on a surface that waits ([`inert`]), where
+    /// egui dims nothing further.
+    fn add_when(&mut self, enabled: bool, widget: impl Widget) -> Response;
     /// `ui.checkbox`.
     fn check<'a>(&mut self, on: &'a mut bool, text: impl egui::IntoAtoms<'a>) -> Response;
     /// Runs `add` with a checkbox's box: a field's outline and small corners, so that it can't be
-    /// taken for a radio button.
-    fn tick<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R;
+    /// taken for a radio button, and the accent under its check when it is `on`.
+    fn tick<R>(&mut self, on: bool, add: impl FnOnce(&mut Ui) -> R) -> R;
     /// `ui.small_button`: a button in a line of words, `icon_button_height` tall, or as tall as the
     /// controls around it where those are lower (a card's).
     fn low_button<'a>(&mut self, text: impl egui::IntoAtoms<'a>) -> Response;
@@ -61,18 +64,49 @@ impl StockUi for Ui {
     }
 
     fn check<'a>(&mut self, on: &'a mut bool, text: impl egui::IntoAtoms<'a>) -> Response {
-        self.tick(|ui| ui.checkbox(on, text))
+        self.tick(*on, |ui| ui.checkbox(on, text))
     }
 
-    fn tick<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R {
+    fn tick<R>(&mut self, on: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
         let t = tokens(self);
-        self.field(|ui| {
+        // egui writes the words in the colour of the check, unless told.
+        let words = self.visuals().override_text_color;
+        let added = self.field(|ui| {
+            if on {
+                ui.visuals_mut().override_text_color = words.or(Some(t.text));
+                let widgets = &mut ui.visuals_mut().widgets;
+                for (widget, fill) in [
+                    (&mut widgets.inactive, t.accent),
+                    (&mut widgets.hovered, t.accent_hover),
+                    (&mut widgets.active, t.accent_pressed),
+                    (&mut widgets.open, t.accent),
+                    // What egui draws one with that is off.
+                    (&mut widgets.noninteractive, t.accent),
+                ] {
+                    widget.bg_fill = fill;
+                    widget.bg_stroke = Stroke::NONE;
+                    widget.fg_stroke = Stroke::new(t.stroke_medium, t.accent_ink);
+                }
+            }
             let widgets = &mut ui.visuals_mut().widgets;
             for widget in [&mut widgets.noninteractive, &mut widgets.inactive, &mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
-                widget.corner_radius = t.key_radius.into();
+                widget.corner_radius = t.check_radius.into();
             }
             add(ui)
-        })
+        });
+        self.visuals_mut().override_text_color = words;
+        added
+    }
+
+    fn add_when(&mut self, enabled: bool, widget: impl Widget) -> Response {
+        if enabled || self.is_enabled() {
+            return self.add_enabled(enabled, widget);
+        }
+        let shown = self.opacity();
+        self.multiply_opacity(self.visuals().disabled_alpha());
+        let response = self.add(widget);
+        self.set_opacity(shown);
+        response
     }
 
     fn low_button<'a>(&mut self, text: impl egui::IntoAtoms<'a>) -> Response {
@@ -213,6 +247,8 @@ pub(crate) fn field_visuals(visuals: &mut egui::Visuals, t: &Tokens) {
 pub(crate) fn menu_rows(style: &mut egui::Style) {
     let t = if style.visuals.dark_mode { ThemeKind::Dark } else { ThemeKind::Light }.tokens();
     menu_style(style);
+    let [_, wide] = t.shadow_float;
+    style.visuals.popup_shadow = wide;
     style.spacing.button_padding = egui::vec2(t.space_s, 0.0);
     style.spacing.item_spacing.y = 0.0;
     style.spacing.interact_size.y = t.control_height;
@@ -227,7 +263,8 @@ pub(crate) fn compact(ui: &mut Ui, t: &Tokens) {
 }
 
 /// Stops `ui` taking input without fading it: what is behind a menu or a question still shows its
-/// true colours. A control in it that is switched off for its own reasons is dimmed as usual.
+/// true colours. A control in it that is off for its own reasons is dimmed by [`StockUi::add_when`]
+/// and `ui.add_enabled_ui`, but not by `ui.add_enabled`.
 pub(crate) fn inert(ui: &mut Ui) {
     waiting(ui, true, Ui::disable);
 }
@@ -385,7 +422,7 @@ mod tests {
                 ui.add_field(egui::TextEdit::singleline(&mut text)).labelled_by(label.id);
                 let _ = ui.button("Save");
             });
-            ui.tick(|ui| assert!(f32::from(ui.visuals().widgets.inactive.corner_radius.nw) < ui.spacing().icon_width / 4.0));
+            ui.tick(false, |ui| assert!(f32::from(ui.visuals().widgets.inactive.corner_radius.nw) < ui.spacing().icon_width / 3.0));
         });
         harness.run();
         let field = harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Cap").rect();
@@ -407,6 +444,79 @@ mod tests {
         harness.run();
         assert_eq!(harness.get_by_label("Rename").rect().height(), 24.0);
         assert_eq!(harness.get_by_label("On a card").rect().height(), 20.0);
+    }
+
+    /// What is off for its own reasons looks off, also while the surface it is on waits.
+    #[test]
+    fn a_control_that_is_off_stays_dimmed_on_a_surface_that_waits() {
+        let mut harness = Harness::builder().with_size([400.0, 200.0]).build_ui(|ui| {
+            crate::theme::apply(ui.ctx(), ThemeKind::Dark);
+            ui.set_style(ui.ctx().global_style());
+            let off = ui.visuals().disabled_alpha();
+            assert!(off < 1.0);
+            for live in [true, false] {
+                live_ui(ui, live, |ui| {
+                    for (on, strength) in [(true, 1.0), (false, off), (true, 1.0)] {
+                        ui.add_when(on, |ui: &mut Ui| {
+                            assert_eq!((ui.opacity(), ui.is_enabled()), (strength, on && live), "on {on}, live {live}");
+                            ui.button("Improve prompt")
+                        });
+                    }
+                    assert_eq!(ui.opacity(), 1.0);
+                });
+            }
+        });
+        harness.run();
+    }
+
+    /// egui's checkbox and the shell's own can stand in one panel: both have the accent under the check.
+    #[test]
+    fn a_ticked_box_looks_like_the_shells_own() {
+        let mut harness = Harness::builder().with_size([400.0, 200.0]).build_ui(|ui| {
+            crate::theme::apply(ui.ctx(), ThemeKind::Dark);
+            ui.set_style(ui.ctx().global_style());
+            let before = ui.visuals().clone();
+            ui.check(&mut true, "Ticked");
+            assert_eq!(ui.visuals(), &before);
+            crate::controls::checkbox(ui, tokens(ui), "Own", &mut true);
+            ui.check(&mut false, "Empty");
+        });
+        harness.run();
+        let t = ThemeKind::Dark.tokens();
+        let boxes: Vec<_> = harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| if let egui::Shape::Rect(shape) = &clipped.shape { Some(shape) } else { None })
+            .filter(|shape| shape.rect.size() == egui::Vec2::splat(t.check_size))
+            .map(|shape| (shape.fill, shape.corner_radius))
+            .collect();
+        assert_eq!(boxes, [(t.accent, t.check_radius.into()), (t.accent, t.check_radius.into()), (t.prompt_fill, t.check_radius.into())]);
+        let inks = harness.output().shapes.iter().filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => Some(text.override_text_color.unwrap_or_else(|| {
+                text.galley
+                    .job
+                    .sections
+                    .first()
+                    .map(|section| section.format.color)
+                    .filter(|color| *color != egui::Color32::PLACEHOLDER)
+                    .unwrap_or(text.fallback_color)
+            })),
+            _ => None,
+        });
+        assert!(inks.into_iter().all(|ink| ink == t.text), "the words stay the colour of all words");
+    }
+
+    /// A tooltip is too low for the wide shadow, which egui would draw with lines through its corners.
+    #[test]
+    fn menus_cast_the_wide_shadow_and_tooltips_the_near_one() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, ThemeKind::Light);
+        let mut style = (*ctx.global_style()).clone();
+        let [near, wide] = ThemeKind::Light.tokens().shadow_float;
+        assert_eq!(style.visuals.popup_shadow, near);
+        menu_rows(&mut style);
+        assert_eq!(style.visuals.popup_shadow, wide);
     }
 
     /// Rows are 32 high and touch, in a menu and in its submenu, and keep their names.

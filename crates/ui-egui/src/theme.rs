@@ -757,10 +757,11 @@ pub fn visuals(kind: ThemeKind) -> egui::Visuals {
     v.menu_corner_radius = CornerRadius::same(t.panel_radius);
     // Edges resize a panel, and the pointer says so: no hatched corner.
     v.resize_corner_size = 0.0;
-    // egui frames take one shadow, so its own windows and menus get the wide one.
-    let [_, wide] = t.shadow_float;
+    // egui frames take one shadow, so its own windows get the wide one. A tooltip is one line high,
+    // too low for it (see `wide_shadow`); menus ask for it themselves (`stock::menu_rows`).
+    let [near, wide] = t.shadow_float;
     v.window_shadow = wide;
-    v.popup_shadow = wide;
+    v.popup_shadow = near;
     v.extreme_bg_color = t.prompt_fill;
     v.text_edit_bg_color = Some(t.prompt_fill);
     v.code_bg_color = t.prompt_fill;
@@ -1172,7 +1173,7 @@ mod tests {
             assert!(contrast(v.selection.stroke.color, v.selection.bg_fill) >= 4.5, "{kind:?} the words of a chosen label");
             assert_eq!(v.text_edit_bg_color, Some(t.prompt_fill), "{kind:?}");
             assert_eq!(v.widgets.noninteractive.bg_stroke.color, t.hairline, "{kind:?} dividers");
-            assert!(v.popup_shadow == t.shadow_float[1] && v.window_shadow == t.shadow_float[1], "{kind:?} shadows");
+            assert!(v.popup_shadow == t.shadow_float[0] && v.window_shadow == t.shadow_float[1], "{kind:?} shadows");
             assert_eq!(v.hyperlink_color, t.accent_text, "{kind:?}");
             assert_eq!(v.warn_fg_color, t.stale, "{kind:?}");
             assert_eq!(v.error_fg_color, t.danger, "{kind:?}");

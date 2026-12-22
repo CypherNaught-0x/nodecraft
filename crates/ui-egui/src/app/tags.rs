@@ -323,7 +323,7 @@ impl NodeCraftApp {
                         filter = Some((BTreeSet::new(), false));
                     }
                     let mut untagged = self.tag_filter.untagged;
-                    let r = ui.tick(|ui| ui.add_enabled(allowed, egui::Checkbox::new(&mut untagged, "Untagged")));
+                    let r = ui.tick(untagged, |ui| ui.add_enabled(allowed, egui::Checkbox::new(&mut untagged, "Untagged")));
                     focus_ids.push(r.id);
                     control_rects.push(r.rect);
                     if r.changed() {
@@ -348,7 +348,7 @@ impl NodeCraftApp {
                                     };
                                     let mut selected = self.tag_filter.tags.contains(&tag.id);
                                     let text = tag_definitions::row_text(ui, tag, "", t);
-                                    let r = ui.tick(|ui| tag_definitions::row(ui, allowed, egui::Checkbox::new(&mut selected, text), t));
+                                    let r = ui.tick(selected, |ui| tag_definitions::row(ui, allowed, egui::Checkbox::new(&mut selected, text), t));
                                     let keyboard_menu = allowed && r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
                                     if keyboard_menu {
                                         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&r));

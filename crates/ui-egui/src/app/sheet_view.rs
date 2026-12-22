@@ -740,7 +740,7 @@ impl NodeCraftApp {
         ui.horizontal(|ui| {
             ui.set_height(height);
             let mut chosen = self.selection.contains(row.id);
-            let pick = ui.tick(|ui| ui.add_sized([widths.index, height], egui::Checkbox::without_text(&mut chosen)));
+            let pick = ui.tick(chosen, |ui| ui.add_sized([widths.index, height], egui::Checkbox::without_text(&mut chosen)));
             // Named for screen readers: a bare checkbox is announced as nothing (#1118).
             let number = index.saturating_add(1);
             pick.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, chosen, format!("Select row {number}")));

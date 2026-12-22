@@ -894,7 +894,7 @@ impl NodeCraftApp {
                                 short.push('…');
                             }
                             let r = ui
-                                .add_enabled(editable(nodecraft_nodes::generation::MODEL), egui::Button::new(&short))
+                                .add_when(editable(nodecraft_nodes::generation::MODEL), egui::Button::new(&short))
                                 .on_hover_text(format!("Model: {model}. Click to change it."))
                                 .on_disabled_hover_text(format!("Model: {model}. It can't be changed here right now."));
                             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, r.enabled(), format!("Model {short}")));
@@ -905,7 +905,7 @@ impl NodeCraftApp {
                                 let (text, color) = if retiring.over { ("Model switched off", t.danger) } else { ("Model ending soon", t.stale) };
                                 let enabled = editable(nodecraft_nodes::generation::MODEL);
                                 let r = ui
-                                    .add_enabled(enabled, egui::Button::new(egui::RichText::new(text).color(color)))
+                                    .add_when(enabled, egui::Button::new(egui::RichText::new(text).color(color)))
                                     .on_hover_text(format!("{} Click to review the change.", retiring.notice))
                                     .on_disabled_hover_text(&retiring.notice);
                                 if r.clicked() {
@@ -964,7 +964,7 @@ impl NodeCraftApp {
                                 }
                             }
                             if let Some(assist) = &assist {
-                                let r = ui.add_enabled(assist.is_ok(), egui::Button::new("Improve prompt"));
+                                let r = ui.add_when(assist.is_ok(), egui::Button::new("Improve prompt"));
                                 improve = match assist {
                                     Ok(()) => {
                                         r.on_hover_text("Add a text card that rewrites this prompt and feeds the rewrite in. Run it to see the rewrite; edit the prompt there from then on").clicked()
@@ -981,7 +981,7 @@ impl NodeCraftApp {
                             match downloads {
                                 [] => {
                                     if let Err(error) = &result {
-                                        ui.add_enabled(false, egui::Button::new("Download")).on_disabled_hover_text(&error.message);
+                                        ui.add_when(false, egui::Button::new("Download")).on_disabled_hover_text(&error.message);
                                     }
                                 }
                                 [(_, port, item, name)] => {

@@ -1090,7 +1090,7 @@ pub(crate) fn control_with_mode(
     match control {
         ParamControl::Toggle => {
             let mut checked = matches!(value, Some(Value::Bool(true)));
-            let response = ui.tick(|ui| ui.add(egui::Checkbox::without_text(&mut checked))).labelled_by(label);
+            let response = ui.tick(checked, |ui| ui.add(egui::Checkbox::without_text(&mut checked))).labelled_by(label);
             // An empty intrinsic checkbox label shadows its labelled-by relation.
             ui.ctx().accesskit_node_builder(response.id, |node| node.clear_label());
             if response.changed() {

@@ -88,7 +88,8 @@ itself (`ui.button("…")`) has the size and the plain weight. The fonts and why
 
 **Waiting is not disabled.** A menu, a question, a drag or typing elsewhere can stop the canvas and its
 bars from taking input for a moment. They keep their full strength then: `stock::inert` and
-`stock::waiting` turn input off without egui's fade. Only what is off for a reason of its own is dimmed.
+`stock::waiting` turn input off without egui's fade. Only what is off for a reason of its own is dimmed:
+add it with `ui.add_when`, since `ui.add_enabled` dims nothing on a surface that already waits.
 
 **Motion.** `motion_press` (90 ms) for hover and press colours, `motion_open` (160 ms) for menus and
 panels, `motion_settle` (260 ms) for a new result, `current_speed` (160 points a second) for the light
@@ -100,7 +101,7 @@ lays out its own content. One row of controls over the canvas, and a notice, is 
 or `theme::paint_bar`, with the tight shadow only: the wide one is broader than such a bar is high,
 and `theme::wide_shadow` limits its blur to what fits. What lies over panels (the application row,
 the map, Search) paints the wide one on the canvas with `theme::lift`, below every panel, so that it
-never darkens a panel's header. A group inside a panel is `theme::group_frame(t)`, which has no shadow.
+never darkens a panel's header. Menus have the wide shadow, tooltips (one line high) the tight one. A group inside a panel is `theme::group_frame(t)`, which has no shadow.
 
 **egui's own widgets** are styled in full by `theme::apply`, which the app's frame calls: colours,
 corners, the shadow of menus, text sizes (small 12, body and buttons 13, headings 15), 8 points

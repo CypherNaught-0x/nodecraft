@@ -654,7 +654,7 @@ impl PluginsPanel {
             }
             for cap in &consent.required {
                 let mut on = true;
-                ui.tick(|ui| ui.add_enabled(false, egui::Checkbox::new(&mut on, format!("{} (required)", capability_text(cap)))));
+                ui.tick(on, |ui| ui.add_enabled(false, egui::Checkbox::new(&mut on, format!("{} (required)", capability_text(cap)))));
             }
             for cap in &consent.optional {
                 let mut on = consent.chosen.contains(cap);
