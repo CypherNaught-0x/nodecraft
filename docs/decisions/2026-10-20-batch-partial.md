@@ -45,7 +45,8 @@
     result they made. The recovered item's other recorded settings are the new run's, which has
     the same inputs. Older builds ignore the fields and use fresh keys, so the format version is
     unchanged. Keys are validated on load: only a failed item's, in job order, each a
-    visible-ASCII `nodecraft:` key of at most 64 bytes, with whole numbers as seeds.
+    visible-ASCII `nodecraft:` key of at most 64 bytes, with whole numbers as seeds. A result too
+    large to record drops these numbers last, and keeps the keys.
 - **Inputs made in the same run are compared once they are made** (#518, revised 2026-10-21). A
   fanned step fed by this run is hashed when its upstream has finished, and when the hash is the
   one its partial result was made from, only the missing items run, as above. The comparison is of

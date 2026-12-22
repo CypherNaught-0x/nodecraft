@@ -293,7 +293,8 @@ pub fn record_before_changes(canvas: CanvasId, node: &Node, generation: Generati
 
 /// Drops part of a result's settings so it can fit (#162): first its jobs' inputs, which can
 /// be large and are often wired from elsewhere, so the parameters, drawn seeds among them,
-/// survive; then the settings altogether. False once there is nothing left to drop.
+/// survive; then the settings altogether; last, the seeds kept with a missing item's keys, whose
+/// keys alone still keep it from being bought again. False once there is nothing left to drop.
 fn shed(generation: &mut Generation) -> bool {
     if generation.settings.iter().any(|job| !job.inputs.is_empty()) {
         generation.settings.iter_mut().for_each(|job| job.inputs.clear());
@@ -306,7 +307,12 @@ fn shed(generation: &mut Generation) -> bool {
         log::warn!("{}", source_records::OMITTED);
         true
     } else {
-        false
+        let missing = generation.incomplete.iter_mut().flat_map(|incomplete| &mut incomplete.missing);
+        let mut dropped = false;
+        for sent in missing.flat_map(|item| &mut item.keys) {
+            dropped |= !std::mem::take(&mut sent.seeds).is_empty();
+        }
+        dropped
     }
 }
 

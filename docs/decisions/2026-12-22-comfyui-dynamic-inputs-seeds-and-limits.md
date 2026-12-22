@@ -56,6 +56,7 @@ lift the first limit, and local ComfyUI does: nothing is billed by the minute th
 a render that is still working throws the work away. Hosted providers keep the hour.
 
 **A partial download is a success with a warning.** A file over the size limit, or more files than
-are fetched, used to fail the whole step after the work was done and, on Comfy Cloud, paid for. Now what fits is kept,
-`Completed::notice` names what stayed behind and where, and the run raises `RunNotice::Partial`.
+are fetched, used to fail the whole step after the work was done and, on Comfy Cloud, paid for. Now
+what fits is kept, `Completed::notice` names what stayed behind and where, and the run raises
+`RunNotice::Partial`.
 Only a run where nothing fits fails, as `ErrorKind::TooLarge`, which isn't retried.
