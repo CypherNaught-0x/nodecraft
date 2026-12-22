@@ -132,6 +132,21 @@ impl Shared {
         }
         self.unfinished.push(job);
     }
+
+    /// Remembers that a card was stopped with the kept requests `of_card` picks. One that no handle
+    /// came back for may never have arrived, so a restart must not send it by itself. Following a job
+    /// by its handle sends nothing, so that goes on unless the job itself was stopped. Whether there
+    /// was one.
+    pub(super) fn stop_kept(&mut self, of_card: impl Fn(&Unfinished) -> bool) -> bool {
+        let mut any = false;
+        for job in &mut self.unfinished {
+            if !job.entry.stopped && job.entry.handle.remote_id.is_empty() && of_card(job) {
+                job.entry.stopped = true;
+                any = true;
+            }
+        }
+        any
+    }
 }
 
 /// Gives `spec` a key of its own when a partial result kept the key of a job whose charge a person
@@ -191,18 +206,15 @@ pub(super) fn never_asked(active: &mut Active, job: JobId, recalled: Option<Unfi
 
 /// Remembers that the cards stopped in `active` were, for their requests that no handle came back
 /// for: one kept from an earlier job, whether or not this run got to asking for it, or one that is
-/// out. Such a request may never have arrived, so a restart must not send it by itself. Following a
-/// job by its handle sends nothing, so that goes on unless the job itself was stopped. Returns
-/// whether there was one.
+/// out ([`Shared::stop_kept`]). Returns whether there was one.
 pub(super) fn stop_kept(active: &Active, project: ProjectId) -> bool {
     let mut shared = lock(&active.shared);
-    let Shared { unfinished, staging, .. } = &mut *shared;
-    let kept = unfinished.iter_mut().map(|job| &mut job.entry);
-    let out = staging.iter_mut().filter(|((run, _), _)| *run == active.seq).map(|(_, entry)| entry);
-    let mut any = false;
-    for entry in kept.chain(out).filter(|entry| !entry.stopped && entry.handle.remote_id.is_empty()) {
-        let card = (entry.project, entry.canvas) == (project, active.canvas) && active.order.contains_key(&entry.node);
-        if card && active.run.is_stopped(entry.node) {
+    let stopped = |entry: &Submitted| {
+        (entry.project, entry.canvas) == (project, active.canvas) && active.order.contains_key(&entry.node) && active.run.is_stopped(entry.node)
+    };
+    let mut any = shared.stop_kept(|job| stopped(&job.entry));
+    for ((run, _), entry) in &mut shared.staging {
+        if *run == active.seq && !entry.stopped && entry.handle.remote_id.is_empty() && stopped(entry) {
             entry.stopped = true;
             any = true;
         }

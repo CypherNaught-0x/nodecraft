@@ -608,6 +608,7 @@ pub struct PreparedRun {
     bound: String,
     /// The media files it brings into the project at least.
     media: u64,
+    project: nodecraft_types::ProjectId,
 }
 impl PreparedRun {
     pub(crate) fn media(&self) -> u64 {
@@ -642,6 +643,10 @@ impl PreparedRun {
     }
     pub fn canvas_id(&self) -> CanvasId {
         self.run.canvas
+    }
+    /// The project it was accepted in.
+    pub(crate) fn project(&self) -> nodecraft_types::ProjectId {
+        self.project
     }
     /// Whether the run has a step for `node`.
     pub(crate) fn runs(&self, node: NodeId) -> bool {
@@ -816,7 +821,19 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     }
     let bound = accept.token.clone();
     Ok(Effect::PreparedRun {
-        prepared: Box::new(PreparedRun { admitted, quote, run, accept, routing_nonce: c.routing.nonce, bindings, reuse: applied, reused, bound, media }),
+        prepared: Box::new(PreparedRun {
+            admitted,
+            quote,
+            run,
+            accept,
+            routing_nonce: c.routing.nonce,
+            bindings,
+            reuse: applied,
+            reused,
+            bound,
+            media,
+            project: c.document.id(),
+        }),
     })
 }
 

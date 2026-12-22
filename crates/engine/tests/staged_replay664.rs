@@ -401,7 +401,7 @@ fn a_stopped_request_is_kept(unpriced: bool) {
 fn a_request_stopped_before_it_was_sent_again_is_not_sent_after_a_restart() {
     type Stop = fn(&mut Fixture);
     // How it is stopped, and whether its run had started by then.
-    let stops: [(&str, bool, Stop); 5] = [
+    let stops: [(&str, bool, Stop); 7] = [
         ("the card", true, |f| assert!(f.host.stop_card(C, CARD))),
         ("the run", true, |f| f.host.cancel_all()),
         ("the job", true, |f| {
@@ -409,6 +409,11 @@ fn a_request_stopped_before_it_was_sent_again_is_not_sent_after_a_restart() {
             f.host.cancel(job.key).unwrap();
         }),
         ("the card, before its run started", false, |f| assert!(f.host.stop_card(C, CARD))),
+        ("everything, before its run started", false, |f| f.host.cancel_all()),
+        ("everything, by command, before its run started", false, |f| {
+            let reply = f.session.dispatch("run.cancel_all", &json!({"accept_loss": true})).unwrap();
+            assert_eq!(reply["not_started"], 1, "{reply}");
+        }),
         ("everything, by command", true, |f| {
             f.session.dispatch("run.cancel_all", &json!({"accept_loss": true})).unwrap();
             f.host.pump(&mut f.session);
@@ -432,8 +437,8 @@ fn a_request_stopped_before_it_was_sent_again_is_not_sent_after_a_restart() {
                 first.host.pump(&mut first.session);
             }
             stop(&mut first);
+            first.host.pump(&mut first.session);
             if killed {
-                first.host.pump(&mut first.session);
                 first.runtime.kill();
             } else {
                 first.runtime.go_on();

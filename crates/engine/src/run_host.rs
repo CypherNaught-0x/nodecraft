@@ -47,6 +47,7 @@ use crate::ownership_cmds::{self, OWNERSHIP_SERVICE};
 use crate::provider_routing::RegisteredProvider;
 use crate::resolve_cmds::{self, RESOLUTION_SERVICE};
 use crate::run_cmds::{AuthorizedRun, BudgetState, PreparedRun, UsageSnapshot};
+use crate::run_job_cmds::Accepted;
 use crate::run_jobs::{JobKey, JobState, JobView, MAX_RECENT, Reports, RunJobs};
 use crate::run_journal::{JOURNAL_VERSION, Journal, JournalStore, MAX_PARKED_LAUNCHES, Submitted};
 use nodecraft_exec::cost::{Budgets, Charge, Spent, UsageLog};
@@ -115,18 +116,43 @@ struct AcceptedRun {
     stopped: BTreeSet<NodeId>,
 }
 
-/// The inbox as `run.cancel_all` reaches it.
-struct AcceptedRuns(Arc<Mutex<Inbox>>);
+/// The runs that haven't started, as everything that stops them reaches them. A stop is remembered
+/// there and then with what an earlier run left of a card, because these runs may never start.
+struct AcceptedRuns {
+    inbox: Arc<Mutex<Inbox>>,
+    journal: Arc<Mutex<Shared>>,
+}
 
-impl crate::run_job_cmds::Accepted for AcceptedRuns {
+impl AcceptedRuns {
+    /// Remembers that the cards (of a project's canvas) that `stopped` picks were stopped.
+    fn remember(&self, stopped: impl Fn(ProjectId, CanvasId, NodeId) -> bool) {
+        let mut journal = lock(&self.journal);
+        let any = journal.stop_kept(|job| stopped(job.entry.project, job.entry.canvas, job.entry.node));
+        journal.changed |= any;
+    }
+}
+
+impl Accepted for AcceptedRuns {
     fn stop_card(&self, canvas: CanvasId, node: NodeId) -> usize {
-        let mut inbox = lock(&self.0);
-        let runs = inbox.waiting.iter_mut().filter(|run| run.prepared.canvas_id() == canvas && run.prepared.runs(node));
-        runs.map(|run| run.stopped.insert(node)).count()
+        let projects: Vec<ProjectId> = {
+            let mut inbox = lock(&self.inbox);
+            let runs = inbox.waiting.iter_mut().filter(|run| run.prepared.canvas_id() == canvas && run.prepared.runs(node));
+            runs.map(|run| {
+                run.stopped.insert(node);
+                run.prepared.project()
+            })
+            .collect()
+        };
+        self.remember(|project, on, card| (on, card) == (canvas, node) && projects.contains(&project));
+        projects.len()
     }
 
     fn drop_all(&self) -> usize {
-        std::mem::take(&mut lock(&self.0).waiting).len()
+        let runs = std::mem::take(&mut lock(&self.inbox).waiting);
+        self.remember(|project, canvas, card| {
+            runs.iter().any(|run| (run.prepared.project(), run.prepared.canvas_id()) == (project, canvas) && run.prepared.runs(card))
+        });
+        runs.len()
     }
 }
 
@@ -413,6 +439,8 @@ struct Shared {
     unfinished: Vec<unfinished::Unfinished>,
     /// The host is shutting down: nothing new is sent.
     closing: bool,
+    /// What is kept changed outside a pump: the next one saves it.
+    changed: bool,
     /// An ownership decision changed the usage log since the budget resources were refreshed.
     reconciled: bool,
     /// What may still settle a charge, as of the last pump (#298).
@@ -904,7 +932,11 @@ impl RunHost {
             inbox.going || !inbox.waiting.is_empty()
         })?;
         held::register(&self.results, services)?;
-        crate::run_job_cmds::register(&self.job_board, AcceptedRuns(Arc::clone(&self.inbox)), services)
+        crate::run_job_cmds::register(&self.job_board, self.accepted(), services)
+    }
+
+    fn accepted(&self) -> AcceptedRuns {
+        AcceptedRuns { inbox: Arc::clone(&self.inbox), journal: Arc::clone(&self.journal) }
     }
 
     /// Registers the `run.estimate` service (#663); call once, before the session is built, on a
@@ -1117,7 +1149,7 @@ impl RunHost {
     /// through [`Self::pump`]. Returns whether there was anything to stop.
     pub fn stop_card(&mut self, canvas: CanvasId, node: NodeId) -> bool {
         // A run accepted but not started stops it before it sends anything.
-        let mut any = crate::run_job_cmds::Accepted::stop_card(&AcceptedRuns(Arc::clone(&self.inbox)), canvas, node) > 0;
+        let mut any = self.accepted().stop_card(canvas, node) > 0;
         any |= self.stop_started(canvas, node);
         any
     }
@@ -1189,7 +1221,7 @@ impl RunHost {
     /// are asked to cancel, and nothing they unlock is sent. A job that finishes anyway is still
     /// recorded. The notices arrive through [`Self::pump`].
     pub fn cancel_all(&mut self) {
-        let waiting = std::mem::take(&mut lock(&self.inbox).waiting).len();
+        let waiting = self.accepted().drop_all();
         self.held.extend(dropped(waiting));
         self.cancel_started();
     }
@@ -1257,7 +1289,7 @@ impl RunHost {
             }
         }
         let mut settled = false;
-        let mut journal_changed = false;
+        let mut journal_changed = std::mem::take(&mut lock(&self.journal).changed);
         // While a background save writes, recording a result (or adopting its media) would wait
         // for the disk on this, the UI thread (#367). Finished work stays in its mailbox, held by
         // nobody, and is absorbed on the first pump after the save settles; nothing is refused
