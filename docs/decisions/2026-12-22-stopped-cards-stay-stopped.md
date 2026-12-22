@@ -15,7 +15,9 @@ Now the run remembers the stop. From then on:
   and "Stopped" under the card. No budget is held for them, since a job reserves its cost only when it
   starts.
 - **Running the card again is a new run** and works as usual. The queue's **Retry and continue**
-  takes the cards behind it along.
+  takes the cards behind it along. It never pays for the same thing twice on the side: it isn't
+  offered while a result of those cards is held or once the card's own was kept, nor when it would
+  bring along another card that may have been charged. That one has its own **Retry**.
 
 Cancelling a single job (`run.cancel`, **Cancel** on a queue row) counts as stopping its card when its
 step has no other item or variation: the run would have ended there had the provider obeyed, so a refusal
