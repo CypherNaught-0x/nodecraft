@@ -322,18 +322,19 @@ fn what_a_failed_partner_run_says_about_its_cost() {
         (Answer::Status(307, String::new()), with_key(), true),
         (Answer::Lost, with_key(), true),
     ];
-    let fails = |server: &Arc<Server>, partners, workflow: ProviderJob| {
-        let limits = crate::RunLimits { charged: true, ..Default::default() };
+    let fails = |server: &Arc<Server>, partners, workflow: ProviderJob, charged| {
+        let limits = crate::RunLimits { charged, ..Default::default() };
         block_on(crate::run_to_completion(&provider(server, partners), &workflow, &Never, &Skipping(0.into()), limits, |_| {})).unwrap_err()
     };
     for (answer, partners, may_cost) in cases {
-        let failure = fails(&Server::new(answer, false, None), partners, job(true));
-        assert_eq!((failure.uncertain, failure.bills_again, failure.handle.is_some()), (may_cost, may_cost, false), "{failure:?}");
+        let failure = fails(&Server::new(answer, false, None), partners, job(true), true);
+        // Whatever this attempt cost, an earlier one under its key isn't free to ask for again.
+        assert_eq!((failure.uncertain, failure.bills_again, failure.handle.is_some()), (may_cost, true, false), "{failure:?}");
     }
     // Taken, then forgotten.
-    let failure = fails(&Server::new(Answer::Queued, false, None), with_key(), job(true));
+    let failure = fails(&Server::new(Answer::Queued, false, None), with_key(), job(true), true);
     assert!(failure.handle.is_some() && failure.bills_again && failure.unfinished().is_none(), "{failure:?}");
     // The server's own nodes cost nothing, however often they run.
-    let failure = fails(&Server::new(Answer::Lost, false, None), with_key(), job(false));
+    let failure = fails(&Server::new(Answer::Lost, false, None), with_key(), job(false), false);
     assert!(failure.uncertain && !failure.bills_again, "{failure:?}");
 }

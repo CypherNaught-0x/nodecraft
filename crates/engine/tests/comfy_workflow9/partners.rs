@@ -34,6 +34,8 @@ struct PartnerServer {
     server: Server,
     trouble: Trouble,
     away: std::sync::atomic::AtomicBool,
+    /// Nothing reaches the server.
+    down: std::sync::atomic::AtomicBool,
     failed: std::sync::atomic::AtomicUsize,
 }
 impl PartnerServer {
@@ -44,6 +46,9 @@ impl PartnerServer {
 }
 impl Http for PartnerServer {
     fn send(&self, r: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::Network, "the connection was refused")) });
+        }
         let answer = |body: Vec<u8>| Box::pin(async move { Ok(HttpResponse { status: 200, headers: vec![], body }) });
         if r.url.ends_with("/object_info") {
             return answer(PARTNER_INFO.into());
@@ -104,7 +109,7 @@ impl Http for PartnerServer {
 /// `card` on such a server with the key, its jobs tried `attempts` times.
 fn placed_with(card: Card, trouble: Trouble, attempts: u32) -> (Session, RunHost, Arc<PartnerServer>) {
     let server = Server { requests: Mutex::default(), png: png() };
-    let server = Arc::new(PartnerServer { server, trouble, away: (trouble == Trouble::Unlisted).into(), failed: 0.into() });
+    let server = Arc::new(PartnerServer { server, trouble, away: (trouble == Trouble::Unlisted).into(), down: false.into(), failed: 0.into() });
     let partners = match trouble {
         Trouble::NoKey => PartnerNodes::Unavailable("no Comfy key is stored".into()),
         _ => PartnerNodes::Key(nodecraft_providers::secrets::Secret::new(KEY).unwrap()),
@@ -228,6 +233,25 @@ fn a_paid_prompt_that_turns_up_later_is_found_by_the_next_run() {
     assert!(said.contains("looks for it first") && said.contains("may cost a second time"), "{said}");
     assert!(!said.contains("without paying twice"), "{said}");
     assert!(may_be_charged(&mut session));
+    server.away.store(false, std::sync::atomic::Ordering::SeqCst);
+    let (_, notices) = go(&mut session, &mut host);
+    assert!(is_fine(&notices), "{notices:?}");
+    assert_eq!(server.prompts().len(), 1, "found, not bought again");
+}
+
+/// A run that can't even ask costs nothing itself, but says no less about the prompt an earlier run
+/// lost, which stays there to be found.
+#[test]
+fn a_run_that_cannot_ask_keeps_the_warning_about_a_lost_paid_prompt() {
+    let (mut session, mut host, server) = placed_with(partner_card(), Trouble::Unlisted, 1);
+    go(&mut session, &mut host);
+    server.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (_, notices) = go(&mut session, &mut host);
+    let said = failure(&notices);
+    assert!(said.contains("looks for it first") && said.contains("may cost a second time"), "{said}");
+    assert!(!said.contains("without paying twice"), "{said}");
+    assert!(may_be_charged(&mut session));
+    server.down.store(false, std::sync::atomic::Ordering::SeqCst);
     server.away.store(false, std::sync::atomic::Ordering::SeqCst);
     let (_, notices) = go(&mut session, &mut host);
     assert!(is_fine(&notices), "{notices:?}");

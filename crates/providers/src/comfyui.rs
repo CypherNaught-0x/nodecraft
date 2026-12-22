@@ -488,6 +488,10 @@ impl ComfyProvider {
             context.arm();
         }
         let charged = context.charge_accepted();
+        if charged && !matches!(self.partners, partner::PartnerNodes::Off) {
+            // Said before anything can fail: an earlier run of this job may have sent it.
+            context.may_bill_again();
+        }
         let data = output_selection::save(Value::Null, job)?;
         let (prompt_id, already) = self.choose_prompt_id(&job.idempotency_key).await?;
         if already {
@@ -550,7 +554,6 @@ impl ComfyProvider {
         request.extra_data.remove(partner::KEY_FIELD);
         let http = http?;
         context.paid();
-        context.may_bill_again();
         let unclear = match self.http.send_no_redirect(http).await {
             Ok(reply) => {
                 let body = self.partners.scrub_body(reply.body);

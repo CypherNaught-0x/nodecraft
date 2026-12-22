@@ -112,7 +112,8 @@ pub struct RunFailure {
     /// overload), which says nothing about either.
     pub answered: bool,
     /// Sent again under its key, the job could run and be billed once more
-    /// ([`Provider::may_bill_again`]): saying otherwise would be a promise nobody keeps.
+    /// ([`Provider::may_bill_again`]): saying otherwise would be a promise nobody keeps. Also set
+    /// when this attempt cost nothing, for what an earlier one under the same key may have.
     pub bills_again: bool,
 }
 
@@ -124,7 +125,7 @@ impl RunFailure {
     fn submit_failed(error: ProviderError, proven: bool, bills_again: bool) -> Self {
         // Stopped here meanwhile, it has no answer at all.
         let answered = !says_nothing(&error) && error.kind != ErrorKind::Cancelled;
-        Self { error, handle: None, finished: false, uncertain: !proven, stopped: false, answered, bills_again: bills_again && !proven }
+        Self { error, handle: None, finished: false, uncertain: !proven, stopped: false, answered, bills_again }
     }
 
     /// The handle of a job the provider may still finish, or has finished: following it later
