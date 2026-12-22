@@ -404,15 +404,21 @@ impl NodeCraftApp {
         let anchor = self.topbar.file.unwrap_or_else(|| self.topbar_rect());
         let mut chosen = None;
         let mut open = self.web_files.menu_open;
+        let mut diagnostics = false;
         super::topbar::file_popup(ui.ctx(), anchor, &mut open, t, |ui| {
             for (id, label, key, icon) in entries {
                 if super::topbar::menu_item(ui, icon, label, key, None, t).clicked() {
                     chosen = Some(id);
                 }
             }
+            ui.separator();
+            diagnostics = super::topbar::menu_item(ui, crate::icons::Icon::Info, "Copy diagnostics…", None, None, t).clicked();
         });
-        self.web_files.menu_open = open && chosen.is_none();
-        let owns = was_open || self.web_files.menu_open || chosen.is_some();
+        self.web_files.menu_open = open && chosen.is_none() && !diagnostics;
+        let owns = was_open || self.web_files.menu_open || chosen.is_some() || diagnostics;
+        if diagnostics {
+            self.open_diagnostics();
+        }
         if let Some(id) = chosen {
             self.web_file(id, ui.ctx());
         }

@@ -802,7 +802,10 @@ impl NodeCraftApp {
         let mut import_folder = false;
         let mut save_results = false;
         let mut focus_owner = false;
+        let mut diagnostics = false;
+        let mut log_folder = false;
         if self.files.menu_open {
+            let log_blocked = self.log_folder_blocked();
             let unavailable = self.file_unavailable_message();
             let owner_busy = self.storage_owner_blocked();
             let focus_enabled = owner_busy && self.session.enabled("file.focus_owner", &json!({})).is_ok();
@@ -890,6 +893,11 @@ impl NodeCraftApp {
                     .on_hover_text("Add a folder's files as one Folder card")
                     .on_disabled_hover_text("A folder is being imported")
                     .clicked();
+                ui.separator();
+                diagnostics = super::topbar::menu_item(ui, crate::icons::Icon::Info, "Copy diagnostics…", None, None, t)
+                    .on_hover_text("Shows what a bug report needs, for you to read and copy")
+                    .clicked();
+                log_folder = super::topbar::menu_item(ui, crate::icons::Icon::Open, "Open log folder", None, log_blocked.as_deref(), t).clicked();
             });
             if !open {
                 self.files.menu_open = false;
@@ -901,9 +909,15 @@ impl NodeCraftApp {
                 Err(error) => self.notice = self.notices.error(error.message),
             }
         }
-        let owns = was_open || self.files.menu_open || action.is_some() || recent.is_some() || import_folder || save_results;
-        if action.is_some() || recent.is_some() || import_folder || save_results || focus_owner {
+        let owns = was_open || self.files.menu_open || action.is_some() || recent.is_some() || import_folder || save_results || diagnostics || log_folder;
+        if action.is_some() || recent.is_some() || import_folder || save_results || focus_owner || diagnostics || log_folder {
             self.files.menu_open = false;
+        }
+        if diagnostics {
+            self.open_diagnostics();
+        }
+        if log_folder {
+            self.open_log_folder();
         }
         if save_results {
             self.start_results_save(None);
