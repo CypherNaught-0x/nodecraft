@@ -2,6 +2,7 @@
 //! says its cost is unknown before it spends anything, and spends it at most once. The server is
 //! a scripted one; nothing here reaches a paid service.
 use super::*;
+use nodecraft_engine::run_journal::MAX_ANSWERS;
 use nodecraft_providers::comfyui::partner::PartnerNodes;
 
 const KEY: &str = "comfyui-fixture-not-a-real-key";
@@ -32,6 +33,16 @@ enum Trouble {
     NoKey,
 }
 
+/// What something in front of the server answers at the paths that start with `path`, once a prompt
+/// was sent and `after` such requests got through.
+#[derive(Clone, Copy)]
+struct Front {
+    path: &'static str,
+    after: usize,
+    status: u16,
+    body: &'static str,
+}
+
 /// [`Server`] whose text-to-image node is a partner's.
 struct PartnerServer {
     server: Server,
@@ -40,8 +51,31 @@ struct PartnerServer {
     /// Nothing reaches the server.
     down: std::sync::atomic::AtomicBool,
     failed: std::sync::atomic::AtomicUsize,
+    front: Mutex<Option<Front>>,
+    /// The next download never ends.
+    stuck: std::sync::atomic::AtomicBool,
 }
 impl PartnerServer {
+    fn new(trouble: Trouble) -> Arc<Self> {
+        let server = Server { requests: Mutex::default(), png: png() };
+        let away = (trouble == Trouble::Unlisted).into();
+        Arc::new(Self { server, trouble, away, down: false.into(), failed: 0.into(), front: Mutex::default(), stuck: false.into() })
+    }
+    /// The adapter for it.
+    fn with(self: &Arc<Self>, partners: PartnerNodes) -> ComfyProvider {
+        ComfyProvider::new("http://127.0.0.1:8188", None, "fixture-salt", self.clone(), Arc::new(|| 0)).unwrap().with_partner_nodes(partners)
+    }
+    /// Whether something else answers `r`.
+    fn fronted(&self, r: &HttpRequest) -> Option<Front> {
+        let mut front = self.front.lock().unwrap();
+        let hit =
+            front.as_mut().filter(|front| r.url.split_once("8188").is_some_and(|(_, path)| path.starts_with(front.path)) && !self.prompts().is_empty())?;
+        if hit.after > 0 {
+            hit.after -= 1;
+            return None;
+        }
+        Some(*hit)
+    }
     fn prompts(&self) -> Vec<serde_json::Value> {
         let requests = self.server.requests.lock().unwrap();
         requests.iter().filter(|r| r.url.ends_with("/prompt")).map(|r| serde_json::from_slice(&r.body).unwrap()).collect()
@@ -51,6 +85,13 @@ impl Http for PartnerServer {
     fn send(&self, r: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
         if self.down.load(std::sync::atomic::Ordering::SeqCst) {
             return Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::Network, "the connection was refused")) });
+        }
+        if let Some(Front { status, body, .. }) = self.fronted(&r) {
+            return Box::pin(async move { Ok(HttpResponse { status, headers: vec![], body: body.into() }) });
+        }
+        if r.url.contains("/view") && self.stuck.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.server.requests.lock().unwrap().push(r);
+            return Box::pin(futures::future::pending());
         }
         let answer = |body: Vec<u8>| Box::pin(async move { Ok(HttpResponse { status: 200, headers: vec![], body }) });
         if r.url.ends_with("/object_info") {
@@ -119,15 +160,47 @@ impl Http for PartnerServer {
 
 /// `card` on such a server with the key, its jobs tried `attempts` times.
 fn placed_with(card: Card, trouble: Trouble, attempts: u32) -> (Session, RunHost, Arc<PartnerServer>) {
-    let server = Server { requests: Mutex::default(), png: png() };
-    let server = Arc::new(PartnerServer { server, trouble, away: (trouble == Trouble::Unlisted).into(), down: false.into(), failed: 0.into() });
+    let server = PartnerServer::new(trouble);
     let partners = match trouble {
         Trouble::NoKey => PartnerNodes::Unavailable("no Comfy key is stored".into()),
-        _ => PartnerNodes::Key(nodecraft_providers::secrets::Secret::new(KEY).unwrap()),
+        _ => with_key(),
     };
-    let comfy = ComfyProvider::new("http://127.0.0.1:8188", None, "fixture-salt", server.clone(), Arc::new(|| 0)).unwrap().with_partner_nodes(partners);
-    let (session, host) = placed_on(card, comfy, attempts);
+    let (session, host) = placed_on(card, server.with(partners), attempts);
     (session, host, server)
+}
+
+fn with_key() -> PartnerNodes {
+    PartnerNodes::Key(nodecraft_providers::secrets::Secret::new(KEY).unwrap())
+}
+
+/// Hours pass at once: a sleep takes no time, but the clock says it did.
+#[derive(Default)]
+struct Hurried(std::sync::atomic::AtomicU64);
+impl Runtime for Hurried {
+    fn spawn(&self, task: TaskFuture<()>) {
+        std::thread::spawn(move || futures::executor::block_on(task));
+    }
+    fn sleep(&self, ms: u64) -> TaskFuture<()> {
+        self.0.fetch_add(ms, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async {})
+    }
+    fn now_ms(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// A launch on `server` that sees outages through at once.
+fn launch(server: &Arc<PartnerServer>, holds: Holds, journal: &MemoryJournal) -> (Session, RunHost) {
+    let (session, mut host, binding) = launched(holds, server.with(with_key()), 1, Arc::<Hurried>::default(), Some(journal));
+    host.resume(&session, &binding);
+    (session, host)
+}
+
+/// Quits, and starts again with what was saved.
+fn relaunch(server: &Arc<PartnerServer>, session: Session, host: RunHost, journal: &MemoryJournal) -> (Session, RunHost) {
+    let project = Box::new(session.document().clone());
+    drop((session, host));
+    launch(server, Holds::Saved(project), journal)
 }
 
 /// Runs `card` on such a server, agreeing to the quote; the quote, what the run reported, and the
@@ -139,11 +212,25 @@ fn run(card: Card, trouble: Trouble) -> (serde_json::Value, Vec<RunNotice>, Arc<
 }
 
 fn go(session: &mut Session, host: &mut RunHost) -> (serde_json::Value, Vec<RunNotice>) {
+    let quote = start(session);
+    let notices = finish(session, host);
+    assert!(!format!("{notices:?} {quote}").contains(KEY));
+    assert!(!serde_json::to_string(session.document()).unwrap().contains(KEY), "the project never holds the key");
+    (quote, notices)
+}
+
+/// Starts the card, agreeing to the quote, which is returned.
+fn start(session: &mut Session) -> serde_json::Value {
     let mut request = json!({"canvas":C,"mode":"selected","nodes":[CARD]});
     let quote = session.dispatch("run.quote", &request).unwrap();
     let unpriced = u64::from(quote["complete"] == false);
     request["accept"] = json!({"token":quote["token"],"partial":unpriced > 0,"unpriced_jobs":unpriced,"amounts":{}});
     session.dispatch("run.start", &request).unwrap();
+    quote
+}
+
+/// What the host reports until nothing is left to do.
+fn finish(session: &mut Session, host: &mut RunHost) -> Vec<RunNotice> {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut notices = Vec::new();
     loop {
@@ -154,9 +241,12 @@ fn go(session: &mut Session, host: &mut RunHost) -> (serde_json::Value, Vec<RunN
         assert!(Instant::now() < deadline, "the run never finished: {notices:?}");
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(!format!("{notices:?} {quote}").contains(KEY));
-    assert!(!serde_json::to_string(session.document()).unwrap().contains(KEY), "the project never holds the key");
-    (quote, notices)
+    notices
+}
+
+/// How many results the card has.
+fn results(session: &Session) -> usize {
+    session.document().canvases().get(&C).unwrap().nodes().get(&CARD).unwrap().history.len()
 }
 
 fn partner_card() -> Card {
@@ -305,6 +395,44 @@ fn a_paid_result_whose_file_is_not_found_is_fetched_by_the_next_run() {
     let (_, notices) = go(&mut session, &mut host);
     assert!(is_fine(&notices), "{notices:?}");
     assert_eq!(server.prompts().len(), 1, "fetched, not bought again");
+}
+
+/// What stands in for a server that is away: a sign-in page or JSON with a good status, and a tunnel's
+/// own errors. None is an answer about the prompt.
+const PAGES: [(u16, &str); 5] = [
+    (200, "<html>Sign in to go on</html>"),
+    (200, r#"{"error": "sign in first"}"#),
+    (404, "no tunnel here"),
+    (502, "bad gateway"),
+    (530, "the origin is unreachable"),
+];
+
+/// However often a paid prompt is asked for while something else answers for its server, by running
+/// its card or by starting NodeCraft again, it is kept, and its result arrives once the server is back.
+#[test]
+fn a_page_in_front_of_the_server_never_uses_up_the_tries_for_a_paid_prompt() {
+    for (status, body) in PAGES {
+        for path in ["/queue", "/history"] {
+            let what = format!("{path}: {status} {body}");
+            let (server, journal) = (PartnerServer::new(Trouble::None), MemoryJournal::default());
+            *server.front.lock().unwrap() = Some(Front { path, after: 0, status, body });
+            let (mut session, mut host) = launch(&server, Holds::New(partner_card()), &journal);
+            for run in 0..=MAX_ANSWERS {
+                let (_, notices) = go(&mut session, &mut host);
+                assert!(failure(&notices).contains("ComfyUI didn't answer at the server's address"), "{what}, run {run}: {notices:?}");
+                assert_eq!(server.prompts().len(), 1, "{what}, run {run}: not bought again");
+            }
+            for again in 0..=MAX_ANSWERS {
+                (session, host) = relaunch(&server, session, host, &journal);
+                let notices = finish(&mut session, &mut host);
+                assert!(failure(&notices).contains("it is followed when NodeCraft next starts"), "{what}, launch {again}: {notices:?}");
+            }
+            *server.front.lock().unwrap() = None;
+            let (_, notices) = go(&mut session, &mut host);
+            assert!(is_fine(&notices), "{what}: {notices:?}");
+            assert_eq!((server.prompts().len(), results(&session)), (1, 1), "{what}: found, not bought again");
+        }
+    }
 }
 
 /// Without a key nothing is sent, so nothing may have been charged.

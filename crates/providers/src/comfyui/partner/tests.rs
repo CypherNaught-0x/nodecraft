@@ -13,7 +13,7 @@ const OBJECT_INFO: &str = r#"{
 }"#;
 
 /// What `/prompt` answers.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Answer {
     Queued,
     Status(u16, String),
@@ -30,13 +30,23 @@ struct Server {
     history: Option<Value>,
     /// What the next reads of `/queue` answer once a prompt was sent, before the usual.
     lookups: Mutex<Vec<Answer>>,
-    /// The start of a path that isn't found.
-    missing: Mutex<Option<&'static str>>,
+    /// The start of a path at which something in front of the server answers, and what it says.
+    fronted: Mutex<Option<(&'static str, Answer)>>,
+    /// The prompt finishes only once it was asked to stop.
+    finishes_late: bool,
 }
 
 impl Server {
     fn new(prompt: Answer, listed: bool, history: Option<Value>) -> Arc<Self> {
-        Arc::new(Self { seen: Mutex::default(), prompt: Mutex::new(prompt), listed, history, lookups: Mutex::default(), missing: Mutex::default() })
+        Arc::new(Self {
+            seen: Mutex::default(),
+            prompt: Mutex::new(prompt),
+            listed,
+            history,
+            lookups: Mutex::default(),
+            fronted: Mutex::default(),
+            finishes_late: false,
+        })
     }
     fn fail_lookups(&self, answers: &[Answer]) {
         *self.lookups.lock().unwrap() = answers.iter().rev().cloned().collect();
@@ -63,15 +73,19 @@ impl Server {
             }
             Answer::Queued | Answer::Lost => Err(ProviderError::new(ErrorKind::Network, "the connection was closed")),
         };
+        let front = self.fronted.lock().unwrap().clone().filter(|(start, _)| path.starts_with(start));
+        let interrupted = self.seen.lock().unwrap().iter().any(|(r, _)| r.url.ends_with("/interrupt"));
+        let history = self.history.as_ref().filter(|_| !self.finishes_late || interrupted);
         let lookup = if path == "/queue" && sent.is_some() { self.lookups.lock().unwrap().pop() } else { None };
         let reply = match path.as_str() {
             _ if lookup.is_some() => fails(lookup.unwrap()),
-            _ if self.missing.lock().unwrap().is_some_and(|start| path.starts_with(start)) => fails(Answer::Status(404, "no tunnel here".into())),
+            _ if front.is_some() => fails(front.unwrap().1),
             "/object_info" => Ok(HttpResponse { status: 200, headers: vec![], body: OBJECT_INFO.into() }),
             "/queue" if request.method == HttpMethod::Get => {
-                let running: Vec<Value> = sent.filter(|_| self.listed && self.history.is_none()).map(|id| json!([0, id])).into_iter().collect();
+                let running: Vec<Value> = sent.filter(|_| self.listed && history.is_none()).map(|id| json!([0, id])).into_iter().collect();
                 ok(json!({"queue_running": running, "queue_pending": []}))
             }
+            _ if path.starts_with("/view") => Ok(HttpResponse { status: 200, headers: vec![], body: b"\x89PNG\r\n\x1a\nimage".to_vec() }),
             "/upload/image" => ok(json!({"name": "stored.png", "subfolder": "", "type": "input"})),
             "/prompt" => match self.prompt.lock().unwrap().clone() {
                 Answer::Queued => {
@@ -80,7 +94,7 @@ impl Server {
                 }
                 answer => fails(answer),
             },
-            _ => ok(match (sent, &self.history) {
+            _ => ok(match (sent, history) {
                 (Some(id), Some(entry)) => json!({id: entry}),
                 _ => json!({}),
             }),
@@ -192,7 +206,7 @@ fn a_lost_answer_is_looked_up_and_never_sent_again() {
 /// would leave a paid result behind.
 #[test]
 fn a_lost_answer_whose_lookup_fails_too_is_followed() {
-    for down in [Answer::Lost, Answer::Status(502, "bad gateway".into()), Answer::Status(404, "no tunnel here".into())] {
+    for down in [Answer::Lost].into_iter().chain(pages()) {
         let server = Server::new(Answer::Lost, true, None);
         server.fail_lookups(&[down.clone(), down.clone()]);
         let p = provider(&server, with_key());
@@ -218,6 +232,23 @@ fn a_lost_answer_whose_lookup_fails_too_is_followed() {
     assert!(!error.is_transient() && error.message.contains("may still run and spend comfy.org credits"), "{error}");
 }
 
+/// What something in front of a server answers in its place: a tunnel whose server is away, a
+/// sign-in page, JSON that is no queue and no history.
+fn pages() -> Vec<Answer> {
+    let page = |status, body: &str| Answer::Status(status, body.into());
+    vec![
+        page(404, "no tunnel here"),
+        page(410, "no tunnel here"),
+        page(400, "bad request"),
+        page(502, "bad gateway"),
+        page(530, "the origin is unreachable"),
+        page(200, "<html>Sign in to go on</html>"),
+        page(200, r#"{"error": "sign in first"}"#),
+        page(200, r#"{"error": {"message": "sign in first"}}"#),
+        page(200, "[]"),
+    ]
+}
+
 /// The history entry of a prompt that saved a picture.
 fn succeeded() -> Value {
     let files = json!([{"filename": "a.png", "subfolder": "", "type": "output"}]);
@@ -232,7 +263,7 @@ fn a_not_found_page_does_not_say_that_a_paid_prompt_is_gone() {
         let server = Server::new(Answer::Queued, false, Some(succeeded()));
         let p = provider(&server, with_key());
         let handle = submit(&p, &job(true), true).unwrap();
-        *server.missing.lock().unwrap() = Some(missing);
+        *server.fronted.lock().unwrap() = Some((missing, Answer::Status(404, "no tunnel here".into())));
         let error = block_on(p.poll(&handle)).unwrap_err();
         assert!(error.kind == kind && error.message.contains("HTTP 404: no tunnel here"), "{missing}: {error}");
         if missing != "/view" {
@@ -243,6 +274,71 @@ fn a_not_found_page_does_not_say_that_a_paid_prompt_is_gone() {
         let free = crate::JobHandle { data: Value::Null, ..handle };
         assert_eq!(block_on(p.poll(&free)).unwrap_err().kind, ErrorKind::NotFound, "{missing}");
         assert_eq!(server.prompts().len(), 1);
+    }
+}
+
+/// Whatever answers in ComfyUI's place, only a queue and a history that were read say where a paid
+/// prompt is, or that it is gone.
+#[test]
+fn no_other_answer_than_comfyuis_own_lets_go_of_a_paid_prompt() {
+    for page in pages() {
+        for path in ["/queue", "/history"] {
+            let what = format!("{path}: {page:?}");
+            let server = Server::new(Answer::Queued, false, Some(succeeded()));
+            let p = provider(&server, with_key());
+            let handle = submit(&p, &job(true), true).unwrap();
+            *server.fronted.lock().unwrap() = Some((path, page.clone()));
+            for error in [
+                block_on(p.poll(&handle)).unwrap_err(),
+                block_on(p.cancel(&handle)).unwrap_err(),
+                // Looked for before it is sent again.
+                submit(&p, &job(true), true).unwrap_err(),
+            ] {
+                assert!(error.kind == ErrorKind::Network && error.message.contains("ComfyUI didn't answer at the server's address"), "{what}: {error}");
+            }
+            *server.fronted.lock().unwrap() = None;
+            assert!(matches!(block_on(p.poll(&handle)).unwrap(), JobProgress::Done(_)), "{what}: it was there all along");
+            assert_eq!(server.prompts().len(), 1, "{what}");
+        }
+    }
+    // A sign-in page instead of the file: tried again, and the prompt is kept.
+    let server = Server::new(Answer::Queued, false, Some(succeeded()));
+    let p = provider(&server, with_key());
+    let handle = submit(&p, &job(true), true).unwrap();
+    *server.fronted.lock().unwrap() = Some(("/view", Answer::Status(200, "<html>Sign in to go on</html>".into())));
+    let error = block_on(p.poll(&handle)).unwrap_err();
+    assert!(error.kind == ErrorKind::Server && error.message.contains("didn't hand over a file"), "{error}");
+}
+
+/// A server that can't be reached, whatever is shown in its place, is asked again until the time is
+/// up, and that never counts as an answer about the prompt.
+#[test]
+fn a_page_in_front_of_the_server_is_outlasted_like_a_lost_connection() {
+    let limits = crate::RunLimits { charged: true, outlast_outages: true, ..Default::default() };
+    for page in pages() {
+        for back in [true, false] {
+            let server = Server::new(Answer::Queued, false, Some(succeeded()));
+            let p = provider(&server, with_key());
+            let (clock, mut asked) = (Skipping(0.into()), 0);
+            let ended = block_on(crate::run_to_completion(&p, &job(true), &Never, &clock, limits, |update| match update {
+                crate::RunUpdate::Submitted(_) => *server.fronted.lock().unwrap() = Some(("/queue", page.clone())),
+                crate::RunUpdate::PollRetry(_) => {
+                    asked += 1;
+                    if back && asked == 50 {
+                        *server.fronted.lock().unwrap() = None;
+                    }
+                }
+                _ => {}
+            }));
+            if back {
+                assert_eq!(ended.map(|done| done.outputs.len()).map_err(|failure| failure.error), Ok(1), "{page:?}");
+            } else {
+                let failure = ended.unwrap_err();
+                assert!(!failure.answered && failure.unfinished().is_some(), "{page:?}: {failure:?}");
+                assert!(crate::Clock::now_ms(&clock) >= limits.deadline_ms, "{page:?}: given up after {asked} tries");
+            }
+            assert_eq!(server.prompts().len(), 1, "{page:?}");
+        }
     }
 }
 

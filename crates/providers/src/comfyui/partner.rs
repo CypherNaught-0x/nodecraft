@@ -142,21 +142,23 @@ pub(super) fn gone() -> ProviderError {
     )
 }
 
-/// `error` from asking where a prompt is that may have spent credits. ComfyUI always answers that, so
-/// "not found" (HTTP 404 or 410) comes from something in front of it, such as a tunnel whose server
-/// is away, and says no more about the prompt than a lost connection does.
+/// `error` from asking where a prompt is that may have spent credits. ComfyUI always answers that with
+/// its queue and history, so any other answer, whatever its status, comes from something in front of
+/// it (a tunnel whose server is away, a sign-in page) and says no more about the prompt than a lost
+/// connection does. Only two kinds stay as they are: a refused token, which the person has to put
+/// right, and an answer of ComfyUI's own that is too large to read.
 pub(super) fn unheard(error: ProviderError) -> ProviderError {
-    if error.kind != ErrorKind::NotFound {
+    if error.is_transient() && error.kind != ErrorKind::Server || matches!(error.kind, ErrorKind::Auth | ErrorKind::TooLarge) {
         return error;
     }
     ProviderError { kind: ErrorKind::Network, message: format!("ComfyUI didn't answer at the server's address ({})", error.message), ..error }
 }
 
 /// `error` from fetching what a prompt made that may have spent credits. A file that isn't there now
-/// (HTTP 404 or 410) doesn't mean that the prompt is gone: it is tried a few more times, and the
-/// prompt is kept.
+/// (HTTP 404 or 410), or a page in its place, doesn't mean that the prompt is gone: it is tried a few
+/// more times, and the prompt is kept.
 pub(super) fn unfetched(error: ProviderError) -> ProviderError {
-    if error.kind != ErrorKind::NotFound {
+    if !matches!(error.kind, ErrorKind::NotFound | ErrorKind::Malformed) {
         return error;
     }
     ProviderError { kind: ErrorKind::Server, message: format!("the server didn't hand over a file the workflow saved ({})", error.message), ..error }

@@ -99,7 +99,8 @@ fn comfy_error(e: ComfyError) -> ProviderError {
             400 => ErrorKind::UnsupportedInput,
             s => ProviderError::from_status(*s, b"").kind,
         },
-        ComfyError::TooLarge { .. } | ComfyError::Malformed { .. } => ErrorKind::Malformed,
+        ComfyError::TooLarge { .. } | ComfyError::OverLimit(_) => ErrorKind::TooLarge,
+        ComfyError::Malformed { .. } => ErrorKind::Malformed,
         // Bad URLs, settings, workflows, inputs, missing nodes, and anything added later: the
         // request itself is the problem, so retrying won't help.
         _ => ErrorKind::UnsupportedInput,
@@ -349,9 +350,20 @@ impl ComfyProvider {
         Ok(workflow)
     }
 
-    async fn history(&self, prompt_id: &str) -> Result<Option<HistoryEntry>, ProviderError> {
-        let response = self.send_ok(self.server.history(prompt_id).map_err(comfy_error)?, 64 * 1024 * 1024).await?;
-        HistoryEntry::parse(&response.body, prompt_id).map_err(comfy_error)
+    /// The server's record of a prompt that ended. `paid` as for [`Self::queued`].
+    async fn history(&self, prompt_id: &str, paid: bool) -> Result<Option<HistoryEntry>, ProviderError> {
+        let read = async {
+            let response = self.send_ok(self.server.history(prompt_id).map_err(comfy_error)?, 64 * 1024 * 1024).await?;
+            HistoryEntry::parse(&response.body, prompt_id).map_err(comfy_error)
+        };
+        read.await.map_err(|e| if paid { partner::unheard(e) } else { e })
+    }
+
+    /// The server's queue, to look for a prompt in. `paid` is for one that may have spent credits:
+    /// only a queue and a history that were read can say where that one is, or that it is gone, not
+    /// whatever else answers at the server's address ([`partner::unheard`]).
+    async fn queued(&self, paid: bool) -> Result<QueueState, ProviderError> {
+        self.queue_state().await.map_err(|e| if paid { partner::unheard(e) } else { e })
     }
 
     /// The server's health check (#9): its versions, devices and free VRAM.
@@ -375,21 +387,16 @@ impl ComfyProvider {
 
     /// Where a prompt is. The queue is read before the history: a prompt leaves the queue only once
     /// it is in history, so a run finishing between the two reads is found there, never lost.
-    /// `paid` is for a prompt that may have spent credits: only [`Known::Unknown`] says that one is
-    /// gone, not a page that something in front of the server answers with ([`partner::unheard`]).
+    /// `paid` as for [`Self::queued`].
     async fn locate(&self, prompt_id: &str, paid: bool) -> Result<Known, ProviderError> {
-        self.look_up(prompt_id).await.map_err(|e| if paid { partner::unheard(e) } else { e })
-    }
-
-    async fn look_up(&self, prompt_id: &str) -> Result<Known, ProviderError> {
-        let queue = self.queue_state().await?;
+        let queue = self.queued(paid).await?;
         if queue.running.iter().any(|p| p == prompt_id) {
             return Ok(Known::Running);
         }
         if let Some(i) = queue.pending.iter().position(|p| p == prompt_id) {
             return Ok(Known::Pending(i));
         }
-        match self.history(prompt_id).await? {
+        match self.history(prompt_id, paid).await? {
             Some(entry) => Ok(Known::Finished(entry)),
             None => Ok(Known::Unknown),
         }
@@ -467,15 +474,16 @@ impl ComfyProvider {
 
     /// Picks the prompt id for a submit: an id the server already has queued, running or finished
     /// successfully is reused (no second run); one whose prompt failed moves on to a new attempt.
-    /// The queue is read once (it can be large); history is checked per attempt id.
-    async fn choose_prompt_id(&self, key: &str) -> Result<(String, bool), ProviderError> {
-        let queue = self.queue_state().await?;
+    /// The queue is read once (it can be large); history is checked per attempt id. `paid` as for
+    /// [`Self::queued`].
+    async fn choose_prompt_id(&self, key: &str, paid: bool) -> Result<(String, bool), ProviderError> {
+        let queue = self.queued(paid).await?;
         for attempt in 0..MAX_ATTEMPT_IDS {
             let id = prompt_id_for(&self.salt, key, attempt);
             if queue.contains(&id) {
                 return Ok((id, true));
             }
-            match self.history(&id).await? {
+            match self.history(&id, paid).await? {
                 None => return Ok((id, false)),
                 Some(entry) if entry.completed && entry.error.is_none() && !entry.interrupted => return Ok((id, true)),
                 Some(_) => {}
@@ -500,9 +508,7 @@ impl ComfyProvider {
             context.may_bill_again();
         }
         let data = output_selection::save(Value::Null, job)?;
-        let chosen = self.choose_prompt_id(&job.idempotency_key).await;
-        // An earlier run may have paid for this job: a page from something else says nothing about it.
-        let (prompt_id, already) = if may_have_paid { chosen.map_err(partner::unheard)? } else { chosen? };
+        let (prompt_id, already) = self.choose_prompt_id(&job.idempotency_key, may_have_paid).await?;
         if already {
             // What it holds isn't read again here: with a key it may have spent credits.
             let data = if self.partners.key().is_some() { partner::mark(data) } else { data };

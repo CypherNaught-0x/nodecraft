@@ -29,10 +29,19 @@ before anything is sent. But a restarted server has forgotten every prompt, and 
 So an adapter can say that a job may be billed again (`Provider::may_bill_again`,
 `SubmitContext::may_bill_again`). Its card then says so instead of promising a free second try, and
 a prompt the server said it doesn't have is bought under a new key, with a charge of its own.
-"Said" means a queue and a history that were read and don't list the prompt. HTTP 404 or 410 isn't
-that: ComfyUI answers both addresses whatever it knows, so such a page comes from a tunnel or proxy
-in front of it, and the prompt is followed through it like through a lost connection. A saved file
-answered that way keeps the prompt too.
+
+**Only ComfyUI's own queue and history say anything about a paid prompt.** ComfyUI answers both
+addresses whatever it knows: a queue with both its lists, and an object that holds the prompt's
+entry or is empty. Every other answer comes from something in front of it: a tunnel's 404, 502 or
+530, a sign-in page or an error's JSON with HTTP 200. It counts as a lost connection: the prompt is
+followed through it, and it uses up none of the tries after which a job is let go. The rule is in
+one place (`partner::unheard`, with the strict parsing in `nodecraft_comfy`), so it holds while
+following, at a launch, before sending and when stopping. Two answers stay what they are. A refused
+token (401, 403) ends the run at once, because waiting doesn't mend it and the person has to know;
+it does use up tries. An answer of ComfyUI's own that is too large to read can never be used. A
+saved file that isn't found, or comes back as a page, keeps the prompt too, but does use up tries:
+by then the server has answered. Free workflows keep the plain reading, except that JSON which is no
+queue or history is an unreadable reply for them too, no longer an empty queue.
 
 **What proves that nothing was spent.** With the key turned on for a server, a run that ends before
 its prompt is sent, or that gets ComfyUI's own validation error (HTTP 400 with a typed `error`),
