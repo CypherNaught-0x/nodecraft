@@ -111,8 +111,15 @@ impl Tally {
     /// [`Self::add_entry`] for every file of a batch export.
     pub(super) fn of_entries(entries: &Json) -> Self {
         let mut tally = Self::default();
-        entries.as_array().into_iter().flatten().filter_map(Json::as_object).for_each(|entry| tally.add_entry(entry));
+        tally.add_entries(Some(entries));
         tally
+    }
+    pub(super) fn add_entries(&mut self, entries: Option<&Json>) {
+        entries.and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_object).for_each(|entry| self.add_entry(entry));
+    }
+    /// Counts `more` recipe files left there, from an export that only counted them.
+    pub(super) fn left(&mut self, more: usize) {
+        self.left = self.left.saturating_add(more);
     }
     /// Whether a recipe the person asked for, and that exists, was lost, or one that is or may be
     /// wrong is still there.

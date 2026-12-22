@@ -66,6 +66,7 @@ are read, so for the others the preview says that it didn't check.
 
 A deck's slides and the tiles of **Split into grid** are new pictures drawn from others: how their
 source was made isn't how they were, so they carry no recipe, and none of the text the source held.
+A recipe file already under a slide's name follows the same rule as beside any other image.
 
 **A result cut short has no recipe.** Its settings ask for the whole, so they don't say how this
 part was made. A provider that stops early says so, and the result keeps that with its settings

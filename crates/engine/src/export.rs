@@ -177,7 +177,17 @@ fn write_controlled(
     let drawn = match what {
         Exported::Slides(slides) => {
             let total = u32::try_from(slides.slides.len()).unwrap_or(u32::MAX);
-            let step = |drawn: usize| control.map_or(Ok(()), |control| control.drawing(u32::try_from(drawn).unwrap_or(u32::MAX), total, 0, 0));
+            let step = |drawn: usize| {
+                control.map_or(Ok(()), |control| {
+                    control.drawing(crate::export_job::ExportProgress {
+                        completed: u32::try_from(drawn).unwrap_or(u32::MAX),
+                        total,
+                        written: 0,
+                        failed: 0,
+                        recipes_left: 0,
+                    })
+                })
+            };
             Some(crate::deck_export::render(assets, slides, &if control.is_some() { Wait::worker(&cancel) } else { Wait::caller(&cancel) }, &step)?)
         }
         Exported::Asset(..) | Exported::Bundle(_) | Exported::Timeline(_) | Exported::SlideImages { .. } => None,

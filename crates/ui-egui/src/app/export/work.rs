@@ -125,12 +125,14 @@ impl Work {
         self.total = progress.total as usize;
         if !matches!(outcome, Some(ExportResult::Exported { .. })) {
             self.written = progress.written as usize;
+            self.recipes.left(progress.recipes_left as usize);
         }
     }
     fn settle_outcome(&mut self, item: Item, name: &str, outcome: Option<ExportResult>) -> bool {
         match outcome {
             Some(ExportResult::Exported { details, .. }) => {
                 self.recipes.add_entry(&details);
+                self.recipes.add_entries(details.get("files"));
                 let files = details.get("files").and_then(Json::as_array).map_or(1, Vec::len);
                 self.written = self.written.saturating_add(files);
                 if let Some(slide) = details.get("failed").and_then(|failed| failed.get(0)) {
@@ -397,7 +399,7 @@ mod tests {
             (broke(), 0, "It stopped."),
         ] {
             let mut work = Work { together: true, total: 1, written: 0, files: VecDeque::new(), ..work() };
-            work.count(&ExportProgress { completed: written, total: 3, written, failed: 0 }, Some(&outcome));
+            work.count(&ExportProgress { completed: written, total: 3, written, failed: 0, recipes_left: 0 }, Some(&outcome));
             work.settle_outcome(item(), "", Some(outcome));
             assert_eq!(work.notice(), says);
         }
