@@ -68,7 +68,7 @@ pub(crate) fn beside(path: &Path, text: &str, replaced: bool) -> RecipeOutcome {
     let Some(name) = path.file_name() else { return not_saved(&Error::new(ErrorKind::InvalidInput, "the export path must end in a file name")) };
     let mut file = name.to_os_string();
     file.push(SIDECAR);
-    let shown = file.to_string_lossy().into_owned();
+    let shown = sidecar_name(&name.to_string_lossy());
     let path: PathBuf = path.with_file_name(file);
     let fill = |out: &mut std::fs::File| out.write_all(text.as_bytes());
     let old = replaced && existing(&path).is_some_and(|bytes| replaceable(&bytes));
