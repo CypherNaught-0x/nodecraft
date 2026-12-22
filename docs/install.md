@@ -120,8 +120,9 @@ See [`development.md`](development.md): `cargo run --release -p nodecraft`.
 
 ## Updates
 
-NodeCraft checks GitHub for a newer release at startup (turn it off with **Don't check at
-startup**, or `[updates] check = false`). When the macOS app in Applications, the AppImage or the
+NodeCraft checks GitHub for a newer release at startup. Turn that off with **Don't check at
+startup** on the banner, or **Check for updates at startup: off** in the command palette (`[updates]
+check = false` in the settings file); **Check for updates at startup: on** turns it on again. When the macOS app in Applications, the AppImage or the
 Windows MSI install finds one, **Install update** downloads it in the background and checks its
 signature; **Restart to update** then replaces this copy and reopens your project (unsaved changes
 come back through crash recovery). Restarting waits while a generation runs. Other installs (the

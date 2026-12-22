@@ -42,6 +42,8 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("canvas.tag_filter_next", "Goes to the next tagged card"),
     ("canvas.tag_filter_previous", "Goes to the previous tagged card"),
     ("app.check_updates", "Looks for a newer NodeCraft release"),
+    ("app.update_checks_on", "Looks for a newer release each time the app starts"),
+    ("app.update_checks_off", "Stops looking for a newer release at startup"),
     ("app.install_update", "Downloads and checks the newer release"),
     ("app.restart_to_update", "Restarts into the downloaded release"),
     ("app.update_status", "This version and the last update check"),

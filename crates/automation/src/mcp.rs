@@ -401,6 +401,9 @@ pub const HUMAN_ONLY: &[&str] = &[
     // Replacing the app and restarting it stays the person's choice (#540).
     "app.install_update",
     "app.restart_to_update",
+    // Whether this installation hears of fixes at all is a setting the person keeps.
+    "app.update_checks_on",
+    "app.update_checks_off",
     "keys.set",
     "keys.remove",
     // Human-only like keys.set/remove (#237): in the app it answers {pending: id} and no command

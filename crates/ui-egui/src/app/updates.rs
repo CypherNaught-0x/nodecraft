@@ -14,6 +14,7 @@ use super::notices::NoticeKind;
 use nodecraft_engine::commands::Services;
 use nodecraft_engine::settings::UpdateSettings;
 use nodecraft_engine::update_check::{self, Available, Check, Release, UPDATE_SERVICE};
+use nodecraft_engine::update_checks::{self, UpdateChecks};
 use nodecraft_engine::update_install::{self, APPLY_SERVICE, INSTALL_SERVICE, Install};
 use nodecraft_engine::{Session, build_info::VERSION};
 use nodecraft_providers::http::Http;
@@ -50,6 +51,9 @@ pub(super) struct UpdateChecker {
     done: Receiver<Done>,
     /// The startup check, which says nothing unless it finds a release.
     quiet: Option<u64>,
+    /// Whether the app checks at startup, shared with the `app.update_checks_*` commands, and
+    /// what the settings said when it was last compared with them.
+    startup: Option<(UpdateChecks, bool)>,
     /// The release the banner offers.
     pub(super) banner: Option<Available>,
     /// What updates this copy instead of the person, when something does.
@@ -150,8 +154,19 @@ impl UpdateChecker {
             asked.queued = Some(id);
             Ok(json!({"pending": id}))
         };
-        let checker =
-            Self { asked, asks, done, quiet: None, banner: None, managed: None, offered: None, installer: None, cannot_install: None, after_update: None };
+        let checker = Self {
+            asked,
+            asks,
+            done,
+            quiet: None,
+            startup: None,
+            banner: None,
+            managed: None,
+            offered: None,
+            installer: None,
+            cannot_install: None,
+            after_update: None,
+        };
         Ok((checker, Box::new(service)))
     }
 
@@ -339,8 +354,43 @@ impl super::NodeCraftApp {
         }
     }
 
+    /// Keeps the startup check's setting and the session's copy of it the same. The palette's
+    /// commands, the banner and an agent's host change the copy, which is saved here and said;
+    /// a change made to the settings themselves goes the other way.
+    fn sync_startup_checks(&mut self) {
+        let (Some(updates), Some(store)) = (&mut self.updates, &mut self.store) else { return };
+        let saved = store.get().updates.check;
+        let Some((checks, seen)) = &mut updates.startup else {
+            let checks = UpdateChecks::new(saved);
+            match update_checks::install(&mut self.session, checks.clone()) {
+                Ok(()) => updates.startup = Some((checks, saved)),
+                Err(error) => log::warn!("the startup update check can't be changed here: {}", error.message),
+            }
+            return;
+        };
+        let wanted = checks.get();
+        if wanted == *seen {
+            checks.set(saved);
+            *seen = saved;
+            return;
+        }
+        *seen = wanted;
+        store.update(|settings| settings.updates.check = wanted);
+        self.notice = if wanted {
+            self.notices.success("NodeCraft checks for updates at startup.")
+        } else {
+            self.notices.with_action(
+                NoticeKind::Success,
+                "NodeCraft won't check for updates at startup. Check for Updates… in the palette still checks.",
+                "Undo",
+                update_checks::ON,
+            )
+        };
+    }
+
     /// Hands on and records update checks; repaints while one runs so its answer is seen.
     pub(super) fn tick_updates(&mut self, ctx: &egui::Context) {
+        self.sync_startup_checks();
         let Some(checker) = &mut self.updates else {
             return;
         };
@@ -436,13 +486,13 @@ impl super::NodeCraftApp {
                 self.close_update_banner();
             }
             Chosen::StopChecking => {
-                match &mut self.store {
-                    Some(store) => {
-                        store.update(|settings| settings.updates.check = false);
-                        self.notice = self.notices.success("NodeCraft won't check for updates at startup. Check for Updates… in the palette still checks.");
-                    }
-                    None => self.notice = self.notices.warning(UNSAVED),
+                self.sync_startup_checks();
+                if self.store.is_none() {
+                    self.notice = self.notices.warning(UNSAVED);
+                } else if let Err(error) = self.session.dispatch(update_checks::OFF, &json!({})) {
+                    self.notice = self.notices.error(error.message);
                 }
+                self.sync_startup_checks();
                 self.close_update_banner();
             }
         }
