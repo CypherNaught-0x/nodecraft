@@ -526,7 +526,10 @@ fn a_resumed_result_that_arrives_while_its_project_is_closed_is_held_and_recorde
     let held = second.host.held_results();
     let [view] = held.as_slice() else { panic!("the delivered result is held: {held:?} {notices:?}") };
     assert!(view.node == WRITER && view.retry, "{view:?}");
-    assert!(notices.iter().any(|n| matches!(n, RunNotice::Failed { reason, .. } if reason.contains("its project was closed") && reason.contains("held"))), "{notices:?}");
+    assert!(
+        notices.iter().any(|n| matches!(n, RunNotice::Failed { reason, .. } if reason.contains("its project was closed") && reason.contains("held"))),
+        "{notices:?}"
+    );
     assert!(!second.host.has_waiting(), "nothing is left to ask the provider for");
     assert!(journal.saved().unwrap().submitted.is_empty());
     let rows: Vec<Charge> = second.budget.log.lock().unwrap().entries().map(|e| e.status).collect();

@@ -1172,6 +1172,11 @@ impl AuthorizedRun {
     pub fn job_may_be_billed(&mut self, job: nodecraft_exec::scheduler::JobId, key: &str) {
         self.run.job_may_be_billed(job, key)
     }
+    /// Sends `job` as an earlier run's that asked for the same; see
+    /// [`nodecraft_exec::run::Run::job_again`]. Call before [`Self::queued_job`].
+    pub fn job_again(&mut self, job: nodecraft_exec::scheduler::JobId, key: &str, drawn: &nodecraft_types::ParamValues) -> bool {
+        self.run.job_again(job, key, drawn)
+    }
     pub fn job_failed(&mut self, kinds: &nodecraft_nodes::Registry, job: nodecraft_exec::scheduler::JobId, reason: &str) -> nodecraft_exec::run::Progress {
         self.run.job_failed(kinds, job, reason)
     }

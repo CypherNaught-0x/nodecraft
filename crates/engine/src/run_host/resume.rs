@@ -58,7 +58,8 @@ impl Default for Resumes {
 pub(super) enum Ended {
     /// It ended (finished, failed or was cancelled); its charge has settled.
     Settled,
-    /// The provider couldn't be reached: keep it for the next launch.
+    /// Its provider may still finish it, but couldn't be asked: keep it for a later run and the
+    /// next launch.
     Kept(Box<Submitted>),
 }
 
@@ -266,15 +267,22 @@ impl Resumes {
                     notices.push(notice);
                     ended.push(Ended::Settled);
                 }
-                (Outcome::Failed { error, transient: true }, None) => {
-                    // Its reservation stays open, and the job is followed again next launch.
-                    let reason = format!("couldn't reach the provider ({error}); it will be followed again when NodeCraft next starts");
+                (Outcome::Failed { error, transient }, None) if transient || still_there(runner.as_deref(), id) => {
+                    // Its charge stays as it is, and the job is followed again: by a run of its
+                    // card that asks for the same, or next launch.
+                    if !transient {
+                        forget();
+                    }
+                    let reason = format!(
+                        "couldn't get its result from the provider ({error}); run its card again to try now, or it is followed when NodeCraft next starts"
+                    );
                     self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
                     notices.push(RunNotice::Failed { canvas, node, reason });
                     ended.push(Ended::Kept(Box::new(entry)));
                 }
                 (Outcome::Cancelled, Some(delivery)) => {
                     forget();
+                    let sent = entry.sent_key();
                     held::hold(
                         held,
                         HeldResult {
@@ -287,6 +295,8 @@ impl Resumes {
                             completed: delivery.completion.completed,
                             routes: entry.routes,
                             recipe: entry.recipe,
+                            part: None,
+                            sent: vec![sent],
                         },
                     );
                     self.jobs.end(id, JobState::Cancelled);
@@ -319,6 +329,12 @@ impl Resumes {
     }
 }
 
+/// Whether job `id`, which failed here, may still be finished by its provider, which hasn't
+/// answered with something that can't be used.
+fn still_there(runner: Option<&ProviderRunner>, id: JobId) -> bool {
+    runner.and_then(|runner| runner.take_billed(id)).is_some_and(|left| left.handle.is_some() && !left.unusable)
+}
+
 fn failed(notice: &RunNotice) -> JobState {
     match notice {
         RunNotice::Failed { reason, .. } => JobState::Failed { reason: reason.clone(), cause: None },
@@ -337,8 +353,15 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
         Some(recipe) => record_prepared(session, canvas, node, &entry.routes, recipe, &delivery.completed, prepared),
         None => Err("it finished after a restart, but its step needs other jobs' results too, so it wasn't recorded".into()),
     };
+    // Its result may have been saved just before NodeCraft stopped, and held at launch: recorded
+    // now, or held already, it isn't kept twice.
+    let sent = entry.sent_key();
     match outcome {
-        Ok(()) => RunNotice::Recorded { canvas, node },
+        Ok(()) => {
+            lock(held).recorded(entry.target.adapter(), &sent);
+            RunNotice::Recorded { canvas, node }
+        }
+        Err(reason) if lock(held).holds(entry.target.adapter(), &sent) => RunNotice::Failed { canvas, node, reason: format!("{reason}; {HELD_NOTE}") },
         Err(reason) => {
             let result = HeldResult {
                 project: entry.project,
@@ -350,6 +373,8 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
                 completed: delivery.completed,
                 routes: entry.routes.clone(),
                 recipe: entry.recipe.clone(),
+                part: None,
+                sent: vec![sent],
             };
             held::hold(held, result);
             RunNotice::Failed { canvas, node, reason: format!("{reason}; {HELD_NOTE}") }

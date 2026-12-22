@@ -442,6 +442,8 @@ fn topaz37_dropped_held_writer_clears_busy_but_keeps_original_in_memory() {
             completed: Completed::new(vec![Output::Bytes { mime: "image/png".into(), bytes: large_png() }]),
             routes: Vec::new(),
             recipe: None,
+            part: None,
+            sent: Vec::new(),
         },
     );
     let held = super::super::lock(&held);

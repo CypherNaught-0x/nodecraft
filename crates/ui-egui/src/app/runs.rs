@@ -1166,6 +1166,7 @@ mod plugin_maker_tests {
             launches: 0,
             staged: None,
             plugin: None,
+            request: None,
         };
         let journal = nodecraft_engine::run_journal::FileJournal::at(path.clone());
         journal.save(&Journal { version: JOURNAL_VERSION, usage, submitted: vec![job] }).unwrap();

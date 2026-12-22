@@ -224,7 +224,11 @@ fn a_charge_left_unresolved_by_a_401_is_released_only_once_no_run_can_settle_it(
     assert_eq!(f.session.dispatch("usage.resolve_unresolved", &decision).unwrap_err().kind, ErrorKind::Busy);
     assert_eq!(f.session.dispatch("usage.resolve_unresolved", &preview).unwrap()["session_total"]["micros"], 0);
     drive(&mut f);
-    assert!(f.budget.log.lock().unwrap().entries().count() >= 2, "the second run charged under its own key");
+    // The second run asked for the same, so it was sent again under the first one's key: this
+    // provider would have answered with the job it already had, and there is still one charge.
+    let keys: Vec<String> = f.mock.requests().into_iter().map(|job| job.idempotency_key).collect();
+    assert!(keys.len() >= 2 && keys.iter().all(|key| key == &keys[0]), "{keys:?}");
+    assert_eq!(f.budget.log.lock().unwrap().entries().count(), 1);
     let first = before.entries().next().cloned().unwrap();
     let now = f.budget.log.lock().unwrap().entries().find(|e| e.idempotency_key == first.idempotency_key).cloned();
     assert_eq!(now, Some(first), "the waiting charge was left as it was");

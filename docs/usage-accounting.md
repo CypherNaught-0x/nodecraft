@@ -200,3 +200,8 @@ charges again. The run host's write-ahead refuses every new job, before it is se
 `MAX_HELD` results wait. The write-ahead runs for every job that has no provider handle yet,
 priced or not. A fanned step's jobs are held together as one result when the step can't be
 recorded (#611).
+
+A finished job whose step is still going has its result saved too, unlisted, until the step is
+recorded or held (`docs/decisions/2026-12-22-paid-results-survive.md`). A job that failed here
+although its provider accepted it keeps its unresolved charge, and its handle: the next run of its
+card that asks for the same, or the next launch, follows it and settles that same charge.

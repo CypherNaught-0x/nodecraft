@@ -10,7 +10,7 @@
 //! provider answers with the request it may already have accepted.
 use crate::jobs::sent_key;
 use nodecraft_exec::cost::UsageLog;
-use nodecraft_exec::run::ResumeRecipe;
+use nodecraft_exec::run::{JobRequest, ResumeRecipe};
 use nodecraft_nodes::GenerateOutput;
 use nodecraft_providers::{JobHandle, StagedSubmit};
 use nodecraft_types::{CanvasId, Error, ErrorKind, Money, NodeId, ProjectId, ProviderTarget};
@@ -75,6 +75,10 @@ pub struct Submitted {
     /// earlier NodeCraft) is given up rather than followed under whatever grant stands now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginGrant>,
+    /// What it asked for, so that a run asking for the same follows it rather than sending
+    /// another, once it failed here without the provider saying it is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<JobRequest>,
 }
 
 /// Which grant of which package version a plugin job was sent under.

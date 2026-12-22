@@ -15,11 +15,7 @@ const P: ProjectId = ProjectId::from_bytes([64; 16]);
 
 /// A fresh folder holding a held result saved by the last session, where `runs.json` would be.
 fn last_session() -> std::path::PathBuf {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("nodecraft-held-{}-{nanos}-{n}", std::process::id()));
-    let record = HeldRecord {
+    saved(&[HeldRecord {
         project: P,
         canvas: C,
         node: NodeId::from_bytes([65; 16]),
@@ -29,8 +25,20 @@ fn last_session() -> std::path::PathBuf {
         completed: Completed::new(vec![Output::Text("a saved caption".into())]),
         routes: Vec::new(),
         recipe: None,
-    };
-    FileHeld::at(dir.join("held")).write(1, &record.to_bytes().unwrap()).unwrap();
+        part: None,
+        sent: Vec::new(),
+    }])
+}
+
+/// A fresh folder holding `records`.
+fn saved(records: &[HeldRecord]) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("nodecraft-held-{}-{nanos}-{n}", std::process::id()));
+    for (n, record) in (1u64..).zip(records) {
+        FileHeld::at(dir.join("held")).write(n, &record.to_bytes().unwrap()).unwrap();
+    }
     dir.join("runs.json")
 }
 
@@ -74,4 +82,31 @@ fn a_held_result_from_the_last_session_is_listed_and_can_be_discarded() {
     assert!(h.query_by_label("1 paid result couldn't be kept").is_none(), "it is let go");
     assert!(!dir.join("held/1.held").exists(), "and its record removed, so it doesn't come back");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Two items of a batch had finished when NodeCraft stopped: one entry, to put on the canvas.
+#[test]
+fn the_finished_items_of_an_interrupted_batch_are_one_held_result() {
+    let item = |job: u64, text: &str| HeldRecord {
+        project: P,
+        canvas: C,
+        node: NodeId::from_bytes([65; 16]),
+        provider: "mock".into(),
+        model: "mock-text".into(),
+        reason: "NodeCraft stopped before the rest of its step finished".into(),
+        completed: Completed::new(vec![Output::Text(text.into())]),
+        routes: Vec::new(),
+        recipe: None,
+        part: Some(nodecraft_engine::held_store::HeldPart { run: "run".into(), step: NodeId::from_bytes([65; 16]), job }),
+        sent: vec![format!("nodecraft:run:{job}")],
+    };
+    let path = saved(&[item(2, "an owl"), item(1, "a fox")]);
+    let mut h = scene(&path);
+    h.get_by_label("1 paid result couldn't be kept");
+    h.get_by_label("NodeCraft stopped before the rest of its step finished");
+    crate::app::panel_check::check_open_panels(&h, "Queue with an interrupted batch");
+    if let Ok(shot) = std::env::var("NODECRAFT_HELD_TEST_SHOT") {
+        h.render().unwrap().save(shot.replace(".png", "-batch.png")).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
