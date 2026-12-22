@@ -114,7 +114,9 @@ impl GeminiVideo {
         }
         let reply = self.send(create, true).await?;
         match response::created(&reply.body, self.limits, &self.key)? {
-            response::Created::Inline(bytes, usage) => Ok(Submission::Finished(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage })),
+            response::Created::Inline(bytes, usage) => {
+                Ok(Submission::Finished(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage, notice: None }))
+            }
             response::Created::File(id, usage) => Ok(Submission::Queued(JobHandle { remote_id: id, data: handle_data(usage) })),
         }
     }
@@ -127,7 +129,7 @@ impl GeminiVideo {
             response::FileState::Active => {
                 drop(reply);
                 let bytes = self.download(&handle.remote_id).await?;
-                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage }))
+                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage, notice: None }))
             }
             response::FileState::Processing => {
                 Ok(JobProgress::Running { fraction: None, message: Some("Gemini is preparing the video".into()), partial: None })
@@ -146,7 +148,9 @@ impl GeminiVideo {
             .max_response_bytes(self.limits.output_bytes)
             .timeout_ms(300_000);
         let reply = self.http.send(request).await.map_err(|e| match e.kind {
-            ErrorKind::Malformed => malformed("the Gemini video download was refused (over the size limit or a bad redirect); it was billed"),
+            ErrorKind::Malformed | ErrorKind::TooLarge => {
+                malformed("the Gemini video download was refused (over the size limit or a bad redirect); it was billed")
+            }
             _ => transport(e, false),
         })?;
         if !reply.is_success() {

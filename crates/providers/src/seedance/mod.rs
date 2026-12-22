@@ -135,7 +135,7 @@ impl Seedance {
             response::Status::Done { url, tokens } => {
                 let bytes = self.download(&url).await?;
                 let usage = Usage { output_tokens: tokens, ..Usage::default() };
-                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage }))
+                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage, notice: None }))
             }
             response::Status::Progress(progress) => Ok(progress),
         }

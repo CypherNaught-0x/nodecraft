@@ -214,5 +214,5 @@ pub(super) fn parse(r: &HttpResponse, l: Limits, project: &str, bearer: &str) ->
     }
     let metadata = reply.usage_metadata.unwrap_or_default();
     let usage = Usage { input_tokens: metadata.prompt_token_count, output_tokens: metadata.candidates_token_count, ..Usage::default() };
-    Ok(Completed { outputs, usage })
+    Ok(Completed { outputs, usage, notice: None })
 }

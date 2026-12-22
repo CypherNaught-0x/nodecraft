@@ -25,6 +25,8 @@ pub enum ErrorKind {
     Server,
     /// The provider replied with something that can't be read.
     Malformed,
+    /// The reply, or a finished file, is larger than NodeCraft takes.
+    TooLarge,
     /// The job no longer exists on the provider.
     NotFound,
     /// The job was cancelled.
@@ -39,7 +41,7 @@ pub enum ErrorKind {
 
 impl ErrorKind {
     /// Every kind, for lookups.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::BlockedContent,
         Self::UnsupportedInput,
         Self::Busy,
@@ -50,6 +52,7 @@ impl ErrorKind {
         Self::Network,
         Self::Server,
         Self::Malformed,
+        Self::TooLarge,
         Self::NotFound,
         Self::Cancelled,
         Self::JobFailed,
@@ -69,6 +72,7 @@ impl ErrorKind {
             Self::Network => "network error",
             Self::Server => "provider error",
             Self::Malformed => "unexpected reply",
+            Self::TooLarge => "too large",
             Self::NotFound => "job not found",
             Self::Cancelled => "cancelled",
             Self::Expired => "took too long",
@@ -206,10 +210,11 @@ mod tests {
             ErrorKind::Network => 7,
             ErrorKind::Server => 8,
             ErrorKind::Malformed => 9,
-            ErrorKind::NotFound => 10,
-            ErrorKind::Cancelled => 11,
-            ErrorKind::JobFailed => 12,
-            ErrorKind::Expired => 13,
+            ErrorKind::TooLarge => 10,
+            ErrorKind::NotFound => 11,
+            ErrorKind::Cancelled => 12,
+            ErrorKind::JobFailed => 13,
+            ErrorKind::Expired => 14,
         };
         for (i, kind) in ErrorKind::ALL.into_iter().enumerate() {
             assert_eq!(position(kind), i, "{kind:?}");

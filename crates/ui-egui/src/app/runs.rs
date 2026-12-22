@@ -776,6 +776,7 @@ impl Runs {
                     say(format!("A run failed: {reason}"));
                     self.failed.insert((canvas, node), reason);
                 }
+                RunNotice::Partial { reason, .. } => say(reason),
                 RunNotice::Placed { canvas, node } => {
                     say("The held result is on the canvas.".into());
                     self.failed.remove(&(canvas, node));

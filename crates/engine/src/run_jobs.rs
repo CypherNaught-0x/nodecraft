@@ -94,6 +94,9 @@ pub struct JobView {
     pub preview: Option<AudioPreview>,
     /// What a finished job made (#875), so a card knows the sound it shows is this job's take.
     pub made: Option<Made>,
+    /// What the provider said about a result it only partly delivered: files too large to fetch,
+    /// and where they still are.
+    pub note: Option<String>,
 }
 
 /// One attempt of one job (#875): a retry is another take, whose sound starts afresh.
@@ -228,6 +231,7 @@ pub fn cause_label(cause: Cause) -> &'static str {
         Cause::Network => "network",
         Cause::Server => "provider error",
         Cause::Malformed => "unexpected reply",
+        Cause::TooLarge => "too large",
         Cause::NotFound => "job not found",
         Cause::Cancelled => "cancelled",
         Cause::JobFailed => "the job failed",
@@ -246,6 +250,7 @@ pub fn fix_hint(cause: Cause) -> &'static str {
         Cause::Budget => "Raise the budget in Settings, or add credit with the provider.",
         Cause::Auth => "Check the API key for this provider in Settings.",
         Cause::Server | Cause::Malformed => "The provider failed on its side. Retry, or try another model.",
+        Cause::TooLarge => "Make a smaller or shorter result, or save fewer files in one run.",
         Cause::NotFound | Cause::Expired => "The provider lost the job. Run it again; it may already have been charged.",
         Cause::JobFailed => "The model ran and failed. Change its inputs or settings before running it again.",
         _ => "Retry, or check the error.",
@@ -292,6 +297,8 @@ pub(crate) struct Report {
     /// Text streamed since the last pump, by attempt `text_attempt`.
     text: String,
     text_attempt: u32,
+    /// What the finished job wants the user to know about its result.
+    note: Option<String>,
     /// The latest preview since the last pump, and the attempt it came from.
     preview: Option<(u32, Preview)>,
 }
@@ -334,6 +341,7 @@ impl Reports {
                 report.sent = true;
                 report.cancel_refused = true;
             }
+            RunUpdate::Note(note) => report.note = Some(bounded(note)),
             RunUpdate::Text(piece) => {
                 report.sent = true;
                 // A later attempt answers afresh; a late piece of an earlier one is dropped.
@@ -355,6 +363,8 @@ pub(crate) struct RunJobs {
     pub(crate) live: BTreeMap<JobId, JobView>,
     /// Jobs that ended since the host last collected them.
     pub(crate) ended: Vec<JobView>,
+    /// What finished jobs reported about their results, for the host to raise as notices.
+    pub(crate) notes: Vec<(CanvasId, NodeId, String)>,
 }
 
 impl RunJobs {
@@ -366,6 +376,10 @@ impl RunJobs {
             view.sent |= report.sent;
             view.reported_sent |= report.sent;
             view.cancel_refused |= report.cancel_refused;
+            if let Some(note) = report.note.take() {
+                self.notes.push((view.canvas, view.node, note.clone()));
+                view.note = Some(note);
+            }
             if !report.text.is_empty() {
                 let text = std::mem::take(&mut report.text);
                 // The scheduler's retry events may come in the same pump as the new attempt's
@@ -537,6 +551,7 @@ mod tests {
             unrefused_attempt: false,
             preview: None,
             made: None,
+            note: None,
         }
     }
 

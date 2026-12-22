@@ -120,12 +120,15 @@ pub struct Usage {
 pub struct Completed {
     pub outputs: Vec<Output>,
     pub usage: Usage,
+    /// Something the user should know although the job succeeded: files too large to fetch, and
+    /// where they still are.
+    pub notice: Option<String>,
 }
 
 impl Completed {
     /// Outputs with no usage reported.
     pub fn new(outputs: Vec<Output>) -> Self {
-        Self { outputs, usage: Usage::default() }
+        Self { outputs, usage: Usage::default(), notice: None }
     }
 }
 

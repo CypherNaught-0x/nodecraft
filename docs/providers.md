@@ -467,6 +467,13 @@ Past a limit NodeCraft asks the provider to cancel, and the step fails as expire
 have been charged. A provider can set its own running limit (`Provider::job_deadline_ms`). A local
 ComfyUI server has none: a long video may render for as long as it takes, and **Cancel** stops it.
 
+## Results too large to fetch
+
+A ComfyUI or Comfy Cloud run can save more than NodeCraft fetches (256 MiB per file and per run).
+What fits is recorded on the card. The rest stays on the server, and a warning names those files
+and where they are; `run.jobs` gives the same text as the job's `note`. When
+nothing fits, the step fails with that explanation.
+
 ## Provider quotes
 
 A catalog model priced `by_usage` has no price before it runs. When its provider can say what a job

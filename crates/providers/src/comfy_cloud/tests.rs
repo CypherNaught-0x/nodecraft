@@ -377,10 +377,12 @@ fn downloads_respect_redirect_rules_and_caps() {
     let http = Transport::new(vec![job_reply("succeeded", json!({"outputs": many}))]);
     assert_eq!(block_on(limited(http).poll(&handle())).unwrap_err().kind, ErrorKind::UnsupportedInput);
     let http = Transport::new(vec![job_reply("succeeded", one(OUT)), file(&[0u8; 65])]);
-    assert_eq!(block_on(limited(http).poll(&handle())).unwrap_err().kind, ErrorKind::Malformed);
+    assert_eq!(block_on(limited(http).poll(&handle())).unwrap_err().kind, ErrorKind::TooLarge);
     // A file Comfy says is too large isn't downloaded at all.
     let http = Transport::new(vec![job_reply("succeeded", json!({"outputs": [{"name": "a.png", "type": "image", "id": OUT, "size_bytes": 65}]}))]);
-    assert_eq!(block_on(limited(http.clone()).poll(&handle())).unwrap_err().kind, ErrorKind::Malformed);
+    let error = block_on(limited(http.clone()).poll(&handle())).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::TooLarge);
+    assert!(error.message.contains("a.png") && error.message.contains("64 bytes") && error.message.contains("Comfy Cloud account"), "{error}");
     assert_eq!(http.requests().len(), 1);
     let http = Transport::new(vec![job_reply("succeeded", one(OUT)), file(b"<html>login</html>")]);
     assert_eq!(block_on(provider(http).poll(&handle())).unwrap_err().kind, ErrorKind::JobFailed);
@@ -394,6 +396,24 @@ fn downloads_respect_redirect_rules_and_caps() {
         Ok(JobProgress::Done(done)) => assert!(matches!(done.outputs.as_slice(), [Output::Text(t)] if t == "a caption")),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_file_too_large_to_fetch_does_not_cost_the_paid_files_that_fit() {
+    let outputs = json!({"outputs": [
+        {"name": "small.png", "type": "image", "id": OUT},
+        {"name": "announced.mp4", "type": "video", "id": OUT, "size_bytes": 1_000_000},
+        {"name": "sneaky.mp4", "type": "video", "id": OUT},
+        {"name": "last.png", "type": "image", "id": OUT}
+    ]});
+    let small = png();
+    let limits = Limits { output_bytes: small.len(), total_output_bytes: small.len() * 2, ..Limits::HARD };
+    let http = Transport::new(vec![job_reply("succeeded", outputs), file(&small), file(&vec![0; small.len() + 1]), file(&small)]);
+    let JobProgress::Done(done) = block_on(provider(http.clone()).with_limits(limits).unwrap().poll(&handle())).unwrap() else { panic!("not done") };
+    assert_eq!(done.outputs.len(), 2, "what fits is kept, whatever its place");
+    let notice = done.notice.unwrap();
+    assert!(notice.starts_with("2 files were too large to fetch: announced.mp4, sneaky.mp4."), "{notice}");
+    assert!(notice.ends_with("They are still in your Comfy Cloud account"), "{notice}");
 }
 
 #[test]

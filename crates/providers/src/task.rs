@@ -69,6 +69,8 @@ pub enum RunUpdate {
     /// [`crate::MAX_TEXT_DELTA`] bytes, and [`crate::MAX_STREAMED_TEXT`] over the whole submit.
     /// The pieces are for showing; the whole answer still arrives as the result.
     Text(String),
+    /// The job succeeded, but its result needs a word: [`Completed::notice`].
+    Note(String),
 }
 
 /// A failed run. When `handle` is set the job reached the provider (and may be billed, or still
@@ -198,7 +200,12 @@ async fn send(
         // Cancelled while submitting: we can't know whether the provider accepted it.
         None => return Err(RunFailure::submit_failed(ProviderError::new(ErrorKind::Cancelled, "cancelled while submitting"), false)),
         Some(Err(e)) => return Err(RunFailure::submit_failed(e, context.finish_error().is_some())),
-        Some(Ok(Submission::Finished(done))) => return Ok(done),
+        Some(Ok(Submission::Finished(done))) => {
+            if let Some(notice) = &done.notice {
+                on_update(RunUpdate::Note(notice.clone()));
+            }
+            return Ok(done);
+        }
         Some(Ok(Submission::Queued(handle))) => handle,
     };
     on_update(RunUpdate::Submitted(handle.clone()));
@@ -266,7 +273,12 @@ pub async fn resume(
             continue;
         };
         match polled {
-            Ok(JobProgress::Done(done)) => return Ok(done),
+            Ok(JobProgress::Done(done)) => {
+                if let Some(notice) = &done.notice {
+                    on_update(RunUpdate::Note(notice.clone()));
+                }
+                return Ok(done);
+            }
             Ok(JobProgress::Failed(e)) => return Err(RunFailure { error: e, handle: Some(handle.clone()), finished: true, uncertain: false }),
             Ok(progress) => {
                 poll_errors = 0;
@@ -753,6 +765,15 @@ mod tests {
         .unwrap_err();
         assert_eq!(f.error.kind, ErrorKind::Cancelled);
         assert!(p.0.cancelled.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_result_with_a_notice_reports_it() {
+        let partial = Completed { notice: Some("1 file stayed behind".into()), ..Completed::new(vec![Output::Text("made".into())]) };
+        let p = Scripted::new(vec![running(0.5), Ok(JobProgress::Done(partial))]);
+        let mut updates = Vec::new();
+        run(&p, &Flag::default(), RunLimits::default(), &mut updates).unwrap();
+        assert_eq!(updates.last(), Some(&RunUpdate::Note("1 file stayed behind".into())));
     }
 
     struct FakeHttp(HttpResponse);

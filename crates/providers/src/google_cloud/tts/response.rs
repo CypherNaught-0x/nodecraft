@@ -104,5 +104,5 @@ pub(super) fn parse(r: &HttpResponse, l: Limits, project: &str, bearer: &str, ch
         return Err(malformed("Google TTS reply isn't MP3 audio"));
     }
     let usage = Usage { billable_units: characters.and_then(|n| n.checked_mul(1_000_000)).and_then(BillableUnits::from_millionths), ..Usage::default() };
-    Ok(Completed { outputs: vec![Output::Bytes { mime: MP3.into(), bytes: Arc::from(bytes) }], usage })
+    Ok(Completed { outputs: vec![Output::Bytes { mime: MP3.into(), bytes: Arc::from(bytes) }], usage, notice: None })
 }

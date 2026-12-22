@@ -148,6 +148,7 @@ impl Resumes {
             sent: true,
             cancel_requested: false,
             cancel_refused: false,
+            note: None,
             reported_sent: true,
             partial: None,
             partial_attempt: 0,
@@ -326,6 +327,7 @@ impl Resumes {
             }
         }
         self.jobs.absorb_reports(&mut reports);
+        notices.extend(self.jobs.notes.drain(..).map(|(canvas, node, reason)| RunNotice::Partial { canvas, node, reason }));
         (ended, handled)
     }
 }

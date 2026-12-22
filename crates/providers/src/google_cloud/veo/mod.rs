@@ -126,7 +126,7 @@ impl Veo {
         Ok(match response::operation(&reply.body, self.limits)? {
             response::Operation::Running => JobProgress::Running { fraction: None, message: Some("Veo is generating the video".into()), partial: None },
             response::Operation::Done(bytes) => {
-                JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage: Default::default() })
+                JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage: Default::default(), notice: None })
             }
             response::Operation::Failed(error) => JobProgress::Failed(error),
         })

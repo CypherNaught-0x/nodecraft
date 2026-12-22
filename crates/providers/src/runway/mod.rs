@@ -140,7 +140,7 @@ impl Runway {
                     return Err(ProviderError::new(ErrorKind::Server, "Runway video download failed; resume the task to fetch a fresh link"));
                 }
                 let bytes = response::video(reply.body, self.limits)?;
-                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: "video/mp4".into(), bytes }], usage }))
+                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: "video/mp4".into(), bytes }], usage, notice: None }))
             }
         }
     }

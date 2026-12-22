@@ -831,7 +831,7 @@ impl Provider for LlmClient {
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
         Box::pin(async move {
             let reply = self.chat(&self.provider_request(job)?).await?;
-            Ok(Submission::Finished(Completed { outputs: vec![Output::Text(reply.text)], usage: reply.usage }))
+            Ok(Submission::Finished(Completed { outputs: vec![Output::Text(reply.text)], usage: reply.usage, notice: None }))
         })
     }
 
@@ -845,7 +845,7 @@ impl Provider for LlmClient {
             } else {
                 self.sent(&self.provider_request(job)?, None, Some(context)).await?
             };
-            Ok(Submission::Finished(Completed { outputs: vec![Output::Text(reply.text)], usage: reply.usage }))
+            Ok(Submission::Finished(Completed { outputs: vec![Output::Text(reply.text)], usage: reply.usage, notice: None }))
         })
     }
 

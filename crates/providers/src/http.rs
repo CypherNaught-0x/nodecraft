@@ -448,7 +448,7 @@ mod reqwest_impl {
     }
 
     fn too_large(cap: usize) -> ProviderError {
-        ProviderError::new(ErrorKind::Malformed, format!("the reply is larger than {cap} bytes"))
+        ProviderError::new(ErrorKind::TooLarge, format!("the reply is larger than {cap} bytes"))
     }
 
     /// Reads a body into memory, refusing it past `cap`. Native reads in chunks and stops at the

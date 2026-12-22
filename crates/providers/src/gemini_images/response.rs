@@ -270,5 +270,5 @@ pub(super) fn parse(reply: HttpResponse, l: &Limits) -> Result<Completed, Provid
             outputs.push(Output::Text(c.text.as_deref().unwrap_or_default().into()));
         }
     }
-    Ok(Completed { outputs, usage: usage(parsed.usage) })
+    Ok(Completed { outputs, usage: usage(parsed.usage), notice: None })
 }

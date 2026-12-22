@@ -65,6 +65,8 @@ mod model_file;
 pub mod openai_audio;
 #[cfg(feature = "openai-images")]
 pub mod openai_images;
+#[cfg(any(feature = "comfyui", feature = "comfy-cloud"))]
+mod oversize;
 mod provider;
 #[cfg(feature = "replicate")]
 pub mod replicate;

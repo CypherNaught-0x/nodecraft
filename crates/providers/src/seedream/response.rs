@@ -407,7 +407,7 @@ pub(super) fn parse(reply: HttpResponse, l: Limits) -> Result<Completed, Provide
     // Count attempts, including decoder errors, so tests prove geometry refuses before entry.
     observe(3);
     let _ = nodecraft_media::decode_image(&bytes, &l.image(false)).map_err(|_| malformed("Seedream output is corrupt"))?;
-    Ok(Completed { outputs: vec![Output::Bytes { mime: "image/jpeg".into(), bytes: Arc::from(bytes) }], usage })
+    Ok(Completed { outputs: vec![Output::Bytes { mime: "image/jpeg".into(), bytes: Arc::from(bytes) }], usage, notice: None })
 }
 
 // The codec may ignore bytes after EOI. Walk marker extents without copying or interpreting

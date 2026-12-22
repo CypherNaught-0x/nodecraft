@@ -132,6 +132,9 @@ pub enum RunNotice {
     Started { canvas: CanvasId, nodes: Vec<NodeId> },
     /// A step's result was recorded on its card.
     Recorded { canvas: CanvasId, node: NodeId },
+    /// A step's result is missing something the provider made (files too large to fetch), and
+    /// where that still is. The rest is recorded.
+    Partial { canvas: CanvasId, node: NodeId, reason: String },
     /// A step produced nothing, and why.
     Failed { canvas: CanvasId, node: NodeId, reason: String },
     /// A step was cancelled before it produced anything.
@@ -1296,6 +1299,7 @@ fn prepare(session: &Session, active: &mut Active, spec: &nodecraft_exec::schedu
         sent: false,
         cancel_requested: false,
         cancel_refused: false,
+        note: None,
         reported_sent: false,
         partial: None,
         partial_attempt: 0,
@@ -1465,6 +1469,7 @@ fn absorb(
         advance(session, active, progress, notices, runtime, held);
     }
     active.jobs.absorb_reports(&mut reports);
+    notices.extend(active.jobs.notes.drain(..).map(|(canvas, node, reason)| RunNotice::Partial { canvas, node, reason }));
     let_go_of_ended(active, held);
     if active.run.is_finished() {
         // Dropping the last handle lets the driver drain and return.
