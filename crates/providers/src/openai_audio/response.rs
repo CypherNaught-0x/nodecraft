@@ -3,56 +3,14 @@ use crate::{HttpResponse, Output, Usage};
 use nodecraft_types::{Currency, Money};
 use serde::Deserialize;
 
-/// Only parsed, bounded refusals can clear the paid-send evidence. Unknown bodies, redirects,
-/// 5xx and transport failures remain uncertain even if they mention one of these error codes.
-/// https://developers.openai.com/api/docs/guides/error-codes (checked 2026-10-24).
-pub(super) fn refusal_kind(reply: &HttpResponse) -> Option<ErrorKind> {
-    if reply.body.len() > TRANSCRIPT_BYTES {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_slice(&reply.body).ok()?;
-    let error = value.get("error")?.as_object()?;
-    let code = error.get("code").and_then(serde_json::Value::as_str);
-    let kind = error.get("type").and_then(serde_json::Value::as_str);
-    match reply.status {
-        401 | 403 if code.is_some_and(|s| !s.is_empty()) || kind.is_some_and(|s| !s.is_empty()) => Some(ErrorKind::Auth),
-        400 if kind == Some("invalid_request_error") && !matches!(code, Some("content_policy_violation" | "content_filter")) => {
-            Some(ErrorKind::UnsupportedInput)
-        }
-        429 => code_kind(code.unwrap_or_default(), kind.unwrap_or_default()).filter(|kind| matches!(kind, ErrorKind::Budget | ErrorKind::RateLimited)),
-        _ => None,
-    }
-}
-
-/// The kind of a documented refusal that made nothing, by its error code and type: the same words
-/// over HTTP and in a Realtime `error` event.
-pub(super) fn code_kind(code: &str, kind: &str) -> Option<ErrorKind> {
-    match (code, kind) {
-        ("content_policy_violation" | "content_filter", _) => None,
-        (
-            "insufficient_quota"
-            | "credit_balance_exhausted"
-            | "organization_spend_limit_exceeded"
-            | "project_spend_limit_exceeded"
-            | "organization_usage_limit_exceeded",
-            _,
-        )
-        | (_, "insufficient_quota") => Some(ErrorKind::Budget),
-        ("rate_limit_exceeded" | "slow_down", _) | (_, "rate_limit_error") => Some(ErrorKind::RateLimited),
-        ("invalid_api_key", _) | (_, "authentication_error") => Some(ErrorKind::Auth),
-        (_, "invalid_request_error") => Some(ErrorKind::UnsupportedInput),
-        _ => None,
-    }
-}
-
 /// A reply that isn't a success, such as a refused WebSocket handshake.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn refused(reply: &HttpResponse) -> ProviderError {
-    let kind = refusal_kind(reply).unwrap_or_else(|| ProviderError::from_status(reply.status, b"").kind);
+    let kind = crate::openai_error::refusal_kind(reply).unwrap_or_else(|| ProviderError::from_status(reply.status, b"").kind);
     ProviderError::new(kind, format!("OpenAI refused the connection (HTTP {}); check the key and the account", reply.status))
 }
 
-pub(super) fn parse(reply: HttpResponse, model: &str) -> Result<Completed, ProviderError> {
+pub(super) fn parse(reply: HttpResponse, model: &str, key: &Secret) -> Result<Completed, ProviderError> {
     let cap = if model == SPEECH { OUTPUT_BYTES } else { TRANSCRIPT_BYTES };
     if reply.body.len() > cap {
         return Err(malformed("OpenAI audio reply exceeds its byte limit; the request may have been billed"));
@@ -60,19 +18,19 @@ pub(super) fn parse(reply: HttpResponse, model: &str) -> Result<Completed, Provi
     if !reply.is_success() {
         let value: serde_json::Value = serde_json::from_slice(&reply.body).unwrap_or_default();
         let code = value.get("error").and_then(|e| e.get("code")).and_then(serde_json::Value::as_str);
-        let kind = refusal_kind(&reply).unwrap_or_else(|| match (reply.status, code) {
+        let kind = crate::openai_error::refusal_kind(&reply).unwrap_or_else(|| match (reply.status, code) {
             (401 | 403, _) => ErrorKind::Auth,
             (_, Some("content_policy_violation" | "content_filter")) => ErrorKind::BlockedContent,
             (429, Some("insufficient_quota")) => ErrorKind::Budget,
             _ => ProviderError::from_status(reply.status, b"").kind,
         });
-        let mut error = ProviderError::new(kind, format!("OpenAI audio refused or failed (HTTP {}); check the model, input and account", reply.status));
-        error.retry_after_ms = reply
-            .header("retry-after")
-            .filter(|s| s.len() <= 16)
-            .and_then(|s| s.parse::<u64>().ok())
-            .and_then(|s| s.checked_mul(1000))
-            .filter(|ms| *ms <= 3_600_000);
+        let message = if crate::openai_error::refusal_kind(&reply).is_some() {
+            crate::reason::because(&format!("OpenAI refused the audio request (HTTP {})", reply.status), &crate::openai_error::why(&reply, key))
+        } else {
+            format!("OpenAI audio refused or failed (HTTP {}); it may have been billed. Check the model, input and account", reply.status)
+        };
+        let mut error = ProviderError::new(kind, message);
+        error.retry_after_ms = crate::common::retry_after(&reply);
         return Err(error);
     }
     if model == SPEECH {

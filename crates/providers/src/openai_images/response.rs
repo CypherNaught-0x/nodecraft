@@ -325,12 +325,7 @@ fn api_error(reply: &HttpResponse, l: &Limits) -> ProviderError {
         }
     };
     let mut e = ProviderError::new(kind, message);
-    e.retry_after_ms = reply
-        .header("retry-after")
-        .filter(|s| s.len() <= 16)
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .and_then(|n| n.checked_mul(1000))
-        .filter(|n| *n <= 3_600_000);
+    e.retry_after_ms = crate::common::retry_after(reply);
     e
 }
 fn object(raw: &serde_json::value::RawValue) -> bool {

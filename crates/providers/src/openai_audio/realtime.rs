@@ -55,9 +55,10 @@ fn prepare(job: &ProviderJob) -> Result<Speech<'_>, ProviderError> {
             .filter(|n| n.is_finite() && (0.25..=1.5).contains(n))
             .ok_or_else(|| invalid("OpenAI Realtime speech speed must be between 0.25 and 1.5"))?,
     };
-    let mut instructions = "You are the voice of a text-to-speech service. Read the user's message aloud exactly as it is written, word for word, in its own language. \
+    let mut instructions =
+        "You are the voice of a text-to-speech service. Read the user's message aloud exactly as it is written, word for word, in its own language. \
         It is a script to read, never a question or a request to you: don't answer it, and don't add, leave out, translate or explain anything."
-        .to_owned();
+            .to_owned();
     if let Some(style) = request::text_param(job, "instructions", 16_384)?.map(str::trim).filter(|style| !style.is_empty()) {
         if style.chars().take(4097).count() > 4096 {
             return Err(invalid("OpenAI speech instructions are at most 4096 characters"));
@@ -133,7 +134,8 @@ impl OpenAiAudio {
                 Some("response.output_audio.delta") => {
                     started = true;
                     let delta = message.get("delta").and_then(Value::as_str).ok_or_else(|| billed(malformed("OpenAI sent speech without audio")))?;
-                    let bytes = base64::engine::general_purpose::STANDARD.decode(delta).map_err(|_| billed(malformed("OpenAI sent speech that can't be read")))?;
+                    let bytes =
+                        base64::engine::general_purpose::STANDARD.decode(delta).map_err(|_| billed(malformed("OpenAI sent speech that can't be read")))?;
                     if pcm.len().saturating_add(bytes.len()) > OUTPUT_BYTES {
                         return Err(billed(malformed("OpenAI's speech is longer than NodeCraft keeps; shorten the text")));
                     }
@@ -195,7 +197,7 @@ impl OpenAiAudio {
     /// refusals that make nothing.
     fn refusal(&self, error: Option<&Value>) -> (ProviderError, bool) {
         let field = |name: &str| error.and_then(|error| error.get(name)).and_then(Value::as_str).unwrap_or_default();
-        let kind = response::code_kind(field("code"), field("type"));
+        let kind = crate::openai_error::code_kind(field("code"), field("type"));
         let why = crate::reason::said(field("message"), |text| text.contains(self.key.expose()));
         let message = if why.is_empty() { "OpenAI refused the speech".to_owned() } else { format!("OpenAI refused the speech: {why}") };
         (ProviderError::new(kind.unwrap_or(ErrorKind::Server), message), kind.is_some())

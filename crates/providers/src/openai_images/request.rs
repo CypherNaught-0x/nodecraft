@@ -1,4 +1,5 @@
 use super::*;
+use crate::common::NotAChoice;
 use crate::{HttpMethod, HttpRequest, JobInput};
 use serde::Serialize;
 use std::io::Write;
@@ -22,14 +23,10 @@ pub(super) struct Prepared<'a> {
     length: usize,
 }
 fn choice<'a>(job: &'a ProviderJob, key: &str, default: &'a str, choices: &[&str]) -> Result<&'a str, ProviderError> {
-    let value = match job.params.get(key) {
-        None => default,
-        Some(v) => v.as_str().ok_or_else(|| invalid("image option has the wrong type"))?,
-    };
-    if !choices.contains(&value) {
-        return Err(invalid("image option is not supported by this model"));
-    }
-    Ok(value)
+    crate::common::choice_or(job.params.get(key), default, choices).map_err(|why| match why {
+        NotAChoice::WrongType => invalid("image option has the wrong type"),
+        NotAChoice::Unknown => invalid("image option is not supported by this model"),
+    })
 }
 pub(super) fn prepare<'a>(job: &'a ProviderJob, l: &Limits) -> Result<Prepared<'a>, ProviderError> {
     if !matches!(job.model.as_str(), SUNBURST | FLARE) {

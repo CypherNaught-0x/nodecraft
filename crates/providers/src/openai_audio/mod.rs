@@ -59,12 +59,12 @@ impl OpenAiAudio {
         // Fixed origin, no redirects or transparent replay. An error names the server at
         // most: transports and providers may echo a key, prompt or recording name in their details.
         let reply = self.http.send_no_redirect(request).await.map_err(|error| crate::reason::lost(error, "OpenAI", "it may have been billed"))?;
-        if response::refusal_kind(&reply).is_some()
+        if crate::openai_error::refusal_kind(&reply).is_some()
             && let Some(context) = context
         {
             context.refused();
         }
-        response::parse(reply, &job.model)
+        response::parse(reply, &job.model, &self.key)
     }
 }
 impl Provider for OpenAiAudio {

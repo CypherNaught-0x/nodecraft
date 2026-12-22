@@ -61,6 +61,9 @@ pub mod elevenlabs;
 mod error;
 #[cfg(feature = "fal")]
 pub mod fal;
+/// The Gemini API's error table, shared by its image and video adapters.
+#[cfg(any(feature = "gemini-images", feature = "gemini-video"))]
+mod gemini_error;
 #[cfg(feature = "gemini-images")]
 pub mod gemini_images;
 #[cfg(feature = "gemini-llm")]
@@ -92,6 +95,9 @@ mod model_file;
 mod modelark;
 #[cfg(feature = "openai-audio")]
 pub mod openai_audio;
+/// OpenAI's error table, shared by its audio and image adapters.
+#[cfg(any(feature = "openai-audio", feature = "openai-images"))]
+mod openai_error;
 #[cfg(feature = "openai-images")]
 pub mod openai_images;
 mod provider;

@@ -168,12 +168,7 @@ fn error(reply: &HttpResponse) -> ProviderError {
         _ => ErrorKind::Server,
     };
     let mut e = ProviderError::new(kind, "Gemini image request failed; sent requests may have been billed");
-    e.retry_after_ms = reply
-        .header("retry-after")
-        .filter(|s| s.len() <= 16)
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .and_then(|n| n.checked_mul(1000))
-        .filter(|n| *n <= 3600000);
+    e.retry_after_ms = crate::common::retry_after(reply);
     e
 }
 pub(super) fn parse(reply: HttpResponse, l: &Limits) -> Result<Completed, ProviderError> {

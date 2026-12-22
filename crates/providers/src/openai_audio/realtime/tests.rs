@@ -9,12 +9,14 @@ const KEY: &str = "fixture-key-not-real";
 
 /// What the server says: an event, or how the connection fails.
 type Script = Vec<Result<Value, ProviderError>>;
+/// An address and the headers sent to it.
+type Opened = (String, Vec<(String, String)>);
 #[derive(Default)]
 struct Scripted {
     refuse: Option<ProviderError>,
     script: Mutex<VecDeque<Result<Value, ProviderError>>>,
     sent: Arc<Mutex<Vec<Value>>>,
-    opened: Mutex<Vec<(String, Vec<(String, String)>)>>,
+    opened: Mutex<Vec<Opened>>,
 }
 struct Line {
     script: VecDeque<Result<Value, ProviderError>>,
@@ -148,7 +150,9 @@ fn what_openai_refuses_before_making_anything_is_not_charged() {
         script(all)
     };
     let failed = |code: &str| {
-        speaking(vec![ended(json!({"status": "failed", "status_details": {"type": "failed", "error": {"code": code, "message": "The voice isn't available"}}, "usage": {"input_tokens": 0, "output_tokens": 0}}))])
+        speaking(vec![ended(
+            json!({"status": "failed", "status_details": {"type": "failed", "error": {"code": code, "message": "The voice isn't available"}}, "usage": {"input_tokens": 0, "output_tokens": 0}}),
+        )])
     };
     for (what, sockets, kind) in [
         ("connection", Scripted { refuse: Some(ProviderError::new(ErrorKind::Auth, "refused")), ..Scripted::default() }, ErrorKind::Auth),
@@ -174,7 +178,8 @@ fn what_openai_refuses_before_making_anything_is_not_charged() {
 #[test]
 fn anything_unclear_after_the_request_may_have_been_billed() {
     let lost = || Err(ProviderError::new(ErrorKind::Network, "The connection to OpenAI was lost"));
-    let failed = |code: &str, usage: Value| ended(json!({"status": "failed", "status_details": {"error": {"code": code, "type": "server_error"}}, "usage": usage}));
+    let failed =
+        |code: &str, usage: Value| ended(json!({"status": "failed", "status_details": {"error": {"code": code, "type": "server_error"}}, "usage": usage}));
     let mut unanswered = ready();
     unanswered.push(lost());
     let mut unknown = ready();
@@ -186,7 +191,11 @@ fn anything_unclear_after_the_request_may_have_been_billed() {
         ("rate limit after audio", speaking(vec![delta(&[1, 2]), failed("rate_limit_exceeded", Value::Null)]), ErrorKind::RateLimited),
         ("rate limit with usage", speaking(vec![failed("rate_limit_exceeded", usage())]), ErrorKind::RateLimited),
         ("server failure", speaking(vec![failed("server_error", Value::Null)]), ErrorKind::Server),
-        ("cut off", speaking(vec![delta(&[1, 2]), ended(json!({"status": "incomplete", "status_details": {"reason": "max_output_tokens"}}))]), ErrorKind::JobFailed),
+        (
+            "cut off",
+            speaking(vec![delta(&[1, 2]), ended(json!({"status": "incomplete", "status_details": {"reason": "max_output_tokens"}}))]),
+            ErrorKind::JobFailed,
+        ),
         ("filtered", speaking(vec![ended(json!({"status": "incomplete", "status_details": {"reason": "content_filter"}}))]), ErrorKind::BlockedContent),
         ("cancelled", speaking(vec![ended(json!({"status": "cancelled"}))]), ErrorKind::JobFailed),
         ("silence", speaking(vec![ended(json!({"status": "completed"}))]), ErrorKind::Malformed),
