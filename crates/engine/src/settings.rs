@@ -602,6 +602,20 @@ pub fn open(location: Location) -> (SettingsStore, LoadReport) {
     SettingsStore::open(location)
 }
 
+/// The folder of project locks all of this person's windows share, or `None` when
+/// `NODECRAFT_CONFIG_DIR` names the settings folder: such a profile is on its own and writes
+/// nothing elsewhere, so its locks stay in it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn shared_project_locks() -> Option<std::path::PathBuf> {
+    shared_project_locks_for(&craft_settings::Probe::default())
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn shared_project_locks_for(probe: &craft_settings::Probe) -> Option<std::path::PathBuf> {
+    use craft_settings::{Settings, paths};
+    let own = (probe.env)(&paths::env_var_name(NodeCraftSettings::APP_ID)).is_some();
+    if own { None } else { nodecraft_format::project_locks::shared_folder() }
+}
+
 /// One line per problem in `report`, for the log and a notice to the user. Empty when all is well.
 pub fn describe_problems(report: &LoadReport) -> Vec<String> {
     let mut out = Vec::new();
@@ -799,6 +813,8 @@ mod tests {
         std::fs::write(exe.path().join("portable.txt"), "").unwrap();
         let probe =
             craft_settings::Probe { env: Box::new(|_| None), exe_dir: Some(exe.path().to_path_buf()), platform_config_dir: Some(exe.path().join("platform")) };
+        let shared = nodecraft_format::project_locks::shared_folder();
+        assert_eq!(shared_project_locks_for(&probe), shared, "a portable copy may open the same projects");
         let (store, report) = SettingsStore::open_with(OpenOptions::new(Location::Auto).probe(probe));
         assert_eq!(store.dir(), Some(exe.path().join("config").as_path()), "{report:?}");
     }
@@ -812,6 +828,7 @@ mod tests {
             exe_dir: None,
             platform_config_dir: None,
         };
+        assert_eq!(shared_project_locks_for(&probe), None, "a profile of its own writes nothing elsewhere");
         let (store, _) = SettingsStore::open_with(OpenOptions::new(Location::Auto).probe(probe));
         assert_eq!(store.dir(), Some(target.path()));
 

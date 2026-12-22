@@ -72,6 +72,7 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("perf.report", "Copies the timing report to the clipboard"),
     ("view.palette", "Opens the list of nodes and commands"),
     ("view.shortcuts", "Lists every keyboard shortcut"),
+    ("project.storage", "How full this project is, and making room"),
     ("view.ui_scale.increase", "Makes panels, menus and dialogs larger"),
     ("view.ui_scale.decrease", "Makes panels, menus and dialogs smaller"),
     ("view.ui_scale.reset", "Sets the interface size back to 100 %"),

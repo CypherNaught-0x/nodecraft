@@ -407,6 +407,7 @@ impl NodeCraftApp {
         ];
         let anchor = self.topbar.file.unwrap_or_else(|| self.topbar_rect());
         let mut chosen = None;
+        let mut storage = false;
         let mut open = self.web_files.menu_open;
         super::topbar::file_popup(ui.ctx(), anchor, &mut open, t, |ui| {
             for (id, label, key, icon) in entries {
@@ -414,9 +415,14 @@ impl NodeCraftApp {
                     chosen = Some(id);
                 }
             }
+            ui.separator();
+            storage = super::topbar::storage_item(ui, t).clicked();
         });
-        self.web_files.menu_open = open && chosen.is_none();
-        let owns = was_open || self.web_files.menu_open || chosen.is_some();
+        self.web_files.menu_open = open && chosen.is_none() && !storage;
+        let owns = was_open || self.web_files.menu_open || chosen.is_some() || storage;
+        if storage {
+            self.project_storage.open();
+        }
         if let Some(id) = chosen {
             self.web_file(id, ui.ctx());
         }

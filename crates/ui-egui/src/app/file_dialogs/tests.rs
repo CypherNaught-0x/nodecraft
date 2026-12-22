@@ -16,7 +16,7 @@ impl Scratch {
         Self(path)
     }
     fn app(&self, journal: &str) -> NodeCraftApp {
-        NodeCraftApp::with_services_and_storage(Default::default(), storage::StorageSetup { recovery: self.0.join(journal), open: None }).unwrap()
+        NodeCraftApp::with_services_and_storage(Default::default(), storage::StorageSetup { recovery: self.0.join(journal), locks: None, open: None }).unwrap()
     }
     fn file(&self, name: &str) -> PathBuf {
         self.0.join(name)
@@ -405,7 +405,7 @@ fn recovery_modal_owns_file_shortcuts_and_cannot_launch_a_picker() {
         let mut app = dir.app("journal");
         add(&mut app, 56);
     }
-    let (session, canvas, kept, _) = NodeCraftApp::storage_session(storage::StorageSetup { recovery: dir.file("journal"), open: None }).unwrap();
+    let (session, canvas, kept, _) = NodeCraftApp::storage_session(storage::StorageSetup { recovery: dir.file("journal"), locks: None, open: None }).unwrap();
     let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
     app.attach_recovery(dir.file("journal"), kept);
     let calls = stub(&mut app, vec![]);
@@ -578,7 +578,7 @@ fn correction407_supported_replacement_keeps_picker_slot_and_recents() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
     h.step();
     assert_eq!(calls.get(), 1);
-    let (session, canvas, _, _) = NodeCraftApp::storage_session(storage::StorageSetup { recovery: dir.file("replacement"), open: None }).unwrap();
+    let (session, canvas, _, _) = NodeCraftApp::storage_session(storage::StorageSetup { recovery: dir.file("replacement"), locks: None, open: None }).unwrap();
     h.state_mut().replace_session(session, canvas).unwrap();
     assert_eq!(dropped.get(), 0, "native operation must retain its occupied future");
     assert_eq!(h.state().files.projects.recent().len(), 1);
@@ -1075,7 +1075,7 @@ fn file_completion_frame_cannot_publish_a_cached_bulk_reset_click() {
 fn storage968_actual_journal_conflict_retains_startup_reason_and_focus_action() {
     let dir = Scratch::new("storage968-lock");
     let owner = dir.app("journal");
-    let setup = storage::StorageSetup { recovery: dir.file("journal"), open: None };
+    let setup = storage::StorageSetup { recovery: dir.file("journal"), locks: None, open: None };
     let (mut second, _, owns) = NodeCraftApp::from_storage_setup(Default::default(), Some(setup), "unused").unwrap();
     assert!(!owns);
     assert!(second.storage_owner_blocked());
@@ -1112,7 +1112,7 @@ fn storage968_unreadable_project_still_has_storage_and_picker() {
     let dir = Scratch::new("storage968-unreadable");
     let path = dir.file("broken.ncraft");
     std::fs::write(&path, b"not a NodeCraft project").unwrap();
-    let setup = storage::StorageSetup { recovery: dir.file("journal"), open: Some(path) };
+    let setup = storage::StorageSetup { recovery: dir.file("journal"), locks: None, open: Some(path) };
     let (mut app, _, owns) = NodeCraftApp::from_storage_setup(Default::default(), Some(setup), "unused").unwrap();
     assert!(owns);
     assert!(app.session.file_status().available);
@@ -1141,7 +1141,7 @@ fn storage968_storage_failure_missing_configuration_and_closed_recovery_have_dis
     let dir = Scratch::new("storage968-failures");
     let folder = dir.file("not-a-folder");
     std::fs::write(&folder, b"occupied").unwrap();
-    let setup = storage::StorageSetup { recovery: folder.join("journal"), open: None };
+    let setup = storage::StorageSetup { recovery: folder.join("journal"), locks: None, open: None };
     let (mut failed, _, owns) = NodeCraftApp::from_storage_setup(Default::default(), Some(setup), "unused").unwrap();
     assert!(!owns);
     let startup = failed.notice.clone().unwrap();

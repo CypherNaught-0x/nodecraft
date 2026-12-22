@@ -51,6 +51,10 @@ pub struct Services {
     run_host: Option<RunHandler>,
     /// Whether the run host has no accepted run waiting to start; a host without it never holds one.
     run_host_idle: Option<Box<dyn Fn() -> bool>>,
+    /// How many media files the accepted runs may still bring.
+    run_host_media: Option<Box<dyn Fn() -> u64>>,
+    /// Whether a run is waiting or going, or a restored job is followed.
+    run_host_busy: Option<Box<dyn Fn() -> bool>>,
     handlers: BTreeMap<&'static str, ServiceHandler>,
     /// The OS clipboard (`history.copy`, #831); a host without one refuses the command.
     clipboard: Option<ClipboardHandler>,
@@ -83,6 +87,30 @@ impl Services {
         }
         self.run_host_idle = Some(Box::new(idle));
         Ok(())
+    }
+    /// Says how many media files runs already accepted may still bring, so that a later run is
+    /// checked against the room they leave.
+    pub fn register_run_host_media(&mut self, media: impl Fn() -> u64 + 'static) -> Result<(), Error> {
+        if self.run_host_media.is_some() {
+            return Err(Error::new(ErrorKind::Conflict, "run host media count already registered"));
+        }
+        self.run_host_media = Some(Box::new(media));
+        Ok(())
+    }
+    /// Says whether any run is waiting or going: its media may be in the project before a card
+    /// shows them, so housekeeping that drops what no card shows waits for it.
+    pub fn register_run_host_busy(&mut self, busy: impl Fn() -> bool + 'static) -> Result<(), Error> {
+        if self.run_host_busy.is_some() {
+            return Err(Error::new(ErrorKind::Conflict, "run host busy check already registered"));
+        }
+        self.run_host_busy = Some(Box::new(busy));
+        Ok(())
+    }
+    pub(crate) fn run_host_busy(&self) -> bool {
+        self.run_host_busy.as_ref().is_some_and(|busy| busy())
+    }
+    pub(crate) fn run_host_media(&self) -> u64 {
+        self.run_host_media.as_ref().map_or(0, |media| media())
     }
     pub(crate) fn run_host_idle(&self) -> bool {
         self.run_host_idle.as_ref().is_none_or(|idle| idle())
@@ -143,6 +171,8 @@ pub struct Context<'a> {
     /// How the last save, open or recovery that ran in this session ended (#367), for a client
     /// whose background operation replied at once (`file.status`).
     pub file_last: Option<crate::file_cmds::FileOutcome>,
+    /// What the recovery copy holds, for `project.storage` and for whether a run's results fit.
+    pub(crate) recovery: Option<crate::project_storage::RecoveryUse>,
     /// The session's performance recorder, for `perf.report`.
     pub perf: &'a crate::perf::Recorder,
     /// What the session may change (#121).
@@ -244,6 +274,8 @@ pub enum Effect {
     Perf {
         action: crate::perf_cmds::PerfAction,
     },
+    /// Let go of media only undo still holds (`project.remove_unused_media`).
+    RemoveUnusedMedia,
     /// Read or change the Elements library (#552); saving reads the project's images.
     Elements {
         request: crate::element_library::Request,
@@ -294,7 +326,7 @@ impl Registry {
         let mut registry = Self::default();
         // A flat list rather than a chain of iterators: one `Chain` per module nests the
         // iterator type deeper than the compiler's recursion limit.
-        let groups: [fn() -> Vec<CommandSpec>; 83] = [
+        let groups: [fn() -> Vec<CommandSpec>; 84] = [
             crate::graph_cmds::specs,
             crate::node_cmds::specs,
             crate::assist_cmds::specs,
@@ -335,6 +367,7 @@ impl Registry {
             crate::comment_cmds::specs,
             crate::run_cmds::specs,
             crate::perf_cmds::specs,
+            crate::project_storage::specs,
             crate::cache_cmds::specs,
             crate::variation_cmds::specs,
             crate::folder_cmds::specs,

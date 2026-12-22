@@ -16,7 +16,7 @@ impl Drop for Scratch {
 }
 
 fn storage_app(dir: &std::path::Path, recovery: &str, open: Option<std::path::PathBuf>) -> NodeCraftApp {
-    NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.join(recovery), open }).unwrap()
+    NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.join(recovery), locks: None, open }).unwrap()
 }
 
 fn storage_harness(app: NodeCraftApp) -> Harness<'static, NodeCraftApp> {

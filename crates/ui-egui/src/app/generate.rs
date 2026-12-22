@@ -161,6 +161,8 @@ pub(super) struct Quote {
     planned: bool,
     /// A budget cap refuses the price; the Budgets panel can change it.
     capped: bool,
+    /// The project has no room for the media it makes; the Project storage panel can make some.
+    no_room: bool,
 }
 
 /// What a quote says when a card asks for several variations with a pinned seed (#808).
@@ -188,7 +190,10 @@ impl Quote {
             totals.push(line(total.get("text").and_then(Json::as_str).unwrap_or(code)));
         }
         let strings = |key: &str| value.get(key).and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(line);
-        let reasons = strings("blocked").chain(strings("blocks")).take(MAX_LINES).collect();
+        let room = value.get("no_room").and_then(Json::as_str).map(line);
+        let no_room = room.is_some();
+        // First, so that a long list of others never drops it.
+        let reasons = room.into_iter().chain(strings("blocked")).chain(strings("blocks")).take(MAX_LINES).collect();
         let steps = value.get("steps")?.as_array()?;
         let listed = value.get("steps_total").and_then(Json::as_u64).is_none_or(|total| u64::try_from(steps.len()).is_ok_and(|n| n == total));
         let mut unpriced_jobs = 0u64;
@@ -226,6 +231,7 @@ impl Quote {
             cached_only,
             planned,
             capped,
+            no_room,
         })
     }
 
@@ -455,6 +461,7 @@ impl NodeCraftApp {
         let mut start = false;
         let mut requote = false;
         let mut change_caps = false;
+        let mut make_room = false;
         // A run of the whole canvas names the cards it runs (#965); a card's own run is that card.
         let runs = (confirm.kind.whole() && !stale).then(|| self.steps_line(&confirm.quote)).flatten();
         // A card still running from an earlier run would be generated, and charged, twice: a
@@ -581,6 +588,9 @@ impl NodeCraftApp {
                     };
                     start = ui.add_enabled(quote.acceptable(confirm.partial) && busy == 0, egui::Button::new(label)).clicked();
                 }
+                if quote.no_room && !quote.allowed && !stale {
+                    make_room = ui.button("Project storage…").on_hover_text("See what the project holds and make room for this run").clicked();
+                }
                 if quote.capped && !quote.allowed && !stale {
                     change_caps = ui.button("Change budgets…").on_hover_text("Raise or remove the cap that blocks this run").clicked();
                 }
@@ -590,6 +600,10 @@ impl NodeCraftApp {
         if change_caps {
             // Generating again after changing a cap quotes afresh.
             self.budgets.open();
+            close = true;
+        }
+        if make_room {
+            self.project_storage.open();
             close = true;
         }
         if open_keys || open_comfy {
