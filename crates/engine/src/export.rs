@@ -236,7 +236,8 @@ fn write_controlled(
                 store::Copied::Done(outcome) => outcome,
                 store::Copied::Beside(text) => Some(store::beside(path, text, replaced)),
             };
-            let old_recipe = matches!(what, Exported::Asset(..)).then(|| store::clear_old(path, recipe.as_ref(), replaced)).flatten();
+            let picture = matches!(what, Exported::Asset(..) | Exported::Slides(_));
+            let old_recipe = picture.then(|| store::clear_old(path, recipe.as_ref(), replaced)).flatten();
             let mut result = match (what, &drawn) {
                 (Exported::Slides(slides), Some(drawn)) => slides.result(bytes, drawn),
                 _ => serde_json::json!({"bytes": bytes}),

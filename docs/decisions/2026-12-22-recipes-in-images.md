@@ -64,6 +64,9 @@ every kind of text it finds and also when that text is too large or damaged to r
 formats can hold text too (ComfyUI writes its workflow into a WebP's EXIF data), but only PNG files
 are read, so for the others the preview says that it didn't check.
 
+A deck's slides and the tiles of **Split into grid** are new pictures drawn from others: how their
+source was made isn't how they were, so they carry no recipe, and none of the text the source held.
+
 **Busy storage is waited for.** A large import can hold the project's storage for a while. Reading
 or exporting an image then waits as every export does, and says to try again after that. The
 preview says `busy`, with **Check again**, and never that the file couldn't be read.

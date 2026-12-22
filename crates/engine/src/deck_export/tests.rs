@@ -75,6 +75,24 @@ fn pixels(png: &[u8]) -> (u32, u32, Vec<u8>) {
     (rgba.width(), rgba.height(), rgba.into_raw())
 }
 
+/// A slide has no recipe of its own, so one beside the picture it replaces goes with that picture.
+#[test]
+fn a_slide_that_replaces_a_picture_takes_its_recipe_file_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("one.png");
+    let recipe = dir.path().join("one.png.recipe.json");
+    std::fs::write(&path, b"an image").unwrap();
+    std::fs::write(&recipe, r#"{"nodecraft_recipe": 1, "jobs": []}"#).unwrap();
+    let mut s = session();
+    let slide = params(&path, json!({"format": "png", "slide": "one", "overwrite": true}));
+    let out = s.dispatch("deck.export", &slide).unwrap();
+    assert_eq!((&out["old_recipe"], out.get("recipe")), (&json!("removed"), None));
+    assert!(!recipe.exists());
+    let png = std::fs::read(&path).unwrap();
+    assert!(crate::recipe::find(&mut std::io::Cursor::new(&png)).unwrap().is_none());
+    assert_eq!(s.dispatch("deck.export", &slide).unwrap().get("old_recipe"), None);
+}
+
 #[test]
 fn a_slide_exports_as_the_presenter_draws_it() {
     let dir = tempfile::tempdir().unwrap();
