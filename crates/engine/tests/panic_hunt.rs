@@ -870,7 +870,7 @@ fn template(id: &str) -> (Session, Value) {
         "deck.slide_remove" => json!({"canvas":canvas(),"id":node_id(9),"slide":"s1"}),
         "deck.slide_move" => json!({"canvas":canvas(),"id":node_id(9),"slide":"s1","index":3}),
         "deck.layer_update" => json!({"canvas":canvas(),"id":node_id(9),"slide":"s1","layer":"t1","set":{"x":10,"content":{"text":"Hello"}}}),
-        "deck.export" => json!({"canvas":canvas(),"id":node_id(9),"format":"pdf","path":"/nodecraft-panic-hunt/deck.pdf"}),
+        "deck.export" => json!({"canvas":canvas(),"id":node_id(9),"format":"pdf","path":"/nodecraft-panic-hunt/deck.pdf","background":true}),
         "timeline.list" => json!({"canvas":canvas(),"id":node_id(9)}),
         "timeline.interchange" => json!({"canvas":canvas(),"id":node_id(9)}),
         "timeline.export_interchange" => json!({"canvas":canvas(),"id":node_id(9),"path":"/nodecraft-panic-hunt/cut.zip"}),
@@ -884,6 +884,8 @@ fn template(id: &str) -> (Session, Value) {
         "timeline.caption_add" => json!({"canvas":canvas(),"id":node_id(9),"text":"Hello","start_us":0,"end_us":500_000,"stroke_width":2}),
         "timeline.caption_update" => json!({"canvas":canvas(),"id":node_id(9),"caption":"c1","set":{"text":"Bye","position":"top"}}),
         "timeline.caption_remove" => json!({"canvas":canvas(),"id":node_id(9),"caption":"c1"}),
+        "timeline.font_add" => json!({"canvas":canvas(),"id":node_id(9),"font":{"hash":"00".repeat(32),"mime":"font/ttf"}}),
+        "timeline.font_remove" => json!({"canvas":canvas(),"id":node_id(9),"name":"Lato"}),
         "element.create" => json!({"canvas":canvas(),"id":node_id(6),"name":"hero","category":"character","guidelines":"red scarf",
             "from":[{"node":node_id(5),"port":"out"}],"edges":[nodecraft_types::EdgeId::from_bytes([0x76; 16])],"pos":{"x":1,"y":2}}),
         "element.sheet" => json!({"canvas":canvas(),"element":node_id(6),"id":node_id(7),
@@ -1017,14 +1019,14 @@ fn typed_template_panic_hunt() {
             }
             // The font commands need a font file the template's project doesn't hold; their own
             // tests cover a valid add and remove.
-            let needs_font = matches!(id, "layers.font_add" | "layers.font_remove");
+            let needs_font = matches!(id, "layers.font_add" | "layers.font_remove" | "timeline.font_add" | "timeline.font_remove");
             if (id.starts_with("layers.") || id == "node.layers_set") && params == valid && !needs_font {
                 assert!(result.is_ok(), "the valid {id} template reaches the layer code: {result:?}");
             }
             // The interchange commands need media the template's Timeline doesn't have; their
             // own tests cover a valid export.
             let needs_media = matches!(id, "timeline.interchange" | "timeline.export_interchange");
-            if (id.starts_with("timeline.") || id == "node.timeline_set") && params == valid && !needs_media {
+            if (id.starts_with("timeline.") || id == "node.timeline_set") && params == valid && !needs_media && !needs_font {
                 assert!(result.is_ok(), "the valid {id} template reaches the clip code: {result:?}");
             }
             match result {

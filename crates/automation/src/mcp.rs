@@ -322,6 +322,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "timeline.caption_add",
     "timeline.caption_update",
     "timeline.caption_remove",
+    "timeline.font_add",
+    "timeline.font_remove",
     // Elements only add and wire cards; the sheet card runs (and is quoted) through run.start.
     "element.create",
     "element.sheet",

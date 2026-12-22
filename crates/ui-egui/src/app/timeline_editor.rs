@@ -9,6 +9,7 @@
 //! Captions (#574) are listed, edited and previewed in `captions`.
 use super::NodeCraftApp;
 use super::layer_editor::{colour_field, number, param_json};
+use super::layer_fonts::{self, FontFiles, HeldFont};
 use crate::theme::Tokens;
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
 use nodecraft_nodes::timeline::{self, Caption, Clip, Input, TrackKind};
@@ -44,6 +45,16 @@ pub(super) struct TimelineEditor {
     pub(super) origin: Pos2,
     /// Where the picture under the playhead is shown, as last drawn.
     preview: Rect,
+    /// The fonts the card holds for its captions, read once each.
+    font_files: FontFiles,
+    /// A font file to add, and the caption to set it on once it is read.
+    add_font: Option<Option<String>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) picking: Option<layer_fonts::Picking>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) picking_lineage: Option<nodecraft_engine::session::DocumentLineage>,
+    /// The captions under the playhead, as drawn for the preview.
+    drawn: HashMap<String, captions::Drawn>,
 }
 
 impl TimelineEditor {
@@ -61,6 +72,13 @@ impl TimelineEditor {
             scale: 1.0,
             origin: Pos2::ZERO,
             preview: Rect::NOTHING,
+            font_files: FontFiles::default(),
+            add_font: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            picking: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            picking_lineage: None,
+            drawn: HashMap::new(),
         }
     }
 }
@@ -121,6 +139,7 @@ struct Listing {
     /// What each track holds, the main track first.
     tracks: Vec<TrackKind>,
     captions: Vec<Caption>,
+    fonts: Vec<HeldFont>,
 }
 
 /// `timeline.list`'s answer: each clip with its media, if it is wired in, and the tracks.
@@ -152,7 +171,8 @@ fn parse(listed: Json) -> Option<Listing> {
         }
     }
     let captions = serde_json::from_value(listed.get("captions")?.clone()).ok()?;
-    Some(Listing { clips: out, origins, tracks, captions })
+    let fonts = serde_json::from_value(listed.get("fonts")?.clone()).ok()?;
+    Some(Listing { clips: out, origins, tracks, captions, fonts })
 }
 
 /// Whether `track` (of `tracks`, the main one first) takes the clip's media: pictures go on
@@ -412,6 +432,8 @@ impl NodeCraftApp {
         let titles = titles(self.session.document().canvases().get(&self.canvas), self.session.kinds(), &listing);
         let tracks = listing.tracks.clone();
         let shown_captions = listing.captions.clone();
+        let held = listing.fonts.clone();
+        editor.font_files.load(self.session.assets(), &held);
         let clips = &mut listing.clips;
         let t = *self.theme.tokens();
         let ctx = ui.ctx().clone();
@@ -495,11 +517,11 @@ impl NodeCraftApp {
             ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("timeline_properties")
-                    .show(ui, |ui| properties(ui, &mut editor, &shown, &node, &tracks, &titles, &shown_captions, &t, &mut commands));
+                    .show(ui, |ui| properties(ui, &mut editor, &shown, &node, &tracks, &titles, &shown_captions, &held, &t, &mut commands));
             });
             ui.scope_builder(egui::UiBuilder::new().max_rect(centre), |ui| {
                 track(ui, &mut editor, &shown, &placed, &tracks, total, &posters, &titles, &node, &t, &mut commands);
-                captions::preview(ui.painter(), editor.preview, frame_size(&node), &shown_captions, editor.playhead_us);
+                captions::preview(ui.painter(), &mut editor, frame_size(&node), &shown_captions, &held);
             });
             ui.allocate_rect(body, Sense::hover());
         });
@@ -512,6 +534,7 @@ impl NodeCraftApp {
             s.clip = drag.before.clone();
         }
         editor.listing = Some((revision, listing));
+        self.caption_font_pick(&mut editor, &ctx, &shown_captions, &mut commands);
         for (command, params) in commands {
             if !self.layer_dispatch(command, &params) {
                 break;
@@ -734,13 +757,14 @@ fn properties(
     tracks: &[TrackKind],
     titles: &HashMap<String, String>,
     captions: &[Caption],
+    held: &[HeldFont],
     t: &Tokens,
     commands: &mut Commands,
 ) {
     // A field still holding an edit stays on screen until it applies (see the Layer Editor).
     let caption = captions::held(editor.draft.as_ref()).or_else(|| editor.caption.clone().filter(|_| editor.draft.is_none()));
     if let Some(id) = caption
-        && captions::properties(ui, editor, captions, &id, t, commands)
+        && captions::properties(ui, editor, captions, &id, held, t, commands)
     {
         return;
     }
