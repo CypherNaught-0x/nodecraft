@@ -111,7 +111,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: start_schema,
-            params_doc: "{relay?} -> {sharing: true}. Shares this project live in a new room on `relay` (a ws:// address), or on `[share] relay` in settings. Others join with the join link, which the app shows on request and never returns here. Refused while this session is shared or joined already. Human only.",
+            params_doc: "{relay?} -> {sharing: true}. Shares this project live in a new room on `relay` (a ws:// address), or on `[share] relay` in settings. Others join with the join link, which the app shows on request and never returns here. A relay may ask for an access token: the one kept in the keychain for it is used (`keys.set` with the account `relay:<host>[:<port>]`, or the Share panel). Refused while this session is shared or joined already. Human only.",
             enabled: enabled_start,
             run: run_start,
         },

@@ -144,6 +144,25 @@ fn quitting_closes_the_journal_only_when_everything_is_saved() {
     assert!(kept.is_none(), "an untouched session leaves nothing to recover");
 }
 
+/// documents-7: what others put into a shared project that was never saved here leaves no undo
+/// step, and is still work this journal holds.
+#[test]
+fn quitting_keeps_the_journal_of_an_untitled_project_others_worked_on() {
+    let dir = Scratch::new("quit-shared");
+    let journal = dir.0.join("recovery");
+    {
+        let mut shared = app(&dir.0, None);
+        let node = nodecraft_graph::Node::new(nodecraft_types::NodeId::from_bytes([72; 16]), "source.text");
+        let change = nodecraft_graph::Change::AddNode { canvas: shared.canvas, node };
+        shared.session.apply_remote(nodecraft_graph::Changeset::new(vec![change])).unwrap();
+        assert!(!shared.session.can_undo() && shared.session.file_status().dirty);
+        shared.close_storage();
+    }
+    assert!(std::fs::metadata(&journal).is_ok_and(|m| m.len() > 0), "their work keeps its journal");
+    let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal, open: None }).unwrap();
+    assert!(kept.is_some(), "and is offered next time");
+}
+
 #[test]
 fn launching_without_edits_never_keeps_a_journal() {
     let dir = Scratch::new("relaunch");
