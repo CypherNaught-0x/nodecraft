@@ -291,6 +291,40 @@ fn relay_takes_only_listen() {
     }
 }
 
+/// The access token in the file reaches the relay as it stands there, but for the line's end, and
+/// flags with and without a value mix (#701).
+#[test]
+fn a_relay_started_with_an_access_token_file_asks_for_the_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("token");
+    std::fs::write(&file, "a-word-of-sixteen\n").unwrap();
+    let path = file.to_str().unwrap();
+    let relay = relay_with(&["--access-token-file", path, "--behind-proxy", "--status-minutes", "0", "--per-address-rooms", "2"]);
+    let answer = |token: Option<&str>| {
+        let (mut socket, _) = tungstenite::connect(&relay.url).unwrap();
+        let token = Some(token.map_or(nodecraft_sync::AccessToken::none(), |token| token.parse().unwrap()));
+        socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token }.encode().unwrap())).unwrap();
+        loop {
+            if let Message::Binary(bytes) = socket.read().unwrap() {
+                break Frame::decode(&bytes).unwrap();
+            }
+        }
+    };
+    assert!(matches!(answer(None), Frame::Refused(_)));
+    assert!(matches!(answer(Some("another-word-altogether")), Frame::Refused(_)));
+    assert!(matches!(answer(Some("a-word-of-sixteen")), Frame::Step1(_)));
+
+    // Without a token to ask for it doesn't start, rather than let everyone in, and what the
+    // file holds isn't repeated.
+    std::fs::write(&file, "tooshort\n").unwrap();
+    let missing = dir.path().join("missing");
+    for (path, why) in [(path, "doesn't hold a token"), (missing.to_str().unwrap(), "can't read its access token file")] {
+        let out = Command::new(env!("CARGO_BIN_EXE_nodecraft-cli")).args(["relay", "--listen", "127.0.0.1:0", "--access-token-file", path]).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains(why) && !said.contains("tooshort"), "{said}");
+    }
+}
+
 /// `used` in the kept room's links file, once the relay has written one.
 fn kept_used(store: &std::path::Path) -> Option<u64> {
     let room = std::fs::read_dir(store).ok()?.flatten().find(|entry| entry.path().is_dir())?;
