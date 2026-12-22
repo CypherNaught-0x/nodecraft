@@ -130,6 +130,9 @@ struct Live {
     state: State,
     /// As of the worker's last report.
     status: Status,
+    /// What this person may do, as last heard: while the connection is away, the relay hasn't
+    /// said yet whether that still holds.
+    role: Option<Role>,
     /// A joiner whose session hasn't yet taken up the shared project.
     joining: bool,
     /// The document being shared; sharing ends if another takes its place in this window.
@@ -269,6 +272,7 @@ impl Sharing {
             link,
             worker,
             state: State::Connecting,
+            role: status.role,
             status,
             joining,
             lineage: None,
@@ -605,11 +609,13 @@ impl NodeCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             sharing.disk.reset();
             if let Some(live) = sharing.live.take() {
-                let (role, from_here, joining, missing) = (live.status.role, live.from_here, live.joining, live.missing());
+                let (role, from_here, joining, missing) = (live.role, live.from_here, live.joining, live.missing());
                 let links = sharing.desk.try_borrow().map(|desk| desk.links.kept()).ok();
                 // One the relay never took leaves the room before it to go back to.
                 sharing.last = links.and_then(|links| Last::of(live, links, &self.session)).or(sharing.last.take());
-                self.session.set_access(role.filter(|_| !from_here).map_or_else(Access::owner, Access::left));
+                // One who hasn't taken the shared project up still has only their own here.
+                let own = from_here || joining;
+                self.session.set_access(if own { Access::owner() } else { Access::left(role.unwrap_or(Role::View)) });
                 left = (!from_here && !joining).then_some(missing);
             }
             if let Ok(mut desk) = sharing.desk.try_borrow_mut() {
@@ -723,6 +729,7 @@ impl NodeCraftApp {
                 return Err(why);
             }
             live.status = report.status;
+            live.role = live.status.role.or(live.role);
             live.entered |= report.entered;
             live.dirty |= report.dirty;
             if let Some(notice) = report.notices.into_iter().last() {

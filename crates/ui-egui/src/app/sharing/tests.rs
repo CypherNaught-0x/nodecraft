@@ -7,6 +7,7 @@ use nodecraft_nodes::NodeKind;
 use nodecraft_sync::{Frame, Out, Peer, Room};
 use std::collections::HashMap;
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -24,16 +25,21 @@ fn relay_peers() -> (String, Peers) {
 
 /// [`relay_peers`], turning the first `refusals` connections away for now.
 fn relay_refusing(refusals: usize) -> (String, Peers) {
+    relay_that(refusals, Arc::default())
+}
+
+/// [`relay_refusing`], that once `hush` is set drops every connection and answers no new one.
+fn relay_that(refusals: usize, hush: Arc<AtomicBool>) -> (String, Peers) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("ws://{}/", listener.local_addr().unwrap());
     let peers: Peers = Arc::new(Mutex::new((Room::new(), HashMap::new())));
     let room = Arc::clone(&peers);
     std::thread::spawn(move || {
         for (peer, stream) in listener.incoming().enumerate() {
-            let peers = Arc::clone(&peers);
+            let (peers, hush) = (Arc::clone(&peers), Arc::clone(&hush));
             std::thread::spawn(move || {
                 let stream = stream.unwrap();
-                if peer < refusals { refuse(stream) } else { serve(peer as Peer, stream, &peers) }
+                if peer < refusals { refuse(stream) } else { serve(peer as Peer, stream, &peers, &hush) }
             });
         }
     });
@@ -58,7 +64,7 @@ fn refuse(stream: TcpStream) {
     while socket.read().is_ok() {}
 }
 
-fn serve(peer: Peer, stream: TcpStream, peers: &Peers) {
+fn serve(peer: Peer, stream: TcpStream, peers: &Peers, hush: &AtomicBool) {
     let mut socket = tungstenite::accept(stream).unwrap();
     socket.get_ref().set_read_timeout(Some(Duration::from_millis(5))).unwrap();
     let (sender, inbox) = channel();
@@ -69,7 +75,12 @@ fn serve(peer: Peer, stream: TcpStream, peers: &Peers) {
                 return;
             }
         }
+        let hushed = hush.load(Ordering::SeqCst);
+        if joined && hushed {
+            return;
+        }
         match socket.read() {
+            Ok(tungstenite::Message::Binary(_)) if hushed => {}
             Ok(tungstenite::Message::Binary(bytes)) => {
                 let frame = Frame::decode(&bytes).unwrap();
                 let mut peers = peers.lock().unwrap();
@@ -77,10 +88,13 @@ fn serve(peer: Peer, stream: TcpStream, peers: &Peers) {
                 let outs = if joined {
                     room.handle(peer, frame)
                 } else {
-                    assert!(matches!(frame, Frame::Hello { .. }), "a connection starts with a hello");
                     joined = true;
                     to.insert(peer, sender.clone());
-                    room.join(peer)
+                    match frame {
+                        Frame::Hello { .. } => room.join(peer),
+                        Frame::HelloLink { link, .. } => room.join_link(peer, link.hash(), now()),
+                        _ => panic!("a connection starts with a hello"),
+                    }
                 };
                 deliver(outs, to);
             }
@@ -1308,4 +1322,38 @@ fn a_save_that_ends_as_the_app_quits_is_kept_with_its_room() {
     owner.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap(), "background": true})).unwrap();
     owner.finish_native_exit_with(|_| nodecraft_engine::action_exec::CaptureShutdown { remaining: 0, panicked: 0 });
     assert!(goes_on(&owner, dir.path()));
+}
+
+/// While the connection is away the relay hasn't said again what a link lets its holder do: when
+/// the sharing ends then, a viewer still may not keep a copy, and an editor may.
+#[test]
+fn who_may_keep_a_copy_is_remembered_while_reconnecting() {
+    for (role, may) in [("view", false), ("edit", true)] {
+        let hush = Arc::new(AtomicBool::new(false));
+        let (relay, peers) = relay_that(0, Arc::clone(&hush));
+        let mut owner = app(&Rc::default());
+        let card = NodeId::from_bytes([0xd1; 16]);
+        text_note(&mut owner, card);
+        owner.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+        until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+        let made = owner.session.dispatch("share.link_create", &json!({"role": role, "name": "Bo"})).unwrap();
+        let link = format!("{}#link={}", link(&owner).split('#').next().unwrap(), made["key"].as_str().unwrap());
+        // The link lets someone in once the relay has heard of it.
+        until(&mut [&mut owner], |_| peers.lock().unwrap().0.links().count() == 1);
+        let mut joiner = app(&Rc::default());
+        joiner.join_live(&egui::Context::default(), &link).unwrap();
+        until(&mut [&mut owner, &mut joiner], |apps| holds(apps[1], card) && chip(apps[1]) == "Live");
+        // The connection drops; the next has said its hello and not heard back.
+        hush.store(true, Ordering::SeqCst);
+        until(&mut [&mut joiner], |apps| {
+            let live = apps[0].sharing.as_ref().unwrap().live.as_ref().unwrap();
+            matches!(live.state, State::Connected(_)) && live.status.role.is_none()
+        });
+        joiner.session.dispatch("share.stop", &json!({})).unwrap();
+        let ctx = egui::Context::default();
+        joiner.tick_sharing(&ctx);
+        assert_eq!(chip(&joiner), "Share");
+        assert_eq!(joiner.session.access().copies().is_ok(), may, "{role}");
+        assert_eq!(joiner.session.access().role, Role::Owner, "what is here is theirs to change");
+    }
 }
