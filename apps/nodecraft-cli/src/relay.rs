@@ -615,17 +615,17 @@ fn enter(socket: &mut WebSocket<Watched>, Newcomer { peer, from }: Newcomer, que
     let mut rooms = lock(rooms);
     // The saver may have let the room go from memory between the two looks: read it again, now
     // with the rooms held, rather than start an empty room over the kept one.
-    if let Some(store) = store {
-        if let Some(key) = rooms.to_bring_back(room.as_ref(), link.as_ref()) {
-            let mut held = lock(store);
-            if let Some(restored) = held.has(&key).then(|| held.load(&key)).flatten() {
-                let assets = held.assets_of(&key);
-                drop(held);
-                // Never an empty room over a kept one.
-                if !rooms.bring_back(key, restored, assets, from.filter(|_| link.is_none())) {
-                    drop(rooms);
-                    return refuse_for_now(socket, FULL);
-                }
+    if let Some(store) = store
+        && let Some(key) = rooms.to_bring_back(room.as_ref(), link.as_ref())
+    {
+        let mut held = lock(store);
+        if let Some(restored) = held.has(&key).then(|| held.load(&key)).flatten() {
+            let assets = held.assets_of(&key);
+            drop(held);
+            // Never an empty room over a kept one.
+            if !rooms.bring_back(key, restored, assets, from.filter(|_| link.is_none())) {
+                drop(rooms);
+                return refuse_for_now(socket, FULL);
             }
         }
     }
