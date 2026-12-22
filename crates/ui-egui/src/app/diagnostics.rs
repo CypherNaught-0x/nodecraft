@@ -5,6 +5,7 @@
 //! text on the clipboard. Nothing is sent. The desktop app hands over the log it writes with
 //! [`NodeCraftApp::set_diagnostics`]; a window without one shows what it can.
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
 use nodecraft_engine::diagnostics::Diagnostics;
 use nodecraft_engine::diagnostics_cmds as commands;
 
