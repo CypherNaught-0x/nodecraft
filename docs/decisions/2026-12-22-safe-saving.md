@@ -10,11 +10,15 @@ then failed to write left nothing to recover.
 - Native storage keeps a baseline per destination: size, times, file identity and BLAKE3 digest, from
   the open or save that produced it. If the metadata is unchanged, nothing is read. If it moved, the
   file is hashed, and only different content is a conflict: sync clients touch times without changing
-  bytes. The check runs before the write and its metadata again just before the file is replaced. A
+  bytes. The check runs before the write and again, the same way, just before the file is replaced. A
   program that writes in the moment between that and the rename can still be overwritten.
 - The refusal is a `Conflict` error that writes nothing, recognised by `is_changed_on_disk`. A caller
   gets past it only with `overwrite: true` on `file.save` or `file.save_as`, for that one save. The
   window asks: save a copy (Enter), save anyway, reload, or cancel.
+- The project's own file is the one its location leads to. When a link in that location now leads to
+  another file, saving is a conflict unless that file holds the same bytes: nobody chose it.
+- The question is about the project as it is when answered, so an edit that arrives from someone
+  sharing it doesn't take the question away. Opening another project does.
 - A deleted file isn't a conflict: saving writes it again. Save As to a *different* existing file is
   unchanged; the picker asks there, and a programmatic caller named that path.
 
@@ -26,6 +30,14 @@ its recorded ancestors"; the rest of that record stands.
   work was recovered from. It goes with the journal when the journal is kept aside, as `.location`
   does. A copy is named by slot, size and time, and matches only while all three do, so a reused slot
   is never taken for an ancestor.
+- The record names the journal's checkpoint, and nothing in it is believed for a journal with another
+  one. Every open, save and recovery starts a checkpoint identified by its content, so a record left
+  behind by a failed or interrupted write can't send this work to the earlier project's file, or
+  release that project's copies. (The project's id wouldn't do: a Save As copy shares it.) The work is recovered untitled
+  then, and the question says the file isn't known. A failed write is tried again after 1 second,
+  then less often, up to once a minute.
+- `.origin` is written before `.location` and is the authority on the file. `.location` alone is
+  believed only where there is no `.origin`, as in a folder from an earlier version.
 - Saving recovered work removes every recorded ancestor that still matches. Discarding removes only
   the copy asked about. Unrelated copies stay, as before.
 - Work goes back to its file only while the file is unchanged (or gone). Otherwise it is recovered
@@ -34,7 +46,9 @@ its recorded ancestors"; the rest of that record stands.
   session's own; an earlier one is recovered untitled.
 - The question gives the date of both versions and never calls an older copy last time's work. For
   work that was never saved, the second answer is "Discard these changes", since there is no last
-  save. A kept copy has the modification time of the journal it was made from.
+  save. The same goes for work whose file is gone. Once a last save has failed to open, the question
+  offers discarding as a third answer, so a file that never opens can't hold every launch. A kept
+  copy has the modification time of the journal it was made from.
 
 **The question holds the session.** `Session::hold_for_recovery` refuses everything but reads, as
 `Busy`, on the one path every surface dispatches through. The window lifts it to carry out the answer
@@ -43,7 +57,8 @@ and puts it back if that fails.
 **"Untouched" comes from the revision.** `Session::untouched` compares the revision with the one the
 document was adopted at. Undo history alone missed edits that arrived from other people in a shared
 project, whose journal was then deleted at quit. An edit undone locally still counts as touched, since
-it can be redone.
+it can be redone. Someone joining a shared project starts untouched with what they take in at first;
+everything that arrives later, cards that waited for their images included, counts as work.
 
 **An unreadable copy is said once.** When a replay proves a copy can't be read, `<copy>.unreadable`
 records it with the app's version, and later launches skip the copy without reading it; an update tries

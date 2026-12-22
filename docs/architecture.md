@@ -473,8 +473,9 @@ cursors. Discarding a dirty document requires explicit `discard_dirty: true`. A 
 updates location and savepoint after atomic publication and breaks drag coalescing. Native storage
 remembers what the project's file held when it was last read or written there (`FileBaseline`: size,
 times and digest) and compares it before a save: a file whose metadata moved is hashed, and one
-whose content changed refuses the save as `Conflict` (`is_changed_on_disk`) with nothing written,
-unless the command says `overwrite: true`. `Session::file_baseline` gives it to the host to keep
+whose content changed, or another file that a link in the project's location leads to now, refuses
+the save as `Conflict` (`is_changed_on_disk`) with nothing written, unless the command says
+`overwrite: true`. `Session::file_baseline` gives it to the host to keep
 beside the recovery journal, and `Session::recover_from` takes it back, so recovered work is held to
 the same comparison (`docs/decisions/2026-12-22-safe-saving.md`). Undo entries
 carry content state IDs, so undo/redo to the saved state clears dirty even though revision increases.
@@ -505,7 +506,7 @@ attaches the storage once that has settled
 (`docs/decisions/2026-11-05-startup-keep-aside-off-the-ui-thread.md`).
 `Session::hold_for_recovery` refuses everything but reads as `Busy`, from every surface, while the
 host asks what to do with recovered work; the host lifts it to carry out the answer.
-`Session::untouched` says whether the document is as it was started, opened or recovered: edits that
+`Session::untouched` says whether the document is as it was started, opened, joined or recovered: edits that
 arrived from others sharing it count, though they leave no undo step.
 
 `ProjectStorage::prepare_open_snapshot` returns a typed `PreparedSnapshot`, retaining the previous
@@ -580,9 +581,11 @@ the reason/offset while retaining the evidence. Constructing a new
 session from it writes a fresh checkpoint and presents it as untitled/dirty, requiring an explicit
 save destination. Recovery selection/presentation belongs to the host; it never silently overwrites
 a newer saved project. The desktop keeps records beside each journal and kept copy: `.location` (its
-project file), `.origin` (that file's baseline, and the kept copies the work was itself recovered
-from) and `.unreadable` (this version can't replay the copy, so launches skip it). Work goes back to
-its file only while the file is still what it was made from; otherwise it is recovered untitled.
+project file, for folders without the next), `.origin` (the checkpoint of the journal it is about,
+`Session::recovery_checkpoint`, the project file, its baseline, and the kept copies the work was
+itself recovered from; believed only for a journal with that checkpoint) and `.unreadable` (this
+version can't replay the copy, so launches skip it). Work goes back to its file only while the file is
+still what it was made from; otherwise it is recovered untitled.
 
 `craft-atomic` writes same-directory staging files, syncs before publication and replaces the
 destination. A storage save error means unpublished. Its directory sync after rename is best effort,
