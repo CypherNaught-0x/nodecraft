@@ -470,7 +470,14 @@ never open dialogs. Native Open admits metadata, graph structure and reference p
 copies/rechecks the archive, and creates its self-contained recovery checkpoint before publishing
 a replacement document. Individual asset content checks remain deferred until use; it resets undo/redo and preserves monotonic event
 cursors. Discarding a dirty document requires explicit `discard_dirty: true`. A successful save
-updates location and savepoint after atomic publication and breaks drag coalescing. Undo entries
+updates location and savepoint after atomic publication and breaks drag coalescing. Native storage
+remembers what the project's file held when it was last read or written there (`FileBaseline`: size,
+times and digest) and compares it before a save: a file whose metadata moved is hashed, and one
+whose content changed, or another file that a link in the project's location leads to now, refuses
+the save as `Conflict` (`is_changed_on_disk`) with nothing written, unless the command says
+`overwrite: true`. `Session::file_baseline` gives it to the host to keep
+beside the recovery journal, and `Session::recover_from` takes it back, so recovered work is held to
+the same comparison (`docs/decisions/2026-12-22-safe-saving.md`). Undo entries
 carry content state IDs, so undo/redo to the saved state clears dirty even though revision increases.
 `file_status()` plus `status_revision()` notify hosts of save/dirty/recovery changes independently
 of `DocChanged`; saving does not manufacture document edits.
@@ -497,6 +504,10 @@ checkpointing the current document there. The desktop uses it after a crash: it 
 without storage while a thread holding the journal's lock keeps the earlier journal aside, then
 attaches the storage once that has settled
 (`docs/decisions/2026-11-05-startup-keep-aside-off-the-ui-thread.md`).
+`Session::hold_for_recovery` refuses everything but reads as `Busy`, from every surface, while the
+host asks what to do with recovered work; the host lifts it to carry out the answer.
+`Session::untouched` says whether the document is as it was started, opened, joined or recovered: edits that
+arrived from others sharing it count, though they leave no undo step.
 
 `ProjectStorage::prepare_open_snapshot` returns a typed `PreparedSnapshot`, retaining the previous
 active destination while staging a candidate. Decode/checkpoint failures call `cancel_open`; only
@@ -569,7 +580,12 @@ mutate storage; other hosts must honor the same checkpoint-before-append contrac
 the reason/offset while retaining the evidence. Constructing a new
 session from it writes a fresh checkpoint and presents it as untitled/dirty, requiring an explicit
 save destination. Recovery selection/presentation belongs to the host; it never silently overwrites
-a newer saved project.
+a newer saved project. The desktop keeps records beside each journal and kept copy: `.location` (its
+project file, for folders without the next), `.origin` (the checkpoint of the journal it is about,
+`Session::recovery_checkpoint`, the project file, its baseline, and the kept copies the work was
+itself recovered from; believed only for a journal with that checkpoint) and `.unreadable` (this
+version can't replay the copy, so launches skip it). Work goes back to its file only while the file is
+still what it was made from; otherwise it is recovered untitled.
 
 `craft-atomic` writes same-directory staging files, syncs before publication and replaces the
 destination. A storage save error means unpublished. Its directory sync after rename is best effort,

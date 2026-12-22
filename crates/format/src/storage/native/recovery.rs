@@ -324,7 +324,7 @@ pub(super) fn recover(
     }
     workspace.cleanup()?;
     Ok(NativeRecovered {
-        recovered: Recovered { snapshot, applied, truncated_tail: stopped.is_some(), damage: stopped, legacy: false },
+        recovered: Recovered { snapshot, checkpoint: identity, applied, truncated_tail: stopped.is_some(), damage: stopped, legacy: false },
         wire: durability::Wire::Streaming { identity, checkpoint_bytes, recorded: Arc::new(recorded) },
     })
 }

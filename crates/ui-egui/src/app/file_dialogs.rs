@@ -16,10 +16,16 @@ type Picker = Box<dyn FnMut(bool) -> Result<PickFuture, String>>;
 struct Stamp {
     session: Arc<()>,
     revision: u64,
+    document: nodecraft_engine::session::DocumentLineage,
 }
 impl Stamp {
     fn capture(app: &NodeCraftApp) -> Self {
-        Self { session: app.session.view_identity(), revision: app.session.revision() }
+        Self { session: app.session.view_identity(), revision: app.session.revision(), document: app.session.document_lineage() }
+    }
+    /// Whether the project is still the one it was captured from, later edits (a colleague's, a
+    /// finished run's) included. Enough for a save, which writes the project as it is then.
+    fn same_document(&self, app: &NodeCraftApp) -> bool {
+        Arc::ptr_eq(&self.session, &app.session.view_identity()) && app.session.is_current_document(&self.document)
     }
     fn matches(&self, app: &NodeCraftApp) -> bool {
         Arc::ptr_eq(&self.session, &app.session.view_identity())
@@ -38,6 +44,8 @@ enum Phase {
         purpose: Purpose,
     },
     Confirm(PathBuf),
+    /// A save found that something else changed the project's file, and wrote nothing.
+    Changed(Changed),
     Saving {
         then_open: Option<PathBuf>,
         saved_path: Option<PathBuf>,
@@ -50,6 +58,20 @@ enum Phase {
     /// Recovery's "Recover" is restoring the offered work in the background (#367). The offer
     /// stays here, so a failure or cancellation asks the question again.
     Recovering(Box<super::recovery::RecoveryOffer>),
+}
+/// The question after a save that would have replaced someone else's version of the file.
+struct Changed {
+    /// The project's file.
+    file: PathBuf,
+    /// The location a Save As named, which was that same file.
+    save_as: Option<PathBuf>,
+    then_open: Option<PathBuf>,
+}
+enum ChangedAnswer {
+    SaveCopy,
+    SaveAnyway,
+    Reload,
+    Cancel,
 }
 /// Why a background open didn't replace the project, so each purpose can say it in its own words.
 pub(super) enum OpenFailed {
@@ -298,7 +320,7 @@ impl NodeCraftApp {
         self.notice = None;
         let status = self.session.file_status();
         if id == "file.save" && status.location.is_some() && !status.read_only {
-            self.start_file_save(None, None, Stamp::capture(self));
+            self.start_file_save(None, None, Stamp::capture(self), false);
             return true;
         }
         let purpose = if id == "file.open" { Purpose::Open } else { Purpose::Save { then_open: None } };
@@ -347,7 +369,7 @@ impl NodeCraftApp {
     /// after [`progress::SHOW_AFTER`], since the open is all this window is doing.
     pub fn begin_startup_open(&mut self) {
         let Some(path) = self.files.startup.take() else { return };
-        if self.session.can_undo() || self.session.can_redo() {
+        if !self.session.untouched() {
             self.notice = self.notices.warning(format!(
                 "{} wasn't opened at startup because this window's project already has changes. Save them, then use File > Open.",
                 file_name(&path)
@@ -357,9 +379,13 @@ impl NodeCraftApp {
         self.start_background_open(path, true, AfterOpen::Startup);
     }
     pub(super) fn start_background_open(&mut self, path: PathBuf, discard: bool, after: AfterOpen) {
+        // The window's own open goes ahead while the recovery question waits (the project named at
+        // startup does); once it runs, the session refuses everything else itself.
+        self.session.hold_for_recovery(false);
         let result = admitted(&path, false).and_then(|location| {
             self.session.dispatch("file.open", &json!({"location":location,"discard_dirty":discard,"background":true})).map_err(|e| e.message)
         });
+        self.hold_while_asking();
         let flag = |value: &serde_json::Value, key: &str| value.get(key).and_then(serde_json::Value::as_bool) == Some(true);
         match result {
             Ok(result) if flag(&result, "opening") => {
@@ -436,14 +462,17 @@ impl NodeCraftApp {
         if status.location.is_none() || status.read_only {
             self.start_picker(stamp, Purpose::Save { then_open: Some(path) });
         } else {
-            self.start_file_save(None, Some(path), stamp);
+            self.start_file_save(None, Some(path), stamp, false);
         }
     }
-    fn start_file_save(&mut self, path: Option<PathBuf>, then_open: Option<PathBuf>, stamp: Stamp) {
+    /// Saves to `path`, or the project's own file. `overwrite` replaces that file even if something
+    /// else changed it, once the person has said so.
+    fn start_file_save(&mut self, path: Option<PathBuf>, then_open: Option<PathBuf>, stamp: Stamp, overwrite: bool) {
         let result = match &path {
             Some(path) => admitted(path, true)
-                .and_then(|location| self.session.dispatch("file.save_as", &json!({"location":location,"background":true})).map_err(|error| error.message)),
-            None => self.session.dispatch("file.save", &json!({"background":true})).map_err(|error| error.message),
+                .map_err(|message| Error::new(ErrorKind::InvalidInput, message))
+                .and_then(|location| self.session.dispatch("file.save_as", &json!({"location":location,"background":true,"overwrite":overwrite}))),
+            None => self.session.dispatch("file.save", &json!({"background":true,"overwrite":overwrite})),
         };
         match result {
             Ok(result) if result.get("saving").and_then(serde_json::Value::as_bool) == Some(true) => {
@@ -453,16 +482,27 @@ impl NodeCraftApp {
                 self.complete_file_save(stamp, then_open, path, Ok(()));
             }
             Ok(_) => self.notice = self.notices.error("The save did not confirm publication; the current project was kept."),
-            Err(error) => self.notice = self.notices.error(error),
+            Err(error) => self.complete_file_save(stamp, then_open, path, Err(error)),
         }
     }
-    fn complete_file_save(&mut self, stamp: Stamp, then_open: Option<PathBuf>, saved_path: Option<PathBuf>, result: Result<(), String>) {
-        if !stamp.matches(self) {
+    fn complete_file_save(&mut self, stamp: Stamp, then_open: Option<PathBuf>, saved_path: Option<PathBuf>, result: Result<(), Error>) {
+        let unchanged = stamp.matches(self);
+        if let Err(error) = &result
+            && nodecraft_format::is_changed_on_disk(error)
+            && let Some(nodecraft_format::StorageLocation::Path(file)) = self.session.file_status().location
+        {
+            // Asked even if the project was edited meanwhile: the save didn't happen either way.
+            // What was to open next is dropped then, as after any save the project outran.
+            let changed = Changed { file, save_as: saved_path, then_open: then_open.filter(|_| unchanged) };
+            self.files.pending = Some(Pending { stamp: Stamp::capture(self), phase: Phase::Changed(changed) });
+            return;
+        }
+        if !unchanged {
             self.notice = self.notices.warning("The project changed while saving. Open the project again.");
             return;
         }
         if let Err(error) = result {
-            self.notice = self.notices.error(error);
+            self.notice = self.notices.error(error.message);
             return;
         }
         if let Some(path) = saved_path {
@@ -511,6 +551,13 @@ impl NodeCraftApp {
                 // An open another surface started in the background: show its project too.
                 Ok(_) if opened => self.after_file_open(),
                 Ok(_) => {}
+                // A save the control channel or an agent asked for: its caller got the engine's
+                // advice for programs; the person at the window gets theirs.
+                Err(error) if nodecraft_format::is_changed_on_disk(&error) => {
+                    self.notice = self.notices.warning(
+                        "The project wasn't saved: something else changed its file since NodeCraft last read or saved it. Use File > Save to choose which version to keep.",
+                    );
+                }
                 Err(error) => self.notice = self.notices.error(error.message),
             }
             return;
@@ -524,7 +571,7 @@ impl NodeCraftApp {
                     Err(Error::new(ErrorKind::Internal, "The save did not confirm publication; the current project was kept."))
                 }
             });
-            self.complete_file_save(stamp, then_open, saved_path, result.map_err(|error| error.message));
+            self.complete_file_save(stamp, then_open, saved_path, result);
         }
         self.clear_file_input(ctx);
     }
@@ -583,15 +630,21 @@ impl NodeCraftApp {
                     }
                 };
                 progressed = true;
-                if let Some(path) = path {
-                    if !pending.stamp.matches(self) {
-                        self.notice = self.notices.warning("The project changed while the file picker was open. Choose the file again.");
-                    } else if let Phase::Picking { purpose, .. } = pending.phase {
-                        match purpose {
-                            Purpose::Open => self.choose_open(path, pending.stamp),
-                            Purpose::Save { then_open } => {
-                                self.start_file_save(Some(path), then_open, pending.stamp);
-                            }
+                if let Some(path) = path
+                    && let Phase::Picking { purpose, .. } = pending.phase
+                {
+                    match purpose {
+                        Purpose::Open if pending.stamp.matches(self) => self.choose_open(path, pending.stamp),
+                        Purpose::Open => {
+                            self.notice = self.notices.warning("The project changed while the file picker was open. Choose the file again.");
+                        }
+                        // The file gets the project as it is now, edits since the picker opened included.
+                        Purpose::Save { then_open } if pending.stamp.same_document(self) => {
+                            let stamp = Stamp::capture(self);
+                            self.start_file_save(Some(path), then_open, stamp, false);
+                        }
+                        Purpose::Save { .. } => {
+                            self.notice = self.notices.warning("Another project was opened while the file picker was open, so nothing was saved.");
                         }
                     }
                 }
@@ -624,6 +677,26 @@ impl NodeCraftApp {
                     self.recovery_not_restored(*offer, &OpenFailed::Unfinished, same_session);
                 }
                 self.file_progress(ctx);
+            }
+            Phase::Changed(changed) => {
+                if !pending.stamp.same_document(self) {
+                    self.notice = self.notices.warning("Another project was opened while NodeCraft asked how to save this one, so nothing was saved.");
+                } else {
+                    let edited = pending.stamp.revision != self.session.revision();
+                    let answer = self.changed_question(ctx, &changed, edited);
+                    // The answer is about the project as it is now, edits since the question included.
+                    let stamp = Stamp::capture(self);
+                    progressed = answer.is_some();
+                    match answer {
+                        Some(ChangedAnswer::SaveCopy) => {
+                            self.start_picker(stamp, Purpose::Save { then_open: changed.then_open });
+                        }
+                        Some(ChangedAnswer::SaveAnyway) => self.start_file_save(changed.save_as, changed.then_open, stamp, true),
+                        Some(ChangedAnswer::Reload) => self.open_selected(changed.file, true),
+                        Some(ChangedAnswer::Cancel) => {}
+                        None => self.files.pending = Some(Pending { stamp: pending.stamp, phase: Phase::Changed(changed) }),
+                    }
+                }
             }
             Phase::Confirm(path) => {
                 if !pending.stamp.matches(self) {
@@ -660,6 +733,51 @@ impl NodeCraftApp {
         }
         self.clear_file_input(ctx);
         true
+    }
+    /// What to do about a project file that something else changed. Enter keeps both versions,
+    /// the only answer that loses nothing; Escape leaves everything as it is. `edited` while the
+    /// project has changed since the question was first asked.
+    fn changed_question(&self, ctx: &egui::Context, changed: &Changed, edited: bool) -> Option<ChangedAnswer> {
+        let t = *self.theme.tokens();
+        let id = egui::Id::new("nodecraft.file_changed");
+        let name = file_name(&changed.file);
+        let title = format!("{name} changed on disk");
+        let keys = crate::floating::answer_keys(ctx, id, None, crate::floating::Keys::EnterAndEscape);
+        let mut answer = keys.enter.then_some(ChangedAnswer::SaveCopy).or(keys.escape.then_some(ChangedAnswer::Cancel));
+        crate::floating::question(ctx, id, &title, &t).show(ctx, |ui| {
+            ui.set_max_width(crate::floating::question_width(ctx, &t));
+            ui.heading(&title);
+            let when = super::when::written(&changed.file).and_then(super::when::date).map(|date| format!(" It was last written on {date}.")).unwrap_or_default();
+            ui.label(
+                egui::RichText::new(format!(
+                    "Another program, a synced folder or another computer changed this file after NodeCraft last read or saved it.{when} Nothing was saved."
+                ))
+                .color(t.text),
+            );
+            let since = if edited { ", those made since this question opened included" } else { "" };
+            ui.label(
+                egui::RichText::new(format!(
+                    "Save a copy keeps both versions. Save anyway replaces {name} with this window's project. Reload opens {name} and discards this window's unsaved changes{since}."
+                ))
+                .color(t.text_muted),
+            );
+            ui.add_space(t.control_gap);
+            ui.horizontal(|ui| {
+                if ui.add(crate::floating::primary_button("Save a copy…", &t)).clicked() {
+                    answer = Some(ChangedAnswer::SaveCopy);
+                }
+                if ui.button("Save anyway").clicked() {
+                    answer = Some(ChangedAnswer::SaveAnyway);
+                }
+                if ui.button("Reload").clicked() {
+                    answer = Some(ChangedAnswer::Reload);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(ChangedAnswer::Cancel);
+                }
+            });
+        });
+        answer
     }
     pub(super) fn clear_file_input(&self, ctx: &egui::Context) {
         super::topbar::clear_menu_input(ctx);

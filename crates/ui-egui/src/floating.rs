@@ -295,6 +295,11 @@ pub fn question(ctx: &Context, id: Id, title: &str, t: &Tokens) -> egui::Modal {
     egui::Modal::new(id).area(area).frame(crate::theme::panel_frame(t))
 }
 
+/// A [`question`]'s primary answer, the one Enter takes.
+pub fn primary_button<'a>(label: &'a str, t: &Tokens) -> egui::Button<'a> {
+    egui::Button::new(egui::RichText::new(label).color(t.selection_text)).fill(t.selection_fill)
+}
+
 /// The widest a [`question`]'s content may be: `dialog_width`, or less in a narrow window.
 pub fn question_width(ctx: &Context, t: &Tokens) -> f32 {
     let room = ctx.content_rect().width() - t.navigation_margin * 2.0 - t.card_padding * 2.0;

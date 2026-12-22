@@ -383,3 +383,131 @@ fn readonly_directory_opens_explicitly_readonly_and_save_as_preserves_the_source
     assert_eq!(std::fs::read_dir(&readonly).unwrap().count(), 1);
     drop(restore);
 }
+
+fn valid(name: &str) -> Vec<u8> {
+    let snapshot = Snapshot { project: Project::new(ProjectId::from_bytes([1; 16]), name).unwrap(), assets: AssetStore::default(), epoch: 0 };
+    encode(&snapshot).unwrap()
+}
+
+/// documents-1: a save never replaces what another program wrote since the file was read.
+#[test]
+fn a_save_refuses_a_file_that_changed_since_it_was_opened_or_saved() {
+    use nodecraft_format::is_changed_on_disk;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.ncraft");
+    let location = StorageLocation::Path(path.clone());
+    let (mine, external) = (valid("Mine"), valid("External"));
+    std::fs::write(&path, &external).unwrap();
+    let mut storage = NativeStorage::new(dir.path().join("recovery")).unwrap();
+    storage.load(&location).unwrap();
+    // Opened, then changed.
+    let newer = valid("Newer");
+    std::fs::write(&path, &newer).unwrap();
+    assert!(is_changed_on_disk(&storage.save(&location, &mine).unwrap_err()));
+    assert_eq!(std::fs::read(&path).unwrap(), newer, "nothing was written");
+    // Asked again, it still refuses: a refusal doesn't adopt the other file.
+    assert!(is_changed_on_disk(&storage.save(&location, &mine).unwrap_err()));
+    storage.allow_overwrite(true);
+    storage.save(&location, &mine).unwrap();
+    storage.allow_overwrite(false);
+    assert_eq!(std::fs::read(&path).unwrap(), mine);
+    // Saved, then changed.
+    std::fs::write(&path, &newer).unwrap();
+    assert!(is_changed_on_disk(&storage.save(&location, &mine).unwrap_err()));
+    // The same bytes written again (a sync client, a restored backup) are not a change.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, &mine).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    storage.save(&location, &external).unwrap();
+    // A deleted file is written again: that replaces nothing.
+    std::fs::remove_file(&path).unwrap();
+    storage.save(&location, &mine).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), mine);
+    // Another file the person chose isn't compared with anything.
+    let other = dir.path().join("b.ncraft");
+    std::fs::write(&other, &external).unwrap();
+    storage.save(&StorageLocation::Path(other), &mine).unwrap();
+}
+
+/// Recovered work descends from the file its session had open, though this storage never read it.
+#[test]
+fn a_save_of_recovered_work_compares_with_the_recorded_file() {
+    use nodecraft_format::is_changed_on_disk;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.ncraft");
+    let location = StorageLocation::Path(path.clone());
+    let recorded = {
+        let mut storage = NativeStorage::new(dir.path().join("first")).unwrap();
+        storage.save(&location, &valid("Mine")).unwrap();
+        storage.baseline().expect("a native save records what it wrote")
+    };
+    let mut storage = NativeStorage::new(dir.path().join("second")).unwrap();
+    assert_eq!(storage.baseline(), None);
+    storage.expect_baseline(&location, Some(recorded.clone()));
+    assert_eq!(storage.baseline(), Some(recorded));
+    storage.save(&location, &valid("Recovered")).unwrap();
+    std::fs::write(&path, valid("Newer")).unwrap();
+    // An older recovery copy recorded nothing: the file as it is now is taken.
+    storage.expect_baseline(&location, None);
+    storage.save(&location, &valid("Recovered")).unwrap();
+    storage.expect_baseline(&location, None);
+    std::fs::write(&path, valid("Changed since")).unwrap();
+    assert!(is_changed_on_disk(&storage.save(&location, &valid("Recovered")).unwrap_err()));
+    // A file that appears where there was none isn't this window's either.
+    std::fs::remove_file(&path).unwrap();
+    storage.expect_baseline(&location, None);
+    std::fs::write(&path, valid("Appeared")).unwrap();
+    assert!(is_changed_on_disk(&storage.save(&location, &valid("Recovered")).unwrap_err()));
+}
+
+/// A link in the project's location that now leads to another file is a changed file too: nobody
+/// chose the one it leads to.
+#[cfg(unix)]
+#[test]
+fn a_save_refuses_the_other_file_its_own_location_now_leads_to() {
+    use nodecraft_format::is_changed_on_disk;
+    use std::os::unix::fs::symlink;
+    for recovered in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (v1, v2) = (dir.path().join("v1"), dir.path().join("v2"));
+        for folder in [&v1, &v2] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let (old, newer, mine) = (valid("Old"), valid("Newer"), valid("Mine"));
+        std::fs::write(v1.join("a.ncraft"), &old).unwrap();
+        std::fs::write(v2.join("a.ncraft"), &newer).unwrap();
+        let current = dir.path().join("current");
+        let point_at = |folder: &std::path::Path| {
+            let _ = std::fs::remove_file(&current);
+            symlink(folder, &current).unwrap();
+        };
+        point_at(&v1);
+        let location = StorageLocation::Path(current.join("a.ncraft"));
+        let mut storage = NativeStorage::new(dir.path().join("recovery")).unwrap();
+        if recovered {
+            storage.expect_baseline(&location, None);
+        } else {
+            storage.load(&location).unwrap();
+        }
+        point_at(&v2);
+        assert!(is_changed_on_disk(&storage.save(&location, &mine).unwrap_err()), "recovered: {recovered}");
+        assert_eq!(std::fs::read(v2.join("a.ncraft")).unwrap(), newer);
+        // Naming that file is choosing it, and so is saying to overwrite it.
+        let mut chosen = NativeStorage::new(dir.path().join("chosen")).unwrap();
+        chosen.save(&StorageLocation::Path(v2.join("a.ncraft")), &newer).unwrap();
+        drop(chosen);
+        storage.allow_overwrite(true);
+        storage.save(&location, &mine).unwrap();
+        storage.allow_overwrite(false);
+        assert_eq!(std::fs::read(v2.join("a.ncraft")).unwrap(), mine);
+        assert_eq!(std::fs::read(v1.join("a.ncraft")).unwrap(), old);
+        // Led to a copy that holds the same, or to a folder without one, there is nothing to lose.
+        std::fs::write(v1.join("a.ncraft"), &mine).unwrap();
+        point_at(&v1);
+        storage.save(&location, &old).unwrap();
+        std::fs::remove_file(v2.join("a.ncraft")).unwrap();
+        point_at(&v2);
+        storage.save(&location, &mine).unwrap();
+        assert_eq!(std::fs::read(v2.join("a.ncraft")).unwrap(), mine);
+    }
+}
