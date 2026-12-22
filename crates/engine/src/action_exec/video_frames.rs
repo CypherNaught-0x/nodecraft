@@ -485,7 +485,8 @@ pub(super) mod native {
         let job = loop {
             match service.frame(video, request) {
                 // The queue is full of work that ends by itself.
-                Err(VideoError::Busy) if !cancelled() => std::thread::sleep(POLL),
+                Err(VideoError::Busy) if cancelled() => return Err(message(VideoError::Cancelled)),
+                Err(VideoError::Busy) => std::thread::sleep(POLL),
                 other => break other.map_err(|error| message(closed(error)))?,
             }
         };
