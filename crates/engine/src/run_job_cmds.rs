@@ -310,9 +310,17 @@ mod tests {
     fn a_running_or_finished_paid_job_may_be_billed() {
         let mut board = Board::default();
         let refused = JobState::Failed { reason: "refused".into(), cause: None };
-        board.publish(vec![job(1, running(), true), job(2, JobState::Done, true), job(3, JobState::Queued, false), job(4, refused, false)]);
+        // The provider took this one, so its filter may have withheld a result it billed.
+        let blocked = JobState::Failed { reason: "blocked".into(), cause: Some(nodecraft_providers::ErrorKind::BlockedContent) };
+        board.publish(vec![
+            job(1, running(), true),
+            job(2, JobState::Done, true),
+            job(3, JobState::Queued, false),
+            job(4, refused, false),
+            job(5, blocked, true),
+        ]);
         let listed = board.serve(&json!({"op": "list"})).unwrap();
         let flags: Vec<_> = listed["jobs"].as_array().unwrap().iter().map(|j| (j["may_be_billed"].clone(), j["may_have_been_charged"].clone())).collect();
-        assert_eq!(flags, [(json!(true), json!(false)), (json!(true), json!(false)), (json!(false), json!(false)), (json!(false), json!(false))]);
+        assert_eq!(flags, [(json!(true), json!(false)), (json!(true), json!(false)), (json!(false), json!(false)), (json!(false), json!(false)), (json!(true), json!(true))]);
     }
 }
