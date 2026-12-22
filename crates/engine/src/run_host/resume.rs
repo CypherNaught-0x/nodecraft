@@ -153,6 +153,7 @@ impl Resumes {
             unrefused_attempt: false,
             preview: None,
             made: None,
+            detail: None,
             timing: Default::default(),
         };
         self.jobs.live.insert(id, view);

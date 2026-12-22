@@ -3,6 +3,7 @@
 //! renders it to a WebM. The tools are the ones the settings name (`[media]`), never a project's.
 //! Natively only: browsers have no video service.
 use super::{LocalActions, number, word};
+use nodecraft_exec::run::Watch;
 use nodecraft_nodes::video_edit::{MAX_SECONDS, MAX_STITCHED, REPLACE_AUDIO, SPEED, STITCH, TRIM};
 use nodecraft_types::ParamValues;
 
@@ -154,7 +155,7 @@ impl LocalActions {
         action: &str,
         params: &ParamValues,
         inputs: &[nodecraft_types::Value],
-        _: &dyn Fn() -> bool,
+        _: Watch<'_>,
     ) -> Result<nodecraft_types::Value, String> {
         edit(action, params, inputs.len())?;
         Err("editing videos needs the desktop app".into())
@@ -163,9 +164,9 @@ impl LocalActions {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use super::super::timeline::native::{closed, message, service, wait};
+    use super::super::timeline::native::{service, staged};
     use super::super::timeline::seconds;
-    use super::{Edit, LocalActions, edit, frame_for, quality};
+    use super::{Edit, LocalActions, Watch, edit, frame_for, quality};
     use nodecraft_media::video::{AudioAsset, ColorPolicy, ComposeClip, ComposeSpec, VideoAsset, VideoError, VideoService, layer_room_us};
     use nodecraft_types::{ParamValues, Value};
 
@@ -175,32 +176,23 @@ mod native {
             service: &VideoService,
             value: Option<&Value>,
             unconnected: &str,
-            cancelled: &dyn Fn() -> bool,
+            watch: Watch<'_>,
         ) -> Result<VideoAsset, String> {
-            let job = service.import(self.video_bytes(value, false, unconnected)?, ColorPolicy::default()).map_err(|(error, _)| message(closed(error)))?;
-            wait(job, cancelled).map_err(message)
+            staged(service.import(self.video_bytes(value, false, unconnected)?, ColorPolicy::default()).map_err(|(error, _)| error), watch)
         }
 
-        fn import_sound(&self, service: &VideoService, value: Option<&Value>, cancelled: &dyn Fn() -> bool) -> Result<AudioAsset, String> {
-            let job = service
-                .import_audio(self.video_bytes(value, true, "connect a sound to the audio input first")?)
-                .map_err(|(error, _)| message(closed(error)))?;
-            wait(job, cancelled).map_err(message)
+        fn import_sound(&self, service: &VideoService, value: Option<&Value>, watch: Watch<'_>) -> Result<AudioAsset, String> {
+            let bytes = self.video_bytes(value, true, "connect a sound to the audio input first")?;
+            staged(service.import_audio(bytes).map_err(|(error, _)| error), watch)
         }
 
-        pub(in crate::action_exec) fn video_edit(
-            &self,
-            action: &str,
-            params: &ParamValues,
-            inputs: &[Value],
-            cancelled: &dyn Fn() -> bool,
-        ) -> Result<Value, String> {
+        pub(in crate::action_exec) fn video_edit(&self, action: &str, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
             let edit = edit(action, params, inputs.len())?;
             let quality = quality(params)?;
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to edit videos")?;
-            let service = service(tools, cancelled)?;
+            let service = service(tools, watch.cancelled)?;
             let unconnected = if matches!(edit, Edit::Stitch { .. }) { "input 1 isn't a video" } else { "connect a video first" };
-            let first = self.import_video(&service, inputs.first(), unconnected, cancelled)?;
+            let first = self.import_video(&service, inputs.first(), unconnected, watch)?;
             let whole =
                 |video: &VideoAsset| ComposeClip::new(video.clone(), 0, video.metadata().duration_us).map_err(|_| "a connected video has no length".to_owned());
             let m = first.metadata();
@@ -225,7 +217,7 @@ mod native {
                 Edit::Stitch { crossfade } => {
                     let mut videos = vec![first.clone()];
                     for (n, value) in inputs.iter().enumerate().skip(1) {
-                        videos.push(self.import_video(&service, Some(value), &format!("input {} isn't a video", n.saturating_add(1)), cancelled)?);
+                        videos.push(self.import_video(&service, Some(value), &format!("input {} isn't a video", n.saturating_add(1)), watch)?);
                     }
                     let last = videos.len().saturating_sub(1);
                     for (n, video) in videos.iter().enumerate() {
@@ -235,7 +227,7 @@ mod native {
                     }
                 }
                 Edit::ReplaceAudio { keep_own, volume, offset } => {
-                    let sound = self.import_sound(&service, inputs.get(1), cancelled)?;
+                    let sound = self.import_sound(&service, inputs.get(1), watch)?;
                     let length = first.metadata().duration_us;
                     // The sound plays until the video ends, counted in the frames the render shows,
                     // so it never makes the output longer; a shorter one leaves silence after it.
@@ -260,7 +252,7 @@ mod native {
                     _ => short.to_owned(),
                 })?
                 .with_quality(quality);
-            self.render(&service, spec, size, cancelled)
+            self.render(&service, spec, size, watch)
         }
     }
 }

@@ -19,9 +19,8 @@ impl VideoService {
         }
         // Decoding is the cost: generous for a slow machine.
         let budget = 120u64.saturating_add(asset.metadata.duration_us.div_ceil(1_000_000).saturating_mul(2));
-        let deadline = deadline_after(Duration::from_secs(budget))?;
         let asset = asset.clone();
-        self.submit(move |ctx, cancel| ctx.scenes(&asset, threshold, cancel, deadline))
+        self.submit(Duration::from_secs(budget), move |ctx, cancel, deadline| ctx.scenes(&asset, threshold, cancel, deadline))
     }
     /// The first sound of `asset` as an Ogg file: copied when it is already Opus or Vorbis,
     /// otherwise encoded to Opus stereo at 48 kHz. The video itself is left as it is.
@@ -31,9 +30,8 @@ impl VideoService {
             return Err(VideoError::Invalid);
         }
         let budget = 60u64.saturating_add(asset.metadata.duration_us.div_ceil(1_000_000));
-        let deadline = deadline_after(Duration::from_secs(budget))?;
         let asset = asset.clone();
-        self.submit(move |ctx, cancel| ctx.extract_audio(&asset, cancel, deadline))
+        self.submit(Duration::from_secs(budget), move |ctx, cancel, deadline| ctx.extract_audio(&asset, cancel, deadline))
     }
 }
 
@@ -99,6 +97,7 @@ impl Context {
         args.push("-i".into());
         args.push(self.path(asset)?.into_os_string());
         args.extend(process::args(&["-map", &format!("0:{stream}"), "-vn", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"]));
+        args.extend(process::args(REPORT));
         if copy {
             args.extend(process::args(&["-c:a", "copy"]));
         } else {
@@ -107,13 +106,13 @@ impl Context {
         args.extend(process::args(&["-fflags", "+bitexact", "-f", "ogg", "-fs", &quota.to_string()]));
         let (pin, path) = self.record(quota.checked_add(1024 * 1024).ok_or(VideoError::Limit)?)?;
         args.push(path.as_os_str().to_owned());
-        self.encode(&args, &path, quota, None, cancel, deadline)?;
+        self.encode(&args, &path, quota, None, (process::Unit::Micros, asset.metadata.duration_us), cancel, deadline)?;
         check_deadline(deadline)?;
         let size = fs::metadata(&path).map_err(|_| VideoError::Io)?.len();
         if size == 0 || size > quota {
             return Err(VideoError::Limit);
         }
-        let metadata = self.probe_audio(&path, "ogg", cancel, deadline)?;
+        let metadata = self.probe_audio(&path, "ogg", probe::parse_audio, cancel, deadline)?;
         if !matches!(metadata.codec, "opus" | "vorbis") {
             return Err(VideoError::Process);
         }

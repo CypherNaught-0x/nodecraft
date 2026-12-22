@@ -35,12 +35,25 @@ fn ratio(s: &str, sep: char, cap: u64) -> Result<(u64, u64)> {
     }
     Ok((a, b))
 }
-fn color(s: &Value, policy: ColorPolicy) -> Result<VideoColorInfo> {
+/// Whether a pixel format is one we decode, and whether it is one of the `yuvj` names FFmpeg gives
+/// full-range 4:2:0, 4:2:2 and 4:4:4 (what many phones and webcams record).
+fn pixel_format(name: &str) -> Option<bool> {
+    match name {
+        "yuv420p" | "yuv422p" | "yuv444p" => Some(false),
+        "yuvj420p" | "yuvj422p" | "yuvj444p" => Some(true),
+        _ => None,
+    }
+}
+fn color(s: &Value, policy: ColorPolicy, full_range_format: bool) -> Result<VideoColorInfo> {
     if ["color_space", "color_primaries", "color_transfer", "color_range"].iter().any(|k| text(s, k).is_some_and(|v| v.len() > 32)) {
         return Err(VideoError::InvalidMetadata);
     }
-    let original = ["color_space", "color_primaries", "color_transfer", "color_range"]
+    let mut original = ["color_space", "color_primaries", "color_transfer", "color_range"]
         .map(|k| text(s, k).filter(|v| !matches!(*v, "unknown" | "unspecified")).map(str::to_owned));
+    // A `yuvj` format is itself the declaration that the picture is full range.
+    if full_range_format && let Some(range) = original.last_mut() {
+        *range = Some("pc".to_owned());
+    }
     if policy == ColorPolicy::RequireDeclared && original.iter().any(Option::is_none) {
         return Err(VideoError::Unsupported);
     }
@@ -55,8 +68,10 @@ fn color(s: &Value, policy: ColorPolicy) -> Result<VideoColorInfo> {
         ColorProfile::Smpte170m => ("smpte170m", "smpte170m"),
         ColorProfile::Bt470bg => ("bt470bg", "bt709"),
     };
+    // BT.709 and SMPTE 170M name the same transfer curve, and phones tag either one, whatever
+    // the primaries: the filters are given the one the video names.
     if original.get(1).and_then(Option::as_deref).is_some_and(|v| v != p)
-        || original.get(2).and_then(Option::as_deref).is_some_and(|v| v != t && !(profile != ColorProfile::Bt709 && v == "bt709"))
+        || original.get(2).and_then(Option::as_deref).is_some_and(|v| v != t && !matches!(v, "bt709" | "smpte170m"))
     {
         return Err(VideoError::Unsupported);
     }
@@ -79,10 +94,8 @@ pub(super) fn parse(bytes: &[u8], policy: ColorPolicy) -> Result<VideoMetadata> 
         return Err(VideoError::Limit);
     }
     let s = streams.iter().find(|s| text(s, "codec_type") == Some("video")).ok_or(VideoError::Unsupported)?;
-    if !matches!(text(s, "codec_name"), Some("h264" | "vp8" | "vp9"))
-        || !matches!(text(s, "pix_fmt"), Some("yuv420p" | "yuv422p" | "yuv444p"))
-        || text(s, "field_order").is_some_and(|v| !matches!(v, "progressive" | "unknown"))
-    {
+    let full_range_format = text(s, "pix_fmt").and_then(pixel_format).ok_or(VideoError::Unsupported)?;
+    if !matches!(text(s, "codec_name"), Some("h264" | "vp8" | "vp9")) || text(s, "field_order").is_some_and(|v| !matches!(v, "progressive" | "unknown")) {
         return Err(VideoError::Unsupported);
     }
     let width = u32::try_from(number(s, "width")?).map_err(|_| VideoError::Limit)?;
@@ -130,6 +143,7 @@ pub(super) fn parse(bytes: &[u8], policy: ColorPolicy) -> Result<VideoMetadata> 
     if duration <= 0 || duration > 3_600_000_000 {
         return Err(VideoError::Unsupported);
     }
+    let audio = audio(streams);
     let sar = ratio(text(s, "sample_aspect_ratio").unwrap_or("1:1"), ':', 65535)?;
     if s.get("tags").and_then(|v| v.get("rotate")).is_some() {
         return Err(VideoError::Unsupported);
@@ -151,11 +165,13 @@ pub(super) fn parse(bytes: &[u8], policy: ColorPolicy) -> Result<VideoMetadata> 
                         values.push(n.parse::<i64>().map_err(|_| VideoError::Unsupported)?);
                     }
                 }
+                // The first two numbers of the last row only slide the turned picture back into
+                // view (phone cameras write the frame's edge there), so they don't matter here.
                 let clockwise = match values.as_slice() {
-                    [65536, 0, 0, 0, 65536, 0, 0, 0, 1073741824] => 0,
-                    [0, -65536, 0, 65536, 0, 0, 0, 0, 1073741824] => 270,
-                    [-65536, 0, 0, 0, -65536, 0, 0, 0, 1073741824] => 180,
-                    [0, 65536, 0, -65536, 0, 0, 0, 0, 1073741824] => 90,
+                    [65536, 0, 0, 0, 65536, 0, _, _, 1073741824] => 0,
+                    [0, -65536, 0, 65536, 0, 0, _, _, 1073741824] => 270,
+                    [-65536, 0, 0, 0, -65536, 0, _, _, 1073741824] => 180,
+                    [0, 65536, 0, -65536, 0, 0, _, _, 1073741824] => 90,
                     _ => return Err(VideoError::Unsupported),
                 };
                 let declared = data.get("rotation").and_then(Value::as_i64).ok_or(VideoError::Unsupported)?;
@@ -179,13 +195,24 @@ pub(super) fn parse(bytes: &[u8], policy: ColorPolicy) -> Result<VideoMetadata> 
         rotation: rotation.unwrap_or(0),
         sar: (u32::try_from(sar.0).map_err(|_| VideoError::Limit)?, u32::try_from(sar.1).map_err(|_| VideoError::Limit)?),
         frame_rate: text(s, "avg_frame_rate").and_then(|s| ratio(s, '/', 1_000_000_000).ok()),
-        color: color(s, policy)?,
+        color: color(s, policy, full_range_format)?,
         format_start,
         stream_start,
         timebase: tb,
         frames: text(s, "nb_read_frames").and_then(|v| v.parse().ok()),
-        audio: audio(streams),
+        audio,
     })
+}
+/// How long after `picture_start` the stream with this index starts, in microseconds; 0 when it
+/// doesn't say, or says something impossible.
+fn lead(streams: &[Value], index: u32, picture_start: i128) -> i64 {
+    streams
+        .iter()
+        .find(|s| number(s, "index").is_ok_and(|i| i == u64::from(index)))
+        .and_then(|s| micros(text(s, "start_time")?).ok())
+        .and_then(|start| i64::try_from(start.checked_sub(picture_start)?).ok())
+        .filter(|lead| lead.unsigned_abs() <= MAX_AUDIO_DURATION_US)
+        .unwrap_or(0)
 }
 /// The first audio stream, if its codec is one of the few we decode; any other audio is ignored.
 fn audio(streams: &[Value]) -> Option<(u32, &'static str)> {
@@ -263,9 +290,23 @@ pub(super) fn parse_audio(bytes: &[u8]) -> Result<AudioMetadata> {
         codec,
         format_start,
         stream_start,
+        lead: 0,
         sample_rate: u32::try_from(rate).map_err(|_| VideoError::Limit)?,
         channels: u32::try_from(channels).map_err(|_| VideoError::Limit)?,
     })
+}
+/// [`parse_audio`] for a video's sound track, timed from its picture's first frame: as long as
+/// the sound lasts on that clock, so nothing of it is left when it ends before the picture starts.
+pub(super) fn parse_soundtrack(bytes: &[u8]) -> Result<AudioMetadata> {
+    let mut m = parse_audio(bytes)?;
+    let v: Value = serde_json::from_slice(bytes).map_err(|_| VideoError::InvalidMetadata)?;
+    let streams = v.get("streams").and_then(Value::as_array).ok_or(VideoError::InvalidMetadata)?;
+    let picture = streams.iter().find(|s| text(s, "codec_type") == Some("video")).and_then(|s| micros(text(s, "start_time")?).ok());
+    if let Some(picture) = picture {
+        m.lead = lead(streams, m.stream, picture);
+        m.duration_us = m.duration_us.saturating_add_signed(m.lead).clamp(1, MAX_AUDIO_DURATION_US);
+    }
+    Ok(m)
 }
 /// The bounded input options for a sound file read with `demuxer`.
 pub(super) fn audio_input_args(demuxer: &'static str) -> Vec<std::ffi::OsString> {
@@ -437,6 +478,80 @@ mod tests {
         assert!(matches!(parse(&serde_json::to_vec(&value).unwrap(), ColorPolicy::RequireDeclared), Err(VideoError::InvalidMetadata)));
         value["streams"][0]["side_data_list"][0]["rotation"] = i64::MIN.into();
         assert!(parse(&serde_json::to_vec(&value).unwrap(), ColorPolicy::RequireDeclared).is_err());
+    }
+    #[test]
+    fn a_quarter_turn_that_slides_the_picture_back_into_view_is_accepted() {
+        let turned = |rotation: i64, matrix: &str| {
+            let mut value = metadata();
+            value["streams"][0]["side_data_list"] = serde_json::json!([{"rotation": rotation, "displaymatrix": matrix}]);
+            parse(&serde_json::to_vec(&value).unwrap(), ColorPolicy::RequireDeclared).map(|m| m.rotation)
+        };
+        // As an upright phone clip is written: tx is 1080 in 16.16, tx and ty for one held upside down.
+        assert_eq!(turned(-90, "0: 0 65536 0\n1: -65536 0 0\n2: 70778880 0 1073741824"), Ok(90));
+        assert_eq!(turned(90, "0: 0 -65536 0\n1: 65536 0 0\n2: 0 125829120 1073741824"), Ok(270));
+        assert_eq!(turned(-180, "0: -65536 0 0\n1: 0 -65536 0\n2: 125829120 70778880 1073741824"), Ok(180));
+        // Still refused: mirrored, sheared, scaled, a perspective row, and an angle that disagrees.
+        for matrix in [
+            "0: -65536 0 0\n1: 0 65536 0\n2: 70778880 0 1073741824",
+            "0: 65536 1 0\n1: 0 65536 0\n2: 70778880 0 1073741824",
+            "0: 131072 0 0\n1: 0 131072 0\n2: 0 0 1073741824",
+            "0: 65536 0 1\n1: 0 65536 0\n2: 0 0 1073741824",
+            "0: 65536 0 0\n1: 0 65536 0\n2: 0 0 1073741823",
+        ] {
+            assert_eq!(turned(0, matrix), Err(VideoError::Unsupported), "{matrix}");
+        }
+        assert_eq!(turned(90, "0: 0 65536 0\n1: -65536 0 0\n2: 70778880 0 1073741824"), Err(VideoError::InvalidMetadata));
+    }
+    #[test]
+    fn a_sound_track_is_timed_from_its_picture() {
+        let file = |video: serde_json::Value, audio: serde_json::Value| {
+            serde_json::to_vec(&serde_json::json!({
+                "streams": [
+                    {"index": 0, "codec_type": "video", "codec_name": "h264", "start_time": video},
+                    {"index": 1, "codec_type": "audio", "codec_name": "aac", "sample_rate": "48000", "channels": 2, "start_time": audio, "duration": "3.0"},
+                ],
+                "format": {"start_time": "0.0", "duration": "5.0"},
+            }))
+            .unwrap()
+        };
+        let late = file("0.5".into(), "2.0".into());
+        let m = parse_soundtrack(&late).unwrap();
+        assert_eq!((m.lead, m.duration_us), (1_500_000, 4_500_000));
+        let m = parse_audio(&late).unwrap();
+        assert_eq!((m.lead, m.duration_us), (0, 3_000_000), "a sound on its own starts with itself");
+        let m = parse_soundtrack(&file("1.0".into(), "0.0".into())).unwrap();
+        assert_eq!((m.lead, m.duration_us), (-1_000_000, 2_000_000));
+        // Nothing, nonsense or an impossible distance leaves the sound where it is.
+        for video in [serde_json::Value::Null, "x".into(), "-9999999999".into()] {
+            assert_eq!(parse_soundtrack(&file(video, "0.0".into())).unwrap().lead, 0);
+        }
+        assert_eq!(parse_soundtrack(&file("9".into(), "0.0".into())).unwrap().duration_us, 1, "over before the picture starts");
+    }
+    #[test]
+    fn full_range_phone_video_is_accepted_and_known_to_be_full_range() {
+        let tagged = |format: &str, range: Option<&str>, matrix: &str, transfer: &str| {
+            let mut value = metadata();
+            let stream = value["streams"][0].as_object_mut().unwrap();
+            stream.insert("pix_fmt".into(), format.into());
+            stream.insert("color_space".into(), matrix.into());
+            stream.insert("color_primaries".into(), matrix.into());
+            stream.insert("color_transfer".into(), transfer.into());
+            match range {
+                Some(range) => stream.insert("color_range".into(), range.into()),
+                None => stream.remove("color_range"),
+            };
+            parse(&serde_json::to_vec(&value).unwrap(), ColorPolicy::RequireDeclared).map(|m| (m.color.profile, m.color.full_range, m.color.assumed_fields))
+        };
+        for format in ["yuvj420p", "yuvj422p", "yuvj444p"] {
+            assert_eq!(tagged(format, Some("pc"), "bt470bg", "smpte170m"), Ok((ColorProfile::Bt470bg, true, 0)));
+            assert_eq!(tagged(format, None, "bt709", "bt709"), Ok((ColorProfile::Bt709, true, 0)), "the format says it");
+        }
+        assert_eq!(tagged("yuv420p", Some("tv"), "bt470bg", "smpte170m"), Ok((ColorProfile::Bt470bg, false, 0)));
+        assert_eq!(tagged("yuv420p", Some("tv"), "bt709", "smpte170m"), Ok((ColorProfile::Bt709, false, 0)));
+        assert_eq!(tagged("yuv420p", Some("pc"), "bt709", "bt709"), Ok((ColorProfile::Bt709, true, 0)));
+        for (format, transfer) in [("yuv420p", "smpte2084"), ("yuv420p", "bt470bg"), ("yuv420p10le", "bt709"), ("yuvj411p", "bt709"), ("gbrp", "bt709")] {
+            assert_eq!(tagged(format, Some("pc"), "bt470bg", transfer), Err(VideoError::Unsupported), "{format} {transfer}");
+        }
     }
     #[test]
     fn hostile_format_duration_subtraction_returns_error_instead_of_overflow() {

@@ -5,6 +5,7 @@
 //! is already Opus or Vorbis. The source is never changed. Natively only: browsers have no video
 //! service.
 use super::{LocalActions, number, whole, word};
+use nodecraft_exec::run::Watch;
 use nodecraft_nodes::video_split::{EXTRACT_AUDIO, MAX_PARTS, SPLIT};
 use nodecraft_types::ParamValues;
 
@@ -164,7 +165,7 @@ impl LocalActions {
         action: &str,
         params: &ParamValues,
         inputs: &[nodecraft_types::Value],
-        _: &dyn Fn() -> bool,
+        _: Watch<'_>,
     ) -> Result<nodecraft_types::Value, String> {
         job(action, params, inputs.len())?;
         Err("editing videos needs the desktop app".into())
@@ -211,9 +212,11 @@ fn render_parts<'a>(
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use super::super::timeline::native::{closed, message, service, wait};
+    use super::super::timeline::native::{closed, follow, message, service, wait};
     use super::super::video::{frame_for, quality};
-    use super::{Job, LocalActions, Split, job, render_parts, spans};
+    use super::super::video_progress::Meter;
+    use super::{Job, LocalActions, Split, Watch, job, render_parts, spans};
+    use nodecraft_exec::run::Report;
     use nodecraft_media::video::{ComposeClip, ComposeSpec, VideoAsset, VideoError, VideoService};
     use nodecraft_types::{AssetRef, MediaMeta, ParamValues, Value};
 
@@ -230,13 +233,8 @@ mod native {
     }
 
     impl LocalActions {
-        pub(in crate::action_exec) fn video_split(
-            &self,
-            action: &str,
-            params: &ParamValues,
-            inputs: &[Value],
-            cancelled: &dyn Fn() -> bool,
-        ) -> Result<Value, String> {
+        pub(in crate::action_exec) fn video_split(&self, action: &str, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
+            let cancelled = watch.cancelled;
             let job = job(action, params, inputs.len())?;
             let split = match job {
                 Job::Split(split) => Some((split, quality(params)?)),
@@ -244,9 +242,9 @@ mod native {
             };
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to edit videos")?;
             let service = service(tools, cancelled)?;
-            let video = self.import_video(&service, inputs.first(), "connect a video first", cancelled)?;
+            let video = self.import_video(&service, inputs.first(), "connect a video first", watch)?;
             let Some((split, quality)) = split else {
-                return self.extract_audio(&service, &video, cancelled);
+                return self.extract_audio(&service, &video, watch);
             };
             let m = video.metadata();
             let (size, fps) = frame_for(m.width, m.height, m.sar, m.rotation, m.frame_rate);
@@ -263,17 +261,28 @@ mod native {
                         _ => format!("part {n} is shorter than a frame"),
                     })?
                     .with_quality(quality);
-                self.render_pending(&service, spec, size, cancelled)
+                // Each part counts from 0 again, so it says which one it is.
+                let report = |report| {
+                    (watch.report)(match report {
+                        Report::Progress { fraction, message } => {
+                            let done = fraction.map(|f| ((n.saturating_sub(1)) as f32 + f) / spans.len().max(1) as f32);
+                            Report::Progress { fraction: done, message: format!("Part {n} of {}: {message}", spans.len()) }
+                        }
+                        Report::Waiting(message) => Report::Waiting(format!("Part {n} of {}: {message}", spans.len())),
+                        other => other,
+                    });
+                };
+                self.render_pending(&service, spec, size, Watch { cancelled, report: &report })
             })
         }
 
         /// `video`'s sound, written out as Ogg on `service` and staged as a sound.
-        fn extract_audio(&self, service: &VideoService, video: &VideoAsset, cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
+        fn extract_audio(&self, service: &VideoService, video: &VideoAsset, watch: Watch<'_>) -> Result<Value, String> {
             if !video.metadata().has_audio() {
                 return Err("the video has no sound".into());
             }
             let job = service.extract_audio(video).map_err(|error| message(closed(error)))?;
-            let sound = wait(job, cancelled).map_err(|error| match error {
+            let sound = follow(job, &mut Meter::new(watch)).map_err(|error| match error {
                 VideoError::Unsupported => {
                     "this ffmpeg can't write the sound (it needs the Ogg muxer, and Opus for sound that isn't already Opus or Vorbis)".to_owned()
                 }
@@ -282,7 +291,7 @@ mod native {
                 VideoError::Cancelled => "writing the sound out was cancelled".to_owned(),
                 _ => "the video's sound can't be written out".to_owned(),
             })?;
-            let hash = self.read_back(sound.bytes(), &|offset, length| service.read_audio_chunk(sound.asset(), offset, length), cancelled)?;
+            let hash = self.read_back(sound.bytes(), &|offset, length| service.read_audio_chunk(sound.asset(), offset, length), watch.cancelled)?;
             let m = sound.asset().metadata();
             let mime = "audio/ogg".parse().map_err(|_| "audio/ogg isn't a media type".to_owned())?;
             let meta = MediaMeta {
