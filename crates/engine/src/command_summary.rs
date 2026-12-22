@@ -70,6 +70,8 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("perf.stop", "Stops recording timings and keeps them"),
     ("perf.clear", "Drops the recorded timings"),
     ("perf.report", "Copies the timing report to the clipboard"),
+    ("view.palette", "Opens the list of nodes and commands"),
+    ("view.shortcuts", "Lists every keyboard shortcut"),
     ("view.ui_scale.increase", "Makes panels, menus and dialogs larger"),
     ("view.ui_scale.decrease", "Makes panels, menus and dialogs smaller"),
     ("view.ui_scale.reset", "Sets the interface size back to 100 %"),

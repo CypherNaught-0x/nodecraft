@@ -405,6 +405,9 @@ pub const HUMAN_ONLY: &[&str] = &[
     // Whether this installation hears of fixes at all is a setting the person keeps.
     "app.update_checks_on",
     "app.update_checks_off",
+    // Opening something over the person's work is theirs to do.
+    "view.palette",
+    "view.shortcuts",
     "keys.set",
     "keys.remove",
     // Human-only like keys.set/remove (#237): in the app it answers {pending: id} and no command

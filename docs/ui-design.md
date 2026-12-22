@@ -155,7 +155,7 @@ Quiet buttons (the top bar, menus, selectable rows) stay frameless at rest by as
 | Click a noodle / Shift-click | select it / add or remove it; box select also takes noodles it crosses. Every noodle is also an AccessKit node named **Image from A to B · reference** (its media, cards and the input it lands on) and marked when selected, so screen readers can list connections (#1109) |
 | Delete or Backspace outside text fields | delete the selected nodes, noodles and field in one undo step (`canvas.delete`; a deleted field's cards stay) |
 | `T` / `I` / `V` / `A` / `R` (no modifier, outside text fields) | quick-add a Text / Image / Video / Audio / Router node centred under the pointer and select it (`node.create`, one undo step; a quick-added router carries text, since `node.create` sets no config). Keys come from each kind's `quick_add`, so new kinds bring their own |
-| Double-click empty canvas | the quick-add palette (#1121): with nothing typed it lists Recent (the last five chosen; view state, gone on restart), node kinds by the media they make (Text, Image, Video, Audio, 3D, Document, Other), Actions, then Commands, under `text_muted` headings. Typing ranks every entry together, best first, naming its section on the right. Each row has its modality's `wire_*` dot (`tag_identity_size`), its label, its shortcut right-aligned in monospace `text_muted`, and a one-line summary in `text_muted` from the kind's or command's `summary()`. A command that can't run now is listed greyed after those that can, its `enabled` reason in place of the summary; ↵ or a click on it does nothing. ↑↓ move and keep the highlighted row in view, ↵ chooses, Escape or a click elsewhere closes; scrolling keeps the canvas fixed while this or the Turn into menu is open. It opens at the double-click, or upward from it when there's no room below, inside the window less `navigation_margin`. A kind is created where you double-clicked. **+ Add node** opens it in the middle instead, and what is chosen goes to the free spot nearest there. See the [decision](decisions/2026-11-08-palette-sections-and-summaries.md) |
+| Double-click empty canvas | the quick-add palette (#1121): with nothing typed it lists Recent (the last five chosen; view state, gone on restart), node kinds by the media they make (Text, Image, Video, Audio, 3D, Document, Other), Actions, then Commands, under `text_muted` headings. Typing ranks every entry together, best first, naming its section on the right. Each row has its modality's `wire_*` dot (`tag_identity_size`), its label, its shortcut right-aligned in monospace `text_muted`, and a one-line summary in `text_muted` from the kind's or command's `summary()`. A command that can't run now is listed greyed after those that can, its `enabled` reason in place of the summary; ↵ or a click on it does nothing. ↑↓ move and keep the highlighted row in view, ↵ chooses, Escape or a click elsewhere closes; scrolling keeps the canvas fixed while this or the Turn into menu is open. It opens at the double-click, or upward from it when there's no room below, inside the window less `navigation_margin`. A kind is created where you double-clicked. **+ Add node** and ⌘/Ctrl+K (`view.palette`, outside text fields) open it in the middle instead, and what is chosen goes to the free spot nearest there. See the [decision](decisions/2026-11-08-palette-sections-and-summaries.md) |
 | ⌘/Ctrl+C, X, V outside text fields | copy / cut / paste the selected nodes and the noodles between them through the OS clipboard (versioned JSON, so another project or window can paste them); paste lands centred on the pointer with fresh ids and selects the result, one undo step (`canvas.paste`). Generation results are not copied. Plain text pastes as a Text node; recognized ComfyUI workflow JSON pastes as a workflow card after the server's nodes have been read, with the same validation as a file drop; a copied image pastes as an Image node at the pointer, with one undo step. Desktop pixels are read off the UI thread and encoded as PNG; browser PNG reads require clipboard permission. Copied native file references use the bounded file importer. Text editors keep ordinary paste; on the canvas typed native file references take precedence over their plain-text names (#319, #633) |
 | ⌘/Ctrl+D outside text fields | duplicate the selection, offset 40 points |
 | `F` (no modifier, outside text fields) | make a field: around the selected cards, which become its members, or an empty 320×240 zone at the pointer (`field.create`, one undo step). The zone takes in every selected card, including one added this frame. The new field is selected |
@@ -376,7 +376,7 @@ Fit reserves the space the application row covers at the top, the minimap overla
 gives back the row's space first. A canvas opens at 100% with its cards in the middle, moved down
 when the topmost one would sit under the row and there is room below. Placing from the Techniques,
 Elements and library panels, and pasting without a pointer, use the same uncovered middle. Cards
-added without pointing at a place (**+ Add node**, Import folder, the panels) go to the
+added without pointing at a place (**+ Add node**, ⌘/Ctrl+K, Import folder, the panels) go to the
 free spot nearest it, `layout_gap` from every card, to the right and below first, and the view moves
 only if that is outside it (`app::free_spot`, [decision](decisions/2026-12-22-free-spot-placement.md)). Fit
 clamps zoom to 10%–400%. When widely spread nodes cannot
@@ -833,8 +833,8 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
   changes: **Discard and open** takes a click). Clicking the dimmed backdrop cancels too. Screen
   readers see it as a `Dialog` named by its title.
 - A **tool** the person works alongside is a floating panel (`floating::panel`); the fixed Shared
-  parameters panel is `floating::pinned`. Escape closes the frontmost of Workflow fields and Batch
-  items, taken before the canvas reads it, but only when no other Escape owner is active: a
+  parameters panel is `floating::pinned`. Escape closes the frontmost of Workflow fields, Batch
+  items and Keyboard shortcuts, taken before the canvas reads it, but only when no other Escape owner is active: a
   question, a popup, quick-add or Turn into, a text field (Escape leaves it first), the keyboard
   connect flow, Search, Discussions, the Tag filter, any drag or gesture, or a browser file read
   each take Escape first and the tool stays open. Choose a model closes on Escape too, and the
@@ -883,6 +883,7 @@ and no crossing controls inside their `Dialog` node.
 | Automation | top bar (with an MCP host) | floating panel | `automation::tests` (with the layout check, server running) |
 | Charges to review | palette `usage.ownership` | floating panel | `ownership_panel::tests` (with the layout check) |
 | Custom shader | a shader card's menu | floating panel | `shader_editor_tests` (opened at 1000 × 700 and 1600 × 900, with the layout check) |
+| Keyboard shortcuts | palette `view.shortcuts` | floating panel | `shortcuts_tests` (with the layout check; Escape) |
 | Share | top bar | floating panel | `sharing::tests` (with the layout check, idle and live, at 1000 × 700 and 1600 × 900) |
 | PDF reader | a PDF card's menu, Read PDF… | floating panel | `reader_tests` (with the layout check) |
 | Image viewer | the toolbar's Expand | floating panel | `runs_tests` (with the layout check), `preview_tests` (a tall image at 1000 × 700 and 1600 × 900) |
@@ -963,6 +964,13 @@ An error that belongs to one control (a card's parameter, the model picker's or 
 choice) is not a notice: it uses `feedback::inline_error`, the `Error` icon beside the message in
 `danger`. A failed run's status under its card and its row in the queue panel lead with the
 `Error` icon too.
+
+## Keyboard shortcuts
+
+**Keyboard shortcuts** in the palette (`view.shortcuts`) lists every key: the commands' own
+`shortcut` metadata, each node kind's `quick_add` key, and the few keys the canvas handles itself
+(`app::shortcuts::CANVAS_KEYS`; add to it when adding such a key). ⌘/Ctrl+K opens the palette from
+the keyboard. Tab stays focus navigation and never opens it.
 
 ## Custom shader drafts
 

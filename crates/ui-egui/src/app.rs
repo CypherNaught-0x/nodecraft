@@ -431,6 +431,7 @@ mod search;
 mod shader_editor;
 mod sharing;
 mod sheet_view;
+mod shortcuts;
 #[cfg(test)]
 mod small_windows1115_tests;
 mod split;
@@ -604,6 +605,9 @@ pub struct NodeCraftApp {
     shader_editor: Option<shader_editor::ShaderEditor>,
     /// Shaders edited but not applied, while their editor is closed.
     shader_drafts: shader_editor::ShaderDrafts,
+    /// The palette or the shortcuts list, when a command asked for it this frame.
+    asked_views: nodecraft_engine::shell_view_cmds::Opened,
+    shortcuts_open: bool,
     presenter: Option<deck_presenter::Presenter>,
     deck_editor: Option<deck_editor::DeckEditor>,
     deck_thumbnails: deck_thumbnails::Cache,
@@ -1204,6 +1208,8 @@ impl NodeCraftApp {
             *slot = Some(request.clone());
             Ok(json!({"accepted":true}))
         })?;
+        let asked_views = nodecraft_engine::shell_view_cmds::Opened::default();
+        nodecraft_engine::shell_view_cmds::install(&mut session, asked_views.clone())?;
         let search_mailbox = Rc::new(RefCell::new(None));
         let mailbox = Rc::clone(&search_mailbox);
         session.register_host_service(nodecraft_engine::search_cmds::SERVICE, move |request| {
@@ -1334,6 +1340,8 @@ impl NodeCraftApp {
             layer_editor: None,
             shader_editor: None,
             shader_drafts: Default::default(),
+            asked_views,
+            shortcuts_open: false,
             presenter: None,
             deck_editor: None,
             deck_thumbnails: Default::default(),
@@ -1699,6 +1707,7 @@ impl NodeCraftApp {
                 if let Some(id) = whole {
                     self.run_whole_command(id);
                 }
+                self.palette_key(ui);
             }
             // `H` hides prompt overlays on media cards (#321). It is a plan §2.1 canvas letter, so
             // it yields to exactly what the quick-add letters yield to — a focused text field, the
@@ -3049,8 +3058,8 @@ impl NodeCraftApp {
         })
     }
 
-    /// Which open tool panel this frame's Escape closes: the frontmost of Workflow fields and
-    /// Batch items, when nothing else owns the key. Every other Escape owner comes first: a
+    /// Which open tool panel this frame's Escape closes: the frontmost of Workflow fields,
+    /// Batch items and Keyboard shortcuts, when nothing else owns the key. Every other Escape owner comes first: a
     /// question, a popup, the quick-add palette or Turn into, a text field (Escape leaves it
     /// first), the keyboard connect flow, Search (unless something blocks it), Discussions, the
     /// Tag filter while it has the focus, any drag or gesture (card, box, wire, reorder, field,
@@ -3092,6 +3101,7 @@ impl NodeCraftApp {
         let open = [
             self.comfy_mapping.as_ref().map(|editor| (ToolEscape::Mapping, editor.panel_id())),
             self.batch_review.as_ref().map(|_| (ToolEscape::Batch, egui::Id::new(batch_review::BATCH_REVIEW_ID))),
+            self.shortcuts_open.then(|| (ToolEscape::Shortcuts, egui::Id::new(shortcuts::PANEL_ID))),
         ];
         let front = ctx.memory(|m| {
             let order: Vec<egui::LayerId> = m.layer_ids().collect();
@@ -3621,7 +3631,7 @@ impl NodeCraftApp {
         let mut entries: Vec<palette::Entry> = self.session.kinds().descriptors().map(palette::Entry::kind).collect();
         for spec in self.session.registry().specs() {
             // Live view commands are admitted separately with fresh shell context.
-            if Self::is_navigation_command(spec.id) {
+            if Self::is_navigation_command(spec.id) || spec.id == nodecraft_engine::shell_view_cmds::PALETTE {
                 continue;
             }
             // They pick their file when chosen.
@@ -3783,6 +3793,7 @@ fn consume_shortcut_with_policy(input: &mut egui::InputState, shortcut: &str, na
             "S" => key = Some(egui::Key::S),
             "O" => key = Some(egui::Key::O),
             "C" => key = Some(egui::Key::C),
+            "K" => key = Some(egui::Key::K),
             "Enter" => key = Some(egui::Key::Enter),
             "Escape" => key = Some(egui::Key::Escape),
             _ => return false,
@@ -3838,6 +3849,7 @@ impl NodeCraftApp {
 enum ToolEscape {
     Mapping,
     Batch,
+    Shortcuts,
 }
 
 impl eframe::App for NodeCraftApp {
@@ -4036,6 +4048,8 @@ mod focus1108_tests;
 mod names1118_tests;
 #[cfg(test)]
 mod notices1110_tests;
+#[cfg(test)]
+mod shortcuts_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

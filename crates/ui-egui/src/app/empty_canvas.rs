@@ -113,7 +113,7 @@ impl NodeCraftApp {
                     .show(ui, |ui| {
                         add = ui
                             .button("+ Add node")
-                            .on_hover_text("Open the quick-add palette in the middle of the canvas (or double-click the canvas)")
+                            .on_hover_text(crate::shortcut::with_shortcut(ctx, "Open the quick-add palette in the middle of the canvas", "Command+K"))
                             .clicked();
                     });
             });

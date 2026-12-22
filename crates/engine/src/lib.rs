@@ -140,6 +140,7 @@ pub use session::{DocChanged, PreparedImports, PreparedStorage, Session};
 
 pub mod provider_routing;
 pub mod provider_setup;
+pub mod shell_view_cmds;
 pub mod variation_cmds;
 
 /// Shipped versioned starter projects and commands (#952).
