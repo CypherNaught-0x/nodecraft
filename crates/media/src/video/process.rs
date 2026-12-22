@@ -168,6 +168,19 @@ pub(super) fn explain(messages: &[u8], cwd: &Path) -> Option<String> {
 }
 /// A word as it was, unless it looks like part of a path.
 fn readable(word: &str) -> String {
+    // The step that failed, as FFmpeg names it: `[out#0/webm`, `[vost#0:0/libvpx-vp9`.
+    let step = word.strip_prefix('[').is_some_and(|name| {
+        let name = name.trim_end_matches(']');
+        let word = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ','));
+        name.split_once('#').is_some_and(|(kind, rest)| {
+            let format = |(number, format): (&str, &str)| number.chars().all(|c| c.is_ascii_digit() || c == ':') && word(format);
+            word(kind) && rest.split_once('/').is_some_and(format)
+        })
+    });
+    // The commonest reason of all, for a disk that failed.
+    if step || word.trim_end_matches(['.', ',', ':', ';', ')']) == "Input/output" {
+        return word.to_owned();
+    }
     let ratio = word.split('/').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | ')' | '(')));
     if word.contains('\\') || (word.contains('/') && !ratio && !word.starts_with("N/A")) { "…".to_owned() } else { word.to_owned() }
 }
@@ -473,6 +486,12 @@ mod tests {
         // No path of any kind gets out; numbers with a slash do.
         let shown = said("cannot open /Users/someone/clip.mov or C:\\Users\\someone\\clip.mov: at 30000/1001 (1/2)\n/private/tmp/My Files/nodecraft-video-1/asset-1: no space\n").unwrap();
         assert_eq!(shown, "cannot open … or … at 30000/1001 (1/2)\n… no space");
+        // The step that failed and an I/O error aren't paths, but what only looks like them is.
+        assert_eq!(
+            said("[out#0/webm @ 0x9fc] Error writing trailer: Input/output error\n[vost#0:0/libvpx-vp9 @ 0x1] Error submitting a packet\n").as_deref(),
+            Some("[out#0/webm] Error writing trailer: Input/output error\n[vost#0:0/libvpx-vp9] Error submitting a packet")
+        );
+        assert_eq!(said("[out#0/home/me x\n[in#0/clip.mov] y\n[/Users#1/me] z Input/output/secret\n").as_deref(), Some("… x\n… y\n… z …"));
         // Repeats are said once, the last three things win, and hostile text stays short and plain.
         let flood = "same thing\n".repeat(1000) + "a\nb\nc\n";
         assert_eq!(said(&flood).as_deref(), Some("a\nb\nc"));
