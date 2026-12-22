@@ -570,8 +570,10 @@ the canvas takes the rest of the window. Its left edge drags it between `agent_m
 points) and `agent_max_fraction` (half) of the window, so a small window keeps half its width for
 the canvas (#1115); the sidebar never goes below its minimum. Its header shows the mode (Assist/Auto) and Clear, then a muted line
 with the model and what auto mode has accepted of its budget; notices use `danger`. Steps waiting
-for approval show what they would do (read, change the project, run and its price) with Approve
-and Decline; Esc or Cancel stops the agent while it works.
+for approval say in words what they would do, a line each: cards by name, values before and after,
+files, what a run runs and its price. Lines that remove or replace something come first, in
+`danger`; all parameters are under Details. Several steps are approved together or one at a time
+(Approve all, Approve next), or declined ([decision](decisions/2026-12-22-agent-approval-words.md)). Esc or Cancel stops the agent while it works.
 
 ## Local text action previews
 

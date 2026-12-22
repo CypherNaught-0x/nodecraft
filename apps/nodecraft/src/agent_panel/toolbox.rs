@@ -39,10 +39,10 @@ impl nodecraft_agent::Toolbox for LiveTools<'_> {
 /// the other tools with what they do.
 pub fn label(commands: &nodecraft_engine::commands::Registry, name: &str, input: &Value) -> String {
     match name {
-        "command_run" => input.get("id").and_then(Value::as_str).map_or_else(
-            || "run a command".to_owned(),
-            |id| commands.get(id).map_or_else(|_| id.chars().take(64).collect(), |spec| spec.label.to_owned()),
-        ),
+        "command_run" => input
+            .get("id")
+            .and_then(Value::as_str)
+            .map_or_else(|| "run a command".to_owned(), |id| commands.get(id).map_or_else(|_| id.chars().take(64).collect(), |spec| spec.label.to_owned())),
         "command_list" => "list commands".to_owned(),
         "canvas_inspect" => "look at the canvas".to_owned(),
         "ids_new" => "make new ids".to_owned(),

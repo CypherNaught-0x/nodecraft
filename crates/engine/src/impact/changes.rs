@@ -149,7 +149,7 @@ impl Namer<'_> {
         for (id, was) in old.nodes() {
             let Some(now) = new.nodes().get(id).filter(|now| *now != was) else { continue };
             said.mark(id.to_string());
-            said.mark(whole(now));
+            differences(was, now, said);
             if was.pos != now.pos {
                 moved.push(self.card(was));
             }
@@ -170,7 +170,8 @@ impl Namer<'_> {
     fn card_changes(&self, was: &Node, now: &Node, canvas: &Canvas, said: &mut Gather) {
         let card = self.card(was);
         if was.title != now.title {
-            said.line(format!("Renames {card} to {}", quoted(&now.title)), false);
+            let named = if now.title.is_empty() { format!("Takes the name off {card}") } else { format!("Renames {card} to {}", quoted(&now.title)) };
+            said.line(named, false);
         }
         if was.kind != now.kind {
             said.line(format!("Turns {card} into {}", self.kind(&now.kind)), true);
@@ -217,7 +218,10 @@ impl Namer<'_> {
         }
         if was.field != now.field {
             let field = now.field.and_then(|field| canvas.fields().get(&field));
-            said.line(field.map_or_else(|| format!("Takes {card} out of its field"), |field| format!("Puts {card} in the field {}", quoted(&field.title))), false);
+            said.line(
+                field.map_or_else(|| format!("Takes {card} out of its field"), |field| format!("Puts {card} in the field {}", quoted(&field.title))),
+                false,
+            );
         }
     }
 
@@ -277,6 +281,28 @@ fn shown(value: &Value) -> String {
         Value::Integer(number) => number.0.to_string(),
         Value::Unsigned(number) => number.0.to_string(),
         Value::Number(number) => number.get().to_string(),
+    }
+}
+
+/// Marks what tells `now` from `was`, uncut: each setting that changes with both its values, and
+/// the new value of anything else. What the edit leaves alone may change before it runs, and it
+/// still does the same.
+fn differences(was: &Node, now: &Node, said: &mut Gather) {
+    for name in was.params.keys().chain(now.params.keys().filter(|name| !was.params.contains_key(*name))) {
+        let (before, after) = (was.params.get(name), now.params.get(name));
+        if before != after {
+            said.mark(name);
+            said.mark(whole(&before));
+            said.mark(whole(&after));
+        }
+    }
+    let parts = |node: &Node| serde_json::to_value(node).ok().and_then(|stored| stored.as_object().cloned()).unwrap_or_default();
+    let (before, after) = (parts(was), parts(now));
+    for name in before.keys().chain(after.keys().filter(|name| !before.contains_key(*name))) {
+        if name != "params" && before.get(name) != after.get(name) {
+            said.mark(name);
+            said.mark(whole(&after.get(name)));
+        }
     }
 }
 
@@ -364,6 +390,9 @@ mod tests {
         }
         let gone = names.between(&gone);
         assert_eq!(gone.lines.len(), 1);
-        assert!(gone.lines[0].removes && gone.lines[0].text.starts_with("Removes 40 cards: “Card 0”") && gone.lines[0].text.ends_with("and 32 more"), "{gone:?}");
+        assert!(
+            gone.lines[0].removes && gone.lines[0].text.starts_with("Removes 40 cards: “Card 0”") && gone.lines[0].text.ends_with("and 32 more"),
+            "{gone:?}"
+        );
     }
 }

@@ -241,7 +241,12 @@ fn costs_show_rounded_up_to_the_cent() {
     assert_eq!(usd(1), "$0.01");
     assert_eq!(usd(1_000_000), "$1.00");
     assert_eq!(usd(u64::MAX), format!("${}.{:02}", u64::MAX.div_ceil(10_000) / 100, u64::MAX.div_ceil(10_000) % 100));
-    let run = Impact::Run(nodecraft_agent::RunImpact { ceiling: BTreeMap::from([(Currency::USD, 20_000)]), partial: false, unpriced_jobs: 1, effects: Effects::default() });
+    let run = Impact::Run(nodecraft_agent::RunImpact {
+        ceiling: BTreeMap::from([(Currency::USD, 20_000)]),
+        partial: false,
+        unpriced_jobs: 1,
+        effects: Effects::default(),
+    });
     assert_eq!(impact_text(&run), "runs, up to $0.02, part of the price unknown");
 }
 
@@ -427,7 +432,9 @@ fn a_card_under_the_sidebar_neither_shows_over_it_nor_takes_its_clicks() {
 fn a_waiting_removal_names_its_cards_before_it_is_approved() {
     use egui_kittest::{Harness, kittest::Queryable};
     let (panel, script) = panel(AgentSettings { mode: AgentMode::Assist, ..AgentSettings::default() });
-    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(frame, shell(panel));
+    let builder = Harness::builder().with_size(egui::vec2(1200.0, 800.0));
+    let builder = if std::env::var_os("NODECRAFT_SHOTS").is_some() { builder.wgpu() } else { builder };
+    let mut h = builder.build_ui_state(frame, shell(panel));
     h.run_steps(2);
     let node = first_node(&h.state().app);
     let canvas = h.state().app.canvas;
@@ -441,7 +448,7 @@ fn a_waiting_removal_names_its_cards_before_it_is_approved() {
         Part::ToolUse {
             id: "b".into(),
             name: "command_run".into(),
-            input: json!({"id": "canvas.set_private", "params": {"canvas": canvas, "private": true}}),
+            input: json!({"id": "node.create", "params": {"canvas": canvas, "id": NodeId::from_bytes([0x77; 16]), "kind": "generation.text", "pos": {"x": 0.0, "y": 0.0}}}),
         },
     ];
     script.release.send(reply(steps)).unwrap();
@@ -467,7 +474,7 @@ fn a_waiting_removal_names_its_cards_before_it_is_approved() {
     h.get_by_label("Approve next").click();
     h.run_steps(3);
     assert!(!there(&h));
-    assert_eq!(h.state().agent.agent().status(), Status::Waiting, "the other step still asks");
+    assert_eq!(h.state().agent.agent().status(), Status::Waiting, "the other step still asks: {:?}", h.state().agent.agent().timeline().collect::<Vec<_>>());
     h.get_by_label("Approve");
 }
 

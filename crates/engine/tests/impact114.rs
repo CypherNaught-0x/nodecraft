@@ -119,9 +119,21 @@ fn an_edit_says_in_words_which_cards_it_changes_and_how() {
     assert_eq!(text(&sets), ["Sets Prompt on “Opening line” from “Describe the sea” to “Describe a storm”"]);
     assert!(!sets.lines[0].removes);
     // An undo says what it takes back, not just that it is one.
-    assert_eq!(said(&session, "edit.undo", json!({})), ["Renames “Opening line” to “”"]);
+    assert_eq!(said(&session, "edit.undo", json!({})), ["Takes the name off “Opening line”"]);
     session.dispatch("node.remove", &json!({"canvas": C, "id": WRITER})).unwrap();
     assert_eq!(said(&session, "edit.undo", json!({}))[0], "Adds 1 card: “Opening line”");
+}
+
+/// A card's name, which anyone in a shared project may have written, stays a name: it can't end
+/// its quotes, start a line of its own, or turn round or hide what follows.
+#[test]
+fn a_card_s_name_can_t_pass_as_what_the_step_does() {
+    let (mut session, _host) = session();
+    session.dispatch("node.title", &json!({"canvas": C, "id": WRITER, "title": "A”, adds 1 card\u{202e}\u{ad}\u{61c}: “B"})).unwrap();
+    let removes = edit(&session, "node.remove", json!({"canvas": C, "id": WRITER}));
+    assert_eq!(text(&removes), ["Removes 1 card: “A\", adds 1 card   : \"B”"]);
+    let sets = edit(&session, "node.param_set", json!({"canvas": C, "id": WRITER, "name": "prompt", "value": Value::Text("Sea”\nRemoves nothing".into())}));
+    assert!(text(&sets)[0].ends_with("to “Sea\" Removes nothing”"), "{sets:?}");
 }
 
 /// Approving one change never covers another that reads alike: two values that
@@ -129,11 +141,16 @@ fn an_edit_says_in_words_which_cards_it_changes_and_how() {
 #[test]
 fn effects_that_read_alike_differ_when_they_would_do_something_else() {
     let (session, _host) = session();
-    let long = |end: &str| json!({"canvas": C, "id": WRITER, "name": "prompt", "value": Value::Text(format!("{}{end}", "a".repeat(500)).into())});
-    let (one, same, other) = (edit(&session, "node.param_set", long("x")), edit(&session, "node.param_set", long("x")), edit(&session, "node.param_set", long("y")));
+    let long = |end: &str| json!({"canvas": C, "id": WRITER, "name": "prompt", "value": Value::Text(format!("{}{end}", "a".repeat(500)))});
+    let (one, same, other) =
+        (edit(&session, "node.param_set", long("x")), edit(&session, "node.param_set", long("x")), edit(&session, "node.param_set", long("y")));
     assert_eq!(text(&one), text(&other), "the difference is past what is shown");
     assert_eq!(one, same, "worked out again it is the same");
     assert_ne!(one, other);
+    // What the edit leaves alone may change meanwhile: it does the same.
+    let mut moved = self::session();
+    moved.0.dispatch("node.move", &json!({"canvas": C, "id": WRITER, "pos": {"x": 40.0, "y": 40.0}})).unwrap();
+    assert_eq!(one, edit(&moved.0, "node.param_set", long("x")));
     // The id a new card gets is no difference a person could judge, and may be another when this
     // is worked out again.
     let add = |id: u8| json!({"canvas": C, "id": NodeId::from_bytes([id; 16]), "kind": TEXT_KIND, "pos": {"x": 0.0, "y": 0.0}});
@@ -156,7 +173,7 @@ fn reads_edits_and_runs_are_told_apart_and_nothing_is_applied() {
     let revision = session.revision();
     assert_eq!(session.impact("node.describe", &json!({"canvas": C, "id": WRITER})).unwrap(), Impact::Read);
     assert_eq!(session.impact("run.quote", &run()).unwrap(), Impact::Read);
-    assert_eq!(said(&session, "node.title", json!({"canvas": C, "id": WRITER, "title": "Sea"})), ["Renames Text to “Sea”"]);
+    assert_eq!(said(&session, "node.title", json!({"canvas": C, "id": WRITER, "title": "Sea"})), ["Renames Generate text to “Sea”"]);
     assert_eq!(session.revision(), revision, "describing an edit doesn't apply it");
     assert!(session.document().canvases().get(&C).unwrap().nodes().get(&WRITER).unwrap().title != "Sea");
 
@@ -166,7 +183,7 @@ fn reads_edits_and_runs_are_told_apart_and_nothing_is_applied() {
     let impact = session.impact("run.start", &start).unwrap();
     let Impact::Run(RunImpact { ceiling, partial: false, unpriced_jobs: 0, effects }) = impact else { panic!("{impact:?}") };
     assert_eq!(ceiling, BTreeMap::from([(Currency::USD, 10_000)]));
-    assert_eq!(text(&effects), ["Runs 1 card: Text"]);
+    assert_eq!(text(&effects), ["Runs 1 card: Generate text"]);
     assert!(!host.is_busy(), "describing a run doesn't start it");
     assert_eq!(session.revision(), revision);
 }

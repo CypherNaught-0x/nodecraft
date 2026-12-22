@@ -43,9 +43,12 @@ impl Toolbox for Fake {
             })),
             "connect" if self.added => Ok(Impact::Edit(Effects::default())),
             // A run that can only be priced once `change` has run.
-            "late" if self.added => {
-                Ok(Impact::Run(RunImpact { ceiling: BTreeMap::from([(USD, input["usd"].as_u64().unwrap_or(0))]), partial: false, unpriced_jobs: 0, effects: Effects::default() }))
-            }
+            "late" if self.added => Ok(Impact::Run(RunImpact {
+                ceiling: BTreeMap::from([(USD, input["usd"].as_u64().unwrap_or(0))]),
+                partial: false,
+                unpriced_jobs: 0,
+                effects: Effects::default(),
+            })),
             "late" => Err(Error::new(ErrorKind::Conflict, "the run changed since its quote; quote again")),
             "connect" => Err(Error::new(ErrorKind::NotFound, "node does not exist")),
             _ => Err(Error::new(ErrorKind::InvalidInput, "no such tool")),
