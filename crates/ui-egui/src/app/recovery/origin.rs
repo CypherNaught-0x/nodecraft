@@ -178,16 +178,24 @@ pub(super) fn record(journal: &Path, origin: &Origin) -> std::io::Result<()> {
     write_records(journal, (!nothing).then_some(origin), origin.file.as_deref())
 }
 /// Writes both records so that whichever step fails, what is left can't vouch for the wrong file:
-/// `.origin` names its journal, and `.location`, which can't, is believed only without it, so it
-/// never outlives it and goes when a step fails.
+/// `.location` can't name its journal and is believed only without an `.origin`, so it goes when a
+/// step fails. An `.origin` from before goes too: it names a journal by its content, which another
+/// project file with the same bytes shares.
 fn write_records(journal: &Path, origin: Option<&Origin>, location: Option<&Path>) -> std::io::Result<()> {
     let file = origin_file(journal);
+    let mut current = false;
     let written = match origin {
-        Some(_) => write(&file, origin).and_then(|()| storage::record_location(journal, location)),
+        Some(_) => write(&file, origin).inspect(|()| current = true).and_then(|()| storage::record_location(journal, location)),
         None => storage::record_location(journal, location).and_then(|()| write::<Origin>(&file, None)),
     };
     if written.is_err() {
         let _ = storage::record_location(journal, None);
+        if !current {
+            // Left empty, or emptied if it can't be removed: no journal's, so the question says that
+            // the file isn't known rather than that there never was one.
+            let _ = std::fs::remove_file(&file);
+            let _ = std::fs::File::create(&file);
+        }
     }
     written
 }
@@ -323,6 +331,26 @@ mod tests {
             assert!(origin.is_of(second) && origin.file.as_ref() == Some(&b));
             assert_eq!(storage::recorded_location(&journal), Some(b));
         }
+    }
+
+    /// Two project files with the same bytes have the same checkpoint, so only removing the earlier
+    /// one's record keeps it from being believed.
+    #[test]
+    fn a_failed_write_leaves_no_record_that_vouches_for_an_identical_file() {
+        let dir = Scratch::new("identical");
+        let journal = dir.0.join("session.journal");
+        let (a, b) = (dir.0.join("a.ncraft"), dir.0.join("b.ncraft"));
+        let checkpoint = Some(Blake3::from_bytes([1; 32]));
+        let mut recording = Recording::default();
+        let now = Instant::now();
+        assert_eq!(recording.keep(&journal, checkpoint, Some(&a), None, &[], now), None);
+        std::fs::create_dir(beside(&journal, ".origin.new")).unwrap();
+        assert!(recording.keep(&journal, checkpoint, Some(&b), None, &[], now).is_some());
+        assert_eq!(recorded(&journal), Some(Origin::default()), "unknown, neither a's nor never saved");
+        assert_eq!(storage::recorded_location(&journal), None);
+        std::fs::remove_dir(beside(&journal, ".origin.new")).unwrap();
+        assert_eq!(recording.keep(&journal, checkpoint, Some(&b), None, &[], now + Duration::from_secs(1)), None);
+        assert_eq!(recorded(&journal).unwrap().file, Some(b));
     }
 
     #[test]

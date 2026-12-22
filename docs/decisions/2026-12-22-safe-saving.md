@@ -40,7 +40,8 @@ its recorded ancestors"; the rest of that record stands.
   behind by a failed or interrupted write can't send this work to the earlier project's file, or
   release that project's copies. (The project's id wouldn't do: a Save As copy shares it.) The work is recovered untitled
   then, and the question says the file isn't known. A failed write is tried again after 1 second,
-  then less often, up to once a minute.
+  then less often, up to once a minute. It also empties the record from before: two project files
+  with the same bytes have the same checkpoint, so that record would still vouch for the other one.
 - `.origin` is written before `.location` and is the authority on the file. `.location` alone is
   believed only where there is no `.origin`, as in a folder from an earlier version.
 - Saving recovered work removes every recorded ancestor that still matches. Discarding removes only

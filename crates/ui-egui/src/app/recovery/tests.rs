@@ -683,6 +683,30 @@ fn work_whose_file_was_not_recorded_never_goes_to_the_file_recorded_before() {
     }
 }
 
+/// The same with a copy of the project file: its bytes, and so its checkpoint, are the original's.
+#[test]
+fn work_on_an_identical_copy_whose_file_was_not_recorded_never_goes_to_the_original() {
+    let dir = Scratch::new("unrecorded-identical");
+    let mut h = launch(&dir, None);
+    h.state_mut().session.dispatch("file.save_as", &json!({"location": dir.project().to_str().unwrap()})).unwrap();
+    h.run();
+    let a = std::fs::read(dir.project()).unwrap();
+    let b = dir.0.join("b.ncraft");
+    std::fs::write(&b, &a).unwrap();
+    std::fs::create_dir(dir.0.join("session.journal.origin.new")).unwrap();
+    h.state_mut().session.dispatch("file.open", &json!({"location": b.to_str().unwrap()})).unwrap();
+    h.run();
+    add_node(&mut h);
+    drop(h); // The crash.
+    let mut h = launch(&dir, None);
+    assert!(h.query_by_label_contains("couldn't record which file").is_some());
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    assert!(has_added(&h));
+    assert_eq!(status(&h).location, None, "untitled, not a.ncraft");
+    assert_eq!(std::fs::read(dir.project()).unwrap(), a);
+}
+
 #[test]
 fn pending_offer_never_overwrites_an_intervening_unsaved_recovery() {
     let dir = Scratch::new("pending-adoption-450");
