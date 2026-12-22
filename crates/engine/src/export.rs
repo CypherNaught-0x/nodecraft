@@ -32,6 +32,45 @@ pub(crate) fn name_conflict(error: &Error) -> bool {
     error.kind == ErrorKind::Conflict && error.message == NAME_TAKEN
 }
 
+/// Said when the project's storage is in use for longer than a reader waits.
+pub(crate) fn storage_busy() -> Error {
+    Error::new(ErrorKind::Busy, "the project's storage is busy, perhaps with a large import; try again when it's done")
+}
+
+/// How long to wait for storage another thread is using. Importing or tidying a large file holds
+/// it for that long, and says nothing about the file being read.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+pub(crate) struct Wait<'a> {
+    pub cancel: &'a nodecraft_format::asset_source::TransferCancel,
+    pub patience: std::time::Duration,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> Wait<'a> {
+    /// On a thread of its own, where waiting holds nobody up.
+    pub fn worker(cancel: &'a nodecraft_format::asset_source::TransferCancel) -> Self {
+        Self { cancel, patience: std::time::Duration::from_secs(30) }
+    }
+    /// On the thread that asked, which may be the window's.
+    pub fn caller(cancel: &'a nodecraft_format::asset_source::TransferCancel) -> Self {
+        Self { cancel, patience: std::time::Duration::from_secs(2) }
+    }
+    /// `read`, again for as long as it is only `Busy`, until it answers, the patience is over or
+    /// the work is cancelled.
+    pub fn read<T>(&self, mut read: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+        let started = std::time::Instant::now();
+        loop {
+            self.cancel.check()?;
+            match read() {
+                Err(error) if error.kind == ErrorKind::Busy && started.elapsed() < self.patience => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Err(error) if error.kind == ErrorKind::Busy => return Err(storage_busy()),
+                answer => return answer,
+            }
+        }
+    }
+}
+
 /// Refuses a path that can't name a new file: relative, a folder, or too long. Messages never
 /// repeat the path.
 pub(crate) fn check(path: &Path) -> Result<(), Error> {
@@ -113,17 +152,7 @@ fn write_controlled(
     let lease = if control.is_some()
         && let Exported::Asset(asset) = what
     {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        Some(loop {
-            cancel.check()?;
-            match assets.open_export_verified(asset, &cancel, &StreamMetrics::default()) {
-                Ok(lease) => break lease,
-                Err(error) if error.kind == ErrorKind::Busy && std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                Err(error) => return Err(error),
-            }
-        })
+        Some(Wait::worker(&cancel).read(|| assets.open_export_verified(asset, &cancel, &StreamMetrics::default()))?)
     } else {
         None
     };
@@ -143,7 +172,7 @@ fn write_controlled(
         Exported::Slides(slides) => {
             let total = u32::try_from(slides.slides.len()).unwrap_or(u32::MAX);
             let step = |drawn: usize| control.map_or(Ok(()), |control| control.drawing(u32::try_from(drawn).unwrap_or(u32::MAX), total, 0, 0));
-            Some(crate::deck_export::render(assets, slides, &cancel, &step)?)
+            Some(crate::deck_export::render(assets, slides, &if control.is_some() { Wait::worker(&cancel) } else { Wait::caller(&cancel) }, &step)?)
         }
         Exported::Asset(_) | Exported::Bundle(_) | Exported::Timeline(_) | Exported::SlideImages { .. } => None,
     };
@@ -281,3 +310,64 @@ pub(crate) fn io_error(kind: std::io::ErrorKind) -> Error {
 
 #[cfg(test)]
 mod tests;
+
+/// Storage in use, for tests of what reads it meanwhile.
+#[cfg(test)]
+pub(crate) mod busy {
+    use nodecraft_types::Error;
+
+    /// Media that can't be read until the test lets it: storing it keeps the project's storage in
+    /// use for that long, as a large import does.
+    struct Slow {
+        reading: std::sync::mpsc::SyncSender<()>,
+        go_on: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl nodecraft_format::asset_source::AssetSource for Slow {
+        fn byte_len(&self) -> u64 {
+            5
+        }
+        fn read_at(&self, offset: u64, buffer: &mut [u8]) -> Result<usize, Error> {
+            // Only the first read has anyone at the other end.
+            if self.reading.send(()).is_ok() {
+                let _ = self.go_on.lock().unwrap().recv();
+            }
+            let rest = b"large".get(usize::try_from(offset).unwrap()..).unwrap_or_default();
+            let n = rest.len().min(buffer.len());
+            buffer[..n].copy_from_slice(&rest[..n]);
+            Ok(n)
+        }
+    }
+
+    /// Runs `work` while the storage of `assets` is in use, and frees it once `until` has passed,
+    /// or without one when `work` is done.
+    pub(crate) fn while_busy<T>(assets: &nodecraft_format::AssetStore, until: Option<std::time::Duration>, work: impl FnOnce() -> T) -> T {
+        use nodecraft_format::asset_source::AssetRange;
+        let ((reading, started), (free, go_on)) = (std::sync::mpsc::sync_channel(0), std::sync::mpsc::channel::<()>());
+        let store = assets.clone();
+        let large = std::thread::spawn(move || {
+            let source = Slow { reading, go_on: go_on.into() };
+            store.seal(&AssetRange::new(std::sync::Arc::new(source), 0, 5).unwrap(), &Default::default(), &Default::default()).map(|_| ())
+        });
+        started.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        drop(started);
+        let done = match until {
+            Some(until) => {
+                let free = std::thread::spawn(move || {
+                    std::thread::sleep(until);
+                    drop(free);
+                });
+                let done = work();
+                free.join().unwrap();
+                done
+            }
+            None => {
+                let done = work();
+                drop(free);
+                done
+            }
+        };
+        large.join().unwrap().unwrap();
+        done
+    }
+}

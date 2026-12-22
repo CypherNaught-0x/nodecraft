@@ -287,7 +287,7 @@ fn deck693_export_falls_back_for_oversized_indexed_fonts_before_reading() {
         missing: vec![],
         fonts: vec![("Lito".into(), AssetRef { hash, mime: "font/ttf".parse().unwrap(), meta: Default::default() })],
     };
-    let rendered = super::render(&assets, &what, &Default::default(), &|_| Ok(())).unwrap();
+    let rendered = super::render(&assets, &what, &crate::export::Wait::worker(&Default::default()), &|_| Ok(())).unwrap();
     assert_eq!(rendered.font_fallbacks, vec![("one".into(), "title".into(), "Lito".into())]);
 }
 
@@ -357,7 +357,7 @@ fn drawing_stops_between_slides_once_cancelled() {
         }
         cancel.check()
     };
-    let stopped = super::render(s.assets(), &what, &cancel, &step).err().unwrap();
+    let stopped = super::render(s.assets(), &what, &crate::export::Wait::worker(&cancel), &step).err().unwrap();
     assert!(TransferCancel::is_cancellation(&stopped), "{stopped:?}");
     assert_eq!(*drawn.borrow(), [0, 1], "the second slide is never drawn");
 }
@@ -516,4 +516,66 @@ fn a_cancelled_image_export_counts_the_slides_that_failed() {
     super::write_images_with(s.assets(), &what, "Talk", dir.path(), Some(&control), &super::png, &full).unwrap_err();
     let progress = control.status().progress.unwrap();
     assert_eq!((progress.written, progress.failed, progress.completed), (0, 1, 1));
+}
+
+/// [`session`] kept in `dir`, without the source whose image isn't in the project.
+fn on_disk(dir: &std::path::Path) -> Session {
+    let mut s = session();
+    s.dispatch("node.remove", &json!({"canvas": CANVAS, "id": LOST})).unwrap();
+    let snapshot = nodecraft_format::Snapshot { project: s.document().clone(), assets: s.assets().clone(), epoch: 0 };
+    let s = Session::with_storage(snapshot, Box::new(nodecraft_format::NativeStorage::new(dir.join("recovery")).unwrap())).unwrap();
+    let picture = nodecraft_types::Blake3::from_bytes(*blake3::hash(&blue()).as_bytes());
+    assert!(s.assets().get(&picture).is_none(), "the picture is on disk");
+    s
+}
+
+/// Storage in use by a large import says nothing about the deck's pictures and fonts, so an
+/// export waits for it: it used to draw empty boxes and Lato, in files it called written.
+#[test]
+fn slides_are_drawn_whole_while_a_large_import_uses_the_storage() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = on_disk(dir.path());
+    let runner = std::sync::Arc::new(Held::default());
+    s.set_export_runner(runner.clone());
+    let assets = s.assets().clone();
+    let export = |s: &mut Session, name: &str, busy: Option<Duration>| {
+        let folder = dir.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        s.dispatch("deck.export_images", &images(&folder, json!({"slides": ["one"], "background": true}))).unwrap();
+        let job = runner.0.lock().unwrap().take().unwrap();
+        match busy {
+            Some(until) => crate::export::busy::while_busy(&assets, Some(until), || job.run()),
+            None => job.run(),
+        };
+        (s.dispatch("export.status", &json!({})).unwrap()["export"]["result"].clone(), std::fs::read(folder.join("Talk-1.png")).unwrap())
+    };
+    // The picture alone, then with a font, which is read first.
+    for font in ["", "-lito"] {
+        if !font.is_empty() {
+            crate::deck_cmds::fonts::import(&mut s, CANVAS, DECK, &small_lito(), None).unwrap();
+            request_lito(&mut s);
+        }
+        let free = export(&mut s, &format!("free{font}"), None);
+        assert_eq!((&free.0["missing"], free.0.get("font_fallbacks")), (&json!([{"slide": "one", "layer": "gone"}]), None));
+        let busy = export(&mut s, &format!("busy{font}"), Some(Duration::from_millis(300)));
+        assert_eq!(busy.0, free.0, "the same report");
+        assert!(busy.1 == free.1, "the same picture");
+    }
+}
+
+/// A picture that stays out of reach fails the slide; it isn't drawn without it.
+#[test]
+fn storage_that_stays_busy_fails_the_export_and_says_so() {
+    use crate::export::Wait;
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let s = on_disk(dir.path());
+    let context = s.context(crate::commands::Phase::Dispatch);
+    let p = params(std::path::Path::new("/tmp/unused.pdf"), json!({"format": "pdf"}));
+    let crate::commands::Effect::Export { what: crate::export::Exported::Slides(what), .. } = super::export(&context, &p).unwrap() else { panic!() };
+    let cancel = Default::default();
+    let wait = Wait { cancel: &cancel, patience: Duration::from_millis(50) };
+    let error = crate::export::busy::while_busy(s.assets(), None, || super::render(s.assets(), &what, &wait, &|_| Ok(())).err().unwrap());
+    assert_eq!(error, crate::export::storage_busy());
 }
