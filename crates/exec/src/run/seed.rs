@@ -6,7 +6,10 @@
 //!
 //! A ComfyUI workflow card says itself how each of its seeds changes from run to run
 //! ([`draw_card`]): drawn the same way, or counted on from the last one it sent ([`SeedCounts`]).
-use nodecraft_graph::{Canvas, Node};
+//!
+//! A job sent again under the key it may have been billed under (#517) takes the numbers it had
+//! then, kept with the key: the provider may answer with the result they made.
+use nodecraft_graph::{Canvas, Node, SentKey};
 use nodecraft_nodes::JobSpec;
 use nodecraft_nodes::comfy_workflow::{self, Counted, RunSeed, SeedMode, SentSeed};
 use nodecraft_types::{CanvasId, Error, NodeId, ParamValues, Unsigned, Value};
@@ -15,21 +18,35 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::admission::{Usage, Witness, measure};
 
-/// Adds the drawn seeds to `job`, job `index` of `node`'s step, charging them to the step.
-pub(super) fn draw(witness: &Witness, usage: &mut Usage, run: &[u8; 16], node: NodeId, index: usize, job: &mut JobSpec) -> Result<(), Error> {
+/// Adds the drawn seeds to `job`, job `index` of `node`'s step, charging them to the step, and
+/// returns them. `before` is the key it is sent under again, if any.
+pub(super) fn draw(
+    witness: &Witness,
+    usage: &mut Usage,
+    run: &[u8; 16],
+    node: NodeId,
+    index: usize,
+    job: &mut JobSpec,
+    before: Option<&SentKey>,
+) -> Result<ParamValues, Error> {
     let seeds = witness.seeds(node, job)?;
     if seeds.is_empty() {
-        return Ok(());
+        return Ok(ParamValues::new());
     }
     let index = job_index(index)?;
-    let drawn: ParamValues = seeds.iter().map(|(name, max)| (name.clone(), Value::Unsigned(seed(run, node, index, name, *max)))).collect();
-    let JobSpec::Generate { params, .. } = job else { return Ok(()) };
+    let number = |name: &String, max: Option<Unsigned>| match before.and_then(|sent| sent.seeds.get(name)) {
+        Some(Value::Unsigned(sent)) if max.is_none_or(|max| sent.0 <= max.0) => *sent,
+        _ => seed(run, node, index, name, max),
+    };
+    let drawn: ParamValues = seeds.iter().map(|(name, max)| (name.clone(), Value::Unsigned(number(name, *max)))).collect();
+    let JobSpec::Generate { params, .. } = job else { return Ok(ParamValues::new()) };
     if drawn.keys().any(|name| params.contains_key(name)) {
         return Err(Error::new(nodecraft_types::ErrorKind::InvalidInput, "a drawn seed is already set"));
     }
-    usage.reserve(node, measure::params(&drawn)?)?;
-    params.extend(drawn);
-    Ok(())
+    // Twice: in the job's parameters, and beside them for its key.
+    usage.reserve(node, measure::mul(2, measure::params(&drawn)?)?)?;
+    params.extend(drawn.clone());
+    Ok(drawn)
 }
 
 /// Most counting seeds a [`SeedCounts`] remembers; past it, the first is forgotten and goes on
@@ -81,39 +98,54 @@ fn set(counts: &mut BTreeMap<SeedKey, Counted>, key: SeedKey, count: Counted) {
 }
 
 /// Sets the seeds of workflow card `node`, on `canvas`, on each of its step's `jobs`, charging
-/// them to the step.
-pub(super) fn draw_card(usage: &mut Usage, run: &[u8; 16], counts: &SeedCounts, canvas: CanvasId, node: &Node, jobs: &mut [JobSpec]) -> Result<(), Error> {
+/// them to the step, and returns each job's. `before` has the keys that jobs, by index, are sent
+/// under again.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_card(
+    usage: &mut Usage,
+    run: &[u8; 16],
+    counts: &SeedCounts,
+    canvas: CanvasId,
+    node: &Node,
+    jobs: &mut [JobSpec],
+    before: &BTreeMap<usize, SentKey>,
+) -> Result<Vec<ParamValues>, Error> {
     let seeds = comfy_workflow::run_seeds(node)?;
     if seeds.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     // Held until the numbers are taken, so a run starting beside this one gets the next.
     let mut counts = counts.lock();
     let key = |seed: &RunSeed| (canvas, node.id, seed.name.clone());
-    let known: Vec<Option<Counted>> = seeds.iter().map(|seed| counts.get(&key(seed)).copied()).collect();
-    let mut sent = Vec::new();
-    for (index, job) in jobs.iter_mut().enumerate() {
-        let index = job_index(index)?;
-        let used = |(s, known): (&RunSeed, &Option<Counted>)| {
-            let sent = match s.mode {
-                SeedMode::Randomise => SentSeed { number: s.random(seed(run, node.id, index, &s.name, None).0), order: 0 },
-                _ => SentSeed {
-                    number: s.stepped(known.filter(|known| known.start == s.start).map(|known| known.sent.number), index),
-                    order: known.map_or(0, |known| known.sent.order).saturating_add(index).saturating_add(1),
-                },
+    let mut last: Vec<Option<Counted>> = seeds.iter().map(|seed| counts.get(&key(seed)).copied()).collect();
+    let mut drawn = Vec::with_capacity(jobs.len());
+    for (n, job) in jobs.iter_mut().enumerate() {
+        let index = job_index(n)?;
+        let again = before.get(&n).map(|sent| &sent.seeds);
+        let mut used = Vec::with_capacity(seeds.len());
+        for (s, last) in seeds.iter().zip(&mut last) {
+            let sent = match again.and_then(|seeds| s.sent_before(seeds)) {
+                Some(sent) => sent,
+                None if s.mode == SeedMode::Randomise => SentSeed { number: s.random(seed(run, node.id, index, &s.name, None).0), order: 0 },
+                None => {
+                    let next = s.next(*last);
+                    *last = Some(Counted { start: s.start, sent: next });
+                    next
+                }
             };
-            (s.clone(), sent)
-        };
-        let used: Vec<(RunSeed, SentSeed)> = seeds.iter().zip(&known).map(used).collect();
+            used.push((s.clone(), sent));
+        }
         let before = measure::job(job, None)?;
-        comfy_workflow::apply_seeds(job, &used)?;
-        usage.reserve(node.id, measure::job(job, None)?.saturating_sub(before))?;
-        sent = used;
+        let numbers = comfy_workflow::apply_seeds(job, &used)?;
+        usage.reserve(node.id, measure::add(measure::job(job, None)?.saturating_sub(before), measure::params(&numbers)?)?)?;
+        drawn.push(numbers);
     }
-    for (seed, last) in sent.into_iter().filter(|(seed, _)| seed.mode != SeedMode::Randomise) {
-        set(&mut counts, key(&seed), Counted { start: seed.start, sent: last });
+    for (seed, last) in seeds.iter().zip(last).filter(|(seed, _)| seed.mode != SeedMode::Randomise) {
+        if let Some(last) = last {
+            set(&mut counts, key(seed), last);
+        }
     }
-    Ok(())
+    Ok(drawn)
 }
 
 fn job_index(index: usize) -> Result<u64, Error> {

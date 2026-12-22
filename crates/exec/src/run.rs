@@ -17,9 +17,11 @@
 use crate::planner::{InputSource, MAX_LIST_ITEMS, MAX_PLAN_INPUT_BYTES, MAX_STEP_INPUT_BYTES, RunPlan, Step};
 use crate::scheduler::{self, JobId, Lane, Outcome, RetryPolicy, Start};
 use crate::staleness::{InputHasher, MAX_QUERY_BYTES};
-use nodecraft_graph::{Canvas, Change, Generation, Incomplete, JobInput, JobSettings, MAX_HISTORY, MAX_NODE_BYTES, Missing, MissingItem, Node, SentKey};
+use nodecraft_graph::{
+    Canvas, Change, Generation, Incomplete, JobInput, JobSettings, MAX_HISTORY, MAX_NODE_BYTES, MAX_SENT_SEEDS, Missing, MissingItem, Node, SentKey,
+};
 use nodecraft_nodes::{InputValue, JobSpec, PlanCtx, Registry};
-use nodecraft_types::{BillableUnits, CanvasId, Error, ErrorKind, GenerationId, NodeId, Value};
+use nodecraft_types::{BillableUnits, CanvasId, Error, ErrorKind, GenerationId, NodeId, ParamValues, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -159,6 +161,8 @@ struct JobState {
     /// The key it is sent under, when it is not the run's own: a job of an item a partial result
     /// lacks, sent again under the key it may have been billed under (#517).
     key: Option<String>,
+    /// The numbers the run chose for its seeds, kept with `billed_key`.
+    seeds: ParamValues,
 }
 
 /// One run of a plan. See the module docs.
@@ -807,6 +811,12 @@ impl Run {
             Ok(jobs) if self.jobs.len().saturating_add(jobs.len()) > MAX_RUN_JOBS => Err(format!("the run would have more than {MAX_RUN_JOBS} jobs")),
             other => other,
         };
+        // The jobs sent again under the key they may have been billed under. A key shared by two
+        // jobs would make them one charge: the second runs afresh.
+        let mut reused = self.steps.get(&node).map(|s| reused_keys(&s.step, &job_items)).unwrap_or_default();
+        let mut taken = BTreeSet::new();
+        reused.retain(|_, sent| !self.sent_again.contains(&sent.key) && taken.insert(sent.key.clone()));
+        let mut seeds = Vec::new();
         let jobs = jobs.and_then(|mut jobs| {
             let instance = self.canvas.nodes().get(&node).ok_or_else(|| "the step node is missing".to_owned())?;
             crate::generation_contract::validate_outputs(instance, &jobs).map_err(str::to_owned)?;
@@ -821,9 +831,10 @@ impl Run {
                     witness.normalize(node, &mut jobs, usage).map_err(|e| e.message)?;
                 }
                 for (n, job) in jobs.iter_mut().enumerate() {
-                    seed::draw(witness, usage, &self.id, node, n, job).map_err(|e| e.message)?;
+                    seeds.push(seed::draw(witness, usage, &self.id, node, n, job, reused.get(&n)).map_err(|e| e.message)?);
                 }
-                seed::draw_card(usage, &self.id, &self.counts, self.canvas_id, instance, &mut jobs).map_err(|e| e.message)?;
+                let counted = seed::draw_card(usage, &self.id, &self.counts, self.canvas_id, instance, &mut jobs, &reused).map_err(|e| e.message)?;
+                seeds.iter_mut().zip(counted).for_each(|(seeds, counted)| seeds.extend(counted));
             }
             Ok(jobs)
         });
@@ -843,13 +854,13 @@ impl Run {
         };
         let mut progress = Progress::default();
         let mut ids = Vec::with_capacity(jobs.len());
-        let reused = self.steps.get(&node).map(|s| reused_keys(&s.step, &job_items)).unwrap_or_default();
+        let mut seeds = seeds.into_iter();
         for (n, (work, lane)) in jobs.into_iter().zip(lanes).enumerate() {
             let id = JobId(self.next_job);
             let Some(next) = self.next_job.checked_add(1) else { return (self.fail(node, "the run ran out of job ids".into()), Vec::new()) };
             self.next_job = next;
-            // A key shared by two jobs would make them one charge: the second runs afresh.
-            let key = reused.get(&n).filter(|key| self.sent_again.insert((*key).clone())).cloned();
+            let key = reused.remove(&n).map(|sent| sent.key);
+            self.sent_again.extend(key.clone());
             self.jobs.insert(
                 id,
                 JobState {
@@ -863,6 +874,7 @@ impl Run {
                     execution_ms: None,
                     billed_key: None,
                     key,
+                    seeds: seeds.next().unwrap_or_default(),
                 },
             );
             progress.jobs.push(scheduler::JobSpec { id, deps: Vec::new(), lane, retry: self.retry, idempotency_key: self.key(id) });
@@ -1437,8 +1449,13 @@ impl Run {
         let mut position: BTreeMap<usize, u32> = BTreeMap::new();
         for (job, item) in jobs.iter().zip(job_items) {
             let at = position.entry(*item).or_insert(0);
-            if let Some(key) = self.jobs.get(job).and_then(|state| state.billed_key.clone()) {
-                keys.entry(*item).or_default().push(SentKey { job: *at, key });
+            if let Some(state) = self.jobs.get(job)
+                && let Some(key) = state.billed_key.clone()
+            {
+                // More than a file may hold: the key alone still keeps the job from being bought again.
+                let fits = state.seeds.len() <= MAX_SENT_SEEDS && state.seeds.keys().all(|name| name.len() <= 256);
+                let seeds = if fits { state.seeds.clone() } else { ParamValues::new() };
+                keys.entry(*item).or_default().push(SentKey { job: *at, key, seeds });
             }
             *at = at.saturating_add(1);
         }
@@ -1485,8 +1502,8 @@ fn release(held: &mut usize, state: &mut JobState) -> Vec<(String, Value)> {
 }
 
 /// For a step completing a partial result (#517): by index into its planned jobs, the key each
-/// job that may have been billed last time is sent under again.
-fn reused_keys(step: &Step, job_items: &[usize]) -> BTreeMap<usize, String> {
+/// job that may have been billed last time is sent under again, with its seeds.
+fn reused_keys(step: &Step, job_items: &[usize]) -> BTreeMap<usize, SentKey> {
     let Some(resume) = step.fanout.as_ref().and_then(|f| f.resume.as_ref()) else { return BTreeMap::new() };
     let mut reused = BTreeMap::new();
     let mut position: BTreeMap<usize, u32> = BTreeMap::new();
@@ -1494,7 +1511,7 @@ fn reused_keys(step: &Step, job_items: &[usize]) -> BTreeMap<usize, String> {
         let at = position.entry(*item).or_insert(0);
         let missing = u32::try_from(*item).ok().and_then(|item| resume.missing.iter().find(|m| m.item == item));
         if let Some(sent) = missing.and_then(|m| m.keys.iter().find(|k| k.job == *at)) {
-            reused.insert(n, sent.key.clone());
+            reused.insert(n, sent.clone());
         }
         *at = at.saturating_add(1);
     }

@@ -148,9 +148,20 @@ impl RunSeed {
         min.saturating_add(i128::try_from(offset).unwrap_or(0))
     }
 
-    /// The last number `results` say was sent, whichever order they were recorded in.
+    /// The last number `results` say was sent, whichever order they were recorded in; one sent for
+    /// an item they lack, whose job may have run, included.
     pub fn counted(&self, results: &[Generation]) -> Option<Counted> {
-        results.iter().flat_map(|result| &result.settings).filter_map(|job| self.read(&job.params)).max_by_key(|counted| counted.sent.order)
+        let made = results.iter().flat_map(|result| &result.settings).map(|job| &job.params);
+        let lost = results.iter().filter_map(|result| result.incomplete.as_ref()).flat_map(|incomplete| &incomplete.missing);
+        let lost = lost.flat_map(|item| &item.keys).map(|sent| &sent.seeds);
+        lost.chain(made).filter_map(|params| self.read(params)).max_by_key(|counted| counted.sent.order)
+    }
+
+    /// The number a job was sent with before, from the seeds [`apply`] returned for it; `None`
+    /// when they hold none this input takes.
+    pub fn sent_before(&self, seeds: &ParamValues) -> Option<SentSeed> {
+        let number = seeds.get(&self.name).and_then(whole).filter(|number| (self.min..=self.max).contains(number))?;
+        Some(SentSeed { number, order: self.read(seeds).map_or(0, |counted| counted.sent.order) })
     }
 
     /// The counted number recorded in `params`, if it was counted.
@@ -161,19 +172,17 @@ impl RunSeed {
         Some(Counted { start, sent: SentSeed { number: number(&self.name)?, order } })
     }
 
-    /// The seed of job `index` of a run that goes on from `last`, the last number sent, or begins
-    /// at the starting seed. Past the end of the input's range it starts over at the other end.
-    pub fn stepped(&self, last: Option<i128>, index: u64) -> i128 {
-        self.advance(last.map_or(self.start, |last| self.advance(last, 1)), index)
+    /// The number to send after `last`: the starting seed, when none was sent or it counted from
+    /// another. Past the end of the input's range it starts over at the other end.
+    pub fn next(&self, last: Option<Counted>) -> SentSeed {
+        let number = last.filter(|last| last.start == self.start).map_or(self.start, |last| self.advance(last.sent.number));
+        SentSeed { number, order: last.map_or(0, |last| last.sent.order).saturating_add(1) }
     }
 
-    fn advance(&self, from: i128, steps: u64) -> i128 {
-        if steps == 0 {
-            return from;
-        }
+    fn advance(&self, from: i128) -> i128 {
         let span = count(self.min, self.max);
         let from = u128::try_from(from.clamp(self.min, self.max.max(self.min)).saturating_sub(self.min)).unwrap_or(0);
-        let by = u128::from(steps).saturating_mul(u128::from(self.step)).checked_rem(span).unwrap_or(0);
+        let by = u128::from(self.step).checked_rem(span).unwrap_or(0);
         let moved = if self.mode == SeedMode::Decrement { from.saturating_add(span).saturating_sub(by) } else { from.saturating_add(by) };
         self.min.saturating_add(i128::try_from(moved.checked_rem(span).unwrap_or(0)).unwrap_or(0))
     }
@@ -247,11 +256,12 @@ pub fn run_seeds(node: &Node) -> Result<Vec<RunSeed>, Error> {
 
 /// Sends `used` (the seeds with the number each uses in this job) with `job`, and adds them to its
 /// parameters, which the result keeps: the seed used with the mode `fixed`, the settings that
-/// make the same result again.
-pub fn apply(job: &mut JobSpec, used: &[(RunSeed, SentSeed)]) -> Result<(), Error> {
-    let JobSpec::Generate { params, inputs, .. } = job else { return Ok(()) };
+/// make the same result again. Returns the numbers among them, by parameter.
+pub fn apply(job: &mut JobSpec, used: &[(RunSeed, SentSeed)]) -> Result<ParamValues, Error> {
+    let mut numbers = ParamValues::new();
+    let JobSpec::Generate { params, inputs, .. } = job else { return Ok(numbers) };
     if used.is_empty() {
-        return Ok(());
+        return Ok(numbers);
     }
     let values = inputs.iter_mut().find(|input| input.role == VALUES_ROLE).ok_or_else(|| invalid("a ComfyUI workflow card's job has no values"))?;
     let Value::Text(text) = &mut values.value else { return Err(invalid("a ComfyUI workflow card's values aren't text")) };
@@ -260,16 +270,17 @@ pub fn apply(job: &mut JobSpec, used: &[(RunSeed, SentSeed)]) -> Result<(), Erro
     for (seed, sent) in used {
         let value = seed.value(sent.number)?;
         map.insert(seed.target.clone(), to_json(&value)?);
-        params.insert(seed.name.clone(), value);
+        numbers.insert(seed.name.clone(), value);
         params.insert(seed.mode_name.clone(), Value::Text(FIXED.into()));
         if seed.mode != SeedMode::Randomise {
-            params.insert(seed.start_key.clone(), seed.value(seed.start)?);
-            params.insert(seed.order_key.clone(), Value::Unsigned(Unsigned(sent.order)));
+            numbers.insert(seed.start_key.clone(), seed.value(seed.start)?);
+            numbers.insert(seed.order_key.clone(), Value::Unsigned(Unsigned(sent.order)));
         }
     }
     *text = serde_json::to_string(&map).map_err(|_| Error::new(ErrorKind::Internal, "a ComfyUI workflow card's values could not be sent"))?;
     if text.len() > MAX_VALUES_BYTES {
         return Err(Error::new(ErrorKind::Overflow, "a ComfyUI workflow card's values are too large to send"));
     }
-    Ok(())
+    params.extend(numbers.clone());
+    Ok(numbers)
 }

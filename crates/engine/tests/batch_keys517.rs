@@ -24,7 +24,7 @@ use nodecraft_exec::{
 use nodecraft_graph::{Canvas, Change, Generation, Missing, Project};
 use nodecraft_nodes::generation::KIND;
 use nodecraft_providers::{BoxFuture, Completed, ErrorKind, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission};
-use nodecraft_types::{CanvasId, EdgeId, NodeId, ProjectId, Value};
+use nodecraft_types::{CanvasId, Contract, DefaultPolicy, EdgeId, NodeId, ParamControl, ParamOwner, ParamRule, ParamSpec, ProjectId, Unsigned, Value};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -53,6 +53,25 @@ inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true
 "#
     ))
     .unwrap()
+}
+
+/// [`catalog`], its painter drawing a random seed for each job.
+fn seeded_catalog() -> Catalog {
+    let mut model = catalog().models().next().unwrap().clone();
+    let control = ParamControl::Seed { max: None };
+    model.params.params.push(ParamSpec {
+        name: "seed".into(),
+        label: "Seed".into(),
+        description: None,
+        control,
+        required: false,
+        default: None,
+        visible_if: None,
+    });
+    let mut contract = Contract::from_schema(MODEL, ParamOwner::Model, model.params.clone());
+    contract.rules.push(ParamRule { default: Some(DefaultPolicy::RandomSeed), ..ParamRule::implied("seed") });
+    model.parameter_contract = Some(contract);
+    Catalog::from_models(vec![model]).unwrap()
 }
 
 /// Each task on its own thread; sleeps on a timer thread. Real concurrency, like the app's.
@@ -109,6 +128,8 @@ struct Keeper {
     jobs: Arc<Mutex<BTreeMap<String, Held>>>,
     /// Every key a submit was sent under, in order.
     sent: Arc<Mutex<Vec<String>>>,
+    /// The seed each submit was sent with, if any, in the same order.
+    seeds: Arc<Mutex<Vec<Option<u64>>>>,
     /// Says sending a job again under its key isn't safe, as providers that ignore keys do.
     ignores_keys: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -156,6 +177,7 @@ impl Provider for Keeper {
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
         let key = job.idempotency_key.clone();
         self.sent.lock().unwrap().push(key.clone());
+        self.seeds.lock().unwrap().push(job.params.get("seed").and_then(serde_json::Value::as_u64));
         let prompt = prompt_of(job);
         let known = self.jobs.lock().unwrap().get(&key).cloned();
         let answer = match known {
@@ -218,8 +240,12 @@ struct Fixture {
 
 /// A batch of two prompts into an image card: one job per prompt.
 fn fixture() -> Fixture {
+    fixture_of(catalog())
+}
+
+fn fixture_of(catalog: Catalog) -> Fixture {
     let keeper = Keeper::default();
-    let snapshot = GenerationCatalog::new(RunCatalog::new(catalog()).unwrap()).unwrap();
+    let snapshot = GenerationCatalog::new(RunCatalog::new(catalog).unwrap()).unwrap();
     let kinds = snapshot.registry().unwrap();
     let mut project = Project::new(ProjectId::from_bytes([74; 16]), "Batch keys").unwrap();
     Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
@@ -349,6 +375,30 @@ fn an_output_that_failed_here_is_followed_again_rather_than_bought_again() {
     assert_eq!(f.keeper.billed(), 2, "nothing new is billed");
     assert_eq!(f.keeper.sent().len(), 2, "the provider's handle is polled again, nothing is submitted");
     assert_eq!(charges_under(&f, key), 1);
+}
+
+/// The provider answers an old key with the result it made then, so the seed recorded with that
+/// result must be the one it was made with, whether the job is sent again or only polled again.
+#[test]
+fn a_job_sent_again_under_its_old_key_keeps_its_seed() {
+    for mode in [Mode::LoseReply, Mode::SpoilFirstPoll] {
+        let mut f = fixture_of(seeded_catalog());
+        f.keeper.set("an owl", mode);
+        run(&mut f);
+        let (_, keys) = missing_owl(&f);
+        let at = f.keeper.sent().iter().position(|key| *key == keys[0]).unwrap();
+        let first = f.keeper.seeds.lock().unwrap()[at].expect("a seed is drawn");
+
+        f.keeper.set("an owl", Mode::Answer);
+        run(&mut f);
+        assert_eq!(f.keeper.billed(), 2, "{mode:?}");
+        let generation = active(&f);
+        assert!(generation.incomplete.is_none());
+        let owl = generation.settings.iter().find(|job| job.item == Some(1)).unwrap();
+        assert_eq!(owl.params.get("seed"), Some(&Value::Unsigned(Unsigned(first))), "{mode:?}");
+        let seeds = f.keeper.seeds.lock().unwrap();
+        assert!(seeds.iter().skip(2).all(|seed| *seed == Some(first)), "{mode:?}: sent again as it was: {seeds:?}");
+    }
 }
 
 #[test]

@@ -9,7 +9,8 @@
   within its step ‖ name)`, reduced into `0..=max`. Run ids are random per run
   (`RunOptions::id`), so seeds differ per run (a reused id repeats them), while a retry of one
   job sends the same seed and stays idempotent, and no entropy source is needed in `exec`
-  (which must build for wasm).
+  (which must build for wasm). A batch item that a later run sends again under its old key keeps
+  the seed it had ([batch partial](2026-10-20-batch-partial.md), revised 2026-12-22).
 - **Recorded, not identity.** The drawn seed is in the result's job settings (#162), so the
   result can be repeated with a fixed seed. Identity keeps only the `random_seed` marker:
   drawing again never makes a node stale, and an opted-in cache reuses whatever seed its

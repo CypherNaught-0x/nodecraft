@@ -24,6 +24,7 @@ use nodecraft_nodes::comfy_workflow;
 use nodecraft_providers::{BoxFuture, Http, HttpRequest, HttpResponse, ProviderError, ReqwestHttp, comfyui::ComfyProvider};
 use nodecraft_types::{AssetRef, CanvasId, EdgeId, Integer, MediaMeta, NodeId, ProjectId, TechniqueId, Unsigned, Value};
 use serde_json::json;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -93,6 +94,8 @@ struct Fake {
     images: usize,
     /// A file whose download is refused as too large.
     oversized: Option<&'static str>,
+    /// The second prompt runs, but its history can't be read.
+    unreadable: AtomicBool,
     prompts: Mutex<Vec<serde_json::Value>>,
 }
 impl Http for Fake {
@@ -116,6 +119,7 @@ impl Http for Fake {
                 let id = p.trim_start_matches("/history/");
                 let prompts = self.prompts.lock().unwrap();
                 match prompts.iter().find(|sent| sent["prompt_id"] == id) {
+                    Some(_) if self.unreadable.load(Ordering::SeqCst) && prompts.get(1).is_some_and(|sent| sent["prompt_id"] == id) => b"{".to_vec(),
                     Some(sent) => {
                         let saver = sent["prompt"].as_object().unwrap().iter().find(|(_, n)| n["class_type"] == "SaveImage").unwrap().0;
                         let files: Vec<_> = (0..self.images).map(|n| json!({"filename": format!("r{n}.png"), "subfolder": "", "type": "output"})).collect();
@@ -263,8 +267,14 @@ impl Studio {
         self.session.dispatch("run.start", &start).unwrap();
     }
 
-    /// Waits for every run that was started.
+    /// Waits for every run that was started; none may fail.
     fn finish(&mut self) -> Vec<RunNotice> {
+        let notices = self.settle();
+        assert!(!notices.iter().any(|n| matches!(n, RunNotice::Failed { .. } | RunNotice::Refused { .. })), "{notices:?}");
+        notices
+    }
+
+    fn settle(&mut self) -> Vec<RunNotice> {
         let deadline = Instant::now() + Duration::from_secs(120);
         let mut notices = Vec::new();
         loop {
@@ -275,7 +285,6 @@ impl Studio {
             assert!(Instant::now() < deadline, "the run never finished: {notices:?}");
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert!(!notices.iter().any(|n| matches!(n, RunNotice::Failed { .. } | RunNotice::Refused { .. })), "{notices:?}");
         notices
     }
 
@@ -296,7 +305,7 @@ fn fake(images: usize, workflow: &str) -> (Studio, Arc<Fake>) {
 }
 
 fn faking(images: usize, oversized: Option<&'static str>, workflow: &str) -> (Studio, Arc<Fake>) {
-    let server = Arc::new(Fake { images, oversized, prompts: Mutex::default() });
+    let server = Arc::new(Fake { images, oversized, unreadable: AtomicBool::new(false), prompts: Mutex::default() });
     (studio("http://127.0.0.1:8188", server.clone(), workflow), server)
 }
 
@@ -411,6 +420,71 @@ fn a_counting_seed_never_sends_a_number_twice() {
     reopened.session.dispatch("history.select", &json!({"canvas": C, "id": CARD, "generation": first})).unwrap();
     reopened.run();
     assert_eq!(server.prompts.lock().unwrap()[0]["prompt"]["2"]["inputs"]["seed"], json!(16));
+    // Another starting number begins again there.
+    reopened.set_seed(5);
+    reopened.run();
+    assert_eq!(server.prompts.lock().unwrap()[1]["prompt"]["2"]["inputs"]["seed"], json!(5));
+}
+
+/// A batch item whose result couldn't be read is asked for again under its old key, and the server
+/// answers with the picture it already made: the seed recorded with it is the one that made it.
+#[test]
+fn a_batch_item_recovered_from_the_server_keeps_its_seed() {
+    const BATCH: NodeId = NodeId::from_bytes([0x51; 16]);
+    const NOISY_PHOTO: &str = r#"{
+      "1": {"class_type": "LoadImage", "inputs": {"image": "photo.png"}},
+      "2": {"class_type": "ImageAddNoise", "inputs": {"image": ["1", 0], "seed": 11, "strength": 0.5}},
+      "3": {"class_type": "SaveImage", "inputs": {"images": ["2", 0], "filename_prefix": "nc"}}}"#;
+    for mode in ["randomize", "increment"] {
+        let (mut studio, server) = fake(1, NOISY_PHOTO);
+        studio.set_mode(mode);
+        studio.photo(8, 4);
+        // Two photos, one after the other, through a batch in front of the card.
+        let photo = studio.session.document().canvases()[&C].nodes()[&PHOTO].clone();
+        let second = Node { id: NodeId::from_bytes([0x52; 16]), ..photo };
+        let config = nodecraft_nodes::router::config(nodecraft_types::Modality::Image);
+        let batch = studio.session.kinds().get(nodecraft_nodes::batch::ID).unwrap().instantiate_instance(BATCH, config, &Default::default()).unwrap();
+        let port = studio.card().inputs[0].name.clone();
+        let wires = [(0x53, PHOTO, "out", BATCH, "in", 0), (0x54, second.id, "out", BATCH, "in", 1), (0x55, BATCH, "item", CARD, port.as_str(), 0)];
+        for node in [&second, &batch] {
+            studio.session.dispatch("node.add", &json!({"canvas": C, "node": node})).unwrap();
+        }
+        studio.session.dispatch("edge.disconnect", &json!({"canvas": C, "id": EdgeId::from_bytes([0x34; 16])})).unwrap();
+        for (id, from, output, to, input, order) in wires {
+            let edge = Edge {
+                id: EdgeId::from_bytes([id; 16]),
+                from: Endpoint { node: from, port: output.into() },
+                to: Endpoint { node: to, port: input.into() },
+                order,
+            };
+            studio.session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+        }
+
+        server.unreadable.store(true, Ordering::SeqCst);
+        studio.start(CARD);
+        let notices = studio.settle();
+        assert!(notices.iter().any(|n| matches!(n, RunNotice::Failed { .. })), "{mode}: {notices:?}");
+        assert!(studio.card().history.last().unwrap().is_partial(), "{mode}");
+        server.unreadable.store(false, Ordering::SeqCst);
+        studio.start(CARD);
+        studio.finish();
+
+        let sent = |from: usize| -> std::collections::BTreeSet<u64> {
+            server.prompts.lock().unwrap()[from..].iter().map(|sent| sent["prompt"]["2"]["inputs"]["seed"].as_u64().unwrap()).collect()
+        };
+        assert_eq!(server.prompts.lock().unwrap().len(), 2, "{mode}: the server ran each photo once");
+        let name = studio.seed_names().0;
+        let whole = studio.card().history.last().unwrap();
+        assert!(!whole.is_partial(), "{mode}");
+        let number = |value: &Value| if let Value::Unsigned(Unsigned(n)) = value { *n } else { panic!("{value:?}") };
+        assert_eq!(whole.settings.iter().map(|job| number(&job.params[&name])).collect::<std::collections::BTreeSet<_>>(), sent(0), "{mode}");
+        if mode == "increment" {
+            assert_eq!(sent(0), [11, 12].into());
+            studio.start(CARD);
+            studio.finish();
+            assert_eq!(sent(2), [13, 14].into(), "the recovered item used up no number");
+        }
+    }
 }
 
 /// A card's own results aren't kept inside a technique, but its seed still counts on.

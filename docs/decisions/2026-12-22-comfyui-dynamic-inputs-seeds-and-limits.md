@@ -28,10 +28,12 @@ parameter holding ComfyUI's own words (`fixed`, `randomize`, `increment`, `decre
   no result. Each number is recorded with its place in the order they were sent
   (`<mode>_order`), and the one with the highest place is the last: overlapping runs may finish,
   and a completed batch may list its jobs, in another order. The numbers themselves don't tell,
-  since they wrap and can change direction. A failed run uses up its number. After a restart only saved results count, so a job
-  still being followed from before it isn't counted until its result is recorded, and a card inside
-  a Technique starts over: saving its count would put inner settings on the Technique's result,
-  which nothing else needs.
+  since they wrap and can change direction. A failed run uses up its number. A batch item sent
+  again under its old key takes its old number, which is
+  [kept with the key](2026-10-20-batch-partial.md), and no new one.
+- After a restart only saved results count, so a job still being followed from before it isn't
+  counted until its result is recorded, and a card inside a Technique starts over: saving its count
+  would put inner settings on the Technique's result, which nothing else needs.
 - Any whole-number input ComfyUI offers the modes for can have one, signed ones included
   (`PrimitiveInt`). A drawn number isn't negative, since it may be wired into a seed.
 - The mode is part of the card's identity and the drawn seed isn't, so drawing never makes a card

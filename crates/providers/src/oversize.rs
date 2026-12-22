@@ -103,10 +103,16 @@ mod tests {
 
         left.add_extra("late\u{7}.png");
         let notice = left.notice().unwrap();
-        assert!(notice.ends_with(". 1 file was one too many to fetch: late.png. One run fetches at most 512 files. They are still in the output folder"), "{notice}");
+        assert!(
+            notice.ends_with(". 1 file was one too many to fetch: late.png. One run fetches at most 512 files. They are still in the output folder"),
+            "{notice}"
+        );
         let mut many = LeftBehind::new(1, 2, "the output folder");
         many.add_extra("c.png");
         many.add_extra("d.png");
-        assert_eq!(many.notice().unwrap(), "2 files were too many to fetch: c.png, d.png. One run fetches at most 2 files. They are still in the output folder");
+        assert_eq!(
+            many.notice().unwrap(),
+            "2 files were too many to fetch: c.png, d.png. One run fetches at most 2 files. They are still in the output folder"
+        );
     }
 }

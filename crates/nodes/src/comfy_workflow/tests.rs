@@ -356,6 +356,13 @@ fn seed(node: &Node) -> RunSeed {
     run_seeds(node).unwrap().into_iter().next().expect("a changing seed")
 }
 
+/// The next `count` numbers a counting seed sends after `last`.
+fn sends(seed: &RunSeed, last: Option<i128>, count: usize) -> Vec<i128> {
+    let last = last.map(|number| Counted { start: seed.start, sent: SentSeed { number, order: 7 } });
+    let next = |last: &Option<Counted>| Some(Some(Counted { start: seed.start, sent: seed.next(*last) }));
+    std::iter::successors(Some(last), next).skip(1).take(count).filter_map(|counted| Some(counted?.sent.number)).collect()
+}
+
 #[test]
 fn an_input_of_a_dynamic_one_is_a_parameter_in_format_3() {
     let node = noisy("fixed");
@@ -404,11 +411,13 @@ fn drawn_and_counted_seeds_stay_in_the_inputs_range() {
     assert_eq!((random.random(100), random.random(101)), (100, 0));
     // From 98 up, past the largest, to the smallest; job by job of a batch.
     let up = seed(&noisy("increment"));
-    assert_eq!((0..5).map(|index| up.stepped(None, index)).collect::<Vec<_>>(), [98, 99, 100, 0, 1]);
-    assert_eq!(up.stepped(None, u64::MAX), up.stepped(None, u64::MAX % 101));
-    assert_eq!((up.stepped(Some(98), 0), up.stepped(Some(100), 1)), (99, 1));
+    assert_eq!(sends(&up, None, 5), [98, 99, 100, 0, 1]);
+    assert_eq!((sends(&up, Some(98), 1), sends(&up, Some(100), 2)), (vec![99], vec![0, 1]));
+    let before = |start| Some(Counted { start, sent: SentSeed { number: 50, order: 7 } });
+    assert_eq!(up.next(before(98)), SentSeed { number: 51, order: 8 });
+    assert_eq!(up.next(before(40)), SentSeed { number: 98, order: 8 }, "another starting seed begins again, after what was sent");
     let down = seed(&noisy_with(r#"["INT", {"min": 0, "max": 100}]"#, 1, "decrement"));
-    assert_eq!((0..4).map(|index| down.stepped(None, index)).collect::<Vec<_>>(), [1, 0, 100, 99]);
+    assert_eq!(sends(&down, None, 4), [1, 0, 100, 99]);
 }
 
 /// Some servers take no seed 0, which a seed control can't say.
@@ -416,8 +425,8 @@ fn drawn_and_counted_seeds_stay_in_the_inputs_range() {
 fn a_seeds_smallest_number_is_kept() {
     let spec = r#"["INT", {"min": 1, "max": 2000, "control_after_generate": true}]"#;
     let down = seed(&noisy_with(spec, 1, "decrement"));
-    assert_eq!((down.stepped(None, 0), down.stepped(Some(1), 0)), (1, 2000));
-    assert_eq!(seed(&noisy_with(spec, 2000, "increment")).stepped(None, 1), 1);
+    assert_eq!(sends(&down, None, 2), [1, 2000]);
+    assert_eq!(sends(&seed(&noisy_with(spec, 2000, "increment")), None, 2), [2000, 1]);
     let random = seed(&noisy_with(spec, 5, "randomize"));
     assert_eq!((random.random(0), random.random(1999), random.random(2000)), (1, 2000, 1));
 }
@@ -433,8 +442,8 @@ fn a_signed_number_changes_from_run_to_run_too() {
     for raw in [0, 1, u64::MAX / 2, u64::MAX] {
         assert!((0..=i128::from(i64::MAX)).contains(&random.random(raw)), "a seed takes no negative number");
     }
-    assert_eq!(seed(&node(-1, "increment")).stepped(None, 2), 1);
-    assert_eq!(seed(&node(i64::MAX, "increment")).stepped(None, 1), -i128::from(i64::MAX));
+    assert_eq!(sends(&seed(&node(-1, "increment")), None, 3), [-1, 0, 1]);
+    assert_eq!(sends(&seed(&node(i64::MAX, "increment")), None, 2), [i128::from(i64::MAX), -i128::from(i64::MAX)]);
     let card = node(-5, "decrement");
     let mut jobs = plan(&card, &[]).unwrap();
     apply_seeds(jobs.first_mut().unwrap(), &[(seed(&card), SentSeed { number: -6, order: 2 })]).unwrap();
@@ -471,6 +480,18 @@ fn counting_goes_on_from_the_last_counted_result() {
     let mut older = result(&[(98, 1)]);
     older.settings[0].params.remove("noise_seed_mode_order");
     assert_eq!(last(&[older]), Some((98, 98, 0)), "a number without its place is still read");
+    // An item whose job may have run counts, though the result has no settings for it.
+    let mut partial = result(&[(98, 1)]);
+    let mut item = nodecraft_graph::MissingItem::new(1, nodecraft_graph::Missing::Failed);
+    let seeds = result(&[(99, 2)]).settings.remove(0).params;
+    assert_eq!(up.sent_before(&seeds), Some(SentSeed { number: 99, order: 2 }));
+    item.keys.push(nodecraft_graph::SentKey { job: 0, key: "nodecraft:1".into(), seeds });
+    partial.incomplete = Some(nodecraft_graph::Incomplete { missing: vec![item] });
+    assert_eq!(last(&[partial]), Some((98, 99, 2)));
+    // Numbers kept in a file may be anything; one the input doesn't take isn't sent.
+    for bad in [Value::Unsigned(Unsigned(101)), Value::Integer(Integer(-1)), Value::Text("99".into())] {
+        assert_eq!(up.sent_before(&[("noise_seed".to_owned(), bad)].into()), None);
+    }
 }
 
 #[test]
