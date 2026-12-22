@@ -6,7 +6,7 @@
 //! Prices are each model's price per job for the node's parameters (those the model's schema
 //! knows, with its defaults for the rest): the same quote a run starts from. Prices in different
 //! currencies are never converted or compared as amounts.
-use crate::{Catalog, Mismatch, ModeSpec, ModelDescriptor, Wiring};
+use crate::{Catalog, Date, Mismatch, ModeSpec, ModelDescriptor, Wiring};
 use nodecraft_types::{Money, ParamValues};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -39,6 +39,8 @@ pub struct Request<'a> {
     /// The node's parameter values; each model is quoted with the ones its schema knows.
     /// `None`: model defaults.
     pub params: Option<&'a ParamValues>,
+    /// Models their provider has switched off by this day are refused. `None`: none are.
+    pub today: Option<Date>,
 }
 
 /// Why a model wasn't chosen.
@@ -48,6 +50,8 @@ pub enum Rejected {
     Inputs(Mismatch),
     /// The person can't use its provider.
     Provider,
+    /// Its provider has switched it off.
+    Retired { on: Date },
     /// One job costs more than the budget.
     OverBudget { price: Money, budget: Money },
     /// Its price is in another currency than the budget.
@@ -64,6 +68,7 @@ impl Rejected {
         match self {
             Self::Inputs(mismatch) => mismatch.message(),
             Self::Provider => "Its provider isn't set up".into(),
+            Self::Retired { on } => format!("Its provider switched it off on {on}"),
             Self::OverBudget { price, budget } => format!("Costs {price} per job, over the {budget} budget"),
             Self::Currency => "Priced in another currency than the budget".into(),
             Self::Unpriced => "Priced by usage, so it can't be checked against the budget".into(),
@@ -158,7 +163,7 @@ impl<'a> Selection<'a> {
         let progress = |why: &Rejected| -> (u8, u8) {
             match why {
                 Rejected::Inputs(mismatch) => (0, 3u8.saturating_sub(mismatch.severity())),
-                Rejected::Provider => (1, 0),
+                Rejected::Retired { .. } | Rejected::Provider => (1, 0),
                 Rejected::Invalid => (2, 0),
                 Rejected::Unpriced | Rejected::Currency | Rejected::OverBudget { .. } => (3, 0),
             }
@@ -219,6 +224,10 @@ impl Catalog {
                     continue;
                 }
             };
+            if let Some(retires) = model.retires.as_ref().filter(|_| request.today.is_some_and(|today| model.retired(today))) {
+                selection.rejected.push((model, Rejected::Retired { on: retires.on }));
+                continue;
+            }
             if request.providers.is_some_and(|available| !available.contains(&model.provider)) {
                 selection.rejected.push((model, Rejected::Provider));
                 continue;

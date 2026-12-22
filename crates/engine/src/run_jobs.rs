@@ -70,6 +70,8 @@ pub struct JobView {
     pub model: Option<String>,
     /// What the run admitted for it, when it is priced.
     pub estimate: Option<Money>,
+    /// [`Self::estimate`] is the most it can cost: the provider measures what it bills.
+    pub up_to: bool,
     pub state: JobState,
     /// A model job that started: it may have reached the provider, so it may be billed even if
     /// it is cancelled or fails. `false` proves nothing was sent.
@@ -643,6 +645,7 @@ mod tests {
             provider: Some("mock".into()),
             model: Some("m".into()),
             estimate: None,
+            up_to: false,
             state,
             sent: false,
             cancel_requested: false,

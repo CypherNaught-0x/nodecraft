@@ -191,6 +191,10 @@ pub fn models(id: &str, provider: &PluginProvider) -> Vec<ModelDescriptor> {
                 quality: 3,
                 style_family: None,
                 cards: true,
+                up_to: false,
+                price_source: None,
+                price_checked: None,
+                retires: None,
             };
             (is_id(&model.id) && model.validate().is_ok()).then_some(model)
         })

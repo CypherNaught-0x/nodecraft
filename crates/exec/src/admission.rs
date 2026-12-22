@@ -519,6 +519,8 @@ fn quote_selected(plan: &RunPlan, selected: &[Selection<'_>]) -> Result<Quote, E
             let input_tokens = document.map_or(0, |document| document.tokens(document_pages(step, document)));
             let input_count = model.input_fee_role().and_then(|role| reference_count(step, role));
             let price = model.quote_inputs_count(&s.source.params, source_ms, input_tokens, input_count).and_then(|price| match price {
+                // The most any text costs, until the text is known.
+                Some(_) if matches!(model.pricing, Pricing::ByTextLength { .. }) => Ok(characters::quote(model, step, &mut text_bytes)?.or(price)),
                 Some(_) => Ok(price),
                 None => characters::quote(model, step, &mut text_bytes),
             });

@@ -1,5 +1,6 @@
 //! Model descriptors: what a model makes, from which inputs, with which parameters, at what
 //! price. Catalog files are untrusted data and every descriptor is validated before use.
+use crate::date::Date;
 use crate::pricing::{Pricing, TokenRates, Unit};
 use nodecraft_types::{
     AudioDuration, AudioUse, Currency, DocumentUse, Error, ErrorKind, MAX_AUDIO_MS, Modality, Money, ParamControl, ParamSchema, ParamValues, ReadingUse,
@@ -90,6 +91,17 @@ pub struct ModelDescriptor {
     #[serde(default)]
     pub parameter_contract: Option<nodecraft_types::Contract>,
     pub pricing: Pricing,
+    /// The quote is the most a run can cost, not what it will cost: shown as "up to". Set where
+    /// the provider publishes a unit price but measures the units itself, or sells the same units
+    /// for less in some plans.
+    #[serde(default)]
+    pub up_to: bool,
+    /// The page the price (or the token rates) was read on.
+    #[serde(default)]
+    pub price_source: Option<String>,
+    /// The day somebody last compared the price with that page.
+    #[serde(default)]
+    pub price_checked: Option<Date>,
     /// What a run is charged once its reply reports the tokens it used (chat models); without
     /// it a run is charged its quote, or what the provider says it cost.
     #[serde(default)]
@@ -109,6 +121,22 @@ pub struct ModelDescriptor {
     /// admitted for that card, never offered on others.
     #[serde(default = "offered")]
     pub cards: bool,
+    /// The day the provider switches the model off, once it has announced one. From that day
+    /// (UTC) no card can choose or run it; its entry stays so saved projects open and say what
+    /// to switch to.
+    #[serde(default)]
+    pub retires: Option<Retirement>,
+}
+
+/// An announced end of a model.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Retirement {
+    /// The first day it no longer works.
+    pub on: Date,
+    /// The catalog id of the model to use instead.
+    #[serde(default)]
+    pub replacement: Option<String>,
 }
 
 fn offered() -> bool {
@@ -116,6 +144,16 @@ fn offered() -> bool {
 }
 
 impl ModelDescriptor {
+    /// Whether it carries an amount of money that can go out of date: a price or token rates.
+    pub fn priced(&self) -> bool {
+        self.usage.is_some() || !matches!(self.pricing, Pricing::Free | Pricing::ByUsage { .. })
+    }
+
+    /// Whether its provider has switched it off by `today`.
+    pub fn retired(&self, today: Date) -> bool {
+        self.retires.as_ref().is_some_and(|retires| retires.on <= today)
+    }
+
     /// A text mode's reading capabilities (#84) are explicit: a mode that reads video says how
     /// it samples frames, and each promise needs the inputs it is about.
     fn validate_reads(&self, mode: &ModeSpec) -> Result<(), Error> {
@@ -158,6 +196,11 @@ impl ModelDescriptor {
         }
         if !(1..=5).contains(&self.quality) {
             return Err(invalid(id, "quality is 1 to 5"));
+        }
+        if let Some(replacement) = self.retires.as_ref().and_then(|retires| retires.replacement.as_ref())
+            && (!is_id(replacement) || *replacement == self.id)
+        {
+            return Err(invalid(id, "`retires.replacement` is another model's id"));
         }
         if self.modes.is_empty() || self.modes.len() > MAX_MODES {
             return Err(invalid(id, &format!("a model has 1-{MAX_MODES} modes")));
@@ -261,7 +304,30 @@ impl ModelDescriptor {
             }
             self.validate_choice_prices(param, prices)?;
         }
-        if let Pricing::PerOutputMegapixel { width, height, first, additional } = &self.pricing {
+        match (&self.price_source, self.price_checked) {
+            (None, None) => {}
+            (Some(source), Some(_)) => {
+                if source.len() > MAX_TEXT || !source.starts_with("https://") || source.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    return Err(invalid(id, "`price_source` is the https address of the page the price was read on"));
+                }
+                if !self.priced() {
+                    return Err(invalid(id, "`price_source` and `price_checked` belong to a price, and this model has none"));
+                }
+            }
+            _ => return Err(invalid(id, "`price_source` and `price_checked` go together")),
+        }
+        if self.up_to && matches!(self.pricing, Pricing::Free | Pricing::ByUsage { .. }) {
+            return Err(invalid(id, "`up_to` marks a price as the most a run can cost, so it needs one"));
+        }
+        if let Pricing::ByTextLength { short_bytes, short, long } = &self.pricing {
+            if !self.up_to {
+                return Err(invalid(id, "pricing by text length is the most a run can cost, so it needs `up_to = true`"));
+            }
+            if *short_bytes == 0 || short.0.micros == 0 || short.0.currency != long.0.currency || short.0.micros > long.0.micros {
+                return Err(invalid(id, "a short text costs more than nothing and no more than a long one, in one currency"));
+            }
+        }
+        if let Pricing::PerOutputMegapixel { width, height, first, additional, images, .. } = &self.pricing {
             // Two distinct, always-shown unsigned settings with defaults, which every mode sends:
             // otherwise a quote would be refused, or count the wrong area.
             let usable = |name: &str| {
@@ -274,6 +340,12 @@ impl ModelDescriptor {
                     id,
                     "pricing by output megapixels reads its width and height from two unsigned settings with defaults, always shown and sent by every mode",
                 ));
+            }
+            if let Some(images) = images {
+                self.validate_count(Unit::Image, Some(images), None)?;
+                if !usable(images) || images == width || images == height {
+                    return Err(invalid(id, "pricing by output megapixels counts its images from an unsigned setting of their own"));
+                }
             }
             if first.0.micros == 0 || first.0.currency != additional.0.currency {
                 return Err(invalid(id, "the first megapixel's price is above zero, and both prices are in one currency"));
@@ -350,11 +422,19 @@ impl ModelDescriptor {
                 let positive = match &spec.control {
                     ParamControl::Unsigned { min, .. } => unit.usage_based() || min.is_some_and(|min| min.0 >= 1),
                     ParamControl::Integer { min, .. } => min.is_some_and(|min| min.0 >= if unit.usage_based() { 0 } else { 1 }),
+                    // A choice of whole numbers of at least 1: a clip's "5" or "10" seconds.
+                    ParamControl::Choice { options } => {
+                        !unit.usage_based() && !options.is_empty() && options.iter().all(|option| crate::pricing::choice_count(&option.value).is_some())
+                    }
+                    ParamControl::Slider { .. } if unit == Unit::SecondOf16Frames => false,
                     ParamControl::Slider { min, .. } => min.is_some_and(|min| if unit.usage_based() { min.get() >= 0.0 } else { min.get() > 0.0 }),
                     _ => false,
                 };
                 if !positive {
-                    return Err(invalid(id, &format!("pricing parameter `{count}` must be a number with a minimum of at least 1")));
+                    return Err(invalid(
+                        id,
+                        &format!("pricing parameter `{count}` must be a number with a minimum of at least 1, or a choice of such numbers"),
+                    ));
                 }
                 if spec.default.is_none() && default_count.is_none() && !unit.usage_based() {
                     return Err(invalid(id, &format!("pricing parameter `{count}` needs a default (or set `default_count`)")));
@@ -366,7 +446,7 @@ impl ModelDescriptor {
                 // A clip as long as its audio isn't as long as a seconds setting says, so a
                 // quote counted from one would be wrong; such a model is priced per call or by
                 // usage until a track's length can be counted (#608).
-                if unit == Unit::Second
+                if matches!(unit, Unit::Second | Unit::SecondOf16Frames)
                     && let Some(mode) = self.modes.iter().find(|mode| mode.audio.as_ref().is_some_and(|audio| audio.duration == AudioDuration::FollowsAudio))
                 {
                     return Err(invalid(id, &format!("mode `{}` follows its audio's length, so pricing can't count seconds from `{count}`", mode.id)));

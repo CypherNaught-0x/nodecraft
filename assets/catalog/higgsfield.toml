@@ -262,6 +262,8 @@ description = "Transfer motion from a source video to subjects in reference imag
 latency_s=300
 quality=4
 pricing={type="per_source_second",param="resolution",prices={"480p"="0.318 USD","720p"="0.681 USD","1080p"="1.632 USD"}}
+price_source="https://docs.higgsfield.ai/docs/models/genjutsu/motion-transfer"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="motion-transfer"
@@ -284,6 +286,8 @@ description = "Replace an object in a source video using reference images. Estim
 latency_s=300
 quality=4
 pricing={type="per_source_second",param="resolution",prices={"480p"="0.318 USD","720p"="0.681 USD","1080p"="1.632 USD"}}
+price_source="https://docs.higgsfield.ai/docs/models/genjutsu/object-swap"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="object-swap"
@@ -308,6 +312,8 @@ description = "Restyle a video using a preset while retaining its motion and sou
 latency_s=300
 quality=4
 pricing={type="per_source_second",param="resolution",prices={"480p"="0.318 USD","720p"="0.681 USD","1080p"="1.632 USD"}}
+price_source="https://docs.higgsfield.ai/docs/models/genjutsu/restyle"
+price_checked="2026-10-22"
 
 [[model.modes]]
 id="restyle"
@@ -362,6 +368,8 @@ latency_s=600
 quality=4
 style_family="soul-2"
 pricing={type="per_call",price="2.5 USD"}
+price_source="https://open.higgsfield.ai/models/soul-id/api-reference"
+price_checked="2026-10-22"
 
 [[model.modes]]
 id="images-to-soul-id"

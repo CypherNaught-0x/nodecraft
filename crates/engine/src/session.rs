@@ -218,7 +218,7 @@ pub struct Session {
     kinds: Arc<nodecraft_nodes::Registry>,
     /// The granted plugins' actions (#173); their kinds are in `kinds`.
     plugins: Arc<crate::plugin_runtime::PluginSnapshot>,
-    resources: Resources,
+    pub(crate) resources: Resources,
     services: Services,
     undo: History,
     redo: History,

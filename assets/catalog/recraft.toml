@@ -12,6 +12,8 @@ description="One PNG, JPEG or WebP from a text prompt, up to 10000 characters. O
 latency_s=30
 quality=3
 pricing={type="per_call",price="0.035 USD"}
+price_source="https://fal.ai/models/fal-ai/recraft/v4.1/text-to-image"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="text-to-image"
@@ -45,6 +47,8 @@ description="One original SVG from a text prompt, up to 10000 characters. Safe S
 latency_s=30
 quality=3
 pricing={type="per_call",price="0.08 USD"}
+price_source="https://fal.ai/models/fal-ai/recraft/v4.1/text-to-vector"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="text-to-image"

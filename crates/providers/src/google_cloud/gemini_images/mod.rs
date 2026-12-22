@@ -109,12 +109,11 @@ impl GoogleGeminiImages {
         if reply.status == 401 {
             self.tokens.forget();
         }
-        if let Some(context) = context
-            && response::refused(&reply)
-        {
+        let refused = response::refused(&reply);
+        if refused && let Some(context) = context {
             context.refused();
         }
-        response::parse(&reply, self.limits, project, &bearer)
+        response::parse(&reply, self.limits, project, &bearer).map_err(|error| crate::common::uncertain(error, refused))
     }
 }
 impl Provider for GoogleGeminiImages {

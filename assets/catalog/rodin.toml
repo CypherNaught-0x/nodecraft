@@ -14,6 +14,8 @@ description="Create a PBR GLB at Gen-2.5-High with Auto mesh. Prompt up to 1024 
 latency_s=120
 quality=3
 pricing={type="per_call",price="0.40 USD"}
+price_source="https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/text-to-3d"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="text-to-mesh"
@@ -34,6 +36,8 @@ description="Create a PBR GLB at Gen-2.5-High with Auto mesh. One to five ordere
 latency_s=120
 quality=3
 pricing={type="per_call",price="0.40 USD"}
+price_source="https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="image-to-mesh"
@@ -60,6 +64,8 @@ description="Create a Shaded GLB at Extreme-Low with Auto mesh. Prompt up to 102
 latency_s=60
 quality=3
 pricing={type="per_call",price="0.10 USD"}
+price_source="https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/text-to-3d/fast"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="text-to-mesh"
@@ -80,6 +86,8 @@ description="Create a Shaded GLB at Extreme-Low with Auto mesh. One to five orde
 latency_s=60
 quality=3
 pricing={type="per_call",price="0.10 USD"}
+price_source="https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/fast"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="image-to-mesh"

@@ -30,12 +30,8 @@ fn image(mime: &str, bytes: &[u8], l: Limits, total: &mut usize) -> Result<Value
     Ok(json!({"type": "image", "mime_type": mime, "data": base64::engine::general_purpose::STANDARD.encode(bytes)}))
 }
 fn choice(job: &ProviderJob, name: &str, allowed: &[&str]) -> Result<Option<String>, ProviderError> {
-    match job.params.get(name) {
-        None => Ok(None),
-        Some(value) => {
-            value.as_str().filter(|v| allowed.contains(v)).map(|v| Some(v.to_owned())).ok_or_else(|| invalid(format!("unknown Gemini video {name}")))
-        }
-    }
+    let chosen = crate::common::choice(job.params.get(name), allowed).map_err(|_| invalid(format!("unknown Gemini video {name}")))?;
+    Ok(chosen.map(str::to_owned))
 }
 pub(super) fn prepare(job: &ProviderJob, l: Limits) -> Result<Value, ProviderError> {
     if job.model != OMNI_FLASH {
