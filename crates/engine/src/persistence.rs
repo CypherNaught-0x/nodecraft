@@ -362,6 +362,10 @@ impl Persistence {
     pub(crate) fn baseline(&self) -> Option<&FileBaseline> {
         self.baseline.as_ref()
     }
+    /// The identity of the checkpoint the recovery journal continues from.
+    pub(crate) fn checkpoint(&self) -> Blake3 {
+        self.checkpoint
+    }
     /// How the last save, open or recovery that ran in this session ended (#367).
     pub(crate) fn last(&self) -> Option<crate::file_cmds::FileOutcome> {
         self.last.clone()

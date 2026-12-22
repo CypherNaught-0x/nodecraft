@@ -7,14 +7,15 @@
 //! - `<copy>.unreadable`: that this copy can't be replayed by this version of NodeCraft, so
 //!   launches don't try it again.
 //!
-//! Records are hints from an untrusted folder: read with a cap, and believed about a file only
-//! while its size and time still match.
+//! Records are hints from an untrusted folder: read with a cap, believed about a journal only when
+//! they name its checkpoint, and about a file only while its size and time still match.
 use crate::app::storage;
 use nodecraft_format::FileBaseline;
+use nodecraft_types::Blake3;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Generous for a path, a baseline and [`storage::MAX_KEPT`] copies.
 const MAX_RECORD_BYTES: u64 = 64 * 1024;
@@ -54,13 +55,74 @@ impl KeptCopy {
 /// What the work in a journal descends from.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::app) struct Origin {
-    /// The project file `baseline` describes: a record left by an interrupted write is never
-    /// taken for another file's.
+    /// The checkpoint of the journal this is about ([`Recovered::checkpoint`]). A write that failed
+    /// or was interrupted leaves the record of an earlier project beside the journal of this one;
+    /// nothing in it is believed then.
+    ///
+    /// [`Recovered::checkpoint`]: nodecraft_format::journal::Recovered::checkpoint
+    #[serde(default)]
+    pub checkpoint: Option<Blake3>,
+    /// The project file the session had open; none for an untitled project.
     pub file: Option<PathBuf>,
+    /// What that file held.
     pub baseline: Option<FileBaseline>,
     /// Kept copies this work was recovered from, all of which it holds.
     #[serde(default)]
     pub from: Vec<KeptCopy>,
+}
+impl Origin {
+    /// Whether this was recorded for the journal that replayed from `checkpoint`.
+    pub(super) fn is_of(&self, checkpoint: Option<Blake3>) -> bool {
+        checkpoint.is_some() && self.checkpoint == checkpoint
+    }
+}
+
+/// Keeps the records beside the live journal up to date. One that couldn't be written is tried
+/// again while it is still wanted: until it is written, a crash leaves the work untitled.
+#[derive(Default)]
+pub(in crate::app) struct Recording(Option<Attempt>);
+struct Attempt {
+    origin: Origin,
+    /// When to try again and how long that waited; none once written.
+    retry: Option<(Instant, Duration)>,
+}
+impl Recording {
+    const FIRST_RETRY: Duration = Duration::from_secs(1);
+    const LAST_RETRY: Duration = Duration::from_secs(60);
+
+    /// Records what the work in `journal` descends from, unless it already is; when it couldn't
+    /// be, how long until the next try.
+    pub(super) fn keep(
+        &mut self,
+        journal: &Path,
+        checkpoint: Option<Blake3>,
+        file: Option<&Path>,
+        baseline: Option<&FileBaseline>,
+        from: &[KeptCopy],
+        now: Instant,
+    ) -> Option<Duration> {
+        let same = self.0.as_ref().filter(|Attempt { origin, .. }| {
+            origin.checkpoint == checkpoint && origin.file.as_deref() == file && origin.baseline.as_ref() == baseline && origin.from == from
+        });
+        let wait = match same.map(|attempt| attempt.retry) {
+            Some(None) => return None,
+            Some(Some((at, waited))) => {
+                let left = at.saturating_duration_since(now);
+                if !left.is_zero() {
+                    return Some(left);
+                }
+                waited.saturating_mul(2).min(Self::LAST_RETRY)
+            }
+            None => Self::FIRST_RETRY,
+        };
+        let origin = Origin { checkpoint, file: file.map(Path::to_path_buf), baseline: baseline.cloned(), from: from.to_vec() };
+        let failed = record(journal, &origin).err();
+        if let Some(error) = &failed {
+            log::warn!("recovery: the open project file wasn't recorded; trying again: {error}");
+        }
+        self.0 = Some(Attempt { origin, retry: failed.as_ref().map(|_| (now.checked_add(wait).unwrap_or(now), wait)) });
+        failed.map(|_| wait)
+    }
 }
 
 fn beside(journal: &Path, extension: &str) -> PathBuf {
@@ -100,20 +162,39 @@ fn write<T: Serialize>(path: &Path, record: Option<&T>) -> std::io::Result<()> {
     std::fs::rename(&aside, path)
 }
 
-/// The record beside `journal`; an empty one when there is none or it can't be read.
-pub(super) fn recorded(journal: &Path) -> Origin {
-    let mut origin: Origin = read(&origin_file(journal)).unwrap_or_default();
+/// The record beside `journal`: none in a folder from before there were any, or for an untitled
+/// project, and an empty one, which is no journal's, when it can't be read.
+pub(super) fn recorded(journal: &Path) -> Option<Origin> {
+    let file = origin_file(journal);
+    if matches!(std::fs::symlink_metadata(&file), Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+        return None;
+    }
+    let mut origin: Origin = read(&file).unwrap_or_default();
     origin.from.truncate(storage::MAX_KEPT as usize);
-    origin
+    Some(origin)
 }
 pub(super) fn record(journal: &Path, origin: &Origin) -> std::io::Result<()> {
-    write(&origin_file(journal), (*origin != Origin::default()).then_some(origin))
+    let nothing = origin.file.is_none() && origin.from.is_empty();
+    write_records(journal, (!nothing).then_some(origin), origin.file.as_deref())
+}
+/// Writes both records so that whichever step fails, what is left can't vouch for the wrong file:
+/// `.origin` names its journal, and `.location`, which can't, is believed only without it, so it
+/// never outlives it and goes when a step fails.
+fn write_records(journal: &Path, origin: Option<&Origin>, location: Option<&Path>) -> std::io::Result<()> {
+    let file = origin_file(journal);
+    let written = match origin {
+        Some(_) => write(&file, origin).and_then(|()| storage::record_location(journal, location)),
+        None => storage::record_location(journal, location).and_then(|()| write::<Origin>(&file, None)),
+    };
+    if written.is_err() {
+        let _ = storage::record_location(journal, None);
+    }
+    written
 }
 /// Gives the copy `kept` the records of the journal it was made from, and none left there by an
 /// earlier use of the slot.
 pub(in crate::app) fn carry(journal: &Path, kept: &Path) {
-    let carried = storage::record_location(kept, storage::recorded_location(journal).as_deref())
-        .and_then(|()| record(kept, &recorded(journal)))
+    let carried = write_records(kept, recorded(journal).as_ref(), storage::recorded_location(journal).as_deref())
         .and_then(|()| write::<Unreadable>(&unreadable_file(kept), None));
     if let Err(error) = carried {
         // Without them the work is recovered untitled, which replaces nothing.
@@ -194,21 +275,53 @@ mod tests {
         let dir = Scratch::new("records");
         let (journal, kept) = (dir.0.join("session.journal"), dir.0.join("session.journal.unrecovered-1"));
         std::fs::write(&kept, b"work").unwrap();
-        let origin = Origin { file: Some(dir.0.join("a.ncraft")), baseline: None, from: vec![KeptCopy::of(&kept).unwrap()] };
+        let checkpoint = Some(Blake3::from_bytes([1; 32]));
+        let origin = Origin { checkpoint, file: Some(dir.0.join("a.ncraft")), baseline: None, from: vec![KeptCopy::of(&kept).unwrap()] };
         record(&journal, &origin).unwrap();
-        assert_eq!(recorded(&journal), origin);
+        assert_eq!(recorded(&journal).as_ref(), Some(&origin));
+        assert!(origin.is_of(checkpoint) && !origin.is_of(Some(Blake3::from_bytes([2; 32]))) && !origin.is_of(None));
         mark_unreadable(&kept);
         assert!(offerable(&journal).is_empty());
         carry(&journal, &kept);
-        assert_eq!(recorded(&kept), origin);
+        assert_eq!(recorded(&kept).as_ref(), Some(&origin));
         assert_eq!(offerable(&journal), std::slice::from_ref(&kept), "a slot used again isn't marked");
         record(&journal, &Origin::default()).unwrap();
         assert!(!origin_file(&journal).exists());
         carry(&journal, &kept);
-        assert_eq!(recorded(&kept), Origin::default(), "nothing stale stays");
+        assert_eq!(recorded(&kept), None, "nothing stale stays");
         for bad in [b"not json".to_vec(), vec![b' '; MAX_RECORD_BYTES as usize + 1]] {
             std::fs::write(origin_file(&journal), bad).unwrap();
-            assert_eq!(recorded(&journal), Origin::default());
+            assert_eq!(recorded(&journal), Some(Origin::default()));
+            assert!(!Origin::default().is_of(None), "no journal's");
+        }
+    }
+
+    /// A step that fails leaves nothing that vouches for the earlier project's file, and is tried
+    /// again, less and less often, until it works.
+    #[test]
+    fn a_failed_write_is_tried_again_and_leaves_no_file_behind() {
+        for blocked in [".origin.new", ".location.new"] {
+            let dir = Scratch::new(&format!("retry{blocked}"));
+            let journal = dir.0.join("session.journal");
+            let (a, b) = (dir.0.join("a.ncraft"), dir.0.join("b.ncraft"));
+            let (first, second) = (Some(Blake3::from_bytes([1; 32])), Some(Blake3::from_bytes([2; 32])));
+            let mut recording = Recording::default();
+            let start = Instant::now();
+            let at = |seconds| start + Duration::from_secs(seconds);
+            assert_eq!(recording.keep(&journal, first, Some(&a), None, &[], start), None);
+            std::fs::create_dir(beside(&journal, blocked)).unwrap();
+            let mut keep = |now| recording.keep(&journal, second, Some(&b), None, &[], now);
+            assert_eq!(keep(start), Some(Duration::from_secs(1)));
+            assert_eq!(storage::recorded_location(&journal), None, "not a's any more");
+            assert!(recorded(&journal).is_none_or(|origin| !origin.is_of(second) || origin.file.as_ref() == Some(&b)));
+            assert_eq!(keep(start), Some(Duration::from_secs(1)), "not on every frame");
+            assert_eq!(keep(at(1)), Some(Duration::from_secs(2)));
+            std::fs::remove_dir(beside(&journal, blocked)).unwrap();
+            assert_eq!(keep(at(2)), Some(Duration::from_secs(1)));
+            assert_eq!(keep(at(3)), None);
+            let origin = recorded(&journal).unwrap();
+            assert!(origin.is_of(second) && origin.file.as_ref() == Some(&b));
+            assert_eq!(storage::recorded_location(&journal), Some(b));
         }
     }
 

@@ -80,6 +80,9 @@ pub struct RecoveryOffer {
     earlier: bool,
     /// The file at `location`; none for a project never saved.
     saved: Option<SavedFile>,
+    /// The record of its file is another journal's (writing this one's failed), so which file the
+    /// work belongs to isn't known.
+    file_unknown: bool,
     /// Older copies whose work this one holds.
     from: Vec<origin::KeptCopy>,
     /// The live document over which this question was attached.
@@ -103,20 +106,24 @@ impl RecoveryOffer {
         cancel: &TransferCancel,
     ) -> Self {
         let unreadable = replayed.as_ref().is_err_and(unreadable);
+        let checkpoint = replayed.as_ref().ok().map(|recovered| recovered.checkpoint);
         let found = replayed.map_err(|error| error.message).map(|recovered| Found {
             title: recovered.snapshot.project.title().to_owned(),
             changes: recovered.applied,
             damaged: recovered.damage.is_some() || recovered.truncated_tail,
             snapshot: recovered.snapshot,
         });
-        let location = storage::recorded_location(&kept);
         let worked = super::when::written(&kept);
-        let origin::Origin { file, baseline, from } = origin::recorded(&kept);
-        let saved = location.as_ref().map(|location| {
-            let recorded = baseline.filter(|_| file.as_ref() == Some(location));
-            SavedFile::look(location, recorded, worked, earlier, cancel)
-        });
-        Self { kept, location, found, unreadable, worked, earlier, saved, from, offered_over: None }
+        let (origin, file_unknown) = match origin::recorded(&kept) {
+            Some(origin) if origin.is_of(checkpoint) => (origin, false),
+            // Another journal's: neither its file nor the copies it names are this work's.
+            Some(_) => (origin::Origin::default(), true),
+            // From before there were any: the location is all there is.
+            None => (origin::Origin { file: storage::recorded_location(&kept), ..Default::default() }, false),
+        };
+        let origin::Origin { file: location, baseline, from, .. } = origin;
+        let saved = location.as_ref().map(|location| SavedFile::look(location, baseline, worked, earlier, cancel));
+        Self { kept, location, found, unreadable, worked, earlier, saved, file_unknown, from, offered_over: None }
     }
 
     /// The question about an earlier copy that still replays (work recovered and never saved),
@@ -284,6 +291,9 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
                 ui.label(egui::RichText::new(format!("{file}: no longer where it was saved")).color(t.danger));
             }
         },
+        _ if offer.file_unknown => {
+            ui.label("Saved version: unknown, NodeCraft couldn't record which file this work belongs to");
+        }
         _ => {
             ui.label("Saved version: none, this project was never saved to a file");
         }
@@ -297,6 +307,7 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
         (Some(file), _) => {
             format!("Recover opens the unsaved work as {file}, unsaved. Start from last save opens {file} as last saved and discards the unsaved work.")
         }
+        (None, _) if offer.file_unknown => "Recover opens that work as an untitled, unsaved project. Discard these changes deletes them for good.".to_owned(),
         (None, _) => {
             "Recover opens that work as an untitled, unsaved project. Discard these changes deletes them for good: there is no saved version to go back to."
                 .to_owned()
@@ -478,7 +489,7 @@ impl NodeCraftApp {
         self.notice = self.notices.success(match (at_file, offer.location.is_some()) {
             (true, _) => format!("Recovered {title}. Save to keep it; until then a copy stays in the recovery folder."),
             (false, true) => format!(
-                "Recovered the unsaved work on {title} as an untitled project, so saving it can't replace the newer {title}. Until it's saved, a copy stays in the recovery folder."
+                "Recovered the unsaved work on {title} as an untitled project: {title} has changed since, and saving this work can't replace it. Until it's saved, a copy stays in the recovery folder."
             ),
             (false, false) => format!("Recovered {title} as an untitled project. Until it's saved, a copy stays in the recovery folder."),
         });
@@ -547,7 +558,7 @@ impl NodeCraftApp {
     /// Every frame: keeps the record of which file this session has open, what that file held, and
     /// which kept copies its work came from beside its journal (so a crash recovers to it), and
     /// once recovered work is saved, drops the copies it holds.
-    pub(super) fn track_recovery(&mut self) {
+    pub(super) fn track_recovery(&mut self, ctx: &egui::Context) {
         if self.recovery_journal.is_none() {
             return;
         }
@@ -564,23 +575,18 @@ impl NodeCraftApp {
                 self.notice = self.notices.warning(format!("The work was saved, but a recovery copy remains beside {name} in the recovery folder."));
             }
         }
-        let status = self.session.file_status();
-        let file = match status.location {
-            Some(StorageLocation::Path(path)) => Some(path),
+        let Some(journal) = &self.recovery_journal else { return };
+        let location = self.session.file_status().location;
+        let file = match &location {
+            // Records hold text; commands name no other files.
+            Some(StorageLocation::Path(path)) => Some(path.as_path()).filter(|path| path.to_str().is_some()),
             _ => None,
         };
-        let baseline = self.session.file_baseline();
         let from = self.recovered.as_ref().map(|recovered| recovered.from.as_slice()).unwrap_or_default();
-        if self.recorded_origin.as_ref().is_some_and(|recorded| recorded.file == file && recorded.baseline.as_ref() == baseline && recorded.from == from) {
-            return;
+        let (checkpoint, baseline) = (self.session.recovery_checkpoint(), self.session.file_baseline());
+        if let Some(wait) = self.recorded_origin.keep(journal, checkpoint, file, baseline, from, std::time::Instant::now()) {
+            ctx.request_repaint_after(wait);
         }
-        let origin = origin::Origin { file, baseline: baseline.cloned(), from: from.to_vec() };
-        if let Some(journal) = &self.recovery_journal
-            && let Err(error) = storage::record_location(journal, origin.file.as_deref()).and_then(|()| origin::record(journal, &origin))
-        {
-            log::warn!("recovery: the open project file wasn't recorded: {error}");
-        }
-        self.recorded_origin = Some(origin);
     }
 
     /// The document was replaced wholesale: show its first canvas, with nothing selected. (At

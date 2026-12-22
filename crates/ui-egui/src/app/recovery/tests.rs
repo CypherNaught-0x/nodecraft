@@ -584,6 +584,52 @@ fn failed_last_save_open_keeps_the_exact_selected_copy() {
     assert!(h.state().notice.as_ref().unwrap().contains("kept"));
 }
 
+/// When what this session has open can't be recorded beside its journal, the earlier project's
+/// record must not send this work to that project's file, nor give up that project's own copy.
+#[test]
+fn work_whose_file_was_not_recorded_never_goes_to_the_file_recorded_before() {
+    use nodecraft_graph::{Canvas, Change, Project};
+    use nodecraft_types::{CanvasId, ProjectId};
+    // Whether the other project is another file of the same project (a Save As copy) or not.
+    for same_id in [false, true] {
+        for (blocked, known) in [(&["origin", "location"][..], false), (&["origin"][..], false), (&["location"][..], true)] {
+            let dir = Scratch::new("unrecorded");
+            crash(&dir, true);
+            let a = std::fs::read(dir.project()).unwrap();
+            let id = if same_id { nodecraft_format::decode(&a).unwrap().project.id() } else { ProjectId::from_bytes([99; 16]) };
+            let mut other = Project::new(id, "Project B").unwrap();
+            Change::AddCanvas { canvas: Canvas::new(CanvasId::from_bytes([1; 16]), "Canvas B") }.apply(&mut other).unwrap();
+            let b = dir.0.join("b.ncraft");
+            std::fs::write(&b, nodecraft_format::encode(&Snapshot { project: other, assets: Default::default(), epoch: 0 }).unwrap()).unwrap();
+            // A's unsaved work is recovered, so the record names its copy as this work's ancestor.
+            let mut h = launch(&dir, None);
+            let a_copy = h.state().recovery.as_ref().unwrap().kept.clone();
+            let a_bytes = std::fs::read(&a_copy).unwrap();
+            h.get_by_label("Recover").click();
+            settle(&mut h);
+            for record in blocked {
+                std::fs::create_dir(dir.0.join(format!("session.journal.{record}.new"))).unwrap();
+            }
+            h.state_mut().session.dispatch("file.open", &json!({"location": b.to_str().unwrap(), "discard_dirty": true})).unwrap();
+            h.run();
+            add_node(&mut h);
+            drop(h); // B crashes.
+            let mut h = launch(&dir, None);
+            assert_eq!(h.query_by_label_contains("couldn't record which file").is_some(), !known, "{blocked:?}");
+            h.get_by_label("Recover").click();
+            settle(&mut h);
+            assert!(has_added(&h));
+            assert_eq!(status(&h).location, known.then(|| StorageLocation::Path(b.clone())), "{blocked:?}");
+            let saved = if known { b } else { dir.0.join("c.ncraft") };
+            h.state_mut().session.dispatch("file.save_as", &json!({"location": saved.to_str().unwrap()})).unwrap();
+            h.run();
+            assert_eq!(std::fs::read(dir.project()).unwrap(), a, "a.ncraft is untouched");
+            assert_eq!(std::fs::read(&a_copy).unwrap(), a_bytes, "and so is the only copy of its unsaved work");
+            assert_eq!(dir.kept_files(), 1);
+        }
+    }
+}
+
 #[test]
 fn pending_offer_never_overwrites_an_intervening_unsaved_recovery() {
     let dir = Scratch::new("pending-adoption-450");
@@ -1185,7 +1231,7 @@ fn work_made_from_an_older_version_of_its_file_is_recovered_untitled() {
     settle(&mut h);
     assert!(has_added(&h), "the work is back");
     assert_eq!(status(&h).location, None, "untitled, so Save asks where");
-    assert!(h.state().notice.as_deref().unwrap().contains("can't replace the newer a.ncraft"), "{:?}", h.state().notice);
+    assert!(h.state().notice.as_deref().unwrap().contains("a.ncraft has changed since, and saving this work can't replace it"), "{:?}", h.state().notice);
     h.state_mut().session.dispatch("file.save_as", &json!({"location": dir.0.join("mine.ncraft").to_str().unwrap()})).unwrap();
     h.run();
     assert_eq!(std::fs::read(dir.project()).unwrap(), newer);

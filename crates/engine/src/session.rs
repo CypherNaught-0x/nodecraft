@@ -770,6 +770,12 @@ impl Session {
     pub fn file_baseline(&self) -> Option<&nodecraft_format::FileBaseline> {
         self.persistence.as_ref().and_then(crate::persistence::Persistence::baseline)
     }
+    /// The checkpoint this session's recovery journal continues from
+    /// ([`nodecraft_format::journal::Recovered::checkpoint`]): a host's records beside the journal
+    /// name it, so they are never taken for another journal's. `None` without storage.
+    pub fn recovery_checkpoint(&self) -> Option<nodecraft_types::Blake3> {
+        self.persistence.as_ref().map(crate::persistence::Persistence::checkpoint)
+    }
     /// Host observation of this adopted document; not inferred from ids, paths or revisions.
     pub fn document_lineage(&self) -> DocumentLineage {
         self.file_lifecycle.current()
