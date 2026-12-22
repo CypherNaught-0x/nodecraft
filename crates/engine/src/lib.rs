@@ -91,6 +91,7 @@ pub mod plugin_text;
 pub mod plugin_try;
 pub mod private_cmds;
 pub mod provider_quotes;
+pub mod recipe;
 pub mod resolve_cmds;
 pub mod results_export;
 pub mod run_job_cmds;

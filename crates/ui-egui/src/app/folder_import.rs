@@ -331,7 +331,7 @@ impl NodeCraftApp {
                 self.selection.replace([imported.node].into_iter().collect());
                 let mut skipped = read.skipped;
                 skipped.extend(imported.skipped);
-                let left_out = nodecraft_engine::import::Imported { nodes: Vec::new(), skipped }.notice();
+                let left_out = nodecraft_engine::import::Imported { skipped, ..Default::default() }.notice();
                 let added = format!("Added {} files from {}.", imported.files, read.name);
                 self.notice = match left_out {
                     Some(left_out) => self.notices.warning(format!("{added} {left_out}")),

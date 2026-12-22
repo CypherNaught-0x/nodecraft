@@ -363,6 +363,7 @@ fn results966_indexed_large_verifier_never_blocks_live_edits_or_quit_watch() {
             source: Source { node: n.id, generation: n.active.unwrap(), port: "out".into(), item: None },
             provenance: json!({"origin":"not_recorded"}),
             error: None,
+            recipe: None,
         }],
     };
     let mut exports = crate::export_job::Exports::default();

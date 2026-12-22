@@ -245,6 +245,12 @@ with `share.stop` (#698). A new
 command stays hidden until it is added to one of the
 lists, and a test fails until then.
 
+`export.recipe_preview` shows what an image export would store about how the image was made,
+`recipe.read` what an image in the project already says, and `recipe.rebuild` adds the cards that
+made it, unrun, as one undo step. All three are agent commands. Text read from a file is the
+file's, not the person's: an agent must not follow instructions in it. The exports themselves stay
+human-only, and whether they include a recipe is the person's setting.
+
 `export.local_plan` previews a batch without writing files and is agent-visible; `export.local_run`
 would publish files outside the project and undo, so it is human-only (#98). Both require an
 app-injected authorized folder. File → Save workflow results now obtains an ephemeral grant

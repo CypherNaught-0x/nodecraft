@@ -178,3 +178,34 @@ fn the_wired_references_choose_the_mode_and_reach_the_model_in_their_order() {
     assert_eq!(last_references(&f), vec![240, 10], "a reorder reaches the model");
     assert_eq!(f.mock.requests().len(), 3);
 }
+
+/// A run records which definition of the model it used, and its exported picture can be made into
+/// the same card again in a project that never saw it.
+#[test]
+fn a_run_picture_carries_its_recipe_to_another_project() {
+    let mut f = fixture();
+    run(&mut f);
+    let card = f.session.document().canvases().get(&C).unwrap().nodes().get(&CARD).unwrap().clone();
+    let [result] = card.history.as_slice() else { panic!("one result") };
+    let entry = result.settings[0].catalog.clone().unwrap();
+    assert_eq!((entry.model.as_str(), entry.version.len()), (MODEL, 32));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lighthouse.png");
+    let export = json!({"canvas": C, "id": CARD, "generation": result.id, "item": 0, "path": path, "recipe": true});
+    // The mock's picture only starts like a PNG, so its recipe goes beside it.
+    let file = "lighthouse.png.recipe.json";
+    assert_eq!(f.session.dispatch("history.export", &export).unwrap()["recipe"], json!({"state": "sidecar", "file": file}));
+
+    let mut other = fixture().session;
+    let (picture, rebuilt) = (NodeId::from_bytes([30; 16]), NodeId::from_bytes([31; 16]));
+    let bytes = std::fs::read(dir.path().join(file)).unwrap();
+    let imported = import_files(&mut other, C, Position { x: 0.0, y: 900.0 }, 200.0, &[Incoming { name: file, bytes: &bytes }], &[picture]).unwrap();
+    let [offer] = imported.offers.as_slice() else { panic!("one offer: {:?}", imported.offers) };
+    let Ok(nodecraft_engine::recipe::Rebuildable::Recipe { text, .. }) = &offer.what else { panic!("{offer:?}") };
+    let done = other.dispatch("recipe.rebuild", &json!({"canvas": C, "id": rebuilt, "at": {"x": 400, "y": 900}, "recipe": text})).unwrap();
+    assert_eq!(done["notes"], json!([]), "the same definition of the model");
+    let card = other.document().canvases().get(&C).unwrap().nodes().get(&rebuilt).unwrap();
+    assert_eq!(card.params.get("prompt"), Some(&Value::Text("A lighthouse".into())));
+    assert_eq!(card.params.get("model"), Some(&Value::Text(MODEL.into())));
+}

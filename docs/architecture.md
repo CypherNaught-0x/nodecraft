@@ -327,6 +327,11 @@ One entry failing reports that entry and lets the others run. Unlike `Effect::Ex
 the batch does not bypass a pending file operation: it settles a pending save first and refuses to
 run while a project open is in flight. Both write stored bytes unchanged: conversion and
 vectorisation return Unsupported rather than approximating, and a text result is refused.
+With `recipe: true` they, `export.results_*` and `export.node_*` also store how an image was made:
+one text chunk more in a PNG, or a `.recipe.json` file beside another image. `recipe` in the engine
+builds it from the recorded settings through a list of allowed fields, reads it back from dropped
+files, and rebuilds the cards (`recipe.rebuild`); see the
+[recipe decision](decisions/2026-12-22-recipes-in-images.md).
 Consecutive effective moves coalesce across redundant pointer samples and non-document effects.
 Selection deletion belongs to the canvas selection command; single-node removal has no Delete
 binding. Frontends can map redo's Ctrl+Y alternate in addition to its primary shortcut.

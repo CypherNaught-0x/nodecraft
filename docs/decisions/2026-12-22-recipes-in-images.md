@@ -1,0 +1,62 @@
+## 2026-12-22 · Exported images can carry their recipe
+
+An exported image can hold how it was made, and a dropped one can be made into cards again.
+
+**A model's catalog version is recorded first.** Each provider job in `Generation.settings` now
+keeps the catalog's id for its model and a version, so a model that changed behind the same id can
+be told apart (this completes the [settings record](2026-10-20-generation-settings.md)). The
+version is the first 128 bits of a BLAKE3 digest over the definition as the generation card uses
+it: provider, remote name, parameters, modes and style family. Equal definitions have equal
+versions on every machine, and nobody has to remember to raise a number. It also changes when
+NodeCraft starts describing models in more detail, so a different version means "check the
+settings", never "this can't work".
+
+**The person turns it on.** "Include recipe" is an app setting (`[export] include_recipe` in
+`config.toml`), off until someone turns it on and remembered from then on. It is not a card
+parameter, because a shared project would then turn it on for someone else, and it has no command:
+an agent can't turn it on. Export commands take `recipe: true` per call and default to false. The
+frontend passes the setting.
+
+**Only listed fields can get in.** `recipe::build` names every field it stores, and takes nothing
+else from the recorded settings:
+
+- the app version, and per model call the card kind, the provider id, the catalog id and version,
+  and the provider's name for the model as the catalog spells it (a recorded name is never copied:
+  it can hold an account number);
+- the model's own settings that are numbers, switches, colours or one of the choices the catalog
+  lists. A choice fetched from an account (a voice, a style, an identity) isn't listed, so it stays
+  out. Of the free-text settings only a checkpoint's name and voice instructions are stored;
+- text inputs, with web addresses, file paths, email addresses and things that look like keys
+  replaced by `[removed]`: a prompt is the one free text a recipe needs, and people paste into it;
+- media inputs by content hash and type, never by name.
+
+Which account or server ran the job, what it billed, how long it took, card and project titles and
+imported ComfyUI workflows are left out. The preview (`export.recipe_preview`) shows exactly the
+bytes that are stored, and says what was left out.
+
+**Where it goes.** In a PNG it is one uncompressed `iTXt` chunk, keyword `NodeCraft recipe`,
+straight after the header: the first one a reader meets, and the image data and every other chunk
+stay byte for byte. Another image format gets `<file name>.recipe.json` beside it, holding the same
+text. That file only ever replaces another NodeCraft recipe, never anything else, and never through
+a link. Only images carry one. The text is JSON, at most 64 KiB and 16 model calls, with
+`"nodecraft_recipe": 1` as its version; a reader ignores fields it doesn't know and refuses a later
+version. An image is always exported, whatever happens to its recipe, and the result says what did:
+`embedded`, `sidecar`, `not_recorded` or `not_saved`.
+
+ComfyUI writes its own workflow into the PNGs it saves. An export copies stored bytes, so that text
+is still in the file whether or not the recipe is included, as before.
+
+**Reading is hostile input.** Only chunks before the image data are looked at: 256 at most,
+lengths and checksums checked, with one size cap over all of them that holds for inflated text too,
+so a small compressed bomb stops at the cap. JSON is depth-limited, and counts and names are
+checked. Rebuilding goes through the same doors as working by hand: the model must be in this
+catalog, each setting must pass the model's contract, and an input is wired only when the project
+already has that file. What can't be restored is said. A ComfyUI workflow becomes the card
+`comfy.workflow.import` makes, checked against the server's nodes. Nothing is fetched and nothing
+runs, so nothing is spent until the person runs the cards.
+
+**The picture lands first.** A dropped PNG is still added as a picture, and "Rebuild as cards" is
+an offer beside it, because most people who drop a picture want the picture.
+
+A signed provenance record (C2PA) is a different promise (who made it, provably) and isn't part of
+this.

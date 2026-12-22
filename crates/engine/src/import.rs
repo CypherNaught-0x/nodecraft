@@ -23,6 +23,9 @@ pub const MAX_PROJECT_MEDIA_BYTES: usize = MAX_TOTAL_ASSET_BYTES;
 /// strings share a 1 MiB budget; this leaves room for the ids, kinds and media types beside it.
 pub const MAX_DROP_TEXT_BYTES: usize = 960 * 1024;
 
+/// Most files of one drop whose recipe or workflow is kept to offer rebuilding it.
+pub const MAX_OFFERS: usize = 8;
+
 /// One file to add: a name for messages (never trusted for its type) and its bytes.
 pub struct Incoming<'a> {
     pub name: &'a str,
@@ -64,6 +67,8 @@ fn enrich_movie(hash: nodecraft_types::Blake3, mime: &Mime, meta: &mut MediaMeta
 pub struct Imported {
     pub nodes: Vec<NodeId>,
     pub skipped: Vec<(String, String)>,
+    /// What the files said about how they were made, for the first [`MAX_OFFERS`] that did.
+    pub offers: Vec<crate::recipe::Offer>,
 }
 
 impl Imported {

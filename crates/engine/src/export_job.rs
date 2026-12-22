@@ -27,6 +27,9 @@ pub enum ExportPhase {
 pub enum ExportResult {
     Exported {
         bytes: u64,
+        /// What became of the recipe, when one was asked for and the file is an image.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        recipe: Option<nodecraft_format::export::RecipeOutcome>,
     },
     Results {
         report: crate::results_export::Report,
@@ -104,7 +107,7 @@ impl Control {
         state.archive = Some(progress);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    fn finish(&self, outcome: Result<u64, Error>) {
+    fn finish(&self, outcome: Result<crate::export::Saved, Error>) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         // An accepted cancel can race with a filesystem error that does not inspect the
         // token. Serialize its terminal result with cancellation and the finishing boundary.
@@ -112,7 +115,7 @@ impl Control {
             ExportResult::Cancelled
         } else {
             match outcome {
-                Ok(bytes) => ExportResult::Exported { bytes },
+                Ok(saved) => ExportResult::Exported { bytes: saved.bytes, recipe: saved.recipe },
                 Err(error) if TransferCancel::is_cancellation(&error) => ExportResult::Cancelled,
                 Err(error) => {
                     let name_taken = crate::export::name_conflict(&error);
@@ -210,7 +213,7 @@ impl Completion {
         self.control.finish_batch(result);
         self.finished = true;
     }
-    fn finish(&mut self, result: Result<u64, Error>) {
+    fn finish(&mut self, result: Result<crate::export::Saved, Error>) {
         self.lease = None;
         self.control.finish(result);
         self.finished = true;
