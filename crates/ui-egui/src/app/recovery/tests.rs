@@ -1505,6 +1505,32 @@ fn enter_recovers_and_escape_answers_nothing() {
     assert!(has_added(&h));
 }
 
+/// Asked in the first frame, before the bar and the map are drawn for the first time, the question
+/// still lies over both.
+#[test]
+fn the_question_lies_over_everything_from_the_start() {
+    for size in [egui::Vec2::new(1000.0, 700.0), egui::Vec2::new(640.0, 400.0)] {
+        let dir = Scratch::new("on-top");
+        crash(&dir, true);
+        let (session, canvas, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: dir.journal(), locks: None, open: None }).unwrap();
+        let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
+        app.attach_recovery(dir.journal(), kept);
+        let mut h = Harness::builder().with_size(size).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        h.run_steps(2);
+        let id = egui::Id::new("nodecraft.recovery");
+        let question = egui::LayerId::new(egui::Order::Foreground, id);
+        let top = h.ctx.memory(|m| m.layer_ids().filter(|layer| layer.order == egui::Order::Foreground).last());
+        assert_eq!(top, Some(question), "{size:?}");
+        let rect = egui::AreaState::load(&h.ctx, id).unwrap().rect().shrink(2.0);
+        for x in 0..=20 {
+            for y in 0..=20 {
+                let pos = rect.lerp_inside(egui::vec2(x as f32 / 20.0, y as f32 / 20.0));
+                assert_eq!(h.ctx.layer_id_at(pos), Some(question), "{size:?} at {pos:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn an_unreadable_copy_can_be_shown_and_deleted() {
     let dir = Scratch::new("delete-unreadable");

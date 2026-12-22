@@ -244,7 +244,7 @@ impl NodeCraftApp {
                 .order(egui::Order::Foreground)
                 .anchor(egui::Align2::LEFT_BOTTOM, Vec2::new(t.card_padding, -t.card_padding))
                 .show(ui.ctx(), |ui| {
-                    crate::theme::panel_frame(t).show(ui, |ui| {
+                    crate::theme::bar_frame(t).show(ui, |ui| {
                         ui.set_max_width((2.0 * t.card_width).min(viewport.width().max(0.0)));
                         shown = self.notices.show(ui, t);
                         // The hidden-draft reminder is a standing state, not a message: it shows

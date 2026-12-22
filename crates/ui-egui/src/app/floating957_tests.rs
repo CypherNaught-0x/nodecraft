@@ -233,3 +233,40 @@ fn a_first_opening_steps_below_a_moved_panels_header() {
         .unwrap();
     assert_eq!(on_top(&h, close.center()), Some(crate::floating::layer(budgets())), "{close:?} of {b:?} under {k:?}");
 }
+
+/// The bar and the map lie over panels, but their wide shadows don't: a panel's header keeps its
+/// own colour right below the bar.
+#[test]
+fn the_wide_shadows_of_the_bar_and_the_map_lie_below_panels() {
+    let mut h = harness(1000.0, 700.0);
+    open(&mut h, "Budgets");
+    let t = *h.state().theme.tokens();
+    let bar = h.state().topbar_rect();
+    let map = crate::navigation::layout(h.state().viewport, true, &t).overlay;
+    let mut shapes = Vec::new();
+    let mut left: Vec<_> = h.output().shapes.iter().rev().map(|clipped| clipped.shape.clone()).collect();
+    while let Some(shape) = left.pop() {
+        match shape {
+            egui::Shape::Rect(shape) => shapes.push(shape),
+            egui::Shape::Vec(inner) => left.extend(inner.into_iter().rev()),
+            _ => {}
+        }
+    }
+    let panel = rect(&h, budgets());
+    let filled = |rect: Rect| {
+        let same = |shape: &egui::epaint::RectShape| shape.fill == t.panel_fill && (shape.rect.center() - rect.center()).length() < 1.5 && shape.rect.width() > rect.width() - 4.0;
+        shapes.iter().position(same).unwrap()
+    };
+    let body = filled(panel);
+    let [_, wide] = t.shadow_float;
+    for surface in [bar, map] {
+        let cast = surface.translate(Vec2::new(0.0, f32::from(wide.offset[1])));
+        let at = |wide_only: bool| {
+            shapes.iter().rposition(|shape| {
+                shape.blur_width > 0.0 && (shape.blur_width > 6.0) == wide_only && (shape.rect.center() - cast.center()).length() < 16.0 && (shape.rect.width() - cast.width()).abs() < 2.0
+            })
+        };
+        assert!(at(true).unwrap() < body, "{surface:?}: the wide shadow is under the panel");
+        assert!(at(false).unwrap() > body && filled(surface) > body, "{surface:?} itself is over it");
+    }
+}

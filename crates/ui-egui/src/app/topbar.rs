@@ -463,6 +463,8 @@ impl NodeCraftApp {
         let mut file_rect = None;
         let mut disabled = Vec::new();
         let mut more_rect = None;
+        // Its place in the canvas's layer, below the bar and every panel.
+        let lift = ui.painter().add(egui::Shape::Noop);
         let toolbar = egui::Area::new(egui::Id::new("comments_toolbar"))
             .order(egui::Order::Foreground)
             .movable(false)
@@ -474,7 +476,7 @@ impl NodeCraftApp {
                 ui.spacing_mut().button_padding = Vec2::new(t.navigation_gap, t.control_vertical_padding);
                 ui.visuals_mut().selection.bg_fill = t.selection_fill;
                 ui.visuals_mut().selection.stroke = egui::Stroke::new(t.handle_stroke, t.selection_text);
-                crate::theme::panel_frame(t).inner_margin(t.navigation_gap).show(ui, |ui| {
+                crate::theme::bar_frame(t).inner_margin(t.navigation_gap).show(ui, |ui| {
                     // With only More and the tail left the row stays compact at the right.
                     let full = shown.iter().zip(&groups).any(|(show, group)| *show && *group != TAIL);
                     if full {
@@ -538,6 +540,7 @@ impl NodeCraftApp {
                     });
                 });
             });
+        ui.painter().set(lift, crate::theme::wide_shadow(toolbar.response.rect, t));
         self.topbar.rect = Some(toolbar.response.rect);
         self.topbar.more = more_rect;
         self.topbar.file = file_rect.or(more_rect);

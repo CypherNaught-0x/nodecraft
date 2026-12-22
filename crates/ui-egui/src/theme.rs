@@ -918,12 +918,46 @@ pub fn panel_frame(t: &Tokens) -> egui::Frame {
         .shadow(wide)
 }
 
+/// [`panel_frame`] for one row of controls, with the tight shadow: the wide one is broader than
+/// such a bar is high. A bar that lies over panels paints that one with [`lift`].
+pub fn bar_frame(t: &Tokens) -> egui::Frame {
+    let [near, _] = t.shadow_float;
+    panel_frame(t).shadow(near)
+}
+
 /// [`panel_frame`] painted at `rect`, for a surface that lays out its own content. The shadow
 /// reaches outside `rect`, so the painter's clip has to allow it.
 pub fn paint_panel(painter: &egui::Painter, rect: egui::Rect, t: &Tokens) {
+    painter.add(wide_shadow(rect, t));
+    paint_bar(painter, rect, t);
+}
+
+/// [`bar_frame`] painted at `rect`.
+pub fn paint_bar(painter: &egui::Painter, rect: egui::Rect, t: &Tokens) {
     let corners = CornerRadius::same(t.panel_radius);
-    painter.extend(t.shadow_float.map(|shadow| egui::Shape::from(shadow.as_shape(rect, corners))));
+    let [near, _] = t.shadow_float;
+    painter.add(near.as_shape(rect, corners));
     painter.rect(rect, corners, t.panel_fill, Stroke::new(t.stroke_hairline, t.panel_stroke), egui::StrokeKind::Inside);
+}
+
+/// The wide shadow of a bar or map that lies over panels, painted on the canvas rather than in the
+/// bar's own layer: it lifts the bar off the canvas and never darkens a panel beside it.
+pub fn lift(canvas: &egui::Painter, rect: egui::Rect, t: &Tokens) {
+    canvas.add(wide_shadow(rect, t));
+}
+
+/// The wide float shadow of `rect`. egui rounds a shadow's corners by half its blur more than the
+/// surface's, and draws a cross of lines through one whose corners then don't fit its height, so
+/// the blur is no more than fits, and a surface too low for half of it has none.
+pub fn wide_shadow(rect: egui::Rect, t: &Tokens) -> egui::Shape {
+    let [_, wide] = t.shadow_float;
+    let room = rect.width().min(rect.height()) - 2.0 * f32::from(t.panel_radius);
+    if !(room.is_finite() && room >= f32::from(wide.blur) / 2.0) {
+        return egui::Shape::Noop;
+    }
+    // A float cast to an integer keeps to its range.
+    let blur = wide.blur.min(room as u8);
+    Shadow { blur, ..wide }.as_shape(rect, CornerRadius::same(t.panel_radius)).into()
 }
 
 /// A group inside a panel or window (#1124): set off by a hairline, lying on the panel rather than
@@ -1196,6 +1230,28 @@ mod tests {
         assert_eq!(frame.inner_margin, egui::Margin::same(16));
         assert_eq!(frame.shadow, t.shadow_float[1], "it floats");
         assert_eq!(group_frame(t).shadow, Shadow::NONE, "a group inside a panel lies on it");
+        assert_eq!(bar_frame(t), frame.shadow(t.shadow_float[0]), "a bar has the tight one");
+    }
+
+    /// A shadow's corners, half its blur rounder than the surface's, fit the surface at any height.
+    #[test]
+    fn a_wide_shadow_is_never_broader_than_its_surface_allows() {
+        for t in [&DARK, &LIGHT] {
+            let mut last = 0.0;
+            for height in (10..=200).map(|height| height as f32) {
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, height));
+                let egui::Shape::Rect(shadow) = wide_shadow(rect, t) else {
+                    assert!(last == 0.0 && height < 48.0, "only a low surface goes without: {height}");
+                    continue;
+                };
+                assert!(f32::from(shadow.corner_radius.nw) + shadow.blur_width / 2.0 <= height / 2.0, "{height}: {}", shadow.blur_width);
+                assert!(shadow.blur_width >= last, "it only grows with the surface");
+                last = shadow.blur_width;
+            }
+            assert_eq!(last, 40.0, "a panel has all of it");
+            assert_eq!(wide_shadow(egui::Rect::NOTHING, t), egui::Shape::Noop);
+            assert_eq!(wide_shadow(egui::Rect::NAN, t), egui::Shape::Noop);
+        }
     }
 
     /// #1124: stroke widths come from tokens; a literal `Stroke::new(<number>, …)` outside this

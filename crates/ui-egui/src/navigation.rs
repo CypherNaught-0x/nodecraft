@@ -285,13 +285,15 @@ pub fn toolbar_cells(toolbar: Rect, labels: &[f32]) -> Vec<Rect> {
 }
 pub struct Navigation {
     pub visible: bool,
+    /// An open panel has the room of the map and its row this frame, so neither is drawn.
+    pub covered: bool,
     pub geometry: Geometry,
     pub drag: Option<Mapping>,
     pub pointer_owned: bool,
 }
 impl Default for Navigation {
     fn default() -> Self {
-        Self { visible: true, geometry: Geometry::default(), drag: None, pointer_owned: false }
+        Self { visible: true, covered: false, geometry: Geometry::default(), drag: None, pointer_owned: false }
     }
 }
 pub struct OverlayInput<'a> {
@@ -320,6 +322,7 @@ impl Navigation {
     /// even when a key event precedes that press in the platform's event list.
     pub(crate) fn press_pending(&self, ctx: &egui::Context, viewport: Rect, pan_enabled: bool, t: &Tokens) -> bool {
         self.visible
+            && !self.covered
             && pan_enabled
             && self.drag.is_none()
             // A question or a full-window editor lies over the map and takes the press itself.
@@ -385,13 +388,17 @@ impl Navigation {
             let (x, y) = mapping.world(pointer);
             actions.push(("canvas.pan_to", json!({"x":x,"y":y})));
         }
+        if self.covered {
+            return (self.pointer_owned, actions);
+        }
         let blocked = self.pointer_owned || (!canvas_gesture && pointer.is_some_and(|p| layout.overlay.contains(p)));
+        crate::theme::lift(&ui.painter().with_clip_rect(viewport), layout.overlay, t);
         egui::Area::new(ui.id().with("navigation_overlay")).order(egui::Order::Foreground).movable(false).fixed_pos(layout.overlay.min).constrain(false).show(
             ui.ctx(),
             |ui| {
                 ui.set_min_size(layout.overlay.size());
                 let painter = ui.painter_at(layout.overlay.intersect(viewport));
-                crate::theme::paint_panel(&ui.painter().with_clip_rect(viewport), layout.overlay, t);
+                crate::theme::paint_bar(&ui.painter().with_clip_rect(viewport), layout.overlay, t);
                 if layout.map_shown {
                     let response =
                         ui.interact(layout.map, ui.id().with("minimap"), if pan_enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() });

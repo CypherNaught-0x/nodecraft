@@ -25,7 +25,7 @@ impl NodeCraftApp {
         let right = right.max(self.viewport.left());
         let area = Rect::from_min_max(Pos2::new(self.viewport.left(), top), Pos2::new(right, self.viewport.bottom()));
         // A window too short to leave a panel useful room above the minimap's strip gives it the
-        // whole area; the panel can be moved or scrolled clear.
+        // whole area, and the strip goes while a panel reaches into it (`cover_navigation`).
         let clear = crate::navigation::layout(self.viewport, self.navigation.visible, t).overlay.top() - t.navigation_gap - top;
         let opens = if clear >= t.card_width { clear } else { area.height() };
         crate::floating::Bounds { area, opens, home: Pos2::new(home.max(area.left()).min(area.right()), top) }
@@ -34,5 +34,20 @@ impl NodeCraftApp {
     /// Publishes [`Self::floating_bounds`]; call once a frame before drawing any panel.
     pub(super) fn publish_floating_bounds(&self, ctx: &egui::Context) {
         crate::floating::set_bounds(ctx, self.floating_bounds());
+    }
+
+    /// Hides the map and its row while a panel has their room: they are drawn over panels and
+    /// would take the clicks meant for its last controls. Only in a window so short that panels
+    /// get the whole area; elsewhere they open above the map. Call it before the canvas is drawn,
+    /// and again once the panels are (`drawn`), which asks for another frame when that changed.
+    pub(super) fn cover_navigation(&mut self, ctx: &egui::Context, drawn: bool) {
+        let bounds = self.floating_bounds();
+        let overlay = crate::navigation::layout(self.viewport, self.navigation.visible, self.theme.tokens()).overlay;
+        let covered = !self.on_sheet() && bounds.opens >= bounds.area.height() && crate::floating::reaches(ctx, overlay, !drawn);
+        if !drawn {
+            self.navigation.covered = covered;
+        } else if self.navigation.covered != covered {
+            ctx.request_repaint();
+        }
     }
 }

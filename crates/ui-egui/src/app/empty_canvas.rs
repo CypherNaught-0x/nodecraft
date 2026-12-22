@@ -105,7 +105,7 @@ impl NodeCraftApp {
             .constrain_to(viewport)
             .interactable(!blocked)
             .show(ctx, |ui| {
-                crate::theme::panel_frame(t).inner_margin(t.card_padding * 0.5).show(ui, |ui| {
+                crate::theme::bar_frame(t).inner_margin(t.card_padding * 0.5).show(ui, |ui| {
                     add = ui
                         .button("+ Add node")
                         .on_hover_text(crate::shortcut::with_shortcut(ctx, "Open the quick-add palette in the middle of the canvas", "Command+K"))
@@ -161,7 +161,7 @@ impl NodeCraftApp {
             .fixed_pos(card.right_center() + Vec2::new(t.handle_radius * 2.0 + t.control_gap * 2.0, 0.0))
             .constrain_to(viewport)
             .show(ctx, |ui| {
-                crate::theme::panel_frame(t).inner_margin(t.control_gap * 2.0).show(ui, |ui| {
+                crate::theme::bar_frame(t).inner_margin(t.control_gap * 2.0).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Drag from + to connect to a model").color(t.text));
                         dismiss = crate::history::named(ui.small_button("×"), "Dismiss the tip").on_hover_text("Don't show this tip again").clicked();

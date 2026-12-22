@@ -96,7 +96,11 @@ along a wire. Nothing moves in a window at rest: `an_idle_window_asks_for_no_rep
 still window asks for no frame.
 
 **Floating surfaces** have one recipe: `theme::panel_frame(t)`, or `theme::paint_panel` for one that
-lays out its own content. A group inside a panel is `theme::group_frame(t)`, which has no shadow.
+lays out its own content. One row of controls over the canvas, and a notice, is `theme::bar_frame(t)`
+or `theme::paint_bar`, with the tight shadow only: the wide one is broader than such a bar is high,
+and `theme::wide_shadow` limits its blur to what fits. What lies over panels (the application row,
+the map, Search) paints the wide one on the canvas with `theme::lift`, below every panel, so that it
+never darkens a panel's header. A group inside a panel is `theme::group_frame(t)`, which has no shadow.
 
 **egui's own widgets** are styled in full by `theme::apply`, which the app's frame calls: colours,
 corners, the shadow of menus, text sizes (small 12, body and buttons 13, headings 15), 8 points
@@ -455,7 +459,9 @@ of what is left. Below a canvas of `minimap_hide_width` × `minimap_hide_height`
 the map hides itself, leaving Fit all, Fit selected and the zoom badge; Hide map is left out then,
 since there is no map to hide. Shift+M still records the choice for when the window grows. At the
 desktop's smallest window (640×400) and at 800×520 the panel covers at most a quarter of the canvas
-(`small_windows1115_tests`).
+(`small_windows1115_tests`). In a window so short that floating panels get the whole panel area, map
+and toolbar go while an open panel reaches into their room: they are drawn over panels and would
+take the clicks meant for its last button. The shortcuts for zoom and Fit work meanwhile.
 
 Fit resolves actual instance geometry for every node, including offscreen nodes, and includes titles,
 unsaved labels and handles. Every instance hook and node payload is checked; identical borrowed descriptors share successful
@@ -960,7 +966,9 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
   it). With one of its buttons focused (Tab), Enter presses that button, so a focused Cancel
   cancels. A question whose only action loses work answers Enter with nothing (browser Unsaved
   changes: **Discard and open** takes a click). Clicking the dimmed backdrop cancels too. Screen
-  readers see it as a `Dialog` named by its title.
+  readers see it as a `Dialog` named by its title. It comes to the top while it is open, also when it
+  is asked in the first frame, before the row and the map exist; a menu or list opened from it stays
+  above it.
 - `floating::ask` lays a question out, and every question uses it: 440 points wide (`dialog_width`),
   its title, one or two sentences, what it is about in a quiet box (`floating::facts`: a price, the
   number of runs), then its `answers`. The main answer is at the far right, Cancel to its left as a

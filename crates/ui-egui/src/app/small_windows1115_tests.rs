@@ -370,3 +370,58 @@ fn file1123_a_full_recent_list_scrolls_in_a_short_window() {
         assert!(h.state().files.projects.recent().is_empty(), "{what}: Clear was reached and cleared the list");
     }
 }
+
+/// Drawn over panels, the map's row would take the clicks meant for the end of a panel that has
+/// the whole of a short window: it goes while one is open, and comes back after.
+#[test]
+fn a_panels_last_button_can_be_pressed_in_the_smallest_window() {
+    let mut h = harness(SIZES[0], crate::theme::ThemeKind::Dark);
+    assert!(h.query_by_label("Fit all").is_some());
+    reveal(&mut h, "Budgets");
+    h.get_by_role_and_label(Role::Button, "Budgets").click();
+    h.run();
+    assert!(h.query_by_label("Fit all").is_none(), "a panel has its room");
+    let id = egui::Id::new("nodecraft.budgets");
+    let panel = egui::AreaState::load(&h.ctx, id).unwrap().rect();
+    h.hover_at(panel.center());
+    for _ in 0..4 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -2000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(8);
+    }
+    let save = h.get_by_role_and_label(Role::Button, "Save").rect();
+    let panel = egui::AreaState::load(&h.ctx, id).unwrap().rect();
+    assert!(panel.contains_rect(save), "{save:?} in {panel:?}");
+    for pos in [save.center(), save.left_top() + Vec2::splat(4.0), save.right_bottom() - Vec2::splat(4.0)] {
+        assert_eq!(h.ctx.layer_id_at(pos), Some(crate::floating::layer(id)), "nothing lies over Save at {pos:?}");
+    }
+    h.drag_at(save.center());
+    h.run_steps(1);
+    h.drop_at(save.center());
+    h.run();
+    assert!(h.state().budgets.status.is_some(), "the press reached Save");
+    h.get_by_label("Close window").click();
+    h.run();
+    assert!(h.query_by_label("Fit all").is_some());
+
+    // The panel two selected cards bring up counts as well.
+    let mut h = harness(SIZES[0], crate::theme::ThemeKind::Dark);
+    let canvas = h.state().canvas;
+    let nodes: std::collections::BTreeSet<_> = [201, 202].map(|n| nodecraft_types::NodeId::from_bytes([n; 16])).into();
+    for id in &nodes {
+        let node = nodecraft_graph::Node::new(*id, "source.text");
+        h.state_mut().session.dispatch("node.add", &json!({"canvas": canvas, "node": node})).unwrap();
+    }
+    h.state_mut().selection.replace(nodes);
+    h.run();
+    let panel = h.get_by_role_and_label(Role::Window, "Shared parameters").rect();
+    let row = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).overlay;
+    assert_eq!(h.query_by_label("Fit all").is_none(), panel.intersects(row), "{panel:?} {row:?}");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Fit all").is_some());
+}

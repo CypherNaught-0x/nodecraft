@@ -1573,6 +1573,7 @@ impl NodeCraftApp {
         self.viewport = viewport;
         // Panels drawn before the row (viewers) use this frame's area; republished below.
         self.publish_floating_bounds(ui.ctx());
+        self.cover_navigation(ui.ctx(), false);
         #[cfg(not(target_arch = "wasm32"))]
         let file_menu_owns_input = self.file_menu(ui, t);
         #[cfg(target_arch = "wasm32")]
@@ -3090,6 +3091,7 @@ impl NodeCraftApp {
         self.comfy_mapping_window(ui.ctx(), t);
         self.batch_review_window(ui.ctx(), t);
         self.shader_editor_window(ui.ctx(), t);
+        self.cover_navigation(ui.ctx(), true);
         // Floating UI must lay out before final quick-add admission, including a Window's first
         // sizing pass. Keep Keys rendering/polling exactly once, in its existing place.
         // `minimap_press` is this frame's frozen minimap admission (#361): held minimap input owns

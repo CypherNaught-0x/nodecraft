@@ -273,11 +273,12 @@ impl NodeCraftApp {
         let mut changed = false;
         let mut enter = None;
         let id = self.search_input_id();
+        crate::theme::lift(ui.painter(), rect, t);
         egui::Area::new(ui.id().with("canvas_search_overlay")).order(egui::Order::Foreground).movable(false).fixed_pos(rect.min).constrain(false).show(
             &ctx,
             |ui| {
                 ui.set_min_size(rect.size());
-                crate::theme::paint_panel(ui.painter(), rect, t);
+                crate::theme::paint_bar(ui.painter(), rect, t);
                 let inner = rect.shrink(t.navigation_gap);
                 let label = ui.put(Rect::from_min_size(inner.min, Vec2::new(inner.width(), t.body_size + t.control_gap)), egui::Label::new("Search canvas"));
                 let input =

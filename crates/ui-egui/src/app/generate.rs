@@ -753,7 +753,7 @@ impl NodeCraftApp {
         let mut save_intent = None;
         egui::Area::new(egui::Id::new(("generation_toolbar", id))).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
             crate::stock::live_ui(ui, interactive, |ui| {
-                crate::theme::panel_frame(t).inner_margin(t.control_gap)
+                crate::theme::bar_frame(t).inner_margin(t.control_gap)
                     .show(ui, |ui| {
                         crate::stock::compact(ui, t);
                         ui.set_min_height(t.toolbar_height - 2.0 * t.control_gap);

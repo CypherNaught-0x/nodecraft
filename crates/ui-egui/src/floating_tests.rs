@@ -5,6 +5,7 @@ use egui_kittest::kittest::Queryable as _;
 
 use super::*;
 use crate::controls::{Look, button};
+use crate::stock::StockChoice as _;
 use crate::theme::ThemeKind;
 
 fn window<S: 'static>(size: Vec2, state: S, mut draw: impl FnMut(&Context, &Tokens, &mut S) + 'static) -> Harness<'static, S> {
@@ -98,4 +99,33 @@ fn a_question_taller_than_the_window_scrolls() {
     h.get_by_label("Replace files").click();
     h.run_steps(2);
     assert!(*h.state());
+}
+
+/// A question comes to the top, and a list it opens lies over it and stays there.
+#[test]
+fn a_list_opened_from_a_question_lies_over_it() {
+    let mut h = window(Vec2::new(700.0, 500.0), 0usize, |ctx, t, chosen| {
+        // Chrome that is drawn after the question from the first frame on.
+        let id = Id::new("question");
+        ask(ctx, id, "Export these cards?", t, |ui| {
+            egui::ComboBox::from_id_salt("format").selected_text("Format").show_choice(ui, |ui| {
+                for (at, name) in ["As pictures", "As video"].into_iter().enumerate() {
+                    ui.selectable_value(chosen, at, name);
+                }
+            });
+            answers(ui, t, |ui| button("Export").show(ui, t));
+        });
+        egui::Area::new(Id::new("bar")).order(egui::Order::Foreground).fixed_pos([100.0, 100.0]).show(ctx, |ui| ui.allocate_space(Vec2::new(500.0, 300.0)));
+    });
+    h.run_steps(2);
+    let question = egui::LayerId::new(egui::Order::Foreground, Id::new("question"));
+    let answer = h.get_by_label("Export").rect().center();
+    assert_eq!(h.ctx.layer_id_at(answer), Some(question));
+    h.get_by_role(Kind::ComboBox).click();
+    h.run_steps(6);
+    let row = h.get_by_label("As video").rect().center();
+    assert!(h.ctx.layer_id_at(row).is_some_and(|layer| layer != question), "the list is on top");
+    h.get_by_label("As video").click();
+    h.run_steps(4);
+    assert_eq!(*h.state(), 1);
 }

@@ -78,13 +78,19 @@ type Shown = Vec<(Id, u64)>;
 /// The panels drawn in this or the previous pass, with their rectangles (#959 tests).
 #[cfg(test)]
 pub fn shown(ctx: &Context) -> Vec<(Id, egui::Rect)> {
-    let pass = ctx.cumulative_pass_nr();
+    drawn_since(ctx, ctx.cumulative_pass_nr().saturating_sub(1))
+}
+
+fn drawn_since(ctx: &Context, pass: u64) -> Vec<(Id, egui::Rect)> {
     let shown: Shown = ctx.data(|data| data.get_temp::<Shown>(shown_id())).unwrap_or_default();
-    shown
-        .into_iter()
-        .filter(|(_, at)| at.saturating_add(1) >= pass)
-        .filter_map(|(id, _)| egui::AreaState::load(ctx, id).map(|state| (id, state.rect())))
-        .collect()
+    shown.into_iter().filter(|(_, at)| *at >= pass).filter_map(|(id, _)| egui::AreaState::load(ctx, id).map(|state| (id, state.rect()))).collect()
+}
+
+/// Whether a panel lies over or under `rect`. Ask after this pass drew its panels, or `before` it
+/// did, which asks about the pass before.
+pub fn reaches(ctx: &Context, rect: Rect, before: bool) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    drawn_since(ctx, if before { pass.saturating_sub(1) } else { pass }).iter().any(|(_, panel)| panel.intersect(rect).is_positive())
 }
 
 /// Records a fixed surface drawn in the panel layer this pass (the Shared parameters panel), so
@@ -431,6 +437,11 @@ pub fn question(ctx: &Context, id: Id, title: &str, t: &Tokens) -> egui::Modal {
             node.set_bounds(egui::accesskit::Rect { x0: rect.min.x.into(), y0: rect.min.y.into(), x1: rect.max.x.into(), y1: rect.max.y.into() });
         }
     });
+    // Asked at start-up it is drawn before the bar and the map are for the first time, and egui
+    // puts what is new on top. What the question itself opens, a menu or a list, stays above it.
+    if !egui::Popup::is_any_open(ctx) {
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, id));
+    }
     let screen = ctx.content_rect();
     let room = Vec2::new(screen.width() - t.navigation_margin * 2.0, screen.height() - t.navigation_margin * 2.0).max(Vec2::splat(t.navigation_margin));
     let area = egui::Modal::default_area(id).constrain_to(screen).default_width(t.dialog_width.min(room.x));
