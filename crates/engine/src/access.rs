@@ -13,6 +13,9 @@ pub struct Access {
     author: Option<String>,
     /// It may keep a copy of the project (`file.save_copy`).
     copies: bool,
+    /// It would edit the project, if a newer NodeCraft hadn't changed it in a way this one
+    /// would damage.
+    outdated: bool,
 }
 
 impl Default for Access {
@@ -24,7 +27,7 @@ impl Default for Access {
 impl Access {
     /// Anything goes: a local project, or the owner of a shared one.
     pub fn owner() -> Self {
-        Self { role: Role::Owner, author: None, copies: true }
+        Self { role: Role::Owner, author: None, copies: true, outdated: false }
     }
 
     /// What is left once the sharing a session joined as `role` has ended: the project here is
@@ -41,7 +44,20 @@ impl Access {
         if role == Role::Comment && author.is_none() {
             return Err(Error::new(ErrorKind::InvalidInput, "a commenter writes under a name"));
         }
-        Ok(Self { role, author, copies: role.edits() })
+        Ok(Self { role, author, copies: role.edits(), outdated: false })
+    }
+
+    /// Only looking, for as long as the project needs a newer NodeCraft to change. What isn't
+    /// about changing it stays as it was: whoever may edit it may keep a copy.
+    pub fn outdated(self) -> Self {
+        Self { role: Role::View, outdated: self.role.comments(), ..self }
+    }
+
+    fn view_only(&self) -> Error {
+        if self.outdated {
+            return Error::new(ErrorKind::Forbidden, "this shared project was changed with a newer NodeCraft; update NodeCraft to change it here");
+        }
+        Error::new(ErrorKind::Forbidden, "this share link only lets you view the project")
     }
 
     pub fn author(&self) -> Option<&str> {
@@ -50,14 +66,14 @@ impl Access {
 
     /// Refused unless this session may make any change at all.
     pub fn changes(&self) -> Result<(), Error> {
-        if self.role.comments() { Ok(()) } else { Err(view_only()) }
+        if self.role.comments() { Ok(()) } else { Err(self.view_only()) }
     }
 
     /// Refused unless this session may make every change in `changes`.
     pub fn permits(&self, changes: &Changeset) -> Result<(), Error> {
         match self.role {
             Role::Edit | Role::Owner => Ok(()),
-            Role::View => Err(view_only()),
+            Role::View => Err(self.view_only()),
             // A commenter may put a whole thread only in their own name, as the relay checks:
             // undoing the delete of a thread others answered would put back their replies.
             Role::Comment if changes.changes.iter().any(|change| matches!(change, Change::PutComment { comment, .. } if !self.signed(comment))) => {
@@ -70,7 +86,13 @@ impl Access {
 
     /// Refused unless this session may start runs, which write their results into the project.
     pub fn runs(&self) -> Result<(), Error> {
-        if self.role.edits() { Ok(()) } else { Err(Error::new(ErrorKind::Forbidden, "this share link doesn't let you run cards")) }
+        if self.role.edits() {
+            Ok(())
+        } else if self.outdated {
+            Err(self.view_only())
+        } else {
+            Err(Error::new(ErrorKind::Forbidden, "this share link doesn't let you run cards"))
+        }
     }
 
     /// Refused unless this session may write a copy of the project to a file.
@@ -88,10 +110,6 @@ impl Access {
     fn signed(&self, comment: &nodecraft_graph::Comment) -> bool {
         self.owns(comment.author.as_deref()) && comment.replies.iter().all(|reply| self.owns(reply.author.as_deref()))
     }
-}
-
-fn view_only() -> Error {
-    Error::new(ErrorKind::Forbidden, "this share link only lets you view the project")
 }
 
 fn discussion(change: &Change) -> bool {

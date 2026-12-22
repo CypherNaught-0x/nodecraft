@@ -202,6 +202,10 @@ fn a_joined_project_is_kept_as_a_copy_if_the_link_lets_its_holder_edit() {
         (Access::new(Role::Edit, None).unwrap(), true),
         (Access::left(Role::Edit), true),
         (Access::owner(), true),
+        // Only looking because the project needs a newer NodeCraft isn't the link's doing.
+        (Access::owner().outdated(), true),
+        (Access::new(Role::Edit, None).unwrap().outdated(), true),
+        (Access::new(Role::View, None).unwrap().outdated(), false),
     ] {
         s.set_access(access.clone());
         assert_eq!(s.enabled("file.save_copy", &copy(true)).is_ok(), may, "{access:?}");
@@ -210,6 +214,7 @@ fn a_joined_project_is_kept_as_a_copy_if_the_link_lets_its_holder_edit() {
             assert!(!path.exists());
         }
     }
+    s.set_access(Access::owner());
     let before = (s.revision(), s.document().clone());
     let written = s.dispatch("file.save_copy", &copy(false)).unwrap();
     assert_eq!(written["bytes"].as_u64().unwrap(), std::fs::metadata(&path).unwrap().len());

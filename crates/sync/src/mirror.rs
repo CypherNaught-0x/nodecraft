@@ -218,6 +218,12 @@ impl Mirror {
         Ok(Some(update))
     }
 
+    /// Whether `project` holds changes made since the last publish or adoption, which
+    /// [`Self::publish`] would write.
+    pub fn differs(&self, project: &Project) -> Result<bool, Error> {
+        self.shadow.as_ref().map_or(Ok(false), |shadow| Ok(!changed(shadow, project)?.is_empty()))
+    }
+
     /// The discussions that changed in `project` since the last publish or adoption, for a
     /// commenter to send the relay: each as it was and as it is now (`None`: it didn't exist,
     /// or was deleted). The shared document isn't written: the relay writes each change, and it

@@ -619,6 +619,20 @@ impl Collab {
         Ok(Some(if self.mirror.needs_newer()? { Role::View } else { role }))
     }
 
+    /// Ends the sharing when the room can no longer take what was changed in `view` and not sent:
+    /// bringing the session up to the room would undo it. The session keeps it, for the person to
+    /// save, or to send once a newer version goes back into the room ([`Self::agreed`]).
+    fn check_unsent(&self, view: &View<'_>) -> Result<(), Error> {
+        let mine = self.role.is_some_and(Role::comments) && self.published.is_some_and(|revision| revision != view.revision);
+        if mine && self.mirror.needs_newer()? && self.mirror.differs(&*shared(view.document)?)? {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "the project was changed with a newer NodeCraft, so what you changed here last can't go to the others. It is still in this window: save it, and update NodeCraft before you share again",
+            ));
+        }
+        Ok(())
+    }
+
     /// The first frame on each new connection. Assets asked for on an earlier one are asked
     /// for again, the owner's links are sent again, and a commenter's unanswered changes go
     /// again once the relay has welcomed it.
@@ -712,6 +726,7 @@ impl Collab {
         if self.published.is_none_or(|revision| revision == view.revision) {
             return Ok(out);
         }
+        self.check_unsent(view)?;
         match role {
             Role::Edit | Role::Owner => {
                 if let Some(update) = self.mirror.publish(&*shared(view.document)?)? {
@@ -1065,10 +1080,12 @@ impl Collab {
         let mut out = self.publish_view(view)?;
         let mut plan = Plan { base: view.revision, access: None, imports: Vec::new(), sets: None };
         let Some(role) = self.may()? else { return Ok((out, plan)) };
-        plan.access = Some(match role {
-            Role::Owner => Access::owner(),
-            role => Access::new(role, self.name.clone())?,
-        });
+        plan.access = match self.role {
+            None => None,
+            Some(Role::Owner) => Some(Access::owner()),
+            Some(role) => Some(Access::new(role, self.name.clone())?),
+        }
+        .map(|access| if self.role == Some(role) { access } else { access.outdated() });
         if !self.unsettled || self.held || self.clash == Some(view.revision) {
             return Ok((out, plan));
         }

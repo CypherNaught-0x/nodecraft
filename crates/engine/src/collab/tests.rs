@@ -1463,9 +1463,44 @@ fn a_newer_version_in_the_room_is_said_and_a_newer_format_is_only_read() {
     assert_eq!(net.collab(1).role(), Some(Role::Owner), "the room's owner still, links and all");
     let add_card = json!({"canvas": canvas(), "node": Node::new(nid(6), "text")});
     for id in [1, 2] {
-        assert!(net.session(id).dispatch("node.add", &add_card).is_err(), "{id} would damage it");
+        let refused = net.session(id).dispatch("node.add", &add_card).unwrap_err();
+        assert!(refused.kind == ErrorKind::Forbidden && refused.message.contains("update NodeCraft"), "{id} would damage it: {refused:?}");
+        assert!(net.session(id).access().copies().is_ok(), "{id} may still keep a copy");
     }
     net.settle();
     let theirs = net.session(2).document().clone();
     assert_eq!(net.session(1).document(), &theirs);
+}
+
+/// What was changed here and not sent when a newer format comes in can't go out any more. It isn't
+/// undone to match the room either: the sharing ends and the session keeps it. A version that may
+/// write the format sends it when it goes back into the room.
+#[test]
+fn a_newer_format_doesnt_undo_what_wasnt_sent() {
+    use yrs::{Map, WriteTxn};
+    for role in ["edit", "comment"] {
+        let (mut net, _) = with_link(role);
+        let theirs = net.session(2).document().clone();
+        // Made just as the newer version's update is on its way.
+        let mut late = net.drop_out(2);
+        let session = late.session.as_mut().unwrap();
+        if role == "edit" {
+            add(session, 9);
+        } else {
+            session.dispatch("comment.create", &note(10, "Lovely light")).unwrap();
+        }
+        let mine = session.document().clone();
+        assert_ne!(mine, theirs);
+        written_by_newer(&mut net, 1, |txn| {
+            txn.get_or_insert_map("meta").insert(txn, "schema", (nodecraft_sync::SCHEMA + 1).to_string());
+        });
+        late.collab.receive(Frame::Update(net.room.document().unwrap())).unwrap();
+        let session = late.session.as_mut().unwrap();
+        let ended = late.collab.settle(session).unwrap_err();
+        assert!(ended.kind == ErrorKind::Unsupported && ended.message.contains("newer NodeCraft"), "{ended:?}");
+        assert_eq!(session.document(), &mine, "{role}: what was made here stays");
+        // What a version that can write it would start from: the change still counts as made here.
+        let agreed = late.collab.agreed().unwrap().unwrap();
+        assert!(nodecraft_sync::Mirror::resume(&agreed).unwrap().differs(&mine).unwrap(), "{role}");
+    }
 }
