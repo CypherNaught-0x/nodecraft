@@ -34,13 +34,15 @@ struct Net {
     queue: Vec<Out>,
     /// Why each person who was put out, or gave up, left.
     ended: BTreeMap<Peer, String>,
+    /// Whoever the relay couldn't take for now: they come back by themselves.
+    away: Vec<Person>,
     /// Where joiners keep their projects, when they keep them on disk and so take large assets.
     disk: Option<std::path::PathBuf>,
 }
 
 impl Net {
     fn new() -> Self {
-        Self { room: Room::new(), people: Vec::new(), queue: Vec::new(), ended: BTreeMap::new(), disk: None }
+        Self { room: Room::new(), people: Vec::new(), queue: Vec::new(), ended: BTreeMap::new(), away: Vec::new(), disk: None }
     }
 
     fn enter(&mut self, mut person: Person) {
@@ -71,6 +73,7 @@ impl Net {
     fn drop_out(&mut self, id: Peer) -> Person {
         let gone = self.room.leave(id);
         self.queue.extend(gone);
+        self.queue = std::mem::take(&mut self.queue).into_iter().flat_map(Out::apart).collect();
         self.queue.retain(|out| !matches!(out, Out::Send(to, _) | Out::Close(to, _) if *to == id));
         let at = self.people.iter().position(|p| p.id == id).unwrap();
         self.people.remove(at)
@@ -88,8 +91,8 @@ impl Net {
     fn settle(&mut self) {
         for _ in 0..64 {
             let mut sent = Vec::new();
-            for out in std::mem::take(&mut self.queue) {
-                let (Out::Send(to, frame) | Out::Close(to, frame)) = out;
+            for out in std::mem::take(&mut self.queue).into_iter().flat_map(Out::apart) {
+                let (Out::Send(to, frame) | Out::Close(to, frame)) = out else { continue };
                 let Some(person) = self.people.iter_mut().find(|p| p.id == to) else { continue };
                 match person.collab.receive(frame) {
                     Ok(replies) => sent.extend(replies.into_iter().map(|reply| (to, reply))),
@@ -97,7 +100,12 @@ impl Net {
                         self.ended.insert(to, error.to_string());
                         let gone = self.room.leave(to);
                         self.queue.extend(gone);
-                        self.people.retain(|p| p.id != to);
+                        if let Some(at) = self.people.iter().position(|p| p.id == to) {
+                            let person = self.people.remove(at);
+                            if error.kind == ErrorKind::Busy {
+                                self.away.push(person);
+                            }
+                        }
                     }
                 }
             }
@@ -241,6 +249,187 @@ fn a_card_waits_for_its_image_and_nothing_else_does() {
     assert_eq!(joined.document(), session.document());
 }
 
+/// A session with a card for each of `images`, and a joiner that has heard of the cards.
+fn shown_to_a_joiner(images: &[Vec<u8>]) -> (Session, Collab, Session) {
+    let mut session = Session::new(empty()).unwrap();
+    let cards = images.iter().zip(1..).map(|(bytes, n)| {
+        let asset = AssetRef { hash: session.import_asset(bytes).unwrap(), mime: "text/plain".parse().unwrap(), meta: MediaMeta::default() };
+        let mut card = Node::new(nid(n), "text");
+        card.params.insert("image".into(), Value::Media(asset));
+        Change::AddNode { canvas: canvas(), node: card }
+    });
+    let cards = Changeset::new(cards.collect());
+    session.apply_remote(cards).unwrap();
+    let (_, everything) = Mirror::share(session.document()).unwrap();
+    let mut joiner = Collab::join(room_id());
+    let _ = joiner.hello();
+    joiner.receive(Frame::Step2(everything)).unwrap();
+    let joined = Session::new(joining(session.document().id()).unwrap()).unwrap();
+    (session, joiner, joined)
+}
+
+fn asked(frames: Vec<Frame>) -> Vec<Blake3> {
+    frames.into_iter().flat_map(|frame| if let Frame::AssetGet(hashes) = frame { hashes } else { panic!("{frame:?}") }).map(Blake3::from_bytes).collect()
+}
+
+/// Asked for all at once, the images of a large project are more than a relay keeps waiting for
+/// one peer, which it then lets go of.
+#[test]
+fn a_joiner_asks_for_a_few_images_at_a_time_and_gets_them_all() {
+    let images: Vec<Vec<u8>> = (0..12u8).map(|n| vec![n; 300 << 10]).collect();
+    let (session, mut b, mut joined) = shown_to_a_joiner(&images);
+    let mut on_way: std::collections::VecDeque<Blake3> = asked(b.settle(&mut joined).unwrap()).into();
+    assert_eq!(b.waiting_for_assets(), 12);
+    let mut came = 0;
+    while let Some(hash) = on_way.pop_front() {
+        assert!(on_way.len() < 4, "{} on their way", on_way.len() + 1);
+        let bytes = session.assets().get(&hash).unwrap().to_vec();
+        came += 1;
+        // The next is asked for as one comes, whether or not the session is settled meanwhile.
+        on_way.extend(asked(b.receive(Frame::AssetPut { hash: *hash.as_bytes(), bytes }).unwrap()));
+        if came % 3 == 0 {
+            on_way.extend(asked(b.settle(&mut joined).unwrap()));
+        }
+    }
+    assert_eq!(came, 12, "each asked for once");
+    assert!(b.settle(&mut joined).unwrap().is_empty());
+    assert_eq!(joined.document(), session.document());
+    assert_eq!(b.waiting_for_assets(), 0);
+}
+
+#[test]
+fn many_small_images_are_asked_for_more_at_a_time() {
+    let images: Vec<Vec<u8>> = (0..40u8).map(|n| vec![n; 100]).collect();
+    let (session, mut b, mut joined) = shown_to_a_joiner(&images);
+    let mut on_way = asked(b.settle(&mut joined).unwrap());
+    let mut rounds = 0;
+    while !on_way.is_empty() {
+        rounds += 1;
+        for hash in std::mem::take(&mut on_way) {
+            let bytes = session.assets().get(&hash).unwrap().to_vec();
+            on_way.extend(asked(b.receive(Frame::AssetPut { hash: *hash.as_bytes(), bytes }).unwrap()));
+        }
+    }
+    assert!(rounds <= 4, "{rounds} round trips");
+    b.settle(&mut joined).unwrap();
+    assert_eq!(joined.document(), session.document());
+}
+
+/// Has `b` try again every couple of seconds, as its host does while some images wait, until it
+/// has something to say. How many times it did before.
+fn until_it_doubts(b: &mut Collab) -> usize {
+    (0..20)
+        .find(|_| {
+            assert!(b.puts_off());
+            b.retry_put_off()
+        })
+        .expect("never asks for more")
+}
+
+#[track_caller]
+fn ask_for_the_document(frames: Vec<Frame>) {
+    assert!(matches!(&frames[..], [Frame::Step1(_)]), "{frames:?}");
+}
+
+/// The relay's answer to `b`, who has all of `session`'s document.
+fn nothing_new(session: &Session, b: &Collab) -> Frame {
+    let (mirror, _) = Mirror::share(session.document()).unwrap();
+    Frame::Step2(mirror.update_for(&b.mirror.state_vector().unwrap()).unwrap())
+}
+
+/// Images that are only slow aren't taken for ones nobody has: however long the first ones take,
+/// no more are asked for on top than a relay lets wait for one peer.
+#[test]
+fn slow_images_are_waited_for_before_more_are_asked_for() {
+    let images: Vec<Vec<u8>> = (0..12u8).map(|n| vec![n; 300 << 10]).collect();
+    let (session, mut b, mut joined) = shown_to_a_joiner(&images);
+    let mut on_way: std::collections::VecDeque<Blake3> = asked(b.settle(&mut joined).unwrap()).into();
+    assert_eq!(on_way.len(), 4);
+
+    // A host that sees part of one come says so, and there is no doubt.
+    for _ in 0..60 {
+        b.arriving();
+        assert!(!b.retry_put_off());
+        assert!(b.settle(&mut joined).unwrap().is_empty());
+    }
+
+    // One that doesn't, as the browser, asks the relay once, and then waits for its answer: that
+    // is behind the images.
+    until_it_doubts(&mut b);
+    ask_for_the_document(b.settle(&mut joined).unwrap());
+    let quietly = |b: &mut Collab, joined: &mut Session| {
+        for _ in 0..60 {
+            assert!(!b.retry_put_off());
+            assert!(b.settle(joined).unwrap().is_empty(), "asks for more on top");
+        }
+    };
+    quietly(&mut b, &mut joined);
+    let mut answer = Some(nothing_new(&session, &b));
+    let mut came = 0;
+    while let Some(hash) = on_way.pop_front() {
+        let bytes = session.assets().get(&hash).unwrap().to_vec();
+        came += 1;
+        on_way.extend(asked(b.receive(Frame::AssetPut { hash: *hash.as_bytes(), bytes }).unwrap()));
+        assert!(on_way.len() <= 4, "{} on their way", on_way.len());
+        // The answer, after images that came: it says nothing of those asked for since.
+        if came == 4 {
+            assert!(b.receive(answer.take().unwrap()).unwrap().is_empty());
+            assert!(b.settle(&mut joined).unwrap().is_empty());
+        }
+    }
+    assert_eq!(came, 12, "each asked for once");
+    b.settle(&mut joined).unwrap();
+    assert_eq!(joined.document(), session.document());
+}
+
+/// On a new connection the relay may still be sending the document when images are asked for: its
+/// answer isn't the one to a later ask.
+#[test]
+fn an_answer_still_to_come_is_not_taken_for_a_later_one() {
+    let images: Vec<Vec<u8>> = (0..12u8).map(|n| vec![n; 100]).collect();
+    let (session, mut b, mut joined) = shown_to_a_joiner(&images);
+    let _ = b.hello();
+    let replies = b.receive(Frame::Step1(Mirror::join().state_vector().unwrap())).unwrap();
+    assert!(matches!(&replies[1], Frame::Step1(_)));
+    let first = asked(b.settle(&mut joined).unwrap().into_iter().filter(|frame| matches!(frame, Frame::AssetGet(_))).collect());
+    assert_eq!(first.len(), 4);
+    for _ in 0..60 {
+        assert!(!b.retry_put_off(), "the document may be what is slow");
+    }
+    let answer = nothing_new(&session, &b);
+    assert!(b.receive(answer).unwrap().is_empty(), "that was the ask of the hello");
+    until_it_doubts(&mut b);
+    ask_for_the_document(b.settle(&mut joined).unwrap());
+}
+
+/// Images nobody in the room has any more hold up the others only for a while.
+#[test]
+fn images_nobody_has_do_not_keep_the_others_from_being_asked_for() {
+    let images: Vec<Vec<u8>> = (0..12u8).map(|n| vec![n; 100]).collect();
+    let (session, mut b, mut joined) = shown_to_a_joiner(&images);
+    let first = asked(b.settle(&mut joined).unwrap());
+    assert_eq!(first.len(), 4);
+    // None of them comes. The host tries again every couple of seconds while some wait.
+    let tries = until_it_doubts(&mut b);
+    assert!(tries > 4, "waits for a slow one first");
+    // The relay is asked for the document; its answer says that nothing was waiting there.
+    ask_for_the_document(b.settle(&mut joined).unwrap());
+    let next = asked(b.receive(nothing_new(&session, &b)).unwrap());
+    assert_eq!(next.len(), 8, "all the rest");
+    assert!(next.iter().all(|hash| !first.contains(hash)));
+    for hash in next {
+        let bytes = session.assets().get(&hash).unwrap().to_vec();
+        assert!(b.receive(Frame::AssetPut { hash: *hash.as_bytes(), bytes }).unwrap().is_empty());
+    }
+    b.settle(&mut joined).unwrap();
+    assert_eq!(joined.document().canvases()[&canvas()].nodes().len(), 8);
+    // One that was only slow is still taken.
+    let late = first[0];
+    b.receive(Frame::AssetPut { hash: *late.as_bytes(), bytes: session.assets().get(&late).unwrap().to_vec() }).unwrap();
+    b.settle(&mut joined).unwrap();
+    assert_eq!(joined.document().canvases()[&canvas()].nodes().len(), 9);
+}
+
 fn note(n: u8, text: &str) -> serde_json::Value {
     json!({"canvas": canvas(), "id": cid(n), "text": text, "pos": {"x": 10, "y": 20}})
 }
@@ -346,6 +535,34 @@ fn a_changed_link_brings_its_holder_back_on_new_terms() {
     net.settle();
     net.enter(Person { id: 4, collab: Collab::join_link(link["key"].as_str().unwrap().parse().unwrap()), session: None });
     assert!(net.ended[&4].contains("share link"), "{:?}", net.ended);
+}
+
+#[test]
+fn a_link_holder_put_out_for_new_terms_comes_back_in_the_same_session_with_its_change() {
+    let (mut net, link) = with_link("edit");
+    net.links(1, json!({"op": "update", "id": link["id"], "role": "edit", "name": "Ana B"})).unwrap();
+    let mut ana = net.away.pop().expect("a changed link is no end to the session");
+    // Made while away.
+    add(ana.session.as_mut().unwrap(), 6);
+    ana.id = 3;
+    net.enter(ana);
+    assert_eq!(net.person(3).collab.role(), Some(Role::Edit));
+    assert_eq!(net.session(3).access().author(), Some("Ana B"));
+    assert!(net.session(1).document().canvases()[&canvas()].nodes().contains_key(&nid(6)));
+    assert_eq!(net.session(1).document().clone(), *net.session(3).document());
+
+    // One taken back is the end.
+    net.links(1, json!({"op": "revoke", "id": link["id"]})).unwrap();
+    assert!(net.away.is_empty() && net.ended[&3].contains("revoked"));
+}
+
+#[test]
+fn only_a_passing_refusal_is_one_for_now() {
+    let said = |frame: Frame| refused_for_now(&frame.encode().unwrap());
+    assert_eq!(said(Frame::RefusedForNow("the room\u{7} is full".into())).as_deref(), Some("the room is full"));
+    assert_eq!(said(Frame::Refused("the share link was revoked".into())), None);
+    assert_eq!(said(Frame::Update(vec![6; 10])), None);
+    assert_eq!(refused_for_now(&[]), None);
 }
 
 #[test]
@@ -861,8 +1078,10 @@ fn a_hostile_editors_copy_doesnt_stop_an_honest_ones_from_arriving() {
     }
     let pass = |b: &mut Collab, out: Vec<Out>| -> Vec<Frame> {
         let mut replies = Vec::new();
-        for Out::Send(to, frame) | Out::Close(to, frame) in out {
-            if to == asker {
+        for out in out.into_iter().flat_map(Out::apart) {
+            if let Out::Send(to, frame) | Out::Close(to, frame) = out
+                && to == asker
+            {
                 replies.extend(b.receive(frame).unwrap());
             }
         }
