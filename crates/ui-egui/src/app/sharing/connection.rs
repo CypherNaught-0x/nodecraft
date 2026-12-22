@@ -454,9 +454,12 @@ mod tests {
         let mut events = Events(&connection, Default::default());
         let small = events.until(|e| matches!(e, Event::Frame(bytes) if bytes == &vec![29; 4000]));
         assert!(!small.contains(&Event::Arriving), "a small frame isn't one that takes long");
+        let started = Instant::now();
         let large = events.until(|e| matches!(e, Event::Frame(bytes) if bytes.len() == 30 * (32 << 10)));
         let told = large.iter().filter(|e| **e == Event::Arriving).count();
-        assert!((1..=4).contains(&told), "told {told} times");
+        // At most once a second, however long a busy machine takes over it.
+        let most = usize::try_from(started.elapsed().as_secs()).unwrap() + 2;
+        assert!((1..=most).contains(&told), "told {told} times");
         drop(connection);
         server.join().unwrap();
     }
