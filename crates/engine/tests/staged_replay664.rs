@@ -41,8 +41,16 @@ const SUBMIT: &str = "/motion-transfer/v1.0";
 
 /// Each task on its own thread; `kill` aborts every task, as a process exit would.
 #[derive(Default)]
-struct Killable(Mutex<Vec<AbortHandle>>);
+struct Killable(Mutex<Vec<AbortHandle>>, Mutex<Option<Vec<TaskFuture<()>>>>);
 impl Killable {
+    /// Tasks wait from here on, as in a queue whose slots are taken, until `go_on`.
+    fn pause(&self) {
+        *self.1.lock().unwrap() = Some(Vec::new());
+    }
+    fn go_on(&self) {
+        let waiting = self.1.lock().unwrap().take().unwrap_or_default();
+        waiting.into_iter().for_each(|task| self.spawn(task));
+    }
     fn kill(&self) {
         for task in self.0.lock().unwrap().drain(..) {
             task.abort();
@@ -51,6 +59,10 @@ impl Killable {
 }
 impl Runtime for Killable {
     fn spawn(&self, task: TaskFuture<()>) {
+        if let Some(waiting) = &mut *self.1.lock().unwrap() {
+            waiting.push(task);
+            return;
+        }
         let (task, handle) = abortable(task);
         self.0.lock().unwrap().push(handle);
         std::thread::spawn(move || {
@@ -82,6 +94,8 @@ struct Transport {
     refuse_replay: bool,
     /// Never answer the submit sent after the restart either.
     mute_replay: bool,
+    /// The connection drops during the first submit, instead of hanging.
+    drop_first: bool,
 }
 impl Transport {
     fn matching(&self, f: impl Fn(&HttpRequest) -> bool) -> Vec<HttpRequest> {
@@ -121,6 +135,9 @@ impl Http for Transport {
             panic!("unexpected request {}", r.url)
         };
         requests.push(r);
+        if silent && submits == 0 && self.drop_first {
+            return Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::Network, "the connection dropped")) });
+        }
         if silent {
             return Box::pin(futures::future::pending());
         }
@@ -354,6 +371,71 @@ fn a_stopped_request_is_not_sent_again_after_a_restart() {
     let charges = third.budget.log.lock().unwrap().entries().map(|e| (e.status, e.cost.micros)).collect::<Vec<_>>();
     assert_eq!(charges, [(Charge::Actual, 3_405_000)], "paid for once");
     assert!(journal.saved().unwrap().submitted.is_empty(), "settled, so it is let go");
+}
+
+/// A request whose reply was lost is kept, and its card run again and stopped before it was sent
+/// again: the stop is remembered with it, so the next launch doesn't send it by itself.
+#[test]
+fn a_request_stopped_before_it_was_sent_again_is_not_sent_after_a_restart() {
+    type Stop = fn(&mut Fixture);
+    // How it is stopped, and whether its run had started by then.
+    let stops: [(&str, bool, Stop); 5] = [
+        ("the card", true, |f| assert!(f.host.stop_card(C, CARD))),
+        ("the run", true, |f| f.host.cancel_all()),
+        ("the job", true, |f| {
+            let job = f.host.jobs().into_iter().find(|job| !job.state.is_final()).unwrap();
+            f.host.cancel(job.key).unwrap();
+        }),
+        ("the card, before its run started", false, |f| assert!(f.host.stop_card(C, CARD))),
+        ("everything, by command", true, |f| {
+            f.session.dispatch("run.cancel_all", &json!({"accept_loss": true})).unwrap();
+            f.host.pump(&mut f.session);
+        }),
+    ];
+    for (what, started, stop) in stops {
+        // The process ends before the job does, or after.
+        for killed in [false, true] {
+            let what = format!("{what}, killed: {killed}");
+            let transport = Arc::new(Transport { drop_first: true, ..Transport::default() });
+            let journal = MemoryJournal::default();
+            let mut first = launch(&transport, &journal, None);
+            start(&mut first);
+            pump_until(&mut first, "the lost reply never ended the run", |f| !transport.submits().is_empty() && !f.host.is_busy());
+            let saved = journal.saved().unwrap();
+            assert!(matches!(saved.submitted.as_slice(), [kept] if kept.staged.is_some() && !kept.stopped), "{what}: {saved:?}");
+
+            first.runtime.pause();
+            start(&mut first);
+            if started {
+                first.host.pump(&mut first.session);
+            }
+            stop(&mut first);
+            if killed {
+                first.host.pump(&mut first.session);
+                first.runtime.kill();
+            } else {
+                first.runtime.go_on();
+                pump_until(&mut first, "the stopped run never ended", |f| !f.host.is_busy());
+            }
+            assert_eq!(transport.submits().len(), 1, "{what}: not sent again");
+            let saved = journal.saved().unwrap();
+            assert!(matches!(saved.submitted.as_slice(), [kept] if kept.stopped && kept.staged.is_some()), "{what}: {saved:?}");
+            let project = first.session.document().clone();
+            drop(first);
+
+            let mut second = launch(&transport, &journal, Some(project));
+            let binding = second.binding.clone();
+            second.host.resume(&second.session, &binding);
+            pump_until(&mut second, "nothing was left to do", |f| !f.host.is_busy() && !f.host.has_waiting());
+            assert_eq!(transport.submits().len(), 1, "{what}: not sent by the restart either");
+            start(&mut second);
+            pump_until(&mut second, "the card never finished", |f| !f.host.is_busy());
+            let [lost, again] = transport.submits().try_into().unwrap();
+            assert!(key(&lost).is_some() && key(&lost) == key(&again), "{what}: the same job, not a second one");
+            let charges = second.budget.log.lock().unwrap().entries().map(|e| e.status).collect::<Vec<_>>();
+            assert_eq!(charges, [Charge::Actual], "{what}");
+        }
+    }
 }
 
 /// The same when it is stopped after the restart, while it is being sent again.

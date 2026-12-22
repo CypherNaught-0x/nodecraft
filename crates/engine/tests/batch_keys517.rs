@@ -149,6 +149,8 @@ enum Mode {
     Overloaded,
     /// Queues it; the provider is overloaded, whatever it is asked, a cancel too.
     Swamped,
+    /// Queues it; the provider can't be reached after that, for a cancel either.
+    Unreachable,
     /// Runs it and loses the reply, then turns away whatever is sent under its key as one request
     /// too many: a proven refusal, which says nothing about the job it already has.
     LoseThenRefuse,
@@ -250,6 +252,10 @@ fn overloaded() -> ProviderError {
     ProviderError { retry_after_ms: Some(1), ..ProviderError::new(ErrorKind::Busy, "overloaded, try again later") }
 }
 
+fn unreachable_host() -> ProviderError {
+    ProviderError { retry_after_ms: Some(1), ..ProviderError::new(ErrorKind::Network, "no route to host") }
+}
+
 impl Provider for Keeper {
     fn id(&self) -> &str {
         "mock"
@@ -313,6 +319,7 @@ impl Provider for Keeper {
                 | Mode::Outage
                 | Mode::Overloaded
                 | Mode::Swamped
+                | Mode::Unreachable
                 | Mode::Gone => {
                     self.hold(&key, &prompt, false);
                     Ok(queued(&key))
@@ -341,6 +348,7 @@ impl Provider for Keeper {
                         }
                         Some(Mode::Overloaded) if held.polls <= 40 => Err(overloaded()),
                         Some(Mode::Swamped) => Err(overloaded()),
+                        Some(Mode::Unreachable) => Err(unreachable_host()),
                         Some(Mode::Gone) => {
                             Err(ProviderError { retry_after_ms: Some(1), ..ProviderError::new(ErrorKind::Server, "the result couldn't be downloaded") })
                         }
@@ -356,8 +364,12 @@ impl Provider for Keeper {
     }
     fn cancel<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
         let prompt = self.jobs.lock().unwrap().get(&handle.remote_id).map(|held| held.prompt.clone());
-        let swamped = prompt.is_some_and(|prompt| self.mode(&prompt) == Mode::Swamped);
-        Box::pin(async move { if swamped { Err(overloaded()) } else { Ok(()) } })
+        let answer = match prompt.map(|prompt| self.mode(&prompt)) {
+            Some(Mode::Swamped) => Err(overloaded()),
+            Some(Mode::Unreachable) => Err(unreachable_host()),
+            _ => Ok(()),
+        };
+        Box::pin(async move { answer })
     }
     fn poll_interval_ms(&self, _progress: &JobProgress) -> u64 {
         5
@@ -1046,6 +1058,81 @@ fn a_job_from_the_last_session_is_followed_through_an_outage() {
     assert!(keeper.polls() > 40);
     assert_eq!((made(&f), keeper.sent().len(), statuses(&f)), (1, 1, vec![Charge::Actual]), "recorded in this session");
     assert!(journal.saved().unwrap().submitted.is_empty());
+}
+
+/// A stop its provider never got settles nothing, after a restart either: the job may still be
+/// finished and billed, so it is kept, and its card follows it instead of buying another.
+#[test]
+fn a_restored_job_whose_stop_never_reached_its_provider_is_kept() {
+    for mode in [Mode::Unreachable, Mode::Swamped] {
+        // Stopped in the later session, or before the restart.
+        for before in [false, true] {
+            let what = format!("{mode:?}, stopped before the restart: {before}");
+            let (keeper, journal) = left_behind(PER_CALL);
+            if before {
+                let mut saved = journal.saved().unwrap();
+                saved.submitted.iter_mut().for_each(|entry| entry.stopped = true);
+                nodecraft_engine::run_journal::JournalStore::save(&journal, &saved).unwrap();
+            }
+            keeper.set("a fox", mode);
+            let mut f = relaunched(&keeper, &journal, PER_CALL);
+            if !before {
+                pump_until(&mut f, "it was never followed", |_| keeper.polls() > 0);
+                f.host.cancel_all();
+            }
+            // The next launch asks for the stop again, as unheard.
+            for launch in 1..=2 {
+                if launch == 2 {
+                    f = relaunched(&keeper, &journal, PER_CALL);
+                }
+                let notices = drive(&mut f);
+                assert!(notices.contains(&RunNotice::Cancelled { canvas: C, node: PAINTER }), "{what}: {notices:?}");
+                assert!(f.host.possibly_charged().contains(&(C, PAINTER)), "{what}");
+                let kept = journal.saved().unwrap().submitted;
+                assert!(matches!(kept.as_slice(), [kept] if kept.stopped && !kept.handle.remote_id.is_empty()), "{what}, launch {launch}: {kept:?}");
+                assert_eq!(statuses(&f), [Charge::Unresolved], "{what}");
+            }
+            keeper.set("a fox", Mode::Answer);
+            run(&mut f);
+            assert_eq!((made(&f), keeper.sent().len(), keeper.billed()), (1, 1, 1), "{what}: followed, not bought again");
+            assert_eq!(statuses(&f), [Charge::Actual], "{what}");
+            assert!(journal.saved().unwrap().submitted.is_empty(), "{what}");
+        }
+    }
+    // One the provider confirmed is over.
+    let (keeper, journal) = left_behind(PER_CALL);
+    let mut f = relaunched(&keeper, &journal, PER_CALL);
+    f.host.cancel_all();
+    drive(&mut f);
+    assert!(journal.saved().unwrap().submitted.is_empty());
+}
+
+/// Run again, and stopped before the provider was asked about the job it already has: the next
+/// launch asks it to stop that job, rather than follow it as if nothing had been said.
+#[test]
+fn a_kept_job_stopped_before_it_was_asked_for_again_is_stopped_after_a_restart() {
+    let (keeper, journal) = (Keeper::default(), nodecraft_engine::run_journal::MemoryJournal::default());
+    let mut f = fixture_on(&keeper, "a fox");
+    f.host.open_journal(Box::new(journal.clone())).unwrap();
+    keeper.set("a fox", Mode::LockedOut);
+    run(&mut f);
+    let polls = keeper.polls();
+    f.runtime.pause();
+    start(&mut f);
+    f.host.pump(&mut f.session);
+    f.host.cancel_all();
+    f.runtime.resume();
+    drive(&mut f);
+    assert_eq!(keeper.polls(), polls, "never asked about");
+    let kept = journal.saved().unwrap().submitted;
+    assert!(matches!(kept.as_slice(), [kept] if kept.stopped && !kept.handle.remote_id.is_empty()), "{kept:?}");
+    f.host.shut_down();
+
+    keeper.set("a fox", Mode::Hang);
+    let mut f = relaunched(&keeper, &journal, PER_CALL);
+    let notices = drive(&mut f);
+    assert!(notices.contains(&RunNotice::Cancelled { canvas: C, node: PAINTER }), "{notices:?}");
+    assert!(journal.saved().unwrap().submitted.is_empty(), "the provider stopped it");
 }
 
 #[test]
