@@ -725,6 +725,12 @@ impl Session {
             self.status_revision = self.status_revision.saturating_add(1);
         }
     }
+    /// What this project's file held when it was last read or written, for the host to keep
+    /// beside the recovery journal ([`Self::recover_from`]). `None` while untitled, and where the
+    /// storage can't tell.
+    pub fn file_baseline(&self) -> Option<&nodecraft_format::FileBaseline> {
+        self.persistence.as_ref().and_then(crate::persistence::Persistence::baseline)
+    }
     /// Host observation of this adopted document; not inferred from ids, paths or revisions.
     pub fn document_lineage(&self) -> DocumentLineage {
         self.file_lifecycle.current()
@@ -747,7 +753,7 @@ impl Session {
     /// Refused once this session has edits of its own: they'd be lost. Runs inline; see
     /// [`Self::recover_in_background`] for the host's window.
     pub fn recover(&mut self, snapshot: Snapshot, location: Option<StorageLocation>) -> Result<(), Error> {
-        match self.begin_recover(snapshot, location, false)? {
+        match self.begin_recover(snapshot, location.map(|location| (location, None)), false)? {
             crate::persistence::Started::Done(()) => Ok(()),
             crate::persistence::Started::Started => Err(Error::new(ErrorKind::Internal, "an inline recovery was left running")),
         }
@@ -762,8 +768,15 @@ impl Session {
     /// its journal. Nothing here touches the copy the work was recovered from: the host keeps it
     /// until the recovered work is saved.
     pub fn recover_in_background(&mut self, snapshot: Snapshot, location: Option<StorageLocation>) -> Result<Value, Error> {
+        self.recover_from(snapshot, location.map(|location| (location, None)))
+    }
+    /// [`Self::recover_in_background`] with what the earlier session last saw of its file
+    /// ([`Self::file_baseline`]): a save then refuses to replace the file if something else has
+    /// changed it since, as it would have in that session. Without it the file is taken as it is
+    /// now.
+    pub fn recover_from(&mut self, snapshot: Snapshot, origin: Option<(StorageLocation, Option<nodecraft_format::FileBaseline>)>) -> Result<Value, Error> {
         let before = self.file_status();
-        let started = self.begin_recover(snapshot, location, true);
+        let started = self.begin_recover(snapshot, origin, true);
         if self.file_status() != before {
             self.status_revision = self.status_revision.saturating_add(1);
         }
@@ -772,7 +785,12 @@ impl Session {
             crate::persistence::Started::Started => serde_json::json!({"recovered":false,"recovering":true}),
         })
     }
-    fn begin_recover(&mut self, snapshot: Snapshot, location: Option<StorageLocation>, background: bool) -> Result<crate::persistence::Started<()>, Error> {
+    fn begin_recover(
+        &mut self,
+        snapshot: Snapshot,
+        origin: Option<(StorageLocation, Option<nodecraft_format::FileBaseline>)>,
+        background: bool,
+    ) -> Result<crate::persistence::Started<()>, Error> {
         self.settle_for_edit()?;
         if self.can_undo() || self.can_redo() {
             return Err(Error::new(ErrorKind::Conflict, "recovering would discard this session's changes"));
@@ -789,7 +807,7 @@ impl Session {
         let context = self.assets.context().clone();
         let before = self.file_status();
         let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
-        let started = storage.recover(snapshot, location, context, runner.as_deref())?;
+        let started = storage.recover(snapshot, origin, context, runner.as_deref())?;
         Ok(match started {
             crate::persistence::Started::Done(document) => {
                 self.restored(document, pending);
@@ -1417,12 +1435,13 @@ impl Session {
                 validate_json(&result)?;
                 return Ok(result);
             }
-            Effect::Save { location, background } => {
+            Effect::Save { location, background, overwrite } => {
                 let next = self.execution.next()?;
                 let roots = self.retained_assets()?;
                 let runner = if background { self.save_runner.clone() } else { None };
+                let target = crate::persistence::SaveTarget { location, overwrite };
                 let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
-                let saving = storage.save(&self.document, &self.assets, &roots, self.state, location, runner.as_deref())?;
+                let saving = storage.save(&self.document, &self.assets, &roots, self.state, target, runner.as_deref())?;
                 let pending = PendingSave { roots, next };
                 let read_only = self.file_status().read_only;
                 return Ok(match saving {

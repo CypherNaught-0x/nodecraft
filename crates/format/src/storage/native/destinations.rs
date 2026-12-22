@@ -27,6 +27,8 @@ pub(super) struct Destination {
     pub(super) access: ProjectAccess,
     guard: Option<File>,
     admission: Option<File>,
+    /// What the file held when it was last read or published here.
+    pub(super) baseline: Option<FileBaseline>,
 }
 pub(super) struct Destinations {
     root: Option<PathBuf>,
@@ -144,7 +146,7 @@ impl Destinations {
             Err(_) => (None, false),
         };
         let access = if admission.is_some() && locked && Self::writable(&path) { ProjectAccess::ReadWrite } else { ProjectAccess::ReadOnly };
-        self.pending = Some(Destination { path: path.clone(), access, guard, admission: None });
+        self.pending = Some(Destination { path: path.clone(), access, guard, admission: None, baseline: None });
         Ok((path, access))
     }
     pub(super) fn save_candidate(&self, location: &StorageLocation, recovery: &Path, lock: &Path) -> Result<Destination, Error> {
@@ -158,7 +160,20 @@ impl Destinations {
         if !Self::writable(&path) {
             return Err(io_error("destination is read-only; choose a writable Save As destination"));
         }
-        Ok(Destination { path, access: ProjectAccess::ReadWrite, guard, admission: Some(admission) })
+        Ok(Destination { path, access: ProjectAccess::ReadWrite, guard, admission: Some(admission), baseline: None })
+    }
+    pub(super) fn baseline(&self) -> Option<&FileBaseline> {
+        self.active.as_ref().and_then(|active| active.baseline.as_ref())
+    }
+    /// What this window last read or wrote at `path`, when that is the active project's file.
+    pub(super) fn baseline_at(&self, path: &Path) -> Option<&FileBaseline> {
+        self.active.as_ref().filter(|active| active.path == path).and_then(|active| active.baseline.as_ref())
+    }
+    /// Records what a staged open read, for [`Self::commit`] to adopt with it.
+    pub(super) fn read(&mut self, baseline: FileBaseline) {
+        if let Some(pending) = &mut self.pending {
+            pending.baseline = Some(baseline);
+        }
     }
     pub(super) fn published(&self, destination: Destination) -> Destination {
         self.published_with(destination, |path| path.canonicalize().map_err(|_| io_error("cannot resolve published project")), Self::acquire)

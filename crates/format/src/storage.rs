@@ -1,6 +1,6 @@
 //! Platform storage boundary. Errors are public-safe and never contain a path or document data.
 use crate::asset_source::{StreamMetrics, TransferCancel};
-use crate::{ArchivePlan, AssetContext, CheckpointPlan, MAX_ARCHIVE_BYTES, Snapshot, StorageCapability, invalid, journal::MAX_JOURNAL_BYTES};
+use crate::{ArchivePlan, AssetContext, CheckpointPlan, FileBaseline, MAX_ARCHIVE_BYTES, Snapshot, StorageCapability, invalid, journal::MAX_JOURNAL_BYTES};
 use nodecraft_types::{Blake3, Error, ErrorKind};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -108,6 +108,19 @@ pub trait ProjectStorage {
     fn recovery_free(&self) -> Option<u64> {
         None
     }
+    /// What the active project's file held when it was last read or written here, where the host
+    /// can tell that something else changed it since. `None` is never a promise that nothing did.
+    fn baseline(&self) -> Option<FileBaseline> {
+        None
+    }
+    /// Declares that the document now descends from what `location` held at `baseline`, though this
+    /// storage didn't read it: recovered work belongs to a file an earlier session had open. An
+    /// unknown baseline takes the file as it is now, by its metadata.
+    fn expect_baseline(&mut self, _location: &StorageLocation, _baseline: Option<FileBaseline>) {}
+    /// Whether saves may replace a project file that something else changed. Off until allowed;
+    /// otherwise such a save fails with [`crate::is_changed_on_disk`] and publishes nothing.
+    /// Locking/read-only wrappers must forward this method as well as [`Self::baseline`].
+    fn allow_overwrite(&mut self, _allow: bool) {}
     fn load(&mut self, location: &StorageLocation) -> Result<Vec<u8>, Error>;
     /// Stage a location without releasing the active destination. Locking/read-only hosts
     /// must implement this protocol; defaults suit writable hosts without location locks.
@@ -195,6 +208,7 @@ impl ProjectStorage for MemoryStorage {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod native {
     use super::*;
+    use crate::{FileChange, baseline::changed_on_disk};
     use std::{
         fs::{File, OpenOptions},
         io::{Read, Write},
@@ -222,6 +236,9 @@ pub(crate) mod native {
         context: AssetContext,
         /// Replaces the platform's free-space report ([`Self::set_space_probe`]).
         space: Option<SpaceReport>,
+        /// The state of a file the recovered document descends from ([`ProjectStorage::expect_baseline`]).
+        expected: Option<(PathBuf, FileBaseline)>,
+        overwrite: bool,
     }
     /// A host's own free-space report for a location (#367).
     pub type SpaceReport = Arc<dyn Fn(&StorageLocation) -> crate::space::SpaceProbe + Send + Sync>;
@@ -254,7 +271,17 @@ pub(crate) mod native {
             workspace.install_journal(&journal)?;
             let worker = Self::start_worker(&journal, interval)?;
             worker.thread().unpark();
-            Ok(Self { recovery, lock, destinations: destinations::Destinations::new(), journal, worker: Some(worker), context, space: None })
+            Ok(Self {
+                recovery,
+                lock,
+                destinations: destinations::Destinations::new(),
+                journal,
+                worker: Some(worker),
+                context,
+                space: None,
+                expected: None,
+                overwrite: false,
+            })
         }
         fn start_worker(journal: &Arc<durability::SharedJournal>, interval: Duration) -> Result<JoinHandle<()>, Error> {
             let state = journal.clone();
@@ -294,7 +321,43 @@ pub(crate) mod native {
             let worker = start(&journal)?;
             claim.commit();
             worker.thread().unpark();
-            Ok(Self { recovery, lock, destinations: destinations::Destinations::new(), journal, worker: Some(worker), context, space: None })
+            Ok(Self {
+                recovery,
+                lock,
+                destinations: destinations::Destinations::new(),
+                journal,
+                worker: Some(worker),
+                context,
+                space: None,
+                expected: None,
+                overwrite: false,
+            })
+        }
+        /// Refuses to replace a project file that something else changed since this window last read
+        /// or wrote it. Only the document's own file has a baseline to compare with: a Save As over
+        /// another file was the person's choice of that file.
+        fn unchanged(&self, path: &Path, cancel: &TransferCancel) -> Result<Option<FileBaseline>, Error> {
+            if self.overwrite {
+                return Ok(None);
+            }
+            let expected = self.expected.as_ref().filter(|(expected, _)| expected == path).map(|(_, baseline)| baseline);
+            let Some(baseline) = expected.or_else(|| self.destinations.baseline_at(path)) else { return Ok(None) };
+            // Taken first, so a change during the check differs from it before the rename.
+            let before = FileBaseline::of_metadata(path);
+            match baseline.check(path, cancel)? {
+                FileChange::Changed => Err(changed_on_disk()),
+                FileChange::Missing => Ok(Some(FileBaseline::default())),
+                FileChange::Unchanged => Ok(Some(before)),
+            }
+        }
+        /// The last look before the rename, after the archive is written: a large save takes long
+        /// enough for a sync client to deliver a newer file. What is left is the rename itself.
+        fn still_unchanged(checked: Option<&FileBaseline>, path: &Path) -> Result<(), Error> {
+            if checked.is_some_and(|checked| checked.check_metadata(path) == FileChange::Changed) { Err(changed_on_disk()) } else { Ok(()) }
+        }
+        /// The file just published through `ready`, holding `digest`.
+        fn wrote(ready: &crate::native_atomic::AtomicFile, digest: Blake3) -> Option<FileBaseline> {
+            ready.with_file(|file| Ok(file.metadata().ok().map(|metadata| FileBaseline::new(&metadata, digest)))).ok().flatten()
         }
         pub fn recover(&self) -> Result<crate::journal::Recovered, Error> {
             self.recover_with(&TransferCancel::default(), &StreamMetrics::default())
@@ -343,7 +406,9 @@ pub(crate) mod native {
             let prepared = (|| {
                 let file = File::open(path).map_err(|_| io_error("cannot open project; check location and permissions"))?;
                 let workspace = self.context.0.workspace.as_ref().ok_or_else(|| io_error("native asset workspace is unavailable"))?;
+                let metadata = file.metadata().map_err(|_| io_error("cannot inspect project source"))?;
                 let (sealed, index) = workspace.freeze_archive(file, cancel, metrics)?;
+                self.destinations.read(FileBaseline::new(&metadata, sealed.digest().hash));
                 // What decoding writes is known only now; check it fits first (#367).
                 crate::space::check_open_copies(&index, &self.context, self.capability(), &self.space_probe(location), self.journal_bytes())?;
                 let snapshot = crate::decode_indexed(&index, self.context.clone())?;
@@ -376,12 +441,18 @@ pub(crate) mod native {
             let ready = crate::native_atomic::AtomicFile::prepare(workspace.quota())?;
             self.destinations.cancel();
             let candidate = self.destinations.save_candidate(location, &self.recovery, &self.lock)?;
+            let checked = self.unchanged(&candidate.path, cancel)?;
             workspace
-                .publish_file(&operation, &candidate.path, plan.byte_len(), false, &ready, |writer| plan.write_to(writer, cancel, metrics))
+                .publish_file(&operation, &candidate.path, plan.byte_len(), false, &ready, |writer| {
+                    plan.write_to(writer, cancel, metrics)?;
+                    Self::still_unchanged(checked.as_ref(), &candidate.path)
+                })
                 .map_err(|failure| failure.error)?;
-            let candidate = self.destinations.published(candidate);
+            let mut candidate = self.destinations.published(candidate);
+            candidate.baseline = Self::wrote(&ready, plan.digest().hash);
             let access = candidate.access;
             self.destinations.adopt(candidate);
+            self.expected = None;
             Ok(access)
         }
         fn checkpoint_plan(&mut self, plan: &CheckpointPlan, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<(), Error> {
@@ -402,8 +473,11 @@ pub(crate) mod native {
         }
         fn prepare_open(&mut self, location: &StorageLocation) -> Result<LoadedProject, Error> {
             let (path, access) = self.destinations.prepare(location, &self.recovery, &self.lock)?;
-            match read(&path, MAX_ARCHIVE_BYTES) {
-                Ok(bytes) => Ok(LoadedProject { bytes, access }),
+            match read_with_metadata(&path, MAX_ARCHIVE_BYTES) {
+                Ok((bytes, metadata)) => {
+                    self.destinations.read(FileBaseline::new(&metadata, crate::hash(&bytes)));
+                    Ok(LoadedProject { bytes, access })
+                }
                 Err(error) => {
                     self.destinations.cancel();
                     Err(error)
@@ -412,9 +486,26 @@ pub(crate) mod native {
         }
         fn commit_open(&mut self) {
             self.destinations.commit();
+            self.expected = None;
         }
         fn cancel_open(&mut self) {
             self.destinations.cancel();
+        }
+        fn baseline(&self) -> Option<FileBaseline> {
+            self.expected.as_ref().map(|(_, baseline)| baseline).or_else(|| self.destinations.baseline()).cloned()
+        }
+        fn expect_baseline(&mut self, location: &StorageLocation, baseline: Option<FileBaseline>) {
+            self.expected = match location {
+                StorageLocation::Path(path) => {
+                    let path = resolved(path).unwrap_or_else(|_| path.clone());
+                    let baseline = baseline.unwrap_or_else(|| FileBaseline::of_metadata(&path));
+                    Some((path, baseline))
+                }
+                StorageLocation::Key(_) => None,
+            };
+        }
+        fn allow_overwrite(&mut self, allow: bool) {
+            self.overwrite = allow;
         }
         fn save(&mut self, location: &StorageLocation, archive: &[u8]) -> Result<(), Error> {
             self.save_with_access(location, archive).map(|_| ())
@@ -428,14 +519,18 @@ pub(crate) mod native {
             let workspace = self.context.0.workspace.as_ref().ok_or_else(|| io_error("native asset workspace is unavailable"))?;
             let operation = workspace.quota().stage_operation()?;
             let ready = crate::native_atomic::AtomicFile::prepare(workspace.quota())?;
+            let checked = self.unchanged(&candidate.path, &TransferCancel::default())?;
             workspace
                 .publish_file(&operation, &candidate.path, archive.len() as u64, false, &ready, |file| {
-                    file.write_all(archive).map_err(|_| io_error("cannot save project; check permissions and free space"))
+                    file.write_all(archive).map_err(|_| io_error("cannot save project; check permissions and free space"))?;
+                    Self::still_unchanged(checked.as_ref(), &candidate.path)
                 })
                 .map_err(|failure| failure.error)?;
-            let candidate = self.destinations.published(candidate);
+            let mut candidate = self.destinations.published(candidate);
+            candidate.baseline = Self::wrote(&ready, crate::hash(archive));
             let access = candidate.access;
             self.destinations.adopt(candidate);
+            self.expected = None;
             Ok(access)
         }
         fn checkpoint(&mut self, recovery: &[u8]) -> Result<(), Error> {
@@ -523,9 +618,11 @@ pub(crate) mod native {
         let parent = parent.canonicalize().map_err(|_| io_error("destination directory does not exist or is inaccessible"))?;
         Ok(parent.join(path.file_name().ok_or_else(|| invalid("destination must name a file"))?))
     }
-    fn read(path: &Path, cap: usize) -> Result<Vec<u8>, Error> {
+    /// The file's bytes, and its metadata from before they were read.
+    fn read_with_metadata(path: &Path, cap: usize) -> Result<(Vec<u8>, std::fs::Metadata), Error> {
         let file = File::open(path).map_err(|_| io_error("cannot open project or recovery file; check its location and permissions"))?;
-        if file.metadata().map_err(|_| io_error("cannot inspect file"))?.len() > cap as u64 {
+        let metadata = file.metadata().map_err(|_| io_error("cannot inspect file"))?;
+        if metadata.len() > cap as u64 {
             return Err(invalid("file exceeds size limit"));
         }
         let mut bytes = Vec::new();
@@ -533,7 +630,7 @@ pub(crate) mod native {
         if bytes.len() > cap {
             return Err(invalid("file exceeds size limit"));
         }
-        Ok(bytes)
+        Ok((bytes, metadata))
     }
     fn io_error(message: &'static str) -> Error {
         Error::new(ErrorKind::Conflict, message)
