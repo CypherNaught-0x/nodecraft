@@ -30,7 +30,8 @@ before, and the format is unchanged.
 
 **Room is checked before paying.** `run.quote` refuses a run whose media would not fit, counting
 what runs in progress still bring. It knows how many files a run makes at least but not how
-large they will be, and takes 256 KiB for each. So a run can still end with a result that finds no
+large they will be, and takes 256 KiB for each. The quote says it in `no_room`, apart from the
+budgets in `blocks`, since raising a budget doesn't help. So a run can still end with a result that finds no
 room; that one is held, not lost.
 
 **The limits are shown, and unused media can go.** `project.storage` and the Project storage panel

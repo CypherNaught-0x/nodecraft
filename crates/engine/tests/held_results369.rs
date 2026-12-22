@@ -301,7 +301,7 @@ fn a_run_whose_media_has_no_room_is_refused_before_it_is_sent() {
     let quote = f.session.dispatch("run.quote", &request(PAINTER)).unwrap();
     assert_eq!(quote["allowed"], false);
     let why = "This run makes 5 media files and this project has room for 4 more. Delete media or results you don't need, then use Remove unused media in Project storage.";
-    assert_eq!(quote["blocks"], json!([why]));
+    assert_eq!((&quote["blocks"], &quote["no_room"]), (&json!([]), &json!(why)), "no budget is in the way");
     let mut start_anyway = request(PAINTER);
     start_anyway["accept"] = json!({"token":quote["token"],"partial":false,"unpriced_jobs":0,"amounts":{"USD":quote["totals"]["USD"]["micros"]}});
     let refused = f.session.dispatch("run.start", &start_anyway).unwrap_err();
@@ -316,13 +316,13 @@ fn a_run_whose_media_has_no_room_is_refused_before_it_is_sent() {
     start(&mut f, PAINTER);
     let quote = f.session.dispatch("run.quote", &request(PAINTER)).unwrap();
     assert_eq!(quote["allowed"], false, "{quote}");
-    assert!(quote["blocks"][0].as_str().unwrap().contains("no room for more, counting the runs in progress"), "{quote}");
+    assert!(quote["no_room"].as_str().unwrap().contains("no room for more, counting the runs in progress. When they have finished, delete"), "{quote}");
     f.canned.gated.store(false, Ordering::SeqCst);
     drive(&mut f);
     assert_eq!((f.canned.requests(), history(&f, PAINTER).len()), (4, 4));
     // They have arrived, as one file since they are the same image, and are counted once.
     let quote = f.session.dispatch("run.quote", &request(PAINTER)).unwrap();
-    assert!(quote["blocks"][0].as_str().unwrap().contains("this project has room for 3 more. "), "{quote}");
+    assert!(quote["no_room"].as_str().unwrap().contains("this project has room for 3 more. "), "{quote}");
 }
 
 #[test]
