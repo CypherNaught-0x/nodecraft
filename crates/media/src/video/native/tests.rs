@@ -1189,8 +1189,9 @@ fn actual_sound_that_starts_late_stays_late_in_a_render_and_on_a_card() {
     }
 }
 /// 400 seconds of picture with a stereo tone until 5 s and from 380 s, and nothing recorded between.
+/// At 48 kHz that is just more silence than FFmpeg may hold in memory; at 44.1 kHz it would fit.
 fn paused_sound() -> Arc<[u8]> {
-    let tone = "color=gray:s=64x48:r=2:d=400[v];aevalsrc=0.3*sin(880*PI*t)|0.3*sin(1320*PI*t):s=44100:d=400,aselect='lt(t,5)+gte(t,380)'[a]";
+    let tone = "color=gray:s=64x48:r=2:d=400[v];aevalsrc=0.3*sin(880*PI*t)|0.3*sin(1320*PI*t):s=48000:d=400,aselect='lt(t,5)+gte(t,380)'[a]";
     let mut args = vec!["-filter_complex", tone, "-map", "[v]", "-map", "[a]"];
     args.extend(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"]);
     made(&args)
