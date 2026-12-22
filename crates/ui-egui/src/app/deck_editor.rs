@@ -6,6 +6,7 @@
 use super::NodeCraftApp;
 use super::layer_editor::{self, Art, Commands, FrameParams, LayerEditor, Listing, Rendered, Stage, draw_layer, render_scale, text_field, vector_art};
 use super::layer_fonts::{FontFiles, HeldFont};
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use egui::{Pos2, Rect, Sense, Vec2};
 use nodecraft_actions::deck::{self, Drawable, Shown, Slide};
@@ -350,7 +351,7 @@ impl NodeCraftApp {
                     close |= ui.button("Done").clicked();
                     present |= ui.add_enabled(count > 0, egui::Button::new("Present")).clicked();
                     ui.add_enabled_ui(count > 0, |ui| {
-                        ui.menu_button("Export", |ui| {
+                        ui.menu("Export", |ui| {
                             if ui.button("Slides as PDF…").clicked() {
                                 export = Some((true, Vec::new()));
                             }
@@ -370,11 +371,12 @@ impl NodeCraftApp {
                     if ui.button("Undo").clicked() {
                         commands.push(("edit.undo", json!({})));
                     }
-                    if let Some(notice) = &notice {
-                        ui.label(egui::RichText::new(notice).color(t.danger));
-                    }
                 });
             });
+            // On a line of its own: beside the buttons it would push the editor out of the window.
+            if let Some(notice) = &notice {
+                ui.label(egui::RichText::new(notice).color(t.danger));
+            }
             let body = ui.available_rect_before_wrap();
             if !deck.writable {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {

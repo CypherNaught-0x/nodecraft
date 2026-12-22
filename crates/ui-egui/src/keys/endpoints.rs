@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use nodecraft_engine::custom_endpoints::{self, CustomEndpoint};
 use nodecraft_engine::settings::ProviderSettings;
 
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 
 /// The longest address a field takes.
@@ -113,7 +114,7 @@ impl Endpoints {
         }
         ui.horizontal(|ui| {
             let field = self.edits.entry(entry.provider).or_default();
-            ui.add(
+            ui.add_field(
                 egui::TextEdit::singleline(field)
                     .id(egui::Id::new(("nodecraft.keys.endpoint", entry.provider)))
                     .char_limit(MAX_URL_CHARS)

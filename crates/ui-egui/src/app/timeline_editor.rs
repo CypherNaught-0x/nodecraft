@@ -10,6 +10,7 @@
 use super::NodeCraftApp;
 use super::layer_editor::{colour_field, number, param_json};
 use super::layer_fonts::{FontFiles, HeldFont};
+use crate::stock::{StockChoice as _, StockUi as _};
 use crate::theme::Tokens;
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
 use nodecraft_nodes::timeline::{self, Caption, Clip, Input, TrackKind};
@@ -498,11 +499,12 @@ impl NodeCraftApp {
                     if ui.button("Undo").clicked() {
                         commands.push(("edit.undo", json!({})));
                     }
-                    if let Some(notice) = &notice {
-                        ui.label(egui::RichText::new(notice).color(t.danger));
-                    }
                 });
             });
+            // On a line of its own: beside the buttons it would push the editor out of the window.
+            if let Some(notice) = &notice {
+                ui.label(egui::RichText::new(notice).color(t.danger));
+            }
             if shown.iter().any(|s| s.trim_warning().is_some()) {
                 ui.label(egui::RichText::new("A clip extends beyond its current source. Adjust its trim before rendering.").color(t.danger));
             }
@@ -698,7 +700,7 @@ fn clips_panel(
             let label = name(titles, shown, s);
             ui.horizontal(|ui| {
                 let mut enabled = s.clip.enabled;
-                let r = ui.checkbox(&mut enabled, "").on_hover_text("Play in the output");
+                let r = ui.check(&mut enabled, "").on_hover_text("Play in the output");
                 r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, enabled, format!("Play {label}")));
                 if r.changed() {
                     commands.push(update(editor, &s.clip.id, json!({"enabled": enabled})));
@@ -803,7 +805,7 @@ fn properties(
     egui::Grid::new("timeline_clip").num_columns(2).show(ui, |ui| {
         ui.label("Track");
         let current = track_name(tracks, clip.track);
-        egui::ComboBox::from_id_salt("timeline_clip_track").selected_text(&current).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("timeline_clip_track").selected_text(&current).show_choice(ui, |ui| {
             for track in (0..tracks.len()).filter_map(|k| u8::try_from(k).ok()).filter(|k| fits(tracks, *k, clip.input)) {
                 if ui.selectable_label(track == clip.track, track_name(tracks, track)).clicked() && track != clip.track {
                     commands.push(update(editor, &clip.id, json!({"track": track})));
@@ -896,7 +898,7 @@ fn properties(
         placement(ui, editor, clip, t, commands);
     }
     let mut muted = clip.muted;
-    if !still && ui.checkbox(&mut muted, "Mute").changed() {
+    if !still && ui.check(&mut muted, "Mute").changed() {
         commands.push(update(editor, &clip.id, json!({"muted": muted})));
     }
     if !still && end.is_some() && clip.out_us.is_some() && ui.button("Play to the media's end").clicked() {
@@ -995,7 +997,7 @@ fn frame_properties(ui: &mut egui::Ui, editor: &mut TimelineEditor, node: &nodec
             _ => "30".into(),
         };
         ui.label("Frame rate");
-        egui::ComboBox::from_id_salt("timeline_fps").selected_text(format!("{rate} fps")).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("timeline_fps").selected_text(format!("{rate} fps")).show_choice(ui, |ui| {
             for option in timeline::RATES {
                 if ui.selectable_label(rate == option, format!("{option} fps")).clicked() && rate != option {
                     commands.push(param("fps", Value::Text(option.into())));
@@ -1013,7 +1015,7 @@ fn frame_properties(ui: &mut egui::Ui, editor: &mut TimelineEditor, node: &nodec
             "high" => "High (largest file)",
             _ => "Standard",
         };
-        let chosen = egui::ComboBox::from_id_salt("timeline_quality").selected_text(named(&quality)).show_ui(ui, |ui| {
+        let chosen = egui::ComboBox::from_id_salt("timeline_quality").selected_text(named(&quality)).show_choice(ui, |ui| {
             for option in timeline::QUALITIES {
                 if ui.selectable_label(quality == option, named(option)).clicked() && quality != option {
                     commands.push(param("quality", Value::Text(option.into())));

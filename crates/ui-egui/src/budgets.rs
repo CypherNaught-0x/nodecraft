@@ -6,6 +6,7 @@
 use nodecraft_engine::settings::BudgetSettings;
 use nodecraft_exec::cost::{Spent, format_money};
 
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 
 /// Longest amount read from a field.
@@ -61,7 +62,7 @@ impl BudgetsPanel {
                 for ((label, hint), field) in CAPS.iter().zip(fields.iter_mut()) {
                     let name = ui.label(egui::RichText::new(*label).color(t.text)).on_hover_text(*hint);
                     edited |= ui
-                        .add(egui::TextEdit::singleline(field).char_limit(MAX_FIELD_CHARS).hint_text("no cap").desired_width(t.card_width * 0.6))
+                        .add_field(egui::TextEdit::singleline(field).char_limit(MAX_FIELD_CHARS).hint_text("no cap").desired_width(t.card_width * 0.6))
                         .labelled_by(name.id)
                         .on_hover_text(*hint)
                         .changed();

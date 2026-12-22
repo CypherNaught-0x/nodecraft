@@ -200,7 +200,7 @@ impl NodeCraftApp {
                 browse = super::library_browsers::show(ui, t, &mut self.library.browsers, &mut self.previews, &self.session, self.canvas, selected);
                 return;
             }
-            egui::ScrollArea::vertical().max_height(t.sheet_list_height).show(ui, |ui| {
+            ui.scope(|ui| {
                 ui.set_max_width(t.dialog_width);
                 ui.label(egui::RichText::new("This project").strong().color(t.text));
                 if own.is_empty() {
@@ -370,7 +370,7 @@ impl NodeCraftApp {
                             )
                             .wrap(),
                         );
-                        ui.add(egui::TextEdit::singleline(&mut self.library.template_query).hint_text("Find a template"));
+                        ui.add_field(egui::TextEdit::singleline(&mut self.library.template_query).hint_text("Find a template"));
                         let query = self.library.template_query.to_lowercase();
                         for entry in listing.templates.iter().filter(|entry| {
                             query.is_empty() || entry.title.to_lowercase().contains(&query) || entry.features.iter().any(|feature| feature.contains(&query))

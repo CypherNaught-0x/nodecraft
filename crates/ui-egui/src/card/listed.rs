@@ -2,6 +2,7 @@
 //! server has, Higgsfield's restyle presets. Once the host has fetched the list the field is a
 //! picker showing each choice's label and storing its value, through the same parameter edit as
 //! every other control; until then it stays a text field with a hint to fetch the lists.
+use crate::stock::{StockChoice as _, StockUi as _};
 use crate::theme::Tokens;
 use nodecraft_types::{OptionKey, OptionList, OptionListId, OptionLists, Value};
 
@@ -84,7 +85,7 @@ pub fn picker(ui: &mut egui::Ui, choices: OptionList<'_>, value: Option<&Value>,
         .truncate()
         .height(popup)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show_ui(ui, |ui| {
+        .show_choice(ui, |ui| {
             let slot = egui::Id::new("nodecraft.option_picker.filter");
             // Move the state out while drawing: neither clone a large index vector nor hold
             // the context data lock while widgets access the context themselves.
@@ -106,7 +107,9 @@ pub fn picker(ui: &mut egui::Ui, choices: OptionList<'_>, value: Option<&Value>,
             ui.set_width((width - ui.spacing().menu_margin.sum().x).max(row));
             let filter_label = ui.label(egui::RichText::new("Filter options").color(t.text_muted).small());
             let query = ui
-                .add(egui::TextEdit::singleline(&mut state.filter.query).id_salt("query").desired_width(f32::INFINITY).char_limit(filter::MAX_QUERY_CHARS))
+                .add_field(
+                    egui::TextEdit::singleline(&mut state.filter.query).id_salt("query").desired_width(f32::INFINITY).char_limit(filter::MAX_QUERY_CHARS),
+                )
                 .labelled_by(filter_label.id);
             if opening {
                 query.request_focus();

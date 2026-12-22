@@ -1,5 +1,6 @@
 //! Choosing the visible fields of an existing ComfyUI workflow card (#947).
 use super::NodeCraftApp;
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use egui::{Context, Ui};
 use nodecraft_engine::{Session, session::DocumentLineage};
@@ -159,7 +160,7 @@ fn inputs(ui: &mut Ui, f: &mut Fields, tab: Tab, filter: &str, t: &Tokens) {
                 let key = format!("{}.{}", row.node, row.input);
                 ui.push_id(&key, |ui| {
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut row.selected, format!("Show {key}"));
+                        ui.check(&mut row.selected, format!("Show {key}"));
                         if let Some(up) = arrows(ui, &key, place > 0, place.saturating_add(1) < indices.len()) {
                             let destination = if up { place.checked_sub(1) } else { place.checked_add(1) }.and_then(|i| indices.get(i)).copied();
                             if let Some(to) = destination {
@@ -169,7 +170,7 @@ fn inputs(ui: &mut Ui, f: &mut Fields, tab: Tab, filter: &str, t: &Tokens) {
                     });
                     let detail = format!("{} · {}", row.label, row.kind);
                     let label = ui.add(egui::Label::new(egui::RichText::new(&detail).small()).truncate()).on_hover_text(&detail);
-                    ui.add(egui::TextEdit::singleline(&mut row.name).char_limit(256).desired_width(f32::INFINITY)).labelled_by(label.id);
+                    ui.add_field(egui::TextEdit::singleline(&mut row.name).char_limit(256).desired_width(f32::INFINITY)).labelled_by(label.id);
                 });
             }
         },
@@ -186,7 +187,7 @@ fn outputs(ui: &mut Ui, f: &mut Fields, filter: &str, t: &Tokens) {
         }
         ui.horizontal(|ui| {
             let label = ui.label(format!("{} list port", media_label(port.modality)));
-            ui.add(egui::TextEdit::singleline(&mut port.name).char_limit(128).desired_width(ui.available_width())).labelled_by(label.id);
+            ui.add_field(egui::TextEdit::singleline(&mut port.name).char_limit(128).desired_width(ui.available_width())).labelled_by(label.id);
         });
     }
     let indices = f.outputs.iter().enumerate().filter(|(_, o)| matches_filter(filter, &[&o.node, &o.label])).map(|(i, _)| i).collect::<Vec<_>>();
@@ -202,7 +203,7 @@ fn outputs(ui: &mut Ui, f: &mut Fields, filter: &str, t: &Tokens) {
                 let Some(row) = f.outputs.get_mut(index) else { continue };
                 ui.push_id(&row.node, |ui| {
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut row.selected, format!("Show result {}", row.node));
+                        ui.check(&mut row.selected, format!("Show result {}", row.node));
                         if let Some(up) = arrows(ui, &format!("result {}", row.node), place > 0, place.saturating_add(1) < indices.len()) {
                             let destination = if up { place.checked_sub(1) } else { place.checked_add(1) }.and_then(|i| indices.get(i)).copied();
                             if let Some(to) = destination {
@@ -211,7 +212,7 @@ fn outputs(ui: &mut Ui, f: &mut Fields, filter: &str, t: &Tokens) {
                         }
                     });
                     let label = ui.label(format!("{} result", media_label(row.media)));
-                    ui.add(egui::TextEdit::singleline(&mut row.label).char_limit(256).desired_width(f32::INFINITY)).labelled_by(label.id);
+                    ui.add_field(egui::TextEdit::singleline(&mut row.label).char_limit(256).desired_width(f32::INFINITY)).labelled_by(label.id);
                 });
             }
         },
@@ -256,7 +257,6 @@ impl NodeCraftApp {
         crate::floating::panel(ctx, "Workflow fields", mapping_panel_id(editor.canvas, editor.node), crate::floating::Home::CenterTop, t)
             .open(&mut open)
             .default_width(t.dialog_width * 1.5)
-            .vscroll(true)
             .show(ctx, |ui| {
                 ui.label("Choose what appears on this card.");
                 ui.horizontal_wrapped(|ui| {
@@ -266,16 +266,16 @@ impl NodeCraftApp {
                         }
                     }
                 });
-                ui.add(egui::TextEdit::singleline(&mut editor.filter).hint_text("Filter fields").desired_width(f32::INFINITY));
+                ui.add_field(egui::TextEdit::singleline(&mut editor.filter).hint_text("Filter fields").desired_width(f32::INFINITY));
                 let filter = editor.filter.trim().to_lowercase();
                 if let Some(fields) = &mut editor.fields {
                     match editor.tab {
                         Tab::Results => outputs(ui, fields, &filter, t),
                         tab => inputs(ui, fields, tab, &filter, t),
                     }
-                    ui.checkbox(&mut editor.disconnect, "Disconnect wires on hidden fields");
+                    ui.check(&mut editor.disconnect, "Disconnect wires on hidden fields");
                     if fields.history > 0 {
-                        ui.checkbox(&mut editor.clear_history, "Clear history if result media types change (Undo restores it)");
+                        ui.check(&mut editor.clear_history, "Clear history if result media types change (Undo restores it)");
                     }
                 }
                 if let Some(error) = &editor.error {

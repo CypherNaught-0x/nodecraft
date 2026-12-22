@@ -14,6 +14,7 @@ use super::NodeCraftApp;
 use super::generate::RunKind;
 use super::notices::{NoticeKind, Target};
 use crate::ids;
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use nodecraft_engine::shader_assist_cmds::{MAX_ERROR_BYTES, MAX_REQUEST_BYTES, answer, parse_reply};
 use nodecraft_engine::shader_library::{MAX_NAME_CHARS, valid_name};
@@ -314,7 +315,7 @@ impl NodeCraftApp {
                         .desired_rows(12)
                         .desired_width(t.shader_editor_width)
                         .hint_text("WGSL");
-                    changed |= ui.add(source).labelled_by(label.id).changed();
+                    changed |= ui.add_field(source).labelled_by(label.id).changed();
                 });
                 ui.separator();
                 changed |= params(ui, &mut editor.draft.params, t);
@@ -379,7 +380,7 @@ impl NodeCraftApp {
                     }
                     ui.horizontal(|ui| {
                         let label = ui.label("Save as");
-                        ui.add(egui::TextEdit::singleline(&mut editor.save_as).char_limit(MAX_NAME_CHARS).desired_width(t.shader_name_width).hint_text("Name"))
+                        ui.add_field(egui::TextEdit::singleline(&mut editor.save_as).char_limit(MAX_NAME_CHARS).desired_width(t.shader_name_width).hint_text("Name"))
                             .labelled_by(label.id);
                         let valid = matches!(editor.check, Some(Ok(())));
                         let named = valid_name(editor.save_as.trim());
@@ -398,7 +399,7 @@ impl NodeCraftApp {
                 }
                 ui.separator();
                 let label = ui.label("Ask a model");
-                ui.add(
+                ui.add_field(
                     egui::TextEdit::multiline(&mut editor.request)
                         .char_limit(MAX_REQUEST_BYTES)
                         .desired_rows(2)
@@ -646,10 +647,10 @@ fn params(ui: &mut egui::Ui, params: &mut Vec<StoredParam>, t: &Tokens) -> bool 
         }
         ui.end_row();
         for (n, param) in params.iter_mut().enumerate() {
-            changed |= ui.add(egui::TextEdit::singleline(&mut param.name).char_limit(32).desired_width(t.shader_name_width)).changed();
-            changed |= ui.add(egui::TextEdit::singleline(&mut param.label).char_limit(64).desired_width(t.shader_name_width)).changed();
+            changed |= ui.add_field(egui::TextEdit::singleline(&mut param.name).char_limit(32).desired_width(t.shader_name_width)).changed();
+            changed |= ui.add_field(egui::TextEdit::singleline(&mut param.label).char_limit(64).desired_width(t.shader_name_width)).changed();
             for value in [&mut param.min, &mut param.max, &mut param.default] {
-                changed |= ui.add(egui::DragValue::new(value).speed(0.01).max_decimals(4)).changed();
+                changed |= ui.add_field(egui::DragValue::new(value).speed(0.01).max_decimals(4)).changed();
             }
             if ui.button("Remove").on_hover_text("Stop declaring this parameter").clicked() {
                 remove = Some(n);

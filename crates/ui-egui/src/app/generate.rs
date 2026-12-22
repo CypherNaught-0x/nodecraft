@@ -4,6 +4,7 @@
 //! the engine rather than charged. The toolbar over a selected generation card and the image
 //! viewer it opens live here too.
 use super::*;
+use crate::stock::StockChoice as _;
 use nodecraft_types::ParamControl;
 use serde_json::Value as Json;
 
@@ -491,7 +492,7 @@ impl NodeCraftApp {
         };
         let providers_ready = self.providers_ready();
         let (mut open_keys, mut open_comfy) = (false, false);
-        let modal = egui::Modal::new(egui::Id::new("run_confirm")).show(ui.ctx(), |ui| {
+        let modal = egui::Modal::new(egui::Id::new("run_confirm")).frame(crate::theme::panel_frame(&t)).backdrop_color(t.scrim).show(ui.ctx(), |ui| {
             ui.set_width(t.dialog_width);
             ui.heading(confirm.kind.title());
             // Nothing can generate until a provider is set up (#1119): say so, with the way there.
@@ -549,7 +550,7 @@ impl NodeCraftApp {
                         ui.label(format!("{} job(s) are priced only while they run.", quote.unpriced_jobs));
                     }
                     ui.label("Part of the price is unknown or estimated. The run stops at the amount shown above.");
-                    ui.checkbox(&mut confirm.partial, "Accept the unknown part of the price");
+                    ui.check(&mut confirm.partial, "Accept the unknown part of the price");
                 }
                 if confirm.estimating.is_some() {
                     ui.label("Asking the provider for a price, which sends it this run's inputs (nothing is charged)…");
@@ -742,12 +743,9 @@ impl NodeCraftApp {
         let mut save_intent = None;
         egui::Area::new(egui::Id::new(("generation_toolbar", id))).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
             ui.add_enabled_ui(interactive, |ui| {
-                egui::Frame::new()
-                    .fill(t.panel_fill)
-                    .stroke(egui::Stroke::new(t.handle_stroke, t.panel_stroke))
-                    .corner_radius(t.panel_radius)
-                    .inner_margin(t.control_gap)
+                crate::theme::panel_frame(t).inner_margin(t.control_gap)
                     .show(ui, |ui| {
+                        crate::stock::compact(ui, t);
                         ui.set_min_height(t.toolbar_height - 2.0 * t.control_gap);
                         ui.horizontal(|ui| {
                             let model = match node.params.get(nodecraft_nodes::generation::MODEL) {
@@ -809,7 +807,7 @@ impl NodeCraftApp {
                                     let label = ui.label(egui::RichText::new(&spec.label).color(t.text_muted));
                                     egui::ComboBox::from_id_salt(("toolbar_aspect", id))
                                         .selected_text(options.iter().find(|o| o.value == current).map_or("Choose…", |o| o.label.as_str()))
-                                        .show_ui(ui, |ui| {
+                                        .show_choice(ui, |ui| {
                                             for option in options {
                                                 ui.selectable_value(&mut selected, option.value.clone(), &option.label);
                                             }
@@ -857,7 +855,7 @@ impl NodeCraftApp {
                                     }
                                 }
                                 many => {
-                                    ui.menu_button("Download", |ui| {
+                                    ui.menu("Download", |ui| {
                                         let targets = crate::result_save::active(node);
                                         save_intent = crate::result_save::menu(ui, &targets, t);
                                         ui.separator();
@@ -934,6 +932,7 @@ impl NodeCraftApp {
         crate::floating::panel(ctx, "Image", egui::Id::new("image_viewer"), crate::floating::Home::CenterTop, &t)
             .open(&mut open)
             .default_width(t.viewer_width)
+            .vscroll(false)
             .show(ctx, |ui| {
                 let width = ui.available_width();
                 let height = match (&preview, asset.meta.width, asset.meta.height) {

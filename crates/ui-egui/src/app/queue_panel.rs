@@ -214,7 +214,7 @@ impl NodeCraftApp {
                         .on_hover_text(hint.map_or_else(|| reason.clone(), |hint| format!("{reason}\n\n{hint}")));
                     // A selectable link is read out as plain text.
                     ui.style_mut().interaction.selectable_labels = false;
-                    if ui.link(if open { HIDE_DETAILS } else { SHOW_DETAILS }).clicked() {
+                    if ui.text_link(if open { HIDE_DETAILS } else { SHOW_DETAILS }).clicked() {
                         open = !open;
                         ui.data_mut(|data| data.insert_temp(id, open));
                     }

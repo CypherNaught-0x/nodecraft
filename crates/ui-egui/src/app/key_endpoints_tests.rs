@@ -42,7 +42,14 @@ fn field(h: &Harness<'static, NodeCraftApp>) -> egui::Pos2 {
     h.get_by_role_and_label(Role::TextInput, "OpenAI chat").rect().center()
 }
 
+/// Scrolls the panel to the OpenAI chat row.
+fn show_row(h: &mut Harness<'static, NodeCraftApp>) {
+    h.get_by_role_and_label(Role::TextInput, "OpenAI chat").scroll_to_me();
+    h.run_steps(12);
+}
+
 fn type_address(h: &mut Harness<'static, NodeCraftApp>, url: &str) {
+    show_row(h);
     let pos = field(h);
     h.hover_at(pos);
     h.run();
@@ -64,6 +71,7 @@ fn saved(dir: &std::path::Path) -> Option<String> {
 
 /// The OpenAI chat row's button `label`: the one level with its field.
 fn click(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+    show_row(h);
     let row = field(h).y;
     h.get_all_by_role_and_label(Role::Button, label).find(|button| (button.rect().center().y - row).abs() < 12.0).unwrap().click();
     h.run();
@@ -165,8 +173,7 @@ fn test_checks_the_key_at_the_address_set() {
     type_address(&mut h, GATEWAY);
     click(&mut h, "Save address");
     assert_eq!(saved(dir.path()).as_deref(), Some(GATEWAY));
-    h.get_by_role_and_label(Role::Button, "Test").click();
-    h.run();
+    crate::app::tests::click_shown(&mut h, Role::Button, "Test");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while h.state().keys.is_following() {
         assert!(std::time::Instant::now() < deadline, "the check never answered");

@@ -197,11 +197,12 @@ impl NodeCraftApp {
                     if ui.button("Undo").clicked() {
                         asks.push(Ask::Command("edit.undo", json!({}), None));
                     }
-                    if let Some(notice) = &notice {
-                        ui.label(egui::RichText::new(notice).color(t.danger));
-                    }
                 });
             });
+            // On a line of its own: beside the buttons it would push the editor out of the window.
+            if let Some(notice) = &notice {
+                ui.label(egui::RichText::new(notice).color(t.danger));
+            }
             ui.separator();
             egui::ScrollArea::vertical().id_salt("app_form").auto_shrink([false, false]).show(ui, |ui| {
                 let width = t.app_form_width.min(ui.available_width());
@@ -460,12 +461,7 @@ impl View<'_> {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            let run = ui.add_enabled(
-                self.form.ready,
-                egui::Button::new(egui::RichText::new("Run").strong())
-                    .stroke(egui::Stroke::new(t.stroke_hairline, t.accent))
-                    .min_size(Vec2::new(t.app_thumbnail, 0.0)),
-            );
+            let run = ui.add_enabled(self.form.ready, crate::floating::primary_button("Run", t).min_size(Vec2::new(t.app_thumbnail, 0.0)));
             if run
                 .on_hover_text("Shows the price, then runs")
                 .on_disabled_hover_text(self.form.blocked.clone().unwrap_or_else(|| "Fill in the inputs this form needs first".to_owned()))
@@ -637,8 +633,8 @@ impl View<'_> {
 fn field<R>(ui: &mut egui::Ui, width: f32, t: &Tokens, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
         .fill(t.prompt_fill)
-        .stroke(egui::Stroke::new(t.stroke_hairline, t.panel_stroke))
-        .corner_radius(t.card_radius / 2)
+        .stroke(egui::Stroke::new(t.stroke_hairline, t.control_stroke))
+        .corner_radius(t.control_radius)
         .inner_margin(t.control_gap)
         .show(ui, |ui| {
             let inner = Vec2::new((width - 2.0 * t.control_gap).max(0.0), t.control_row_height);

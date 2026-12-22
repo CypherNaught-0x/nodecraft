@@ -48,7 +48,7 @@ pub(super) fn url_row(ui: &mut egui::Ui, t: &Tokens, browsers: &mut Browsers, bu
     let mut submit = false;
     let mut refusal: Option<String> = None;
     ui.horizontal(|ui| {
-        let field = ui.add(egui::TextEdit::singleline(address).hint_text("https://example.com/photo.png").desired_width(t.dialog_width * 0.6));
+        let field = ui.add_field(egui::TextEdit::singleline(address).hint_text("https://example.com/photo.png").desired_width(t.dialog_width * 0.6));
         let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         // Checked once a frame; the row says why when it won't do.
         refusal = nodecraft_engine::url_import::check(address).err().map(|error| error.message);

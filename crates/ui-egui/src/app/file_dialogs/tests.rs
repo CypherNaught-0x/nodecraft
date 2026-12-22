@@ -1457,7 +1457,7 @@ fn unapplied_shader_changes_hold_back_opening_and_are_mentioned_after_saving() {
     h.query_all_by_label("Show shader").next().unwrap().click();
     settle(&mut h);
     assert!(h.state().shader_editor.as_ref().is_some_and(|editor| editor.node == shader && editor.draft.source.contains("oops")));
-    h.get_by_label("Revert").click();
+    crate::app::tests::click_shown(&mut h, egui::accesskit::Role::Button, "Revert");
     settle(&mut h);
     assert!(h.state_mut().begin_file("file.open", &ctx));
     settle(&mut h);

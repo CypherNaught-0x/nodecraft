@@ -12,6 +12,7 @@ use nodecraft_agent::{Agent, Config, Effects, Focus, FocusNode, Impact, Mode, Ne
 use nodecraft_engine::settings::{AgentEndpoint, AgentMode, AgentSettings};
 use nodecraft_types::{Currency, NodeId};
 use nodecraft_ui_egui::NodeCraftApp;
+use nodecraft_ui_egui::stock::{StockChoice as _, StockUi as _};
 use std::collections::BTreeMap;
 
 mod toolbox;
@@ -472,7 +473,7 @@ impl AgentPanel {
                     intents.push(Intent::Unmention(*id));
                 }
             }
-            ui.menu_button("@", |ui| {
+            ui.menu("@", |ui| {
                 ui.set_max_height(t.comments_height);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let nodes = canvas.map(|c| c.nodes().values().take(MAX_MENTIONS).collect::<Vec<_>>()).unwrap_or_default();
@@ -498,7 +499,7 @@ impl AgentPanel {
         // Enter sends, so it's taken before the text field would type it wherever the cursor is.
         let focused = ui.memory(|m| m.has_focus(Self::input_id()));
         let enter = focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let response = ui.add(input);
+        let response = ui.add_field(input);
         if std::mem::take(&mut self.focus_input) {
             response.request_focus();
         }
@@ -524,7 +525,7 @@ fn step_row(ui: &mut egui::Ui, step: &Step, t: &nodecraft_ui_egui::theme::Tokens
         StepKind::Tool(tool) => {
             let (status, colour) = match &tool.status {
                 ToolStatus::Queued => ("waiting".to_owned(), t.text_muted),
-                ToolStatus::Planned => ("needs your approval".to_owned(), t.accent_text),
+                ToolStatus::Planned => ("needs your approval".to_owned(), t.stale),
                 ToolStatus::Ran(summary) => (if summary.is_empty() { "done".to_owned() } else { summary.clone() }, t.text_muted),
                 ToolStatus::Failed(why) => (format!("failed: {why}"), t.danger),
                 ToolStatus::Declined => ("declined".to_owned(), t.text_muted),
@@ -650,17 +651,17 @@ fn node_name(title: &str, kind: &str) -> String {
 /// address. Saved only with Save; keys stay in the keychain (the API keys window).
 fn settings_form(ui: &mut egui::Ui, draft: &mut Draft, idle: bool, intents: &mut Vec<Intent>, t: &nodecraft_ui_egui::theme::Tokens) {
     ui.label(egui::RichText::new("Endpoint").color(t.text_muted).size(t.label_size));
-    egui::ComboBox::from_id_salt("nodecraft-agent-endpoint").selected_text(endpoint_label(draft.endpoint)).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt("nodecraft-agent-endpoint").selected_text(endpoint_label(draft.endpoint)).show_choice(ui, |ui| {
         for endpoint in ENDPOINTS {
             ui.selectable_value(&mut draft.endpoint, endpoint, endpoint_label(endpoint));
         }
     });
     let label = ui.label(egui::RichText::new("Model").color(t.text_muted).size(t.label_size));
     let hint = if draft.endpoint == AgentEndpoint::Anthropic { "the endpoint's default" } else { "the model's name, as the endpoint lists it" };
-    ui.add(egui::TextEdit::singleline(&mut draft.model).hint_text(hint).char_limit(AgentSettings::MAX_TEXT_BYTES)).labelled_by(label.id);
+    ui.add_field(egui::TextEdit::singleline(&mut draft.model).hint_text(hint).char_limit(AgentSettings::MAX_TEXT_BYTES)).labelled_by(label.id);
     if local(draft.endpoint) {
         let label = ui.label(egui::RichText::new("Server address").color(t.text_muted).size(t.label_size));
-        ui.add(egui::TextEdit::singleline(&mut draft.base_url).hint_text("its default address").char_limit(AgentSettings::MAX_TEXT_BYTES))
+        ui.add_field(egui::TextEdit::singleline(&mut draft.base_url).hint_text("its default address").char_limit(AgentSettings::MAX_TEXT_BYTES))
             .labelled_by(label.id);
     } else {
         ui.label(egui::RichText::new("Its key is the one in the API keys window, kept in the system keychain.").color(t.text_muted).size(t.label_size));

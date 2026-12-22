@@ -277,7 +277,6 @@ impl Panel {
         // Freeze ownership before controls process the click/blur. Otherwise a later control
         // could replace this frame's text commit and discard the user's draft on refresh.
         let text_owner = ui.ctx().memory(|memory| memory.focused()).filter(|id| egui::TextEdit::load_state(ui.ctx(), *id).is_some());
-        let viewport = ui.max_rect();
         let mut request = None;
         // Pinned under the row; floating panels that open over it keep its header in view (#957).
         let down = t.control_row_height * place.rows_down + t.navigation_margin;
@@ -297,7 +296,7 @@ impl Panel {
                         });
                     }
                     if snapshot.fields.is_empty() { ui.label("No parameters are shared by this selection."); }
-                    egui::ScrollArea::vertical().max_height((viewport.height() - t.minimap_height - t.navigation_toolbar_height - t.control_row_height * 4.0).max(t.control_row_height))
+                    egui::ScrollArea::vertical().max_height(ui.available_height().max(t.control_row_height))
                         .show(ui, |ui| {
                             ui.add_enabled_ui(enabled, |ui| {
                                 for spec in &snapshot.descriptor.params.params {

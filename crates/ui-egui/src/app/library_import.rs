@@ -513,13 +513,11 @@ fn progress(ctx: &egui::Context, t: &Tokens, text: &str, ratio: Option<f32>) -> 
         .order(egui::Order::Foreground)
         .anchor(egui::Align2::LEFT_BOTTOM, egui::Vec2::new(t.card_padding, -t.card_padding * 6.0))
         .show(ctx, |ui| {
-            egui::Frame::NONE
-                .fill(t.panel_fill)
-                .inner_margin(t.card_padding)
+            crate::theme::panel_frame(t)
                 .show(ui, |ui| {
                     ui.label(text);
                     if let Some(ratio) = ratio {
-                        ui.add(egui::ProgressBar::new(ratio).desired_width(t.card_width));
+                        ui.add(egui::ProgressBar::new(ratio).fill(t.text).desired_width(t.card_width));
                     }
                     ui.button("Cancel import").clicked()
                 })

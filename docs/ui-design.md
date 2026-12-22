@@ -5,57 +5,87 @@
 
 ## The look
 
-A dark, quiet canvas that lets media carry the colour (plan §1.2): near-black background, a fine
-dot grid, dark cards with large radii and a hairline border, a small uppercase monospace label
-above each card, and one round `+` output handle on the card's right edge. Selection brightens the
-border instead of adding colour. Floating chrome (zoom badge, later the left rail, toolbars and
-menus) uses a slightly lighter panel surface with the same hairline border. A light theme uses the
-same structure with the values inverted.
+A dark, quiet canvas that lets media carry the colour. One warm near-white tone (near-black in the
+light theme) is the only accent, and it marks where making starts: the run button of the selected
+card, the main button of a dialog, focus and selection. Every other colour means a data type, a state
+or a person, never decoration. Surfaces step up from the canvas: fields, cards, then what floats
+(bars, menus, panels, dialogs), which has a hairline outline and a shadow. See-through is kept for
+bypassed cards. The light theme has the same structure. Why it looks this way:
+[decision](decisions/2026-12-22-one-warm-accent-and-filled-buttons.md).
 
 ## Tokens
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
-| `canvas_bg` | `#080809` | `#f4f4f5` | infinite canvas |
-| `grid_dot` | `#2a2a2e` | `#cfcfd4` | grid dots (contrast with the canvas held between 1.2 and 3 by a test) |
-| `panel_fill` / `panel_stroke` | `#171719` / `#2c2c30` | `#ffffff` / `#dddde1` | floating chrome, menus, windows |
-| `card_fill` | `#121214` | `#ffffff` | node card body |
-| `card_stroke` / `_hover` / `_selected` | `#343439` / `#5a5a61` / `#e6e6ea` | `#d4d4d9` / `#a0a0a8` / `#18181b` | card border by state |
-| `text` / `text_muted` | `#e8e8ec` / `#96969f` | `#18181b` / `#5f5f68` | body text / labels and hints (`text_muted` ≥ 4.5:1 on panels, cards and a hovered widget's `panel_stroke`) |
+| `canvas_bg` | `#0b0b0d` | `#ececee` | infinite canvas |
+| `grid_dot` | `#2a2a30` | `#cacad0` | grid dots (contrast with the canvas held between 1.2 and 3 by a test) |
+| `card_fill` / `card_head` | `#202024` / `#19191c` | `#ffffff` / `#f7f7f8` | node card body and its title row |
+| `card_edge` | white 6 % | black 8 % | the fine line that gives a card its edge |
+| `card_stroke` / `_hover` / `_selected` | `#2d2d31` / `#7e7e89` / `#f4f0e7` | `#d9d9de` / `#82828c` / `#1d1c1a` | card border by state |
+| `prompt_fill` | `#161619` | `#f2f2f4` | fields: text boxes, a generation card's prompt, checkboxes |
+| `panel_fill` / `panel_stroke` | `#26262b` / `#3e3e46` | `#ffffff` / `#d9d9de` | what floats over the canvas: bars, menus, panels, dialogs |
+| `hairline` | `#33333a` | `#e2e2e6` | dividers and groups inside a surface |
+| `scrim` | black 52 % | `#1a1a1d` 28 % | the canvas behind a dialog, and only there |
+| `chip_fill` / `chip_text` | `#0c0c0e` 76 % / white | the same | a chip on a picture |
+| `control_fill` / `_hover` / `_pressed` | `#2d2d33` / `#393940` / `#45454d` | `#ededf0` / `#e2e2e6` / `#d5d5da` | a button, and the chosen one of several (`_pressed`) |
+| `button_stroke` | `#3e3e46` | `#d9d9de` | the soft edge of a button |
+| `control_stroke` | `#7e7e89` | `#82828c` | the outline of what takes a value: at least 3:1 on every surface |
+| `text` / `text_muted` | `#ededf0` / `#a5a5b0` | `#1a1a1d` / `#5b5b65` | text / labels and hints. Never `text_muted` on `control_fill_pressed`, where it is 3.9:1 in the dark theme |
+| `text_off` | `#6e6e78` | `#9a9aa3` | a control that is switched off, nothing else |
+| `accent` / `accent_ink` | `#f4f0e7` / `#1a1917` | `#1d1c1a` / `#fbf8f1` | the main button and what is written on it; focus; selection; box-select outline |
+| `accent_hover` / `accent_pressed` | `#ffffff` / `#d8d4cb` | `#38362f` / `#000000` | the main button under the pointer and held down |
+| `accent_text`, `selection_text` | as `text` | as `text` | status words, links, a highlighted row's text |
+| `selection_fill` | `#393940` | `#e2e2e6` | a highlighted row: the palette's, the top bar's open panel |
+| `done` | `#72cf8e` | `#15733c` | finished and in order: a success notice, a key the provider accepted |
+| `stale` | `#f5b34c` | `#8d5406` | needs attention: warnings, the badge on a card whose result no longer matches its inputs (its text is `card_fill`) |
+| `danger` | `#fd827b` | `#be2323` | errors and failed states; the **Can't check** badge (its text is `card_fill`) |
+| `danger_fill` / `danger_ink` | `#cf3631` / white | `#be2323` / white | the last step of something that can't be undone |
+| `current` | `#fffdf6` | `#0b3f63` | the light along a wire while its job runs |
 | `handle_fill` / `handle_glyph` | canvas / text | canvas / text | the `+` handle |
-| `accent` | `#4cc38a` | `#1f9d63` | focus and selection in chrome; box-select outline. Strokes and fills only (3:1 is enough); never text |
-| `accent_text` | `#4cc38a` | `#0f6b42` | the accent drawn as text: run status, **Running**, **Soul ID**, a verified key, links (≥ 4.5:1 on canvas, panel and card) |
-| `selection_fill` / `selection_text` | `#1d3a2c` / `#4cc38a` | `#d5eee1` / `#0f6b42` | a selected row or entry: `selectable_label`, the palette's highlighted row, the model picker, the top bar's open panel, and selected text (≥ 4.5:1) |
-| `marquee_fill` | `#4cc38a` at 14% | `#1f9d63` at 11% | box-select rectangle fill |
-| `mask_overlay` | `#4cc38a` at 60% | `#1f9d63` at 60% | the painted area in the mask editor, scaled by mask strength |
+| `marquee_fill` | `accent` at 10 % | `accent` at 10 % | box-select rectangle fill |
+| `mask_overlay` | `#4cc38a` at 60 % | `#1f9d63` at 60 % | the painted area in the mask editor, scaled by mask strength: a tool's colour over pictures, so it stays green |
+| `mention_fill` | `#2d2d33` | `#e2e2e6` | behind an `@` mention chip in a prompt being edited (text ≥ 7:1 against it) |
+| `wire_text` / `_image` / `_video` | `#d6bf7c` / `#5eb6f8` / `#c097f5` | `#7c6a2b` / `#1476b2` / `#8059b0` | data types, on wires, ports and icons: one lightness per theme |
+| `wire_audio` / `_mesh` / `_document` / `_style` | `#f68e69` / `#56c6a0` / `#aaadbd` / `#f087b4` | `#af4f2c` / `#007f60` / `#6a6c7a` / `#aa4a75` | |
+| `tile_tint` / `wire_rest` | 0.16 / 0.72 | 0.12 / 0.86 | how much of its type's colour an icon tile takes / a wire keeps beside a selection it doesn't touch |
+| `waveform` | `#6e6e78` | `#9a9aa3` | a sound card's waveform still to play (≥ 2:1 against the canvas); what has played is `wire_audio` |
+| `shadow_card` / `shadow_float` | 40 % and 45 % black | 10 % and 12 % black | two shadows each, a tight one and a wide one: (0,2) blur 3 and (0,10) blur 28 / (0,2) blur 6 and (0,16) blur 40 |
 | `duplicate_offset` | 40 world points | 40 world points | duplicate displacement on both axes, independent of zoom |
-| `danger` | `#f06a5f` | `#c4372b` | errors and failed states in chrome; the **Can't check** badge (its text is `card_fill`) |
-| `stale` | `#e0a83a` | `#8a5800` | the badge on a card whose result no longer matches its inputs; its text is `card_fill` |
-| `prompt_fill` | `#1a1a1d` | `#f4f4f5` | a generation card's prompt composer (text ≥ 7:1, labels ≥ 4.5:1 against it) |
-| `mention_fill` | `#23362d` | `#d5eee1` | behind an `@` mention chip in a prompt being edited (text ≥ 7:1 against it) |
-| `wire_text` / `_image` / `_video` | `#d9b45a` / `#5aa7e0` / `#c678dd` | `#9a7414` / `#1f6fb0` / `#8a3fb0` | noodles and port rings by modality |
-| `wire_audio` / `_mesh` / `_document` / `_style` | `#e07a5a` / `#8fc35a` / `#a0a0a8` / `#e06fa8` | `#b0482a` / `#4f8a1f` / `#6b6b74` / `#a82f6c` | (a test keeps each ≥ 3:1 against canvas and cards, and all distinct) |
-| `waveform` | `#5c5c66` | `#a8a8b2` | a sound card's waveform still to play (≥ 2:1 against the canvas); what has played is `wire_audio` |
 
-No egui default colour is left un-themed: `visuals()` sets egui's selection from `selection_fill` /
-`selection_text`, its hyperlink colour from `accent_text`, and its warning and error text from `stale` and
-`danger`, and the text cursor from `text`. `theme.rs` tests hold, in both themes, selection text on
-`selection_fill`, `accent_text` on canvas, panel and card, `text_muted` on panels, cards and
-`panel_stroke`, and warning and error text on panels and the canvas at 4.5:1 or more.
+A state's colour goes on its icon; the word beside it stays `text`. Colour is never the only sign.
+`the_contrast_table_holds_in_both_themes` in `theme.rs` checks every pair: text at least 7:1 on every
+surface, muted text and state colours 4.5:1, controls, wires and focus 3:1.
 
-Stroke widths, a few sizes and egui's small text are tokens too (#1124): `stroke_hairline` (1),
-`stroke_medium` (1.5) and `stroke_strong` (2) for outlines, playheads and chosen thumbnails or
-clips; `heading_size` (19.5) for the drop hint and `display_size` (24) for an empty deck slide's
-message; `inset` (2) between a thumbnail and its outline and for a swatch's corners; `dim` (0.6) for
-a fill drawn dimmed behind what is being edited; and `badge_text_ratio` (1.2) for the number in an
-input-order badge. `theme::apply` sets egui's `TextStyle::Small` to `label_size` (10.5), so
-`.small()` hints are never below a card label. `theme::panel_frame(t)` is the one framed-group
-recipe (`panel_fill`, hairline `panel_stroke`, `panel_radius`, `card_padding`). A `theme.rs` test
-fails on any literal `Stroke::new(<number>, …)` outside the theme and tests.
+**Shape and space.** Radii: 4 key caps and thumbnails (`key_radius`), 6 icon tiles and segments
+(`tile_radius`), 8 controls and pictures (`control_radius`), 12 floating surfaces (`panel_radius`), 16
+cards (`card_radius`); a shape inside another takes the outer radius less the margin. Spaces: 4, 8, 12,
+16, 24 (`space_xs` … `space_xl`), 20 inside a dialog. Heights: 24 for an icon button on a card, 28 for a
+card's rows, 32 for controls in panels and dialogs, 36 for toolbars, 44 for bars and panel headers.
+Lines: `stroke_hairline` (1), `stroke_medium` (1.5), `stroke_strong` (2). `inset` (2) lies between a
+thumbnail and its outline, `dim` (0.6) draws a shape behind what is being edited, `badge_text_ratio`
+(1.2) sizes the number in an input-order badge. A `theme.rs` test fails on any literal
+`Stroke::new(<number>, …)` outside the theme and tests.
+
+**Motion.** `motion_press` (90 ms) for hover and press colours, `motion_open` (160 ms) for menus and
+panels, `motion_settle` (260 ms) for a new result, `current_speed` (160 points a second) for the light
+along a wire. Nothing moves in a window at rest: `an_idle_window_asks_for_no_repaint` proves that a
+still window asks for no frame.
+
+**Floating surfaces** have one recipe: `theme::panel_frame(t)`, or `theme::paint_panel` for one that
+lays out its own content. A group inside a panel is `theme::group_frame(t)`, which has no shadow.
+
+**egui's own widgets** are styled in full by `theme::apply`, which the app's frame calls: colours,
+corners, the shadow of menus, text sizes (small 12, body and buttons 13, headings 15), 8 points
+between things, 12 beside a button's text, rows 32 high, thin scroll handles without a trough. What a
+style can't say is in [`crates/ui-egui/src/stock.rs`](../crates/ui-egui/src/stock.rs): egui draws
+buttons and fields with one outline and a menu's rows with a panel's spacing, so use `StockUi` for
+anything that takes a value (`add_field`, `check`, `field`, `ComboBox::show_choice`), for menus (`menu`,
+`stock::context_menu`, `stock::menu_popup`) and for links (`text_link`, underlined since a link has the
+text's colour). A test fails on a bare one.
 
 Keyboard focus on painted canvas widgets (cards and Note cards and their titles, field headers,
 stale and mask badges, the minimap) shows a ring (#1108): `accent`, `focus_ring_width` (2) wide,
-`focus_ring_gap` (1) outside the widget (inside the minimap, whose edge clips), in screen points at
+`focus_ring_gap` (2) outside the widget (inside the minimap, whose edge clips), in screen points at
 any zoom, clear of the selected border inside and a point short of the presence ring further out.
 It shows when focus arrived any way but a pointer press (Tab, the arrow keys, a screen reader),
 stays when Enter or Space activates the widget, and goes when a click elsewhere takes focus away. `focus::ring_if_focused`
@@ -75,9 +105,9 @@ result, row 2"), and a tag marker carries its tag's name ("Tag: Hero shots") rat
 `a11y_check::unnamed_controls` finds any clickable AccessKit node whose name is empty or only
 punctuation; kittests run it on the element library, a sheet and a tagged card.
 
-Sizes (points at 100% zoom): grid spacing 20, dot radius 1 (fixed on screen), card radius 14,
-panel radius 12, card padding 16, label gap 6, label 10.5 pt monospace, body 13 pt, handle radius 9, input port radius 5. Noodles are 2 points wide (3.5 selected, over a `card_stroke_selected` halo), at any zoom. Cards are 320 points wide. Ordinary parameter bodies use deterministic, control-specific row metrics plus padding, rather than a 220-point minimum plus 64 points per schema field. Longer bodies scroll internally at the 720-point parameter-body cap. The separate `composer_body_height` token reserves 220 points for a generation composer; `card_min_height` remains only a legacy deterministic creation-ID seed, not a card geometry input. Previews and answers retain their separate 180-point regions. Conditional controls keep their declared space so changing a value does not move ports and wires. Composer prompts, admitted generated-image count controls and hidden workflow-model fields do not reserve duplicate rows. Renderer, payload admission, navigation, formatting and creation geometry share the admitted composer roles; descriptor-only callers retain conservative bounds. Count ownership follows the contract meaning, independent of provider parameter names, current count or composer visibility. Control gaps are 6 points; `control_vertical_padding` is 2 points so native button rows agree with the logical metrics. Image actions reserve their 180-point preview before the first live result, and PDF source previews reserve the same region. History uses two compact rows rather than an extra 64-point parameter row. Multi-port cards retain a port-spacing height floor without enlarging the parameter viewport; vertical hit cells keep adjacent ports independently selectable at overview zoom and during legacy-input previews. Sliders use the full content width, with an exact numeric input below; text inputs and choice buttons also fill that width. The composer's submit button is 28
-points across; the generation toolbar is 32 high, 10 above its card; the image viewer opens 720 wide. A sheet's table has 32-wide checkbox and number columns and
+Sizes (points at 100% zoom): grid spacing 20, dot radius 1 (fixed on screen), card padding 16,
+label gap 6, the label above a card 10.5 pt monospace (`caps_size`), labels and hints 12 pt (`label_size`), body 13 pt, handle radius 9, input port radius 5. Noodles are 2 points wide (3.5 selected, over a `card_stroke_selected` halo), at any zoom. Cards are 320 points wide. Ordinary parameter bodies use deterministic, control-specific row metrics plus padding, rather than a 220-point minimum plus 64 points per schema field. Longer bodies scroll internally at the 720-point parameter-body cap. The separate `composer_body_height` token reserves 220 points for a generation composer; `card_min_height` remains only a legacy deterministic creation-ID seed, not a card geometry input. Previews and answers retain their separate 180-point regions. Conditional controls keep their declared space so changing a value does not move ports and wires. Composer prompts, admitted generated-image count controls and hidden workflow-model fields do not reserve duplicate rows. Renderer, payload admission, navigation, formatting and creation geometry share the admitted composer roles; descriptor-only callers retain conservative bounds. Count ownership follows the contract meaning, independent of provider parameter names, current count or composer visibility. Control gaps are 6 points; `control_vertical_padding` is 2 points so native button rows agree with the logical metrics. Image actions reserve their 180-point preview before the first live result, and PDF source previews reserve the same region. History uses two compact rows rather than an extra 64-point parameter row. Multi-port cards retain a port-spacing height floor without enlarging the parameter viewport; vertical hit cells keep adjacent ports independently selectable at overview zoom and during legacy-input previews. Sliders use the full content width, with an exact numeric input below; text inputs and choice buttons also fill that width. The composer's submit button is 28
+points across; the generation toolbar is 36 high, 10 above its card; the image viewer opens 720 wide. A sheet's table has 32-wide checkbox and number columns and
 120-wide model, aspect, references, result, status and button columns, the prompt taking the
 rest but never less than 240; Row settings opens at the right edge five control rows down; its
 review grid's result thumbnails are 160 across (`sheet_thumbnail`), each with its status badge in
@@ -110,17 +140,18 @@ card's overlay — its prompt, its variation counter and its submit arrow — ca
 clean board with `H`; that is view state, so the document, the card's size and its other
 parameters are untouched, and a text card's prompt is never hidden because there it is the editor.
 
-Tests in `theme.rs` keep body text ≥ 7:1 against cards, labels ≥ 4.5:1 against the canvas, and the
-selected border more visible than the resting one, in both themes.
-
 Control states (#1112):
 
-| State | egui widgets | Painted controls (badges, submit arrow, thumbnails, noodles) |
-|---|---|---|
-| Rest | `control_fill`, a 1-point `control_stroke` outline (≥ 3:1 against `panel_fill`); hovered and pressed drop the outline so selectable rows keep a clean edge | their own colour |
-| Hovered | `control_fill_hover` | `theme::State::Hovered.tint`: lifted toward the text colour; thumbnails take `card_stroke_hover`; a noodle is drawn `wire_width_hover` (3) wide and brighter, with a pointing cursor, within its hit band |
-| Pressed | `control_fill_pressed` | lifted further; the submit arrow's accent moves toward the text colour |
-| Open (menu) | `control_fill_hover` | — |
+| State | Buttons | Fields, checkboxes, choices | Painted controls (badges, thumbnails, noodles) |
+|---|---|---|---|
+| Rest | `control_fill`, a soft `button_stroke` edge | `prompt_fill`, a 1-point `control_stroke` outline (≥ 3:1) | their own colour |
+| Hovered | `control_fill_hover` | the same outline | `theme::State::Hovered.tint`: lifted toward the text colour; thumbnails take `card_stroke_hover`; a noodle is drawn `wire_width_hover` (3) wide and brighter, with a pointing cursor, within its hit band |
+| Pressed, or the chosen one | `control_fill_pressed` | the same outline | lifted further |
+| With the keyboard | the hovered fill | a 2-point `accent` outline | the focus ring |
+| Main action | `accent` with `accent_ink`, then `accent_hover` and `accent_pressed` | | the submit arrow, the same |
+
+A resting button is told by its fill, so it never reads as a label; #1112's 3:1 outline stays on
+everything that takes a value, where an empty box has nothing else to show it.
 
 Quiet buttons (the top bar, menus, selectable rows) stay frameless at rest by asking for it
 (`frame_when_inactive(false)`, egui's menu style) rather than being the default.
@@ -960,7 +991,7 @@ cue: each kind has its own icon and a coloured edge `notice_edge` wide.
 | Kind | Icon | Edge | Stays | Screen reader (AccessKit live region) |
 |---|---|---|---|---|
 | Information | `Info` | `text_muted` | 6 s while visible | polite |
-| Success | `Success` | `accent` | 6 s while visible | polite |
+| Success | `Success` | `done` | 6 s while visible | polite |
 | Warning | `Warning` | `stale` | 6 s while visible | polite |
 | Error | `Error` | `danger` | until dismissed | assertive |
 

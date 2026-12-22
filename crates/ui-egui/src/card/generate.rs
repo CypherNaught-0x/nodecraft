@@ -461,19 +461,20 @@ fn submit(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
     let painter = ui.painter();
     // Rest, hover and press each look different (#1112).
     let fill = match crate::theme::State::of(&response) {
-        crate::theme::State::Rest => t.text,
-        crate::theme::State::Hovered => t.accent,
-        crate::theme::State::Pressed => t.accent.lerp_to_gamma(t.text, 0.3),
+        crate::theme::State::Rest => t.accent,
+        crate::theme::State::Hovered => t.accent_hover,
+        crate::theme::State::Pressed => t.accent_pressed,
     };
     painter.circle_filled(rect.center(), rect.width() / 2.0, fill);
     let c = rect.center();
     let arm = rect.width() * 0.22;
-    let stroke = Stroke::new(t.handle_stroke * 1.5, t.card_fill);
+    let stroke = Stroke::new(t.handle_stroke * 1.5, t.accent_ink);
     painter.line_segment([c + Vec2::new(0.0, arm), c - Vec2::new(0.0, arm)], stroke);
     painter.line_segment([c - Vec2::new(0.0, arm), c + Vec2::new(-arm * 0.8, -arm * 0.2)], stroke);
     painter.line_segment([c - Vec2::new(0.0, arm), c + Vec2::new(arm * 0.8, -arm * 0.2)], stroke);
     if response.has_focus() {
-        painter.circle_stroke(rect.center(), rect.width() / 2.0 + t.handle_stroke, Stroke::new(t.handle_stroke, t.accent));
+        let radius = rect.width() / 2.0 + t.focus_ring_gap + t.focus_ring_width / 2.0;
+        painter.circle_stroke(rect.center(), radius, Stroke::new(t.focus_ring_width, t.accent));
     }
     response
 }

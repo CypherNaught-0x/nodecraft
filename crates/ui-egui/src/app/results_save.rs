@@ -1,5 +1,6 @@
 //! Human folder choice and preview for the shared workflow-result commands (#966).
 use super::{NodeCraftApp, Target};
+use crate::stock::StockUi as _;
 use nodecraft_engine::{
     export_job::{ExportResult, ExportWatch},
     local_export::{ExportHost, dispatch_with_host},
@@ -74,10 +75,9 @@ impl NodeCraftApp {
         let mut dismiss = false;
         let mut start = false;
         let mut cancel = None;
-        egui::Modal::new(egui::Id::new("results_save966"))
-            .frame(egui::Frame::NONE.fill(t.panel_fill).inner_margin(t.card_padding))
-            .backdrop_color(t.canvas_bg)
-            .show(ctx, |ui| {
+        egui::Modal::new(egui::Id::new("results_save966")).frame(crate::theme::panel_frame(&t)).backdrop_color(t.scrim).backdrop_color(t.canvas_bg).show(
+            ctx,
+            |ui| {
                 ui.set_max_width(t.card_width * 2.0);
                 match &mut state {
                     State::Preview { session, revision, host, params, pattern, active, preview } => {
@@ -94,7 +94,7 @@ impl NodeCraftApp {
                             ui.label("Only the chosen historical result items.");
                         }
                         ui.label("Filename pattern (original extension is added)");
-                        changed |= ui.add(egui::TextEdit::singleline(pattern).char_limit(128)).changed();
+                        changed |= ui.add_field(egui::TextEdit::singleline(pattern).char_limit(128)).changed();
                         ui.small("{title}  {generation}  {index}  {node}  {output}  {item}  {hash}");
                         if !Arc::ptr_eq(session, &self.session.view_identity()) {
                             *preview = Err("The project was replaced; choose results and a folder again.".into());
@@ -130,7 +130,7 @@ impl NodeCraftApp {
                         if let Some(progress) = status.progress {
                             ui.label(format!("{} of {} checked • {} saved • {} failed", progress.completed, progress.total, progress.written, progress.failed));
                             let ratio = if progress.total == 0 { 0.0 } else { progress.completed as f32 / progress.total as f32 };
-                            ui.add(egui::ProgressBar::new(ratio));
+                            ui.add(egui::ProgressBar::new(ratio).fill(t.text));
                         } else {
                             ui.label("Waiting for the background worker…");
                         }
@@ -186,7 +186,8 @@ impl NodeCraftApp {
                         dismiss = ui.button("Done").clicked();
                     }
                 }
-            });
+            },
+        );
         if let Some(id) = cancel
             && let Err(error) = self.session.dispatch("export.cancel", &json!({"id":id}))
         {

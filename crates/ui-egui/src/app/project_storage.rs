@@ -42,7 +42,7 @@ fn amount(bytes: u64) -> String {
 fn meter(ui: &mut egui::Ui, text: String, meter: Meter, t: &Tokens) {
     let color = if meter.nearly_full() { t.stale } else { t.text };
     ui.label(egui::RichText::new(text).color(color));
-    let bar = egui::ProgressBar::new(meter.percent() as f32 / 100.0).desired_height(t.control_gap);
+    let bar = egui::ProgressBar::new(meter.percent() as f32 / 100.0).fill(t.text).desired_height(t.control_gap);
     let bar = if meter.nearly_full() { bar.fill(t.stale) } else { bar };
     ui.add(bar).on_hover_text(format!("{}% full", meter.percent()));
     ui.add_space(t.control_gap / 2.0);
@@ -85,7 +85,6 @@ impl NodeCraftApp {
         let panel = &mut self.project_storage;
         crate::floating::panel(ctx, "Project storage", egui::Id::new("nodecraft.project_storage"), crate::floating::Home::RightTop, t)
             .default_width(t.tag_panel_width)
-            .vscroll(true)
             .open(&mut open)
             .show(ctx, |ui| match &used {
                 Ok(used) => remove = body(ui, panel, used, unused, running, t),

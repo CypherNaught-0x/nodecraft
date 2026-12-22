@@ -133,50 +133,47 @@ impl TurnInto {
         let first_frame = std::mem::replace(&mut self.opened, false);
         let mut chosen = None;
         let area = egui::Area::new(egui::Id::new("turn_into_menu")).order(egui::Order::Foreground).fixed_pos(self.screen).show(ctx, |ui| {
-            egui::Frame::NONE
-                .fill(t.panel_fill)
-                .stroke(egui::Stroke::new(t.stroke_hairline, t.panel_stroke))
-                .corner_radius(t.panel_radius)
-                .inner_margin(t.control_gap * 2.0)
-                .show(ui, |ui| {
-                    ui.set_width(t.card_width * 0.75);
-                    ui.label(egui::RichText::new(title).color(t.text_muted));
-                    if entries.is_empty() {
-                        let message = match self.side {
-                            Side::Output => "No node takes this connection yet",
-                            Side::Input => "No node has a compatible output",
-                        };
-                        ui.label(egui::RichText::new(message).color(t.text_muted));
-                    }
-                    let row_height = ui.spacing().interact_size.y;
-                    let stride = row_height + ui.spacing().item_spacing.y;
-                    let mut scroll = egui::ScrollArea::vertical()
-                        .id_salt("entries")
-                        .max_height((stride * crate::palette::MAX_ROWS as f32 - ui.spacing().item_spacing.y).min(ui.ctx().content_rect().height() * 0.5));
-                    if first_frame || up || down {
-                        scroll = scroll.vertical_scroll_offset(self.highlighted as f32 * stride);
-                    }
-                    scroll.show_rows(ui, row_height, entries.len(), |ui, range| {
-                        for row in range {
-                            let Some(entry) = entries.get(row) else { continue };
-                            let selected = row == self.highlighted;
-                            let mut button = egui::Button::selectable(selected, entry.label.as_str()).truncate();
-                            if let Some(key) = entry.key {
-                                button = button.right_text(crate::palette::shortcut_chip(ui.ctx(), &key.to_ascii_uppercase().to_string(), selected, t));
-                            }
-                            let response = ui.add(button.min_size(Vec2::new(ui.available_width(), row_height)));
-                            response.widget_info(|| {
-                                egui::WidgetInfo::selected(egui::WidgetType::Button, true, row == self.highlighted, format!("{title} {}", entry.label))
-                            });
-                            if response.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
-                                self.highlighted = row;
-                            }
-                            if response.clicked() {
-                                chosen = Some(entry.kind.clone());
-                            }
+            crate::theme::panel_frame(t).inner_margin(t.control_gap * 2.0).show(ui, |ui| {
+                ui.set_width(t.card_width * 0.75);
+                ui.label(egui::RichText::new(title).color(t.text_muted));
+                if entries.is_empty() {
+                    let message = match self.side {
+                        Side::Output => "No node takes this connection yet",
+                        Side::Input => "No node has a compatible output",
+                    };
+                    ui.label(egui::RichText::new(message).color(t.text_muted));
+                }
+                // Rows touch, as in every menu.
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let row_height = ui.spacing().interact_size.y;
+                let stride = row_height + ui.spacing().item_spacing.y;
+                let mut scroll = egui::ScrollArea::vertical()
+                    .id_salt("entries")
+                    .max_height((stride * crate::palette::MAX_ROWS as f32 - ui.spacing().item_spacing.y).min(ui.ctx().content_rect().height() * 0.5));
+                if first_frame || up || down {
+                    scroll = scroll.vertical_scroll_offset(self.highlighted as f32 * stride);
+                }
+                scroll.show_rows(ui, row_height, entries.len(), |ui, range| {
+                    for row in range {
+                        let Some(entry) = entries.get(row) else { continue };
+                        let selected = row == self.highlighted;
+                        let mut button = egui::Button::selectable(selected, entry.label.as_str()).truncate();
+                        if let Some(key) = entry.key {
+                            button = button.right_text(crate::palette::shortcut_chip(ui.ctx(), &key.to_ascii_uppercase().to_string(), selected, t));
                         }
-                    });
+                        let response = ui.add(button.min_size(Vec2::new(ui.available_width(), row_height)));
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::WidgetType::Button, true, row == self.highlighted, format!("{title} {}", entry.label))
+                        });
+                        if response.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
+                            self.highlighted = row;
+                        }
+                        if response.clicked() {
+                            chosen = Some(entry.kind.clone());
+                        }
+                    }
                 });
+            });
         });
         if let Some(kind) = chosen {
             return Outcome::Chosen(kind);

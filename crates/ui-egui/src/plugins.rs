@@ -20,6 +20,7 @@ use nodecraft_engine::plugin_cmds::PickedPackage;
 use nodecraft_types::{Error, ErrorKind};
 use serde_json::{Value, json};
 
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 
 /// Most packages the panel lists, and most items it shows in one list.
@@ -514,7 +515,7 @@ impl PluginsPanel {
             let label = ui.label(egui::RichText::new("Package file").color(t.text_muted));
             if self.picked_files.is_none() {
                 let typed = ui
-                    .add(egui::TextEdit::singleline(&mut self.location).hint_text("path to a .ncraft-plugin file").desired_width(t.card_width * 1.5))
+                    .add_field(egui::TextEdit::singleline(&mut self.location).hint_text("path to a .ncraft-plugin file").desired_width(t.card_width * 1.5))
                     .labelled_by(label.id);
                 // A preview is of the file checked, not of the one now named.
                 if typed.changed() {
@@ -529,7 +530,7 @@ impl PluginsPanel {
             }
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.update, "It updates an installed package");
+            ui.check(&mut self.update, "It updates an installed package");
             let ready = !self.location.trim().is_empty() && !self.checking();
             if ui
                 .add_enabled(ready, egui::Button::new("Check"))
@@ -541,7 +542,7 @@ impl PluginsPanel {
             }
         });
         let Some(preview) = self.preview.clone() else { return };
-        crate::theme::panel_frame(t).show(ui, |ui| {
+        crate::theme::group_frame(t).show(ui, |ui| {
             preview_body(ui, &preview.report, t);
             if self.drops_grant(&preview) {
                 ui.label(egui::RichText::new("Updating removes its grant: it can't run until you grant it again.").color(t.danger));
@@ -646,7 +647,7 @@ impl PluginsPanel {
 
     /// What granting would allow, with the optional capabilities to tick.
     fn consent_body(&mut self, ui: &mut egui::Ui, session: &mut Session, mut consent: Consent, t: &Tokens) {
-        crate::theme::panel_frame(t).show(ui, |ui| {
+        crate::theme::group_frame(t).show(ui, |ui| {
             if consent.required.is_empty() && consent.optional.is_empty() {
                 ui.label(egui::RichText::new(format!("Let {} run? It asks for nothing beyond its own work.", consent.package_id)).color(t.text));
             } else {
@@ -654,11 +655,11 @@ impl PluginsPanel {
             }
             for cap in &consent.required {
                 let mut on = true;
-                ui.add_enabled(false, egui::Checkbox::new(&mut on, format!("{} (required)", capability_text(cap))));
+                ui.tick(|ui| ui.add_enabled(false, egui::Checkbox::new(&mut on, format!("{} (required)", capability_text(cap)))));
             }
             for cap in &consent.optional {
                 let mut on = consent.chosen.contains(cap);
-                if ui.checkbox(&mut on, capability_text(cap)).changed() {
+                if ui.check(&mut on, capability_text(cap)).changed() {
                     if on {
                         consent.chosen.insert(cap.clone());
                     } else {

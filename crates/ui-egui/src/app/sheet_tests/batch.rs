@@ -226,7 +226,9 @@ fn settings_for_selected_rows_show_mixed_values_and_set_them_for_every_row() {
     let window = h.get_by_role_and_label(Role::Window, "Row settings");
     assert!(window.query_by_label("3 selected rows").is_some());
     assert!(window.query_all_by_label("Mixed").next().is_some(), "rows that differ say so");
-    let at = window.get_by_role_and_label(Role::ComboBox, "Aspect").rect().center();
+    window.get_by_role_and_label(Role::ComboBox, "Aspect").scroll_to_me();
+    h.run_steps(12);
+    let at = h.get_by_role_and_label(Role::Window, "Row settings").get_by_role_and_label(Role::ComboBox, "Aspect").rect().center();
     click(&mut h, at);
     let at = h.get_all_by_label("16:9").last().unwrap().rect().center();
     click(&mut h, at);
@@ -244,7 +246,9 @@ fn settings_for_selected_rows_show_mixed_values_and_set_them_for_every_row() {
     h.run();
     let window = h.get_by_role_and_label(Role::Window, "Row settings");
     assert!(window.query_by_label("1 selected row").is_some());
-    let at = window.get_by_role_and_label(Role::ComboBox, "Aspect").rect().center();
+    window.get_by_role_and_label(Role::ComboBox, "Aspect").scroll_to_me();
+    h.run_steps(12);
+    let at = h.get_by_role_and_label(Role::Window, "Row settings").get_by_role_and_label(Role::ComboBox, "Aspect").rect().center();
     click(&mut h, at);
     let at = h.get_all_by_label("16:9").last().unwrap().rect().center();
     click(&mut h, at);

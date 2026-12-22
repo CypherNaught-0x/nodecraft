@@ -10,6 +10,7 @@
 //! kept where they are.
 use super::NodeCraftApp;
 use super::layer_fonts::{self, FontFiles, HeldFont};
+use crate::stock::{StockChoice as _, StockUi as _};
 use crate::theme::Tokens;
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
 use nodecraft_actions::deck::{self, Item};
@@ -505,7 +506,7 @@ pub(super) fn number(
     let label = ui.label(label);
     // Only what the person changes is clamped: a stored value outside the range is left alone.
     let field = egui::DragValue::new(&mut v).range(range).clamp_existing_to_range(false).speed(speed).max_decimals(decimals);
-    let r = ui.add(field).labelled_by(label.id);
+    let r = ui.add_field(field).labelled_by(label.id);
     if !ui.is_enabled() {
         return None;
     }
@@ -526,7 +527,7 @@ pub(super) fn text_field(ui: &mut egui::Ui, draft: &mut Option<(String, String)>
     };
     let label = ui.label(label);
     let edit = if multiline { egui::TextEdit::multiline(&mut text).desired_rows(3) } else { egui::TextEdit::singleline(&mut text) };
-    let r = ui.add(edit.desired_width(f32::INFINITY)).labelled_by(label.id);
+    let r = ui.add_field(edit.desired_width(f32::INFINITY)).labelled_by(label.id);
     if r.has_focus() {
         *draft = Some((key.into(), text.clone()));
         None
@@ -680,11 +681,12 @@ impl NodeCraftApp {
                     if ui.button("Undo").clicked() {
                         commands.push(("edit.undo", json!({})));
                     }
-                    if let Some(notice) = &notice {
-                        ui.label(egui::RichText::new(notice).color(t.danger));
-                    }
                 });
             });
+            // On a line of its own: beside the buttons it would push the editor out of the window.
+            if let Some(notice) = &notice {
+                ui.label(egui::RichText::new(notice).color(t.danger));
+            }
             let body = ui.available_rect_before_wrap();
             let side = t.layers_panel_width.min(body.width() / 4.0);
             let left = Rect::from_min_size(body.min, Vec2::new(side, body.height()));
@@ -794,7 +796,7 @@ pub(super) fn font_choice(ui: &mut egui::Ui, key: &str, font: &str, held: &[Held
     let mut chosen = None;
     let label = ui.label("Font");
     let names = std::iter::once("Lato").chain(held.iter().map(|f| f.name.as_str()));
-    let shown = egui::ComboBox::from_id_salt(key).selected_text(font).width(ui.available_width()).show_ui(ui, |ui| {
+    let shown = egui::ComboBox::from_id_salt(key).selected_text(font).width(ui.available_width()).show_choice(ui, |ui| {
         for name in names {
             if ui.selectable_label(same_name(name, font), name).clicked() && !same_name(name, font) {
                 chosen = Some(name.to_owned());
@@ -1038,7 +1040,7 @@ pub(super) fn layers_panel(ui: &mut egui::Ui, editor: &mut LayerEditor, listing:
             editor.selected = vec![layer.id.clone()];
             commands.push(add_layer(editor, listing, &layer));
         }
-        ui.menu_button("Add shape", |ui| {
+        ui.menu("Add shape", |ui| {
             for shape in [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Triangle] {
                 if ui.button(shape_label(shape)).clicked() {
                     let layer = new_layer(listing, shape_content(shape), "shape", shape_label(shape));
@@ -1049,7 +1051,7 @@ pub(super) fn layers_panel(ui: &mut egui::Ui, editor: &mut LayerEditor, listing:
             }
         });
         if matches!(editor.target, Target::Slide(_)) {
-            ui.menu_button("Add source", |ui| {
+            ui.menu("Add source", |ui| {
                 if listing.choices.is_empty() {
                     ui.label(egui::RichText::new("No other cards on this canvas.").color(t.text_muted));
                 }
@@ -1094,7 +1096,7 @@ pub(super) fn layers_panel(ui: &mut egui::Ui, editor: &mut LayerEditor, listing:
         for layer in listing.layers.iter().rev() {
             ui.horizontal(|ui| {
                 let mut visible = layer.visible;
-                let shown = ui.checkbox(&mut visible, "").on_hover_text("Show in the output");
+                let shown = ui.check(&mut visible, "").on_hover_text("Show in the output");
                 shown.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, visible, format!("Show {}", layer.name)));
                 if shown.changed() {
                     commands.push(update(editor, &layer.id, json!({"visible": visible})));
@@ -1161,7 +1163,7 @@ pub(super) fn properties(ui: &mut egui::Ui, editor: &mut LayerEditor, listing: &
     ui.horizontal(|ui| {
         for (field, label, on) in [("visible", "Visible", layer.visible), ("locked", "Locked", layer.locked)] {
             let mut v = on;
-            if ui.checkbox(&mut v, label).changed() {
+            if ui.check(&mut v, label).changed() {
                 set.push(json!({field: v}));
             }
         }
@@ -1185,7 +1187,7 @@ pub(super) fn properties(ui: &mut egui::Ui, editor: &mut LayerEditor, listing: &
         ui.horizontal(|ui| {
             for (field, label, on) in [("flip_x", "Flip across", layer.flip_x), ("flip_y", "Flip down", layer.flip_y)] {
                 let mut v = on;
-                if ui.checkbox(&mut v, label).changed() {
+                if ui.check(&mut v, label).changed() {
                     set.push(json!({field: v}));
                 }
             }
@@ -1260,7 +1262,7 @@ pub(super) fn properties(ui: &mut egui::Ui, editor: &mut LayerEditor, listing: &
         }
         Content::Source { fit, .. } | Content::Image { fit, .. } => {
             let mut v = *fit;
-            if ui.checkbox(&mut v, "Keep proportions").on_hover_text("Fit the whole image in the box rather than stretching it").changed() {
+            if ui.check(&mut v, "Keep proportions").on_hover_text("Fit the whole image in the box rather than stretching it").changed() {
                 set.push(json!({"content": {"fit": v}}));
             }
         }
@@ -1297,7 +1299,7 @@ fn frame_properties(ui: &mut egui::Ui, editor: &mut LayerEditor, frame: &FramePa
         commands.push(param("background", Value::Text(v)));
     }
     if let Some(mut clear) = frame.transparent
-        && ui.checkbox(&mut clear, "Transparent background").changed()
+        && ui.check(&mut clear, "Transparent background").changed()
     {
         commands.push(param("transparent", Value::Bool(clear)));
     }

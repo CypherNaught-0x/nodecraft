@@ -6,6 +6,7 @@
 //! removing one drops only that server's adapter and what was read from it (the node list too
 //! when it was the default), then checks it again.
 use super::NodeCraftApp;
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use nodecraft_engine::secrets::Account;
 use nodecraft_engine::settings::{ComfyServer, MAX_COMFY_SERVERS, MAX_SERVER_JOBS, ProviderSettings, check_server_name, server_name_for};
@@ -113,7 +114,8 @@ impl NodeCraftApp {
                     } else {
                         ui.horizontal(|ui| {
                             let label = ui.label("Address");
-                            let address = ui.add(egui::TextEdit::singleline(&mut row.url).hint_text(HINT).desired_width(f32::INFINITY)).labelled_by(label.id);
+                            let address =
+                                ui.add_field(egui::TextEdit::singleline(&mut row.url).hint_text(HINT).desired_width(f32::INFINITY)).labelled_by(label.id);
                             // What was allowed for one address isn't for another.
                             row.insecure &= !address.changed();
                         });
@@ -121,7 +123,7 @@ impl NodeCraftApp {
                     }
                     ui.horizontal(|ui| {
                         let label = ui.label("Jobs at once");
-                        ui.add(egui::TextEdit::singleline(&mut row.jobs).hint_text("4").desired_width(t.comfy_jobs_width))
+                        ui.add_field(egui::TextEdit::singleline(&mut row.jobs).hint_text("4").desired_width(t.comfy_jobs_width))
                             .labelled_by(label.id)
                             .on_hover_text("How many jobs this server takes at once, over all your runs; one for a single GPU");
                         let edited = row.url.trim() != kept.url.trim() || row.jobs.trim() != kept.jobs.trim() || row.insecure != kept.insecure;
@@ -153,12 +155,13 @@ impl NodeCraftApp {
                 if saved.len() < MAX_COMFY_SERVERS {
                     ui.horizontal(|ui| {
                         let label = ui.label("New server");
-                        ui.add(egui::TextEdit::singleline(&mut self.comfy_server.new_url).hint_text(HINT).desired_width(f32::INFINITY)).labelled_by(label.id);
+                        ui.add_field(egui::TextEdit::singleline(&mut self.comfy_server.new_url).hint_text(HINT).desired_width(f32::INFINITY))
+                            .labelled_by(label.id);
                     });
                     ui.horizontal(|ui| {
                         let label = ui.label("Name");
                         let hint = server_name_for(&self.comfy_server.new_url);
-                        ui.add(egui::TextEdit::singleline(&mut self.comfy_server.new_name).hint_text(hint).desired_width(t.comfy_name_width))
+                        ui.add_field(egui::TextEdit::singleline(&mut self.comfy_server.new_name).hint_text(hint).desired_width(t.comfy_name_width))
                             .labelled_by(label.id);
                         if ui.add_enabled(!self.comfy_server.new_url.trim().is_empty(), egui::Button::new("Add and check")).clicked() {
                             asked = Some(Asked::Add);
@@ -384,14 +387,14 @@ pub(super) fn card_menu(
         _ => None,
     };
     let mut chosen = None;
-    ui.menu_button("ComfyUI server", |ui| {
+    ui.menu("ComfyUI server", |ui| {
         let default = choices.default.as_deref().map_or_else(|| "Default server".to_owned(), |name| format!("Default ({name})"));
-        if ui.radio(picked.is_none(), default).on_hover_text("Run on whichever server is the default").clicked() {
+        if ui.field(|ui| ui.radio(picked.is_none(), default)).on_hover_text("Run on whichever server is the default").clicked() {
             chosen = Some(None);
             ui.close();
         }
         for name in &choices.names {
-            if ui.radio(picked == Some(name.as_str()), name).clicked() {
+            if ui.field(|ui| ui.radio(picked == Some(name.as_str()), name)).clicked() {
                 chosen = Some(Some(name.clone()));
                 ui.close();
             }

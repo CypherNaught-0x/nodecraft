@@ -111,6 +111,8 @@ fn open((mut h, runs): (Harness<'static, NodeCraftApp>, Runs)) -> (Harness<'stat
 }
 
 fn press(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+    h.get_by_role_and_label(Role::Button, label).scroll_to_me();
+    h.run_steps(12);
     let pos = h.get_by_role_and_label(Role::Button, label).rect().center();
     // Fixed steps: a hovered button's tooltip comes and goes while the pointer is down.
     h.hover_at(pos);
@@ -123,6 +125,8 @@ fn press(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
 
 /// Focuses a text field the way a person does, by clicking it, and types at its caret.
 fn type_into(h: &mut Harness<'static, NodeCraftApp>, label: &str, text: &str) {
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(12);
     h.get_by_label(label).click();
     h.run();
     h.get_by_label(label).type_text(text);

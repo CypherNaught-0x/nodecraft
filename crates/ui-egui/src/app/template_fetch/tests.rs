@@ -75,13 +75,14 @@ fn templates953_pointer_refresh_retrieves_only_selected_version_and_adds_it_as_o
     assert_eq!(&*calls.borrow(), &["index"], "notice={:?}, busy={}", h.state().notice, h.state().template_fetch.as_ref().unwrap().waiting());
     assert_eq!(h.state().session.document(), &before);
     h.get_by_label("Generate text · v2");
-    h.get_by_label("Retrieve template").click();
-    h.run();
+    crate::app::tests::click_shown(&mut h, egui::accesskit::Role::Button, "Retrieve template");
     h.run();
     h.run();
     assert_eq!(&*calls.borrow(), &["index", "archive"]);
     assert_eq!(h.state().session.document(), &before);
     assert_eq!(h.get_all_by_label("Add template").count(), 2);
+    h.get_all_by_label("Add template").nth(1).unwrap().scroll_to_me();
+    h.run_steps(12);
     h.get_all_by_label("Add template").nth(1).unwrap().click();
     h.run();
     assert!(h.state().session.document().canvases().contains_key(&entry.canvas), "{:?}", h.state().notice);

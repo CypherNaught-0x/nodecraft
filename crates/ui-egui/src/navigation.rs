@@ -200,7 +200,7 @@ fn instance_rect<'a>(session: &'a Session, node: &nodecraft_graph::Node, t: &Tok
 /// Includes the painted title/unsaved label, body and handles at ordinary zoom. Additional
 /// screen padding in fit accounts for minimum screen-sized text/handles at low zoom.
 pub fn decorated(rect: Rect, t: &Tokens) -> Rect {
-    rect.expand(t.handle_radius).union(Rect::from_min_max(rect.min - Vec2::new(0.0, t.label_size + t.label_gap + t.control_gap), rect.max))
+    rect.expand(t.handle_radius).union(Rect::from_min_max(rect.min - Vec2::new(0.0, t.caps_size + t.label_gap + t.control_gap), rect.max))
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Mapping {
@@ -391,7 +391,7 @@ impl Navigation {
             |ui| {
                 ui.set_min_size(layout.overlay.size());
                 let painter = ui.painter_at(layout.overlay.intersect(viewport));
-                painter.rect(layout.overlay, t.panel_radius, t.panel_fill, egui::Stroke::new(t.handle_stroke, t.panel_stroke), egui::StrokeKind::Inside);
+                crate::theme::paint_panel(&ui.painter().with_clip_rect(viewport), layout.overlay, t);
                 if layout.map_shown {
                     let response =
                         ui.interact(layout.map, ui.id().with("minimap"), if pan_enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() });
@@ -449,6 +449,7 @@ impl Navigation {
                 .map(|(label, id, enabled)| (if id == "reset" { format!("{:.0}%", view.zoom * 100.0) } else { label.to_owned() }, id, enabled))
                 .collect();
                 let font = egui::TextStyle::Button.resolve(ui.style());
+                crate::stock::compact(ui, t);
                 let padding = ui.spacing().button_padding.x * 2.0;
                 let labels: Vec<f32> =
                     buttons.iter().map(|(label, _, _)| ui.painter().layout_no_wrap(label.clone(), font.clone(), t.text).size().x + padding).collect();

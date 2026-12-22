@@ -276,20 +276,16 @@ impl NodeCraftApp {
             &ctx,
             |ui| {
                 ui.set_min_size(rect.size());
-                ui.painter().rect(rect, t.panel_radius, t.panel_fill, egui::Stroke::new(t.handle_stroke, t.panel_stroke), egui::StrokeKind::Inside);
+                crate::theme::paint_panel(ui.painter(), rect, t);
                 let inner = rect.shrink(t.navigation_gap);
                 let label = ui.put(Rect::from_min_size(inner.min, Vec2::new(inner.width(), t.body_size + t.control_gap)), egui::Label::new("Search canvas"));
                 let input =
                     Rect::from_min_size(Pos2::new(inner.min.x, label.rect.bottom() + t.navigation_gap), Vec2::new(inner.width(), t.navigation_toolbar_height));
-                let response = ui
-                    .put(
-                        input,
-                        egui::TextEdit::singleline(&mut self.search.draft)
-                            .id(id)
-                            .char_limit(MAX_QUERY_BYTES.saturating_add(1))
-                            .hint_text("Title, prompt, stored model or tag"),
-                    )
-                    .labelled_by(label.id);
+                let edit = egui::TextEdit::singleline(&mut self.search.draft)
+                    .id(id)
+                    .char_limit(MAX_QUERY_BYTES.saturating_add(1))
+                    .hint_text("Title, prompt, stored model or tag");
+                let response = ui.field(|ui| ui.put(input, edit)).labelled_by(label.id);
                 if self.search_focus_pending && ui.is_visible() {
                     response.request_focus();
                     self.search_focus_pending = false;

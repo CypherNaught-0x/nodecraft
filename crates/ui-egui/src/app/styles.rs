@@ -3,6 +3,7 @@
 //! Train style cards and wires the chosen one in (`style.use`).
 use super::NodeCraftApp;
 use crate::ids;
+use crate::stock::StockUi as _;
 use nodecraft_engine::generation_catalog::GenerationCatalog;
 use nodecraft_engine::style_cmds;
 use nodecraft_graph::{Canvas, Node};
@@ -49,7 +50,7 @@ fn use_menu(ui: &mut egui::Ui, canvas: &Canvas, catalog: Option<&GenerationCatal
         return None;
     }
     let mut chosen = None;
-    ui.menu_button("Use style", |ui| {
+    ui.menu("Use style", |ui| {
         let offers = style_cmds::offers(canvas, catalog, assets, node);
         if offers.is_empty() {
             ui.add_enabled(false, egui::Button::new("No Train style cards on this canvas"));

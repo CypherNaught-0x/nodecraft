@@ -706,21 +706,24 @@ impl NodeCraftApp {
                     self.notice = self.notices.warning("The project changed while the confirmation was open. Open the project again.");
                 } else {
                     let mut choice = None;
-                    egui::Modal::new(egui::Id::new("file_dirty_confirmation")).show(ctx, |ui| {
-                        ui.heading("Save changes before opening?");
-                        ui.label("Save keeps the current project. Discard opens the selected file without saving these changes.");
-                        ui.horizontal(|ui| {
-                            if ui.button("Save").clicked() {
-                                choice = Some(0);
-                            }
-                            if ui.button("Discard").clicked() {
-                                choice = Some(1);
-                            }
-                            if ui.button("Cancel").clicked() {
-                                choice = Some(2);
-                            }
+                    egui::Modal::new(egui::Id::new("file_dirty_confirmation"))
+                        .frame(crate::theme::panel_frame(self.theme.tokens()))
+                        .backdrop_color(self.theme.tokens().scrim)
+                        .show(ctx, |ui| {
+                            ui.heading("Save changes before opening?");
+                            ui.label("Save keeps the current project. Discard opens the selected file without saving these changes.");
+                            ui.horizontal(|ui| {
+                                if ui.button("Save").clicked() {
+                                    choice = Some(0);
+                                }
+                                if ui.button("Discard").clicked() {
+                                    choice = Some(1);
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    choice = Some(2);
+                                }
+                            });
                         });
-                    });
                     progressed = choice.is_some();
                     match choice {
                         Some(0) => self.save_then_open(path, pending.stamp),
@@ -833,8 +836,7 @@ impl NodeCraftApp {
             let mut open = true;
             super::topbar::file_popup(ui.ctx(), anchor, &mut open, t, |ui| {
                 if let Some(message) = &unavailable {
-                    // Left-aligned: the menu's justified layout would stretch the words apart.
-                    ui.vertical(|ui| ui.add(egui::Label::new(egui::RichText::new(message).color(t.danger)).wrap()));
+                    ui.menu_note(egui::RichText::new(message).color(t.danger));
                     if owner_busy {
                         focus_owner = ui
                             .add_enabled(focus_enabled, egui::Button::new("Focus the other window"))
@@ -852,30 +854,36 @@ impl NodeCraftApp {
                 }
                 // Up to 16 projects and Clear: the list scrolls in a short window.
                 let recent_room = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.navigation_toolbar_height);
-                let (submenu, _) = egui::containers::menu::SubMenuButton::new("Open recent").ui(ui, |ui| {
+                let submenu = ui.menu("Open recent", |ui| {
                     ui.set_max_width(t.file_menu_width);
                     egui::ScrollArea::vertical().max_height(recent_room).show(ui, |ui| {
                         if paths.is_empty() {
                             ui.add_enabled(false, egui::Label::new(egui::RichText::new("No recent projects").color(t.text_muted)));
                         }
                         for path in &paths {
-                            ui.horizontal(|ui| {
-                                let label = Path::new(path)
-                                    .file_name()
-                                    .map(|x| x.to_string_lossy().chars().filter(|c| !c.is_control()).take(80).collect::<String>())
-                                    .unwrap_or_default();
-                                let response = ui.add_enabled(blocked.is_none(), egui::Button::new(label).truncate());
-                                let response = match blocked {
-                                    Some(why) => response.on_disabled_hover_text(why),
-                                    None => response,
-                                };
-                                if response.clicked() {
-                                    recent = Some(PathBuf::from(path));
-                                }
-                                if ui.small_button("Remove").on_hover_text("Forget this project; the file stays where it is").clicked() {
-                                    remove = Some(path.clone());
-                                }
-                            });
+                            let label = Path::new(path)
+                                .file_name()
+                                .map(|x| x.to_string_lossy().chars().filter(|c| !c.is_control()).take(80).collect::<String>())
+                                .unwrap_or_default();
+                            // A long name gives way to its Remove button.
+                            egui::Sides::new().shrink_left().show(
+                                ui,
+                                |ui| {
+                                    let response = ui.add_enabled(blocked.is_none(), egui::Button::new(label).truncate());
+                                    let response = match blocked {
+                                        Some(why) => response.on_disabled_hover_text(why),
+                                        None => response,
+                                    };
+                                    if response.clicked() {
+                                        recent = Some(PathBuf::from(path));
+                                    }
+                                },
+                                |ui| {
+                                    if ui.button("Remove").on_hover_text("Forget this project; the file stays where it is").clicked() {
+                                        remove = Some(path.clone());
+                                    }
+                                },
+                            );
                         }
                         ui.separator();
                         clear = ui
@@ -886,7 +894,7 @@ impl NodeCraftApp {
                     });
                 });
                 // Named without the arrow egui draws after it.
-                submenu.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Open recent"));
+                submenu.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Open recent"));
                 for (id, label, key, icon) in rest {
                     if super::topbar::menu_item(ui, *icon, label, *key, blocked, t).clicked() {
                         action = Some(*id);

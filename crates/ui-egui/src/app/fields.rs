@@ -132,7 +132,7 @@ pub(super) enum FieldAction {
 /// The card menu's field entries: put the selected nodes in a field, or take them out.
 pub(super) fn card_menu(ui: &mut egui::Ui, canvas: &Canvas, selection: &Selection, t: &Tokens) -> Option<FieldAction> {
     let mut action = None;
-    ui.menu_button("Field", |ui| {
+    ui.menu("Field", |ui| {
         let any = !selection.nodes().is_empty();
         let member = selection.nodes().iter().any(|id| canvas.nodes().get(id).is_some_and(|n| n.field.is_some()));
         if ui.add_enabled(any && member, egui::Button::new("Remove from field")).clicked() {
@@ -140,7 +140,7 @@ pub(super) fn card_menu(ui: &mut egui::Ui, canvas: &Canvas, selection: &Selectio
             ui.close();
         }
         if canvas.fields().is_empty() {
-            ui.label(egui::RichText::new("No fields yet: press F to make one").color(t.text_muted));
+            ui.menu_note(egui::RichText::new("No fields yet: press F to make one").color(t.text_muted));
         }
         let fields: Vec<&Field> = canvas.fields().values().collect();
         egui::ScrollArea::vertical().id_salt("assign_fields").max_height(t.tag_panel_height).show_rows(ui, t.tag_row_height, fields.len(), |ui, range| {
@@ -351,7 +351,7 @@ impl NodeCraftApp {
                 self.fields.drag = Some(FieldDrag { id: field.id, revision: self.session.revision(), start, delta: Vec2::ZERO, resize: false, base });
             }
             if !blocked || egui::Popup::is_any_open(ui.ctx()) {
-                response.context_menu(|ui| {
+                crate::stock::context_menu(&response, |ui| {
                     if ui.button("Rename field…").clicked() {
                         rename = Some((field.id, field.title.clone()));
                         ui.close();
@@ -368,7 +368,7 @@ impl NodeCraftApp {
                         action = Some(("field.update", json!({"canvas": self.canvas, "field": field.id, "rect": rect_json(zone(members, t), t)})));
                         ui.close();
                     }
-                    ui.menu_button("Field colour", |ui| {
+                    ui.menu("Field colour", |ui| {
                         for (index, (id, name)) in crate::tags::PALETTE.iter().enumerate() {
                             let text = egui::RichText::new(*name).color(t.tag_colors.get(index).copied().unwrap_or(t.text));
                             if ui.button(text).clicked() {
@@ -451,7 +451,7 @@ impl NodeCraftApp {
             ui.set_max_width(crate::floating::question_width(ctx, &t));
             ui.heading("Rename field");
             let label = ui.label("Field name");
-            let edit = ui.add(egui::TextEdit::singleline(&mut title).id(field).char_limit(4096)).labelled_by(label.id);
+            let edit = ui.add_field(egui::TextEdit::singleline(&mut title).id(field).char_limit(4096)).labelled_by(label.id);
             if !edit.has_focus() && !edit.lost_focus() && ctx.memory(|m| m.focused().is_none()) {
                 edit.request_focus();
             }

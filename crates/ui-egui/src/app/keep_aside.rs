@@ -411,7 +411,7 @@ impl NodeCraftApp {
                 "Stop now. The unsaved work stays where it is and is offered the next time NodeCraft starts; until then this window can't save projects.",
             )
         };
-        egui::Modal::new(egui::Id::new("keep_aside1053")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::new("keep_aside1053")).frame(crate::theme::panel_frame(&t)).backdrop_color(t.scrim).show(ctx, |ui| {
             ui.set_max_width(t.dialog_width);
             ui.heading(heading);
             ui.label(why);
@@ -420,7 +420,7 @@ impl NodeCraftApp {
                 ui.label(said);
             });
             if let Some(fraction) = fraction {
-                ui.add(egui::ProgressBar::new(fraction));
+                ui.add(egui::ProgressBar::new(fraction).fill(t.text));
             }
             later = ui
                 .add_enabled(!cancelling, egui::Button::new("Decide later"))

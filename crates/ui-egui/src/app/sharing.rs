@@ -983,14 +983,16 @@ fn idle(ui: &mut egui::Ui, t: &Tokens, room: Option<&resume::Room>, panel: &mut 
     ui.label(egui::RichText::new(intro).color(t.text_muted));
     ui.horizontal(|ui| {
         ui.label("Relay");
-        ui.add(egui::TextEdit::singleline(&mut panel.relay).hint_text(RELAY_HINT).desired_width(t.minimap_height * 1.5));
+        ui.add_field(egui::TextEdit::singleline(&mut panel.relay).hint_text(RELAY_HINT).desired_width(t.minimap_height * 1.5));
     });
     open_warning(ui, t, &panel.relay);
     ui.horizontal(|ui| {
         let label = ui.label("Access token");
-        ui.add(egui::TextEdit::singleline(&mut panel.token).password(true).hint_text("Only if the relay asks for one").desired_width(t.minimap_height * 1.5))
-            .labelled_by(label.id)
-            .on_hover_text("Whoever runs the relay gives it to you. NodeCraft keeps it in your keychain. People who join don't need it.");
+        ui.add_field(
+            egui::TextEdit::singleline(&mut panel.token).password(true).hint_text("Only if the relay asks for one").desired_width(t.minimap_height * 1.5),
+        )
+        .labelled_by(label.id)
+        .on_hover_text("Whoever runs the relay gives it to you. NodeCraft keeps it in your keychain. People who join don't need it.");
     });
     if ui.add_enabled(!panel.relay.trim().is_empty(), egui::Button::new(if room.is_some() { "New room" } else { "Share" })).clicked() {
         *command = Some(("share.start", json!({"relay": panel.relay.trim()})));
@@ -999,7 +1001,7 @@ fn idle(ui: &mut egui::Ui, t: &Tokens, room: Option<&resume::Room>, panel: &mut 
     ui.label(egui::RichText::new(JOIN_LABEL).color(t.text_muted));
     ui.horizontal(|ui| {
         // Masked: whoever sees a join link can use it.
-        ui.add(egui::TextEdit::singleline(&mut panel.join).password(true).hint_text("Paste a join link").desired_width(t.minimap_height * 1.5));
+        ui.add_field(egui::TextEdit::singleline(&mut panel.join).password(true).hint_text("Paste a join link").desired_width(t.minimap_height * 1.5));
         if ui.add_enabled(!panel.join.trim().is_empty(), egui::Button::new("Join")).clicked() {
             *command = Some(("share.join", json!({"link": panel.join.trim()})));
             panel.join.clear();

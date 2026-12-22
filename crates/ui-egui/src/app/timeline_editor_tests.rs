@@ -250,6 +250,8 @@ fn fields_change_the_selected_clip_and_the_output_frame() {
     assert!(h.query_by_label("Output frame").is_some());
     h.get_by_label(&clip_label(&h, TWO)).click();
     h.run_steps(2);
+    h.get_by_label("Mute").scroll_to_me();
+    h.run_steps(12);
     h.get_by_label("Mute").click();
     h.run_steps(2);
     assert_eq!(list(&mut h)[1]["muted"], json!(true));
@@ -263,6 +265,8 @@ fn fields_change_the_selected_clip_and_the_output_frame() {
 
 /// Types `text` into the number field labelled `label` and lets it apply.
 fn set_number(h: &mut Harness<'static, NodeCraftApp>, label: &str, text: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, label).scroll_to_me();
+    h.run_steps(12);
     h.get_by_role_and_label(egui::accesskit::Role::SpinButton, label).click();
     h.run_steps(2);
     h.get_by_role_and_label(egui::accesskit::Role::SpinButton, label).type_text(text);
@@ -562,7 +566,7 @@ fn a_caption_says_which_characters_no_font_has_and_takes_a_font_file() {
     shot(&mut h, "timeline-caption-fonts");
     // Removed from the card, the caption keeps the name and says what it draws with.
     h.get_by_label("Remove Lito").scroll_to_me();
-    h.run_steps(2);
+    h.run_steps(12);
     h.get_by_label("Remove Lito").click();
     h.run_steps(3);
     assert!(h.query_by_label("Remove Lito").is_none());

@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::tests::click_shown;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use nodecraft_engine::commands::Services;
@@ -52,8 +54,7 @@ fn server_panel_saves_through_commands_and_a_reload_reads_the_same_origin() {
     providers.comfyui = "http://127.0.0.1:8188".into();
     providers.litellm = "https://proxy.example".into();
     h.run();
-    h.get_by_label("Save servers").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Save servers");
     assert!(h.query_by_label("Provider servers saved for this site.").is_some());
     let settings = h.state().provider_settings();
     assert_eq!(nodecraft_engine::browser_providers::comfyui_url(&settings).as_deref(), Some("http://127.0.0.1:8188"));
@@ -70,8 +71,7 @@ fn bad_server_input_preserves_saved_settings_and_never_enters_the_project() {
     h.run();
     h.state_mut().browser_providers.as_mut().unwrap().comfyui = "https://user:secret721@server.example".into();
     h.run();
-    h.get_by_label("Save servers").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Save servers");
     assert_eq!(h.state().provider_settings(), ProviderSettings::default());
     assert_eq!(h.state().session.document(), &document);
     assert!(!h.state().browser_providers.as_ref().unwrap().notice.as_ref().unwrap().contains("secret721"));
@@ -91,16 +91,14 @@ fn custom_endpoint_fields_come_from_the_provider_list_and_save_through_the_comma
     // A remote plain-HTTP address is refused, without echoing it, and nothing is saved.
     h.state_mut().browser_providers.as_mut().unwrap().base_urls.insert("openai", "http://proxy.example/v1".into());
     h.run();
-    h.get_by_label("Save servers").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Save servers");
     assert_eq!(h.state().provider_settings(), ProviderSettings::default());
     let notice = h.state().browser_providers.as_ref().unwrap().notice.clone().unwrap();
     assert!(notice.contains("HTTPS") && !notice.contains("proxy.example"), "{notice}");
     // A local proxy is saved, normalised, and read back after a reload.
     h.state_mut().browser_providers.as_mut().unwrap().base_urls.insert("openai", "http://127.0.0.1:4000/v1/".into());
     h.run();
-    h.get_by_label("Save servers").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Save servers");
     assert!(h.query_by_label("Provider servers saved for this site.").is_some());
     let settings = h.state().provider_settings();
     assert_eq!(settings.base_urls.get("openai").and_then(nodecraft_engine::custom_endpoints::BaseUrlEntry::text), Some("http://127.0.0.1:4000/v1"));
@@ -123,8 +121,7 @@ fn render_browser_provider_settings_evidence() {
     providers.comfyui = "http://127.0.0.1:8188".into();
     providers.litellm = "https://proxy.example".into();
     h.run();
-    h.get_by_label("Save servers").click();
-    h.run();
+    click_shown(&mut h, Role::Button, "Save servers");
     h.render().unwrap().save(folder.join("after-provider-servers.png")).unwrap();
 }
 
@@ -136,21 +133,17 @@ fn an_unencrypted_comfyui_server_asks_before_its_token_is_sent() {
     h.state_mut().browser_providers.as_mut().unwrap().open = true;
     h.run();
     let retype = |h: &mut Harness<'static, NodeCraftApp>, url: &str| {
-        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "ComfyUI server").click();
-        h.run();
+        click_shown(h, Role::TextInput, "ComfyUI server");
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.event(egui::Event::Text(url.into()));
         h.run();
-        h.get_by_label("Save servers").click();
-        h.run();
+        click_shown(h, Role::Button, "Save servers");
     };
     let allowed = |origin: &Arc<Origin>| app(Arc::clone(origin)).provider_settings().default_comfy().map(|server| server.allow_insecure_token);
     retype(&mut h, "http://gpu.example:8188");
     assert_eq!(allowed(&origin), Some(false));
-    h.get_by_label("Send the token anyway").click();
-    h.run();
-    h.get_by_label("Save servers").click();
-    h.run();
+    click_shown(&mut h, Role::CheckBox, "Send the token anyway");
+    click_shown(&mut h, Role::Button, "Save servers");
     assert_eq!(allowed(&origin), Some(true), "kept for this site");
     retype(&mut h, "http://other.example:8188");
     assert_eq!(allowed(&origin), Some(false), "another address starts without it");

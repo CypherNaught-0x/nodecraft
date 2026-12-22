@@ -35,7 +35,7 @@ impl NodeCraftApp {
         // card position to the top can cover the card's context click (for example Place from
         // the Elements library). Reserve a conservative measured envelope for the one control.
         let label_width = ui.fonts_mut(|fonts| fonts.layout_no_wrap("Save result".into(), egui::FontId::proportional(t.body_size), t.text).size().x);
-        let size = Vec2::new(label_width + 2.0 * (ui.spacing().button_padding.x + t.control_gap) + t.body_size, t.toolbar_height + 2.0 * t.control_gap);
+        let size = Vec2::new(label_width + 2.0 * (t.space_s + t.control_gap) + t.body_size, t.toolbar_height + 2.0 * t.control_gap);
         let insets = card::outer_insets(t, self.view.zoom, true);
         let x = screen.left().clamp(viewport.left(), (viewport.right() - size.x).max(viewport.left()));
         let y = screen.top().clamp(viewport.top(), (viewport.bottom() - size.y).max(viewport.top()));
@@ -56,35 +56,31 @@ impl NodeCraftApp {
         let mut intent = None;
         egui::Area::new(egui::Id::new(("result_save_toolbar", id))).fixed_pos(position).movable(false).order(egui::Order::Middle).show(ui.ctx(), |ui| {
             ui.add_enabled_ui(interactive, |ui| {
-                egui::Frame::new()
-                    .fill(t.panel_fill)
-                    .stroke(egui::Stroke::new(t.handle_stroke, t.panel_stroke))
-                    .corner_radius(t.panel_radius)
-                    .inner_margin(t.control_gap)
-                    .show(ui, |ui| {
-                        let menu = ui.menu_button("Save result", |ui| {
-                            let frame = ui.ctx().cumulative_frame_nr();
-                            let cached = ui.ctx().data_mut(|data| data.get_temp::<MenuTargets>(targets_key));
-                            if cached
-                                .as_ref()
-                                .is_some_and(|cached| cached.node == id && frame <= cached.frame.saturating_add(1) && !Arc::ptr_eq(&cached.session, &identity))
-                            {
-                                // A replacement document never inherits authority from an already-open popup.
-                                ui.close();
-                                return;
-                            }
-                            let mut cached = cached
-                                .filter(|cached| cached.node == id && Arc::ptr_eq(&cached.session, &identity) && frame <= cached.frame.saturating_add(1))
-                                .unwrap_or_else(|| MenuTargets { session: identity.clone(), node: id, frame, targets: crate::result_save::active(node) });
-                            cached.frame = frame;
-                            let targets = cached.targets.clone();
-                            ui.ctx().data_mut(|data| data.insert_temp(targets_key, cached));
-                            intent = crate::result_save::menu(ui, &targets, t);
-                        });
-                        if menu.inner.is_none() {
-                            ui.ctx().data_mut(|data| data.remove::<MenuTargets>(targets_key));
+                crate::theme::panel_frame(t).inner_margin(t.control_gap).show(ui, |ui| {
+                    crate::stock::compact(ui, t);
+                    let menu = ui.menu("Save result", |ui| {
+                        let frame = ui.ctx().cumulative_frame_nr();
+                        let cached = ui.ctx().data_mut(|data| data.get_temp::<MenuTargets>(targets_key));
+                        if cached
+                            .as_ref()
+                            .is_some_and(|cached| cached.node == id && frame <= cached.frame.saturating_add(1) && !Arc::ptr_eq(&cached.session, &identity))
+                        {
+                            // A replacement document never inherits authority from an already-open popup.
+                            ui.close();
+                            return;
                         }
+                        let mut cached = cached
+                            .filter(|cached| cached.node == id && Arc::ptr_eq(&cached.session, &identity) && frame <= cached.frame.saturating_add(1))
+                            .unwrap_or_else(|| MenuTargets { session: identity.clone(), node: id, frame, targets: crate::result_save::active(node) });
+                        cached.frame = frame;
+                        let targets = cached.targets.clone();
+                        ui.ctx().data_mut(|data| data.insert_temp(targets_key, cached));
+                        intent = crate::result_save::menu(ui, &targets, t);
                     });
+                    if menu.inner.is_none() {
+                        ui.ctx().data_mut(|data| data.remove::<MenuTargets>(targets_key));
+                    }
+                });
             });
         });
         intent.filter(|_| interactive).map(|intent| vec![(id, Intent::History(intent))]).unwrap_or_default()

@@ -20,3 +20,7 @@ impl NodeCraftApp {
 #[cfg(test)]
 #[path = "appearance_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "look_tests.rs"]
+mod look_tests;

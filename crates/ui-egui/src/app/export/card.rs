@@ -159,17 +159,16 @@ impl NodeCraftApp {
         }
         let t = *self.theme.tokens();
         let mut cancel = false;
-        egui::Modal::new(egui::Id::new("card_export746"))
-            .frame(egui::Frame::NONE.fill(t.panel_fill).inner_margin(t.card_padding))
-            .backdrop_color(t.canvas_bg)
-            .show(ctx, |ui| {
+        egui::Modal::new(egui::Id::new("card_export746")).frame(crate::theme::panel_frame(&t)).backdrop_color(t.scrim).backdrop_color(t.canvas_bg).show(
+            ctx,
+            |ui| {
                 ui.set_max_width(t.card_width * 2.0);
                 ui.heading(format!("Exporting to {folder}…"));
                 match status.progress {
                     Some(progress) => {
                         ui.label(format!("{} of {} files • {} written • {} failed", progress.completed, progress.total, progress.written, progress.failed));
                         let ratio = if progress.total == 0 { 0.0 } else { progress.completed as f32 / progress.total as f32 };
-                        ui.add(egui::ProgressBar::new(ratio));
+                        ui.add(egui::ProgressBar::new(ratio).fill(t.text));
                     }
                     None => {
                         ui.label("Waiting for the background worker…");
@@ -178,7 +177,8 @@ impl NodeCraftApp {
                 ui.label("Cancel stops before the next file; files already written are kept.");
                 let current = self.session.export_watch().is_some_and(|current| current.same_job(&watch));
                 cancel = ui.add_enabled(status.cancellable && current, egui::Button::new("Cancel export")).clicked();
-            });
+            },
+        );
         if cancel && let Err(error) = self.session.dispatch("export.cancel", &json!({"id": status.id})) {
             self.notice = self.notices.error(error.message);
         }
@@ -198,7 +198,8 @@ impl NodeCraftApp {
         let t = *self.theme.tokens();
         let (mut replace, mut cancel) = (false, false);
         egui::Modal::new(egui::Id::new("card_export746_confirm"))
-            .frame(egui::Frame::NONE.fill(t.panel_fill).inner_margin(t.card_padding))
+            .frame(crate::theme::panel_frame(&t))
+            .backdrop_color(t.scrim)
             .backdrop_color(t.canvas_bg)
             .show(ctx, |ui| {
                 ui.set_max_width(t.card_width * 2.0);

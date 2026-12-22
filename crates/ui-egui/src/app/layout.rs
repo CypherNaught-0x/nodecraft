@@ -219,7 +219,7 @@ impl NodeCraftApp {
                 let button =
                     ui.add_enabled(can_open, egui::Button::new("Format selection").min_size(Vec2::new(self.layout_toolbar_width(), t.navigation_toolbar_height)));
                 button.clone().on_hover_text("Arrange selected nodes in one undo step. Finish text editing or gestures first. Unselected cards stay fixed and may overlap the result. Dependency columns retain ranks through unselected nodes and can have uneven gaps.");
-                egui::Popup::menu(&button).id(popup).show(|ui| {
+                crate::stock::menu_popup(egui::Popup::menu(&button).id(popup)).show(|ui| {
                     for (label, choice) in [("Grid", "grid"), ("Dependency order", "layered")] {
                         let enabled = self.layout_enabled_scoped(&ctx, &json!({"mode":choice}), Some(popup));
                         let response = ui.add_enabled(enabled.is_ok(), egui::Button::new(label));
@@ -296,8 +296,10 @@ mod tests {
         h.run();
         for pressed in [true, false] {
             h.event(egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-            h.run();
+            // One step while it is held: each is a quarter of a second, and a long press is no click.
+            h.step();
         }
+        h.run();
     }
     #[test]
     #[ignore = "renders public before/grid/undo/dependency evidence; NODECRAFT_LAYOUT_EVIDENCE sets the output directory"]
@@ -967,8 +969,11 @@ mod tests {
     }
     #[test]
     fn real_palette_double_click_tab_and_escape_transition_guards_layout() {
-        let mut h =
-            Harness::builder().with_step_dt(1.0 / 60.0).with_size(Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app());
+        let mut h = Harness::builder()
+            .with_step_dt(1.0 / 60.0)
+            .with_max_steps(12)
+            .with_size(Vec2::new(1200.0, 800.0))
+            .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app());
         h.state_mut().selection.clear();
         h.state_mut().view.pan += Vec2::new(-5000.0, -5000.0);
         h.run();

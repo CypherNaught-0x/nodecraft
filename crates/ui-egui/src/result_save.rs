@@ -1,5 +1,6 @@
 //! The same exact-result save actions on previews, cards and toolbars (#967).
 //! This module only reports history intents; the app owns dialogs and background writers.
+use crate::stock::StockUi as _;
 use crate::{history::HistoryIntent, icons::Icon, theme::Tokens};
 use nodecraft_graph::Node;
 use nodecraft_types::{AssetRef, Error, GenerationId, Value};
@@ -117,7 +118,8 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, t: &Tokens) -> Option<H
     if targets.is_empty() {
         ui.add_enabled(false, Icon::Save.button(ui, "Save as…", t));
         ui.add_enabled(false, Icon::Open.button(ui, "Save to folder…", t));
-        ui.label(checked.as_ref().err().map_or("No saved media result. Generate or select a media result first.", |error| error.message.as_str()));
+        let why = checked.as_ref().err().map_or("No saved media result. Generate or select a media result first.", |error| error.message.as_str());
+        ui.menu_note(egui::RichText::new(why).color(t.text_muted));
         return None;
     }
     let mut intent = None;
@@ -133,7 +135,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, t: &Tokens) -> Option<H
         response.on_disabled_hover_text(no_folder.unwrap_or_default());
     } else {
         // A submenu takes no ellipsis; its items open the dialog (#1118).
-        ui.menu_button("Save as", |ui| {
+        ui.menu("Save as", |ui| {
             for target in targets {
                 if ui.add(Icon::Save.button(ui, &target.label, t)).clicked() {
                     intent = Some(target.file());
@@ -144,7 +146,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, t: &Tokens) -> Option<H
             }
         });
         ui.add_enabled_ui(no_folder.is_none(), |ui| {
-            ui.menu_button("Save to folder", |ui| {
+            ui.menu("Save to folder", |ui| {
                 for target in targets {
                     if ui.add(Icon::Open.button(ui, &target.label, t)).clicked() {
                         intent = Some(target.folder());

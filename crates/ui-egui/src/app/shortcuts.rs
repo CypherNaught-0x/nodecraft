@@ -88,7 +88,6 @@ impl NodeCraftApp {
         crate::floating::panel(ctx, "Keyboard shortcuts", egui::Id::new(PANEL_ID), crate::floating::Home::CenterTop, t)
             .open(&mut open)
             .default_width(t.dialog_width)
-            .vscroll(true)
             .show(ctx, |ui| {
                 for section in &sections {
                     ui.label(egui::RichText::new(section.title).color(t.text).strong());

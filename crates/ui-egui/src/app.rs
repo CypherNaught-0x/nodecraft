@@ -1,4 +1,5 @@
 //! The shell owns view state; the engine owns all document data and mutations.
+use crate::stock::StockUi as _;
 use crate::{
     canvas::{self, CanvasView},
     card::{self, EditTarget, EditorState, Intent},
@@ -2242,7 +2243,7 @@ impl NodeCraftApp {
                         let queue_panel::CardStatus { text: label, color, why, failed, live } = status;
                         let mut pos = r.rect.left_bottom() + Vec2::new(0.0, t.control_gap);
                         // A failure leads with the error icon, so colour isn't its only cue (#1110).
-                        let size = card::overview::text_size(t.label_size, self.view.zoom, t);
+                        let size = card::overview::text_size(t.caps_size, self.view.zoom, t);
                         let icon = failed.then(|| Rect::from_min_size(pos, Vec2::splat(size)));
                         if let Some(icon) = icon {
                             crate::icons::Icon::Error.paint(ui.ctx(), &tag_painter, icon, color, t);
@@ -2258,7 +2259,7 @@ impl NodeCraftApp {
                             None => 0.0,
                         };
                         let room = r.rect.right() - pos.x - badge;
-                        let room = if size > t.label_size { room } else { f32::INFINITY };
+                        let room = if size > t.caps_size { room } else { f32::INFINITY };
                         let galley = card::overview::one_line(&tag_painter, &label, size, room, color);
                         let text = Rect::from_min_size(pos, galley.size());
                         tag_painter.galley(pos, galley, color);
@@ -2280,6 +2281,7 @@ impl NodeCraftApp {
                                 };
                                 let area = Rect::from_min_size(at, link.size());
                                 tag_painter.galley(at, link, t.accent_text);
+                                tag_painter.hline(area.x_range(), area.bottom(), egui::Stroke::new(t.stroke_hairline, t.accent_text));
                                 let link = ui.interact(self.view.rect_to_screen(viewport.min, area), ui.id().with(("run_details", node.id)), Sense::click());
                                 link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, queue_panel::SHOW_DETAILS));
                                 if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !canvas_blocks {
@@ -2347,7 +2349,7 @@ impl NodeCraftApp {
                         && (!overlay_blocks || egui::Popup::is_any_open(ui.ctx()))
                         && (!self.text_focused && !canvas::text_input_focused(ui.ctx()) || egui::Popup::is_any_open(ui.ctx()))
                     {
-                        context.context_menu(|ui| {
+                        crate::stock::context_menu(&context, |ui| {
                             let owner = egui::Popup::context_menu(&context).get_id();
                             let owned = egui::Popup::is_id_open(ui.ctx(), owner);
                             let targets = crate::result_save::pinned(
@@ -2365,7 +2367,7 @@ impl NodeCraftApp {
                                 }
                             });
                             ui.separator();
-                            ui.label("Format selection");
+                            ui.menu_note(egui::RichText::new("Format selection").color(t.text_muted));
                             ui.add_enabled_ui(layout_context_ready && owned, |ui| {
                                 if ui.button("Grid").clicked() {
                                     layout_mode = Some(("grid", owner));
@@ -2407,7 +2409,7 @@ impl NodeCraftApp {
                                 && let Ok(entries) = nodecraft_engine::image_tool_cmds::menu(canvas, self.session.generation_catalog().ok(), &from)
                             {
                                 let has_image = nodecraft_engine::split::image_of(node).is_some();
-                                ui.menu_button("Image tools", |ui| {
+                                ui.menu("Image tools", |ui| {
                                     for entry in &entries {
                                         if entry.tool != nodecraft_engine::image_tool_cmds::Tool::SplitGrid {
                                             if let Some(request) = image_tools::button(ui, entry, node, &from, has_image) {
@@ -2420,11 +2422,11 @@ impl NodeCraftApp {
                                                 .on_disabled_hover_text(entry.reason.as_deref().unwrap_or("Run or load the image first"));
                                             continue;
                                         }
-                                        ui.menu_button(entry.tool.label(), |ui| {
+                                        ui.menu(entry.tool.label(), |ui| {
                                             let (rows, columns) = &mut self.split_size;
                                             let side = 1..=nodecraft_engine::split::MAX_SIDE;
-                                            ui.add(egui::DragValue::new(rows).range(side.clone()).prefix("Rows: "));
-                                            ui.add(egui::DragValue::new(columns).range(side).prefix("Columns: "));
+                                            ui.add_field(egui::DragValue::new(rows).range(side.clone()).prefix("Rows: "));
+                                            ui.add_field(egui::DragValue::new(columns).range(side).prefix("Columns: "));
                                             // The card draws these lines over its image while the menu is open.
                                             self.split_seen = Some((node.id, *rows, *columns));
                                             if self.split_shown != self.split_seen {

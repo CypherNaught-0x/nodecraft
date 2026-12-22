@@ -400,6 +400,8 @@ fn panel_action_preserves_unsaved_draft_in_another_row() {
     h.run();
     edit_address(&mut h, 0, "http://a:8189");
     assert_eq!(h.state().comfy_server.rows[0].url, "http://a:8189");
+    h.query_all_by_role_and_label(Role::Button, "Remove").nth(1).unwrap().scroll_to_me();
+    h.run_steps(12);
     let pos = h.query_all_by_role_and_label(Role::Button, "Remove").nth(1).unwrap().rect().center();
     h.hover_at(pos);
     h.run();

@@ -2,7 +2,7 @@
 //!
 //! The values and their rationale are documented in `docs/ui-design.md`; change both together.
 
-use egui::{Color32, CornerRadius, Stroke};
+use egui::{Color32, CornerRadius, Shadow, Stroke};
 
 /// Which palette the shell paints with. Dark is the default (the reference look).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,27 +19,43 @@ pub struct Tokens {
     pub canvas_bg: Color32,
     /// Grid dots on the canvas.
     pub grid_dot: Color32,
-    /// Floating panels and menus over the canvas (rail, toolbars, zoom badge).
+    /// Floating surfaces over the canvas: bars, menus, panels and dialogs, with their outline.
+    /// Draw them with [`panel_frame`], which adds the corners and the shadow.
     pub panel_fill: Color32,
     pub panel_stroke: Color32,
-    /// Node card body.
+    /// A divider inside a surface, and the outline of a group within a panel.
+    pub hairline: Color32,
+    /// Node card body, and its title row.
     pub card_fill: Color32,
+    pub card_head: Color32,
+    /// The fine line that gives a card its edge: light along the inner top in the dark theme, a
+    /// dark outline in the light one.
+    pub card_edge: Color32,
     pub card_stroke: Color32,
     pub card_stroke_hover: Color32,
     pub card_stroke_selected: Color32,
     /// Text inside cards and panels.
     pub text: Color32,
-    /// Secondary text: the uppercase label above a card, hints.
+    /// Secondary text: the label above a card, hints. Never on `control_fill_pressed`, where it is
+    /// under 4.5:1 in the dark theme: a pressed or chosen control uses `text`.
     pub text_muted: Color32,
+    /// Text of a control that is switched off; nothing else, it is under 4.5:1.
+    pub text_off: Color32,
     /// The `+` output handle on a card's edge.
     pub handle_fill: Color32,
     pub handle_glyph: Color32,
-    /// Accent for focus and selection outside cards: strokes and fills, where 3:1 is enough.
+    /// The one accent, a warm near-white (near-black in the light theme): the main button of a
+    /// surface, the run button, focus and selection. Every other colour means a data type, a
+    /// state or a person.
     pub accent: Color32,
-    /// The accent drawn as text (status words, marks): at least 4.5:1 on canvas, panel and card.
+    /// Text and icons on `accent`, and the accent under the pointer and held down.
+    pub accent_ink: Color32,
+    pub accent_hover: Color32,
+    pub accent_pressed: Color32,
+    /// Status words and links. The same as `text`: a state's colour goes on its icon, not its word,
+    /// and a link is told apart by its underline.
     pub accent_text: Color32,
-    /// Background of a selected row or entry (`selectable_label`, the palette's highlighted row,
-    /// the top bar's open panel) and of selected text.
+    /// Background of a highlighted row (the palette's, the top bar's open panel).
     pub selection_fill: Color32,
     /// Text on `selection_fill`: at least 4.5:1 against it.
     pub selection_text: Color32,
@@ -47,8 +63,20 @@ pub struct Tokens {
     pub marquee_fill: Color32,
     /// The painted area in the mask editor (#102), at full mask strength.
     pub mask_overlay: Color32,
+    /// Finished and in order.
+    pub done: Color32,
     /// Errors and failed states in chrome (not the accent, which reads as a highlight).
     pub danger: Color32,
+    /// The last step of something that can't be undone: this fill, under `danger_ink`.
+    pub danger_fill: Color32,
+    pub danger_ink: Color32,
+    /// The light that runs along a wire while its job runs.
+    pub current: Color32,
+    /// Over the canvas behind a dialog, and only there.
+    pub scrim: Color32,
+    /// A chip on a picture and its text, readable over any picture.
+    pub chip_fill: Color32,
+    pub chip_text: Color32,
     /// The badge on a card whose result no longer matches its inputs (its text is `card_fill`).
     pub stale: Color32,
     /// Noodle and port colours by the modality they carry.
@@ -70,8 +98,10 @@ pub struct Tokens {
     pub presence_ink: Color32,
     /// How tall another person's pointer is drawn, in screen points.
     pub presence_pointer: f32,
-    /// The outline round a card another person has selected.
+    /// The outline round a card another person has selected, and how far outside the card it
+    /// starts: clear of the keyboard focus ring.
     pub presence_ring: f32,
+    pub presence_gap: f32,
     /// The outline round another person's pointer, in `presence_ink`.
     pub presence_outline: f32,
     /// The size of a person's initial beside the Share chip.
@@ -144,8 +174,53 @@ pub struct Tokens {
     pub grid_spacing: f32,
     /// Grid dot radius, in screen points (dots do not scale with zoom).
     pub grid_dot_radius: f32,
-    pub card_radius: u8,
+    /// Corner radii, from small to large: a key cap or thumbnail, an icon tile or segment, a
+    /// control or picture, a floating surface, a card. A shape inside another takes the outer
+    /// radius less the margin between them.
+    pub key_radius: u8,
+    pub tile_radius: u8,
+    pub control_radius: u8,
     pub panel_radius: u8,
+    pub card_radius: u8,
+    /// Spacing, with nothing in between: parts of one thing, neighbours, groups, sections, blocks.
+    pub space_xs: f32,
+    pub space_s: f32,
+    pub space_m: f32,
+    pub space_l: f32,
+    pub space_xl: f32,
+    /// Padding inside a dialog.
+    pub dialog_padding: f32,
+    /// Above and below a button's text, and the side of a checkbox and of its mark.
+    pub button_padding_y: f32,
+    pub check_size: f32,
+    pub check_mark_size: f32,
+    /// The widest a tooltip gets before it wraps.
+    pub tooltip_width: f32,
+    /// Heights: an icon button on a card, a card's rows, controls in panels and dialogs, the rail
+    /// and toolbars, bars and panel headers.
+    pub icon_button_height: f32,
+    pub card_row_height: f32,
+    pub control_height: f32,
+    pub rail_height: f32,
+    pub bar_height: f32,
+    /// Two shadows each, a tight one for contact and a wide one for height: under a card, and
+    /// under a floating surface.
+    pub shadow_card: [Shadow; 2],
+    pub shadow_float: [Shadow; 2],
+    /// How far a card's top is lifted above its saved position, for the title row.
+    pub card_lift: f32,
+    /// A bypassed card's outline: width, dash and gap, in `control_stroke`.
+    pub bypass_dash: [f32; 3],
+    /// How much of its type's colour an icon tile's fill takes.
+    pub tile_tint: f32,
+    /// How much a wire keeps of its colour while something it doesn't touch is selected.
+    pub wire_rest: f32,
+    /// Motion, in seconds: hover and press colours, a menu or panel opening, a result settling in.
+    pub motion_press: f32,
+    pub motion_open: f32,
+    pub motion_settle: f32,
+    /// How fast the light runs along a wire, in points a second.
+    pub current_speed: f32,
     /// A floating panel's header band, title and close button included: how far a panel that
     /// opens over another steps down so the one beneath keeps its header in view (#957).
     pub panel_cascade: f32,
@@ -153,8 +228,12 @@ pub struct Tokens {
     pub card_padding: f32,
     /// Gap between the label and the top of its card.
     pub label_gap: f32,
+    /// Text sizes: section heads and the title above a card, labels and hints, everything else,
+    /// and the title of a panel or dialog.
+    pub caps_size: f32,
     pub label_size: f32,
     pub body_size: f32,
+    pub title_size: f32,
     pub handle_radius: f32,
     pub card_width: f32,
     /// Duplicate displacement in world points, independent of zoom.
@@ -239,10 +318,12 @@ pub struct Tokens {
     /// (#1114). Zoomed out further they keep their look, but clicks go to the card and hovering
     /// says to zoom in; the inspector edits the same parameters at full size.
     pub control_min_screen: f32,
-    /// A button at rest, under the pointer and held down (#1112): its fill, and an outline at
-    /// least 3:1 against `panel_fill` so it never reads as a plain label. Quiet buttons (the top
-    /// bar, menus) opt out with `frame_when_inactive(false)`.
+    /// A button at rest, under the pointer and held down (#1112): its fill, and a soft outline.
+    /// Quiet buttons (the top bar, menus) opt out with `frame_when_inactive(false)`.
     pub control_fill: Color32,
+    pub button_stroke: Color32,
+    /// The outline of what takes a value (fields, checkboxes, switches): at least 3:1 on every
+    /// surface, since an empty field has nothing else to show where it is.
     pub control_stroke: Color32,
     pub control_fill_hover: Color32,
     pub control_fill_pressed: Color32,
@@ -275,39 +356,71 @@ pub struct Tokens {
     /// A number inside a round badge, as a fraction of the badge's radius (input order badges).
     pub badge_text_ratio: f32,
     /// Width of the coloured edge on a notice (#1110): `danger` for errors, `stale` for warnings,
-    /// `accent` for successes and `text_muted` for information, beside the kind's icon.
+    /// `done` for successes and `text_muted` for information, beside the kind's icon.
     pub notice_edge: f32,
 }
 
+const fn rgb(hex: u32) -> Color32 {
+    let [_, r, g, b] = hex.to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
+const fn rgba(hex: u32, alpha: u8) -> Color32 {
+    let [_, r, g, b] = hex.to_be_bytes();
+    Color32::from_rgba_unmultiplied_const(r, g, b, alpha)
+}
+
+/// A tight shadow and a wide one below it, in black at the given strengths.
+const fn shadows(near: (i8, u8, u8), far: (i8, u8, u8)) -> [Shadow; 2] {
+    [
+        Shadow { offset: [0, near.0], blur: near.1, spread: 0, color: Color32::from_black_alpha(near.2) },
+        Shadow { offset: [0, far.0], blur: far.1, spread: 0, color: Color32::from_black_alpha(far.2) },
+    ]
+}
+
 pub const DARK: Tokens = Tokens {
-    canvas_bg: Color32::from_rgb(0x08, 0x08, 0x09),
-    grid_dot: Color32::from_rgb(0x2a, 0x2a, 0x2e),
-    panel_fill: Color32::from_rgb(0x17, 0x17, 0x19),
-    panel_stroke: Color32::from_rgb(0x2c, 0x2c, 0x30),
-    card_fill: Color32::from_rgb(0x12, 0x12, 0x14),
-    card_stroke: Color32::from_rgb(0x34, 0x34, 0x39),
-    card_stroke_hover: Color32::from_rgb(0x5a, 0x5a, 0x61),
-    card_stroke_selected: Color32::from_rgb(0xe6, 0xe6, 0xea),
-    text: Color32::from_rgb(0xe8, 0xe8, 0xec),
-    text_muted: Color32::from_rgb(0x96, 0x96, 0x9f),
-    handle_fill: Color32::from_rgb(0x08, 0x08, 0x09),
-    handle_glyph: Color32::from_rgb(0xe8, 0xe8, 0xec),
-    accent: Color32::from_rgb(0x4c, 0xc3, 0x8a),
-    accent_text: Color32::from_rgb(0x4c, 0xc3, 0x8a),
-    selection_fill: Color32::from_rgb(0x1d, 0x3a, 0x2c),
-    selection_text: Color32::from_rgb(0x4c, 0xc3, 0x8a),
-    marquee_fill: Color32::from_rgba_unmultiplied_const(0x4c, 0xc3, 0x8a, 0x24),
-    mask_overlay: Color32::from_rgba_unmultiplied_const(0x4c, 0xc3, 0x8a, 0x99),
-    danger: Color32::from_rgb(0xf0, 0x6a, 0x5f),
-    stale: Color32::from_rgb(0xe0, 0xa8, 0x3a),
-    wire_text: Color32::from_rgb(0xd9, 0xb4, 0x5a),
-    wire_image: Color32::from_rgb(0x5a, 0xa7, 0xe0),
-    wire_video: Color32::from_rgb(0xc6, 0x78, 0xdd),
-    wire_audio: Color32::from_rgb(0xe0, 0x7a, 0x5a),
-    wire_mesh: Color32::from_rgb(0x8f, 0xc3, 0x5a),
-    wire_document: Color32::from_rgb(0xa0, 0xa0, 0xa8),
-    wire_style: Color32::from_rgb(0xe0, 0x6f, 0xa8),
-    waveform: Color32::from_rgb(0x5c, 0x5c, 0x66),
+    canvas_bg: rgb(0x0b0b0d),
+    grid_dot: rgb(0x2a2a30),
+    panel_fill: rgb(0x26262b),
+    panel_stroke: rgb(0x3e3e46),
+    hairline: rgb(0x33333a),
+    card_fill: rgb(0x202024),
+    card_head: rgb(0x19191c),
+    card_edge: rgba(0xffffff, 0x0f),
+    card_stroke: rgb(0x2d2d31),
+    card_stroke_hover: rgb(0x7e7e89),
+    card_stroke_selected: rgb(0xf4f0e7),
+    text: rgb(0xededf0),
+    text_muted: rgb(0xa5a5b0),
+    text_off: rgb(0x6e6e78),
+    handle_fill: rgb(0x0b0b0d),
+    handle_glyph: rgb(0xededf0),
+    accent: rgb(0xf4f0e7),
+    accent_ink: rgb(0x1a1917),
+    accent_hover: rgb(0xffffff),
+    accent_pressed: rgb(0xd8d4cb),
+    accent_text: rgb(0xededf0),
+    selection_fill: rgb(0x393940),
+    selection_text: rgb(0xededf0),
+    marquee_fill: rgba(0xf4f0e7, 0x1a),
+    mask_overlay: rgba(0x4cc38a, 0x99),
+    danger: rgb(0xfd827b),
+    done: rgb(0x72cf8e),
+    danger_fill: rgb(0xcf3631),
+    danger_ink: rgb(0xffffff),
+    current: rgb(0xfffdf6),
+    scrim: rgba(0x000000, 0x85),
+    chip_fill: rgba(0x0c0c0e, 0xc2),
+    chip_text: Color32::WHITE,
+    stale: rgb(0xf5b34c),
+    wire_text: rgb(0xd6bf7c),
+    wire_image: rgb(0x5eb6f8),
+    wire_video: rgb(0xc097f5),
+    wire_audio: rgb(0xf68e69),
+    wire_mesh: rgb(0x56c6a0),
+    wire_document: rgb(0xaaadbd),
+    wire_style: rgb(0xf087b4),
+    waveform: rgb(0x6e6e78),
     presence_colors: [
         Color32::from_rgb(255, 122, 104),
         Color32::from_rgb(255, 184, 77),
@@ -318,19 +431,20 @@ pub const DARK: Tokens = Tokens {
         Color32::from_rgb(255, 128, 196),
         Color32::from_rgb(220, 220, 110),
     ],
-    presence_ink: Color32::from_rgb(0x16, 0x16, 0x1a),
+    presence_ink: rgb(0x16161a),
     presence_pointer: 20.0,
     presence_ring: 2.0,
+    presence_gap: 5.0,
     presence_outline: 1.0,
     presence_avatar: 20.0,
     tag_colors: [
-        Color32::from_rgb(238, 112, 122),
+        Color32::from_rgb(240, 132, 141),
         Color32::from_rgb(235, 162, 94),
         Color32::from_rgb(224, 201, 102),
         Color32::from_rgb(126, 199, 131),
         Color32::from_rgb(96, 198, 190),
         Color32::from_rgb(118, 170, 240),
-        Color32::from_rgb(181, 145, 230),
+        Color32::from_rgb(183, 148, 231),
         Color32::from_rgb(225, 142, 194),
     ],
     tag_marker_width: 5.0,
@@ -382,13 +496,43 @@ pub const DARK: Tokens = Tokens {
     minimap_node_min: 2.0,
     grid_spacing: 20.0,
     grid_dot_radius: 1.0,
-    card_radius: 14,
+    card_radius: 16,
+    key_radius: 4,
+    tile_radius: 6,
+    control_radius: 8,
     panel_radius: 12,
+    space_xs: 4.0,
+    space_s: 8.0,
+    space_m: 12.0,
+    space_l: 16.0,
+    space_xl: 24.0,
+    dialog_padding: 20.0,
+    button_padding_y: 7.0,
+    check_size: 18.0,
+    check_mark_size: 10.0,
+    tooltip_width: 320.0,
+    icon_button_height: 24.0,
+    card_row_height: 28.0,
+    control_height: 32.0,
+    rail_height: 36.0,
+    bar_height: 44.0,
+    shadow_card: shadows((2, 3, 102), (10, 28, 115)),
+    shadow_float: shadows((2, 6, 102), (16, 40, 115)),
+    card_lift: 18.0,
+    bypass_dash: [1.5, 5.0, 5.0],
+    tile_tint: 0.16,
+    wire_rest: 0.72,
+    motion_press: 0.09,
+    motion_open: 0.16,
+    motion_settle: 0.26,
+    current_speed: 160.0,
     panel_cascade: 44.0,
     card_padding: 16.0,
     label_gap: 6.0,
-    label_size: 10.5,
+    caps_size: 10.5,
+    label_size: 12.0,
     body_size: 13.0,
+    title_size: 15.0,
     handle_radius: 9.0,
     card_width: 320.0,
     duplicate_offset: 40.0,
@@ -402,7 +546,7 @@ pub const DARK: Tokens = Tokens {
     control_gap: 6.0,
     icon_size: 16.0,
     icon_large_size: 24.0,
-    icon_stroke: "2",
+    icon_stroke: "1.75",
     control_vertical_padding: 2.0,
     title_min_screen_px: 9.0,
     handle_min_screen_radius: 5.0,
@@ -417,24 +561,25 @@ pub const DARK: Tokens = Tokens {
     min_target: 24.0,
     noodle_hit: 12.0,
     control_min_screen: 16.0,
-    control_fill: Color32::from_rgb(0x1f, 0x1f, 0x22),
-    control_stroke: Color32::from_rgb(0x67, 0x67, 0x6e),
-    control_fill_hover: Color32::from_rgb(0x2c, 0x2c, 0x30),
-    control_fill_pressed: Color32::from_rgb(0x3c, 0x3c, 0x42),
+    control_fill: rgb(0x2d2d33),
+    button_stroke: rgb(0x3e3e46),
+    control_stroke: rgb(0x7e7e89),
+    control_fill_hover: rgb(0x393940),
+    control_fill_pressed: rgb(0x45454d),
     wire_width_hover: 3.0,
     wire_halo: 2.0,
     drop_ring_gap: 3.0,
     drop_ring_width: 1.5,
     port_focus_width: 2.5,
-    prompt_fill: Color32::from_rgb(0x1a, 0x1a, 0x1d),
+    prompt_fill: rgb(0x161619),
     submit_size: 28.0,
-    mention_fill: Color32::from_rgb(0x23, 0x36, 0x2d),
-    toolbar_height: 32.0,
+    mention_fill: rgb(0x2d2d33),
+    toolbar_height: 36.0,
     toolbar_gap: 10.0,
     viewer_width: 720.0,
     reader_thumb_width: 112.0,
     focus_ring_width: 2.0,
-    focus_ring_gap: 1.0,
+    focus_ring_gap: 2.0,
     connected_thumb: 40.0,
     sheet_index_width: 32.0,
     sheet_column_width: 120.0,
@@ -453,7 +598,7 @@ pub const DARK: Tokens = Tokens {
     stroke_hairline: 1.0,
     stroke_medium: 1.5,
     stroke_strong: 2.0,
-    heading_size: 19.5,
+    heading_size: 20.0,
     display_size: 24.0,
     inset: 2.0,
     dim: 0.6,
@@ -462,34 +607,46 @@ pub const DARK: Tokens = Tokens {
 };
 
 pub const LIGHT: Tokens = Tokens {
-    canvas_bg: Color32::from_rgb(0xf4, 0xf4, 0xf5),
-    grid_dot: Color32::from_rgb(0xcf, 0xcf, 0xd4),
-    panel_fill: Color32::from_rgb(0xff, 0xff, 0xff),
-    panel_stroke: Color32::from_rgb(0xdd, 0xdd, 0xe1),
-    card_fill: Color32::from_rgb(0xff, 0xff, 0xff),
-    card_stroke: Color32::from_rgb(0xd4, 0xd4, 0xd9),
-    card_stroke_hover: Color32::from_rgb(0xa0, 0xa0, 0xa8),
-    card_stroke_selected: Color32::from_rgb(0x18, 0x18, 0x1b),
-    text: Color32::from_rgb(0x18, 0x18, 0x1b),
-    text_muted: Color32::from_rgb(0x5f, 0x5f, 0x68),
-    handle_fill: Color32::from_rgb(0xff, 0xff, 0xff),
-    handle_glyph: Color32::from_rgb(0x18, 0x18, 0x1b),
-    accent: Color32::from_rgb(0x1f, 0x9d, 0x63),
-    accent_text: Color32::from_rgb(0x0f, 0x6b, 0x42),
-    selection_fill: Color32::from_rgb(0xd5, 0xee, 0xe1),
-    selection_text: Color32::from_rgb(0x0f, 0x6b, 0x42),
-    marquee_fill: Color32::from_rgba_unmultiplied_const(0x1f, 0x9d, 0x63, 0x1c),
-    mask_overlay: Color32::from_rgba_unmultiplied_const(0x1f, 0x9d, 0x63, 0x99),
-    danger: Color32::from_rgb(0xc4, 0x37, 0x2b),
-    stale: Color32::from_rgb(0x8a, 0x58, 0x00),
-    wire_text: Color32::from_rgb(0x9a, 0x74, 0x14),
-    wire_image: Color32::from_rgb(0x1f, 0x6f, 0xb0),
-    wire_video: Color32::from_rgb(0x8a, 0x3f, 0xb0),
-    wire_audio: Color32::from_rgb(0xb0, 0x48, 0x2a),
-    wire_mesh: Color32::from_rgb(0x4f, 0x8a, 0x1f),
-    wire_document: Color32::from_rgb(0x6b, 0x6b, 0x74),
-    wire_style: Color32::from_rgb(0xa8, 0x2f, 0x6c),
-    waveform: Color32::from_rgb(0xa8, 0xa8, 0xb2),
+    canvas_bg: rgb(0xececee),
+    grid_dot: rgb(0xcacad0),
+    panel_fill: rgb(0xffffff),
+    panel_stroke: rgb(0xd9d9de),
+    hairline: rgb(0xe2e2e6),
+    card_fill: rgb(0xffffff),
+    card_head: rgb(0xf7f7f8),
+    card_edge: rgba(0x000000, 0x14),
+    card_stroke: rgb(0xd9d9de),
+    card_stroke_hover: rgb(0x82828c),
+    card_stroke_selected: rgb(0x1d1c1a),
+    text: rgb(0x1a1a1d),
+    text_muted: rgb(0x5b5b65),
+    text_off: rgb(0x9a9aa3),
+    handle_fill: rgb(0xececee),
+    handle_glyph: rgb(0x1a1a1d),
+    accent: rgb(0x1d1c1a),
+    accent_ink: rgb(0xfbf8f1),
+    accent_hover: rgb(0x38362f),
+    accent_pressed: rgb(0x000000),
+    accent_text: rgb(0x1a1a1d),
+    selection_fill: rgb(0xe2e2e6),
+    selection_text: rgb(0x1a1a1d),
+    marquee_fill: rgba(0x1d1c1a, 0x1a),
+    mask_overlay: rgba(0x1f9d63, 0x99),
+    danger: rgb(0xbe2323),
+    done: rgb(0x15733c),
+    danger_fill: rgb(0xbe2323),
+    danger_ink: rgb(0xffffff),
+    current: rgb(0x0b3f63),
+    scrim: rgba(0x1a1a1d, 0x47),
+    stale: rgb(0x8d5406),
+    wire_text: rgb(0x7c6a2b),
+    wire_image: rgb(0x1476b2),
+    wire_video: rgb(0x8059b0),
+    wire_audio: rgb(0xaf4f2c),
+    wire_mesh: rgb(0x007f60),
+    wire_document: rgb(0x6a6c7a),
+    wire_style: rgb(0xaa4a75),
+    waveform: rgb(0x9a9aa3),
     presence_colors: [
         Color32::from_rgb(196, 52, 40),
         Color32::from_rgb(168, 92, 0),
@@ -501,10 +658,6 @@ pub const LIGHT: Tokens = Tokens {
         Color32::from_rgb(110, 104, 0),
     ],
     presence_ink: Color32::WHITE,
-    presence_pointer: 20.0,
-    presence_ring: 2.0,
-    presence_outline: 1.0,
-    presence_avatar: 20.0,
     tag_colors: [
         Color32::from_rgb(163, 45, 59),
         Color32::from_rgb(151, 79, 20),
@@ -515,12 +668,17 @@ pub const LIGHT: Tokens = Tokens {
         Color32::from_rgb(109, 63, 161),
         Color32::from_rgb(154, 53, 120),
     ],
-    prompt_fill: Color32::from_rgb(0xf4, 0xf4, 0xf5),
-    mention_fill: Color32::from_rgb(0xd5, 0xee, 0xe1),
-    control_fill: Color32::from_rgb(0xf6, 0xf6, 0xf7),
-    control_stroke: Color32::from_rgb(0x8c, 0x8c, 0x94),
-    control_fill_hover: Color32::from_rgb(0xdd, 0xdd, 0xe1),
-    control_fill_pressed: Color32::from_rgb(0xc9, 0xc9, 0xcf),
+    prompt_fill: rgb(0xf2f2f4),
+    mention_fill: rgb(0xe2e2e6),
+    control_fill: rgb(0xededf0),
+    button_stroke: rgb(0xd9d9de),
+    control_stroke: rgb(0x82828c),
+    control_fill_hover: rgb(0xe2e2e6),
+    control_fill_pressed: rgb(0xd5d5da),
+    shadow_card: shadows((2, 3, 26), (10, 28, 31)),
+    shadow_float: shadows((2, 6, 26), (16, 40, 31)),
+    tile_tint: 0.12,
+    wire_rest: 0.86,
     ..DARK
 };
 
@@ -560,9 +718,19 @@ pub fn visuals(kind: ThemeKind) -> egui::Visuals {
     v.window_stroke = Stroke::new(t.stroke_hairline, t.panel_stroke);
     v.window_corner_radius = CornerRadius::same(t.panel_radius);
     v.menu_corner_radius = CornerRadius::same(t.panel_radius);
-    v.extreme_bg_color = t.canvas_bg;
-    v.selection.bg_fill = t.selection_fill;
-    v.selection.stroke = Stroke::new(t.stroke_hairline, t.selection_text);
+    // egui frames take one shadow, so its own windows and menus get the wide one.
+    let [_, wide] = t.shadow_float;
+    v.window_shadow = wide;
+    v.popup_shadow = wide;
+    v.extreme_bg_color = t.prompt_fill;
+    v.text_edit_bg_color = Some(t.prompt_fill);
+    v.code_bg_color = t.prompt_fill;
+    v.faint_bg_color = t.control_fill;
+    v.weak_text_color = Some(t.text_muted);
+    // The chosen one of several, and selected text. A text field with the keyboard is outlined in
+    // the selection's stroke, which is also the colour of a chosen label.
+    v.selection.bg_fill = t.control_fill_pressed;
+    v.selection.stroke = Stroke::new(t.focus_ring_width, t.accent);
     v.text_cursor.stroke = Stroke::new(v.text_cursor.stroke.width, t.text);
     v.hyperlink_color = t.accent_text;
     v.warn_fg_color = t.stale;
@@ -574,12 +742,19 @@ pub fn visuals(kind: ThemeKind) -> egui::Visuals {
         active: t.control_fill_pressed,
         open: t.control_fill_hover,
     }
-    .apply_to(&mut v.widgets, CornerRadius::same(8), Stroke::new(1.0, t.text));
-    // A visible outline at rest, so a button never reads as a label (#1112).
-    // A visible outline at rest, so a button never reads as a label (#1112). Hovered and pressed
-    // keep egui's own (no) outline: their fill already answers, and a selectable row or a
-    // selection keeps a clean edge.
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, t.control_stroke);
+    .apply_to(&mut v.widgets, CornerRadius::same(t.control_radius), Stroke::new(t.stroke_hairline, t.text));
+    v.widgets.noninteractive.bg_stroke = Stroke::new(t.stroke_hairline, t.hairline);
+    for widget in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        // A button is told by its fill; the outline only settles its edge (#1112, revised in
+        // docs/decisions/2026-12-22-one-warm-accent-and-filled-buttons.md). What takes a value gets the strong outline
+        // from `crate::stock`. Nothing grows under the pointer.
+        widget.bg_stroke = Stroke::new(t.stroke_hairline, t.button_stroke);
+        widget.expansion = 0.0;
+    }
+    // Slider rails and scroll bars, which egui paints with this fill and no outline.
+    v.widgets.inactive.bg_fill = t.control_fill_pressed;
+    v.widgets.hovered.bg_fill = t.control_stroke;
+    v.widgets.active.bg_fill = t.text_muted;
     v
 }
 
@@ -623,8 +798,7 @@ pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
         ThemeKind::Light => egui::Theme::Light,
     });
     ctx.set_visuals(visuals(kind));
-    let label = kind.tokens().label_size;
-    ctx.all_styles_mut(|style| style_text(style, label));
+    ctx.all_styles_mut(|style| style_metrics(style, kind.tokens()));
     ctx.data_mut(|data| data.insert_temp(applied_id(), kind));
 }
 
@@ -637,15 +811,72 @@ pub fn applied(ctx: &egui::Context) -> Option<ThemeKind> {
     ctx.data(|data| data.get_temp(applied_id()))
 }
 
-/// egui's `Small` text (`.small()`, 9 pt by default) is never smaller than a card label (#1124).
-fn style_text(style: &mut egui::Style, label_size: f32) {
-    style.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(label_size));
+/// Text sizes, spacing and motion of egui's own widgets, so one the shell hasn't replaced still
+/// belongs. egui's `Small` text (`.small()`, 9 pt by default) is never smaller than a label (#1124).
+fn style_metrics(style: &mut egui::Style, t: &Tokens) {
+    use egui::{FontId, TextStyle, vec2};
+    style.text_styles.extend([
+        (TextStyle::Small, FontId::proportional(t.label_size)),
+        (TextStyle::Body, FontId::proportional(t.body_size)),
+        (TextStyle::Button, FontId::proportional(t.body_size)),
+        (TextStyle::Heading, FontId::proportional(t.title_size)),
+        (TextStyle::Monospace, FontId::monospace(t.label_size)),
+    ]);
+    style.animation_time = t.motion_press;
+    let spacing = &mut style.spacing;
+    spacing.item_spacing = vec2(t.space_s, t.space_s);
+    spacing.button_padding = vec2(t.space_m, t.button_padding_y);
+    spacing.interact_size.y = t.control_height;
+    spacing.window_margin = egui::Margin::from(t.space_l);
+    spacing.menu_margin = egui::Margin::from(t.space_xs);
+    spacing.menu_spacing = t.space_xs;
+    spacing.icon_width = t.check_size;
+    spacing.icon_width_inner = t.check_mark_size;
+    spacing.icon_spacing = t.space_s;
+    spacing.slider_rail_height = t.space_xs;
+    spacing.tooltip_width = t.tooltip_width;
+    // A thin handle that floats over the content and widens under the pointer, with no trough.
+    spacing.scroll = egui::style::ScrollStyle {
+        bar_width: t.space_s,
+        floating_width: t.space_xs,
+        floating_allocated_width: t.space_s,
+        bar_inner_margin: t.space_xs / 2.0,
+        bar_outer_margin: t.space_xs / 2.0,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        dormant_handle_opacity: 1.0,
+        active_handle_opacity: 1.0,
+        interact_handle_opacity: 1.0,
+        ..egui::style::ScrollStyle::thin()
+    };
 }
 
-/// The framed group used inside panels and windows (#1124): `panel_fill`, a hairline
-/// `panel_stroke` edge, `panel_radius` corners and `card_padding` inside.
+/// A floating surface over the canvas, the one recipe for all of them: `panel_fill`, a hairline
+/// `panel_stroke` edge, `panel_radius` corners, the float shadow and `card_padding` inside.
 pub fn panel_frame(t: &Tokens) -> egui::Frame {
-    egui::Frame::NONE.inner_margin(t.card_padding).fill(t.panel_fill).stroke(Stroke::new(t.stroke_hairline, t.panel_stroke)).corner_radius(t.panel_radius)
+    // A frame takes one shadow: the wide one lifts it, the outline does the work of the tight one.
+    let [_, wide] = t.shadow_float;
+    egui::Frame::NONE
+        .inner_margin(t.card_padding)
+        .fill(t.panel_fill)
+        .stroke(Stroke::new(t.stroke_hairline, t.panel_stroke))
+        .corner_radius(t.panel_radius)
+        .shadow(wide)
+}
+
+/// [`panel_frame`] painted at `rect`, for a surface that lays out its own content. The shadow
+/// reaches outside `rect`, so the painter's clip has to allow it.
+pub fn paint_panel(painter: &egui::Painter, rect: egui::Rect, t: &Tokens) {
+    let corners = CornerRadius::same(t.panel_radius);
+    painter.extend(t.shadow_float.map(|shadow| egui::Shape::from(shadow.as_shape(rect, corners))));
+    painter.rect(rect, corners, t.panel_fill, Stroke::new(t.stroke_hairline, t.panel_stroke), egui::StrokeKind::Inside);
+}
+
+/// A group inside a panel or window (#1124): set off by a hairline, lying on the panel rather than
+/// floating over it.
+pub fn group_frame(t: &Tokens) -> egui::Frame {
+    egui::Frame::NONE.inner_margin(t.space_m).stroke(Stroke::new(t.stroke_hairline, t.hairline)).corner_radius(t.control_radius)
 }
 
 /// `rect` grown, about its centre, to at least `side` × `side`: a hit rect for a small painted
@@ -677,6 +908,26 @@ impl Tokens {
     pub fn tag_color(&self, color: Option<&str>) -> Color32 {
         crate::tags::PALETTE.iter().position(|(id, _)| Some(*id) == color).and_then(|i| self.tag_colors.get(i)).copied().unwrap_or(self.text_muted)
     }
+}
+
+/// The crate's source files without their tests, for the tests that keep a rule over all of them.
+#[cfg(test)]
+pub(crate) fn shell_sources() -> Vec<(std::path::PathBuf, String)> {
+    let mut stack = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut sources = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            if path.is_dir() {
+                stack.push(path);
+            } else if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") && !path.components().any(|c| c.as_os_str() == "tests") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                sources.push((path, non_test_code(&text).to_string()));
+            }
+        }
+    }
+    sources
 }
 
 /// `text` without its inline test modules (`#[cfg(test)] mod x { … }` to the end of the file),
@@ -715,6 +966,83 @@ mod tests {
         (hi + 0.05) / (lo + 0.05)
     }
 
+    /// The design's contrast table: every pair the shell draws, and the least it may be. Text and
+    /// words want 4.5:1; controls, wires, focus and state icons 3:1.
+    #[test]
+    fn the_contrast_table_holds_in_both_themes() {
+        for kind in [ThemeKind::Dark, ThemeKind::Light] {
+            let t = kind.tokens();
+            let surfaces = [
+                ("canvas", t.canvas_bg),
+                ("card", t.card_fill),
+                ("card head", t.card_head),
+                ("field", t.prompt_fill),
+                ("panel", t.panel_fill),
+                ("control", t.control_fill),
+                ("hovered control", t.control_fill_hover),
+            ];
+            let mut wrong = Vec::new();
+            let mut check = |what: String, front: Color32, back: Color32, least: f32| {
+                let ratio = contrast(front, back);
+                if ratio < least {
+                    wrong.push(format!("{what}: {ratio:.2} < {least}"));
+                }
+            };
+            for (name, back) in surfaces {
+                check(format!("text on {name}"), t.text, back, 7.0);
+                check(format!("muted text on {name}"), t.text_muted, back, 4.5);
+                check(format!("accent on {name}"), t.accent, back, 3.0);
+                check(format!("done on {name}"), t.done, back, 4.5);
+                check(format!("stale on {name}"), t.stale, back, 4.5);
+                check(format!("danger on {name}"), t.danger, back, 4.5);
+            }
+            check("text on a pressed control".into(), t.text, t.control_fill_pressed, 7.0);
+            for (name, back) in surfaces.into_iter().filter(|(name, _)| *name != "hovered control") {
+                check(format!("control outline on {name}"), t.control_stroke, back, 3.0);
+            }
+            for (name, back) in [("accent", t.accent), ("hovered accent", t.accent_hover), ("pressed accent", t.accent_pressed)] {
+                check(format!("accent ink on {name}"), t.accent_ink, back, 7.0);
+            }
+            check("text on the danger fill".into(), t.danger_ink, t.danger_fill, 4.5);
+            for (name, picture) in [("a white picture", Color32::WHITE), ("a black picture", Color32::BLACK)] {
+                check(format!("chip text on {name}"), t.chip_text, picture.blend(t.chip_fill), 7.0);
+            }
+            for modality in modalities() {
+                let color = t.wire(modality);
+                check(format!("{modality:?} wire on the canvas"), color, t.canvas_bg, 4.0);
+                check(format!("{modality:?} icon on a card"), color, t.card_fill, 4.5);
+                check(format!("{modality:?} icon on its tile"), color, t.card_fill.lerp_to_gamma(color, t.tile_tint), 3.0);
+                check(format!("{modality:?} wire at rest beside a selection"), t.canvas_bg.lerp_to_gamma(color, t.wire_rest), t.canvas_bg, 3.0);
+            }
+            assert!(wrong.is_empty(), "{kind:?}: {wrong:#?}");
+        }
+    }
+
+    /// Surfaces are told apart, a dialog's scrim leaves the canvas recognisable, and only what is
+    /// switched off is under the reading contrast.
+    #[test]
+    fn surfaces_step_up_from_the_canvas() {
+        for kind in [ThemeKind::Dark, ThemeKind::Light] {
+            let t = kind.tokens();
+            assert!(contrast(t.card_fill, t.canvas_bg) >= 1.15, "{kind:?} a card leaves the canvas");
+            assert!(contrast(t.panel_fill, t.canvas_bg) >= 1.15, "{kind:?} a panel leaves the canvas");
+            assert!((2.0..4.5).contains(&contrast(t.text_off, t.panel_fill)), "{kind:?} switched off");
+            assert!((64..192).contains(&t.scrim.a()), "{kind:?} scrim");
+            for [near, far] in [t.shadow_card, t.shadow_float] {
+                assert!(near.blur < far.blur && near.offset[1] < far.offset[1], "{kind:?} a tight shadow, then a wide one");
+                assert!(near.color.a() > 0 && far.color.a() > 0, "{kind:?}");
+            }
+        }
+        let radii = [DARK.key_radius, DARK.tile_radius, DARK.control_radius, DARK.panel_radius, DARK.card_radius];
+        assert_eq!(radii, [4, 6, 8, 12, 16]);
+        assert_eq!([DARK.space_xs, DARK.space_s, DARK.space_m, DARK.space_l, DARK.space_xl], [4.0, 8.0, 12.0, 16.0, 24.0]);
+    }
+
+    fn modalities() -> [nodecraft_types::Modality; 7] {
+        use nodecraft_types::Modality;
+        [Modality::Text, Modality::Image, Modality::Video, Modality::Audio, Modality::Mesh, Modality::Document, Modality::Style]
+    }
+
     #[test]
     fn text_is_readable_on_cards_and_canvas() {
         for kind in [ThemeKind::Dark, ThemeKind::Light] {
@@ -737,7 +1065,7 @@ mod tests {
             for bg in [t.canvas_bg, t.panel_fill, t.card_fill] {
                 assert!(contrast(t.accent_text, bg) >= 4.5, "{kind:?} accent text on {bg:?}: {}", contrast(t.accent_text, bg));
             }
-            assert!(contrast(t.text_muted, t.panel_stroke) >= 4.5, "{kind:?} hint on a hovered widget: {}", contrast(t.text_muted, t.panel_stroke));
+            assert!(contrast(t.text_muted, t.control_fill_hover) >= 4.5, "{kind:?} hint on a hovered widget: {}", contrast(t.text_muted, t.control_fill_hover));
             assert!(contrast(t.text_muted, t.panel_fill) >= 4.5, "{kind:?} hint on a panel");
             assert!(contrast(t.text_muted, t.card_fill) >= 4.5, "{kind:?} hint on a card");
         }
@@ -748,8 +1076,11 @@ mod tests {
         for kind in [ThemeKind::Dark, ThemeKind::Light] {
             let t = kind.tokens();
             let v = visuals(kind);
-            assert_eq!(v.selection.bg_fill, t.selection_fill, "{kind:?}");
-            assert_eq!(v.selection.stroke.color, t.selection_text, "{kind:?}");
+            assert_eq!(v.selection.bg_fill, t.control_fill_pressed, "{kind:?}");
+            assert!(contrast(v.selection.stroke.color, v.selection.bg_fill) >= 4.5, "{kind:?} the words of a chosen label");
+            assert_eq!(v.text_edit_bg_color, Some(t.prompt_fill), "{kind:?}");
+            assert_eq!(v.widgets.noninteractive.bg_stroke.color, t.hairline, "{kind:?} dividers");
+            assert!(v.popup_shadow == t.shadow_float[1] && v.window_shadow == t.shadow_float[1], "{kind:?} shadows");
             assert_eq!(v.hyperlink_color, t.accent_text, "{kind:?}");
             assert_eq!(v.warn_fg_color, t.stale, "{kind:?}");
             assert_eq!(v.error_fg_color, t.danger, "{kind:?}");
@@ -758,6 +1089,28 @@ mod tests {
                 assert!(contrast(v.warn_fg_color, bg) >= 4.5, "{kind:?} warning text");
                 assert!(contrast(v.error_fg_color, bg) >= 4.5, "{kind:?} error text");
             }
+        }
+    }
+
+    /// egui's own widgets take their size, spacing and motion from the tokens too, in the style of
+    /// either theme.
+    #[test]
+    fn stock_widgets_get_the_shells_sizes() {
+        use egui::TextStyle;
+        for kind in [ThemeKind::Dark, ThemeKind::Light] {
+            let t = kind.tokens();
+            let ctx = egui::Context::default();
+            apply(&ctx, kind);
+            let style = ctx.global_style();
+            let size = |of: TextStyle| style.text_styles.get(&of).map(|font| font.size);
+            assert_eq!((size(TextStyle::Body), size(TextStyle::Button), size(TextStyle::Heading)), (Some(13.0), Some(13.0), Some(15.0)), "{kind:?}");
+            assert_eq!(style.spacing.interact_size.y, 32.0, "{kind:?}");
+            assert_eq!(style.spacing.button_padding, egui::vec2(12.0, 7.0), "{kind:?}");
+            assert_eq!(style.spacing.item_spacing, egui::vec2(8.0, 8.0), "{kind:?}");
+            assert_eq!(style.animation_time, t.motion_press, "{kind:?}");
+            assert_eq!(style.visuals, visuals(kind), "{kind:?}");
+            let w = &style.visuals.widgets;
+            assert!([w.inactive, w.hovered, w.active, w.open].iter().all(|widget| widget.expansion == 0.0), "{kind:?} nothing grows under the pointer");
         }
     }
 
@@ -786,40 +1139,24 @@ mod tests {
         assert_eq!(frame.stroke, Stroke::new(t.stroke_hairline, t.panel_stroke));
         assert_eq!(frame.corner_radius, CornerRadius::same(t.panel_radius));
         assert_eq!(frame.inner_margin, egui::Margin::same(16));
+        assert_eq!(frame.shadow, t.shadow_float[1], "it floats");
+        assert_eq!(group_frame(t).shadow, Shadow::NONE, "a group inside a panel lies on it");
     }
 
     /// #1124: stroke widths come from tokens; a literal `Stroke::new(<number>, …)` outside this
     /// file and tests fails here.
     #[test]
     fn no_literal_stroke_widths_outside_the_theme() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut stack = vec![root];
         let mut found = Vec::new();
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-                if !name.ends_with(".rs")
-                    || name == "theme.rs"
-                    || name == "tests.rs"
-                    || name.ends_with("_tests.rs")
-                    || path.components().any(|c| c.as_os_str() == "tests")
+        for (path, code) in crate::theme::shell_sources() {
+            if path.ends_with("theme.rs") {
+                continue;
+            }
+            for (n, line) in code.lines().enumerate() {
+                if let Some(at) = line.find("Stroke::new(")
+                    && line[at + "Stroke::new(".len()..].starts_with(|c: char| c.is_ascii_digit())
                 {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&path).unwrap();
-                // Stop at the file's own test module.
-                let code = crate::theme::non_test_code(&text);
-                for (n, line) in code.lines().enumerate() {
-                    if let Some(at) = line.find("Stroke::new(")
-                        && line[at + "Stroke::new(".len()..].starts_with(|c: char| c.is_ascii_digit())
-                    {
-                        found.push(format!("{}:{}", path.display(), n + 1));
-                    }
+                    found.push(format!("{}:{}", path.display(), n + 1));
                 }
             }
         }
@@ -842,19 +1179,15 @@ mod tests {
     }
 
     #[test]
-    fn buttons_are_outlined_at_rest_and_each_state_differs() {
+    fn a_button_is_filled_at_rest_and_each_state_differs() {
         for kind in [ThemeKind::Dark, ThemeKind::Light] {
             let t = kind.tokens();
-            assert!(contrast(t.control_stroke, t.panel_fill) >= 3.0, "{kind:?} control outline: {}", contrast(t.control_stroke, t.panel_fill));
             assert!(contrast(t.text, t.control_fill_pressed) >= 7.0, "{kind:?} text on a pressed button");
             let v = visuals(kind);
-            assert_eq!(v.widgets.inactive.bg_stroke, Stroke::new(1.0, t.control_stroke));
+            assert_eq!(v.widgets.inactive.bg_stroke, Stroke::new(1.0, t.button_stroke));
             let fills = [v.widgets.inactive.weak_bg_fill, v.widgets.hovered.weak_bg_fill, v.widgets.active.weak_bg_fill];
             assert!(fills[0] != fills[1] && fills[1] != fills[2] && fills[0] != fills[2], "{kind:?} rest, hover and press differ");
             assert_ne!(v.widgets.inactive.weak_bg_fill, t.panel_fill, "{kind:?} a resting button isn't the panel");
-            assert_eq!(v.widgets.hovered.bg_fill, t.panel_stroke, "{kind:?} the tag contrast test checks the real hover fill");
-            // The pressed submit arrow (card_fill on the tinted accent) stays a readable graphic.
-            assert!(contrast(t.card_fill, t.accent.lerp_to_gamma(t.text, 0.3)) >= 3.0, "{kind:?} pressed submit arrow");
         }
         assert_eq!(State::Rest.tint(DARK.stale, DARK.text), DARK.stale);
         assert_ne!(State::Hovered.tint(DARK.stale, DARK.text), State::Pressed.tint(DARK.stale, DARK.text));
@@ -868,8 +1201,8 @@ mod tests {
                 assert!(contrast(t.accent, bg) >= 3.0, "{kind:?} focus ring on {bg:?}: {}", contrast(t.accent, bg));
             }
             assert!(t.focus_ring_width >= 2.0, "{kind:?} WCAG 2.4.11 wants a ring at least 2 pt wide");
-            // The ring sits clear of the presence ring, which starts `presence_ring * 2` out.
-            assert!(t.focus_ring_gap + t.focus_ring_width < t.presence_ring * 2.0, "{kind:?} a gap stays before the presence ring");
+            assert!(t.focus_ring_gap >= 2.0, "{kind:?} it stands off, so it never looks like a selection");
+            assert!(t.focus_ring_gap + t.focus_ring_width < t.presence_gap, "{kind:?} a gap stays before the presence ring");
         }
     }
 
@@ -888,22 +1221,9 @@ mod tests {
         for kind in [ThemeKind::Dark, ThemeKind::Light] {
             let t = kind.tokens();
             for color in t.tag_colors {
-                for bg in [t.card_fill, visuals(kind).widgets.hovered.bg_fill, t.panel_fill, t.canvas_bg] {
+                for bg in [t.card_fill, visuals(kind).widgets.hovered.weak_bg_fill, t.panel_fill, t.canvas_bg] {
                     assert!(contrast(color, bg) >= 4.5, "{kind:?} {color:?} on {bg:?}: {}", contrast(color, bg));
                 }
-            }
-        }
-    }
-    #[test]
-    fn discussion_checkbox_has_contrasting_unchecked_border_and_checked_glyph() {
-        for kind in [ThemeKind::Dark, ThemeKind::Light] {
-            let t = kind.tokens();
-            let mut v = visuals(kind);
-            crate::comments::checkbox_visuals(&mut v, t);
-            for widget in [&v.widgets.inactive, &v.widgets.hovered, &v.widgets.active] {
-                assert!(widget.bg_stroke.width >= 1.0);
-                assert!(contrast(widget.bg_stroke.color, widget.bg_fill) >= 3.0, "{kind:?} unchecked boundary");
-                assert!(contrast(widget.fg_stroke.color, widget.bg_fill) >= 4.5, "{kind:?} checked glyph");
             }
         }
     }
@@ -920,8 +1240,7 @@ mod tests {
 
     #[test]
     fn noodles_stand_out_and_modalities_differ() {
-        use nodecraft_types::Modality;
-        let all = [Modality::Text, Modality::Image, Modality::Video, Modality::Audio, Modality::Mesh, Modality::Document, Modality::Style];
+        let all = modalities();
         for kind in [ThemeKind::Dark, ThemeKind::Light] {
             let t = kind.tokens();
             for (i, a) in all.iter().enumerate() {

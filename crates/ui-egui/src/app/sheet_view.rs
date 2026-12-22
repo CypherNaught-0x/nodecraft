@@ -2,6 +2,7 @@
 //! the "Sheets" panel switches between the project's canvases and makes new sheets. Every edit
 //! dispatches a `sheet.*` or node command; running rows quotes them first like Generate does.
 use super::*;
+use crate::stock::StockChoice as _;
 use nodecraft_types::GenerationId;
 use serde_json::Value as Json;
 
@@ -501,8 +502,9 @@ impl NodeCraftApp {
             ui.separator();
             ui.horizontal(|ui| {
                 let name = ui.label("Title");
-                let field =
-                    ui.add(egui::TextEdit::singleline(&mut self.sheet.title).hint_text("New sheet").desired_width(t.sheet_title_width)).labelled_by(name.id);
+                let field = ui
+                    .add_field(egui::TextEdit::singleline(&mut self.sheet.title).hint_text("New sheet").desired_width(t.sheet_title_width))
+                    .labelled_by(name.id);
                 let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let can = !self.sheet.title.trim().is_empty();
                 if (ui.add_enabled(can, egui::Button::new("New sheet")).clicked() || entered) && can {
@@ -534,7 +536,7 @@ impl NodeCraftApp {
                         Some(name) => {
                             let label = ui.label("Name");
                             let field = ui
-                                .add(egui::TextEdit::singleline(name).desired_width(t.sheet_title_width).id(egui::Id::new("sheet_rename")))
+                                .add_field(egui::TextEdit::singleline(name).desired_width(t.sheet_title_width).id(egui::Id::new("sheet_rename")))
                                 .labelled_by(label.id);
                             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             let can = !name.trim().is_empty();
@@ -654,9 +656,9 @@ impl NodeCraftApp {
                 let shown = self.shown_rows(&rows);
                 ui.horizontal(|ui| {
                     let name = ui.label("Filter");
-                    ui.add(egui::TextEdit::singleline(&mut self.sheet.filter).hint_text("Filter prompts").desired_width(t.sheet_title_width))
+                    ui.add_field(egui::TextEdit::singleline(&mut self.sheet.filter).hint_text("Filter prompts").desired_width(t.sheet_title_width))
                         .labelled_by(name.id);
-                    let status = egui::ComboBox::from_id_salt("sheet_status_filter").selected_text(self.sheet.status.label()).show_ui(ui, |ui| {
+                    let status = egui::ComboBox::from_id_salt("sheet_status_filter").selected_text(self.sheet.status.label()).show_choice(ui, |ui| {
                         for status in StatusFilter::ALL {
                             ui.selectable_value(&mut self.sheet.status, status, status.label());
                         }
@@ -738,7 +740,7 @@ impl NodeCraftApp {
         ui.horizontal(|ui| {
             ui.set_height(height);
             let mut chosen = self.selection.contains(row.id);
-            let pick = ui.add_sized([widths.index, height], egui::Checkbox::without_text(&mut chosen));
+            let pick = ui.tick(|ui| ui.add_sized([widths.index, height], egui::Checkbox::without_text(&mut chosen)));
             // Named for screen readers: a bare checkbox is announced as nothing (#1118).
             let number = index.saturating_add(1);
             pick.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, chosen, format!("Select row {number}")));
@@ -747,10 +749,8 @@ impl NodeCraftApp {
             }
             ui.add_sized([widths.index, height], egui::Label::new(egui::RichText::new(format!("{}", index.saturating_add(1))).color(t.text_muted)));
             let mut text = self.sheet.drafts.get(&row.id).cloned().unwrap_or_else(|| row.prompt.clone());
-            let field = ui.add_sized(
-                [widths.prompt, height],
-                egui::TextEdit::multiline(&mut text).id(egui::Id::new(("sheet_prompt", row.id))).desired_rows(1).hint_text("Prompt"),
-            );
+            let edit = egui::TextEdit::multiline(&mut text).id(egui::Id::new(("sheet_prompt", row.id))).desired_rows(1).hint_text("Prompt");
+            let field = ui.field(|ui| ui.add_sized([widths.prompt, height], edit));
             if field.has_focus() {
                 self.sheet.drafts.insert(row.id, text);
             } else {
@@ -774,7 +774,7 @@ impl NodeCraftApp {
                 Some(aspect) => {
                     let mut chosen = aspect.current.clone();
                     let shown = aspect.options.iter().find(|(value, _)| *value == aspect.current).map_or("Default", |(_, label)| label.as_str());
-                    let combo = egui::ComboBox::from_id_salt(("sheet_aspect", row.id)).width(widths.other).selected_text(shown).show_ui(ui, |ui| {
+                    let combo = egui::ComboBox::from_id_salt(("sheet_aspect", row.id)).width(widths.other).selected_text(shown).show_choice(ui, |ui| {
                         for (value, label) in &aspect.options {
                             ui.selectable_value(&mut chosen, value.clone(), label);
                         }
@@ -813,6 +813,8 @@ impl NodeCraftApp {
             cell(ui, self.row_status(row.id, t));
             ui.allocate_ui_with_layout(Vec2::new(widths.other, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = t.control_gap;
+                // Three buttons in one column.
+                ui.spacing_mut().button_padding.x = t.space_xs;
                 if ui
                     .add_enabled(index > 0, egui::Button::new("Up"))
                     .on_hover_text("Move this row up")
@@ -986,11 +988,11 @@ impl NodeCraftApp {
         let revision = self.session.revision();
         let sources = self.image_sources(revision);
         let Some(draft) = self.sheet.template.as_mut() else { return };
-        let frame = crate::theme::panel_frame(t);
+        let frame = crate::theme::group_frame(t);
         frame.show(ui, |ui| {
             ui.horizontal(|ui| {
                 let name = ui.label("Template");
-                ui.add(
+                ui.add_field(
                     egui::TextEdit::singleline(&mut draft.text)
                         .hint_text("a {{colour}} mug on {{surface}}")
                         .desired_width(t.sheet_title_width * 2.0)
@@ -999,13 +1001,13 @@ impl NodeCraftApp {
                 .labelled_by(name.id)
                 .on_hover_text("{{name}} is a variable's value; {{{{ and }}}} are literal braces");
                 let copies = ui.label("Copies");
-                ui.add(egui::DragValue::new(&mut draft.copies).range(1..=100)).labelled_by(copies.id).on_hover_text("Rows made of each combination");
+                ui.add_field(egui::DragValue::new(&mut draft.copies).range(1..=100)).labelled_by(copies.id).on_hover_text("Rows made of each combination");
             });
             let mut remove = None;
             for (n, variable) in draft.variables.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
                     let label = ui.label("Variable");
-                    ui.add(
+                    ui.add_field(
                         egui::TextEdit::singleline(&mut variable.name)
                             .hint_text("colour")
                             .desired_width(t.sheet_column_width)
@@ -1022,7 +1024,7 @@ impl NodeCraftApp {
                     match variable.images.as_mut() {
                         None => {
                             let label = ui.label("Values");
-                            ui.add(
+                            ui.add_field(
                                 egui::TextEdit::multiline(&mut variable.values)
                                     .hint_text("One value per line")
                                     .desired_rows(2)
@@ -1030,7 +1032,7 @@ impl NodeCraftApp {
                                     .id(egui::Id::new(("sheet_values", n))),
                             )
                             .labelled_by(label.id);
-                            ui.checkbox(&mut variable.empty, "Empty value").on_hover_text("Also make rows where this variable inserts nothing");
+                            ui.check(&mut variable.empty, "Empty value").on_hover_text("Also make rows where this variable inserts nothing");
                         }
                         Some(chosen) => {
                             if sources.is_empty() {
@@ -1038,7 +1040,7 @@ impl NodeCraftApp {
                             }
                             for (id, title) in sources.iter() {
                                 let mut on = chosen.contains(id);
-                                if ui.checkbox(&mut on, title.as_str()).changed() {
+                                if ui.check(&mut on, title.as_str()).changed() {
                                     if on {
                                         chosen.push(*id);
                                         // In the sheet's order, whatever order they were ticked in.
@@ -1332,7 +1334,7 @@ impl NodeCraftApp {
         let shown = canvases.iter().find(|(id, _)| Some(*id) == current).map(|(_, title)| title.clone()).unwrap_or_default();
         egui::ComboBox::from_id_salt("sheet_place_target")
             .selected_text(format!("to {shown}"))
-            .show_ui(ui, |ui| {
+            .show_choice(ui, |ui| {
                 for (id, title) in &canvases {
                     if ui.selectable_label(Some(*id) == current, title).clicked() {
                         self.sheet.target = Some(*id);

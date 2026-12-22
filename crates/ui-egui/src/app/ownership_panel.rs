@@ -527,7 +527,7 @@ fn resolve_view(ui: &mut egui::Ui, resolving: &Resolving, t: &Tokens, action: &m
     ui.label("Your provider's records show it:");
     ui.horizontal(|ui| {
         for (billed, label) in [(true, "Billed"), (false, "Never billed")] {
-            if ui.radio(resolving.billed == billed, label).clicked() && resolving.billed != billed {
+            if ui.field(|ui| ui.radio(resolving.billed == billed, label)).clicked() && resolving.billed != billed {
                 *action = Some(Action::Billed(billed));
             }
         }
@@ -536,7 +536,7 @@ fn resolve_view(ui: &mut egui::Ui, resolving: &Resolving, t: &Tokens, action: &m
         ui.horizontal(|ui| {
             let label = ui.label(format!("Billed amount ({})", text(c, "/amount/currency")));
             let mut amount = resolving.amount.clone();
-            if ui.add(egui::TextEdit::singleline(&mut amount).desired_width(t.card_width * 0.5)).labelled_by(label.id).changed() {
+            if ui.add_field(egui::TextEdit::singleline(&mut amount).desired_width(t.card_width * 0.5)).labelled_by(label.id).changed() {
                 *action = Some(Action::Amount(amount));
             }
         });
@@ -546,7 +546,7 @@ fn resolve_view(ui: &mut egui::Ui, resolving: &Resolving, t: &Tokens, action: &m
             let label = ui.label("What you checked (optional)");
             let mut note = resolving.note.clone();
             let field = egui::TextEdit::singleline(&mut note).char_limit(MAX_NOTE_CHARS).hint_text("e.g. invoice line").desired_width(t.card_width);
-            if ui.add(field).labelled_by(label.id).changed() {
+            if ui.add_field(field).labelled_by(label.id).changed() {
                 *action = Some(Action::Note(note));
             }
         });
@@ -609,7 +609,7 @@ fn group_view(ui: &mut egui::Ui, group: &Group, t: &Tokens, action: &mut Option<
             for charge in rows {
                 let (provider, key) = (text(charge, "/provider").to_owned(), text(charge, "/key").to_owned());
                 let mut other = group.except.contains(&(provider.clone(), key.clone()));
-                if ui.checkbox(&mut other, "Other total").changed() {
+                if ui.check(&mut other, "Other total").changed() {
                     *action = Some(Action::Toggle(provider.clone(), key.clone()));
                 }
                 ui.label(format!("{} · {}", provider_name(&provider), text(charge, "/model"))).on_hover_text(format!(
@@ -646,7 +646,7 @@ fn group_view(ui: &mut egui::Ui, group: &Group, t: &Tokens, action: &mut Option<
     ui.label("The rest are held by:");
     ui.horizontal(|ui| {
         for (holder, label) in [(Holder::Named, "This session's total"), (Holder::Earlier, "The earlier total")] {
-            if ui.radio(group.holder == holder, label).clicked() && group.holder != holder {
+            if ui.field(|ui| ui.radio(group.holder == holder, label)).clicked() && group.holder != holder {
                 *action = Some(Action::Holder(holder));
             }
         }

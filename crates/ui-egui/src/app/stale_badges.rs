@@ -99,10 +99,10 @@ impl NodeCraftApp {
 /// that would take more than half the card's width, the run status needs the room and `short`
 /// says it instead.
 fn label(painter: &egui::Painter, view: &CanvasView, card: Rect, (text, short): (&str, &str), t: &Tokens) -> Arc<egui::Galley> {
-    let font = crate::card::overview::text_size(t.label_size, view.zoom, t);
+    let font = crate::card::overview::text_size(t.caps_size, view.zoom, t);
     let lay = |text: &str| painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(font), t.card_fill);
     let full = lay(text);
-    if font > t.label_size && full.size().x > card.width() * 0.5 { lay(short) } else { full }
+    if font > t.caps_size && full.size().x > card.width() * 0.5 { lay(short) } else { full }
 }
 
 /// What the badges say, and the short form each has.

@@ -3,6 +3,7 @@
 //! This module never edits a node or authorizes a run. The controller retains the immutable
 //! catalog snapshot, supplies role-specific compatibility, and previews/commits a choice through
 //! the engine's shared model-swap transaction. Catalog rates are metadata, not launch consent.
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use nodecraft_catalog::{
     Catalog, ModelDescriptor, Wiring,
@@ -517,7 +518,7 @@ impl ModelPicker {
         // A tool the person works in, so a floating panel (#1116); its keys are read above.
         let id = egui::Id::new("model_picker157");
         let panel = crate::floating::panel(ctx, "Choose a model", id, crate::floating::Home::CenterTop, t);
-        panel.open(&mut open).default_width(t.dialog_width).default_height(t.model_picker_height).show(ctx, |ui| {
+        panel.open(&mut open).default_width(t.dialog_width).default_height(t.model_picker_height).vscroll(false).show(ctx, |ui| {
             // The choice's own error: inline, with the error icon (#1110).
             // It stays above the list, scrolling by itself where the window has little room.
             if let Some(error) = error {
@@ -535,8 +536,8 @@ impl ModelPicker {
                     let filter = (spacing.icon_width + spacing.icon_spacing + text.size().x + spacing.item_spacing.x).ceil();
                     let size = egui::vec2((ui.available_width() - filter).max(0.0), spacing.interact_size.y);
                     let edit = egui::TextEdit::singleline(&mut self.query).hint_text("Search models or providers…").char_limit(QUERY_CHARS);
-                    let search = ui.add_sized(size, edit);
-                    (search, ui.checkbox(&mut self.selectable_only, FILTER).changed())
+                    let search = ui.field(|ui| ui.add_sized(size, edit));
+                    (search, ui.check(&mut self.selectable_only, FILTER).changed())
                 })
                 .inner;
             if self.focus {
@@ -615,9 +616,15 @@ impl ModelPicker {
                                 rect
                             };
                             if self.reveal == Some(at) {
-                                // A row taller than the list shows its top, where its name is.
-                                let align = if rect.height() < view.height() { egui::Align::Center } else { egui::Align::Min };
-                                ui.scroll_to_rect(rect, Some(align));
+                                // A row taller than the list shows its top, where its name is: right at
+                                // the edge, without the gap egui leaves above what it scrolls to.
+                                let gap = ui.spacing().item_spacing.y;
+                                let (to, align) = if rect.height() + gap * 2.0 < view.height() {
+                                    (rect, egui::Align::Center)
+                                } else {
+                                    (rect.with_min_y(rect.top() + gap), egui::Align::Min)
+                                };
+                                ui.scroll_to_rect(to, Some(align));
                                 // Asked again until the row itself is drawn: its place was an estimate.
                                 if skipped.is_none() {
                                     self.reveal = None;

@@ -78,7 +78,7 @@ impl NodeCraftApp {
         let t = self.theme.tokens();
         let mut submit = false;
         let mut cancel = false;
-        let modal = egui::Modal::new(egui::Id::new("tag_definition")).show(ui.ctx(), |ui| {
+        let modal = egui::Modal::new(egui::Id::new("tag_definition")).frame(crate::theme::panel_frame(t)).backdrop_color(t.scrim).show(ui.ctx(), |ui| {
             ui.set_max_width(t.viewer_width);
             ui.heading(if editor.deleting { "Delete tag?" } else { "Rename tag" });
             ui.label(crate::tags::label(&editor.original.title));
@@ -87,7 +87,7 @@ impl NodeCraftApp {
                 ui.label("This removes the tag from every card in this canvas.");
                 ui.label("Undo restores the tag and its cards. Select it again to restore its filter choice.");
             } else {
-                let response = ui.add(egui::TextEdit::singleline(&mut editor.title).hint_text("Tag name").char_limit(4096));
+                let response = ui.add_field(egui::TextEdit::singleline(&mut editor.title).hint_text("Tag name").char_limit(4096));
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Tag name"));
                 if editor.focus {
                     response.request_focus();

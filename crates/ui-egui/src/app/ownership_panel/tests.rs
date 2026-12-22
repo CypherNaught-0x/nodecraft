@@ -53,11 +53,14 @@ fn scene(path: &std::path::Path) -> Harness<'static, NodeCraftApp> {
 }
 
 fn press(h: &mut Harness<'_, NodeCraftApp>, role: Role, label: &str) {
+    h.get_by_role_and_label(role, label).scroll_to_me();
+    h.run_steps(12);
     let pos = h.get_by_role_and_label(role, label).rect().center();
     h.hover_at(pos);
     h.run();
     h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
-    h.run();
+    // One step while it is held: each is a quarter of a second, and a long press is no click.
+    h.step();
     h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     h.run();
 }

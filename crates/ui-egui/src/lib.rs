@@ -34,6 +34,7 @@ pub mod scroll_chain;
 pub mod search;
 pub mod selection;
 pub mod shortcut;
+pub mod stock;
 pub mod tags;
 pub(crate) mod text_preview;
 pub mod theme;

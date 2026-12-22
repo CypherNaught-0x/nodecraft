@@ -38,7 +38,7 @@ impl NoticeKind {
     pub(crate) fn color(self, t: &Tokens) -> egui::Color32 {
         match self {
             Self::Info => t.text_muted,
-            Self::Success => t.accent,
+            Self::Success => t.done,
             Self::Warning => t.stale,
             Self::Error => t.danger,
         }

@@ -24,7 +24,11 @@ impl NodeCraftApp {
         let top = top.min(self.viewport.bottom());
         let right = right.max(self.viewport.left());
         let area = Rect::from_min_max(Pos2::new(self.viewport.left(), top), Pos2::new(right, self.viewport.bottom()));
-        crate::floating::Bounds { area, home: Pos2::new(home.max(area.left()).min(area.right()), top) }
+        // A window too short to leave a panel useful room above the minimap's strip gives it the
+        // whole area; the panel can be moved or scrolled clear.
+        let clear = crate::navigation::layout(self.viewport, self.navigation.visible, t).overlay.top() - t.navigation_gap - top;
+        let opens = if clear >= t.card_width { clear } else { area.height() };
+        crate::floating::Bounds { area, opens, home: Pos2::new(home.max(area.left()).min(area.right()), top) }
     }
 
     /// Publishes [`Self::floating_bounds`]; call once a frame before drawing any panel.

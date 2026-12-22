@@ -297,7 +297,6 @@ impl NodeCraftApp {
         crate::floating::panel(ctx, "Batch items", egui::Id::new(BATCH_REVIEW_ID), crate::floating::Home::CenterTop, t)
             .open(&mut open)
             .default_width(t.batch_review_width)
-            .vscroll(true)
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new(&title).strong());
                 if running {

@@ -5,6 +5,7 @@ use super::{Commands, TimelineEditor, duration, micros, seconds};
 use crate::app::NodeCraftApp;
 use crate::app::layer_editor::{PICKS_FONTS, colour_field, font_choice, font_fallback, held_fonts, number, text_field, text_notes};
 use crate::app::layer_fonts::HeldFont;
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use egui::{Color32, Pos2, Rect};
 use nodecraft_actions::image::ImageLimits;
@@ -64,7 +65,7 @@ pub(super) fn list(ui: &mut egui::Ui, editor: &mut TimelineEditor, captions: &[C
         ui.horizontal(|ui| {
             let label = title(c);
             let mut enabled = c.enabled;
-            let r = ui.checkbox(&mut enabled, "").on_hover_text("Draw in the output");
+            let r = ui.check(&mut enabled, "").on_hover_text("Draw in the output");
             r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, enabled, format!("Show caption {label}")));
             if r.changed() {
                 commands.push(update(editor, &c.id, json!({"enabled": enabled})));
