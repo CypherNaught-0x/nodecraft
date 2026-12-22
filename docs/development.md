@@ -154,6 +154,13 @@ Other workflows cover what the legs leave out:
 - **Packaging lint** checks the scripts in `packaging/`.
 - **Performance** collects the [performance workloads](performance.md) once a week.
 
+## Text and this computer's fonts
+
+Text draws with the font it names, then the bundled Lato, then, in the desktop app and the CLI, this
+computer's own fonts ([decision](decisions/2026-12-22-text-falls-back-to-system-fonts.md)).
+`NODECRAFT_SYSTEM_FONTS=0` leaves the last out, which shows what another computer without them would
+draw. Tests never turn them on.
+
 ## Image actions on the GPU
 
 The desktop app runs built-in image actions on the GPU and falls back to the CPU reference

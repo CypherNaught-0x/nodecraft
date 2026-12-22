@@ -20,6 +20,12 @@ pub(super) struct Plan {
     sy: f64,
 }
 impl Plan {
+    /// How many pixels of the base an overlay is drawn on: only those are resampled.
+    pub fn covered(self) -> u64 {
+        let Some(r) = self.overlay else { return 0 };
+        let span = |start: f64, extent: f64, edge: u32| ((start + extent).min(edge.into()) - start.max(0.)).max(0.) as u64;
+        span(r.x, r.width, self.width) * span(r.y, r.height, self.height)
+    }
     pub fn resample_cost(self, r: Resampling) -> u64 {
         match r {
             Resampling::Nearest => 1,
@@ -242,6 +248,26 @@ pub(super) fn resized(src: &Raster, rect: Rect, x: f64, y: f64, w: f64, h: f64, 
         }
     }
     sum
+}
+/// `src` made smaller by averaging the area each new pixel covers, in premultiplied linear light:
+/// what `image.resize` does with area resampling. `stop` is asked once a row.
+pub(crate) fn shrink(src: &Raster, width: u32, height: u32, l: ImageLimits, stop: &dyn Fn() -> bool) -> Result<Raster, E> {
+    let whole = Rect { x: 0., y: 0., width: src.width().into(), height: src.height().into() };
+    let mut data = super::raster::buffer(l.image_bytes(width, height)? as usize)?;
+    for (y, row) in (0..height).zip(data.chunks_exact_mut(width.max(1) as usize * 4)) {
+        if stop() {
+            return Err(E::Cancelled);
+        }
+        for (x, out) in (0..width).zip(row.as_chunks_mut::<4>().0) {
+            *out = resized(src, whole, x.into(), y.into(), width.into(), height.into(), Resampling::Area).straight().bytes();
+        }
+    }
+    Raster::output(width, height, data, l)
+}
+/// The samples [`shrink`] takes.
+pub(crate) fn shrink_work(src: &Raster, width: u32, height: u32) -> u64 {
+    let axis = |from: u32, to: u32| u64::from(to) * (u64::from(from.div_ceil(to.max(1))) + 1);
+    axis(src.width(), width).saturating_mul(axis(src.height(), height))
 }
 pub(super) fn render(req: &ImageRequest, inputs: ImageInputs<'_>, p: &Plan, x: u32, y: u32) -> Pixel {
     let src = inputs.source;

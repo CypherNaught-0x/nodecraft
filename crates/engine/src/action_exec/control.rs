@@ -9,6 +9,12 @@ use std::sync::{
 
 /// CPU reference pixel visits, input bytes, and weighted interpretation checkpoints.
 /// Explicit runs retain their existing operation limits instead of this live-round quota.
+///
+/// A round has its own worker on the desktop, so an ordinary effect on a large photo fits; the
+/// browser takes rounds in turn with drawing and keeps to a twentieth of that.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const LIVE_WORK_UNITS: usize = 2_000_000_000;
+#[cfg(target_arch = "wasm32")]
 pub(crate) const LIVE_WORK_UNITS: usize = 100_000_000;
 const PDF_POLL_UNITS: u64 = 64;
 

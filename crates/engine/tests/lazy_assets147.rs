@@ -855,7 +855,7 @@ fn background_export_admission_never_verifies_an_indexed_body_or_waits_before_ed
     runner.0.lock().unwrap().take().unwrap().run();
     let status = session.export_status().unwrap();
     assert_eq!(serde_json::json!(status.id), receipt["pending"]);
-    assert_eq!(status.result, Some(ExportResult::Exported { bytes }));
+    assert_eq!(status.result, Some(ExportResult::Exported { bytes, details: Default::default() }));
     assert_eq!(std::fs::metadata(&output).unwrap().len(), bytes);
     let mut file = std::fs::File::open(&output).unwrap();
     let mut hash_out = blake3::Hasher::new();

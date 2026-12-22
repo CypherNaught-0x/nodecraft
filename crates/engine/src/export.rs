@@ -20,6 +20,9 @@ pub enum Exported {
     Slides(Box<crate::deck_export::SlidesExport>),
     /// The project with its media, as a project file (`file.save_copy`).
     Project(Box<nodecraft_graph::Project>),
+    /// A deck's slides, each drawn as a PNG of its own in the folder the path names, called
+    /// `name` and a number (`deck.export_images`).
+    SlideImages { slides: Box<crate::deck_export::SlidesExport>, name: String },
 }
 
 /// Longest export path, in bytes.
@@ -55,12 +58,18 @@ pub(crate) fn write(_: &AssetStore, _: &Exported, _: &Path, _: bool) -> Result<s
 /// Streams `what` to `path`; returns the command's result, with how many bytes were written.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write(assets: &AssetStore, what: &Exported, path: &Path, overwrite: bool) -> Result<serde_json::Value, Error> {
-    write_controlled(assets, what, path, overwrite, None).map(|(_, result)| result)
+    write_controlled(assets, what, path, overwrite, None)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn write_background(assets: &AssetStore, what: &Exported, path: &Path, overwrite: bool, control: &crate::export_job::Control) -> Result<u64, Error> {
-    write_controlled(assets, what, path, overwrite, Some(control)).map(|(bytes, _)| bytes)
+pub(crate) fn write_background(
+    assets: &AssetStore,
+    what: &Exported,
+    path: &Path,
+    overwrite: bool,
+    control: &crate::export_job::Control,
+) -> Result<serde_json::Value, Error> {
+    write_controlled(assets, what, path, overwrite, Some(control))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -70,11 +79,14 @@ fn write_controlled(
     path: &Path,
     overwrite: bool,
     control: Option<&crate::export_job::Control>,
-) -> Result<(u64, serde_json::Value), Error> {
+) -> Result<serde_json::Value, Error> {
     use nodecraft_format::asset_source::StreamMetrics;
     use std::io::Seek;
     if let Some(control) = control {
         control.phase(crate::export_job::ExportPhase::Checking)?;
+    }
+    if let Exported::SlideImages { slides, name } = what {
+        return crate::deck_export::write_images(assets, slides, name, path, control);
     }
     check(path)?;
     if path.is_dir() {
@@ -126,12 +138,16 @@ fn write_controlled(
             bundle.check_assets(assets)?;
         }
         Exported::Slides(_) | Exported::Project(_) => {}
-        Exported::Timeline(_) => return Err(Error::new(ErrorKind::Internal, "the timeline export wasn't prepared")),
+        Exported::Timeline(_) | Exported::SlideImages { .. } => return Err(unprepared()),
     }
     // Slides are drawn before the file appears, so a slide that can't be drawn leaves nothing.
     let drawn = match what {
-        Exported::Slides(slides) => Some(crate::deck_export::render(assets, slides)?),
-        Exported::Asset(_) | Exported::Bundle(_) | Exported::Timeline(_) | Exported::Project(_) => None,
+        Exported::Slides(slides) => {
+            let total = u32::try_from(slides.slides.len()).unwrap_or(u32::MAX);
+            let step = |drawn: usize| control.map_or(Ok(()), |control| control.drawing(u32::try_from(drawn).unwrap_or(u32::MAX), total, 0, 0));
+            Some(crate::deck_export::render(assets, slides, &cancel, &step)?)
+        }
+        Exported::Asset(_) | Exported::Bundle(_) | Exported::Timeline(_) | Exported::SlideImages { .. } | Exported::Project(_) => None,
     };
     // The archive is prepared, and all its media checked, before the file appears.
     let archive = match what {
@@ -164,11 +180,10 @@ fn write_controlled(
                     .map(|()| bytes.len() as u64)
                     .map_err(|_| Error::new(ErrorKind::Internal, "the file couldn't be written"))
             }
-            Exported::Project(_) => archive
-                .as_ref()
-                .ok_or_else(|| Error::new(ErrorKind::Internal, "the copy wasn't prepared"))
-                .and_then(|plan| plan.write_to(&mut out, &cancel, &StreamMetrics::default()).map(|()| plan.byte_len())),
-            Exported::Timeline(_) => Err(Error::new(ErrorKind::Internal, "the timeline export wasn't prepared")),
+            Exported::Project(_) => {
+                archive.as_ref().ok_or_else(unprepared).and_then(|plan| plan.write_to(&mut out, &cancel, &StreamMetrics::default()).map(|()| plan.byte_len()))
+            }
+            Exported::Timeline(_) | Exported::SlideImages { .. } => Err(unprepared()),
         };
         if copied.is_ok()
             && let Some(control) = control
@@ -183,12 +198,9 @@ fn write_controlled(
     };
     let written = if overwrite { craft_atomic::atomic_write_with(path, fill) } else { craft_atomic::write_new_with(path, fill) };
     match written {
-        Ok(()) => copied.map(|bytes| {
-            let result = match (what, &drawn) {
-                (Exported::Slides(slides), Some(drawn)) => slides.result(bytes, &drawn.unreadable, &drawn.font_fallbacks),
-                _ => serde_json::json!({"bytes": bytes}),
-            };
-            (bytes, result)
+        Ok(()) => copied.map(|bytes| match (what, &drawn) {
+            (Exported::Slides(slides), Some(drawn)) => slides.result(bytes, drawn),
+            _ => serde_json::json!({"bytes": bytes}),
         }),
         // A write that failed inside the copy says why the file did; else the copy's own error.
         Err(error) => Err(match (failed, copied) {
@@ -211,6 +223,11 @@ fn archive(
     let snapshot = nodecraft_format::Snapshot { project: project.clone(), assets: assets.clone(), epoch: 0 };
     let capability = if assets.context().supports_large_assets() { StreamingV2 } else { SmallV1 };
     nodecraft_format::ArchivePlan::prepare(&snapshot, capability, cancel, &nodecraft_format::asset_source::StreamMetrics::default())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn unprepared() -> Error {
+    Error::new(ErrorKind::Internal, "the export wasn't prepared")
 }
 
 /// Copy one asset into a *held* file descriptor using the same verifying copy as history.export.

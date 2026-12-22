@@ -1,7 +1,8 @@
-//! One background file at a time, including numbered Export All continuations.
-use super::{MAX_NUMBERS, NodeCraftApp, numbered};
+//! One background file at a time, including numbered Export All continuations; a deck's slides
+//! are one job that writes them all.
+use super::{MAX_NUMBERS, NodeCraftApp, empty_boxes, font_notice, gap_notice, numbered};
 use crate::app::notices::NoticeKind;
-use nodecraft_engine::export_job::{ExportPhase, ExportResult, ExportWatch};
+use nodecraft_engine::export_job::{ExportPhase, ExportProgress, ExportResult, ExportWatch};
 use nodecraft_types::ProjectId;
 use serde_json::{Value as Json, json};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
@@ -22,6 +23,8 @@ pub(super) struct Work {
     session: Arc<()>,
     project: ProjectId,
     folder: Option<PathBuf>,
+    /// One job writes every file: how many there are and were written is in its status.
+    together: bool,
     files: VecDeque<Item>,
     current: Option<Current>,
     next: usize,
@@ -32,8 +35,13 @@ pub(super) struct Work {
     cancel_requested: bool,
     /// It is a copy of the project, as of this revision (`file.save_copy`).
     copy_of: Option<u64>,
+    /// Sources drawn as empty boxes, text layers drawn with another font, and those with
+    /// characters no font has, in the files written (`deck.export`).
+    boxes: usize,
+    fonts: usize,
+    gaps: usize,
 }
-fn short_name(path: &std::path::Path) -> String {
+pub(super) fn short_name(path: &std::path::Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().chars().take(80).collect()).unwrap_or_default()
 }
 impl Work {
@@ -42,6 +50,7 @@ impl Work {
             session: app.session.view_identity(),
             project: app.session.document().id(),
             folder: None,
+            together: false,
             files: VecDeque::from([Item { command, params, base: short_name(&path), attempts: 0 }]),
             current: None,
             next: 1,
@@ -51,15 +60,19 @@ impl Work {
             single_name: short_name(&path),
             cancel_requested: false,
             copy_of: (command == "file.save_copy").then(|| app.session.revision()),
+            boxes: 0,
+            fonts: 0,
+            gaps: 0,
         }
     }
-    pub(super) fn folder(app: &NodeCraftApp, files: Vec<(Json, String)>, folder: PathBuf) -> Self {
+    pub(super) fn folder(app: &NodeCraftApp, command: &'static str, files: Vec<(Json, String)>, folder: PathBuf) -> Self {
         Self {
             session: app.session.view_identity(),
             project: app.session.document().id(),
             folder: Some(folder),
+            together: false,
             total: files.len(),
-            files: files.into_iter().map(|(params, base)| Item { command: "history.export", params, base, attempts: 0 }).collect(),
+            files: files.into_iter().map(|(params, base)| Item { command, params, base, attempts: 0 }).collect(),
             current: None,
             next: 1,
             written: 0,
@@ -67,10 +80,18 @@ impl Work {
             single_name: String::new(),
             cancel_requested: false,
             copy_of: None,
+            boxes: 0,
+            fonts: 0,
+            gaps: 0,
         }
     }
+    /// A deck's slides as images in `folder`, which `params` name.
+    pub(super) fn slides(app: &NodeCraftApp, params: Json, folder: PathBuf) -> Self {
+        let into = short_name(&folder);
+        Self { folder: Some(folder), together: true, ..Self::file(app, "deck.export_images", params, into.into()) }
+    }
     fn failed(&mut self, name: &str, message: String) {
-        self.failed.get_or_insert_with(|| if self.folder.is_some() { format!("{name}: {message}") } else { message });
+        self.failed.get_or_insert_with(|| if self.folder.is_some() && !self.together { format!("{name}: {message}") } else { message });
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn watch(&self) -> Option<ExportWatch> {
@@ -91,14 +112,39 @@ impl Work {
         self.files.clear();
     }
     fn settle(&mut self, current: Current, outcome: Option<ExportResult>) -> bool {
+        if self.together
+            && let Some(progress) = current.watch.status().progress
+        {
+            self.count(&progress, outcome.as_ref());
+        }
         self.settle_outcome(current.item, &current.name, outcome)
+    }
+    /// Takes the counts of the one job that writes every file. A finished one lists its files; one
+    /// that was cancelled or broke off only counts them.
+    fn count(&mut self, progress: &ExportProgress, outcome: Option<&ExportResult>) {
+        self.total = progress.total as usize;
+        if !matches!(outcome, Some(ExportResult::Exported { .. })) {
+            self.written = progress.written as usize;
+        }
     }
     fn settle_outcome(&mut self, item: Item, name: &str, outcome: Option<ExportResult>) -> bool {
         match outcome {
-            Some(ExportResult::Exported { .. }) => self.written = self.written.saturating_add(1),
+            Some(ExportResult::Exported { details, .. }) => {
+                let files = details.get("files").and_then(Json::as_array).map_or(1, Vec::len);
+                self.written = self.written.saturating_add(files);
+                if let Some(slide) = details.get("failed").and_then(|failed| failed.get(0)) {
+                    let number = slide.get("number").and_then(Json::as_u64).unwrap_or(0);
+                    let message = slide.get("message").and_then(Json::as_str).unwrap_or("it couldn't be exported");
+                    self.failed("", format!("slide {number}: {message}"));
+                }
+                let listed = |field: &str| details.get(field).and_then(Json::as_array).map_or(0, Vec::len);
+                self.boxes = self.boxes.saturating_add(listed("missing"));
+                self.fonts = self.fonts.saturating_add(listed("font_fallbacks"));
+                self.gaps = self.gaps.saturating_add(listed("missing_characters"));
+            }
             Some(ExportResult::Cancelled) => self.cancel(),
             _ if self.cancel_requested => {}
-            Some(ExportResult::Failed { name_taken: true, .. }) if self.folder.is_some() => self.retry(item),
+            Some(ExportResult::Failed { name_taken: true, .. }) if self.folder.is_some() && !self.together => self.retry(item),
             Some(ExportResult::Failed { error, .. }) => self.failed(name, error.message),
             _ => self.failed(name, "The export result is no longer available; export again.".into()),
         }
@@ -117,19 +163,20 @@ impl Work {
     }
     fn notice(&self) -> String {
         if self.cancel_requested {
-            return if self.folder.is_none() {
+            return if self.folder.is_none() || (self.together && self.written == 0) {
                 "Export cancelled; no file was written.".into()
             } else {
                 format!("Export cancelled after {} of {} files; completed files were kept.", self.written, self.total)
             };
         }
-        match &self.failed {
-            Some(why) if self.folder.is_none() => why.clone(),
+        let text = match &self.failed {
+            Some(why) if self.folder.is_none() || (self.together && self.written == 0) => why.clone(),
             Some(why) => format!("Exported {} of {} files; {why}", self.written, self.total),
             None if self.copy_of.is_some() => format!("Saved a copy as {}.", self.single_name),
             None if self.folder.is_none() => format!("Exported {}.", self.single_name),
             None => format!("Exported {} files.", self.written),
-        }
+        };
+        format!("{text}{}{}{}", empty_boxes(self.boxes), font_notice(self.fonts), gap_notice(self.gaps))
     }
 }
 impl NodeCraftApp {
@@ -178,7 +225,7 @@ impl NodeCraftApp {
             self.notify(kind, notice);
             return;
         };
-        let name = if let Some(folder) = &work.folder {
+        let name = if let Some(folder) = work.folder.as_ref().filter(|_| !work.together) {
             let name = numbered(&item.base, work.next);
             work.next = work.next.saturating_add(1);
             item.attempts = item.attempts.saturating_add(1);
@@ -238,8 +285,8 @@ impl NodeCraftApp {
             || self.comments.gesture_cancelled
             || self.drop_pointer_owned();
         let mut cancel = false;
-        let (anchor, offset) = if self.timeline_editor.is_some() {
-            // The fullscreen editor owns the top-left title/clip list. Keep the shared
+        let (anchor, offset) = if self.timeline_editor.is_some() || self.deck_editor.is_some() {
+            // The fullscreen editors own the top-left title and list. Keep the shared
             // non-modal export controls in its otherwise blank center below the toolbar.
             (egui::Align2::CENTER_TOP, egui::vec2(0.0, t.toolbar_height + t.card_padding))
         } else {
@@ -253,12 +300,22 @@ impl NodeCraftApp {
                     phase if !status.cancellable && phase != ExportPhase::Finishing && phase != ExportPhase::Completed => "Cancelling export…",
                     ExportPhase::Queued => "Preparing export…",
                     ExportPhase::Checking => "Checking result bytes…",
+                    ExportPhase::Drawing => "Drawing slides…",
                     ExportPhase::Writing => "Writing export…",
                     ExportPhase::Finishing => "Finishing export…",
                     ExportPhase::Completed => "Export finished",
                 };
                 ui.label(phase);
-                ui.label(format!("{} ({} of {})", current.name, work.written.saturating_add(1), work.total));
+                ui.label(if work.together {
+                    format!("Images into {}", current.name)
+                } else {
+                    format!("{} ({} of {})", current.name, work.written.saturating_add(1), work.total)
+                });
+                if let (ExportPhase::Drawing, Some(progress)) = (status.phase, &status.progress)
+                    && progress.total > 1
+                {
+                    ui.label(format!("Slide {} of {}", progress.completed.saturating_add(1).min(progress.total), progress.total));
+                }
                 if let Some(progress) = &status.archive {
                     ui.label(format!(
                         "Media: {} of {} · {} of {} bytes copied",
@@ -310,13 +367,16 @@ impl NodeCraftApp {
 mod tests {
     use super::*;
 
-    #[test]
-    fn accepted_batch_cancel_never_retries_a_racing_name_conflict() {
-        let item = || Item { command: "history.export", params: json!({}), base: "result.txt".into(), attempts: 1 };
-        let mut work = Work {
+    fn item() -> Item {
+        Item { command: "history.export", params: json!({}), base: "result.txt".into(), attempts: 1 }
+    }
+
+    fn work() -> Work {
+        Work {
             session: Arc::new(()),
             project: ProjectId::from_bytes([1; 16]),
             folder: Some(PathBuf::from("public-export")),
+            together: false,
             files: VecDeque::from([item()]),
             current: None,
             next: 2,
@@ -326,7 +386,32 @@ mod tests {
             single_name: String::new(),
             cancel_requested: false,
             copy_of: None,
-        };
+            boxes: 0,
+            fonts: 0,
+            gaps: 0,
+        }
+    }
+
+    /// Files a job left behind are named in the notice, whether it was cancelled or broke off.
+    #[test]
+    fn a_job_that_did_not_finish_still_says_how_many_files_it_wrote() {
+        let broke = || ExportResult::Failed { error: nodecraft_types::Error::new(nodecraft_types::ErrorKind::Internal, "It stopped."), name_taken: false };
+        for (outcome, written, says) in [
+            (ExportResult::Cancelled, 2, "Export cancelled after 2 of 3 files; completed files were kept."),
+            (ExportResult::Cancelled, 0, "Export cancelled; no file was written."),
+            (broke(), 2, "Exported 2 of 3 files; It stopped."),
+            (broke(), 0, "It stopped."),
+        ] {
+            let mut work = Work { together: true, total: 1, written: 0, files: VecDeque::new(), ..work() };
+            work.count(&ExportProgress { completed: written, total: 3, written, failed: 0 }, Some(&outcome));
+            work.settle_outcome(item(), "", Some(outcome));
+            assert_eq!(work.notice(), says);
+        }
+    }
+
+    #[test]
+    fn accepted_batch_cancel_never_retries_a_racing_name_conflict() {
+        let mut work = work();
         work.cancel();
         assert!(work.settle_outcome(
             item(),

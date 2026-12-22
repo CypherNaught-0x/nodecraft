@@ -172,6 +172,24 @@ fn its_plan_names_each_inputs_port() {
 }
 
 #[test]
+fn its_plan_carries_the_fonts_the_card_holds() {
+    let kinds = Registry::builtins().unwrap();
+    let kind = kinds.get(ID).unwrap();
+    let mut node = kind.instantiate_instance(NodeId::from_bytes([5; 16]), Default::default(), &ParamValues::default()).unwrap();
+    let planned = |node: &Node| {
+        let input = InputValue { port: INPUT.into(), port_type: video(), value: Value::Text("x".into()), origins: vec![NodeId::from_bytes([1; 16])] };
+        let jobs = kind.plan(&PlanCtx { node, inputs: &[input], targets: &nodecraft_types::EMPTY_TARGET_SELECTION }).unwrap();
+        let [JobSpec::Action { params, .. }] = jobs.as_slice() else { panic!("{jobs:?}") };
+        params.get(crate::layers::FONTS_PARAM).cloned()
+    };
+    assert_eq!(planned(&node), None, "no fonts, none carried");
+    let asset = nodecraft_types::AssetRef { hash: nodecraft_types::Blake3::from_bytes([7; 32]), mime: "font/ttf".parse().unwrap(), meta: Default::default() };
+    let held = Value::List(vec![Value::List(vec![Value::Text("Lito".into()), Value::Media(asset)])]);
+    node.config.insert(crate::layers::FONTS_CONFIG.into(), held.clone());
+    assert_eq!(planned(&node), Some(held));
+}
+
+#[test]
 fn a_card_made_before_sound_and_picture_inputs_still_plans_and_migrates() {
     let kinds = Registry::builtins().unwrap();
     let kind = kinds.get(ID).unwrap();

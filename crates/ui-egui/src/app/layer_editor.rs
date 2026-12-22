@@ -185,6 +185,8 @@ pub(super) struct Rendered {
     pub(super) texture: Option<egui::TextureHandle>,
     /// Layer pixels of room around the box, as `render_layer` returns it.
     pub(super) pad: f64,
+    /// What a text layer needed beyond its own font and Lato.
+    pub(super) report: layers::TextReport,
 }
 
 /// What a layer shows on screen this frame.
@@ -415,13 +417,14 @@ pub(super) fn render(ctx: &egui::Context, layer: &Layer, scale: f64, fonts: &Fon
         let (raster, pad) = layers::render_layer(layer, fonts, scale * (largest - 2.0).max(1.0) / side, ImageLimits::default())?;
         if f64::from(raster.width().max(raster.height())) <= largest { Ok((raster, pad)) } else { Err(nodecraft_actions::image::ImageError::Dimensions) }
     });
+    let report = layers::text_report(layer, fonts).unwrap_or_default();
     match rendered {
         Ok((raster, pad)) => {
             let size = [raster.width() as usize, raster.height() as usize];
             let image = egui::ColorImage::from_rgba_unmultiplied(size, raster.pixels());
-            Rendered { key, texture: Some(ctx.load_texture(format!("layer-{}", layer.id), image, egui::TextureOptions::LINEAR)), pad }
+            Rendered { key, texture: Some(ctx.load_texture(format!("layer-{}", layer.id), image, egui::TextureOptions::LINEAR)), pad, report }
         }
-        Err(_) => Rendered { key, texture: None, pad: 0.0 },
+        Err(_) => Rendered { key, texture: None, pad: 0.0, report },
     }
 }
 
@@ -773,24 +776,24 @@ impl NodeCraftApp {
 }
 
 /// Whether the font picker is offered here.
-const PICKS_FONTS: bool = cfg!(not(target_arch = "wasm32"));
+pub(super) const PICKS_FONTS: bool = cfg!(not(target_arch = "wasm32"));
 
 /// Why `font` draws as Lato, when it does: the node doesn't hold it, or its file can't be read.
-fn font_fallback(files: &FontFiles, listing: &Listing, font: &str) -> Option<String> {
-    if files.readable(&listing.fonts, font) {
+pub(super) fn font_fallback(files: &FontFiles, held: &[HeldFont], font: &str) -> Option<String> {
+    if files.readable(held, font) {
         None
-    } else if listing.fonts.iter().any(|f| same_name(&f.name, font)) {
+    } else if held.iter().any(|f| same_name(&f.name, font)) {
         Some(format!("{font}'s file can't be read, so it draws as Lato. Add the font file again to use it."))
     } else {
         Some(format!("{font} isn't held by this card, so it draws as Lato. Add the font file to use it."))
     }
 }
 
-/// A choice of Lato and the node's fonts for a text layer; the name chosen, when it changed.
-fn font_choice(ui: &mut egui::Ui, key: &str, font: &str, listing: &Listing) -> Option<String> {
+/// A choice of Lato and the card's fonts for a text; the name chosen, when it changed.
+pub(super) fn font_choice(ui: &mut egui::Ui, key: &str, font: &str, held: &[HeldFont]) -> Option<String> {
     let mut chosen = None;
     let label = ui.label("Font");
-    let names = std::iter::once("Lato").chain(listing.fonts.iter().map(|f| f.name.as_str()));
+    let names = std::iter::once("Lato").chain(held.iter().map(|f| f.name.as_str()));
     let shown = egui::ComboBox::from_id_salt(key).selected_text(font).width(ui.available_width()).show_ui(ui, |ui| {
         for name in names {
             if ui.selectable_label(same_name(name, font), name).clicked() && !same_name(name, font) {
@@ -802,31 +805,48 @@ fn font_choice(ui: &mut egui::Ui, key: &str, font: &str, listing: &Listing) -> O
     chosen
 }
 
-/// The fonts the node holds, each with a way to remove it, and the way to add one.
+/// What the text's own font and Lato lack: characters left out, and those another font draws.
+pub(super) fn text_notes(ui: &mut egui::Ui, report: &layers::TextReport, t: &Tokens) {
+    for note in [layer_fonts::gap_note(report), layer_fonts::borrowed_note(report)].into_iter().flatten() {
+        ui.label(egui::RichText::new(note).color(t.stale).small());
+    }
+}
+
 fn fonts_panel(ui: &mut egui::Ui, editor: &mut LayerEditor, listing: &Listing, t: &Tokens, commands: &mut Commands) {
+    let (removed, add) = held_fonts(ui, &listing.fonts, &editor.font_files, t);
+    if let Some(name) = removed {
+        let command = if editor.target == Target::Card { "layers.font_remove" } else { "deck.font_remove" };
+        commands.push((command, json!({"canvas": editor.canvas, "id": editor.node, "name": name})));
+    }
+    if add {
+        editor.add_font = Some(None);
+    }
+}
+
+/// The fonts a card holds, each with a way to remove it, and the way to add one: the name of
+/// one to remove, and whether one is to be added.
+pub(super) fn held_fonts(ui: &mut egui::Ui, held: &[HeldFont], files: &FontFiles, t: &Tokens) -> (Option<String>, bool) {
+    let mut removed = None;
     ui.separator();
     ui.label(egui::RichText::new("Fonts").color(t.text_muted));
     ui.horizontal(|ui| {
         ui.label("Lato");
         ui.label(egui::RichText::new("built in").color(t.text_muted).small());
     });
-    for font in &listing.fonts {
+    for font in held {
         ui.horizontal(|ui| {
             ui.label(&font.name);
-            if !editor.font_files.readable(&listing.fonts, &font.name) {
+            if !files.readable(held, &font.name) {
                 ui.label(egui::RichText::new("can't be read; draws as Lato").color(t.stale).small());
             }
             let remove = ui.small_button("Remove").on_hover_text("Text in this font draws as Lato until it is added again");
             remove.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Remove {}", font.name)));
             if remove.clicked() {
-                let command = if editor.target == Target::Card { "layers.font_remove" } else { "deck.font_remove" };
-                commands.push((command, json!({"canvas": editor.canvas, "id": editor.node, "name": font.name})));
+                removed = Some(font.name.clone());
             }
         });
     }
-    if PICKS_FONTS && ui.button("Add font file…").clicked() {
-        editor.add_font = Some(None);
-    }
+    let add = PICKS_FONTS && ui.button("Add font file…").clicked();
     ui.label(
         egui::RichText::new(
             "A .ttf or .otf file, up to 16 MiB; at most 16 per card, and one of a name the card holds replaces it. It is saved with the project.",
@@ -834,6 +854,7 @@ fn fonts_panel(ui: &mut egui::Ui, editor: &mut LayerEditor, listing: &Listing, t
         .color(t.text_muted)
         .small(),
     );
+    (removed, add)
 }
 
 pub(super) struct FrameParams {
@@ -1182,11 +1203,14 @@ pub(super) fn properties(ui: &mut egui::Ui, editor: &mut LayerEditor, listing: &
             if let Some(v) = text_field(ui, draft, &key("text"), "Text", text, true) {
                 set.push(json!({"content": {"text": v}}));
             }
-            if let Some(v) = font_choice(ui, &key("font"), font, listing) {
+            if let Some(v) = font_choice(ui, &key("font"), font, &listing.fonts) {
                 set.push(json!({"content": {"font": v}}));
             }
-            if let Some(why) = font_fallback(&editor.font_files, listing, font) {
+            if let Some(why) = font_fallback(&editor.font_files, &listing.fonts, font) {
                 ui.label(egui::RichText::new(why).color(t.stale).small());
+            }
+            if let Some(rendered) = editor.textures.get(&id) {
+                text_notes(ui, &rendered.report, t);
             }
             if PICKS_FONTS && ui.button("Add font file…").clicked() {
                 editor.add_font = Some(Some(id.clone()));

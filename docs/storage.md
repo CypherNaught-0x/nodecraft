@@ -124,7 +124,9 @@ materializes that single input in reads of at most 64 KiB with exact length/EOF 
 1,024 total Interrupted results are retried. The existing decoder's size, orientation and
 allocation limits remain; this is neither whole-project eager loading nor a higher `read_small`
 cap. The encoded source buffer ends before tile encoding. Codec internals and pixel/crop/RGBA/
-encoder copies are separate phase owners, not a constant-RSS guarantee.
+encoder copies are separate phase owners, not a constant-RSS guarantee. The desktop app does all
+of this on a worker thread that can be cancelled (`split::plan_split`, `cut_split`), and only adds
+the finished tiles on the UI thread (`place_split`).
 
 A split keeps at most 64 tile descriptors and one shared immutable encoded body per hash/length,
 with at most 48 MiB of completed unique input bodies. A checked tile may temporarily overlap
