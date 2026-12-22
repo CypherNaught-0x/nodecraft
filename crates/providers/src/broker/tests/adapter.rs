@@ -254,6 +254,37 @@ fn cancel_goes_to_the_api_origin_or_says_it_cannot() {
     assert!(http.requests().is_empty());
 }
 
+/// The template lists no status for a cancelled job, and the service has one: the job is over once
+/// the service says so, rather than followed as running until its time limit.
+#[test]
+fn a_cancelled_job_ends_though_the_template_does_not_list_its_status() {
+    struct Now;
+    impl crate::Clock for Now {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn sleep(&self, _: u64) -> BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
+    struct Pressed;
+    impl crate::CancelSignal for Pressed {
+        fn is_cancelled(&self) -> bool {
+            true
+        }
+        fn cancelled(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+    let http = Transport::new(vec![reply(200, json!({})), reply(200, json!({"status": "running"})), reply(200, json!({"status": "cancelled"}))]);
+    let mut updates = Vec::new();
+    let ended = block_on(crate::resume(&broker(template(), http.clone()), &handle(), &Pressed, &Now, crate::RunLimits::default(), |u| updates.push(u)));
+    let failure = ended.unwrap_err();
+    assert!(failure.error.kind == ErrorKind::Cancelled && failure.stopped && failure.unfinished().is_none(), "{failure:?}");
+    assert!(updates.is_empty(), "nothing still runs: {updates:?}");
+    assert_eq!(http.requests().len(), 3);
+}
+
 /// A service whose cancel deletes the job may delete what it made with it.
 #[test]
 fn a_deleting_cancel_leaves_a_finished_job_alone() {
