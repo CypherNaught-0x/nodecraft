@@ -1,5 +1,5 @@
 //! One background file at a time, including numbered Export All continuations.
-use super::{MAX_NUMBERS, NodeCraftApp, numbered};
+use super::{MAX_NUMBERS, NodeCraftApp, empty_boxes, font_notice, numbered};
 use crate::app::notices::NoticeKind;
 use nodecraft_engine::export_job::{ExportPhase, ExportResult, ExportWatch};
 use nodecraft_types::ProjectId;
@@ -30,8 +30,12 @@ pub(super) struct Work {
     failed: Option<String>,
     single_name: String,
     cancel_requested: bool,
+    /// Sources drawn as empty boxes, and text layers drawn with another font, in the files
+    /// written (`deck.export`).
+    boxes: usize,
+    fonts: usize,
 }
-fn short_name(path: &std::path::Path) -> String {
+pub(super) fn short_name(path: &std::path::Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().chars().take(80).collect()).unwrap_or_default()
 }
 impl Work {
@@ -48,21 +52,25 @@ impl Work {
             failed: None,
             single_name: short_name(&path),
             cancel_requested: false,
+            boxes: 0,
+            fonts: 0,
         }
     }
-    pub(super) fn folder(app: &NodeCraftApp, files: Vec<(Json, String)>, folder: PathBuf) -> Self {
+    pub(super) fn folder(app: &NodeCraftApp, command: &'static str, files: Vec<(Json, String)>, folder: PathBuf) -> Self {
         Self {
             session: app.session.view_identity(),
             project: app.session.document().id(),
             folder: Some(folder),
             total: files.len(),
-            files: files.into_iter().map(|(params, base)| Item { command: "history.export", params, base, attempts: 0 }).collect(),
+            files: files.into_iter().map(|(params, base)| Item { command, params, base, attempts: 0 }).collect(),
             current: None,
             next: 1,
             written: 0,
             failed: None,
             single_name: String::new(),
             cancel_requested: false,
+            boxes: 0,
+            fonts: 0,
         }
     }
     fn failed(&mut self, name: &str, message: String) {
@@ -91,7 +99,12 @@ impl Work {
     }
     fn settle_outcome(&mut self, item: Item, name: &str, outcome: Option<ExportResult>) -> bool {
         match outcome {
-            Some(ExportResult::Exported { .. }) => self.written = self.written.saturating_add(1),
+            Some(ExportResult::Exported { details, .. }) => {
+                self.written = self.written.saturating_add(1);
+                let listed = |field: &str| details.get(field).and_then(Json::as_array).map_or(0, Vec::len);
+                self.boxes = self.boxes.saturating_add(listed("missing"));
+                self.fonts = self.fonts.saturating_add(listed("font_fallbacks"));
+            }
             Some(ExportResult::Cancelled) => self.cancel(),
             _ if self.cancel_requested => {}
             Some(ExportResult::Failed { name_taken: true, .. }) if self.folder.is_some() => self.retry(item),
@@ -119,12 +132,13 @@ impl Work {
                 format!("Export cancelled after {} of {} files; completed files were kept.", self.written, self.total)
             };
         }
-        match &self.failed {
+        let text = match &self.failed {
             Some(why) if self.folder.is_none() => why.clone(),
             Some(why) => format!("Exported {} of {} files; {why}", self.written, self.total),
             None if self.folder.is_none() => format!("Exported {}.", self.single_name),
             None => format!("Exported {} files.", self.written),
-        }
+        };
+        format!("{text}{}{}", empty_boxes(self.boxes), font_notice(self.fonts))
     }
 }
 impl NodeCraftApp {
@@ -226,8 +240,8 @@ impl NodeCraftApp {
             || self.comments.gesture_cancelled
             || self.drop_pointer_owned();
         let mut cancel = false;
-        let (anchor, offset) = if self.timeline_editor.is_some() {
-            // The fullscreen editor owns the top-left title/clip list. Keep the shared
+        let (anchor, offset) = if self.timeline_editor.is_some() || self.deck_editor.is_some() {
+            // The fullscreen editors own the top-left title and list. Keep the shared
             // non-modal export controls in its otherwise blank center below the toolbar.
             (egui::Align2::CENTER_TOP, egui::vec2(0.0, t.toolbar_height + t.card_padding))
         } else {
@@ -241,12 +255,18 @@ impl NodeCraftApp {
                     phase if !status.cancellable && phase != ExportPhase::Finishing && phase != ExportPhase::Completed => "Cancelling export…",
                     ExportPhase::Queued => "Preparing export…",
                     ExportPhase::Checking => "Checking result bytes…",
+                    ExportPhase::Drawing => "Drawing slides…",
                     ExportPhase::Writing => "Writing export…",
                     ExportPhase::Finishing => "Finishing export…",
                     ExportPhase::Completed => "Export finished",
                 };
                 ui.label(phase);
                 ui.label(format!("{} ({} of {})", current.name, work.written.saturating_add(1), work.total));
+                if let (ExportPhase::Drawing, Some(progress)) = (status.phase, &status.progress)
+                    && progress.total > 1
+                {
+                    ui.label(format!("Slide {} of {}", progress.completed.saturating_add(1).min(progress.total), progress.total));
+                }
                 if let Some(progress) = &status.archive {
                     ui.label(format!(
                         "Media: {} of {} · {} of {} bytes copied",
@@ -313,6 +333,8 @@ mod tests {
             failed: None,
             single_name: String::new(),
             cancel_requested: false,
+            boxes: 0,
+            fonts: 0,
         };
         work.cancel();
         assert!(work.settle_outcome(

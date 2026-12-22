@@ -17,6 +17,8 @@ use std::{
 pub enum ExportPhase {
     Queued,
     Checking,
+    /// A deck's slides are being drawn; `progress` counts them.
+    Drawing,
     Writing,
     Finishing,
     Completed,
@@ -27,6 +29,10 @@ pub enum ExportPhase {
 pub enum ExportResult {
     Exported {
         bytes: u64,
+        /// What else the command returns when it runs in the foreground: a deck export's slides
+        /// and the parts it couldn't draw as asked.
+        #[serde(flatten)]
+        details: serde_json::Map<String, serde_json::Value>,
     },
     Results {
         report: crate::results_export::Report,
@@ -104,7 +110,7 @@ impl Control {
         state.archive = Some(progress);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    fn finish(&self, outcome: Result<u64, Error>) {
+    fn finish(&self, outcome: Result<serde_json::Value, Error>) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         // An accepted cancel can race with a filesystem error that does not inspect the
         // token. Serialize its terminal result with cancellation and the finishing boundary.
@@ -112,7 +118,11 @@ impl Control {
             ExportResult::Cancelled
         } else {
             match outcome {
-                Ok(bytes) => ExportResult::Exported { bytes },
+                Ok(written) => {
+                    let mut details = if let serde_json::Value::Object(details) = written { details } else { Default::default() };
+                    let bytes = details.remove("bytes").and_then(|bytes| bytes.as_u64()).unwrap_or(0);
+                    ExportResult::Exported { bytes, details }
+                }
                 Err(error) if TransferCancel::is_cancellation(&error) => ExportResult::Cancelled,
                 Err(error) => {
                     let name_taken = crate::export::name_conflict(&error);
@@ -123,6 +133,15 @@ impl Control {
         state.result = Some(result);
         state.phase = ExportPhase::Completed;
         state.cancellable = false;
+    }
+    /// `drawn` of `total` slides are drawn; refuses once the export is cancelled.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn drawing(&self, drawn: u32, total: u32) -> Result<(), Error> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.cancel.check()?;
+        state.phase = ExportPhase::Drawing;
+        state.progress = Some(ExportProgress { completed: drawn, total, written: 0, failed: 0 });
+        Ok(())
     }
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     pub(crate) fn progress(&self, completed: u32, total: u32, written: u32, failed: u32) {
@@ -210,7 +229,7 @@ impl Completion {
         self.control.finish_batch(result);
         self.finished = true;
     }
-    fn finish(&mut self, result: Result<u64, Error>) {
+    fn finish(&mut self, result: Result<serde_json::Value, Error>) {
         self.lease = None;
         self.control.finish(result);
         self.finished = true;

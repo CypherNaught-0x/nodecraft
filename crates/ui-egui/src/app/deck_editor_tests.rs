@@ -116,7 +116,7 @@ fn slides_are_added_named_reordered_and_removed_from_the_sorter() {
     assert_eq!(names(&h), ["Text", "Closing"]);
 }
 
-fn export(h: &mut Harness<'static, NodeCraftApp>, item: &str, answer: std::path::PathBuf) {
+fn begin_export(h: &mut Harness<'static, NodeCraftApp>, item: &str, answer: std::path::PathBuf) {
     h.state_mut().exports.answer = Some(answer);
     h.get_by_label("Export").click();
     h.run();
@@ -124,8 +124,50 @@ fn export(h: &mut Harness<'static, NodeCraftApp>, item: &str, answer: std::path:
     h.run_steps(3);
 }
 
+fn export(h: &mut Harness<'static, NodeCraftApp>, item: &str, answer: std::path::PathBuf) {
+    begin_export(h, item, answer);
+    super::export_tests::finish(h);
+}
+
+/// Drawing a deck's slides can take many seconds, so the export worker does it: the editor stays
+/// usable meanwhile, says how far it is, and what couldn't be drawn is said when it ends.
+#[test]
+fn a_deck_exports_on_the_worker_and_says_what_it_left_empty() {
+    let _serial = super::export_tests::EXPORT_TESTS.lock().unwrap();
+    let mut h = with_deck();
+    open(&mut h);
+    let canvas = h.state().canvas;
+    // The card the slide shows goes away, so its box is empty.
+    h.state_mut().session.dispatch("node.remove", &json!({"canvas": canvas, "id": TEXT})).unwrap();
+    h.run_steps(3);
+    let runner = std::sync::Arc::new(super::export_tests::Held::default());
+    h.state_mut().exports.runner = Some(runner.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("talk.pdf");
+
+    begin_export(&mut h, "Slides as PDF…", path.clone());
+    assert!(h.state().export_pending(), "{:?}", h.state().notice);
+    assert!(!path.exists(), "nothing is drawn on the frame's thread");
+    assert!(h.query_by_label("Preparing export…").is_some());
+    if let Some(root) = std::env::var_os("NODECRAFT_SCREENSHOT_DIR") {
+        h.render().unwrap().save(std::path::PathBuf::from(root).join("deck-export-working.png")).unwrap();
+    }
+    // The editor still takes edits.
+    h.get_by_label("Add slide").click();
+    h.run_steps(3);
+    assert_eq!(stored(&h).slides.len(), 2, "{:?}", h.state().notice);
+
+    let job = runner.0.lock().unwrap().take().unwrap();
+    job.run();
+    super::export_tests::finish(&mut h);
+    assert_eq!(h.state().notice.as_deref(), Some("Exported talk.pdf. 1 source had nothing to show and is an empty box."));
+    let pdf = std::fs::read(&path).unwrap();
+    assert_eq!(nodecraft_media::probe_document(&pdf, &Default::default()).unwrap().pages, 1, "the slides there were when it was asked for");
+}
+
 #[test]
 fn slides_export_as_a_pdf_or_pngs_from_the_editor() {
+    let _serial = super::export_tests::EXPORT_TESTS.lock().unwrap();
     let mut h = with_deck();
     open(&mut h);
     h.get_by_label("Add slide").click();

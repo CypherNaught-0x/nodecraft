@@ -273,6 +273,77 @@ fn deck693_export_falls_back_for_oversized_indexed_fonts_before_reading() {
         missing: vec![],
         fonts: vec![("Lito".into(), AssetRef { hash, mime: "font/ttf".parse().unwrap(), meta: Default::default() })],
     };
-    let rendered = super::render(&assets, &what).unwrap();
+    let rendered = super::render(&assets, &what, &Default::default(), &|_| Ok(())).unwrap();
     assert_eq!(rendered.font_fallbacks, vec![("one".into(), "title".into(), "Lito".into())]);
+}
+
+/// Keeps an export job until the test runs it.
+#[derive(Default)]
+struct Held(std::sync::Mutex<Option<crate::save_runner::SaveJob>>);
+impl crate::save_runner::SaveRunner for Held {
+    fn spawn(&self, job: crate::save_runner::SaveJob) -> Result<(), crate::save_runner::SaveJob> {
+        *self.0.lock().unwrap() = Some(job);
+        Ok(())
+    }
+}
+
+/// `background` draws on the export worker and answers with a receipt; the finished status says
+/// what the foreground command would have. A cancel before the drawing starts writes nothing.
+#[test]
+fn a_background_export_draws_on_the_worker_and_reports_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session();
+    let foreground = s.dispatch("deck.export", &params(&dir.path().join("now.pdf"), json!({"format": "pdf"}))).unwrap();
+
+    let path = dir.path().join("deck.pdf");
+    let asked = params(&path, json!({"format": "pdf", "background": true}));
+    assert_eq!(s.dispatch("deck.export", &asked).unwrap_err().kind, ErrorKind::Unsupported, "it needs an export runner");
+    let runner = std::sync::Arc::new(Held::default());
+    s.set_export_runner(runner.clone());
+    let reply = s.dispatch("deck.export", &asked).unwrap();
+    let id = reply["pending"].as_u64().unwrap();
+    assert!(!path.exists());
+    let job = runner.0.lock().unwrap().take().unwrap();
+    job.run();
+    let status = s.dispatch("export.status", &json!({})).unwrap()["export"].clone();
+    assert_eq!((status["id"].as_u64(), &status["phase"]), (Some(id), &json!("completed")));
+    let mut expected = foreground.clone();
+    expected["state"] = json!("exported");
+    assert_eq!(status["result"], expected, "slides and missing travel with the receipt");
+    assert_eq!(status["progress"]["completed"], json!(2), "both slides were counted");
+    assert_eq!(std::fs::read(&path).unwrap(), std::fs::read(dir.path().join("now.pdf")).unwrap());
+
+    let cancelled = dir.path().join("cancelled.pdf");
+    let reply = s.dispatch("deck.export", &params(&cancelled, json!({"format": "pdf", "background": true}))).unwrap();
+    s.dispatch("export.cancel", &json!({"id": reply["pending"]})).unwrap();
+    let job = runner.0.lock().unwrap().take().unwrap();
+    job.run();
+    assert_eq!(s.dispatch("export.status", &json!({})).unwrap()["export"]["result"], json!({"state": "cancelled"}));
+    assert!(!cancelled.exists());
+}
+
+/// A cancel that arrives while slides are drawn stops at the next one.
+#[test]
+fn drawing_stops_between_slides_once_cancelled() {
+    use nodecraft_format::asset_source::TransferCancel;
+    let s = session();
+    let mut captured = None;
+    let p = params(std::path::Path::new("/tmp/unused.pdf"), json!({"format": "pdf"}));
+    let context = s.context(crate::commands::Phase::Dispatch);
+    if let crate::commands::Effect::Export { what: crate::export::Exported::Slides(what), .. } = super::export(&context, &p).unwrap() {
+        captured = Some(what);
+    }
+    let what = captured.unwrap();
+    let cancel = TransferCancel::default();
+    let drawn = std::cell::RefCell::new(Vec::new());
+    let step = |at: usize| {
+        drawn.borrow_mut().push(at);
+        if at == 1 {
+            cancel.cancel();
+        }
+        cancel.check()
+    };
+    let stopped = super::render(s.assets(), &what, &cancel, &step).err().unwrap();
+    assert!(TransferCancel::is_cancellation(&stopped), "{stopped:?}");
+    assert_eq!(*drawn.borrow(), [0, 1], "the second slide is never drawn");
 }

@@ -6,7 +6,6 @@
 //! `timeline.export_interchange`, and a Deck's slides (#692) by `deck.export`: a PDF to one file,
 //! PNGs into a folder.
 use super::NodeCraftApp;
-use crate::app::notices::NoticeKind;
 use nodecraft_types::{CanvasId, GenerationId, NodeId};
 use serde_json::json;
 use std::{
@@ -237,79 +236,23 @@ impl NodeCraftApp {
                 params["path"] = json!(path);
                 // The dialog already asked before replacing a file.
                 params["overwrite"] = json!(true);
-                if matches!(command, "history.export" | "timeline.export_interchange") {
-                    self.exports.work = Some(work::Work::file(self, command, params, path));
-                    self.poll_export_work(ctx);
+                if command == "library.export_element" {
+                    // One small library entry, which has no background form.
+                    self.notice = match self.session.dispatch(command, &params) {
+                        Ok(_) => self.notices.success(format!("Exported {}.", work::short_name(&path))),
+                        Err(error) => self.notices.error(error.message),
+                    };
                     return;
                 }
-                match self.session.dispatch(command, &params) {
-                    Ok(result) => {
-                        let name: String = path.file_name().map(|n| n.to_string_lossy().chars().take(80).collect()).unwrap_or_default();
-                        self.notice =
-                            self.notices.success(format!("Exported {name}.{}{}", empty_boxes(missing(&result)), font_notice(font_fallbacks(&result))));
-                    }
-                    Err(error) => self.notice = self.notices.error(error.message),
-                }
+                self.exports.work = Some(work::Work::file(self, command, params, path));
+                self.poll_export_work(ctx);
             }
             Target::Folder(command, files) => {
-                if command == "history.export" {
-                    self.exports.work = Some(work::Work::folder(self, files, path));
-                    self.poll_export_work(ctx);
-                    return;
-                }
-                let total = files.len();
-                let mut written = 0usize;
-                let mut boxes = 0usize;
-                let mut fonts = 0usize;
-                let mut failed = None;
-                // One counter for the whole folder: a name already taken moves on to the next
-                // number, so saving into the same folder again adds files instead of failing.
-                let mut next = 1usize;
-                for (mut params, base) in files {
-                    let mut outcome = Err(format!("{base}: no free number left for it"));
-                    for _ in 0..MAX_NUMBERS {
-                        let name = numbered(&base, next);
-                        next = next.saturating_add(1);
-                        // A folder pick never agreed to replace anything, so a file there is kept.
-                        params["path"] = json!(path.join(&name));
-                        match self.session.dispatch(command, &params) {
-                            Ok(result) => {
-                                boxes = boxes.saturating_add(missing(&result));
-                                fonts = fonts.saturating_add(font_fallbacks(&result));
-                                outcome = Ok(());
-                            }
-                            Err(error) if error.kind == nodecraft_types::ErrorKind::Conflict => continue,
-                            Err(error) => outcome = Err(format!("{name}: {}", error.message)),
-                        }
-                        break;
-                    }
-                    match outcome {
-                        Ok(()) => written = written.saturating_add(1),
-                        Err(why) => {
-                            failed.get_or_insert(why);
-                        }
-                    }
-                }
-                let (kind, text) = match failed {
-                    None => (NoticeKind::Success, format!("Exported {written} files.{}{}", empty_boxes(boxes), font_notice(fonts))),
-                    Some(why) => (
-                        if written == 0 { NoticeKind::Error } else { NoticeKind::Warning },
-                        format!("Exported {written} of {total} files; {why}{}{}", empty_boxes(boxes), font_notice(fonts)),
-                    ),
-                };
-                self.notify(kind, text);
+                self.exports.work = Some(work::Work::folder(self, command, files, path));
+                self.poll_export_work(ctx);
             }
         }
     }
-}
-
-/// How many sources an export drew as empty boxes (`deck.export`'s `missing`).
-fn missing(result: &serde_json::Value) -> usize {
-    result.get("missing").and_then(serde_json::Value::as_array).map_or(0, Vec::len)
-}
-
-fn font_fallbacks(result: &serde_json::Value) -> usize {
-    result.get("font_fallbacks").and_then(serde_json::Value::as_array).map_or(0, Vec::len)
 }
 
 fn font_notice(count: usize) -> String {

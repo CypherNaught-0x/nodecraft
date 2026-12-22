@@ -82,6 +82,9 @@ struct ExportParams {
     path: PathBuf,
     #[serde(default)]
     overwrite: bool,
+    /// Draws and writes on the export worker; the reply is a receipt for `export.status`.
+    #[serde(default)]
+    background: bool,
 }
 
 fn export(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
@@ -116,16 +119,23 @@ fn export(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         slides.push((slide.id.clone(), drawn));
     }
     let what = SlidesExport { frame, format: p.format, slides, missing, fonts: deck_cmds::fonts::held(node) };
-    Ok(Effect::Export { what: crate::export::Exported::Slides(Box::new(what)), path: p.path, overwrite: p.overwrite, background: false })
+    Ok(Effect::Export { what: crate::export::Exported::Slides(Box::new(what)), path: p.path, overwrite: p.overwrite, background: p.background })
 }
 
 fn enabled(c: &Context<'_>, value: &Json) -> Result<(), Error> {
     export(c, value).map(|_| ())
 }
 
-/// The file's bytes: the one slide as a PNG, or every slide as a page of a PDF.
+/// The file's bytes: the one slide as a PNG, or every slide as a page of a PDF. `step` is told how
+/// many slides are drawn before each one and before the file is put together, and may refuse;
+/// `cancel` also stops a slide part-way.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn render(assets: &nodecraft_format::AssetStore, what: &SlidesExport) -> Result<Rendered, Error> {
+pub(crate) fn render(
+    assets: &nodecraft_format::AssetStore,
+    what: &SlidesExport,
+    cancel: &nodecraft_format::asset_source::TransferCancel,
+    step: &dyn Fn(usize) -> Result<(), Error>,
+) -> Result<Rendered, Error> {
     use nodecraft_actions::image::ImageLimits;
     use nodecraft_actions::layers::{Content, Fonts, font_info};
     let limits = ImageLimits::default();
@@ -148,7 +158,8 @@ pub(crate) fn render(assets: &nodecraft_format::AssetStore, what: &SlidesExport)
     let mut pages = Vec::new();
     let mut unreadable = Vec::new();
     let mut font_fallbacks = Vec::new();
-    for (slide, drawn) in &what.slides {
+    for (at, (slide, drawn)) in what.slides.iter().enumerate() {
+        step(at)?;
         for layer in &drawn.layers {
             if layer.visible
                 && layer.opacity > 0.0
@@ -158,10 +169,11 @@ pub(crate) fn render(assets: &nodecraft_format::AssetStore, what: &SlidesExport)
                 font_fallbacks.push((slide.clone(), layer.id.clone(), font.clone()));
             }
         }
-        let (raster, boxed) = draw(assets, what.frame, drawn, &fonts, limits)?;
+        let (raster, boxed) = draw(assets, what.frame, drawn, &fonts, limits, cancel)?;
         unreadable.extend(boxed.into_iter().map(|layer| (slide.clone(), layer)));
         pages.push(nodecraft_media::PageImage { width: raster.width(), height: raster.height(), rgba: raster.pixels().to_vec() });
     }
+    step(pages.len())?;
     let bytes = match (what.format, pages.as_slice()) {
         (SlideFormat::Png, [page]) => nodecraft_media::encode_png(page.width, page.height, &page.rgba, &crate::action_exec::decode_limits())
             .map_err(|e| Error::new(ErrorKind::Internal, format!("the slide can't be encoded: {e}")))?,
@@ -183,11 +195,13 @@ fn draw(
     drawn: &Drawable<AssetRef>,
     fonts: &nodecraft_actions::layers::Fonts<'_>,
     limits: nodecraft_actions::image::ImageLimits,
+    cancel: &nodecraft_format::asset_source::TransferCancel,
 ) -> Result<(nodecraft_actions::image::Raster, Vec<String>), Error> {
     use nodecraft_actions::layers::{self, Content, Layer, Layers, ShapeKind};
     let mut images = Vec::with_capacity(drawn.images.len());
     let mut decoded = 0u64;
     for asset in &drawn.images {
+        cancel.check()?;
         // An image that can't be used is an empty box, as the presenter shows it.
         let Ok(image) = raster(assets, asset, limits) else {
             images.push(None);
@@ -216,8 +230,8 @@ fn draw(
             _ => layer.clone(),
         })
         .collect();
-    let raster = layers::composite(frame, &Layers { layers: scene }, &images, fonts, 1.0, limits)
-        .map_err(|e| Error::new(ErrorKind::InvalidInput, format!("the slide can't be drawn: {e}")))?;
+    let raster = layers::composite_controlled(frame, &Layers { layers: scene }, &images, fonts, 1.0, limits, &|_| cancel.check().is_err())
+        .map_err(|e| cancel.check().err().unwrap_or_else(|| Error::new(ErrorKind::InvalidInput, format!("the slide can't be drawn: {e}"))))?;
     Ok((raster, unreadable))
 }
 
@@ -262,7 +276,7 @@ fn schema() -> Json {
         "properties": {"canvas": uuid, "id": uuid, "format": {"enum": ["png", "pdf"]},
             "slide": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
             "path": {"type": "string", "minLength": 1, "maxLength": crate::export::MAX_PATH_BYTES},
-            "overwrite": {"type": "boolean"}}})
+            "overwrite": {"type": "boolean"}, "background": {"type": "boolean", "default": false}}})
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -272,7 +286,7 @@ pub fn specs() -> Vec<CommandSpec> {
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: schema,
-        params_doc: "{canvas, id: Deck NodeId, format: \"png\" | \"pdf\", slide?: slide id (required for png), path: absolute file path, overwrite?: bool (default false)} -> {bytes, slides, missing: [{slide, layer}], font_fallbacks?: [{slide, layer, font, resolved: \"lato\"}]}; draws slides at the deck's size, as the presenter shows them, and writes one slide as a PNG, or the named slide or every slide as the pages of one PDF. A source layer whose node shows nothing, or whose image is missing, damaged or too large, draws as an empty box and is listed in missing. Imported deck fonts draw as in the presenter; missing or unreadable fonts use Lato and each visible affected text layer is listed in font_fallbacks. Refuses a file that's already there unless `overwrite`, a missing folder, a full disk, and a PDF over 1 GiB of pixels, leaving nothing half written. Desktop only.",
+        params_doc: "{canvas, id: Deck NodeId, format: \"png\" | \"pdf\", slide?: slide id (required for png), path: absolute file path, overwrite?: bool (default false), background?: bool (default false)} -> {bytes, slides, missing: [{slide, layer}], font_fallbacks?: [{slide, layer, font, resolved: \"lato\"}]} or {pending: id}; draws slides at the deck's size, as the presenter shows them, and writes one slide as a PNG, or the named slide or every slide as the pages of one PDF. A source layer whose node shows nothing, or whose image is missing, damaged or too large, draws as an empty box and is listed in missing. Imported deck fonts draw as in the presenter; missing or unreadable fonts use Lato and each visible affected text layer is listed in font_fallbacks. Refuses a file that's already there unless `overwrite`, a missing folder, a full disk, and a PDF over 1 GiB of pixels, leaving nothing half written. background:true needs an export runner and draws on the export worker: export.status then counts the slides drawn and ends with {state: exported} and the same fields, and export.cancel stops it between slides. Desktop only.",
         enabled,
         run: export,
     }]
