@@ -121,7 +121,11 @@ recovery is still running (`operation`: kind, phase, whether a cancel was asked)
 one ended (`last`: kind, `ok`, and the error when it failed, such as a full disk or a file that
 can't be read), plus `dirty`, `titled`, `read_only` and `recovery_required`. It names no path.
 Poll it after a save or open, or stop the operation with `file.cancel`. The same holds for MCP
-through the bridge. The in-canvas agent has no allowed folders, so it can't save or open at all;
+through the bridge. `file.save` (and `file.save_as` to the project's own file) fails with
+`conflict`, writing nothing, when something else changed that file since NodeCraft last read or
+wrote it; the failure shows in the reply or in `file.status`. Save elsewhere with `file.save_as`, or
+pass `overwrite: true` to replace the other version. While the window asks whether to recover unsaved
+work, everything but reads is refused as `busy` until the person has answered. The in-canvas agent has no allowed folders, so it can't save or open at all;
 it can read `file.status`. `nodecraft-cli control` below has no save thread and answers saves as
 before.
 

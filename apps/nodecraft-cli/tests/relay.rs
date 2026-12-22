@@ -14,6 +14,10 @@ use serde_json::json;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
+#[cfg(not(windows))]
+#[path = "support/certificate.rs"]
+mod certificate;
+
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
 struct Relay {
@@ -291,6 +295,124 @@ fn relay_takes_only_listen() {
     }
 }
 
+/// The access token in the file reaches the relay as it stands there, but for the line's end, and
+/// flags with and without a value mix (#701).
+#[test]
+fn a_relay_started_with_an_access_token_file_asks_for_the_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("token");
+    std::fs::write(&file, "a-word-of-sixteen\n").unwrap();
+    let path = file.to_str().unwrap();
+    let relay = relay_with(&["--access-token-file", path, "--behind-proxy", "--status-minutes", "0", "--per-address-rooms", "2"]);
+    let answer = |token: Option<&str>| {
+        let (mut socket, _) = tungstenite::connect(&relay.url).unwrap();
+        let token = Some(token.map_or(nodecraft_sync::AccessToken::none(), |token| token.parse().unwrap()));
+        socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token }.encode().unwrap())).unwrap();
+        loop {
+            if let Message::Binary(bytes) = socket.read().unwrap() {
+                break Frame::decode(&bytes).unwrap();
+            }
+        }
+    };
+    assert!(matches!(answer(None), Frame::Refused(_)));
+    assert!(matches!(answer(Some("another-word-altogether")), Frame::Refused(_)));
+    assert!(matches!(answer(Some("a-word-of-sixteen")), Frame::Step1(_)));
+
+    // Without a token to ask for it doesn't start, rather than let everyone in, and what the
+    // file holds isn't repeated.
+    std::fs::write(&file, "tooshort\n").unwrap();
+    let missing = dir.path().join("missing");
+    for (path, why) in [(path, "doesn't hold a token"), (missing.to_str().unwrap(), "can't read its access token file")] {
+        let out = Command::new(env!("CARGO_BIN_EXE_nodecraft-cli")).args(["relay", "--listen", "127.0.0.1:0", "--access-token-file", path]).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains(why) && !said.contains("tooshort"), "{said}");
+    }
+}
+
+/// Joins `room` at `url` as someone who opened it before, and reads what it is asked first.
+fn in_room(url: &str) -> Socket {
+    let (mut socket, _) = tungstenite::connect(url).unwrap();
+    if let MaybeTlsStream::Plain(tcp) = socket.get_ref() {
+        tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    }
+    socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None }.encode().unwrap())).unwrap();
+    assert!(matches!(frame(&mut socket), Frame::Step1(_)));
+    socket
+}
+
+fn frame(socket: &mut Socket) -> Frame {
+    loop {
+        if let Message::Binary(bytes) = socket.read().unwrap() {
+            return Frame::decode(&bytes).unwrap();
+        }
+    }
+}
+
+/// With `--room-max-mib` a room keeps no more media than that: the rest still comes, from
+/// whoever has it.
+#[test]
+fn a_relay_started_with_a_room_limit_keeps_no_more_media_than_that() {
+    let relay = relay_with(&["--room-max-mib", "1"]);
+    let [first, second] = [1u8, 2].map(|n| {
+        let bytes = vec![n; 700 << 10];
+        Frame::AssetPut { hash: *blake3::hash(&bytes).as_bytes(), bytes }
+    });
+    let hash = |asset: &Frame| if let Frame::AssetPut { hash, .. } = asset { *hash } else { panic!("an asset") };
+    let mut owner = in_room(&relay.url);
+    for asset in [&first, &second] {
+        owner.send(Message::binary(asset.encode().unwrap())).unwrap();
+    }
+    // The room has taken in both once it answers for the first.
+    owner.send(Message::binary(Frame::AssetGet(vec![hash(&first)]).encode().unwrap())).unwrap();
+    assert!(frame(&mut owner) == first);
+
+    let mut guest = in_room(&relay.url);
+    guest.send(Message::binary(Frame::AssetGet(vec![hash(&first), hash(&second)]).encode().unwrap())).unwrap();
+    assert!(frame(&mut guest) == first, "the room keeps the first");
+    assert_eq!(frame(&mut owner), Frame::AssetGet(vec![hash(&second)]), "and asks for what it has no room for");
+    owner.send(Message::binary(second.encode().unwrap())).unwrap();
+    assert!(frame(&mut guest) == second);
+}
+
+/// An address of this machine that the relay counts, as it doesn't its loopback ones, for it to
+/// listen on: the one this machine would reach others from. Asking which sends nothing.
+#[cfg(target_os = "linux")]
+fn counted_address() -> Option<String> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let at = socket.local_addr().ok()?;
+    (!at.ip().is_loopback() && !at.ip().is_unspecified()).then(|| std::net::SocketAddr::new(at.ip(), 0).to_string())
+}
+
+/// `--per-address-connections` reaches the relay: past it, one more from the address is closed.
+/// Only on Linux: the firewalls of macOS and Windows may ask the person at the machine about a
+/// program that listens on such an address. There `relay::tests` starts one from the same words.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_relay_started_with_a_connection_limit_takes_no_more_from_one_address() {
+    let Some(at) = counted_address().filter(|at| std::net::TcpListener::bind(at.as_str()).is_ok()) else {
+        eprintln!("skipped: this machine has no address of its own but loopback ones");
+        return;
+    };
+    // The later of two addresses to listen on counts.
+    let relay = relay_with(&["--listen", &at, "--per-address-connections", "2"]);
+    let addr: std::net::SocketAddr = relay.url.trim_start_matches("ws://").trim_end_matches('/').parse().unwrap();
+    let connect = || {
+        let tcp = TcpStream::connect(addr).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        tungstenite::client("ws://relay/", tcp).ok()
+    };
+    let (first, second) = (connect().unwrap(), connect().unwrap());
+    assert!(connect().is_none(), "a third is one too many");
+    // Leaving gives the place back.
+    drop((first, second));
+    let until = Instant::now() + Duration::from_secs(20);
+    while connect().is_none() {
+        assert!(Instant::now() < until, "a place never came free");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// `used` in the kept room's links file, once the relay has written one.
 fn kept_used(store: &std::path::Path) -> Option<u64> {
     let room = std::fs::read_dir(store).ok()?.flatten().find(|entry| entry.path().is_dir())?;
@@ -381,6 +503,56 @@ fn a_room_and_its_links_survive_a_relay_restart() {
     }
 }
 
+/// A session of a project with one empty canvas.
+fn fresh(n: u8) -> Session {
+    let mut project = Project::new(ProjectId::from_bytes([n; 16]), "Shared").unwrap();
+    Changeset::new(vec![Change::AddCanvas { canvas: Canvas::new(canvas(), "Main") }]).apply(&mut project).unwrap();
+    Session::new(project).unwrap()
+}
+
+/// Whoever was given a share link knows what the relay knows it by. That doesn't let them have
+/// it open a room of their own while the one it belongs to is only in the store.
+#[test]
+fn a_link_of_a_kept_room_cant_be_taken_over_by_another_room() {
+    let store = tempfile::tempdir().unwrap();
+    let path = store.path().to_str().unwrap().to_owned();
+    let mut relay = relay_with(&["--store", &path]);
+    let session = fresh(1);
+    let mut owner = Person::connect(&relay, Collab::share(&session, room()).unwrap(), Some(session));
+    let link = owner.collab.links_request(&json!({"op": "create", "role": "view", "name": "Bo"}), 0).unwrap();
+    let key: LinkKey = link["key"].as_str().unwrap().parse().unwrap();
+    let mut people = vec![owner];
+    until(&mut people, |p| same(p, 0));
+    add(&mut people[0], 5);
+    let edited = seconds();
+    let flushed = Instant::now();
+    while flushed.elapsed() < Duration::from_millis(1100) {
+        people[0].turn();
+    }
+    people.clear();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !kept_used(store.path()).is_some_and(|used| used > edited) {
+        assert!(Instant::now() < deadline, "the relay never kept the room");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    relay.child.kill().unwrap();
+    relay.child.wait().unwrap();
+    let relay = relay_with(&["--store", &path]);
+
+    // Another room names the link's hash first.
+    let session = fresh(9);
+    let mut other = Person::connect(&relay, Collab::share(&session, RoomId::from_bytes([0; 32])).unwrap(), Some(session));
+    let grant = nodecraft_sync::Grant { role: Role::View, name: "Bo".into(), expires: None };
+    other.collab.queue(vec![Frame::LinkPut { hash: key.hash(), grant }]);
+    let sent = Instant::now();
+    while sent.elapsed() < Duration::from_millis(500) {
+        other.turn();
+    }
+    assert!(other.ended.is_none(), "the rest of the session goes on: {:?}", other.ended);
+    let mut people = vec![Person::connect(&relay, Collab::join_link(key), None)];
+    until(&mut people, |p| same(p, 1));
+}
+
 /// A hello with a made-up room id, and nothing sent after it, leaves nothing in the store
 /// (#1068): strangers can't fill it, nor push kept rooms out.
 #[test]
@@ -390,7 +562,7 @@ fn a_hello_alone_leaves_nothing_in_the_store() {
     let relay = relay_with(&["--store", &path]);
     for n in 0..4u8 {
         let (mut socket, _) = tungstenite::connect(&relay.url).unwrap();
-        let hello = Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: RoomId::from_bytes([100 + n; 32]) };
+        let hello = Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: RoomId::from_bytes([100 + n; 32]), token: None };
         socket.send(Message::binary(hello.encode().unwrap())).unwrap();
         let _ = socket.close(None);
     }
@@ -400,78 +572,15 @@ fn a_hello_alone_leaves_nothing_in_the_store() {
 }
 
 /// Given a certificate and its key, the relay serves `wss://` itself (#1067): a TLS client that
-/// trusts the certificate gets in and is answered, and a plain `ws://` client isn't. The
-/// certificate is made for the test, so no key is kept in the repository; without `openssl`
-/// the test says so and passes.
-#[cfg(not(any(windows, target_os = "macos")))]
+/// trusts the certificate gets in and is answered, and a plain `ws://` client isn't. Without
+/// `openssl` to make a certificate the test says so and passes. Not on Windows, whose TLS takes
+/// its key in another form.
+#[cfg(not(windows))]
 #[test]
 fn a_relay_with_a_certificate_serves_wss() {
-    use rustls::pki_types::CertificateDer;
-    use rustls::pki_types::pem::PemObject;
     let dir = tempfile::tempdir().unwrap();
-    let (cert, key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
-    // A test CA and a certificate for localhost signed by it, as an operator's would be.
-    let (ca, ca_key, request, extensions) = (dir.path().join("ca.pem"), dir.path().join("ca.key"), dir.path().join("leaf.csr"), dir.path().join("leaf.ext"));
-    std::fs::write(&extensions, "basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n").unwrap();
-    let openssl = |args: &[&std::ffi::OsStr]| Command::new("openssl").args(args).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    let os = |text: &'static str| std::ffi::OsStr::new(text);
-    let steps: [Vec<&std::ffi::OsStr>; 3] = [
-        vec![
-            os("req"),
-            os("-x509"),
-            os("-newkey"),
-            os("ec"),
-            os("-pkeyopt"),
-            os("ec_paramgen_curve:prime256v1"),
-            os("-nodes"),
-            os("-keyout"),
-            ca_key.as_os_str(),
-            os("-out"),
-            ca.as_os_str(),
-            os("-days"),
-            os("1"),
-            os("-subj"),
-            os("/CN=NodeCraft test CA"),
-        ],
-        vec![
-            os("req"),
-            os("-newkey"),
-            os("ec"),
-            os("-pkeyopt"),
-            os("ec_paramgen_curve:prime256v1"),
-            os("-nodes"),
-            os("-keyout"),
-            key.as_os_str(),
-            os("-out"),
-            request.as_os_str(),
-            os("-subj"),
-            os("/CN=localhost"),
-        ],
-        vec![
-            os("x509"),
-            os("-req"),
-            os("-in"),
-            request.as_os_str(),
-            os("-CA"),
-            ca.as_os_str(),
-            os("-CAkey"),
-            ca_key.as_os_str(),
-            os("-CAcreateserial"),
-            os("-out"),
-            cert.as_os_str(),
-            os("-days"),
-            os("1"),
-            os("-extfile"),
-            extensions.as_os_str(),
-        ],
-    ];
-    for step in &steps {
-        let Ok(made) = openssl(step) else {
-            eprintln!("skipped: no openssl to make a test certificate");
-            return;
-        };
-        assert!(made.success(), "{step:?}");
-    }
+    let Some(certificate) = certificate::Certificate::make(dir.path()) else { return };
+    let (cert, key) = (&certificate.cert, &certificate.key);
     let mut child = Command::new(env!("CARGO_BIN_EXE_nodecraft-cli"))
         .args(["relay", "--listen", "127.0.0.1:0", "--tls-listen", "127.0.0.1:0", "--tls-cert", cert.to_str().unwrap(), "--tls-key", key.to_str().unwrap()])
         .stdout(Stdio::null())
@@ -494,19 +603,11 @@ fn a_relay_with_a_certificate_serves_wss() {
     let addr = words.iter().find(|w| w.starts_with("wss://")).unwrap().trim_end_matches('.').trim_end_matches('/').trim_start_matches("wss://").to_owned();
     let port = addr.rsplit(':').next().unwrap().to_owned();
 
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(CertificateDer::from_pem_file(&ca).unwrap()).unwrap();
-    let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
     let tcp = TcpStream::connect(&addr).unwrap();
     tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let connection = rustls::ClientConnection::new(std::sync::Arc::new(config), "localhost".try_into().unwrap()).unwrap();
-    let tls = rustls::StreamOwned::new(connection, tcp);
+    let tls = certificate.connect(tcp);
     let (mut socket, _) = tungstenite::client(format!("wss://localhost:{port}/"), tls).unwrap();
-    socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room() }.encode().unwrap())).unwrap();
+    socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None }.encode().unwrap())).unwrap();
     let answer = loop {
         match socket.read().unwrap() {
             Message::Binary(bytes) => break Frame::decode(&bytes).unwrap(),
@@ -519,7 +620,7 @@ fn a_relay_with_a_certificate_serves_wss() {
     // desktop app, and its peers share the same rooms.
     assert!(tungstenite::connect(format!("ws://{addr}/")).is_err());
     let (mut desktop, _) = tungstenite::connect(format!("ws://{plain}/")).unwrap();
-    desktop.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room() }.encode().unwrap())).unwrap();
+    desktop.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None }.encode().unwrap())).unwrap();
     let answer = loop {
         match desktop.read().unwrap() {
             Message::Binary(bytes) => break Frame::decode(&bytes).unwrap(),
