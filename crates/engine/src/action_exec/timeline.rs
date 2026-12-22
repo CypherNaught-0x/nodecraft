@@ -71,6 +71,8 @@ impl LocalActions {
 pub(super) mod native {
     use super::super::video_progress::Meter;
     use super::{LocalActions, MAX_INPUT_BYTES, MAX_RENDER_BYTES, clips, frame, seconds, wires};
+    use nodecraft_actions::image::params::{Fit, Point, Resampling, Resize, ResizeSize};
+    use nodecraft_actions::image::{CpuExecutor, ImageInputs, ImageLimits, ImageRequest, ImageResult, Raster};
     use nodecraft_exec::run::{Report, Watch};
     use nodecraft_format::asset_source::TransferCancel;
     use nodecraft_media::video::{
@@ -262,6 +264,40 @@ pub(super) mod native {
         follow(job, &mut meter).map_err(message)
     }
 
+    /// The size to stage a picture `width`×`height` at for clips placed so in a `frame`: as large
+    /// as the largest of them shows it, and never larger than it is. A phone photo takes 48 MiB
+    /// as it is and 6 when it fills a full HD frame, and the work space is 1 GiB in all.
+    pub(super) fn staged_size((width, height): (u32, u32), placements: impl Iterator<Item = Placement>, frame: (u32, u32)) -> (u32, u32) {
+        let mut largest = 0.0f64;
+        for p in placements {
+            let [left, top, right, bottom] = p.crop.map(u32::from);
+            // What is left of a cropped picture is fitted to the frame, then sized.
+            let fit = |edge: u32, side: u32, cut: u32| f64::from(edge) * 1000.0 / (f64::from(side.max(1)) * f64::from(1000u32.saturating_sub(cut).max(1)));
+            let fitted = fit(frame.0, width, left.saturating_add(right)).min(fit(frame.1, height, top.saturating_add(bottom)));
+            largest = largest.max(fitted * f64::from(p.scale) / 1000.0);
+        }
+        if largest >= 1.0 {
+            return (width, height);
+        }
+        // Floating-point noise must not add a pixel; a cast saturates.
+        let side = |v: u32| ((f64::from(v) * largest - 1e-6).ceil() as u32).clamp(1, v.max(1));
+        (side(width), side(height))
+    }
+
+    /// `picture` averaged down to `size`, its transparent edges kept clean.
+    fn shrunk(picture: Raster, (width, height): (u32, u32)) -> Result<Raster, String> {
+        if (width, height) == (picture.width(), picture.height()) {
+            return Ok(picture);
+        }
+        let size = ResizeSize::Exact { width, height, fit: Fit::Stretch, anchor: Point::default() };
+        let request = ImageRequest::Resize { options: Resize { size, resampling: Resampling::Area } };
+        match request.execute(ImageInputs::single(&picture), &mut CpuExecutor::serial(), ImageLimits::default()) {
+            Ok(ImageResult::Image(small)) => Ok(small),
+            Ok(_) => Err("a connected picture can't be made smaller".into()),
+            Err(error) => Err(format!("a connected picture can't be made smaller: {error}")),
+        }
+    }
+
     fn video_value(hash: Blake3, size: (u32, u32), duration_us: u64, sound: bool) -> Result<Value, String> {
         let mime = "video/webm".parse().map_err(|_| "video/webm isn't a media type".to_owned())?;
         let meta = MediaMeta {
@@ -300,8 +336,16 @@ pub(super) mod native {
             Ok(Arc::from(bytes))
         }
 
-        /// `value` staged in the video service as the port `input` says.
-        fn import(&self, service: &VideoService, input: Input, value: Option<&Value>, watch: Watch<'_>) -> Result<Source, String> {
+        /// `value` staged in the video service as the port `input` says; a picture no larger than
+        /// `shown` says its clips need, from the size it has.
+        fn import(
+            &self,
+            service: &VideoService,
+            input: Input,
+            value: Option<&Value>,
+            shown: impl Fn((u32, u32)) -> (u32, u32),
+            watch: Watch<'_>,
+        ) -> Result<Source, String> {
             Ok(match input {
                 Input::Clips => {
                     let bytes = self.video_bytes(value, false, "connect a video to the timeline's clips input first")?;
@@ -317,6 +361,8 @@ pub(super) mod native {
                             .replace("the input image", "a connected picture")
                             .replace("the image", "a connected picture")
                     })?;
+                    let size = shown((picture.width(), picture.height()));
+                    let picture = shrunk(picture, size)?;
                     let job = service.stage_still(Arc::from(picture.pixels()), picture.width(), picture.height()).map_err(|(error, _)| error);
                     if matches!(job, Err(VideoError::Invalid)) {
                         return Err("a connected picture is larger than 8192 pixels a side".to_owned());
@@ -398,7 +444,11 @@ pub(super) mod native {
                 let port = wires.get(*input).map(|w| w.input);
                 let (Some(slot), Some(port)) = (imported.get_mut(*input), port) else { return Err("a clip names an input that isn't connected".into()) };
                 if slot.is_none() {
-                    *slot = Some(self.import(&service, port, inputs.get(*input), watch)?);
+                    let shown = |size| {
+                        let clips = resolved.iter().filter(|(i, _)| i == input).map(|(_, clip)| placement(clip));
+                        staged_size(size, clips, (frame.width, frame.height))
+                    };
+                    *slot = Some(self.import(&service, port, inputs.get(*input), shown, watch)?);
                 }
             }
             let (mut main, mut layers) = (Vec::new(), Vec::new());

@@ -190,6 +190,10 @@ is not reported as a failure of the output. **Show details**, on the card and in
 lines the tool itself wrote (`run.jobs` gives them as `detail`): at most three, with file paths
 and addresses taken out. They are view state, gone when the queue drops the job.
 
+Pictures are staged no larger than the render shows them, so a slideshow of phone photos fits the
+service's memory: a 12-megapixel photo in a 1080p Timeline is scaled to the frame first. A picture
+that is zoomed in on keeps the pixels the zoom shows.
+
 ### Rendered output staging
 
 One run retains at most **1 GiB of rendered video and extracted sound**, including space
