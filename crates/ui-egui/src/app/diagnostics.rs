@@ -82,7 +82,7 @@ impl NodeCraftApp {
             .show(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(
-                        "Read this, then copy it into your bug report. NodeCraft doesn't send it. Keys, prompts, links and file paths are left out.",
+                        "Read this, then copy it into your bug report. NodeCraft doesn't send it. Keys, prompts, links and file paths are left out, but check for anything private.",
                     )
                     .color(t.text_muted),
                 );
