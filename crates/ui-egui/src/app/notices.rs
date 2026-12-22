@@ -84,6 +84,8 @@ pub(crate) enum Target {
     Command(&'static str),
     /// Shows this card.
     Card(nodecraft_types::CanvasId, nodecraft_types::NodeId),
+    /// Shows this custom shader card with its editor open.
+    Shader(nodecraft_types::CanvasId, nodecraft_types::NodeId),
     /// Opens API keys to add a key for this account.
     Keys(String),
     /// Opens where ComfyUI servers are set up.

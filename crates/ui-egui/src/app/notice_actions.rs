@@ -12,6 +12,12 @@ impl NodeCraftApp {
                 self.dispatch_live_palette_command(ctx, id);
             }
             Target::Card(canvas, node) => self.show_card(canvas, node),
+            Target::Shader(canvas, node) => {
+                self.show_card(canvas, node);
+                if self.canvas == canvas {
+                    self.open_shader_editor(node);
+                }
+            }
             Target::Keys(account) => self.keys.open_for(&account),
             Target::Comfy => self.open_comfy_setup(),
         }

@@ -386,3 +386,109 @@ fn the_shader_editor_lays_out_without_overlaps_at_both_sizes() {
         crate::app::panel_check::check_open_panels(&h, &format!("Custom shader at {size:?}"));
     }
 }
+
+fn draft(h: &Harness<'static, NodeCraftApp>) -> String {
+    h.state().shader_editor.as_ref().unwrap().draft.source.clone()
+}
+
+/// Clicks the custom shader window's own close button.
+fn close(h: &mut Harness<'static, NodeCraftApp>) {
+    h.get_by_role_and_label(Role::Button, "Close window").click();
+    h.run();
+    assert!(h.state().shader_editor.is_none(), "the editor closed");
+}
+
+/// Source that doesn't compile can't be applied, so closing the window used to be the end of it.
+#[test]
+fn an_unapplied_draft_survives_closing_the_editor_until_it_is_reverted() {
+    let (mut h, _) = opened();
+    let before = card_shader(&h);
+    type_into(&mut h, "WGSL source", "oops");
+    let typed = draft(&h);
+    close(&mut h);
+    let (mut h, _) = open((h, Runs::default()));
+    assert_eq!(draft(&h), typed);
+    assert!(h.query_by_label("Not applied yet").is_some());
+    assert!(apply_disabled(&h), "it is checked again");
+    assert_eq!(card_shader(&h), before);
+
+    press(&mut h, "Revert");
+    close(&mut h);
+    let (h, _) = open((h, Runs::default()));
+    assert_eq!(draft(&h), before.source, "Revert is what discards it");
+}
+
+#[test]
+fn an_unapplied_draft_survives_another_canvas_and_another_cards_editor() {
+    let (mut h, _) = opened();
+    let other = NodeId::from_bytes([97; 16]);
+    let sheet = CanvasId::from_bytes([98; 16]);
+    let session = &mut h.state_mut().session;
+    session.dispatch("node.create", &json!({"canvas": C, "id": other, "kind": nodecraft_nodes::shader::ID, "pos": {"x": 300, "y": 500}})).unwrap();
+    session.dispatch("sheet.create", &json!({"canvas": sheet, "title": "Other"})).unwrap();
+    h.run();
+    type_into(&mut h, "WGSL source", "oops");
+    let typed = draft(&h);
+    h.state_mut().open_shader_editor(other);
+    h.run();
+    assert!(!draft(&h).contains("oops"), "the other card's own shader");
+    h.state_mut().open_shader_editor(SHADER);
+    h.run();
+    assert_eq!(draft(&h), typed);
+    // Opening a sheet and coming back.
+    h.state_mut().open_canvas(sheet);
+    h.run();
+    h.state_mut().open_canvas(C);
+    h.run();
+    h.state_mut().open_shader_editor(SHADER);
+    h.run();
+    assert_eq!(draft(&h), typed);
+    // A deleted card's draft is back with the card.
+    h.state_mut().session.dispatch("node.remove", &json!({"canvas": C, "id": SHADER})).unwrap();
+    h.run();
+    assert!(h.state().shader_editor.is_none());
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.state_mut().open_shader_editor(SHADER);
+    h.run();
+    assert_eq!(draft(&h), typed);
+}
+
+/// The answer takes a while and the editor stays usable: what is typed meanwhile isn't the model's
+/// to replace.
+#[test]
+fn an_answer_doesnt_replace_what_was_typed_while_waiting_for_it() {
+    for use_it in [false, true] {
+        let (mut h, _) = opened();
+        let before = card_shader(&h);
+        let card = asked(&mut h, "Make it sepia");
+        type_into(&mut h, "WGSL source", "// mine\n");
+        let typed = draft(&h);
+        record(&mut h, card, 99, SEPIA);
+        assert_eq!(draft(&h), typed);
+        assert_eq!(card_shader(&h), before, "nor is it stored on the card");
+        assert!(h.query_by_label_contains("Your changes are kept").is_some());
+        if use_it {
+            press(&mut h, "Use the answer");
+            assert_eq!(card_shader(&h).params.first().map(|param| param.name.clone()).as_deref(), Some("tone"));
+            assert_eq!(draft(&h), card_shader(&h).source);
+        } else {
+            press(&mut h, "Keep mine");
+            assert_eq!((draft(&h), card_shader(&h)), (typed, before));
+        }
+        assert!(h.query_by_label_contains("Your changes are kept").is_none());
+    }
+}
+
+#[test]
+fn using_an_answer_from_the_menu_keeps_unapplied_changes_too() {
+    let (mut h, _) = opened();
+    let card = asked(&mut h, "Make it sepia");
+    record(&mut h, card, 100, SEPIA);
+    type_into(&mut h, "WGSL source", "// mine\n");
+    let typed = draft(&h);
+    h.state_mut().use_shader_answer(card, SHADER);
+    h.run();
+    assert_eq!(draft(&h), typed);
+    press(&mut h, "Use the answer");
+    assert_eq!(draft(&h), card_shader(&h).source);
+}

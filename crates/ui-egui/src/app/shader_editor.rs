@@ -5,16 +5,26 @@
 //! model can be asked to fix that too. A stored shader can be saved to the shader library as the
 //! next version of a name (`shader.save`, then `shader.update` records it on the card), and a card
 //! from the library can be moved to a newer version.
+//!
+//! What is typed is never dropped without being asked: closing the window, opening another card's
+//! shader or another canvas puts the unapplied draft aside, and opening the card's shader again
+//! brings it back. A model's answer doesn't replace a draft changed since it was asked for.
 use super::NodeCraftApp;
 use super::generate::RunKind;
+use super::notices::{NoticeKind, Target};
 use crate::ids;
 use crate::theme::Tokens;
 use nodecraft_engine::shader_assist_cmds::{MAX_ERROR_BYTES, MAX_REQUEST_BYTES, answer, parse_reply};
 use nodecraft_engine::shader_library::{MAX_NAME_CHARS, valid_name};
 use nodecraft_gpu::shader::{MAX_PARAMS, MAX_SOURCE, ShaderParam, ShaderSpec, validate};
 use nodecraft_nodes::shader::{Pin, StoredParam, StoredShader, pinned, stored};
-use nodecraft_types::{CanvasId, GenerationId, NodeId};
+use nodecraft_types::{CanvasId, GenerationId, NodeId, ProjectId};
 use serde_json::json;
+use std::collections::BTreeMap;
+
+/// Editors put aside with a draft their card doesn't have yet, by card. The project is part of the
+/// key so one project's drafts never show on another's cards.
+pub(super) type ShaderDrafts = BTreeMap<(ProjectId, CanvasId, NodeId), ShaderEditor>;
 
 /// The shader library's names and latest versions as listed, or why it couldn't be read; `None`
 /// where there is no shader library.
@@ -31,6 +41,11 @@ pub(super) struct ShaderEditor {
     pub(super) request: String,
     /// A request card waiting for its answer, and the answer it had when asked.
     pub(super) pending: Option<(NodeId, Option<GenerationId>)>,
+    /// The draft as it was when the pending request was made; `None` when its answer must not be
+    /// used on its own.
+    asked: Option<StoredShader>,
+    /// A request card whose answer came after the draft was changed: used only when chosen.
+    pub(super) offered: Option<NodeId>,
     /// Why a model's answer was refused, for a fix request to carry when the draft itself checks.
     pub(super) refusal: Option<String>,
     /// Why the last store or request failed.
@@ -47,8 +62,21 @@ pub(super) struct ShaderEditor {
 impl ShaderEditor {
     fn new(canvas: CanvasId, node: NodeId, shader: StoredShader, from: Option<&Pin>, library: ShaderListing) -> Self {
         let save_as = from.map(|pin| pin.name.clone()).unwrap_or_default();
-        let mut editor =
-            Self { canvas, node, draft: shader, check: None, request: String::new(), pending: None, refusal: None, error: None, save_as, library, saved: None };
+        let mut editor = Self {
+            canvas,
+            node,
+            draft: shader,
+            check: None,
+            request: String::new(),
+            pending: None,
+            asked: None,
+            offered: None,
+            refusal: None,
+            error: None,
+            save_as,
+            library,
+            saved: None,
+        };
         editor.recheck();
         editor
     }
@@ -96,10 +124,67 @@ enum Action {
     Save,
     /// Give the card the latest version of the library shader it came from.
     Update,
+    /// Use the answer that came after the draft was changed, or leave the draft as it is.
+    Answer(bool),
 }
 
 impl NodeCraftApp {
+    /// Opens the editor on `node`, with the draft put aside for it if there is one.
     pub(super) fn open_shader_editor(&mut self, node: NodeId) {
+        self.put_shader_aside();
+        let key = (self.session.document().id(), self.canvas, node);
+        let kept = self.shader_drafts.remove(&key);
+        self.open_stored_shader(node);
+        if let (Some(kept), Some(editor)) = (kept, self.shader_editor.as_mut().filter(|editor| editor.node == node)) {
+            // An answer that came meanwhile is offered, not used: the person had moved on.
+            let library = std::mem::take(&mut editor.library);
+            *editor = ShaderEditor { library, asked: None, ..kept };
+        }
+    }
+
+    /// Closes the editor, keeping what it has that its card doesn't.
+    pub(super) fn put_shader_aside(&mut self) {
+        let Some(editor) = self.shader_editor.take() else { return };
+        let on_card = self.card_shader(editor.canvas, editor.node);
+        if on_card.as_ref() != Some(&editor.draft) || !editor.request.trim().is_empty() || editor.offered.is_some() {
+            self.shader_drafts.insert((self.session.document().id(), editor.canvas, editor.node), editor);
+        }
+    }
+
+    fn card_shader(&self, canvas: CanvasId, node: NodeId) -> Option<StoredShader> {
+        self.session.document().canvases().get(&canvas)?.nodes().get(&node).and_then(|card| stored(card).ok())
+    }
+
+    /// A card in this project whose shader has changes that aren't applied, in the open editor or
+    /// put aside.
+    pub(super) fn unapplied_shader(&self) -> Option<(CanvasId, NodeId)> {
+        let project = self.session.document().id();
+        let kept = self.shader_drafts.iter().filter(|((of, ..), _)| *of == project).map(|(_, editor)| editor);
+        self.shader_editor
+            .iter()
+            .chain(kept)
+            .find(|editor| self.card_shader(editor.canvas, editor.node).is_some_and(|on_card| on_card != editor.draft))
+            .map(|editor| (editor.canvas, editor.node))
+    }
+
+    /// Whether another project may be opened over this one as far as shaders go; if not, says why.
+    pub(super) fn shaders_applied(&mut self) -> bool {
+        let Some((canvas, node)) = self.unapplied_shader() else { return true };
+        let text = "A custom shader has changes that aren't applied. Apply or revert them before opening a project.";
+        self.notice = self.notices.with_target(NoticeKind::Warning, text, "Show shader", Target::Shader(canvas, node));
+        false
+    }
+
+    /// After a save: says so when a shader's unapplied changes aren't in the file.
+    pub(super) fn say_unapplied_shader(&mut self) {
+        if let Some((canvas, node)) = self.unapplied_shader() {
+            let text = "Saved without the changes to a custom shader that aren't applied yet. They are still in its editor.";
+            self.notice = self.notices.with_target(NoticeKind::Warning, text, "Show shader", Target::Shader(canvas, node));
+        }
+    }
+
+    /// Opens the editor on the card's own shader.
+    fn open_stored_shader(&mut self, node: NodeId) {
         let Some(card) = self.session.document().canvases().get(&self.canvas).and_then(|c| c.nodes().get(&node)) else { return };
         let from = pinned(card);
         match stored(card) {
@@ -136,7 +221,7 @@ impl NodeCraftApp {
         let Some(editor) = &self.shader_editor else { return };
         let exists = self.session.document().canvases().get(&editor.canvas).is_some_and(|c| c.nodes().contains_key(&editor.node));
         if !exists || editor.canvas != self.canvas {
-            self.shader_editor = None;
+            self.put_shader_aside();
             return;
         }
         self.shader_answered();
@@ -284,23 +369,41 @@ impl NodeCraftApp {
                         action = Some(Action::Write { fix: true });
                     }
                 });
+                if editor.offered.is_some() {
+                    ui.label("The model's answer is ready, but you have changed the shader since. Your changes are kept.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Use the answer").on_hover_text("Replace the shader here with the model's; your changes are lost").clicked() {
+                            action = Some(Action::Answer(true));
+                        }
+                        if ui.button("Keep mine").on_hover_text("The answer stays on its text card").clicked() {
+                            action = Some(Action::Answer(false));
+                        }
+                    });
+                }
                 if waiting {
                     ui.label(egui::RichText::new("Waiting for the model's answer; run its card to get one.").color(t.text_muted));
                 }
             });
         if !open {
-            self.shader_editor = None;
+            self.put_shader_aside();
             return;
         }
         match action {
             Some(Action::Store) => self.store_shader(),
             Some(Action::Revert) => {
                 let node = editor.node;
-                self.open_shader_editor(node);
+                self.open_stored_shader(node);
             }
             Some(Action::Write { fix }) => self.write_shader(fix),
             Some(Action::Save) => self.save_shader(),
             Some(Action::Update) => self.update_shader(),
+            Some(Action::Answer(use_it)) => {
+                if let Some(card) = editor.offered.take()
+                    && use_it
+                {
+                    self.take_answer(card);
+                }
+            }
             None => {}
         }
     }
@@ -342,7 +445,7 @@ impl NodeCraftApp {
         let Some(editor) = &self.shader_editor else { return };
         let (canvas, node) = (editor.canvas, editor.node);
         match self.session.dispatch("shader.update", &json!({"canvas": canvas, "id": node})) {
-            Ok(_) => self.open_shader_editor(node),
+            Ok(_) => self.open_stored_shader(node),
             Err(error) => {
                 if let Some(editor) = &mut self.shader_editor {
                     editor.error = Some(error.message);
@@ -380,6 +483,8 @@ impl NodeCraftApp {
         match result {
             Ok(()) => {
                 editor.pending = Some((card, None));
+                editor.asked = Some(editor.draft.clone());
+                editor.offered = None;
                 editor.refusal = None;
                 editor.error = None;
             }
@@ -387,7 +492,8 @@ impl NodeCraftApp {
         }
     }
 
-    /// Once the pending request card has a new answer, stores it as the shader.
+    /// Once the pending request card has a new answer, stores it as the shader, or offers it if
+    /// the draft was changed since it was asked for.
     fn shader_answered(&mut self) {
         let Some(editor) = &self.shader_editor else { return };
         let Some((card, before)) = editor.pending else { return };
@@ -404,16 +510,25 @@ impl NodeCraftApp {
         }
         if let Some(editor) = &mut self.shader_editor {
             editor.pending = None;
+            if editor.asked.take().as_ref() != Some(&editor.draft) {
+                editor.offered = Some(card);
+                return;
+            }
         }
         self.take_answer(card);
     }
 
     /// Card menu → Use as shader: stores a request card's answer on the shader card it was
-    /// written for, and opens the editor there to show the result or why it was refused.
+    /// written for, and opens the editor there to show the result or why it was refused. Changes
+    /// there that aren't applied are kept, and the answer offered beside them.
     pub(super) fn use_shader_answer(&mut self, card: NodeId, target: NodeId) {
         self.open_shader_editor(target);
-        if self.shader_editor.as_ref().is_some_and(|editor| editor.node == target) {
+        let on_card = self.card_shader(self.canvas, target);
+        let Some(editor) = self.shader_editor.as_mut().filter(|editor| editor.node == target) else { return };
+        if on_card.as_ref() == Some(&editor.draft) {
             self.take_answer(card);
+        } else {
+            editor.offered = Some(card);
         }
     }
 

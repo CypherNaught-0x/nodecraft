@@ -287,6 +287,10 @@ impl NodeCraftApp {
             self.notice = self.notices.warning("Finish or discard the current field edits before saving or opening a project.");
             return false;
         }
+        // A save goes ahead without them, and says so: a shader may not compile yet.
+        if id == "file.open" && !self.shaders_applied() {
+            return false;
+        }
         if !self.commit_mesh_views(ctx, true) {
             return false;
         }
@@ -466,6 +470,8 @@ impl NodeCraftApp {
         }
         if let Some(path) = then_open {
             self.open_selected(path, false);
+        } else {
+            self.say_unapplied_shader();
         }
     }
     pub(super) fn file_save_completed(&mut self, ctx: &egui::Context, result: Result<serde_json::Value, Error>) {
@@ -800,7 +806,7 @@ impl NodeCraftApp {
         {
             if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
                 self.notice = self.notices.warning("Finish or discard the current field edits before opening a project.");
-            } else {
+            } else if self.shaders_applied() {
                 self.choose_open(path, Stamp::capture(self));
             }
         }

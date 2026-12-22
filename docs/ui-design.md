@@ -937,7 +937,8 @@ check and the hidden-draft reminder). A timed notice's clock waits while the poi
 or one of its buttons has focus. Every notice has a close button (AccessKit "Dismiss notice";
 Escape dismisses the focused one, and nothing else answers that Escape) and may carry one button, which runs a command by id as the
 palette would (a staleness check that lost its context offers **Check again**) or goes to where the
-problem is: the card that failed, API keys with the account filled in, or the ComfyUI panel. The same
+problem is: the card that failed, API keys with the account filled in, the ComfyUI panel, or a custom
+shader's editor. The same
 message again moves to the top instead of showing twice. Notices are view state.
 
 In code, `NodeCraftApp::notice` stays the latest message; `self.notice = self.notices.error(…)`
@@ -962,6 +963,15 @@ An error that belongs to one control (a card's parameter, the model picker's or 
 choice) is not a notice: it uses `feedback::inline_error`, the `Error` icon beside the message in
 `danger`. A failed run's status under its card and its row in the queue panel lead with the
 `Error` icon too.
+
+## Custom shader drafts
+
+What is typed in the shader editor stays until it is applied or reverted: closing the window, opening
+another card's shader or another canvas puts the draft aside for this session, and the card's editor
+brings it back. A model's answer that arrives after the draft was changed is offered (**Use the
+answer** or **Keep mine**) and never replaces it. Opening a project waits for **Apply** or **Revert**;
+a save goes ahead, since a shader may not compile yet, and says what isn't in the file
+([decision](decisions/2026-12-22-shader-drafts-are-kept.md)).
 
 ## Saving results
 

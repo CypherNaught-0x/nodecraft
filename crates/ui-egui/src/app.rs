@@ -602,6 +602,8 @@ pub struct NodeCraftApp {
     mask_editor: Option<mask_editor::MaskEditor>,
     layer_editor: Option<layer_editor::LayerEditor>,
     shader_editor: Option<shader_editor::ShaderEditor>,
+    /// Shaders edited but not applied, while their editor is closed.
+    shader_drafts: shader_editor::ShaderDrafts,
     presenter: Option<deck_presenter::Presenter>,
     deck_editor: Option<deck_editor::DeckEditor>,
     deck_thumbnails: deck_thumbnails::Cache,
@@ -1331,6 +1333,7 @@ impl NodeCraftApp {
             mask_editor: None,
             layer_editor: None,
             shader_editor: None,
+            shader_drafts: Default::default(),
             presenter: None,
             deck_editor: None,
             deck_thumbnails: Default::default(),

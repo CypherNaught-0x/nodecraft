@@ -1426,3 +1426,40 @@ fn a_refused_open_from_the_palette_is_not_remembered_as_recent() {
     choose_open(&mut h);
     assert_eq!(crate::palette::recent(&h.ctx), [crate::palette::Target::Command("file.open")]);
 }
+
+/// A shader that isn't applied isn't in the project: opening another one must not leave it behind
+/// unsaid, and a save says that it isn't in the file.
+#[test]
+fn unapplied_shader_changes_hold_back_opening_and_are_mentioned_after_saving() {
+    let dir = Scratch::new("shader-draft");
+    let target = saved(&dir, "target.ncraft", 61);
+    let source = dir.file("source.ncraft");
+    let mut app = dir.app("journal");
+    let shader = NodeId::from_bytes([62; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": app.canvas, "id": shader, "kind": nodecraft_nodes::shader::ID, "pos": {"x": 0, "y": 0}})).unwrap();
+    let calls = stub(&mut app, vec![Some(source.clone()), Some(target.clone())]);
+    let mut h = harness(app);
+    settle(&mut h);
+    h.state_mut().open_shader_editor(shader);
+    h.state_mut().shader_editor.as_mut().unwrap().draft.source.push_str("oops");
+    h.state_mut().put_shader_aside();
+    let ctx = h.ctx.clone();
+
+    assert!(h.state_mut().begin_file("file.save_as", &ctx), "a shader that doesn't compile yet mustn't hold back a save");
+    settle(&mut h);
+    assert!(source.is_file());
+    assert!(h.state().notice.as_deref().is_some_and(|n| n.contains("aren't applied yet")), "{:?}", h.state().notice);
+
+    assert!(!h.state_mut().begin_file("file.open", &ctx));
+    assert_eq!(calls.get(), 1, "no picker opened");
+    assert!(h.state().notice.as_deref().is_some_and(|n| n.contains("Apply or revert")), "{:?}", h.state().notice);
+    h.step();
+    h.query_all_by_label("Show shader").next().unwrap().click();
+    settle(&mut h);
+    assert!(h.state().shader_editor.as_ref().is_some_and(|editor| editor.node == shader && editor.draft.source.contains("oops")));
+    h.get_by_label("Revert").click();
+    settle(&mut h);
+    assert!(h.state_mut().begin_file("file.open", &ctx));
+    settle(&mut h);
+    assert_eq!(h.state().session.file_status().location, Some(nodecraft_format::StorageLocation::Path(target)));
+}
