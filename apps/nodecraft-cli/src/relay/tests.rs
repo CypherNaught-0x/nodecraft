@@ -496,15 +496,17 @@ fn a_write_that_would_wait_took_nothing() {
     let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let mut socket = Socket::new(listener.accept().unwrap().0);
     socket.tcp().set_read_timeout(Some(Duration::from_millis(100))).unwrap();
-    socket.tcp().set_write_timeout(Some(Duration::from_secs(60))).unwrap();
+    socket.tcp().set_write_timeout(Some(Duration::from_secs(5))).unwrap();
     socket.write_at_once(true);
     let sent = noise(7, 64 << 20);
-    let mut at = 0;
+    let (mut at, mut read) = (0, 0);
     let mut full = 0;
-    let started = Instant::now();
-    // Fills what lies between them, then drains some of it, a few times over.
+    // Fills what lies between them, then drains half of it, a few times over.
     while full < 5 {
-        match socket.write(&sent[at..(at + (64 << 10)).min(sent.len())]) {
+        let started = Instant::now();
+        let written = socket.write(&sent[at..(at + (64 << 10)).min(sent.len())]);
+        assert!(started.elapsed() < Duration::from_secs(4), "a write waited");
+        match written {
             Ok(n) => at += n,
             Err(error) => {
                 assert_eq!(error.kind(), ErrorKind::WouldBlock);
@@ -512,19 +514,16 @@ fn a_write_that_would_wait_took_nothing() {
                 let before = Instant::now();
                 assert!(matches!(socket.read(&mut [0; 8]).unwrap_err().kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut));
                 assert!(before.elapsed() > Duration::from_millis(50), "a read waits");
-                if full < 5 {
-                    let mut some = vec![0; 200 << 10];
-                    let from = (full - 1) * some.len();
-                    peer.read_exact(&mut some).unwrap();
-                    assert!(some == sent[from..from + some.len()]);
-                }
+                let mut some = vec![0; (at - read) / 2];
+                peer.read_exact(&mut some).unwrap();
+                assert!(some == sent[read..read + some.len()]);
+                read += some.len();
             }
         }
         assert!(at < sent.len(), "the peer took 64 MiB without reading");
     }
-    assert!(started.elapsed() < Duration::from_secs(50), "no write waited");
     drop(socket);
     let mut rest = Vec::new();
     peer.read_to_end(&mut rest).unwrap();
-    assert!(rest == sent[4 * (200 << 10)..at], "{} came of {at}", rest.len());
+    assert!(rest == sent[read..at], "{} came of {}", rest.len(), at - read);
 }
