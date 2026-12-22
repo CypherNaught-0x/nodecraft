@@ -99,7 +99,13 @@ impl NodeCraftApp {
             }
         };
         ui.label(egui::RichText::new(heading).color(if full { t.danger } else { t.text }));
-        let kept = if held.iter().all(|view| view.saved) {
+        let kept = if let [view] = held {
+            if view.saved {
+                "It is kept across restarts until you decide. Nothing here is sent or charged again."
+            } else {
+                "It is kept until NodeCraft quits. Nothing here is sent or charged again."
+            }
+        } else if held.iter().all(|view| view.saved) {
             "They are kept across restarts until you decide. Nothing here is sent or charged again."
         } else if held.iter().any(|view| view.saved) {
             "Those marked “until quit” are lost when NodeCraft quits; the rest are kept across restarts. Nothing here is sent or charged again."
