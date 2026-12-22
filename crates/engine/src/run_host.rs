@@ -1106,6 +1106,7 @@ impl RunHost {
         {
             let progress = active.run.stop_card(node, CANCELLED);
             active.stops.push(progress);
+            stop_sending(active);
         }
         Ok(())
     }
@@ -1131,19 +1132,16 @@ impl RunHost {
                 any = true;
             }
         }
-        // Its own jobs, sent or not, and those of the cards waiting on it with a request to send.
-        let live = self
-            .runs
-            .iter()
-            .flat_map(|active| active.jobs.live.values().map(move |view| (view, active.run.is_stopped(view.node) && has_a_request_to_send(active, view))));
-        let resumed = self.resumes.jobs.live.values().map(|view| (view, false));
-        let keys: Vec<JobKey> = live
-            .chain(resumed)
-            .filter(|(view, unsent)| view.canvas == canvas && !view.cancel_requested && (view.node == node || *unsent))
-            .map(|(view, _)| view.key)
-            .collect();
+        // Its own jobs, sent or not.
+        let live = self.runs.iter().flat_map(|active| active.jobs.live.values()).chain(self.resumes.jobs.live.values());
+        let own = live.filter(|view| (view.canvas, view.node) == (canvas, node) && !view.cancel_requested);
+        let keys: Vec<JobKey> = own.map(|view| view.key).collect();
         for key in keys {
             any |= self.cancel(key).is_ok();
+        }
+        // And those of the cards waiting on it, as far as they would still send something.
+        for active in self.runs.iter_mut().filter(|active| active.canvas == canvas) {
+            any |= stop_sending(active);
         }
         any | self.stop_parked(|entry| entry.canvas == canvas && entry.node == node)
     }
@@ -1628,6 +1626,20 @@ fn has_a_request_to_send(active: &Active, view: &JobView) -> bool {
     !view.sent || (!matches!(view.state, JobState::Running { .. }) && !active.runner.provider.has_handle(view.key.job))
 }
 
+/// Keeps the cards stopped in `active` from sending anything more. A job of theirs that would is
+/// stopped now. One whose request is out, or that its provider has, goes on; its runner sends no
+/// other for it. Returns whether it stopped one.
+fn stop_sending(active: &mut Active) -> bool {
+    let stopped = active.jobs.live.values().filter(|view| !view.cancel_requested && active.run.is_stopped(view.node));
+    let stopped: Vec<(JobId, bool)> = stopped.map(|view| (view.key.job, has_a_request_to_send(active, view))).collect();
+    let mut any = false;
+    for (job, unsent) in stopped {
+        active.runner.provider.withdraw(job);
+        any |= unsent && stop_job(active, job).is_some();
+    }
+    any
+}
+
 /// Marks the jobs `which` picks as stopped in what is saved of them, so a restart doesn't undo it.
 fn remember_stopped(active: &mut Active, which: impl Fn(JobId) -> bool) {
     for (_, entry) in lock(&active.templates).iter_mut().filter(|(job, _)| which(**job)) {
@@ -2007,11 +2019,6 @@ fn absorb(
             }
             Event::Retrying { job, next_attempt, error, .. } => {
                 active.jobs.retrying(job, next_attempt, &error);
-                // Its card was stopped behind another one while this attempt was out: that is the
-                // last one, unless the next only asks for what the provider has.
-                if active.jobs.live.get(&job).is_some_and(|view| active.run.is_stopped(view.node) && has_a_request_to_send(active, view)) {
-                    stop_job(active, job);
-                }
                 continue;
             }
             Event::Queued { .. } => continue,
@@ -2021,6 +2028,8 @@ fn absorb(
             advance(session, active, progress, notices, runtime, budget, held);
         }
     }
+    // A stopped card's attempt that failed was its last: there is no next one to wait for.
+    stop_sending(active);
     notices.append(&mut active.cut_short);
     active.jobs.absorb_reports(&mut reports);
     notices.extend(active.jobs.notes.drain(..).map(|(canvas, node, reason)| RunNotice::Partial { canvas, node, reason }));
