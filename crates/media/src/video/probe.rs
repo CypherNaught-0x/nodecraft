@@ -200,7 +200,6 @@ pub(super) fn parse(bytes: &[u8], policy: ColorPolicy) -> Result<VideoMetadata> 
         stream_start,
         timebase: tb,
         frames: text(s, "nb_read_frames").and_then(|v| v.parse().ok()),
-        audio_lead: audio.map_or(0, |(stream, _)| lead(streams, stream, stream_start)),
         audio,
     })
 }

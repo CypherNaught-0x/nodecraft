@@ -174,7 +174,10 @@ pub(super) fn waveform_args(demuxer: &'static str, m: &AudioMetadata, path: &Pat
     let mut args = common_args(demuxer);
     args.extend(process::args(&["-i"]));
     args.push(path.as_os_str().to_owned());
-    args.extend(output_args(m, &["-ac", "1"], &rate.to_string()));
+    // A pause in the sound is silence, at the waveform's own low rate: `aresample` holds what it
+    // makes in memory, and that rate keeps a whole sound within it.
+    let filled = format!("aresample={rate},aformat=channel_layouts=mono,aresample={rate}:async=1");
+    args.extend(output_args(m, &["-af", &filled, "-ac", "1"], &rate.to_string()));
     args
 }
 
@@ -184,9 +187,16 @@ pub(super) fn pcm_args(demuxer: &'static str, m: &AudioMetadata, path: &Path, st
     args.extend(process::args(&["-ss", &seek(m, start_us), "-i"]));
     args.push(path.as_os_str().to_owned());
     args.extend(process::args(&["-t", &seconds(length_us)]));
+    // A pause in the sound is silence, but no more than was asked for: whatever comes after the
+    // stretch is moved to its end, where it is cut off, so a long pause isn't made in memory.
+    let end = expected_samples(length_us, u64::from(PCM_RATE));
+    let filled = format!("aresample={PCM_RATE},asetpts=min(PTS\\,{end}),aresample={PCM_RATE}:async=1:first_pts=0");
     // FFmpeg's own upmix plays a mono sound 3 dB quieter on each side: copy it to both instead.
-    let channels: &[&str] = if m.channels == 1 { &["-af", "pan=stereo|c0=c0|c1=c0"] } else { &["-ac", "2"] };
-    args.extend(output_args(m, channels, &PCM_RATE.to_string()));
+    if m.channels == 1 {
+        args.extend(output_args(m, &["-af", &format!("{filled},pan=stereo|c0=c0|c1=c0")], &PCM_RATE.to_string()));
+    } else {
+        args.extend(output_args(m, &["-af", &filled, "-ac", "2"], &PCM_RATE.to_string()));
+    }
     args
 }
 

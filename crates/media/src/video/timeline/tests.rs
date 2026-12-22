@@ -14,7 +14,6 @@ fn meta(width: u32, height: u32, rotation: u16, audio: bool) -> VideoMetadata {
         timebase: (1, 1000),
         frames: None,
         audio: audio.then_some((1, "aac")),
-        audio_lead: 0,
     }
 }
 fn span(in_us: u64, out_us: u64) -> Span {
@@ -229,7 +228,7 @@ fn speed_shortens_the_output_and_tempo_stays_within_atempo_range() {
     assert_eq!(Span { speed: 3000, ..span(0, 1) }.length_us(), 1, "a played clip lasts at least a microsecond");
     let g = graph(FRAME, &[(Media::Video(&m), &s)], &[], &[]).unwrap();
     assert!(g.contains("[0:0]setpts=(PTS-STARTPTS)*1000/2000,colorspace"), "{g}");
-    assert!(g.contains("channel_layouts=stereo,atempo=2.000,apad=whole_dur=2.000000,atrim=duration=2.000000"), "{g}");
+    assert!(g.contains("channel_layouts=stereo,aresample=48000:async=1:first_pts=0,atempo=2.000,apad=whole_dur=2.000000,atrim=duration=2.000000"), "{g}");
     assert!(g.contains("trim=end_frame=60"), "{g}");
     assert_eq!(tempo(1000), "");
     assert_eq!(tempo(250), ",atempo=0.5,atempo=0.500");
@@ -239,28 +238,29 @@ fn speed_shortens_the_output_and_tempo_stays_within_atempo_range() {
 }
 
 #[test]
-fn a_sound_that_starts_after_its_picture_stays_there() {
-    let mut m = meta(1280, 720, 0, true);
-    let chain = |m: &VideoMetadata, in_us: u64, speed: u16| {
-        let g = graph(FRAME, &[(Media::Video(m), &Span { speed, ..span(in_us, 9_000_000) })], &[], &[]).unwrap();
+fn a_sound_keeps_its_place_against_its_picture() {
+    let m = meta(1280, 720, 0, true);
+    let chain = |in_us: u64, out_us: u64, speed: u16| {
+        let g = graph(FRAME, &[(Media::Video(&m), &Span { speed, ..span(in_us, out_us) })], &[], &[]).unwrap();
         let start = g.find("[0:1]").unwrap();
         g.get(start..g.find("volume=").unwrap()).unwrap().to_owned()
     };
     // The first timestamp isn't reset, so silence fills the time before the sound starts.
     assert_eq!(
-        chain(&m, 0, 1000),
-        "[0:1]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur=9.000000,atrim=duration=9.000000,asetpts=PTS-STARTPTS,"
+        chain(0, 9_000_000, 1000),
+        "[0:1]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,aresample=48000:async=1:first_pts=0,apad=whole_dur=9.000000,atrim=duration=9.000000,asetpts=PTS-STARTPTS,"
     );
-    m.audio_lead = 2_000_000;
-    assert!(
-        chain(&m, 1_000_000, 2000).starts_with("[0:1]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,atempo=2.000,apad")
-    );
-    // A long wait is made by a filter that doesn't hold it in memory; none is needed past it.
-    m.audio_lead = 300_000_000;
-    let g = chain(&m, 1_000_000, 1000);
-    assert!(g.starts_with("[0:1]asetpts=PTS-STARTPTS,aresample=48000:async=1,") && g.contains("stereo,adelay=delays=299000:all=1,apad="), "{g}");
-    m.audio_lead = -300_000_000;
-    assert!(chain(&m, 0, 1000).contains("first_pts=0"));
+    assert!(chain(1_000_000, 61_000_000, 2000).contains("stereo,aresample=48000:async=1:first_pts=0,atempo=2.000,apad"));
+    // What is made in one go is held in memory, so a longer sound is filled a minute at a time.
+    let long = chain(1_000_000, 62_000_000, 2000);
+    assert!(long.contains(",asplit=2[g0_0][g0_1];[g0_0]atrim=start_pts=0:end_pts=2880000,asetpts=PTS-0,aresample=48000:async=1:first_pts=0,"), "{long}");
+    assert!(long.contains(";[g0_1]atrim=start_pts=2880000:end_pts=5760000,asetpts=PTS-2880000,"), "{long}");
+    assert!(long.contains("[h0_1];[h0_0][h0_1]concat=n=2:v=0:a=1,atempo=2.000,apad=whole_dur=30.500000"), "{long}");
+    // The most sound a render can read keeps its script within bounds.
+    let hour = span(0, 3_600_000_000);
+    let layers = vec![(Media::Video(&m), &hour, 0); MAX_CLIPS - 1];
+    let g = graph(FRAME, &[(Media::Video(&m), &hour)], &layers, &[]).unwrap();
+    assert!(g.matches("asplit=60").count() == MAX_CLIPS && g.len() < 512 * 1024, "{}", g.len());
 }
 
 #[test]

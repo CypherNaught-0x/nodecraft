@@ -194,9 +194,6 @@ pub struct VideoMetadata {
     pub(crate) frames: Option<u64>,
     /// First decodable audio stream: its index and FFmpeg decoder name.
     pub(crate) audio: Option<(u32, &'static str)>,
-    /// How long after the picture that audio stream starts, in microseconds: negative when it
-    /// starts before, and 0 without audio.
-    pub(crate) audio_lead: i64,
 }
 impl VideoMetadata {
     pub fn has_audio(&self) -> bool {

@@ -790,21 +790,39 @@ fn tempo(speed: u16) -> String {
 fn thousandths(v: u32) -> String {
     format!("{}.{:03}", v / 1000, v % 1000)
 }
-/// The longest silence `aresample` is asked to make before a sound: it holds it all in memory,
-/// so a longer one would pass FFmpeg's allocation limit.
-const MAX_FILLED_LEAD_US: u64 = 60_000_000;
-/// Reads input `k`'s sound from `stream` at 48 kHz stereo, keeping it where it was against the
-/// picture: a sound that starts `late_us` into the clip, or stops for a while, gets silence there.
-fn aligned(k: usize, stream: u32, late_us: u64) -> String {
-    let stereo = "aformat=sample_fmts=fltp:channel_layouts=stereo";
-    if late_us > MAX_FILLED_LEAD_US {
-        return format!("[{k}:{stream}]asetpts=PTS-STARTPTS,aresample=48000:async=1,{stereo},adelay=delays={}:all=1", late_us / 1000);
+/// Seconds of a clip's sound whose silences are filled in one go. `aresample` holds the silence it
+/// makes in memory, and drops the rest of the sound when that passes FFmpeg's allocation limit, so
+/// a longer sound is filled a piece at a time. A piece of silence takes 23 MB.
+const PIECE_SECONDS: u64 = 60;
+/// Reads `media_us` of input `k`'s sound from `stream` at 48 kHz stereo, keeping it where it was
+/// against the picture: where it starts late, or stops for a while, there is silence.
+fn aligned(g: &mut String, k: usize, stream: u32, media_us: u64) -> Result<()> {
+    const FILLED: &str = "aresample=48000:async=1:first_pts=0";
+    write!(g, "[{k}:{stream}]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo").map_err(|_| VideoError::Limit)?;
+    let pieces = media_us.div_ceil(PIECE_SECONDS * 1_000_000);
+    if pieces <= 1 {
+        return write!(g, ",{FILLED}").map_err(|_| VideoError::Limit);
     }
-    format!("[{k}:{stream}]aresample=48000:async=1:first_pts=0,{stereo}")
-}
-/// How far into the clip its sound starts, from how far into the video it does.
-fn late_us(m: &VideoMetadata, span: &Span) -> u64 {
-    u64::try_from(m.audio_lead).unwrap_or(0).saturating_sub(span.in_us)
+    // The sound is cut by its timestamps, so they first follow its samples exactly, as `aresample`
+    // reads them: only a step of 0.1 s or more is a pause, the rest is a container's rounding.
+    // Without that, each cut could click.
+    write!(g, ",asetpts='st(0,if(gt(N,0)*lt(abs(PTS-ld(1)),4800),ld(1),PTS));st(1,ld(0)+NB_SAMPLES);ld(0)',asplit={pieces}").map_err(|_| VideoError::Limit)?;
+    let label = |g: &mut String, name: char| (0..pieces).try_for_each(|i| write!(g, "[{name}{k}_{i}]")).map_err(|_| VideoError::Limit);
+    label(g, 'g')?;
+    let samples = PIECE_SECONDS * 48_000;
+    for i in 0..pieces {
+        let from = i.saturating_mul(samples);
+        // `apad` leaves a piece with no sound at all without timestamps, so they are counted anew.
+        write!(
+            g,
+            ";[g{k}_{i}]atrim=start_pts={from}:end_pts={to},asetpts=PTS-{from},{FILLED},apad=whole_len={samples},asetpts=N,atrim=end_pts={samples}[h{k}_{i}]",
+            to = from.saturating_add(samples)
+        )
+        .map_err(|_| VideoError::Limit)?;
+    }
+    g.push(';');
+    label(g, 'h')?;
+    write!(g, "concat=n={pieces}:v=0:a=1").map_err(|_| VideoError::Limit)
 }
 /// Makes a sound last exactly `us`, with silence after it or its end cut off. The silence is
 /// bounded in itself: `apad` without an end now and then outran the `atrim` after it, and FFmpeg
@@ -813,27 +831,12 @@ fn lasting(us: u64) -> String {
     let t = seconds(us);
     format!("apad=whole_dur={t},atrim=duration={t}")
 }
-/// Whether [`graph`] delays the sound of a clip with `adelay` rather than filling its lead.
-pub(super) fn is_delayed(m: &VideoMetadata, span: &Span) -> bool {
-    late_us(m, span) > MAX_FILLED_LEAD_US
-}
 /// Input `k`'s sound from `stream`, resampled, at its speed, cut to the clip's frames and faded, unlabelled.
-fn sound(g: &mut String, k: usize, media: Media<'_>, stream: u32, span: &Span, frame: Frame) -> Result<()> {
+fn sound(g: &mut String, k: usize, stream: u32, span: &Span, frame: Frame) -> Result<()> {
     let shown = shown_us(span.length_us(), frame.fps);
-    let late = match media {
-        Media::Video(m) => late_us(m, span),
-        Media::Audio(_) | Media::Still { .. } => 0,
-    };
-    write!(
-        g,
-        "{}{},{},asetpts=PTS-STARTPTS,volume={}.{:03}",
-        aligned(k, stream, late),
-        tempo(span.speed),
-        lasting(shown),
-        span.volume / 1000,
-        span.volume % 1000
-    )
-    .map_err(|_| VideoError::Limit)?;
+    aligned(g, k, stream, span.media_us())?;
+    write!(g, "{},{},asetpts=PTS-STARTPTS,volume={}.{:03}", tempo(span.speed), lasting(shown), span.volume / 1000, span.volume % 1000)
+        .map_err(|_| VideoError::Limit)?;
     if span.fade_in_us > 0 {
         write!(g, ",afade=t=in:st=0:d={}", seconds(span.fade_in_us)).map_err(|_| VideoError::Limit)?;
     }
@@ -864,7 +867,7 @@ pub(super) fn graph(frame: Frame, parts: &[(Media<'_>, &Span)], layers: &[(Media
         let (v, a) = if single { (main_v.to_owned(), main_a.to_owned()) } else { (format!("v{k}"), format!("a{k}")) };
         picture(&mut g, k, *media, span, frame, None, &v)?;
         match audible(*media, span) {
-            Some(stream) => sound(&mut g, k, *media, stream, span, frame)?,
+            Some(stream) => sound(&mut g, k, stream, span, frame)?,
             None => write!(
                 g,
                 "anullsrc=r=48000:cl=stereo,atrim=duration={},aformat=sample_fmts=fltp:channel_layouts=stereo",
@@ -922,7 +925,7 @@ pub(super) fn graph(frame: Frame, parts: &[(Media<'_>, &Span)], layers: &[(Media
                 base += 1;
             }
             if let Some(stream) = audible(*media, span) {
-                sound(&mut g, k, *media, stream, span, frame)?;
+                sound(&mut g, k, stream, span, frame)?;
                 let delay = u128::from(*at).saturating_mul(u128::from(frame.fps.1)).saturating_mul(48_000) / u128::from(frame.fps.0).max(1);
                 if delay > 0 {
                     write!(g, ",adelay=delays={delay}S:all=1").map_err(|_| VideoError::Limit)?;

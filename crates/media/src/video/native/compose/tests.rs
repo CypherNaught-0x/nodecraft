@@ -118,7 +118,6 @@ fn sources(ctx: &mut Context) -> (VideoAsset, AudioAsset, StillAsset) {
             timebase: (1, 1000),
             frames: None,
             audio: Some((1, "aac")),
-            audio_lead: 0,
         }),
         hash: ContentHash([0; 32]),
         mov: true,

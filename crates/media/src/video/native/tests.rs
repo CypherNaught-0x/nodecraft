@@ -1168,9 +1168,9 @@ fn actual_sound_that_starts_late_stays_late_in_a_render_and_on_a_card() {
     let service = service();
     let clip = late_sound();
     let video = finished(&mut service.import(Arc::clone(&clip), ColorPolicy::default()).ok().unwrap()).unwrap();
-    assert!(video.metadata.audio_lead.abs_diff(2_000_000) < 50_000, "{}", video.metadata.audio_lead);
     // What a card plays, and what a render of the clip from 0.5 s at normal speed holds.
     let card = finished(&mut service.import_soundtrack(clip).ok().unwrap()).unwrap();
+    assert!(card.metadata.lead.abs_diff(2_000_000) < 50_000, "{}", card.metadata.lead);
     assert!(card.metadata.duration_us.abs_diff(4_000_000) < 80_000, "{}", card.metadata.duration_us);
     let heard = finished(&mut service.pcm(&card, 0, 4_000_000).unwrap()).unwrap();
     assert!(loudest(heard.samples(), 96_000.0, 0.0, 1.9) < 100, "silent until the sound starts");
@@ -1187,6 +1187,52 @@ fn actual_sound_that_starts_late_stays_late_in_a_render_and_on_a_card() {
         assert!(loudest(heard.samples(), 96_000.0, 0.0, tone - 0.1) < 100, "from {in_us} at {speed}: silent before {tone} s");
         assert!(loudest(heard.samples(), 96_000.0, tone + 0.1, tone + 0.8) > 1000, "from {in_us} at {speed}: heard after {tone} s");
     }
+}
+/// 400 seconds of picture with a stereo tone until 5 s and from 380 s, and nothing recorded between.
+fn paused_sound() -> Arc<[u8]> {
+    let tone = "color=gray:s=64x48:r=2:d=400[v];aevalsrc=0.3*sin(880*PI*t)|0.3*sin(1320*PI*t):s=44100:d=400,aselect='lt(t,5)+gte(t,380)'[a]";
+    let mut args = vec!["-filter_complex", tone, "-map", "[v]", "-map", "[a]"];
+    args.extend(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"]);
+    made(&args)
+}
+#[test]
+#[ignore = "explicit installed tools only"]
+fn actual_sound_after_a_long_pause_is_heard_where_it_was() {
+    let service = service();
+    let clip = paused_sound();
+    let video = finished(&mut service.import(Arc::clone(&clip), ColorPolicy::default()).ok().unwrap()).unwrap();
+    let level = |sound: &AudioAsset, second: u64| {
+        let heard = finished(&mut service.pcm(sound, second * 1_000_000, 1_000_000).unwrap()).unwrap();
+        assert!(heard.frames().abs_diff(48_000) <= 48, "{second} s: {} frames", heard.frames());
+        loudest(heard.samples(), 96_000.0, 0.1, 0.9)
+    };
+    // The card: a pause isn't the end of the sound, and what comes after it isn't early.
+    let card = finished(&mut service.import_soundtrack(clip).ok().unwrap()).unwrap();
+    for (second, tone) in [(3, true), (7, false), (200, false), (378, false), (382, true)] {
+        assert_eq!(level(&card, second) > 5000, tone, "the card at {second} s");
+    }
+    let over = finished(&mut service.pcm(&card, 378_000_000, 4_000_000).unwrap()).unwrap();
+    assert!(loudest(over.samples(), 96_000.0, 0.0, 1.9) < 100 && loudest(over.samples(), 96_000.0, 2.1, 3.9) > 5000, "across the pause's end");
+    let wave = finished(&mut service.waveform(&card, 80).unwrap()).unwrap();
+    // The tone's last whole frame runs a little into the second slice, which is why it isn't looked at.
+    assert!(wave.peaks.iter().enumerate().all(|(i, p)| i == 1 || (*p > 40) == (i == 0 || i >= 76)), "{:?}", wave.peaks);
+    // A render of all of it, of the part from inside the pause, and of a part with no sound at all.
+    for (in_s, out_s, tones) in [(0, 400, [4, 382].as_slice()), (10, 400, &[372]), (100, 170, &[]), (100, 104, &[])] {
+        let part = ComposeClip::new(video.clone(), in_s * 1_000_000, out_s * 1_000_000).unwrap();
+        let spec = ComposeSpec::new(64, 48, (2, 1), [0, 0, 0], vec![part]).unwrap().with_quality(Quality::Draft);
+        let render = finished(&mut service.compose(spec).unwrap()).unwrap();
+        let sound = finished(&mut service.import_soundtrack(all_bytes(&service, &render)).ok().unwrap()).unwrap();
+        let length = out_s - in_s;
+        assert!(sound.metadata.duration_us.abs_diff(length * 1_000_000) < 600_000, "from {in_s} s: {}", sound.metadata.duration_us);
+        for second in tones {
+            assert!(level(&sound, *second) > 5000, "from {in_s} s: heard at {second} s");
+        }
+        for second in [6, 62, 130, 200, 330, 368].into_iter().filter(|s| s + 2 < length) {
+            assert!(level(&sound, second) < 100, "from {in_s} s: silent at {second} s");
+        }
+    }
+    drop((video, card));
+    assert!(service.begin_shutdown().wait_blocking(Duration::from_secs(10)).is_ok());
 }
 #[test]
 #[ignore = "explicit installed tools only"]

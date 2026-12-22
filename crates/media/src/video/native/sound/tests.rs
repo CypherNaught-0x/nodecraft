@@ -111,17 +111,19 @@ fn arguments_map_the_stream_and_seek_from_where_it_starts() {
     assert_eq!(after(&args, "-map"), "0:1");
     assert_eq!(after(&args, "-ac"), "2");
     assert_eq!(after(&args, "-ar"), "48000");
+    assert_eq!(after(&args, "-af"), "aresample=48000,asetpts=min(PTS\\,96000),aresample=48000:async=1:first_pts=0", "a pause is silent to the end asked for");
     assert_eq!(after(&args, "-f"), "flac", "the demuxer is named before the input");
     assert_eq!(args.last().map(String::as_str), Some("pipe:1"));
     assert!(args.iter().position(|a| a == "-ss") < args.iter().position(|a| a == "-i"), "the input seeks");
     let early = text(&pcm_args("wav", &metadata(0, 1_000_000), path, 0, 1));
     assert_eq!(after(&early, "-ss"), "0.000000", "a stream before the file's start seeks from 0");
     let mono = text(&pcm_args("wav", &AudioMetadata { channels: 1, ..metadata(0, 0) }, path, 0, 1));
-    assert_eq!(after(&mono, "-af"), "pan=stereo|c0=c0|c1=c0", "a mono sound plays at full level on both sides");
+    assert!(after(&mono, "-af").ends_with(",pan=stereo|c0=c0|c1=c0"), "a mono sound plays at full level on both sides");
     assert!(!mono.iter().any(|a| a == "-ac"));
     let wave = text(&waveform_args("mp3", &metadata(0, 0), path, 4000));
     assert_eq!(after(&wave, "-ac"), "1");
     assert_eq!(after(&wave, "-ar"), "4000");
+    assert_eq!(after(&wave, "-af"), "aresample=4000,aformat=channel_layouts=mono,aresample=4000:async=1", "silence before the sound is added apart");
     assert!(!wave.iter().any(|a| a == "-ss"));
 }
 
