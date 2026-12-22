@@ -534,9 +534,10 @@ impl ModelPicker {
                     let text = egui::WidgetText::from(FILTER).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
                     let spacing = ui.spacing();
                     let filter = (spacing.icon_width + spacing.icon_spacing + text.size().x + spacing.item_spacing.x).ceil();
-                    let size = egui::vec2((ui.available_width() - filter).max(0.0), spacing.interact_size.y);
-                    let edit = egui::TextEdit::singleline(&mut self.query).hint_text("Search models or providers…").char_limit(QUERY_CHARS);
-                    let search = ui.field(|ui| ui.add_sized(size, edit));
+                    let width = (ui.available_width() - filter).max(0.0);
+                    let edit =
+                        egui::TextEdit::singleline(&mut self.query).hint_text("Search models or providers…").char_limit(QUERY_CHARS).desired_width(width);
+                    let search = ui.add_field(edit);
                     (search, ui.check(&mut self.selectable_only, FILTER).changed())
                 })
                 .inner;

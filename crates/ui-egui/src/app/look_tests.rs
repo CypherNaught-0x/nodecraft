@@ -3,6 +3,7 @@
 //! What they must show is checked by the other tests; these only draw.
 use super::super::tests::bulk71_app;
 use super::super::topbar_tests::reveal;
+use super::super::ui_scale::tests as ui_scale_tests;
 use super::*;
 use egui_kittest::{Harness, kittest::Queryable};
 
@@ -88,4 +89,61 @@ fn pictures_of_the_canvas() {
         h.state_mut().open_palette_in_middle(viewport);
         h.run_steps(20);
     });
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_questions_and_the_picker() {
+    let open_picker = |h: &mut Shell| {
+        let viewport = h.state().viewport;
+        let ctx = h.ctx.clone();
+        let zoom = h.state().view.zoom;
+        let (x, y) = (viewport.width() / zoom / 2.0 - 60.0, viewport.height() / zoom / 2.0 - 60.0);
+        h.state_mut().dispatch_navigation(&ctx, "canvas.pan_to", &serde_json::json!({"x": x, "y": y})).unwrap();
+        h.run_steps(20);
+        h.get_by_label("Change model…").click();
+        h.run_steps(20);
+    };
+    let review = |h: &mut Shell| {
+        open_picker(h);
+        h.event(egui::Event::Text("openai-images.flare".into()));
+        h.run_steps(8);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(20);
+    };
+    for_both("model-picker", WINDOW, ui_scale_tests::app, open_picker);
+    for_both("question", WINDOW, ui_scale_tests::app, review);
+    for (percent, at) in [(130, "130"), (200, "200")] {
+        let size = |h: &mut Shell| {
+            h.state_mut().session.dispatch("view.ui_scale.set", &serde_json::json!({"percent": percent})).unwrap();
+            h.run_steps(8);
+        };
+        for_both(&format!("question-{at}"), Vec2::new(1280.0, 720.0), ui_scale_tests::app, |h| {
+            size(h);
+            review(h);
+        });
+        for_both(&format!("file-{at}"), Vec2::new(1280.0, 720.0), plain, |h| {
+            size(h);
+            press(h, "File");
+        });
+    }
+    for_both("appearance", WINDOW, plain, |h| {
+        press(h, "File");
+        h.get_by_label("Appearance").click();
+        h.run_steps(20);
+    });
+    for_both("search", WINDOW, plain, |h| {
+        h.get_all_by_label_contains("Search").next().unwrap().click();
+        h.run_steps(8);
+    });
+    for_both(
+        "sheet",
+        WINDOW,
+        || super::super::sheet_tests::batch::full_sheet(3),
+        |h| {
+            press(h, "Sheets");
+            press(h, "Foxes (sheet)");
+            h.run_steps(20);
+        },
+    );
 }

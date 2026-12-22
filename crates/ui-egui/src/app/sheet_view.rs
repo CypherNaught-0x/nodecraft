@@ -2,7 +2,7 @@
 //! the "Sheets" panel switches between the project's canvases and makes new sheets. Every edit
 //! dispatches a `sheet.*` or node command; running rows quotes them first like Generate does.
 use super::*;
-use crate::stock::StockChoice as _;
+use crate::stock::{Field as _, StockChoice as _};
 use nodecraft_types::GenerationId;
 use serde_json::Value as Json;
 
@@ -750,6 +750,7 @@ impl NodeCraftApp {
             ui.add_sized([widths.index, height], egui::Label::new(egui::RichText::new(format!("{}", index.saturating_add(1))).color(t.text_muted)));
             let mut text = self.sheet.drafts.get(&row.id).cloned().unwrap_or_else(|| row.prompt.clone());
             let edit = egui::TextEdit::multiline(&mut text).id(egui::Id::new(("sheet_prompt", row.id))).desired_rows(1).hint_text("Prompt");
+            let edit = edit.fitted(ui);
             let field = ui.field(|ui| ui.add_sized([widths.prompt, height], edit));
             if field.has_focus() {
                 self.sheet.drafts.insert(row.id, text);

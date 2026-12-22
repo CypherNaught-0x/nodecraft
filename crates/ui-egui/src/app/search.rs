@@ -1,6 +1,7 @@
 //! Scoped live search host and its exact editor/input ownership.
 use super::*;
 use crate::search::{Direction, MAX_QUERY_BYTES};
+use crate::stock::Field as _;
 use nodecraft_engine::search_cmds::SearchContext;
 use serde_json::Value as Json;
 /// The end of the note a framed result leaves when the view is clamped at minimum zoom.
@@ -285,6 +286,7 @@ impl NodeCraftApp {
                     .id(id)
                     .char_limit(MAX_QUERY_BYTES.saturating_add(1))
                     .hint_text("Title, prompt, stored model or tag");
+                let edit = edit.fitted(ui);
                 let response = ui.field(|ui| ui.put(input, edit)).labelled_by(label.id);
                 if self.search_focus_pending && ui.is_visible() {
                     response.request_focus();

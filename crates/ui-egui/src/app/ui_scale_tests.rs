@@ -12,7 +12,7 @@ const A: NodeId = NodeId::from_bytes([7; 16]);
 const WINDOW: Vec2 = Vec2::new(1280.0, 720.0);
 
 /// One image card whose model can be changed, so the Review model change question can open.
-fn app() -> NodeCraftApp {
+pub(in crate::app) fn app() -> NodeCraftApp {
     let mut project = Project::new(ProjectId::from_bytes([107; 16]), "Interface size").unwrap();
     Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
     let mut session = Session::new(project).unwrap();
