@@ -272,6 +272,76 @@ fn a_3d_cards_picker_fills_its_window_with_the_models_it_can_use() {
     }
 }
 
+/// The highlighted model's row is drawn, inside the picker and below its toggle.
+#[track_caller]
+fn assert_highlight_in_view(h: &Harness<'static, NodeCraftApp>, what: &str) {
+    let Step::Picking(picker) = &h.state().model_choice.as_ref().unwrap().step else { panic!("{what}: not picking") };
+    let Some(Outcome::Chosen(id)) = picker.carried().highlighted else { panic!("{what}: no model is highlighted") };
+    let catalog = nodecraft_catalog::Catalog::builtin().unwrap();
+    let label = &catalog.get(&id).unwrap().label;
+    let window = h.get_by_role_and_label(egui::accesskit::Role::Window, "Choose a model");
+    let list = window.rect().with_min_y(window.get_by_label("Selectable only").rect().bottom());
+    let row = window.query_by_label(label).unwrap_or_else(|| panic!("{what}: {label} isn't drawn")).rect();
+    assert!(list.contains_rect(row), "{what}: {label} at {row:?} isn't in {list:?}");
+}
+
+/// egui keeps the list's scroll position while the picker is closed; a new picker highlights its
+/// first model, which must be in view because Enter takes it.
+#[test]
+fn reopening_a_scrolled_picker_shows_the_row_enter_would_take() {
+    let mut h = harness();
+    h.get_by_label("Change model…").click();
+    h.run();
+    assert_highlight_in_view(&h, "opened");
+    let Step::Picking(picker) = &h.state().model_choice.as_ref().unwrap().step else { panic!() };
+    let first = picker.carried().highlighted;
+    for _ in 0..40 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run();
+    }
+    assert_highlight_in_view(&h, "after 40 arrow downs");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    h.get_by_label("Change model…").click();
+    h.run();
+    let Step::Picking(picker) = &h.state().model_choice.as_ref().unwrap().step else { panic!() };
+    assert_eq!(picker.carried().highlighted, first);
+    assert_highlight_in_view(&h, "reopened");
+}
+
+/// Smaller than the desktop app's smallest window, as an enlarged interface makes it (640 × 400 at
+/// 150 % and 200 %): the picker stays in the panel area with its search, toggle and list, and
+/// settles. With no room for the list at all it still settles.
+#[test]
+fn the_picker_fits_and_settles_in_a_strongly_scaled_window() {
+    for (size, has_list) in [((500.0, 320.0), true), ((427.0, 267.0), true), ((320.0, 200.0), true), ((320.0, 110.0), false)] {
+        let mut h = Harness::builder().with_size(Vec2::from(size)).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app());
+        h.run();
+        open_small(&mut h);
+        let what = format!("Choose a model at {size:?}");
+        if has_list {
+            crate::app::panel_check::check_open_panels(&h, &what);
+            assert_highlight_in_view(&h, &what);
+        }
+        // `run` fails if the picker keeps repainting.
+        h.key_press(egui::Key::ArrowDown);
+        h.run();
+        if has_list {
+            assert_highlight_in_view(&h, &what);
+            let window = h.get_by_role_and_label(egui::accesskit::Role::Window, "Choose a model");
+            let search = window.get_by_role(egui::accesskit::Role::TextInput).rect();
+            assert!(window.rect().contains_rect(search), "{what}: the search at {search:?}");
+            let toggle = window.get_by_label("Selectable only").rect();
+            assert!(window.rect().contains_rect(toggle) && search.right() <= toggle.left(), "{what}: {search:?} then {toggle:?}");
+            assert!(window.rect().bottom() - toggle.bottom() > theme::DARK.card_padding + theme::DARK.body_size, "{what}: a line of the list shows");
+            assert!(h.state().floating_bounds().area.expand(1.0).contains_rect(window.rect()), "{what}: {:?}", window.rect());
+        }
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(h.state().model_choice.is_none());
+    }
+}
+
 /// The desktop app's smallest window (#1115), where every dialog must stay on the screen.
 fn small() -> Harness<'static, NodeCraftApp> {
     let mut h = Harness::builder().with_size(Vec2::new(640.0, 400.0)).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app());

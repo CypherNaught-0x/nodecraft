@@ -114,6 +114,52 @@ fn selectable_only_covers_the_server_entries_and_workflows() {
     assert_eq!(picker.hidden, 0);
 }
 
+/// With every catalog ComfyUI card hidden, by the filter or by a search, the server's section
+/// still sits where that provider would, before the providers after it.
+#[test]
+fn the_section_keeps_its_place_without_the_catalogs_comfyui_cards() {
+    let catalog = catalog();
+    let blocked = |m: &ModelDescriptor| if m.provider == "comfyui" { Err("It takes no prompt from this card.".into()) } else { Ok(()) };
+    let mut picker = ModelPicker::for_targets(&catalog, blocked).unwrap().with_server(section(), &catalog);
+    let section = ["server", "missing", "group", "entry", "workflows", "workflow"];
+    let expected: Vec<&str> = ["provider", "model"].into_iter().chain(section).chain(["provider", "model"]).collect();
+    assert_eq!(kinds(&picker), expected, "a, the server's models, then z");
+    // Zeta and Juggernaut match; Alpha and the local card don't.
+    picker.set_query("e").unwrap();
+    picker.refilter(&catalog);
+    assert_eq!(kinds(&picker)[..2], ["server", "missing"]);
+    assert_eq!(kinds(&picker)[kinds(&picker).len() - 2..], ["provider", "model"]);
+}
+
+/// A rebuild keeps the choice Enter would make, whichever kind it is, while it can be chosen.
+#[test]
+fn a_rebuilt_picker_takes_over_the_highlight() {
+    let catalog = catalog();
+    let workflow = Outcome::Workflow { canvas: CanvasId::from_bytes([1; 16]), id: NodeId::from_bytes([2; 16]) };
+    let server = Outcome::ServerModel { group: "checkpoints".into(), name: "juggernaut.safetensors".into() };
+    let choices = [Outcome::Chosen("a.alpha".into()), Outcome::Chosen("comfyui.local".into()), server, workflow, Outcome::Chosen("z.zeta".into())];
+    for (downs, choice) in choices.into_iter().enumerate() {
+        let mut old = picker(&catalog);
+        for _ in 0..downs {
+            old.move_highlight(true);
+        }
+        let mut new = picker(&catalog);
+        new.restore(old.carried(), &catalog);
+        assert_eq!(new.carried().highlighted.as_ref(), Some(&choice));
+        assert_eq!(new.reveal, new.highlighted_row());
+
+        // Gone from the rebuilt list, or no longer available: the first choice, as when opening.
+        let gone = |m: &ModelDescriptor| if Outcome::Chosen(m.id.clone()) == choice { Err("Not for this card.".into()) } else { Ok(()) };
+        let mut section = section();
+        section.groups[0].entries[0].unavailable = Some("Not for this card.".into());
+        section.workflows.clear();
+        let mut new = ModelPicker::for_targets(&catalog, gone).unwrap().with_server(section, &catalog);
+        new.restore(old.carried(), &catalog);
+        let first = if downs == 0 { "comfyui.local" } else { "a.alpha" };
+        assert_eq!(new.carried().highlighted, Some(Outcome::Chosen(first.into())));
+    }
+}
+
 #[test]
 fn search_narrows_the_server_rows_too() {
     let catalog = catalog();

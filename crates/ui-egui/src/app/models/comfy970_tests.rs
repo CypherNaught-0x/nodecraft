@@ -166,12 +166,19 @@ fn selectable_only_survives_a_refresh_and_a_review() {
     picker(&h).get_by_label("Selectable only").click();
     h.run();
     picker(&h).get_by_label("LoRAs");
+    h.key_press(egui::Key::ArrowDown);
+    h.run();
+    let Step::Picking(open) = &h.state().model_choice.as_ref().unwrap().step else { panic!("picking") };
+    let highlighted = open.carried().highlighted;
+    let juggernaut = Outcome::ServerModel { group: "checkpoints".into(), name: "juggernaut_xl_v9.safetensors".into() };
+    assert_eq!(highlighted, Some(juggernaut), "the second checkpoint");
     read(&mut h.state_mut().session, 2, OBJECT_INFO);
     h.run();
     let choice = h.state().model_choice.as_ref().unwrap();
     assert_eq!(choice.server_read.0, Some(2), "rebuilt from the new read");
     let Step::Picking(rebuilt) = &choice.step else { panic!("still picking") };
     assert_eq!((rebuilt.query(), rebuilt.selectable_only()), ("safetensors", false));
+    assert_eq!(rebuilt.carried().highlighted, highlighted, "Enter still takes what was highlighted");
     picker(&h).get_by_label("LoRAs");
 
     picker(&h).get_by_label("juggernaut_xl_v9.safetensors").click();

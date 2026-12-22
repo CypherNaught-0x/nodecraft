@@ -204,6 +204,14 @@ fn copy(text: &str) -> Result<String, Error> {
     Ok(result)
 }
 
+/// What a rebuilt picker takes over from the one it replaces.
+pub struct Carried {
+    pub query: String,
+    pub selectable_only: bool,
+    /// The choice Enter would have made.
+    pub highlighted: Option<Outcome>,
+}
+
 impl ModelPicker {
     /// Evaluate compatibility once, when opening. `additional` supplies the engine's actual
     /// role/mode/port checks after the catalog's coarse modality-count filter succeeds.
@@ -295,6 +303,33 @@ impl ModelPicker {
         }
     }
 
+    /// What to hand to [`Self::restore`] on the picker that replaces this one.
+    pub fn carried(&self) -> Carried {
+        let highlighted = self.highlighted_row().and_then(|at| self.rows.get(at).copied()).and_then(|row| match row {
+            Row::Model(index) => self.choices.get(index).map(|choice| Outcome::Chosen(choice.id.clone())),
+            _ => self.server_outcome(row),
+        });
+        Carried { query: self.query.clone(), selectable_only: self.selectable_only, highlighted }
+    }
+
+    /// Takes over another picker's search, toggle and highlight; a choice that is gone or can no
+    /// longer be made leaves the first one highlighted.
+    pub fn restore(&mut self, carried: Carried, catalog: &Catalog) {
+        self.query = carried.query;
+        self.selectable_only = carried.selectable_only;
+        self.refilter(catalog);
+        let Some(choice) = carried.highlighted else { return };
+        let same = |row: &Row| match (*row, &choice) {
+            (Row::Model(index), Outcome::Chosen(id)) => self.choices.get(index).is_some_and(|model| model.unavailable.is_none() && model.id == *id),
+            (Row::ServerModel(..) | Row::Workflow(_), choice) => self.server_outcome(*row).as_ref() == Some(choice),
+            _ => false,
+        };
+        if let Some(at) = self.rows.iter().position(same) {
+            self.highlight(at);
+            self.reveal = Some(at);
+        }
+    }
+
     /// Retained ID/reason payload lengths only; excludes vector shells/capacity, the borrowed
     /// catalog, bounded query/filter scratch, egui storage and allocator/process overhead.
     pub fn retained_text_bytes(&self) -> usize {
@@ -312,7 +347,9 @@ impl ModelPicker {
     fn refilter(&mut self, catalog: &Catalog) {
         self.rebuild_rows(catalog);
         self.heights.reset(self.rows.len());
-        self.reveal = None;
+        // Enter takes the highlighted row, so a new list opens on it: the window keeps the scroll
+        // position it was left at.
+        self.reveal = self.highlighted_row();
     }
 
     fn rebuild_rows(&mut self, catalog: &Catalog) {
@@ -374,14 +411,17 @@ impl ModelPicker {
             section.push(Row::Workflows);
             section.extend(workflows.into_iter().map(Row::Workflow));
         }
-        // The server's own models sit right after the catalog's ComfyUI cards, as one group.
-        let comfy = |row: &Row| match row {
-            Row::Model(index) => {
-                self.choices.get(*index).and_then(|choice| catalog.get(&choice.id)).is_some_and(|m| m.provider == nodecraft_nodes::comfy_workflow::PROVIDER)
-            }
+        // The server's own models sit right after the catalog's ComfyUI cards, or where those would
+        // be: providers are in order, so that is before the first one past ComfyUI.
+        let later = |row: &Row| match row {
+            Row::Provider(index) => self
+                .choices
+                .get(*index)
+                .and_then(|choice| catalog.get(&choice.id))
+                .is_some_and(|model| model.provider.as_str() > nodecraft_nodes::comfy_workflow::PROVIDER),
             _ => false,
         };
-        let at = self.rows.iter().rposition(comfy).map_or(self.rows.len(), |last| last.saturating_add(1));
+        let at = self.rows.iter().position(later).unwrap_or(self.rows.len());
         let tail = self.rows.split_off(at.min(self.rows.len()));
         self.rows.extend(section);
         self.rows.extend(tail);
@@ -431,14 +471,21 @@ impl ModelPicker {
         } else {
             (0..current.unwrap_or(self.rows.len())).rev().find(enabled)
         };
-        match next.and_then(|index| self.rows.get(index).copied().map(|row| (index, row))) {
-            Some((_, Row::Model(choice))) => {
-                self.highlighted = Some(choice);
+        if let Some(index) = next {
+            self.highlight(index);
+        }
+    }
+
+    /// Highlights the choice at `at` in `rows`.
+    fn highlight(&mut self, at: usize) {
+        match self.rows.get(at) {
+            Some(Row::Model(choice)) => {
+                self.highlighted = Some(*choice);
                 self.server_highlight = None;
             }
-            Some((index, _)) => {
+            Some(_) => {
                 self.highlighted = None;
-                self.server_highlight = Some(index);
+                self.server_highlight = Some(at);
             }
             None => {}
         }
@@ -472,23 +519,36 @@ impl ModelPicker {
         let panel = crate::floating::panel(ctx, "Choose a model", id, crate::floating::Home::CenterTop, t);
         panel.open(&mut open).default_width(t.dialog_width).default_height(t.model_picker_height).show(ctx, |ui| {
             // The choice's own error: inline, with the error icon (#1110).
+            // It stays above the list, scrolling by itself where the window has little room.
             if let Some(error) = error {
-                crate::feedback::inline_error(ui, t, error);
+                let room = ui.available_height() / 3.0;
+                egui::ScrollArea::vertical().id_salt("choice_error").max_height(room).min_scrolled_height(0.0).show(ui, |ui| {
+                    crate::feedback::inline_error(ui, t, error);
+                });
             }
-            let search = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search models or providers…").char_limit(QUERY_CHARS));
+            // One line for the search and its filter, so a small window keeps room for the list.
+            let (search, toggled) = ui
+                .horizontal(|ui| {
+                    const FILTER: &str = "Selectable only";
+                    let text = egui::WidgetText::from(FILTER).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+                    let spacing = ui.spacing();
+                    let filter = (spacing.icon_width + spacing.icon_spacing + text.size().x + spacing.item_spacing.x).ceil();
+                    let size = egui::vec2((ui.available_width() - filter).max(0.0), spacing.interact_size.y);
+                    let edit = egui::TextEdit::singleline(&mut self.query).hint_text("Search models or providers…").char_limit(QUERY_CHARS);
+                    let search = ui.add_sized(size, edit);
+                    (search, ui.checkbox(&mut self.selectable_only, FILTER).changed())
+                })
+                .inner;
             if self.focus {
                 search.request_focus();
                 self.focus = false;
             }
-            let toggled = ui.checkbox(&mut self.selectable_only, "Selectable only").changed();
             if toggled {
                 // Typing goes on in the search after a click on the filter.
                 search.request_focus();
             }
             if toggled || self.filtered_query != self.query {
                 self.refilter(catalog);
-                // Enter takes the highlighted row, so it is in view after the list changes too.
-                self.reveal = self.highlighted_row();
             }
             if up {
                 self.move_highlight(false);
@@ -499,16 +559,22 @@ impl ModelPicker {
             if up || down {
                 self.reveal = self.highlighted_row();
             }
-            ui.label(egui::RichText::new("Model rates only. Run quotes and budgets are checked separately.").color(t.text_muted));
-            ui.label(egui::RichText::new(SELECTION_TIER_HELP).color(t.text_muted));
-            if !self.rows.iter().any(|row| row.is_choice()) {
-                ui.label("No matching models");
-            }
-            if let Some(note) = hidden_note(self.hidden) {
-                ui.label(egui::RichText::new(note).color(t.text_muted));
-            }
-            // Rows are as tall as their content, and the list takes the rest of the window.
-            egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height()).show(ui, |ui| {
+            // The rest of the window scrolls: the notes with the list, so that a small window still
+            // has room for it below the search. Rows are as tall as their content.
+            let list = egui::ScrollArea::vertical().id_salt("models").auto_shrink([false, false]);
+            list.max_height(ui.available_height()).min_scrolled_height(0.0).show(ui, |ui| {
+                if !ui.clip_rect().is_positive() {
+                    // No room for any row: asking to scroll to one would never end.
+                    self.reveal = None;
+                }
+                ui.label(egui::RichText::new("Model rates only. Run quotes and budgets are checked separately.").color(t.text_muted));
+                ui.label(egui::RichText::new(SELECTION_TIER_HELP).color(t.text_muted));
+                if !self.rows.iter().any(|row| row.is_choice()) {
+                    ui.label("No matching models");
+                }
+                if let Some(note) = hidden_note(self.hidden) {
+                    ui.label(egui::RichText::new(note).color(t.text_muted));
+                }
                 self.heights.at_width(ui.available_width());
                 let mut next = 0usize;
                 for group in self.rows.chunk_by(|_, row| !row.heads_group()) {
@@ -549,7 +615,9 @@ impl ModelPicker {
                                 rect
                             };
                             if self.reveal == Some(at) {
-                                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                                // A row taller than the list shows its top, where its name is.
+                                let align = if rect.height() < view.height() { egui::Align::Center } else { egui::Align::Min };
+                                ui.scroll_to_rect(rect, Some(align));
                                 // Asked again until the row itself is drawn: its place was an estimate.
                                 if skipped.is_none() {
                                     self.reveal = None;

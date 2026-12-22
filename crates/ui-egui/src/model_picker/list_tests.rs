@@ -91,7 +91,7 @@ fn drawn(h: &Harness<'static, View>, text: &str) -> usize {
 #[track_caller]
 fn assert_highlight_in_view(h: &Harness<'static, View>, label: &str) {
     let row = h.get_by_label(label).rect();
-    let list = window(h).with_min_y(h.get_by_label_contains("Selection tier is").rect().bottom());
+    let list = window(h).with_min_y(h.get_by_label("Selectable only").rect().bottom());
     assert!(list.contains_rect(row), "{label} at {row:?} isn't in the list {list:?}");
 }
 /// Every filled rectangle painted in the groups' colour.
@@ -272,6 +272,22 @@ fn a_server_list_of_thousands_lays_out_only_the_rows_in_view() {
     h.run();
     assert_eq!(h.state().picker.rows.iter().filter(|row| matches!(row, Row::ServerModel(..))).count(), 5_000);
     assert!((1..few).contains(&drawn(&h, ".safetensors")));
+}
+
+/// The host shows the error above the list, where a long one scrolls rather than pushing the
+/// list off a small window.
+#[test]
+fn a_long_choice_error_leaves_room_for_the_list() {
+    let (catalog, picker) = picker(20);
+    let error = "The complete model preview could not be read. Nothing was changed. ".repeat(12);
+    let size = egui::vec2(500.0, 320.0);
+    let show = move |ui: &mut egui::Ui, state: &mut View| state.outcome = state.picker.show_with(ui.ctx(), &state.catalog, Some(&error), &T);
+    let mut h = Harness::builder().with_size(size).with_max_steps(200).build_ui_state(show, View { catalog, picker, outcome: Outcome::Open });
+    h.run();
+    assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(window(&h)), "{:?}", window(&h));
+    h.key_press(egui::Key::ArrowDown);
+    h.run();
+    assert_highlight_in_view(&h, "a model 001");
 }
 
 #[test]
