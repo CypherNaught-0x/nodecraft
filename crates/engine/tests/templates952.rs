@@ -275,6 +275,28 @@ fn templates952_add_is_atomic_undoable_rejects_repeats_and_preserves_unsaved_wor
     assert!(session.dispatch("template.add", &json!({"id":"../private"})).is_err());
     assert_eq!(session.document(), &before);
 }
+/// Every listed title is words, never a node kind's id, and the added canvas carries the same one.
+#[test]
+fn templates952_titles_are_for_people_in_the_list_and_on_the_canvas() {
+    let mut session = Session::new(Project::new(ProjectId::from_bytes([3; 16]), "titles").unwrap()).unwrap();
+    let listed = session.dispatch("template.list", &json!({})).unwrap();
+    let kinds: BTreeSet<String> = session.kinds().descriptors().map(|kind| kind.id.clone()).collect();
+    let mut titles = BTreeSet::new();
+    for entry in listed["templates"].as_array().unwrap() {
+        let title = entry["title"].as_str().unwrap();
+        assert!(!kinds.contains(title) && title.starts_with(char::is_uppercase), "{title:?} is not a title");
+        assert!(titles.insert(title.to_owned()), "{title:?} names two templates");
+    }
+    for id in ["action-mesh-photo", "action-mesh-views", "action-mesh-turntable"] {
+        let entry = listed["templates"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap();
+        // Pinning the version and digest from the list still selects it.
+        let added = session.dispatch("template.add", &json!({"id": id, "version": entry["version"], "blake3": entry["blake3"]})).unwrap();
+        let canvas: CanvasId = serde_json::from_value(added["canvas"].clone()).unwrap();
+        assert_eq!(session.document().canvases()[&canvas].title(), entry["title"].as_str().unwrap());
+    }
+    session.dispatch("edit.undo", &json!({})).unwrap();
+    assert_eq!(session.document().canvases().len(), 2, "adding and naming a template is one undo step");
+}
 #[test]
 fn templates952_pdf_creation_and_storyboard_export_generate_valid_complete_documents() {
     for id in ["generate-document", "storyboard"] {
