@@ -199,6 +199,10 @@ struct Rooms {
     /// said: looked up here, so nobody waits for the disk to be told what isn't there.
     kept: BTreeSet<RoomKey>,
     kept_links: BTreeMap<[u8; 32], RoomKey>,
+    /// The rooms being read back from the store, once for each peer that waits for one. The store
+    /// doesn't let go of them, nor does one that is in memory already leave it: what was read
+    /// would then be older than what the store has.
+    reading: Vec<RoomKey>,
     /// Said that a room named another's share link.
     said_taken: bool,
     /// Wakes the saver, when there is a store.
@@ -516,8 +520,8 @@ impl Drop for Counted {
 }
 
 /// Serves plain `ws://` on `listen`, and `wss://` on the second address with the certificate when
-/// `tls` is given: both reach the same rooms, so desktop peers (plain) and browsers on HTTPS
-/// pages (secure) share them.
+/// `tls` is given: both reach the same rooms, so peers on the local network (plain) and those
+/// further away or on HTTPS pages (secure) share them.
 pub fn start(listen: SocketAddr, keeping: Option<Keeping>, tls: Option<(Tls, SocketAddr)>, limits: Limits) -> Result<Relay, Error> {
     let store = match keeping {
         Some(keeping) => Some(Store::open(&keeping.dir, keeping.keep, keeping.max_bytes, now()).map_err(|message| Error::new(ErrorKind::Internal, message))?),
@@ -648,24 +652,26 @@ fn enter(socket: &mut WebSocket<Watched>, Newcomer { peer, from }: Newcomer, que
     // A kept room comes back from the store before the peer goes in. It is read without the
     // rooms held, so a large room doesn't keep everyone else waiting.
     if let Some(store) = store {
-        let wanted = lock(rooms).to_bring_back(room.as_ref(), link.as_ref());
+        // A link's holder opens the owner's room, not one of their own.
+        let from = from.filter(|_| link.is_none());
+        let wanted = lock(rooms).start_reading(room.as_ref(), link.as_ref(), from);
+        let wanted = match wanted {
+            Ok(wanted) => wanted,
+            Err(why) => return refuse_for_now(socket, why),
+        };
         if let Some(key) = wanted {
-            // A link's holder opens the owner's room, not one of their own.
-            let from = from.filter(|_| link.is_none());
-            if let Err(why) = lock(rooms).may_open(from) {
-                return refuse_for_now(socket, why);
-            }
-            let mut held = lock(store);
-            if held.has(&key) {
-                let restored = held.load(&key);
-                let assets = held.assets_of(&key);
-                drop(held);
-                // Past the relay's limits, the peer waits.
-                if let Some(restored) = restored
-                    && !lock(rooms).bring_back(key, restored, assets, from)
-                {
-                    return refuse_for_now(socket, FULL);
-                }
+            let read = {
+                let mut held = lock(store);
+                held.load(&key).map(|restored| (restored, held.assets_of(&key)))
+            };
+            let mut rooms = lock(rooms);
+            rooms.stop_reading(&key);
+            // Past the relay's limits, the peer waits.
+            if let Some((restored, assets)) = read
+                && !rooms.bring_back(key, restored, assets, from)
+            {
+                drop(rooms);
+                return refuse_for_now(socket, FULL);
             }
         }
     }
@@ -859,10 +865,8 @@ fn serve(mut line: Line, peer: Peer, rooms: &Mutex<Rooms>) {
 /// taken under the rooms' lock, which costs no more than there are of them, and written without
 /// it.
 fn saver(rooms: &Mutex<Rooms>, store: &Mutex<Store>, woken: &Receiver<()>) {
+    let mut saver = Saver::default();
     let mut expired = Instant::now();
-    // The rooms the store couldn't keep, and when it last tried.
-    let mut failed: BTreeMap<RoomKey, Instant> = BTreeMap::new();
-    let mut said = false;
     loop {
         match woken.recv_timeout(SAVE_EVERY) {
             Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -880,9 +884,24 @@ fn saver(rooms: &Mutex<Rooms>, store: &Mutex<Store>, woken: &Receiver<()>) {
             };
             lock(rooms).stored(index);
         }
+        saver.pass(rooms, store);
+    }
+}
+
+#[derive(Default)]
+struct Saver {
+    /// The rooms the store couldn't keep, and when it last tried.
+    failed: BTreeMap<RoomKey, Instant>,
+    /// Said that it couldn't, since a save last succeeded.
+    said: bool,
+}
+
+impl Saver {
+    /// Writes each room that changed once.
+    fn pass(&mut self, rooms: &Mutex<Rooms>, store: &Mutex<Store>) {
         let changed = {
             let mut held = lock(rooms);
-            failed.retain(|key, at| {
+            self.failed.retain(|key, at| {
                 let waits = at.elapsed() < TRY_AGAIN_AFTER;
                 if !waits {
                     held.saved.remove(key);
@@ -892,7 +911,7 @@ fn saver(rooms: &Mutex<Rooms>, store: &Mutex<Store>, woken: &Receiver<()>) {
             held.unsaved()
         };
         for key in changed {
-            if failed.contains_key(&key) && lock(rooms).peopled(&key) {
+            if self.failed.contains_key(&key) && lock(rooms).peopled(&key) {
                 let Some((at, links)) = lock(rooms).links_now(&key) else { continue };
                 let index = {
                     let mut store = lock(store);
@@ -910,17 +929,18 @@ fn saver(rooms: &Mutex<Rooms>, store: &Mutex<Store>, woken: &Receiver<()>) {
             let mut held_store = lock(store);
             let assets = match held_store.save(key, snapshot, &busy) {
                 Ok(()) => {
-                    said = false;
+                    self.said = false;
+                    self.failed.remove(&key);
                     None
                 }
                 Err(not_kept) => {
                     // Said once until a save succeeds again, without naming the room.
-                    if !said {
+                    if !self.said {
                         let why = if not_kept == store::NotKept::Full { "the store is full" } else { "it can't write its store folder" };
                         let _ = writeln!(std::io::stderr(), "The relay couldn't keep the latest of a room: {why}.");
                     }
-                    said = true;
-                    failed.insert(key, Instant::now());
+                    self.said = true;
+                    self.failed.insert(key, Instant::now());
                     // What the store had of the room stays, but never with a link taken back since.
                     held_store.keep_links(&key, &links, used);
                     Some(held_store.assets_of(&key))
@@ -944,7 +964,7 @@ fn saver(rooms: &Mutex<Rooms>, store: &Mutex<Store>, woken: &Receiver<()>) {
             }
             held.stored(index);
             let unchanged = held.changed.get(&key).copied().unwrap_or(0) == at;
-            if unchanged && held.rooms.get(&key).is_some_and(Room::is_empty) {
+            if unchanged && held.rooms.get(&key).is_some_and(Room::is_empty) && !held.reading.contains(&key) {
                 held.forget(key);
             }
             drop(held);
@@ -963,17 +983,18 @@ impl Rooms {
     }
 
     /// The links of a room the store can't keep now, and which change they are as of. What it
-    /// took in meanwhile needn't be held for later: it is to be written whole.
+    /// took in meanwhile isn't held for later: from here on only the whole document has it.
     fn links_now(&mut self, key: &RoomKey) -> Option<(u64, store::Links)> {
         let at = self.changed.get(key).copied()?;
         let room = self.rooms.get_mut(key)?;
         let _ = room.take_log();
+        self.rewrite.insert(*key);
         Some((at, room.links().map(|(hash, grant)| (*hash, grant.clone())).collect()))
     }
 
-    /// The rooms someone is in.
+    /// The rooms someone is in, or is about to be.
     fn busy(&self) -> BTreeSet<RoomKey> {
-        self.peers.values().map(|inbox| inbox.room).collect()
+        self.peers.values().map(|inbox| inbox.room).chain(self.reading.iter().copied()).collect()
     }
 
     /// Takes note of what the store keeps now. A room it let go to make space is written whole
@@ -1000,7 +1021,7 @@ impl Rooms {
             match self.changed.get(key) {
                 // A damaged room is kept as it was last written.
                 Some(at) if self.saved.get(key) != Some(at) && !room.is_damaged() => unsaved.push(*key),
-                _ if room.is_empty() => gone.push(*key),
+                _ if room.is_empty() && !self.reading.contains(key) => gone.push(*key),
                 _ => {}
             }
         }
@@ -1094,9 +1115,25 @@ impl Rooms {
         (self.kept.contains(&key) && !self.rooms.contains_key(&key)).then_some(key)
     }
 
+    /// The room a hello asks for ([`Self::to_bring_back`]), now being read from the store until
+    /// [`Self::stop_reading`]; why not now, if no more rooms may be open.
+    fn start_reading(&mut self, room: Option<&RoomKey>, link: Option<&[u8; 32]>, from: Option<IpAddr>) -> Result<Option<RoomKey>, &'static str> {
+        let Some(key) = self.to_bring_back(room, link) else { return Ok(None) };
+        self.may_open(from)?;
+        self.reading.push(key);
+        Ok(Some(key))
+    }
+
+    fn stop_reading(&mut self, key: &RoomKey) {
+        if let Some(at) = self.reading.iter().position(|reading| reading == key) {
+            self.reading.swap_remove(at);
+        }
+    }
+
     /// Puts a room read back from the store into memory, as the store has it, if there is room
     /// for it: no more rooms than [`MAX_ROOMS`] and no more bytes than [`MAX_RELAY_BYTES`].
-    /// Whether it is in memory now.
+    /// Whether it is in memory now. One the store let go since it was read is all here is of it,
+    /// so it is written whole again.
     fn bring_back(&mut self, key: RoomKey, restored: Room, assets: BTreeSet<[u8; 32]>, from: Option<IpAddr>) -> bool {
         if self.rooms.contains_key(&key) {
             return true;
@@ -1106,8 +1143,12 @@ impl Rooms {
         }
         self.open(key, restored, from);
         self.changed.insert(key, 0);
-        self.saved.insert(key, 0);
-        self.stored_assets.insert(key, assets);
+        if self.kept.contains(&key) {
+            self.saved.insert(key, 0);
+            self.stored_assets.insert(key, assets);
+        } else {
+            self.rewrite.insert(key);
+        }
         true
     }
 

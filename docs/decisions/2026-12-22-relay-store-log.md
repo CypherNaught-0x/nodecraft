@@ -12,9 +12,12 @@ was encoded whole while all other rooms waited, and rewritten whole.
   back and ends it. The new document replaces the old one before the log goes, and an update merged
   twice changes nothing.
 - **The whole document is written only when it must be:** after a save failed, or when more changed
-  between two saves than a room may hold. That still takes the lock. A room the store can't keep is
-  tried again after 60 s or once it is empty, not at each change; its links are still written at
-  once.
+  between two saves than a room may hold, or for a room the store let go while someone was coming
+  back into it. That still takes the lock. A room the store can't keep is tried again after 60 s or
+  once it is empty, not at each change; its links are still written at once. Once a save succeeds,
+  the next go by parts again.
+- **A room being read back is in use:** the store doesn't let go of it, and one in memory stays
+  there until whoever read it is in, so nobody gets an older one than the store has.
 - **The rooms' lock isn't split.** With whole documents gone from the normal path, what is done
   under it is short; one lock per room would touch every limit counted across rooms.
 - **Going back to an older relay loses the log.** It reads `room` alone. Stop the new one, and
