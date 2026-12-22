@@ -14,5 +14,11 @@
 - **Today comes from the session.** `Calendar` is a session resource (the system clock when none is
   installed), so tests and hosts can set the day. A test that uses a model with an announced end
   installs `Calendar::fixed`; otherwise it starts failing on that day.
+- **The bundled starters need a new version before 2027-01-14.** Eight of them (batch-cross,
+  batch-zip, csv-batch, document-prompt, folder, generate-text, prompt-helper, prompt-list) use
+  `openai.gpt-4.1-mini`. Their source here now uses `openai.gpt-6-luna`, but published archives are
+  immutable: the templates repository has to publish version 2 of each and this repository has to
+  move its pin. Until then an added starter shows the card's notice and its model change. A test
+  lists the eight, and fails if another starter joins them or once they are replaced.
 - **Dates known today:** `openai-audio.mini-tts` 2027-01-06, `openai.gpt-4.1-mini` 2027-01-14,
   `google-gemini-images.2.5-flash` 2027-03-15.
