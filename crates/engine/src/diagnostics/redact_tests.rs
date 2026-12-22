@@ -227,6 +227,41 @@ fn an_account_name_with_a_space_goes_too() {
 }
 
 #[test]
+fn an_account_name_that_looks_random_or_is_cut_by_another_rule_goes_whole() {
+    for name in ["john.smith1985", "john-smith1985", "john_smith1985", "j.smith-1985ab_x", "maria.1985-12-22a", "jsmith1985"] {
+        let rules = Redactor::new(None, Some(&Path::new("/Users").join(name)));
+        for (text, want) in [
+            ("no access for NAME here", "no access for <user> here"),
+            ("no access for NAME.", "no access for <user>."),
+            ("owner=NAME, NAME-macbook", "owner=<user>, <user>-macbook"),
+            ("home_NAME_2", "home_<user>_2"),
+            ("write to NAME@example.com", "write to <email>"),
+            ("can't open NAME/Client.ncraft", "can't open <path>"),
+        ] {
+            assert_eq!(rules.redact(&text.replace("NAME", name)).as_str(), want, "{name}: {text:?}");
+            assert_eq!(rules.redact(&text.replace("NAME", &name.to_uppercase())).as_str(), want, "{name}: {text:?}");
+        }
+    }
+    let spaced = Redactor::new(None, Some(Path::new("/Users/Maria Kowalski1985")));
+    for (text, want) in [
+        ("no access for Maria Kowalski1985 here", "no access for <user> here"),
+        ("can't open Maria Kowalski1985/Client.ncraft", "can't open <path>"),
+        ("write to Maria Kowalski1985@example.com", "write to <email>"),
+    ] {
+        assert_eq!(spaced.redact(text).as_str(), want, "{text:?}");
+    }
+}
+
+#[test]
+fn an_account_name_inside_a_key_doesn_t_save_the_rest_of_the_key() {
+    let rules = Redactor::new(None, Some(Path::new("/Users/maria")));
+    for key in ["sk-maria-1234", "ab12cd3-maria-ef45ab6", "maria/ab12cd3+ef45ab6"] {
+        assert_eq!(rules.redact(&format!("refused {key} today")).as_str(), "refused <hidden> today", "{key}");
+    }
+    assert_eq!(rules.redact("a \u{E000} b").as_str(), "a  b", "nothing else passes for the name");
+}
+
+#[test]
 fn a_person_s_files_in_nodecraft_s_folder_are_left_out() {
     // `NODECRAFT_CONFIG_DIR` may name a folder that holds more than settings.
     let shared = Redactor::new(Some(Path::new("/Users/maria.k")), Some(Path::new("/Users/maria.k")));

@@ -37,6 +37,9 @@ const LINK: &str = "<link>";
 const HIDDEN: &str = "<hidden>";
 const EMAIL: &str = "<email>";
 const USER: &str = "<user>";
+/// Holds the place of [`USER`] while the later rules run, so that a key with the name in it is
+/// still one word to them. A character for private use: no message has a reason to hold it.
+const USER_MARK: char = '\u{E000}';
 /// Stands in for a message that may hold a credential or a prompt.
 pub(crate) const WITHHELD: &str = "(message left out: it may hold a key or a prompt)";
 
@@ -133,14 +136,15 @@ impl Redactor {
         let mut lines = Vec::new();
         for line in &kept {
             let line = self.without_paths(line);
-            let line = words(&line, |word| relative_path(word).or_else(|| email(word)));
-            let in_key = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '=' | '~');
-            let line = runs(&line, in_key, |token| looks_random(token).then_some(HIDDEN));
+            // Before the rules below: they could take out a part of the name and leave the rest.
             let line = match &self.user {
                 Some(user) => without_name(&line, user),
                 None => line,
             };
-            lines.push(line);
+            let line = words(&line, |word| relative_path(word).or_else(|| email(word)));
+            let in_key = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '=' | '~' | USER_MARK);
+            let line = runs(&line, in_key, |token| looks_random(token).then_some(HIDDEN));
+            lines.push(line.replace(USER_MARK, USER));
         }
         let more = lines.len().saturating_sub(MAX_LINES);
         lines.truncate(MAX_LINES);
@@ -225,9 +229,9 @@ fn whole_words(text: &str) -> &str {
 }
 
 /// `text` with one kind of space, and without control characters and the invisible ones that
-/// could split a word or turn the text around.
+/// could split a word or turn the text around, or pass for [`USER_MARK`].
 fn clean(text: &str) -> String {
-    let invisible = |c: char| matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    let invisible = |c: char| matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | USER_MARK);
     text.chars()
         .filter_map(|c| match c {
             '\n' => Some('\n'),
@@ -238,7 +242,7 @@ fn clean(text: &str) -> String {
         .collect()
 }
 
-/// `line` with [`USER`] for each `name` in it that isn't part of a longer word. The name may hold
+/// `line` with [`USER_MARK`] for each `name` in it that isn't part of a longer word. The name may hold
 /// spaces and punctuation, so what stands around it decides.
 fn without_name(line: &str, name: &str) -> String {
     let mut out = String::with_capacity(line.len());
@@ -247,7 +251,7 @@ fn without_name(line: &str, name: &str) -> String {
     while let Some(c) = rest.chars().next() {
         let after = if in_word { None } else { after_name(rest, name) };
         if let Some(after) = after.filter(|after| !after.starts_with(char::is_alphanumeric)) {
-            out.push_str(USER);
+            out.push(USER_MARK);
             rest = after;
             continue;
         }
@@ -455,7 +459,7 @@ fn relative_path(word: &str) -> Option<String> {
 /// [`EMAIL`] for a word with an address in it.
 fn email(word: &str) -> Option<String> {
     let (name, host) = word.split_once('@')?;
-    (name.ends_with(char::is_alphanumeric) && host.starts_with(char::is_alphanumeric)).then(|| EMAIL.to_owned())
+    (name.ends_with(|c: char| c.is_alphanumeric() || c == USER_MARK) && host.starts_with(char::is_alphanumeric)).then(|| EMAIL.to_owned())
 }
 
 /// Whether `token` looks made by a machine: a key, a hash, an id. Ordinary words, versions,
