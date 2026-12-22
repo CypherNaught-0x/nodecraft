@@ -4,9 +4,12 @@
 //! an edit made while they are drawn is in none of them. The command looks up what each
 //! source layer shows; drawing waits for the export itself, which is native only. A source whose
 //! node shows nothing, or whose image is missing, damaged or too large, draws as an empty box and
-//! is reported, so an export never fails over one.
+//! is reported, so an export never fails over one. A picture or font the project's storage is only
+//! too busy for is waited for, and is an error if that takes too long: it is never left out.
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
 use crate::deck_cmds;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::export::Wait;
 use nodecraft_actions::deck::{self, Drawable};
 use nodecraft_actions::layers::Frame;
 use nodecraft_types::{AssetRef, CanvasId, Error, ErrorKind, NodeId};
@@ -193,35 +196,42 @@ fn images_enabled(c: &Context<'_>, value: &Json) -> Result<(), Error> {
 
 /// The card's fonts that can be read, checked and bounded as the editor does.
 #[cfg(not(target_arch = "wasm32"))]
-fn payloads(assets: &nodecraft_format::AssetStore, what: &SlidesExport) -> Vec<(String, Vec<u8>)> {
-    what.fonts
-        .iter()
-        .take(nodecraft_actions::layers::MAX_FONTS)
-        .filter_map(|(name, asset)| {
-            let bytes = crate::layer_cmds::fonts::bytes(assets, asset).ok()?;
-            nodecraft_actions::layers::font_info(&bytes).ok()?;
-            Some((name.clone(), bytes))
-        })
-        .collect()
+fn payloads(assets: &nodecraft_format::AssetStore, what: &SlidesExport, wait: &Wait<'_>) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let mut payloads = Vec::new();
+    for (name, asset) in what.fonts.iter().take(nodecraft_actions::layers::MAX_FONTS) {
+        match wait.read(|| crate::layer_cmds::fonts::bytes(assets, asset)) {
+            Ok(bytes) if nodecraft_actions::layers::font_info(&bytes).is_ok() => payloads.push((name.clone(), bytes)),
+            Err(error) if passing(&error) => return Err(error),
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Ok(payloads)
+}
+
+/// Whether `error` says nothing about the picture or font itself: the storage stayed busy, or the
+/// export was cancelled.
+#[cfg(not(target_arch = "wasm32"))]
+fn passing(error: &Error) -> bool {
+    error.kind == ErrorKind::Busy || nodecraft_format::asset_source::TransferCancel::is_cancellation(error)
 }
 
 /// The file's bytes: the one slide as a PNG, or every slide as a page of a PDF. `step` is told how
 /// many slides are drawn before each one and before the file is put together, and may refuse;
-/// `cancel` also stops a slide part-way.
+/// `wait` says how long it waits for busy storage, and its cancel also stops a slide part-way.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn render(
     assets: &nodecraft_format::AssetStore,
     what: &SlidesExport,
-    cancel: &nodecraft_format::asset_source::TransferCancel,
+    wait: &Wait<'_>,
     step: &dyn Fn(usize) -> Result<(), Error>,
 ) -> Result<Rendered, Error> {
-    let payloads = payloads(assets, what);
+    let payloads = payloads(assets, what, wait)?;
     let fonts = crate::action_exec::layers::drawable(&payloads);
     let mut pages = Vec::new();
     let mut found = Rendered::default();
     for (at, (slide, drawn)) in what.slides.iter().enumerate() {
         step(at)?;
-        pages.push(page(assets, what.frame, slide, drawn, &fonts, cancel, &mut found)?);
+        pages.push(page(assets, what.frame, slide, drawn, &fonts, wait, &mut found)?);
     }
     step(pages.len())?;
     found.bytes = match (what.format, pages.as_slice()) {
@@ -249,7 +259,7 @@ fn page(
     slide: &str,
     drawn: &Drawable<AssetRef>,
     fonts: &nodecraft_actions::layers::Fonts<'_>,
-    cancel: &nodecraft_format::asset_source::TransferCancel,
+    wait: &Wait<'_>,
     found: &mut Rendered,
 ) -> Result<nodecraft_media::PageImage, Error> {
     use nodecraft_actions::layers::{Content, text_report};
@@ -268,7 +278,7 @@ fn page(
             }
         }
     }
-    let (raster, boxed) = draw(assets, frame, drawn, fonts, Default::default(), cancel)?;
+    let (raster, boxed) = draw(assets, frame, drawn, fonts, Default::default(), wait)?;
     found.unreadable.extend(boxed.into_iter().map(|layer| (slide.to_owned(), layer)));
     Ok(nodecraft_media::PageImage { width: raster.width(), height: raster.height(), rgba: raster.pixels().to_vec() })
 }
@@ -309,7 +319,8 @@ fn write_images_with(
         return Err(Error::new(ErrorKind::NotFound, "the export folder doesn't exist"));
     }
     let cancel = control.map(|control| control.cancel.clone()).unwrap_or_default();
-    let payloads = payloads(assets, what);
+    let wait = if control.is_some() { Wait::worker(&cancel) } else { Wait::caller(&cancel) };
+    let payloads = payloads(assets, what, &wait)?;
     let fonts = crate::action_exec::layers::drawable(&payloads);
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let total = count(what.slides.len());
@@ -328,7 +339,7 @@ fn write_images_with(
             }
         };
         let mut notes = Rendered::default();
-        let image = page(assets, what.frame, slide, drawn, &fonts, &cancel, &mut notes).and_then(|page| encode(&page));
+        let image = page(assets, what.frame, slide, drawn, &fonts, &wait, &mut notes).and_then(|page| encode(&page));
         // The last moment a cancel keeps this file from being written.
         cancel.check()?;
         let image = match image {
@@ -404,17 +415,21 @@ fn draw(
     drawn: &Drawable<AssetRef>,
     fonts: &nodecraft_actions::layers::Fonts<'_>,
     limits: nodecraft_actions::image::ImageLimits,
-    cancel: &nodecraft_format::asset_source::TransferCancel,
+    wait: &Wait<'_>,
 ) -> Result<(nodecraft_actions::image::Raster, Vec<String>), Error> {
     use nodecraft_actions::layers::{self, Content, Layer, Layers, ShapeKind};
     let mut images = Vec::with_capacity(drawn.images.len());
     let mut decoded = 0u64;
     for asset in &drawn.images {
-        cancel.check()?;
+        wait.cancel.check()?;
         // An image that can't be used is an empty box, as the presenter shows it.
-        let Ok(image) = raster(assets, asset, limits) else {
-            images.push(None);
-            continue;
+        let image = match wait.read(|| raster(assets, asset, limits)) {
+            Ok(image) => image,
+            Err(error) if passing(&error) => return Err(error),
+            Err(_) => {
+                images.push(None);
+                continue;
+            }
         };
         decoded = decoded.saturating_add(image.pixels().len() as u64);
         if decoded > limits.working_bytes {
@@ -439,8 +454,8 @@ fn draw(
             _ => layer.clone(),
         })
         .collect();
-    let raster = layers::composite_controlled(frame, &Layers { layers: scene }, &images, fonts, 1.0, limits, &|_| cancel.check().is_err())
-        .map_err(|e| cancel.check().err().unwrap_or_else(|| Error::new(ErrorKind::InvalidInput, format!("the slide can't be drawn: {e}"))))?;
+    let raster = layers::composite_controlled(frame, &Layers { layers: scene }, &images, fonts, 1.0, limits, &|_| wait.cancel.check().is_err())
+        .map_err(|e| wait.cancel.check().err().unwrap_or_else(|| Error::new(ErrorKind::InvalidInput, format!("the slide can't be drawn: {e}"))))?;
     Ok((raster, unreadable))
 }
 
@@ -463,7 +478,10 @@ fn raster(
             nodecraft_format::PreviewReadError::Missing => Error::new(ErrorKind::NotFound, "an image on a slide isn't in this project"),
             _ => unreadable(),
         })?;
-        Some(read.read_verified(&Default::default(), &Default::default()).map_err(|_| unreadable())?)
+        Some(read.read_verified(&Default::default(), &Default::default()).map_err(|error| match error {
+            nodecraft_format::PreviewReadError::Busy => crate::export::storage_busy(),
+            _ => unreadable(),
+        })?)
     } else {
         None
     };
