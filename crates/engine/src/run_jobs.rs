@@ -724,7 +724,9 @@ mod tests {
             v.sent = sent;
             v.may_have_been_charged()
         };
-        for cause in [Some(Cause::Timeout), Some(Cause::Network), Some(Cause::Server), Some(Cause::Malformed), Some(Cause::JobFailed), None] {
+        for cause in
+            [Some(Cause::Timeout), Some(Cause::Network), Some(Cause::Server), Some(Cause::Malformed), Some(Cause::TooLarge), Some(Cause::JobFailed), None]
+        {
             assert!(failed(cause, true), "{cause:?}");
             assert!(!failed(cause, false), "never sent: {cause:?}");
         }
@@ -809,6 +811,23 @@ mod tests {
         assert_eq!(jobs.ended[0].detail.as_deref(), Some("moov atom not found\nb\nc\nd"));
         assert_eq!(jobs.ended[1].detail, None, "a finished job has nothing to explain");
         assert!(jobs.ended.iter().all(|v| !v.sent && !v.reported_sent && !v.may_have_been_charged()));
+    }
+
+    #[test]
+    fn what_a_partial_result_left_behind_stays_on_the_finished_job_beside_its_time() {
+        let mut jobs = RunJobs::default();
+        jobs.live.insert(JobId(1), view(JobState::Queued));
+        jobs.started(JobId(1), 1);
+        jobs.live.get_mut(&JobId(1)).unwrap().tick(1_000);
+        let mut reports = Reports::default();
+        reports.note(JobId(1), 1, &RunUpdate::Note("1 file was too large to fetch: long.mp4".into()));
+        jobs.absorb_reports(&mut reports);
+        jobs.absorb_reports(&mut reports);
+        jobs.end(JobId(1), JobState::Done);
+        let done = &jobs.ended[0];
+        assert_eq!(done.note.as_deref(), Some("1 file was too large to fetch: long.mp4"));
+        assert_eq!((done.detail.as_deref(), done.took_ms(61_000)), (None, Some(60_000)), "it counts towards the usual time");
+        assert_eq!(jobs.notes, [(done.canvas, done.node, "1 file was too large to fetch: long.mp4".to_owned())], "told once");
     }
 
     #[test]
