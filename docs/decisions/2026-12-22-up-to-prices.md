@@ -4,7 +4,9 @@
   budget cap. Where the provider publishes a unit price, the most a run can cost follows from the
   card's settings, so the quote shows it as "up to" and the budget reserves it.
 - **One flag, `up_to`, on the ordinary pricing rules.** A range type would need a lower bound that
-  no provider promises. The amount stays one number everywhere it is added, capped and accepted.
+  no provider promises. The amount stays one number everywhere it is added, capped and accepted, and
+  the flag goes with it wherever it is shown: the confirmation, the queue, `run.jobs`, the command
+  line's quotes and the HTTP server's `cost`.
 - **Open points are read the dearer way.** fal doesn't define its megapixel (1,000,000 pixels gives
   the larger count, so 1024 x 1024 is two) or say whether part of a video second counts whole (it
   does here), and Kokoro's "characters" are counted as UTF-8 bytes.

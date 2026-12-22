@@ -265,12 +265,15 @@ fn price(view: &JobView) -> String {
     if view.provider.is_none() {
         return "Free".into();
     }
-    let estimate = view.estimate.map(nodecraft_exec::cost::format_money);
+    let estimate = view.estimate.map(|estimate| {
+        let estimate = nodecraft_exec::cost::format_money(estimate);
+        if view.up_to { format!("Up to {estimate}") } else { format!("{estimate} est.") }
+    });
     match (&view.state, estimate) {
         (JobState::Cancelled | JobState::Failed { .. }, _) if !view.sent => "Not charged".into(),
-        (JobState::Cancelled | JobState::Failed { .. }, Some(estimate)) => format!("{estimate} est., unresolved"),
+        (JobState::Cancelled | JobState::Failed { .. }, Some(estimate)) => format!("{estimate}, unresolved"),
         (JobState::Cancelled | JobState::Failed { .. }, None) => "Unresolved".into(),
-        (_, Some(estimate)) => format!("{estimate} est."),
+        (_, Some(estimate)) => estimate,
         (_, None) => "Unpriced".into(),
     }
 }

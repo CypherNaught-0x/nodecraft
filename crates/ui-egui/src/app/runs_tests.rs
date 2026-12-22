@@ -1127,6 +1127,27 @@ fn the_queue_lists_a_running_job_and_cancelling_it_leaves_its_cost_unresolved() 
     h.get_by_label_contains("Nothing has run yet");
 }
 
+/// A bound isn't an estimate: it stays "up to" while the job runs, once it is stopped, and for
+/// agents reading the same list.
+#[test]
+fn the_queue_says_up_to_for_a_price_that_is_a_bound() {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    let bound = MOCK_IMAGE.replace(r#"price = "0.04 USD" }"#, "price = \"0.04 USD\" }\nup_to = true");
+    let mut h = scene_in(&bound, "mock-square", making(image(slow)), |_, _| {});
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.card_status(C, N).is_some_and(|s| s.starts_with("Generating "))));
+    open_queue(&mut h);
+    h.get_by_label("Up to 0.04 USD");
+    let listed = h.state_mut().session.dispatch("run.jobs", &json!({})).unwrap();
+    assert_eq!(listed["jobs"][0]["up_to"], true, "{listed}");
+    press(&mut h, Role::Button, "Cancel");
+    frames_until(&mut h, idle);
+    h.get_by_label("Up to 0.04 USD, unresolved");
+}
+
 #[test]
 fn a_finished_job_shows_done_next_to_its_recorded_image() {
     let mut h = scene(making(image(MockModel::new(MockOutput::Image))));

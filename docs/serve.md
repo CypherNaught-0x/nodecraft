@@ -69,7 +69,8 @@ answers `429` with `Retry-After`.
 ### `GET /runs/{id}`
 
 `status` is `queued`, `running`, `succeeded` or `failed`. Once quoted, `cost` holds the quote's
-`totals` and whether it is `complete`; `steps` are the run's steps as `nodecraft-cli run --json`
+`totals`, whether it is `complete`, and whether it is `up_to`: the most the run can cost, not what it
+will cost; `steps` are the run's steps as `nodecraft-cli run --json`
 reports them; a failed run has an `error`. A run whose provider cut a result short is `failed`, with
 a `cut_short` step saying why, and still lists its outputs, since they were paid for. Each output has `n`, `name`, `port`, an `item` index
 for list outputs, and either `text`, a `value`, or `mime`, `bytes` and a `url`. A file that was

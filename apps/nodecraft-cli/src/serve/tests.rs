@@ -319,6 +319,7 @@ fn an_expired_file_keeps_its_place_and_answers_gone() {
     let mut run = Run::new("t".into(), 1, None);
     run.status = worker::Status::Succeeded;
     run.expired = true;
+    run.quote = Some(json!({"totals": {"USD": {"micros": 80_000}}, "complete": true, "up_to": ["n"]}));
     run.outputs = vec![
         Produced { name: "Picture".into(), port: "a".into(), item: None, body: Body::Expired { mime: "image/png".into() } },
         Produced { name: "Caption".into(), port: "b".into(), item: None, body: Body::Text("fox".into()) },
@@ -340,6 +341,7 @@ fn an_expired_file_keeps_its_place_and_answers_gone() {
     let described: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(described["outputs"][0]["expired"], true, "{described}");
     assert_eq!(described["outputs"][1]["n"], 1, "{described}");
+    assert_eq!((&described["cost"]["complete"], &described["cost"]["up_to"]), (&json!(true), &json!(true)), "the price is the most it can cost");
 }
 
 fn parse(raw: &[u8]) -> Result<http::Request, Refusal> {

@@ -537,7 +537,8 @@ impl RunHost {
         self.parked = waiting;
         let source = Arc::new(session.assets().clone());
         for entry in ready {
-            if let Err(refused) = self.resumes.start(entry, binding, &self.runtime, &self.budget, Arc::clone(&source)) {
+            let up_to = bounded(session, entry.target.adapter(), &entry.model);
+            if let Err(refused) = self.resumes.start(entry, binding, &self.runtime, &self.budget, Arc::clone(&source), up_to) {
                 let (entry, reason) = *refused;
                 settle_unresolved(&self.budget, &entry);
                 self.held.push(RunNotice::Failed {
@@ -1219,6 +1220,14 @@ fn settle_unresolved(budget: &JobBudget, entry: &Submitted) {
     let _ = log.settle_target(&entry.target, &key, cost, Charge::Unresolved);
 }
 
+/// Whether the catalog's price for `provider`'s `model` is the most it can cost.
+fn bounded(session: &Session, provider: &str, model: &str) -> bool {
+    session.generation_catalog().is_ok_and(|generation| {
+        let catalog = generation.run_catalog();
+        catalog.catalog().models().any(|known| known.up_to && known.provider == provider && known.provider_model == model)
+    })
+}
+
 /// Moves the clocks of a run's live jobs to `now`; one that just began learns what is usual for
 /// its model.
 fn tick(session: &Session, jobs: &mut RunJobs, times: &crate::run_times::RunTimes, now: u64) {
@@ -1413,6 +1422,7 @@ fn prepare(session: &Session, active: &mut Active, spec: &nodecraft_exec::schedu
         provider: None,
         model: None,
         estimate: None,
+        up_to: false,
         state: JobState::Queued,
         sent: false,
         cancel_requested: false,
@@ -1439,6 +1449,7 @@ fn prepare(session: &Session, active: &mut Active, spec: &nodecraft_exec::schedu
                 view.provider = Some(queued.provider.target().adapter().to_owned());
                 view.model = Some(queued.job.model.clone());
                 view.estimate = estimate;
+                view.up_to = estimate.is_some() && bounded(session, queued.provider.target().adapter(), &queued.job.model);
             }
             let template = Submitted {
                 project: session.document().id(),

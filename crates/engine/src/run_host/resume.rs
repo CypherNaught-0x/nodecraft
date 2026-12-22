@@ -113,6 +113,7 @@ impl Resumes {
         runtime: &Arc<dyn Runtime>,
         budget: &JobBudget,
         store: Arc<nodecraft_format::AssetStore>,
+        up_to: bool,
     ) -> Result<(), Box<(Submitted, String)>> {
         let runner = self.runner(runtime, budget);
         let id = JobId(self.next);
@@ -143,6 +144,7 @@ impl Resumes {
             provider: Some(entry.target.adapter().to_owned()),
             model: Some(entry.model.clone()),
             estimate: entry.estimate,
+            up_to: up_to && entry.estimate.is_some(),
             state: JobState::Queued,
             sent: true,
             cancel_requested: false,

@@ -118,6 +118,11 @@ pub fn quote(session: &mut Session, canvas: CanvasId, targets: &[NodeId]) -> Res
     session.dispatch("run.quote", &params)
 }
 
+/// Whether some of `quote`'s price is the most it can cost, not what it will cost.
+pub fn up_to(quote: &Value) -> bool {
+    quote["up_to"].as_array().is_some_and(|nodes| !nodes.is_empty())
+}
+
 /// A quote in words. Node titles come from `session`'s canvas.
 pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String {
     let graph = session.document().canvases().get(&canvas);
