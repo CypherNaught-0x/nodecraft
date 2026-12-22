@@ -595,6 +595,7 @@ impl Provider for ComfyProvider {
             };
             // Opened before queueing: the server sends a prompt's progress only to a socket that
             // is already open.
+            let _submitting = self.live.as_ref().map(progress::Live::submitting);
             self.connect_progress().await;
             let mut request = PromptRequest::new(workflow, self.client_id.clone());
             request.prompt_id = Some(prompt_id.clone());
@@ -1112,6 +1113,56 @@ mod tests {
         assert!(matches!(block_on(p.poll(&handle)).unwrap(), JobProgress::Done(_)));
         assert!(!p.live.as_ref().unwrap().wanted(), "a finished prompt is no longer tracked");
         assert_eq!(*opens.lock().unwrap(), 1, "an open socket is reused");
+    }
+
+    #[test]
+    fn a_refused_or_dropped_submit_closes_the_progress_socket() {
+        use std::sync::atomic::AtomicBool;
+        /// `/prompt` refuses while `refuse` is set, and never answers while `hang` is.
+        struct Refuses {
+            server: Arc<FakeServer>,
+            refuse: AtomicBool,
+            hang: AtomicBool,
+        }
+        impl Http for Refuses {
+            fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+                if request.url.ends_with("/prompt") {
+                    if self.hang.load(Ordering::SeqCst) {
+                        return Box::pin(futures::future::pending());
+                    }
+                    if self.refuse.load(Ordering::SeqCst) {
+                        let body = br#"{"error":{"type":"x","message":"refused","details":""},"node_errors":{}}"#.to_vec();
+                        return Box::pin(async move { Ok(HttpResponse { status: 400, headers: vec![], body }) });
+                    }
+                }
+                self.server.send(request)
+            }
+        }
+        let http = Arc::new(Refuses { server: FakeServer::new(), refuse: AtomicBool::new(true), hang: AtomicBool::new(false) });
+        let feeds = progress::tests::Scripted { messages: Arc::default(), opens: Arc::default(), refuse: false };
+        let opens = feeds.opens.clone();
+        let p = ComfyProvider::new("http://gpu-box:8188", None, SALT, http.clone(), Arc::new(|| 0)).unwrap().with_progress(Arc::new(feeds));
+        let live = p.live.as_ref().unwrap();
+        block_on(p.submit(&job())).unwrap_err();
+        assert_eq!((*opens.lock().unwrap(), live.is_open()), (1, false), "a refused prompt leaves no socket behind");
+
+        // Cancelled while the server is still thinking about it.
+        http.hang.store(true, Ordering::SeqCst);
+        let request = job();
+        let mut submit = p.submit(&request);
+        assert!(futures::FutureExt::now_or_never(&mut submit).is_none());
+        assert_eq!((*opens.lock().unwrap(), live.is_open()), (2, true));
+        // Another prompt refused meanwhile must not close the socket this one waits with.
+        http.hang.store(false, Ordering::SeqCst);
+        let other = ProviderJob { idempotency_key: "other".into(), ..job() };
+        block_on(p.submit(&other)).unwrap_err();
+        assert!(live.is_open(), "a submit in flight keeps it");
+        drop(submit);
+        assert!(!live.is_open());
+
+        http.refuse.store(false, Ordering::SeqCst);
+        block_on(p.submit(&job())).unwrap();
+        assert_eq!((*opens.lock().unwrap(), live.is_open()), (3, true), "a queued prompt keeps it for its progress");
     }
 
     #[test]
