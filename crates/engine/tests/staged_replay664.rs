@@ -42,7 +42,7 @@ const SUBMIT: &str = "/motion-transfer/v1.0";
 
 /// Each task on its own thread; `kill` aborts every task, as a process exit would.
 #[derive(Default)]
-struct Killable(Mutex<Vec<AbortHandle>>, Mutex<Option<Vec<TaskFuture<()>>>>);
+struct Killable(Mutex<Vec<AbortHandle>>, Mutex<Option<Vec<TaskFuture<()>>>>, Mutex<Vec<TaskFuture<()>>>);
 impl Killable {
     /// Tasks wait from here on, as in a queue whose slots are taken, until `go_on`.
     fn pause(&self) {
@@ -52,7 +52,13 @@ impl Killable {
         let waiting = self.1.lock().unwrap().take().unwrap_or_default();
         waiting.into_iter().for_each(|task| self.spawn(task));
     }
+    /// The tasks that wait go on waiting, and later ones run.
+    fn leave_waiting(&self) {
+        let waiting = self.1.lock().unwrap().take().unwrap_or_default();
+        self.2.lock().unwrap().extend(waiting);
+    }
     fn kill(&self) {
+        self.2.lock().unwrap().clear();
         for task in self.0.lock().unwrap().drain(..) {
             task.abort();
         }
@@ -463,6 +469,41 @@ fn a_request_stopped_before_it_was_sent_again_is_not_sent_after_a_restart() {
             assert_eq!(charges, [Charge::Actual], "{what}");
         }
     }
+}
+
+/// The card is stopped in one run, which goes on with something else, and run again. That run's reply
+/// is lost, but nobody stopped it: the next launch fetches its result by itself.
+#[test]
+fn a_stop_in_an_earlier_run_says_nothing_about_a_later_one() {
+    let transport = Arc::new(Transport { drop_first: true, ..Transport::default() });
+    let journal = MemoryJournal::default();
+    let mut first = launch(&transport, &journal, None);
+    first.runtime.pause();
+    start(&mut first);
+    first.host.pump(&mut first.session);
+    assert!(first.host.stop_card(C, CARD));
+    first.host.pump(&mut first.session);
+    first.runtime.leave_waiting();
+    assert!(first.host.is_busy(), "the first run isn't over");
+
+    start(&mut first);
+    let kept = |journal: &MemoryJournal| journal.saved().map(|saved| saved.submitted).unwrap_or_default();
+    pump_until(&mut first, "the lost reply was never kept", |_| matches!(kept(&journal).as_slice(), [kept] if kept.ended));
+    for _ in 0..3 {
+        first.host.pump(&mut first.session);
+    }
+    first.host.shut_down();
+    assert!(first.host.is_busy(), "still the first run");
+    let saved = kept(&journal);
+    assert!(matches!(saved.as_slice(), [kept] if kept.staged.is_some() && !kept.stopped), "{saved:?}");
+    first.runtime.kill();
+    let project = first.session.document().clone();
+    drop(first);
+
+    let (_, notices) = relaunch(&transport, &journal, project);
+    assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: CARD }), "{notices:?}");
+    let [lost, again] = transport.submits().try_into().unwrap();
+    assert!(key(&lost).is_some() && key(&lost) == key(&again), "the same job, not a second one");
 }
 
 /// The same when it is stopped after the restart, while it is being sent again.

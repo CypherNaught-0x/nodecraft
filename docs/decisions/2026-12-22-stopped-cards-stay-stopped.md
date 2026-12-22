@@ -34,7 +34,8 @@ that was staged but not known to have been sent is not sent again; as it may hav
 stays unresolved, and running the card again asks for it under its old key. That goes for a request an
 earlier run left too, when the card was run again and stopped before it was sent again. A run stopped
 before it started may never start, so that is noted when it is stopped, for one card or for
-everything.
+everything. A stop is about the runs there are: what a later run of the card leaves behind isn't
+stopped by it.
 
 *Rejected:* letting cards after a stopped one run from what it had already made. It would spend money
 right after the person said stop, on a partial result.
