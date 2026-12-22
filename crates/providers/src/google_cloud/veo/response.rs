@@ -69,7 +69,7 @@ pub(super) fn check(reply: &HttpResponse, l: Limits, about: About, project: &str
     let what = match reply.status {
         400 if refused && about == About::Create => {
             let (_, why) = status(&reply.body).unwrap_or_default();
-            crate::reason::because("Google Cloud refused the Veo request", &crate::reason::said(&why, |text| !bearer.is_empty() && text.contains(bearer)))
+            crate::reason::because("Google Cloud refused the Veo request", &crate::reason::said(&why, |text| crate::reason::repeats(text, bearer)))
         }
         401 => "Google Cloud refused the service account's token".into(),
         403 => format!(

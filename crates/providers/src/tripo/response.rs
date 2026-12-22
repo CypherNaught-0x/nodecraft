@@ -16,7 +16,7 @@ fn envelope(body: &[u8]) -> Result<Envelope, ProviderError> {
 }
 /// Tripo's own message, safe to show.
 fn said(message: Option<&str>, key: &Secret) -> String {
-    crate::reason::said(message.unwrap_or_default(), |text| text.contains(key.expose()))
+    crate::reason::said(message.unwrap_or_default(), |text| crate::reason::repeats(text, key.expose()))
 }
 fn kind(code: i64, status: u16) -> ErrorKind {
     match code {

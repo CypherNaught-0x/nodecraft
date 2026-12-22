@@ -267,8 +267,10 @@ impl ComfyCloud {
                 let signed = self.http.send_no_redirect(signed).await.map_err(|e| transport(e, About::Status))?;
                 if !signed.is_success() {
                     // Signed links expire; the next poll mints fresh ones, so a paid result isn't given up.
-                    let mut error =
-                        ProviderError::new(ErrorKind::Server, format!("a Comfy Cloud output download failed (HTTP {}); the job has finished and may have been billed", signed.status));
+                    let mut error = ProviderError::new(
+                        ErrorKind::Server,
+                        format!("a Comfy Cloud output download failed (HTTP {}); the job has finished and may have been billed", signed.status),
+                    );
                     error.retry_after_ms = ProviderError::from_status(signed.status, b"").retry_after_ms;
                     return Err(error);
                 }

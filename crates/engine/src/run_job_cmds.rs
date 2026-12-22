@@ -321,6 +321,9 @@ mod tests {
         ]);
         let listed = board.serve(&json!({"op": "list"})).unwrap();
         let flags: Vec<_> = listed["jobs"].as_array().unwrap().iter().map(|j| (j["may_be_billed"].clone(), j["may_have_been_charged"].clone())).collect();
-        assert_eq!(flags, [(json!(true), json!(false)), (json!(true), json!(false)), (json!(false), json!(false)), (json!(false), json!(false)), (json!(true), json!(true))]);
+        assert_eq!(
+            flags,
+            [(json!(true), json!(false)), (json!(true), json!(false)), (json!(false), json!(false)), (json!(false), json!(false)), (json!(true), json!(true))]
+        );
     }
 }

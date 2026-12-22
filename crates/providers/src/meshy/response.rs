@@ -5,7 +5,7 @@ use serde_json::Value;
 
 /// Meshy's own message, safe to show.
 fn said(message: Option<&str>, key: &Secret) -> String {
-    crate::reason::said(message.unwrap_or_default(), |text| text.contains(key.expose()))
+    crate::reason::said(message.unwrap_or_default(), |text| crate::reason::repeats(text, key.expose()))
 }
 /// Whether a task create was refused before any task existed (#631): a status Meshy documents for
 /// a request it doesn't take (bad input, a wrong key, no credits, too many requests or waiting

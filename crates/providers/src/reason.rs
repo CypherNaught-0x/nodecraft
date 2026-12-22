@@ -28,10 +28,77 @@ pub(crate) fn said(text: &str, leaks: impl Fn(&str) -> bool) -> String {
         return WITHHELD.into();
     }
     let clean = without_links(&clean);
-    if clean.split(|c: char| !c.is_ascii_graphic()).any(|run| run.len() > MAX_WORD) {
+    if clean.split(|c: char| !c.is_ascii_graphic()).any(|run| run.len() > MAX_WORD) || wrapped_data(&clean) {
         return WITHHELD.into();
     }
     clean.trim().chars().take(MAX_CHARS).collect()
+}
+/// Whether `text` has encoded data broken into lines, as base64 often is: words that each fit
+/// [`MAX_WORD`] but follow one another and are longer than it together.
+fn wrapped_data(text: &str) -> bool {
+    let encodes = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '-' | '_');
+    let mut run = 0usize;
+    for word in text.split_whitespace() {
+        let word = word.trim_matches(|c| !encodes(c));
+        run = if word.len() >= 20 && word.chars().all(encodes) { run.saturating_add(word.len()) } else { 0 };
+        if run > MAX_WORD {
+            return true;
+        }
+    }
+    false
+}
+/// Whether `text` repeats `secret`: whole, a piece of it, or shortened the way services echo a key
+/// they refuse (`sk-ab***wxyz`, "the key ending in wxyz").
+pub(crate) fn repeats(text: &str, secret: &str) -> bool {
+    /// Characters of a piece that can't be there by chance.
+    const PIECE: usize = 8;
+    if secret.is_empty() {
+        return false;
+    }
+    if text.contains(secret) {
+        return true;
+    }
+    // A piece of a short secret could be an ordinary word.
+    if secret.len() < 2 * PIECE {
+        return false;
+    }
+    // Issuers start their keys with public words such as `sk-ant-api03-`, which a message may name.
+    let public = secret.bytes().take(16).rposition(|b| matches!(b, b'-' | b'_')).map_or(0, |at| at.saturating_add(1));
+    let random = |piece: &[u8]| piece.iter().any(|b| b.is_ascii_digit() || b.is_ascii_uppercase());
+    let pieces: std::collections::HashSet<&[u8]> = secret.as_bytes().get(public..).unwrap_or_default().windows(PIECE).filter(|piece| random(piece)).collect();
+    if text.as_bytes().windows(PIECE).any(|piece| pieces.contains(piece)) {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    let about_a_key = ["key", "token", "secret", "credential"].iter().any(|word| lower.contains(word));
+    // A run of `x` hides characters as stars do.
+    let text = text.replace("xxxx", "****").replace("XXXX", "****");
+    let hides = |c: Option<char>, next: Option<char>| match c {
+        Some('…' | '•' | '●') => true,
+        Some('*' | '.') => c == next,
+        _ => false,
+    };
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find(is_key_char) {
+        let (before, tail) = rest.split_at_checked(at).unwrap_or_default();
+        let (word, after) = tail.split_at_checked(tail.find(|c| !is_key_char(c)).unwrap_or(tail.len())).unwrap_or_default();
+        rest = after;
+        let (mut before, mut after) = (before.chars().rev(), after.chars());
+        let shown = if hides(after.next(), after.next()) { 1 } else { 4 };
+        if secret.starts_with(word) && word.len() >= public.saturating_add(shown) && (shown == 1 || about_a_key) {
+            return true;
+        }
+        // What is left of a run of `x` whose length isn't a multiple of four.
+        let word = word.trim_start_matches(['x', 'X']);
+        let shown = if hides(before.next(), before.next()) { 2 } else { 4 };
+        if secret.ends_with(word) && word.len() >= shown && (shown == 2 || about_a_key) {
+            return true;
+        }
+    }
+    false
+}
+fn is_key_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
 }
 fn holds_token(text: &str) -> bool {
     // A link inside a link has its `=` escaped.
@@ -57,8 +124,8 @@ fn without_links(text: &str) -> String {
     }
     out
 }
-/// Where the first link in `word` starts: at its scheme, at `www.`, or, for one with neither but
-/// with a query, at the first character that could belong to it.
+/// Where the first link in `word` starts: at its scheme, at `www.`, at its host's name when a path
+/// follows it, or, for one with only a query, at the first character that could belong to it.
 fn link_start(word: &str) -> Option<usize> {
     let lower = word.to_ascii_lowercase();
     // The start of the run of `inside` characters that ends at `end`.
@@ -69,7 +136,47 @@ fn link_start(word: &str) -> Option<usize> {
     let schemes = ["://", r":\/\/", "%3a%2f%2f"].into_iter().filter_map(|mark| lower.find(mark)).map(|at| (at, run(at, scheme)));
     let query = lower.find('?').filter(|at| lower.get(*at..).is_some_and(|query| query.contains('=')));
     let marks = schemes.chain(lower.find("www.").map(|at| (at, at))).chain(query.map(|at| (at, run(at, |c| c.is_ascii()))));
-    marks.min().map(|(_, start)| start)
+    marks.min().map(|(_, start)| start).into_iter().chain(host_start(&lower)).min()
+}
+/// Where a link without a scheme starts in `lower`: a host's name with a path after it, such as
+/// `cdn.example.test/private/x.png`. `image/png`, `and/or` and `1.5/2` name no host.
+fn host_start(lower: &str) -> Option<usize> {
+    let name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    let start = |end: usize| lower.get(..end).map(|before| before.trim_end_matches(name).len());
+    let slashes = lower.match_indices('/').chain(lower.match_indices("%2f"));
+    slashes
+        .filter_map(|(slash, mark)| {
+            let path = lower.get(slash.checked_add(mark.len())?..)?;
+            // JSON may escape a slash.
+            let mut end = lower.get(..slash)?.trim_end_matches('\\').len();
+            let mut at = start(end)?;
+            if lower.get(at..end)?.bytes().all(|b| b.is_ascii_digit()) && lower.get(..at)?.ends_with(':') {
+                // That was a port.
+                end = at.checked_sub(1)?;
+                at = start(end)?;
+            }
+            is_host(lower.get(at..end)?, path).then_some(at)
+        })
+        .min()
+}
+/// Whether `host` before `/path` is one: `localhost`, an address, or labels ending in letters.
+fn is_host(host: &str, path: &str) -> bool {
+    if !path.starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~' | '%')) {
+        return false;
+    }
+    let labels = host.split('.').count();
+    let last = host.rsplit('.').next().unwrap_or_default();
+    if host == "localhost" || labels == 4 && host.split('.').all(|part| part.parse::<u8>().is_ok()) {
+        return true;
+    }
+    if labels < 2 || host.split('.').any(str::is_empty) || last.len() < 2 || !(last.bytes().all(|b| b.is_ascii_alphabetic()) || last.starts_with("xn--")) {
+        return false;
+    }
+    // `node.js/python` looks like a host too, so two labels before a plain word need a well-known end.
+    let word = path.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+    labels > 2
+        || !word.bytes().all(|b| b.is_ascii_alphabetic())
+        || matches!(last, "com" | "net" | "org" | "io" | "ai" | "app" | "dev" | "co" | "cloud" | "example" | "test")
 }
 /// A failed exchange with `service` as an adapter reports it: how the connection failed when the
 /// transport said so in its own words, which name only the host, then `billed`. Any other text
@@ -196,6 +303,68 @@ mod tests {
     }
 
     #[test]
+    fn encoded_data_broken_into_lines_is_withheld() {
+        let said = |text: &str| super::said(text, |_| false);
+        // 76 columns is MIME's width, 64 is PEM's.
+        for width in [76, 64, 40] {
+            let line = "iVBORw0KGgoAAAANSUhEUgAA+/8B".repeat(4).get(..width).unwrap().to_owned();
+            for (open, end) in [("", "\n"), ("", "\r\n"), ("\"", " ")] {
+                let text = format!("can't read image {open}{}", [line.as_str(); 4].join(end));
+                assert_eq!(said(&text), WITHHELD, "{width} {end:?}");
+            }
+        }
+        // Long names and one checksum are ordinary.
+        for text in [
+            "black-forest-labs/flux-1.1-pro-ultra-finetuned doesn't support negative_prompt_strength_multiplier",
+            "checksum 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 doesn't match the file",
+        ] {
+            assert_eq!(said(text), text);
+        }
+    }
+
+    #[test]
+    fn a_shortened_key_is_found_and_ordinary_words_are_not() {
+        let key = "sk-ant-api03-Qm7xT2vLr9KpZ4bWn8Yc";
+        for text in [
+            "Incorrect API key provided: sk-ant-api03-Qm7***8Yc.",
+            "Incorrect API key provided: sk-ant-api03-Q*****************Yc",
+            "bad key sk-ant-api03-Qm...n8Yc",
+            "bad key sk-ant-api03-Qm…",
+            "bad key …8Yc",
+            "bad key ••••8Yc",
+            "bad key sk-ant-api03-QmXXXXXXXXXn8Yc",
+            "bad key sk-ant-api03-Qmxxxxxxn8Yc",
+            "no such key: sk-ant-api03-Qm7x",
+            "the key ending in n8Yc is disabled",
+            "bad key sk-ant-api03-Qm7xT2vLr9Kp",
+            "bad value T2vLr9Kp",
+            key,
+        ] {
+            assert!(repeats(text, key), "{text:?}");
+            assert_eq!(super::said(text, |t| repeats(t, key)), WITHHELD);
+        }
+        for text in [
+            "Use a key that starts with sk-ant-api03-.",
+            "Anthropic keys look like sk-ant-api03-...",
+            "Invalid API key provided",
+            "The image is too large... try again",
+            "width must be a multiple of 8, got 1023",
+            "",
+        ] {
+            assert!(!repeats(text, key), "{text:?}");
+            assert_eq!(super::said(text, |t| repeats(t, key)), text);
+        }
+        // Words a person chose, and secrets too short to have telling pieces, only count whole.
+        assert!(!repeats("the production server is down", "my-company-production-secret"));
+        assert!(!repeats("wrong password", "password1"));
+        assert!(repeats("wrong password1", "password1"));
+        assert!(!repeats("anything", ""));
+        for odd in ["…", "é***ü", "sk-ant-api03-é", "****", "xxxx", "\u{1F511}…\u{1F511}"] {
+            assert!(!repeats(odd, key), "{odd:?}");
+        }
+    }
+
+    #[test]
     fn a_link_is_taken_out_and_the_rest_of_the_reason_kept() {
         let said = |text: &str| super::said(text, |t| t.contains("key-1234"));
         for (text, shown) in [
@@ -209,8 +378,34 @@ mod tests {
             ("请参阅https://docs.example.test/声音?t=private。再试一次", "请参阅(link)。再试一次"),
             (&format!("see https://docs.example.test/{} first", "a".repeat(200)), "see (link) first"),
             ("What is 1 + 1? Nobody knows", "What is 1 + 1? Nobody knows"),
+            ("can't fetch cdn.example.test/private/x.png.", "can't fetch (link)."),
+            ("can't fetch \"storage.googleapis.com/bucket/x.png\"", "can't fetch \"(link)\""),
+            ("image_url:cdn.example.test:8443/private", "image_url:(link)"),
+            ("can't fetch cdn.example.test\\/private", "can't fetch (link)"),
+            ("can't fetch cdn.example.test%2Fprivate%2Fx.png", "can't fetch (link)"),
+            ("can't fetch 10.0.0.5:8188/view, sorry", "can't fetch (link), sorry"),
+            ("can't fetch localhost:8188/view", "can't fetch (link)"),
+            ("see example.com/billing", "see (link)"),
         ] {
             assert_eq!(said(text), shown, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn words_with_slashes_and_dots_are_not_links() {
+        let said = |text: &str| super::said(text, |_| false);
+        for text in [
+            "image/png isn't supported; use image/jpeg and/or image/webp",
+            "size must be 1024/1024 or 16:9/9:16, got 1.5/2.0",
+            "fal-ai/flux-pro/v1.1 has no such input",
+            "body.input.image: must be a PNG, e.g. a.png",
+            "publishers/google/models/veo-3.1-generate-001 wasn't found",
+            "messages.0.content.1/image: too large",
+            "use the Node.js/Python client",
+            "step 3/10 failed: n/a",
+            "api.example.test is down",
+        ] {
+            assert_eq!(said(text), text);
         }
     }
 

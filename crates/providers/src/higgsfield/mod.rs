@@ -292,10 +292,10 @@ impl Higgsfield {
     pub fn with_limits(key: Secret, http: Arc<dyn Http>, limits: Limits) -> Result<Self, ProviderError> {
         Ok(Self { limits: limits.validate()?, ..Self::new(key, http) })
     }
-    /// Whether `s` holds the credential or either half of it.
+    /// Whether `s` holds the credential or either half of it, or a piece of one.
     fn leaks(&self, s: &str) -> bool {
         let key = self.key.expose();
-        s.contains(key) || key.split(':').any(|part| part.len() >= 8 && s.contains(part))
+        s.contains(key) || key.split(':').any(|part| part.len() >= 8 && crate::reason::repeats(s, part))
     }
     fn auth(&self, r: HttpRequest) -> Result<HttpRequest, ProviderError> {
         let key = self.key.expose();
@@ -331,7 +331,9 @@ impl Higgsfield {
         {
             staged.dispatched = true;
         }
-        if about == About::Create && let Some(context) = refusal {
+        if about == About::Create
+            && let Some(context) = refusal
+        {
             context.paid();
         }
         let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, about))?;

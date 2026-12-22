@@ -8,7 +8,7 @@ pub(crate) fn error(body: &[u8], key: &Secret) -> (String, String) {
     let parsed = crate::reason::json(body);
     let error = parsed.as_ref().and_then(|v| v.get("error"));
     let text = |name: &str| error.and_then(|e| e.get(name)).and_then(Value::as_str).unwrap_or_default();
-    let leaks = |text: &str| text.contains(key.expose());
+    let leaks = |text: &str| crate::reason::repeats(text, key.expose());
     let code = text("code");
     // A code is a dotted name; anything else is not shown as one.
     let plain = code.len() <= 96 && !leaks(code) && code.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));

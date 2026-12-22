@@ -39,7 +39,7 @@ pub(super) fn refused(r: &HttpResponse) -> bool {
 
 /// ElevenLabs's own words, safe to show.
 fn said(text: &str, key: &Secret) -> String {
-    crate::reason::said(text, |text| text.contains(key.expose()))
+    crate::reason::said(text, |text| crate::reason::repeats(text, key.expose()))
 }
 fn kind(status: &str, http: u16) -> ErrorKind {
     match status {

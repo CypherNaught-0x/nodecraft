@@ -24,7 +24,7 @@ struct ErrorBody {
 
 /// Comfy's own message, safe to show.
 fn said(message: Option<&str>, key: &Secret) -> String {
-    crate::reason::said(message.unwrap_or_default(), |text| text.contains(key.expose()))
+    crate::reason::said(message.unwrap_or_default(), |text| crate::reason::repeats(text, key.expose()))
 }
 
 fn kind(code: &str, status: u16) -> ErrorKind {

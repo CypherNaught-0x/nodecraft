@@ -58,7 +58,7 @@ struct Metadata {
 }
 /// Google's own words, safe to show.
 fn said(text: &str, bearer: &str) -> String {
-    crate::reason::said(text, |text| !bearer.is_empty() && text.contains(bearer))
+    crate::reason::said(text, |text| crate::reason::repeats(text, bearer))
 }
 
 fn failure(r: &HttpResponse, project: &str, bearer: &str) -> ProviderError {

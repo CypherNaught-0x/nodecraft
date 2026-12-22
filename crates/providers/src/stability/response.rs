@@ -72,10 +72,9 @@ pub(super) fn status(reply: &HttpResponse, wanted: u16, key: &Secret, about: Abo
     let mut error = match refused(reply) {
         Some((kind, errors)) => {
             let what = if kind == ErrorKind::BlockedContent { "Stability AI's content filter refused the request" } else { "Stability AI refused the request" };
-            let why = crate::reason::said(&errors, |text| text.contains(key.expose()));
-            let said = about
-                .refused("Stability AI", reply.status, &why)
-                .unwrap_or_else(|| crate::reason::because(&format!("{what} (HTTP {})", reply.status), &why));
+            let why = crate::reason::said(&errors, |text| crate::reason::repeats(text, key.expose()));
+            let said =
+                about.refused("Stability AI", reply.status, &why).unwrap_or_else(|| crate::reason::because(&format!("{what} (HTTP {})", reply.status), &why));
             ProviderError::new(kind, said)
         }
         None => {

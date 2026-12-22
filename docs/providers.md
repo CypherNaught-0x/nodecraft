@@ -459,7 +459,7 @@ says so. What counts, checked 2026-12-22:
 
 | Adapter | Statuses | Body |
 |---|---|---|
-| ModelArk (Seedance, Seedream) | 400, 401, 403, 404, 429 | an `error.code` its error table lists for that status |
+| ModelArk (Seedance, Seedream) | 400, 401, 403, 404, 429 | an `error.code` its error table lists for that status, except `Output…SensitiveContentDetected`: that content was already made |
 | Black Forest Labs | 400, 401, 402, 403, 422, 429 | `detail` or an error message |
 | Runway | 400, 401, 429 | `error` |
 | Meshy | 400, 401, 402, 403, 422, 429 | `message` |
@@ -474,12 +474,18 @@ says so. What counts, checked 2026-12-22:
 fal's 422 is a model's own refusal of its input and may be charged, so it is explained but proves
 nothing.
 
+These replies prove a refusal only as the answer to the create. The same status and body from a
+later status check or cancel is about that request: the provider already has the job. Its message
+says so ("the Meshy status check failed (HTTP 402): …; a submitted generation may still run and be
+billed") and never asks a person to run it again (`reason::About`).
+
 **Reasons.** A provider's own words are shown when they say what to change ("num_images: must be at
 most 4"). They come only from the documented message fields, are cut to a short line, and are left
-out whole if they hold the key, a signature, or anything that looks like a token or encoded data
-(`crates/providers/src/reason.rs`). Any other link in them, such as one to a help page, is shown as
-"(link)". The request is never quoted back. Runway asks that a failed task's text not be shown, so a
-failed Runway task is described in NodeCraft's words.
+out whole if they hold the key or a piece of it (`sk-ab***wxyz`), a signature, or anything that
+looks like a token or encoded data, broken into lines or not (`crates/providers/src/reason.rs`). Any
+other link in them, such as one to a help page, is shown as "(link)", with or without its
+`https://`. The request is never quoted back. Runway asks that a failed task's text not be shown, so
+a failed Runway task is described in NodeCraft's words.
 
 Scopes are invocation-local, monotonic and closed once finalized. Unknown or dropped child
 work cannot certify another request, and a later local failure cannot erase an earlier ambiguous

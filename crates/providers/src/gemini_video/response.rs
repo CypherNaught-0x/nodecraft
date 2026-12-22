@@ -102,7 +102,7 @@ pub(super) fn check(reply: &HttpResponse, l: Limits, about: About, key: &Secret)
     // Google's own words say what to change in a request it refused.
     let body = crate::reason::json(&reply.body).filter(|_| refused);
     let why = body.as_ref().and_then(|b| b.get("error")).and_then(|e| crate::reason::text(e, &["message"])).unwrap_or_default();
-    let why = crate::reason::said(why, |text| text.contains(key.expose()));
+    let why = crate::reason::said(why, |text| crate::reason::repeats(text, key.expose()));
     let mut error = ProviderError::new(kind, crate::reason::because(&format!("{message} (HTTP {})", reply.status), &why));
     error.retry_after_ms = reply
         .header("retry-after")

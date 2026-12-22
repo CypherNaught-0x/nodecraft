@@ -103,7 +103,7 @@ pub(super) fn check(reply: &HttpResponse, key: &Secret, about: About) -> Result<
         400 | 422 => "Black Forest Labs refused the prompt, image or settings",
         _ => "the Black Forest Labs request failed",
     };
-    let why = crate::reason::said(&reason(&reply.body).unwrap_or_default(), |text| text.contains(key.expose()));
+    let why = crate::reason::said(&reason(&reply.body).unwrap_or_default(), |text| crate::reason::repeats(text, key.expose()));
     let message = about.refused("Black Forest Labs", reply.status, &why).unwrap_or_else(|| {
         let billed = if refused { "" } else { "; it may have been billed" };
         format!("{}{billed}", crate::reason::because(&format!("{what} (HTTP {})", reply.status), &why))
@@ -121,7 +121,7 @@ pub(super) fn check(reply: &HttpResponse, key: &Secret, about: About) -> Result<
 fn moderation(details: Option<&serde_json::Value>, key: &Secret) -> String {
     let listed = details.and_then(|d| d.get("Moderation Reasons")).and_then(serde_json::Value::as_array);
     let names: Vec<&str> = listed.into_iter().flatten().take(8).filter_map(serde_json::Value::as_str).collect();
-    crate::reason::said(&names.join(", "), |text| text.contains(key.expose()))
+    crate::reason::said(&names.join(", "), |text| crate::reason::repeats(text, key.expose()))
 }
 pub(super) fn status(body: &[u8], id: &str, key: &Secret) -> Result<Status, ProviderError> {
     let reply: StatusReply = serde_json::from_slice(body).map_err(|_| malformed("Black Forest Labs task status is invalid"))?;

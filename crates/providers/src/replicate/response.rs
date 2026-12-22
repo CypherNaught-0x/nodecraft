@@ -359,7 +359,7 @@ pub(super) fn explained(mut error: ProviderError, reply: &crate::HttpResponse, k
     let mut why = String::new();
     if matches!(reply.status, 400 | 401 | 402 | 403 | 413 | 422 | 429) {
         let detail = crate::reason::json(&reply.body).and_then(|body| crate::reason::detail(&body)).unwrap_or_default();
-        why = crate::reason::said(&detail, |text| text.contains(key.expose()));
+        why = crate::reason::said(&detail, |text| crate::reason::repeats(text, key.expose()));
     }
     error.message = match about.refused("Replicate", reply.status, &why) {
         // An oversized reply is an error of its own.
@@ -371,7 +371,7 @@ pub(super) fn explained(mut error: ProviderError, reply: &crate::HttpResponse, k
 /// A failed prediction's own `error`, safe to show.
 pub(super) fn failed(error: Option<&RawValue>, key: &Secret) -> ProviderError {
     let error = error.and_then(|raw| serde_json::from_str::<String>(raw.get()).ok()).unwrap_or_default();
-    let why = crate::reason::said(&error, |text| text.contains(key.expose()));
+    let why = crate::reason::said(&error, |text| crate::reason::repeats(text, key.expose()));
     // Models with a safety checker report it as a failure in these words.
     let (kind, what) = if error.to_ascii_lowercase().contains("nsfw") {
         (ErrorKind::BlockedContent, "the model's safety checker withheld the result")
