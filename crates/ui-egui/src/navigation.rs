@@ -322,6 +322,8 @@ impl Navigation {
         self.visible
             && pan_enabled
             && self.drag.is_none()
+            // A question or a full-window editor lies over the map and takes the press itself.
+            && ctx.memory(|m| m.top_modal_layer()).is_none()
             && ctx.input(|i| {
                 // A batch may include movement after the press. The first primary
                 // press owns this frame; later presses cannot transfer that ownership.

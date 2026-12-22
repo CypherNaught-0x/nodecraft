@@ -131,6 +131,26 @@ fn fresh_minimap_press_keeps_mutation_before_admission() {
         assert_eq!(h.state().session.revision(), revision + 1, "fresh press mutation {kind} retains ordering");
     }
 }
+/// A question lies over the map: its fields and buttons there get the press, and the canvas
+/// doesn't jump behind it.
+#[test]
+fn a_press_over_the_minimap_under_a_question_is_not_the_maps() {
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut NodeCraftApp| {
+            app.show(ui);
+            crate::floating::question(ui.ctx(), egui::Id::new("over the map"), "Over the map", app.theme.tokens()).show(ui.ctx(), |ui| ui.label("A question"));
+        },
+        NodeCraftApp::headless().unwrap(),
+    );
+    h.run();
+    let at = map(&h).center();
+    let pan = h.state().view.pan;
+    raw(&mut h, vec![egui::Event::PointerMoved(at), pointer(at, true)]);
+    assert!(!h.state().navigation.pointer_owned);
+    raw(&mut h, vec![pointer(at, false)]);
+    assert_eq!(h.state().view.pan, pan);
+}
+
 #[test]
 fn held_minimap_does_not_suppress_escape() {
     let mut h = fixture(0);
