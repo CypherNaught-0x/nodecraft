@@ -187,15 +187,18 @@ impl<'a> Destination<'a> {
         recipe: Option<&ExportRecipe>,
         name: &str,
         overwrite: bool,
+        wait: &crate::export::Wait<'_>,
     ) -> Result<(u64, Option<RecipeOutcome>, Option<OldRecipe>), Error> {
         let replaced = overwrite && self.taken(name).unwrap_or(false);
+        // Before the file is made: a cancel ends the wait, and a file that was begun is finished.
+        let lease = wait.read(|| assets.open_verified(asset, &Default::default(), &Default::default()))?;
         let mut copied = store::Copied::Done(None);
         let bytes = self.write_file(
             name,
             overwrite,
             || {},
             |file| {
-                let (bytes, done) = crate::export::copy_asset_to(assets, asset, recipe, file)?;
+                let (bytes, done) = crate::export::copy_asset_to(&lease, asset, recipe, file)?;
                 copied = done;
                 Ok(bytes)
             },
@@ -265,7 +268,8 @@ impl<'a> Destination<'a> {
         overwrite: bool,
         before_publish: impl FnOnce(),
     ) -> Result<u64, Error> {
-        self.write_file(name, overwrite, before_publish, |file| crate::export::copy_asset_to(assets, asset, None, file).map(|(bytes, _)| bytes))
+        let lease = assets.open_verified(asset, &Default::default(), &Default::default())?;
+        self.write_file(name, overwrite, before_publish, |file| crate::export::copy_asset_to(&lease, asset, None, file).map(|(bytes, _)| bytes))
     }
 
     fn write_file(&self, name: &str, overwrite: bool, before_publish: impl FnOnce(), fill: impl FnOnce(&mut File) -> Result<u64, Error>) -> Result<u64, Error> {

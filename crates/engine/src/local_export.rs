@@ -574,7 +574,9 @@ pub fn specs() -> Vec<CommandSpec> {
 pub(crate) fn run(assets: &nodecraft_format::AssetStore, plan: &ExportPlan, host: &ExportHost) -> Result<ExportOutcome, Error> {
     #[cfg(unix)]
     {
-        let outcome = host.pinned_destination(&plan.destination).and_then(|destination| run_pinned(assets, plan, host.cancel(), &destination, &|_| {}));
+        let outcome = host
+            .pinned_destination(&plan.destination)
+            .and_then(|destination| run_pinned(assets, plan, &crate::export::Wait::caller(host.cancel()), &destination, &|_| {}));
         // A cancel stops the export it was pressed for, and must not stop the next one, even when
         // this one was refused before it began.
         host.cancel().reset();
@@ -605,17 +607,18 @@ pub(crate) fn run_background(
         control.progress(done, total, count(EntryState::Written), count(EntryState::Failed));
     };
     report(&ExportOutcome::default());
-    run_pinned(assets, plan, &control.cancel, &destination, &report)
+    run_pinned(assets, plan, &crate::export::Wait::worker(&control.cancel), &destination, &report)
 }
 
 #[cfg(unix)]
 fn run_pinned(
     assets: &nodecraft_format::AssetStore,
     plan: &ExportPlan,
-    cancel: &TransferCancel,
+    wait: &crate::export::Wait<'_>,
     destination: &secure::Destination<'_>,
     progress: &dyn Fn(&ExportOutcome),
 ) -> Result<ExportOutcome, Error> {
+    let cancel = wait.cancel;
     let mut outcome = ExportOutcome::default();
     // Cancelled before the first file: nothing is written, and nothing is left behind to find.
     let mut stopped = cancel.check().is_err();
@@ -651,10 +654,16 @@ fn run_pinned(
                     }
                     Ok(Some(target)) => target,
                 };
-                match destination.write(assets, asset, recipe.as_deref(), &target, plan.collision == Collision::Overwrite) {
+                match destination.write(assets, asset, recipe.as_deref(), &target, plan.collision == Collision::Overwrite, wait) {
                     Ok((bytes, recipe, old_recipe)) => {
                         let entry = outcome_of(source, Some(target), EntryState::Written, None, bytes, Some(*action));
                         outcome.entries.push(EntryOutcome { recipe, old_recipe, ..entry });
+                    }
+                    // Cancelled while it waited for storage: nothing of it was written.
+                    Err(error) if TransferCancel::is_cancellation(&error) => {
+                        stopped = true;
+                        outcome.cancelled = true;
+                        outcome.entries.push(not_started(entry));
                     }
                     Err(error) => outcome.entries.push(outcome_of(source, Some(target), EntryState::Failed, Some(&error.message), 0, None)),
                 }

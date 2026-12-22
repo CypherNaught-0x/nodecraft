@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::{Context, Effect, Phase};
 use crate::{Session, import};
 use nodecraft_catalog::Catalog;
 use nodecraft_graph::{Canvas, CatalogEntry, Change, ItemKey, JobInput, Node, Port, Position, Project};
@@ -727,4 +728,127 @@ fn a_drop_of_many_recipes_says_which_it_does_not_offer() {
     let imported = import::import_files(&mut s, C, Position { x: 0.0, y: 0.0 }, 300.0, &files, &ids).unwrap();
     assert_eq!((imported.nodes.len(), imported.offers.len(), imported.unoffered), (pictures.len(), import::MAX_OFFERS, 2));
     assert!(matches!(imported.skipped.as_slice(), [(name, why)] if name == "last.recipe.json" && why.contains("at most 8 recipes")), "{:?}", imported.skipped);
+}
+
+/// The project of `s` as an opened file has it, its images not checked against their hashes yet.
+#[cfg(not(target_arch = "wasm32"))]
+fn on_disk(s: &Session, dir: &std::path::Path) -> nodecraft_format::AssetStore {
+    use nodecraft_format::asset_source::{AssetRange, MemorySource};
+    use std::io::Write;
+    // As a large project is written: opening one leaves its images for when they are used.
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("project.json", stored).unwrap();
+    zip.write_all(&serde_json::to_vec(&json!({"version": 4, "epoch": 0, "project": s.document()})).unwrap()).unwrap();
+    for (hash, bytes) in s.assets().iter() {
+        zip.start_file(format!("assets/{hash}"), stored).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    let file = zip.finish().unwrap().into_inner();
+    let length = file.len() as u64;
+    let file = AssetRange::new(std::sync::Arc::new(MemorySource::new(file.into())), 0, length).unwrap();
+    let index = nodecraft_format::zip_index::ArchiveIndex::read(&file, &Default::default(), &Default::default()).unwrap();
+    let storage = nodecraft_format::NativeStorage::new(dir.join("recovery")).unwrap();
+    let assets = nodecraft_format::decode_indexed(&index, nodecraft_format::ProjectStorage::asset_context(&storage).unwrap()).unwrap().assets;
+    assert!(assets.iter().next().is_none(), "nothing of it is in memory");
+    assets
+}
+
+/// What `command` does in `phase` with the project's images in `assets`.
+#[cfg(not(target_arch = "wasm32"))]
+fn effect(s: &Session, assets: &nodecraft_format::AssetStore, phase: Phase, command: &str, params: &Json) -> Result<Effect, Error> {
+    let context = Context { assets, ..s.context(phase) };
+    let spec = context.commands.get(command)?;
+    (spec.enabled)(&context, params)?;
+    (spec.run)(&context, params)
+}
+
+/// Storage in use by a large import says nothing about an image: reading its recipe waits a
+/// moment, and says to try again after that, never that the image can't be read or has none.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn busy_storage_is_waited_for_and_never_called_unreadable() {
+    use crate::export::busy::while_busy;
+    use std::time::{Duration, Instant};
+    let recipe = build("generation.image", &result(text(""), vec![job("a red fox")]), None, Some(&catalog(50))).unwrap().text;
+    let image = with_text(&png(7), KEYWORD, &recipe);
+    let s = session(result(Value::Media(asset(&image, "image/png")), vec![job("a red fox")]), &[&image], catalog(50));
+    let hash = asset(&image, "image/png").hash;
+    let commands = [
+        ("export.recipe_preview", json!({"canvas": C, "id": CARD, "generation": RESULT})),
+        ("recipe.read", json!({"asset": hash})),
+        ("recipe.rebuild", json!({"canvas": C, "id": NEW, "at": {"x": 0.0, "y": 0.0}, "asset": hash})),
+    ];
+    let answers = |command: &str, answer: Effect| match (command, answer) {
+        ("export.recipe_preview", Effect::None { result }) => assert_eq!(result["already"], json!(["recipe"])),
+        ("recipe.read", Effect::None { result }) => assert_eq!(result["found"], "recipe"),
+        ("recipe.rebuild", Effect::Edit { result, .. }) => assert_eq!(result["placed"][0]["id"], json!(NEW)),
+        (command, _) => panic!("{command}"),
+    };
+    for (command, params) in &commands {
+        let dir = tempfile::tempdir().unwrap();
+        let assets = on_disk(&s, dir.path());
+        // Asking whether it is possible answers at once, and busy storage doesn't rule it out.
+        while_busy(&assets, None, || {
+            let asked = Instant::now();
+            effect(&s, &assets, Phase::Preview, command, params).unwrap();
+            assert!(asked.elapsed() < Duration::from_secs(1), "{command} doesn't wait");
+            match effect(&s, &assets, Phase::Dispatch, command, params) {
+                Ok(Effect::None { result }) => assert_eq!((*command, &result["already"]), ("export.recipe_preview", &json!(["busy"]))),
+                Ok(_) => panic!("{command}"),
+                Err(error) => assert_eq!(error, crate::export::storage_busy(), "{command}"),
+            }
+        });
+        // Freed soon enough, the answer is the usual one.
+        answers(command, while_busy(&assets, Some(Duration::from_millis(300)), || effect(&s, &assets, Phase::Dispatch, command, params)).unwrap());
+    }
+}
+
+/// Saving to a file or a folder waits as well, and the image gets its recipe.
+#[cfg(unix)]
+#[test]
+fn an_export_with_a_recipe_waits_for_busy_storage() {
+    use crate::export::busy::while_busy;
+    let wait = Some(std::time::Duration::from_millis(300));
+    let image = png(8);
+    let mut s = session(result(Value::Media(asset(&image, "image/png")), vec![job("a red fox")]), &[&image], catalog(50));
+    let dir = tempfile::tempdir().unwrap();
+    let assets = on_disk(&s, dir.path());
+    let path = dir.path().join("fox.png");
+    let params = json!({"canvas": C, "id": CARD, "generation": RESULT, "path": path, "recipe": true});
+    let Ok(Effect::Export { what, .. }) = effect(&s, &assets, Phase::Dispatch, "history.export", &params) else { panic!("an export") };
+    let saved = while_busy(&assets, wait, || crate::export::write(&assets, &what, &path, false)).unwrap();
+    assert_eq!(saved["recipe"], json!({"state": "embedded"}));
+    assert!(found(&std::fs::read(&path).unwrap()).is_some());
+
+    let again = tempfile::tempdir().unwrap();
+    let assets = on_disk(&s, again.path());
+    let folder = again.path().join("pictures");
+    std::fs::create_dir(&folder).unwrap();
+    let host = crate::local_export::ExportHost::authorize(&folder).unwrap();
+    s.swap_resource(Some(host.clone()));
+    let params = json!({"canvas": C, "sources": [{"node": CARD, "port": "out"}], "destination": folder, "template": "fox", "recipe": true});
+    let Ok(Effect::LocalExport { plan, .. }) = effect(&s, &assets, Phase::Dispatch, "export.local_run", &params) else { panic!("an export") };
+    let done = while_busy(&assets, wait, || crate::local_export::run(&assets, &plan, &host)).unwrap();
+    assert_eq!(json!(done.entries[0].recipe), json!({"state": "embedded"}));
+    assert!(found(&std::fs::read(folder.join("fox.png")).unwrap()).is_some());
+
+    // Cancelled while it waits, it ends at once and leaves nothing behind.
+    let last = tempfile::tempdir().unwrap();
+    let assets = on_disk(&s, last.path());
+    std::fs::remove_file(folder.join("fox.png")).unwrap();
+    let done = while_busy(&assets, None, || {
+        let asked = std::time::Instant::now();
+        let cancel = host.cancel().clone();
+        let press = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            cancel.cancel();
+        });
+        let done = crate::local_export::run(&assets, &plan, &host).unwrap();
+        press.join().unwrap();
+        assert!(asked.elapsed() < std::time::Duration::from_millis(1500), "it doesn't wait on");
+        done
+    });
+    assert!(done.cancelled);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
 }

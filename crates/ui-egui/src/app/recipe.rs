@@ -210,7 +210,7 @@ impl NodeCraftApp {
             preview.shown = Some((at, self.session.dispatch("export.recipe_preview", params).map_err(|error| error.message)));
         }
         let t = *self.theme.tokens();
-        let (mut close, mut step, mut include) = (false, None, self.recipes.include);
+        let (mut close, mut step, mut again, mut include) = (false, None, false, self.recipes.include);
         let keys = floating::answer_keys(ctx, egui::Id::new(QUESTION), None, floating::Keys::EnterAndEscape);
         close |= keys.enter || keys.escape;
         let modal = floating::question(ctx, egui::Id::new(QUESTION), "Recipe", &t).show(ctx, |ui| {
@@ -234,7 +234,7 @@ impl NodeCraftApp {
                     egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(room).show(ui, |ui| {
                         // The scroll bar floats over the content's edge.
                         ui.set_max_width((ui.available_width() - t.card_padding).max(0.0));
-                        contents(ui, name, shown, &t);
+                        again = contents(ui, name, shown, &t);
                     });
                 }
                 Some(Err(error)) => {
@@ -255,6 +255,10 @@ impl NodeCraftApp {
         }
         if let Some(step) = step {
             preview.at = step;
+            ctx.request_repaint();
+        }
+        if again {
+            preview.shown = None;
             ctx.request_repaint();
         }
         self.recipes.preview = Some(preview);
@@ -475,12 +479,14 @@ fn free(start: Pos2, size: Vec2, taken: &[Rect], gap: f32) -> Pos2 {
     at
 }
 
-/// What a recipe holds, in words, then the stored text itself.
-fn contents(ui: &mut egui::Ui, name: &str, shown: &Json, t: &Tokens) {
+/// What a recipe holds, in words, then the stored text itself. Whether to look at the file again.
+fn contents(ui: &mut egui::Ui, name: &str, shown: &Json, t: &Tokens) -> bool {
+    let mut again = false;
     let muted = |text: String| egui::RichText::new(text).color(t.text_muted);
     let recipe = &shown["recipe"];
     // Turning recipes off doesn't take this out, so it is said even then.
     for already in shown["already"].as_array().into_iter().flatten() {
+        let busy = already == "busy";
         let already = match already.as_str() {
             Some("comfyui_workflow") => "This file also holds the workflow ComfyUI saved in it. Every export keeps that, with or without a recipe.",
             Some("recipe") => "This file already holds a NodeCraft recipe. Every export keeps that, whatever you choose here.",
@@ -490,16 +496,20 @@ fn contents(ui: &mut egui::Ui, name: &str, shown: &Json, t: &Tokens) {
             Some("unchecked") => {
                 "NodeCraft checks only PNG files for text another program saved in them, such as a prompt. This isn\u{2019}t a PNG. If it holds any, every export keeps it, with or without a recipe."
             }
+            Some("busy") => {
+                "The project\u{2019}s storage is busy, perhaps with a large import, so NodeCraft hasn\u{2019}t checked yet what else this file holds. Every export keeps it, with or without a recipe."
+            }
             _ => "NodeCraft couldn\u{2019}t check what else this file holds. Every export keeps it, with or without a recipe.",
         };
         ui.add(egui::Label::new(already).wrap());
+        again |= busy && ui.button("Check again").clicked();
         ui.add_space(t.control_gap);
     }
     if recipe.is_null() {
         ui.label("NodeCraft has no recipe for this image.");
         let reason = shown["reason"].as_str().unwrap_or("it is unavailable");
         ui.add(egui::Label::new(muted(format!("Why: {reason}. The image is still exported."))).wrap());
-        return;
+        return again;
     }
     let size = shown["bytes"].as_u64().unwrap_or(0);
     let place =
@@ -542,6 +552,7 @@ fn contents(ui: &mut egui::Ui, name: &str, shown: &Json, t: &Tokens) {
         let text = serde_json::to_string_pretty(recipe).unwrap_or_default();
         ui.add(egui::Label::new(egui::RichText::new(text).monospace()).wrap().selectable(true));
     });
+    again
 }
 
 /// A setting's or input's name as a label.

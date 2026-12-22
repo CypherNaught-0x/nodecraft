@@ -162,7 +162,10 @@ fn write_controlled(
     // Checked before the file appears. The archive checks each asset as it copies it, into a
     // staged file, so a missing or damaged asset leaves nothing behind either way.
     match what {
-        Exported::Asset(asset, _) if lease.is_none() => drop(assets.open_verified(asset, &cancel, &StreamMetrics::default())?),
+        // Checked once, it is at hand for the copy below even if storage is busy again by then.
+        Exported::Asset(asset, _) if lease.is_none() => {
+            drop(Wait::caller(&cancel).read(|| assets.open_verified(asset, &cancel, &StreamMetrics::default()))?);
+        }
         Exported::Asset(..) => {}
         Exported::Bundle(bundle) => {
             bundle.check_assets(assets)?;
@@ -260,7 +263,7 @@ fn unprepared() -> Error {
     Error::new(ErrorKind::Internal, "the export wasn't prepared")
 }
 
-/// Copy one asset into a *held* file descriptor using the same verifying copy as history.export.
+/// Copy one asset, opened by the caller, into a *held* file descriptor using the same verifying copy as history.export.
 /// Folder-granted exports provide their own descriptor-relative publication; they cannot use
 /// `write`'s path-based publication because a folder can be renamed concurrently.
 ///
@@ -268,17 +271,16 @@ fn unprepared() -> Error {
 /// the sole user, and elsewhere folder export is refused rather than done by a weaker path.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 pub(crate) fn copy_asset_to<'a>(
-    assets: &AssetStore,
+    lease: &nodecraft_format::VerifiedAsset,
     asset: &AssetRef,
     recipe: Option<&'a ExportRecipe>,
     file: &mut std::fs::File,
 ) -> Result<(u64, store::Copied<'a>), Error> {
     use nodecraft_format::asset_source::{StreamMetrics, TransferCancel};
     let cancel = TransferCancel::default();
-    drop(assets.open_verified(asset, &cancel, &StreamMetrics::default())?);
     let mut failed = None;
     let mut output = Recording { file, failed: &mut failed };
-    let result = store::copy(asset, recipe, &mut output, |out| assets.copy_verified_to(asset, out, &cancel, &StreamMetrics::default()));
+    let result = store::copy(asset, recipe, &mut output, |out| lease.copy_to(out, &cancel, &StreamMetrics::default()));
     match failed {
         Some(kind) => Err(io_error(kind)),
         None => result,

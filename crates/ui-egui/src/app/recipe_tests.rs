@@ -302,6 +302,29 @@ fn the_preview_says_when_the_file_already_holds_a_comfyui_workflow() {
     evidence(&mut h, "14-preview-not-a-png");
 }
 
+/// The words for storage that was busy when the window opened, and a way to look again.
+#[test]
+fn a_preview_that_met_busy_storage_can_check_again() {
+    let mut h = show(app(&made(), "image/png", true));
+    menu(&mut h);
+    press_top(&mut h, PREVIEW);
+    h.run();
+    h.get_by_label_contains("already holds a NodeCraft recipe");
+    assert!(h.query_by_label("Check again").is_none());
+    let shown = h.state_mut().recipes.preview.as_mut().unwrap().shown.as_mut().unwrap();
+    shown.1.as_mut().unwrap()["already"] = json!(["busy"]);
+    h.run();
+    h.get_by_label_contains("hasn\u{2019}t checked yet what else this file holds");
+    assert!(h.query_by_label_contains("couldn\u{2019}t check").is_none());
+    evidence(&mut h, "15-preview-storage-busy");
+    // The window takes its new height first.
+    h.run_steps(4);
+    press(&mut h, "Check again");
+    h.run();
+    h.get_by_label_contains("already holds a NodeCraft recipe");
+    assert!(h.query_by_label("Check again").is_none());
+}
+
 #[test]
 fn only_images_offer_the_recipe_choice() {
     let mut h = show(app(b"\0\0\0\x10ftypisom\0\0\x02\0", "video/mp4", true));
@@ -353,6 +376,7 @@ fn saving_results_has_the_choice_and_its_preview() {
     std::fs::create_dir(&folder).unwrap();
     h.state_mut().exports.answer = Some(folder.clone());
     h.state_mut().start_results_save(None);
+    // The window takes its new height first.
     h.run_steps(4);
     h.get_by_label("Save workflow results");
     assert!(h.query_by_label("1 image has a recipe").is_none());
