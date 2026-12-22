@@ -211,7 +211,10 @@ fn an_edit_overtakes_the_assets_that_wait() {
 /// but answers pings stays.
 #[test]
 fn a_peer_that_stops_answering_is_let_go_and_a_quiet_one_is_not() {
-    let url = relay(Limits { silent: Duration::from_millis(900), ..Limits::default() });
+    // Long enough that a busy computer, which may leave a thread waiting for a second, isn't taken
+    // for silence.
+    let silent = Duration::from_millis(2400);
+    let url = relay(Limits { silent, ..Limits::default() });
     let mut quiet = hello(&url, 1);
     let mut asleep = hello(&url, 1);
     say(&mut asleep, &Frame::Presence(nodecraft_sync::Presence::default()));
@@ -220,8 +223,9 @@ fn a_peer_that_stops_answering_is_let_go_and_a_quiet_one_is_not() {
     // stays open. `quiet` only reads, which answers pings.
     let since = Instant::now();
     wait_for(&mut quiet, "the other's going", |frame| matches!(frame, Frame::Gone(_)));
-    assert!(since.elapsed() < Duration::from_secs(10));
-    assert!(next(&mut quiet, Duration::from_millis(2500)).is_err(), "still connected, with nothing to hear");
+    assert!(since.elapsed() < Duration::from_secs(12));
+    let after = next(&mut quiet, silent + Duration::from_millis(1200));
+    assert!(after.is_err(), "still connected, with nothing to hear: {after:?}");
     drop(asleep);
 }
 
