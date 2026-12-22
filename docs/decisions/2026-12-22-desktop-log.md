@@ -21,7 +21,11 @@ A warning went to a terminal most people never see, and a crash left nothing beh
   write anyway, and what is left is appending lines to a file.
 - **A panic** is recorded by a hook, which then calls the hook that was there. It never waits for
   the log's lock, since the panic may have come from inside it. A session's last line says that it closed;
-  the next session's report says when that line is missing.
+  the next session's report says when that line is missing. With several windows, the one that
+  started last needn't be the one that ended last. So a start looks at every session that ended since
+  the last start and tells about one that didn't close normally, if there is one. A session's lock
+  file stays behind to mark that its end wasn't read yet. A panic that repeats is written each time,
+  at most once a second.
 - **`app.diagnostics` reads, a person copies.** Nothing is sent. Agents get the same report over MCP. The
   in-canvas agent asks first in Assist mode, since what it reads goes to a model's provider.
 - **NodeCraft's own folder** stays readable in messages only for the files NodeCraft makes there and names in

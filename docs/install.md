@@ -205,15 +205,16 @@ kept in memory (`NODECRAFT_CONFIG_DIR` empty) no log is written.
 
 For a bug report, choose **File › Copy diagnostics…**. It shows NodeCraft's version, your system
 and graphics card, whether FFmpeg was found, the latest warnings, and how the session before ended.
-Read it, choose **Copy**, and paste it into the report.
+If several windows ran, it tells about one that crashed rather than one that closed normally. Read
+it, choose **Copy**, and paste it into the report.
 
 Keys, tokens, prompts, quoted text, the paths and queries of links, file paths and your account
 name are left out before a line is written. This works by the shape of the text and leaves out too
 much rather than too little, but no rule finds everything: read the text before you share it.
-
-## Optional FFmpeg tools
 Of paths in NodeCraft's settings folder, those of its own files stay readable, as
 `<app-folder>/recovery/…`; anything else in that folder is left out like any other path.
+
+## Optional FFmpeg tools
 
 The desktop app plays videos on cards with a user-installed FFmpeg and ffprobe; it does not
 bundle or install them. At startup it resolves each tool in this order: an absolute

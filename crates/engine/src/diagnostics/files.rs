@@ -10,6 +10,9 @@
 //! module could have written are touched, never through a link, and never those of a session that
 //! still runs: it holds a lock on its `.lock` file until it ends. The lock is a file of its own
 //! because Windows lets nobody read a locked one.
+//!
+//! The lock file also says whether a session's end was read: it stays when the session ends, and
+//! the next one to start removes it once it knows how that session ended ([`before`]).
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -41,20 +44,20 @@ pub(super) struct LogFiles {
     written: u64,
     /// The last write failed and may have left half a line.
     torn: bool,
-    /// Held locked until the session ends.
-    lock: File,
+    /// Locked as long as it is open, so until the session ends.
+    _lock: File,
 }
 
 impl LogFiles {
     /// Starts a session in `settings/logs`, first removing old ones. Also returns the end of the
-    /// session before this one, if there is one that has ended.
+    /// session before this one ([`before`]), if there is one that has ended.
     pub fn start(settings: &Path, now: u64, pid: u32) -> io::Result<(Self, Option<String>)> {
         let dir = settings.join(FOLDER);
         make_folder(&dir)?;
         let mut attempt = 0u64;
         let (session, lock) = loop {
             let session = format!("{PREFIX}{}-{pid}", super::stamp(now.saturating_add(attempt)).replace(':', "-"));
-            match create(&dir.join(format!("{session}.lock"))) {
+            match create(&lock_path(&dir, &session)) {
                 Ok(lock) => break (session, lock),
                 // An earlier process with this id started in the same second.
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < 10 => attempt = attempt.saturating_add(1),
@@ -65,13 +68,20 @@ impl LogFiles {
         // keeps it then.
         let _ = lock.try_lock();
         let earlier = sessions(&dir).into_iter().filter(|name| *name != session).collect::<Vec<_>>();
-        let tail = earlier.iter().rev().find(|name| ended(&dir, name)).and_then(|name| tail(&dir, name));
+        let (tail, unread) = before(&dir);
         let old = earlier.len().saturating_add(1).saturating_sub(KEEP);
         for name in earlier.iter().take(old).filter(|name| ended(&dir, name)) {
             remove(&dir, name);
         }
-        let file = create(&dir.join(file_name(&session, 1)))?;
-        Ok((Self { dir, session, file, part: 1, written: 0, torn: false, lock }, tail))
+        let file = create(&dir.join(file_name(&session, 1))).inspect_err(|_| {
+            // Nothing was logged: no session is left behind.
+            let _ = std::fs::remove_file(lock_path(&dir, &session));
+        })?;
+        // Only now: had this session failed to start, the next one would tell about them.
+        for name in unread {
+            let _ = std::fs::remove_file(lock_path(&dir, &name));
+        }
+        Ok((Self { dir, session, file, part: 1, written: 0, torn: false, _lock: lock }, tail))
     }
 
     /// Adds `line` (one line, without its end), in a new file once this one is full.
@@ -112,11 +122,8 @@ impl LogFiles {
     }
 }
 
-impl Drop for LogFiles {
-    fn drop(&mut self) {
-        let _ = self.lock.unlock();
-        let _ = std::fs::remove_file(self.dir.join(format!("{}.lock", self.session)));
-    }
+fn lock_path(dir: &Path, session: &str) -> PathBuf {
+    dir.join(format!("{session}.lock"))
 }
 
 fn file_name(session: &str, part: u32) -> String {
@@ -191,10 +198,48 @@ fn sessions(dir: &Path) -> Vec<String> {
     names.into_iter().collect()
 }
 
-/// Whether `session` runs no more: its lock file is gone, or nobody holds it. The app's own log
-/// lives as long as the process, so its lock file stays behind until the session is removed.
+/// The end of the session to tell about, and the sessions whose end is read with it.
+///
+/// Several windows may have run, and the one that started last isn't always the one that ended
+/// last. So this looks at every session that ended since the last start: at the latest that
+/// didn't close normally, or else at the latest. When there is none, because the session before
+/// still runs, it is the last one read already. "Latest" goes by when a session last wrote.
+fn before(dir: &Path) -> (Option<String>, Vec<String>) {
+    let mut last_parts = std::collections::BTreeMap::<String, u32>::new();
+    for name in files(dir) {
+        // A session without a log is one that is just starting, or that never did.
+        if let Some((session, Some(part))) = parse(&name) {
+            let last = last_parts.entry(session.to_owned()).or_default();
+            *last = part.max(*last);
+        }
+    }
+    let mut sessions: Vec<_> = last_parts
+        .into_iter()
+        .filter(|(session, _)| ended(dir, session))
+        .map(|(session, part)| {
+            let path = dir.join(file_name(&session, part));
+            let written = std::fs::symlink_metadata(&path).and_then(|meta| meta.modified()).ok();
+            (written, session, path)
+        })
+        .collect();
+    sessions.sort();
+    sessions.reverse();
+    let (unread, read): (Vec<_>, Vec<_>) = sessions.into_iter().partition(|(_, session, _)| lock_path(dir, session).exists());
+    let mut found = None;
+    for text in unread.iter().filter_map(|(_, _, path)| tail(path)) {
+        if !super::closed_normally(&text) {
+            found = Some(text);
+            break;
+        }
+        found.get_or_insert(text);
+    }
+    let found = found.or_else(|| read.iter().find_map(|(_, _, path)| tail(path)));
+    (found, unread.into_iter().map(|(_, session, _)| session).collect())
+}
+
+/// Whether `session` runs no more: nobody holds its lock file, or a later session removed it.
 fn ended(dir: &Path, session: &str) -> bool {
-    let path = dir.join(format!("{session}.lock"));
+    let path = lock_path(dir, session);
     match std::fs::symlink_metadata(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return true,
         Ok(meta) if meta.is_file() => {}
@@ -221,10 +266,9 @@ fn remove(dir: &Path, session: &str) {
     }
 }
 
-/// The end of `session`'s last file.
-fn tail(dir: &Path, session: &str) -> Option<String> {
-    let last = files(dir).iter().filter_map(|name| parse(name)).filter(|(of, _)| *of == session).filter_map(|(_, part)| part).max()?;
-    let mut file = File::open(dir.join(file_name(session, last))).ok()?;
+/// The end of the file at `path`.
+fn tail(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
     let length = file.metadata().ok()?.len();
     let start = length.saturating_sub(TAIL_BYTES);
     file.seek(SeekFrom::Start(start)).ok()?;

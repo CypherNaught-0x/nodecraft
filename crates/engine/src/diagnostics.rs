@@ -67,6 +67,11 @@ struct Entry {
 }
 
 impl Entry {
+    /// Whether `next` says the same, at whatever time.
+    fn repeats(&self, next: &Self) -> bool {
+        self.severity == next.severity && self.source == next.source && self.message == next.message
+    }
+
     fn line(&self) -> String {
         format!("{} {} {}: {}", stamp(self.at), self.severity.name(), self.source, self.message)
     }
@@ -77,6 +82,8 @@ impl Entry {
 struct Earlier {
     /// It wrote its closing line. Otherwise it crashed, or the computer stopped it.
     closed: bool,
+    /// The time on its last line, which tells which session this was when there were several.
+    last_line: Option<String>,
     lines: Vec<Redacted>,
 }
 
@@ -174,7 +181,7 @@ impl Diagnostics {
     /// Notes a panic at `location`, before it unwinds. It may have happened anywhere, in this
     /// module too, so it never waits for the log.
     #[cfg(not(target_arch = "wasm32"))]
-    fn record_panic(&self, message: &str, location: Option<(&str, u32)>, thread: Option<&str>) {
+    fn record_panic(&self, at: u64, message: &str, location: Option<(&str, u32)>, thread: Option<&str>) {
         let mut state = None;
         for _ in 0..20 {
             match self.0.try_lock() {
@@ -194,7 +201,7 @@ impl Diagnostics {
         // The place is the build's own.
         let message = Redacted::own(format!("panicked at {place} (thread {thread}): {message}"));
         // Past the limit on floods: a panic is never left out.
-        state.write(Entry { at: now(), severity: Severity::Error, source: SOURCE.into(), message, times: 1 });
+        state.write_panic(Entry { at, severity: Severity::Error, source: SOURCE.into(), message, times: 1 });
         if let Some(files) = &state.files {
             files.sync();
         }
@@ -256,7 +263,11 @@ impl Diagnostics {
             }
         }
         if let Some(earlier) = &state.earlier {
-            text.push_str(if earlier.closed { "\nThe session before closed normally" } else { "\nThe session before didn't close normally" });
+            text.push_str("\nThe session before");
+            if let Some(time) = &earlier.last_line {
+                text.push_str(&format!(" (last line {time})"));
+            }
+            text.push_str(if earlier.closed { " closed normally" } else { " didn't close normally" });
             text.push_str(if earlier.lines.is_empty() { ", without warnings at its end.\n" } else { ". Its last warnings:\n" });
             for line in &earlier.lines {
                 text.push_str(line.as_str());
@@ -274,7 +285,7 @@ impl Diagnostics {
                 "time": stamp(entry.at), "severity": entry.severity.name(), "source": entry.source, "message": entry.message.as_str(), "times": entry.times,
             })).collect::<Vec<_>>(),
             "earlier": state.earlier.as_ref().map(|earlier| json!({
-                "closed_normally": earlier.closed, "warnings": earlier.lines.iter().map(Redacted::as_str).collect::<Vec<_>>(),
+                "closed_normally": earlier.closed, "last_line": earlier.last_line, "warnings": earlier.lines.iter().map(Redacted::as_str).collect::<Vec<_>>(),
             })),
         })
     }
@@ -305,11 +316,25 @@ impl State {
         self.write(Entry { at, severity, source, message, times: 1 });
     }
 
+    /// Keeps `entry`, a panic. One that repeats the last goes to the file again, since the
+    /// process may end with it; at most once a second, as a panic may come with every frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_panic(&mut self, entry: Entry) {
+        let Some(last) = self.last.as_mut().filter(|last| last.repeats(&entry)) else { return self.write(entry) };
+        let written = std::mem::replace(&mut last.at, entry.at);
+        if let Some(kept) = self.recent.back_mut() {
+            kept.times = kept.times.saturating_add(1);
+            kept.at = entry.at;
+        }
+        if written != entry.at {
+            self.append(&entry.line());
+        }
+    }
+
     /// Keeps `entry`. One that repeats the last is only counted, and the count written once
     /// another line comes.
     fn write(&mut self, entry: Entry) {
-        let same = |last: &Entry| last.severity == entry.severity && last.source == entry.source && last.message == entry.message;
-        if let Some(last) = self.last.as_mut().filter(|last| same(last)) {
+        if let Some(last) = self.last.as_mut().filter(|last| last.repeats(&entry)) {
             last.times = last.times.saturating_add(1);
             if entry.severity != Severity::Info
                 && let Some(kept) = self.recent.back_mut()
@@ -364,9 +389,7 @@ fn trouble(error: &std::io::Error) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 fn earlier(redactor: &Redactor, text: &str) -> Earlier {
     let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
-    // Anywhere in the tail: a line about restarting after an update may follow it.
-    let end = format!("{SOURCE}: {CLOSED}");
-    let closed = lines.iter().any(|line| line.ends_with(&end));
+    let last_line = lines.iter().rev().filter_map(|line| line.split(' ').next()).find(|time| is_stamp(time)).map(str::to_owned);
     let warned = |line: &&&str| line.split(' ').nth(1).is_some_and(|severity| severity == "warning" || severity == "error");
     let warnings: Vec<&&str> = lines.iter().filter(warned).collect();
     let skipped = warnings.len().saturating_sub(MAX_EARLIER);
@@ -380,7 +403,15 @@ fn earlier(redactor: &Redactor, text: &str) -> Earlier {
             Redacted::own(format!("{time} {}", redactor.redact(rest)).trim().to_owned())
         })
         .collect();
-    Earlier { closed, lines }
+    Earlier { closed: closed_normally(text), last_line, lines }
+}
+
+/// Whether a session whose log ends with `text` closed as it should.
+#[cfg(not(target_arch = "wasm32"))]
+fn closed_normally(text: &str) -> bool {
+    // Anywhere in the tail: a line about restarting after an update may follow it.
+    let end = format!("{SOURCE}: {CLOSED}");
+    text.lines().any(|line| line.ends_with(&end))
 }
 
 /// The source file of a panic without the folders of the computer that built the program:

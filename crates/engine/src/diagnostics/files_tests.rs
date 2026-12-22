@@ -41,7 +41,11 @@ fn a_session_keeps_its_first_and_last_two_files_and_no_more() {
         assert_eq!((mode(&settings.path().join(FOLDER)), mode(&log.path())), (0o700, 0o600), "only for its owner");
     }
     drop(log);
-    assert!(!names(settings.path()).iter().any(|name| name.ends_with(".lock")), "the lock goes with the session");
+    let (_next, tail) = LogFiles::start(settings.path(), NOW + 1, 43).unwrap();
+    assert!(
+        tail.unwrap().ends_with(&format!("{}\n", &line[8..])) && !names(settings.path()).contains(&format!("{session}.lock")),
+        "the next session read its end"
+    );
 }
 
 #[test]
@@ -95,8 +99,8 @@ fn a_crashed_session_s_end_is_read_back_and_a_running_one_s_isn_t() {
         crashed.append(&format!("line {n} é")).unwrap();
     }
     // As after a crash: the lock file stays, and nobody holds it.
-    crashed.lock.unlock().unwrap();
-    std::mem::forget(crashed);
+    drop(crashed);
+    assert!(lock_path(&dir, "nodecraft-2025-12-22T14-03-11Z-1").exists());
     let (_running, tail) = LogFiles::start(settings.path(), NOW + 1, 2).unwrap();
     let text = tail.unwrap();
     assert!(text.ends_with("line 3999 é\n") && text.starts_with("line "), "{:?}", &text[..40]);
@@ -106,6 +110,75 @@ fn a_crashed_session_s_end_is_read_back_and_a_running_one_s_isn_t() {
     // Two sessions of one process id in the same second each get files of their own.
     let (_fourth, _) = LogFiles::start(settings.path(), NOW + 2, 3).unwrap();
     assert!(dir.join("nodecraft-2025-12-22T14-03-14Z-3.log").exists());
+}
+
+/// A session's log with `lines` in it.
+fn session(settings: &Path, now: u64, pid: u32, lines: &[&str]) -> (LogFiles, Option<String>) {
+    let (mut log, tail) = LogFiles::start(settings, now, pid).unwrap();
+    for line in lines {
+        log.append(line).unwrap();
+    }
+    // So that the next write is a later one, however coarse the file system's times are.
+    std::thread::sleep(Duration::from_millis(20));
+    (log, tail)
+}
+
+const CLOSED_LINE: &str = "2025-12-22T14:10:00Z info nodecraft: NodeCraft closed";
+
+#[test]
+fn a_crash_is_told_whichever_window_started_or_ended_last() {
+    // The window that crashes started first; another opened and closed since.
+    let settings = tempfile::tempdir().unwrap();
+    let (mut first, _) = session(settings.path(), NOW, 1, &["first started"]);
+    let (second, tail) = session(settings.path(), NOW + 300, 2, &[CLOSED_LINE]);
+    assert_eq!(tail, None, "the only other session runs");
+    drop(second);
+    first.append("first panicked").unwrap();
+    drop(first);
+    let (third, tail) = session(settings.path(), NOW + 600, 3, &[CLOSED_LINE]);
+    assert_eq!(tail.unwrap(), "first started\nfirst panicked\n");
+    drop(third);
+    let (_fourth, tail) = session(settings.path(), NOW + 900, 4, &[]);
+    assert_eq!(tail.unwrap(), format!("{CLOSED_LINE}\n"), "a crash is told once");
+
+    // The other window outlives the crash, and it left no word of it.
+    let settings = tempfile::tempdir().unwrap();
+    let (first, _) = session(settings.path(), NOW, 1, &["first started"]);
+    let (mut second, _) = session(settings.path(), NOW + 300, 2, &["second started"]);
+    drop(first);
+    second.append(CLOSED_LINE).unwrap();
+    drop(second);
+    let (_third, tail) = session(settings.path(), NOW + 600, 3, &[]);
+    assert_eq!(tail.unwrap(), "first started\n");
+}
+
+#[test]
+fn of_sessions_that_all_closed_the_last_to_write_is_told() {
+    let settings = tempfile::tempdir().unwrap();
+    let (mut first, _) = session(settings.path(), NOW, 1, &["first started"]);
+    let (second, _) = session(settings.path(), NOW + 300, 2, &["second started", CLOSED_LINE]);
+    drop(second);
+    first.append(CLOSED_LINE).unwrap();
+    drop(first);
+    let (_third, tail) = session(settings.path(), NOW + 600, 3, &[]);
+    assert_eq!(tail.unwrap(), format!("first started\n{CLOSED_LINE}\n"));
+}
+
+#[test]
+fn a_session_that_never_started_hides_no_crash() {
+    let settings = tempfile::tempdir().unwrap();
+    let dir = settings.path().join(FOLDER);
+    let (crashed, _) = session(settings.path(), NOW, 1, &["crashed"]);
+    drop(crashed);
+    // Its log can't be made, as on a full disk. The crash is still to be told then.
+    std::fs::create_dir(dir.join("nodecraft-2025-12-22T14-03-12Z-2.log")).unwrap();
+    assert!(LogFiles::start(settings.path(), NOW + 1, 2).is_err());
+    assert!(!lock_path(&dir, "nodecraft-2025-12-22T14-03-12Z-2").exists(), "it leaves nothing behind");
+    // One that got no further than its lock.
+    std::fs::write(dir.join("nodecraft-2025-12-22T14-03-13Z-3.lock"), "").unwrap();
+    let (_next, tail) = session(settings.path(), NOW + 3, 4, &[]);
+    assert_eq!(tail.unwrap(), "crashed\n");
+    assert!(dir.join("nodecraft-2025-12-22T14-03-13Z-3.lock").exists(), "it may only be starting");
 }
 
 #[test]

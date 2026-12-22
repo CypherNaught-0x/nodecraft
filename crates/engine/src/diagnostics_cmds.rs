@@ -62,7 +62,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: schema,
-            params_doc: "{} -> {text, version, system, graphics, ffmpeg, log: {written, problem}, warnings: [{time, severity, source, message, times}], earlier: {closed_normally, warnings} | null}; what a bug report about NodeCraft needs. `text` is the whole report for people; `warnings` are the latest of this session and `earlier` is how the one before ended. Keys, prompts, links and file paths are left out. Copies and sends nothing. Read-only.",
+            params_doc: "{} -> {text, version, system, graphics, ffmpeg, log: {written, problem}, warnings: [{time, severity, source, message, times}], earlier: {closed_normally, last_line, warnings} | null}; what a bug report about NodeCraft needs. `text` is the whole report for people; `warnings` are the latest of this session and `earlier` is how the one before ended, or of several the one that crashed. Keys, prompts, links and file paths are left out. Copies and sends nothing. Read-only.",
             enabled: |c, v| report(c, v).map(|_| ()),
             run: report,
         },

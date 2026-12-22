@@ -66,6 +66,7 @@ fn a_panic_is_noted_with_its_place_even_while_the_log_is_in_use() {
     let settings = tempfile::tempdir().unwrap();
     let log = log_in(settings.path(), NOW, 1);
     log.record_panic(
+        NOW + 1,
         "byte index 3 is not a char boundary; it is inside 'ï' (bytes 2..4) of `naïve fox in the snow`",
         Some(("/Users/ci/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/epaint-0.36.0/src/text.rs", 12)),
         Some("main"),
@@ -75,11 +76,45 @@ fn a_panic_is_noted_with_its_place_even_while_the_log_is_in_use() {
     assert!(!written.contains("fox") && !written.contains("/Users"), "{written}");
     // The same thread holds the log: it gives up rather than wait for itself.
     let held = log.state();
-    log.record_panic("again", None, None);
+    log.record_panic(NOW + 3, "again", None, None);
     drop(held);
     assert!(!file(&log).contains("again"));
-    log.record_panic("again", None, None);
+    log.record_panic(NOW + 3, "again", None, None);
     assert!(file(&log).contains("panicked at an unknown place (thread unnamed): again"));
+}
+
+#[test]
+fn a_panic_that_comes_again_is_in_the_file_each_time() {
+    let settings = tempfile::tempdir().unwrap();
+    let log = log_in(settings.path(), NOW, 1);
+    let panic = |at| log.record_panic(at, "index out of bounds", Some(("crates/engine/src/session.rs", 7)), Some("main"));
+    panic(NOW + 1);
+    panic(NOW + 18_000);
+    let line = "error nodecraft: panicked at crates/engine/src/session.rs:7 (thread main): index out of bounds\n";
+    assert!(file(&log).ends_with(&format!("2025-12-22T14:03:12Z {line}2025-12-22T19:03:11Z {line}")), "{}", file(&log));
+    // With every frame: once a second is enough to tell when it ended.
+    for _ in 0..100 {
+        panic(NOW + 18_001);
+    }
+    assert_eq!(file(&log).matches(line).count(), 3);
+    let report = log.report(None);
+    assert_eq!(report["warnings"].as_array().unwrap().len(), 1, "one line in the report");
+    assert_eq!((report["warnings"][0]["times"].clone(), report["warnings"][0]["time"].clone()), (json!(102), json!("2025-12-22T19:03:12Z")));
+}
+
+#[test]
+fn a_crash_is_reported_though_another_window_closed_since_it_started() {
+    let settings = tempfile::tempdir().unwrap();
+    let first = log_in(settings.path(), NOW, 1);
+    let second = log_in(settings.path(), NOW + 300, 2);
+    second.close();
+    drop(second);
+    first.record_panic(NOW + 3_600, "index out of bounds", None, Some("main"));
+    drop(first);
+    let next = log_in(settings.path(), NOW + 3_700, 3);
+    let report = text(&next);
+    assert!(report.contains("\nThe session before (last line 2025-12-22T15:03:11Z) didn't close normally. Its last warnings:\n"), "{report}");
+    assert!(report.contains("panicked at an unknown place (thread main): index out of bounds"), "{report}");
 }
 
 #[test]
@@ -105,7 +140,7 @@ fn the_next_session_tells_how_the_last_one_ended() {
     assert!(!text(&first).contains("session before"));
     first.record_at(NOW, Severity::Info, "nodecraft_ui_egui", "all is well");
     first.record_at(NOW, Severity::Warning, "nodecraft_ui_egui", "the disk is slow");
-    first.record_panic("index out of bounds: the len is 3 but the index is 7", Some(("crates/ui-egui/src/app.rs", 120)), Some("main"));
+    first.record_panic(NOW, "index out of bounds: the len is 3 but the index is 7", Some(("crates/ui-egui/src/app.rs", 120)), Some("main"));
     // Someone edited the file since.
     let path = first.log_file().unwrap();
     let mut edited = file(&first);
@@ -115,7 +150,7 @@ fn the_next_session_tells_how_the_last_one_ended() {
 
     let second = log_in(settings.path(), NOW + 60, 2);
     let report = text(&second);
-    let (_, earlier) = report.split_once("The session before didn't close normally. Its last warnings:\n").unwrap();
+    let (_, earlier) = report.split_once("The session before (last line 2025-12-22T14:09:00Z) didn't close normally. Its last warnings:\n").unwrap();
     assert!(earlier.contains("warning nodecraft_ui_egui: the disk is slow\n"), "{report}");
     assert!(
         earlier.contains("error nodecraft: panicked at crates/ui-egui/src/app.rs:120 (thread main): index out of bounds: the len is 3 but the index is 7\n"),
@@ -125,6 +160,7 @@ fn the_next_session_tells_how_the_last_one_ended() {
         assert!(!report.contains(gone), "{gone}: {report}");
     }
     assert_eq!(second.report(None)["earlier"]["closed_normally"], false);
+    assert_eq!(second.report(None)["earlier"]["last_line"], "2025-12-22T14:09:00Z");
     second.close();
     second.close();
     assert_eq!(file(&second).matches(CLOSED).count(), 1);
@@ -133,7 +169,7 @@ fn the_next_session_tells_how_the_last_one_ended() {
     drop(second);
 
     let third = log_in(settings.path(), NOW + 120, 3);
-    assert!(text(&third).ends_with("The session before closed normally, without warnings at its end.\n"), "{}", text(&third));
+    assert!(text(&third).ends_with("The session before (last line 2025-12-22T14:04:12Z) closed normally, without warnings at its end.\n"), "{}", text(&third));
 }
 
 #[test]

@@ -33,7 +33,7 @@ fn note_panics(diagnostics: Diagnostics) {
     std::panic::set_hook(Box::new(move |panic| {
         let message = panic.payload_as_str().unwrap_or("no message");
         let location = panic.location().map(|at| (at.file(), at.line()));
-        diagnostics.record_panic(message, location, std::thread::current().name());
+        diagnostics.record_panic(super::now(), message, location, std::thread::current().name());
         earlier(panic);
     }));
 }
