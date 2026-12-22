@@ -6,8 +6,9 @@ card's, and returns how many it is stopping and how many of those `may_be_billed
 already sent.
 
 Unlike `run.cancel`, `accept_loss` is a required parameter, even when nothing has been sent yet: which
-jobs are out changes between asking and stopping. With `false` it
-refuses as soon as one was sent, and says how many were. Being required also keeps it out of the palette, where it could be run by a slip.
+jobs are out changes between asking and stopping. With `false` it refuses as soon as one was sent,
+and says how many were. Being required also keeps it out of the palette, where it could be run by a
+slip.
 
 The queue's **Cancel all N jobs** and the stop button on a running card pass it, as **Cancel** on a
 job does, and the queue states the count beside the button. A cancel is still no refund: jobs already
