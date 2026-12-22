@@ -625,7 +625,7 @@ fn settings_and_recovery_close_before_a_capture_drain_can_block() {
     assert_eq!(app.canvas_prefs.zoom_speed(), 2.5);
     assert_eq!(app.canvas_prefs.scroll, nodecraft_engine::settings::ScrollAction::Zoom);
     let journal = path.join("recovery.journal");
-    let (session, canvas, _, _) = NodeCraftApp::storage_session(storage::StorageSetup { recovery: journal.clone(), open: None }).unwrap();
+    let (session, canvas, _, _) = NodeCraftApp::storage_session(storage::StorageSetup { recovery: journal.clone(), locks: None, open: None }).unwrap();
     app.session = session;
     app.canvas = canvas;
     app.store.as_mut().unwrap().update(|settings| settings.canvas.zoom_speed = 3.5);

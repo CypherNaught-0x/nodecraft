@@ -399,6 +399,7 @@ mod metrics;
 mod models;
 mod navigation;
 mod notices;
+mod project_storage;
 use notices::NoticeKind;
 mod option_fetch;
 mod order;
@@ -644,6 +645,7 @@ pub struct NodeCraftApp {
     pub guidance: bool,
     /// The Budgets panel, and the caps runs are checked against (from settings, #201).
     pub budgets: crate::budgets::BudgetsPanel,
+    project_storage: project_storage::ProjectStoragePanel,
     /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
     pub automation: automation::AutomationPanel,
     budget_caps: nodecraft_engine::settings::BudgetSettings,
@@ -1359,6 +1361,7 @@ impl NodeCraftApp {
             key_accounts: nodecraft_engine::settings::KeySettings::default(),
             guidance: false,
             budgets: crate::budgets::BudgetsPanel::default(),
+            project_storage: Default::default(),
             automation: automation::AutomationPanel::default(),
             budget_caps: nodecraft_engine::settings::BudgetSettings::default(),
             browser_providers: None,
@@ -2924,6 +2927,11 @@ impl NodeCraftApp {
                     }
                     Err(error) => self.notice = self.notices.error(error.message),
                 },
+                // A panel shows the numbers; the command itself is for other callers.
+                palette::Outcome::Chosen(palette::Target::Command("project.storage")) => {
+                    self.project_storage.open();
+                    palette::remember(ui.ctx(), &palette::Target::Command("project.storage"));
+                }
                 palette::Outcome::Chosen(palette::Target::Command(id)) => {
                     // A file command runs once its file is picked; choosing it opens the picker.
                     let ran = if matches!(id, "file.open" | "file.save" | "file.save_as") {
@@ -2966,6 +2974,7 @@ impl NodeCraftApp {
         self.comfy_server_panel(ui.ctx(), t);
         self.comfy_mapping_window(ui.ctx(), t);
         self.budgets_panel(ui.ctx(), t);
+        self.project_storage_panel(ui.ctx(), t);
         self.automation_panel(ui.ctx(), t);
         self.queue_panel(ui.ctx(), t);
         self.batch_review_window(ui.ctx(), t);

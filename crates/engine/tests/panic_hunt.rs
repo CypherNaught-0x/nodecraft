@@ -748,6 +748,12 @@ fn template(id: &str) -> (Session, Value) {
             "destination":export_destination().display().to_string(),"template":"{title}-{generation}-{index}"
         }),
         "perf.start" | "perf.clear" | "perf.report" => json!({}),
+        "project.storage" => json!({}),
+        // With something to remove, so the hunt gets past the check for it.
+        "project.remove_unused_media" => {
+            session.import_asset(b"media nothing shows").unwrap();
+            json!({"confirm":true})
+        }
         // Stop needs a running capture; the hunt checks the refusal never panics.
         "perf.stop" => json!({}),
         "usage.ownership" => json!({"session":"a","currency":"USD","offset":0,"limit":1}),
@@ -1086,6 +1092,7 @@ fn typed_template_panic_hunt() {
                             | "perf.stop"
                             | "perf.clear"
                             | "perf.report"
+                            | "project.storage"
                             | "usage.ownership"
                             | "usage.reconcile_ownership"
                             | "usage.unsettled"
