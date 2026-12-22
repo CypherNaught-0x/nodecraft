@@ -615,10 +615,17 @@ mod tests {
         assert_eq!(text(&format!("x&k={}.", "a1".repeat(20))), ("x&k=[removed].".to_owned(), true));
     }
 
-    /// A long prompt of nothing but beginnings must not take long: each is looked at once.
+    /// A long prompt of nothing but beginnings must not take long: each is looked at once, so four
+    /// times the text takes about four times as long, and never sixteen. Both times are taken one
+    /// after the other, and again when they don't fit, so that a busy computer doesn't decide.
     #[test]
     fn long_and_odd_text_is_an_answer_at_once() {
-        let begun = std::time::Instant::now();
+        let time = |part: &str, times: usize| {
+            let long = part.repeat(times);
+            let begun = std::time::Instant::now();
+            let _ = text(&long);
+            begun.elapsed()
+        };
         for part in [
             "~",
             "/",
@@ -646,8 +653,13 @@ mod tests {
             "\u{732b}",
             "\u{0}",
         ] {
-            let _ = text(&part.repeat(100_000));
+            let mut taken = Vec::new();
+            let linear = (0..4).any(|_| {
+                let (short, long) = (time(part, 25_000), time(part, 100_000));
+                taken.push((short, long));
+                long < short * 10 && long < std::time::Duration::from_secs(20)
+            });
+            assert!(linear, "{part:?}: {taken:?}");
         }
-        assert!(begun.elapsed() < std::time::Duration::from_secs(20), "{:?}", begun.elapsed());
     }
 }
