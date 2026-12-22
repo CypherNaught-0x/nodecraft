@@ -70,13 +70,19 @@ fn preview(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let node = c.document.canvases().get(&p.canvas).and_then(|canvas| canvas.nodes().get(&p.id));
     let found = node.and_then(|node| Some((node, node.history.iter().find(|generation| generation.id == p.generation)?)));
     let (node, generation) = found.ok_or_else(|| Error::new(ErrorKind::NotFound, "the result is unavailable"))?;
-    let stored = if mime == "image/png" { "in_image" } else { "beside_image" };
+    let place = if mime == "image/png" { "in_image" } else { "beside_image" };
+    // An export copies the stored file, so what another program put in it goes along either way.
+    let already = match stored(c, &asset.hash) {
+        Ok(Some(Found::Recipe(..))) => Some("recipe"),
+        Ok(Some(Found::Workflow(_))) => Some("comfyui_workflow"),
+        Ok(None) | Err(_) => None,
+    };
     let result = match build(&node.kind, generation, leaf.fan, c.resources.get::<GenerationCatalog>()) {
         Ok(Built { text, left_out, .. }) => {
             let recipe: Json = serde_json::from_str(&text).map_err(|_| Error::new(ErrorKind::Internal, "the recipe couldn\u{2019}t be shown"))?;
-            json!({"recipe": recipe, "reason": null, "left_out": left_out, "stored": stored, "bytes": text.len()})
+            json!({"recipe": recipe, "reason": null, "left_out": left_out, "stored": place, "bytes": text.len(), "already": already})
         }
-        Err(reason) => json!({"recipe": null, "reason": reason, "left_out": [], "stored": null, "bytes": 0}),
+        Err(reason) => json!({"recipe": null, "reason": reason, "left_out": [], "stored": null, "bytes": 0, "already": already}),
     };
     Ok(Effect::None { result })
 }
@@ -176,7 +182,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: preview_schema,
-            params_doc: "{canvas, id: NodeId, generation, port?, item?} -> {recipe, reason, left_out: [string], stored: in_image|beside_image, bytes}; exactly what exporting this image with `recipe: true` stores, or why it has none. A recipe holds the app version and, per model call, the card kind, provider, model id and catalog version, the model's own settings, the prompt, and input files by content hash. Keys, web addresses, file paths and account details are never in it; `left_out` says what was recorded with the result and isn't stored. PNG images hold it themselves; another image gets a `<file name>.recipe.json` beside it.",
+            params_doc: "{canvas, id: NodeId, generation, port?, item?} -> {recipe, reason, left_out: [string], stored: in_image|beside_image, bytes, already: recipe|comfyui_workflow|null}; exactly what exporting this image with `recipe: true` stores, or why it has none. A recipe holds the app version and, per model call, the card kind, provider, model id and catalog version, the model's own settings, the prompt, and input files by content hash. Keys, web addresses, file paths and account details are never in it; `left_out` says what was recorded with the result and isn't stored. `already` is what the stored file holds itself, which any export keeps, recipe or not: ComfyUI puts its whole workflow into the images it saves. PNG images hold it themselves; another image gets a `<file name>.recipe.json` beside it.",
             enabled: |c, v| preview(c, v).map(|_| ()),
             run: preview,
         },

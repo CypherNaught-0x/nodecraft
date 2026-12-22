@@ -12,6 +12,7 @@ use nodecraft_media::{PngText, png_texts};
 use nodecraft_nodes::{comfy_workflow, generation::GenerationModel};
 use nodecraft_types::{Blake3, Error, ErrorKind, Integer, Mime, ParamControl, ParamSpec, Unsigned, Value};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek};
 
@@ -332,11 +333,11 @@ pub fn find(png: &mut (impl Read + Seek)) -> Result<Option<Found>, Error> {
         }
     }
     for keyword in ["prompt", "workflow"] {
-        match text(keyword).map(|text| &text.text) {
+        match text(keyword).map(|text| text.text.as_ref().map(|text| json_numbers(text))) {
             Some(Ok(text)) if text.len() > MAX_DROP_TEXT_BYTES => {
                 refused.get_or_insert_with(|| invalid("the ComfyUI workflow in the image is too large"));
             }
-            Some(Ok(text)) if crate::comfy_workflow_cmds::is_workflow(text) => return Ok(Some(Found::Workflow(text.clone()))),
+            Some(Ok(text)) if crate::comfy_workflow_cmds::is_workflow(&text) => return Ok(Some(Found::Workflow(text.into_owned()))),
             // Other programs use these words too: text that isn't a workflow is just not one.
             Some(Ok(_)) | None => {}
             Some(Err(error)) => {
@@ -345,6 +346,35 @@ pub fn find(png: &mut (impl Read + Seek)) -> Result<Option<Found>, Error> {
         }
     }
     refused.map_or(Ok(None), Err)
+}
+
+/// `text` with `null` for the bare `NaN` and `Infinity` ComfyUI writes where a node always runs
+/// again. They aren't JSON, so one of them would hide the whole workflow. Quoted text is left alone.
+fn json_numbers(text: &str) -> Cow<'_, str> {
+    const WORDS: [&str; 3] = ["NaN", "-Infinity", "Infinity"];
+    if !WORDS.iter().any(|word| text.contains(word)) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let (mut quoted, mut escaped, mut skip) = (false, false, 0usize);
+    for (at, c) in text.char_indices() {
+        if skip > 0 {
+            skip = skip.saturating_sub(1);
+            continue;
+        }
+        let word = (!quoted).then(|| WORDS.iter().find(|word| text.get(at..).is_some_and(|rest| rest.starts_with(**word)))).flatten();
+        if let Some(word) = word {
+            out.push_str("null");
+            skip = word.len().saturating_sub(1);
+            continue;
+        }
+        if c == '"' && !escaped {
+            quoted = !quoted;
+        }
+        escaped = quoted && c == '\\' && !escaped;
+        out.push(c);
+    }
+    Cow::Owned(out)
 }
 
 /// How a dropped file can be made again, for the offer a frontend shows (`Rebuild as cards`).

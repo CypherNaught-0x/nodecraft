@@ -527,3 +527,45 @@ fn a_dropped_png_offers_its_recipe_or_its_comfyui_workflow() {
     s.dispatch("recipe.rebuild", &rebuild(&made)).unwrap();
     assert_eq!(nodes(&s).get(&NEW).unwrap().kind, "generation.image");
 }
+
+/// ComfyUI writes a bare `NaN` for a node that always runs again, which isn't JSON.
+#[test]
+fn a_comfyui_workflow_with_numbers_json_has_no_word_for_is_still_found() {
+    let written = r#"{"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "a \"NaN\" sign, -Infinity\\"}, "is_changed": [NaN, -Infinity,Infinity]},
+        "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}}}"#;
+    let Some(Found::Workflow(text)) = found(&with_text(&png(3), "prompt", written)) else { panic!("a workflow") };
+    let read: Json = serde_json::from_str(&text).unwrap();
+    assert_eq!(read["1"]["inputs"]["text"], "a \"NaN\" sign, -Infinity\\", "quoted text is left alone");
+    assert_eq!(read["1"]["is_changed"], json!([null, null, null]));
+    let info = br#"{"CLIPTextEncode": {"input": {"required": {"text": ["STRING", {}]}}, "output": ["IMAGE"]},
+        "SaveImage": {"input": {"required": {"images": ["IMAGE", {}]}}, "output": [], "output_node": true}}"#;
+    let mut s = session(result(Value::Media(asset(&png(1), "image/png")), Vec::new()), &[&png(1)], catalog(50));
+    crate::comfy_workflow_cmds::finish(&mut s, 1, Ok(std::sync::Arc::new(nodecraft_comfy::NodeCatalog::parse(info).unwrap().0).into()));
+    s.dispatch("comfy.workflow.import", &json!({"canvas": C, "id": NEW, "pos": {"x": 0, "y": 0}, "workflow": text})).unwrap();
+    assert_eq!(nodes(&s).get(&NEW).unwrap().kind, comfy_workflow::ID);
+    for odd in ["NaN", "\"NaN", "gr\u{f6}\u{df}e NaN\u{1f600}Infinity-", "\\\"NaN"] {
+        let _ = json_numbers(odd);
+    }
+}
+
+/// The preview must not call an image clean when another program's text goes along with it.
+#[test]
+fn the_preview_says_what_the_stored_file_already_holds() {
+    let recipe = build("generation.image", &result(text(""), vec![job("a red fox")]), None, Some(&catalog(50))).unwrap().text;
+    for (image, settings, already) in [
+        (png(10), vec![job("a red fox")], Json::Null),
+        (with_text(&png(11), "prompt", WORKFLOW), vec![job("a red fox")], json!("comfyui_workflow")),
+        (with_text(&png(12), "prompt", WORKFLOW), Vec::new(), json!("comfyui_workflow")),
+        (with_text(&png(13), KEYWORD, &recipe), Vec::new(), json!("recipe")),
+    ] {
+        let none = settings.is_empty();
+        let mut s = session(result(Value::Media(asset(&image, "image/png")), settings), &[&image], catalog(50));
+        let shown = preview(&mut s);
+        assert_eq!((&shown["already"], shown["recipe"].is_null()), (&already, none));
+        // It is true: the export keeps the file as it is.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fox.png");
+        s.dispatch("history.export", &json!({"canvas": C, "id": CARD, "generation": RESULT, "path": path})).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), image);
+    }
+}

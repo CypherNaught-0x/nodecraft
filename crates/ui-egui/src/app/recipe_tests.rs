@@ -232,11 +232,24 @@ fn the_preview_shows_what_is_stored_and_holds_the_same_choice() {
     menu(&mut h);
     press_top(&mut h, PREVIEW);
     h.run();
-    h.get_by_label("This image has no recipe.");
+    h.get_by_label("NodeCraft has no recipe for this image.");
     h.get_by_label_contains("no settings were recorded with this result");
     press(&mut h, "Done");
     h.run();
     assert!(h.query_by_label("Done").is_none());
+}
+
+#[test]
+fn the_preview_says_when_the_file_already_holds_a_comfyui_workflow() {
+    let mut picture = nodecraft_media::PngTextWriter::new(Vec::new(), "prompt", r#"{"1": {"class_type": "SaveImage", "inputs": {}}}"#).unwrap();
+    std::io::Write::write_all(&mut picture, &png()).unwrap();
+    let mut h = show(app(&picture.finish().unwrap().0, "image/png", true));
+    menu(&mut h);
+    press_top(&mut h, PREVIEW);
+    h.run();
+    h.get_by_label_contains("also holds the workflow ComfyUI saved in it");
+    h.get_by_label(MODEL);
+    evidence(&mut h, "13-preview-comfy-already");
 }
 
 #[test]

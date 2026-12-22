@@ -408,8 +408,18 @@ fn free(start: Pos2, size: Vec2, taken: &[Rect], gap: f32) -> Pos2 {
 fn contents(ui: &mut egui::Ui, name: &str, shown: &Json, t: &Tokens) {
     let muted = |text: String| egui::RichText::new(text).color(t.text_muted);
     let recipe = &shown["recipe"];
+    // Turning recipes off doesn't take this out, so it is said even then.
+    let already = match shown["already"].as_str() {
+        Some("comfyui_workflow") => Some("This file also holds the workflow ComfyUI saved in it. Every export keeps that, with or without a recipe."),
+        Some("recipe") => Some("This file already holds a NodeCraft recipe. Every export keeps that, whatever you choose here."),
+        _ => None,
+    };
+    if let Some(already) = already {
+        ui.add(egui::Label::new(already).wrap());
+        ui.add_space(t.control_gap);
+    }
     if recipe.is_null() {
-        ui.label("This image has no recipe.");
+        ui.label("NodeCraft has no recipe for this image.");
         let reason = shown["reason"].as_str().unwrap_or("it is unavailable");
         ui.add(egui::Label::new(muted(format!("Why: {reason}. The image is still exported."))).wrap());
         return;
