@@ -43,7 +43,7 @@ pub struct HttpRequest {
     pub secret_headers: Vec<String>,
     pub body: Vec<u8>,
     pub timeout_ms: u64,
-    /// The reply is refused (`ErrorKind::Malformed`) once it grows past this.
+    /// The reply is refused (`ErrorKind::TooLarge`) once it grows past this.
     pub max_response_bytes: usize,
 }
 
@@ -214,7 +214,7 @@ pub type ChunkSink<'a> = dyn FnMut(&[u8]) -> Result<(), ProviderError> + Send + 
 pub type ChunkSink<'a> = dyn FnMut(&[u8]) -> Result<(), ProviderError> + 'a;
 
 /// Sends HTTP requests. Network failures are `ErrorKind::Network`, timeouts `Timeout`, and a
-/// reply over the size cap `Malformed`; any HTTP status is returned as a response.
+/// reply over the size cap `TooLarge`; any HTTP status is returned as a response.
 pub trait Http: MaybeSendSync {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>>;
 
