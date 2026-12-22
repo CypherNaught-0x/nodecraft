@@ -108,6 +108,12 @@ pub fn body_room(ctx: &Context, id: Id, t: &Tokens) -> f32 {
     (bounds(ctx, t).area.height() - above - t.card_padding - t.handle_stroke).max(0.0)
 }
 
+/// The widest a panel's body can be without the panel leaving the floating panel area: the area's
+/// width less the panel's padding and stroke on both sides. Never negative.
+pub fn body_width(ctx: &Context, t: &Tokens) -> f32 {
+    (bounds(ctx, t).area.width() - (t.card_padding + t.handle_stroke) * 2.0).max(0.0)
+}
+
 fn moved_id(id: Id) -> Id {
     id.with("nodecraft.floating.moved")
 }

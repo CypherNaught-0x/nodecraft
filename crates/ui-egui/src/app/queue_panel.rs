@@ -1,6 +1,8 @@
 //! The queue panel (#82): every job the run host is running or recently ran, newest first, with
 //! its card, provider and model, status and price. A live job can be cancelled; a failed or
-//! cancelled model job can be retried, which quotes it again first like Generate does.
+//! cancelled model job can be retried, which quotes it again first like Generate does. A card that
+//! was never sent, because it or a card it waited for was stopped, has a row too. Cancel all stops
+//! what waits behind the running jobs as well.
 //!
 //! Above the jobs, paid results a run couldn't keep (#369) wait for a decision: record again,
 //! put on the canvas, or discard. None of these calls the provider again.
@@ -57,9 +59,9 @@ impl NodeCraftApp {
             if jobs.is_empty() {
                 return;
             }
-            cancel_all(ui, &jobs, t, &mut action);
+            cancel_all(ui, &jobs, runs.behind(), t, &mut action);
             let left = self.session.document().canvases().get(&self.canvas).and_then(|canvas| runs.left_waiting(canvas));
-            egui::ScrollArea::vertical().max_height(t.minimap_height * 2.0).show(ui, |ui| {
+            rows(ui, "queue_rows_scroll", t.minimap_height * 2.0, t, |ui| {
                 egui::Grid::new("queue_rows").num_columns(5).spacing([t.control_gap * 2.0, t.control_gap]).striped(true).show(ui, |ui| {
                     for view in &jobs {
                         self.queue_row(ui, view, left.as_ref(), t, &mut action);
@@ -119,7 +121,8 @@ impl NodeCraftApp {
         };
         ui.label(egui::RichText::new(kept).color(t.text_muted));
         let marked = held.iter().any(|view| view.saved) && held.iter().any(|view| !view.saved);
-        egui::Grid::new("queue_held").num_columns(3).spacing([t.control_gap * 2.0, t.control_gap]).striped(true).show(ui, |ui| {
+        let grid = egui::Grid::new("queue_held").num_columns(3).spacing([t.control_gap * 2.0, t.control_gap]).striped(true);
+        let list = |ui: &mut egui::Ui| {
             for view in held {
                 let node = self.session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
                 let title = node.map_or_else(
@@ -168,6 +171,9 @@ impl NodeCraftApp {
                 });
                 ui.end_row();
             }
+        };
+        rows(ui, "queue_held_scroll", f32::INFINITY, t, |ui| {
+            grid.show(ui, list);
         });
         ui.separator();
     }
@@ -256,32 +262,75 @@ pub(super) fn may_be_billed(jobs: &[JobView]) -> (String, bool) {
     let sent = stoppable(jobs).filter(billable).count();
     let stopping = jobs.iter().filter(|view| !view.state.is_final() && view.cancel_requested).filter(billable).count();
     let billed = match sent {
+        // With nothing left to ask, "none" would read as if nothing could be billed.
+        0 if stoppable(jobs).next().is_none() => String::new(),
         0 => "None of these has been sent yet".to_owned(),
         1 => "1 is already running and may still be billed".to_owned(),
         more => format!("{more} are already running and may still be billed"),
     };
-    let text = match stopping {
-        0 => billed,
-        1 => format!("{billed}. 1 more is already stopping and may still be billed"),
-        more => format!("{billed}. {more} more are already stopping and may still be billed"),
+    let other = if billed.is_empty() { "" } else { "more " };
+    let stopping = match stopping {
+        0 => String::new(),
+        1 => format!("1 {other}is already stopping and may still be billed"),
+        jobs => format!("{jobs} {other}are already stopping and may still be billed"),
     };
-    (text, sent > 0 || stopping > 0)
+    let may_be = sent > 0 || !stopping.is_empty();
+    (
+        match (billed.is_empty(), stopping.is_empty()) {
+            (false, false) => format!("{billed}. {stopping}"),
+            _ => billed + &stopping,
+        },
+        may_be,
+    )
 }
 
-/// How many jobs are still going, how many of those cancelling can't take back, and the button
-/// that stops them all. Nothing when there is only one: its own row does.
-fn cancel_all(ui: &mut egui::Ui, jobs: &[JobView], t: &Tokens, action: &mut Option<Action>) {
+/// The button that stops every job, and what waits behind them, over what it can't take back.
+/// Nothing when there is one job and nothing behind it: its own row does the same. `behind` is
+/// [`super::runs::Runs::behind`].
+fn cancel_all(ui: &mut egui::Ui, jobs: &[JobView], behind: (usize, bool), t: &Tokens, action: &mut Option<Action>) {
     let count = stoppable(jobs).count();
-    if count < 2 {
+    let (waiting, more) = behind;
+    if count < 2 && !more {
         return;
     }
-    ui.horizontal(|ui| {
-        if ui.button(format!("Cancel all {count} jobs")).on_hover_text("Stop everything running or queued, and what waits for it").clicked() {
-            *action = Some(Action::CancelAll);
+    let label = if count < 2 { "Cancel all".to_owned() } else { format!("Cancel all {count} jobs") };
+    if ui.button(label).on_hover_text("Stop everything running or queued, and what waits for it").clicked() {
+        *action = Some(Action::CancelAll);
+    }
+    let (billed, may_be) = may_be_billed(jobs);
+    let unsent = match waiting {
+        0 if more => "Their next steps won't be sent".to_owned(),
+        0 => String::new(),
+        1 => "1 waiting card won't be sent".to_owned(),
+        cards => format!("{cards} waiting cards won't be sent"),
+    };
+    let text = [billed, unsent].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(". ");
+    // On a line of its own, where it wraps: beside the button it would push the panel wider than
+    // a small window.
+    ui.label(egui::RichText::new(text).color(if may_be { t.stale } else { t.text_muted }));
+}
+
+/// The panel's rows, at most `height` tall: as wide as they are, or as the window leaves room for,
+/// and scrolled sideways past that, so their last buttons can always be reached.
+fn rows(ui: &mut egui::Ui, id: &str, height: f32, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
+    let key = ui.id().with((id, "width"));
+    // Measured by the last pass: a scroll area takes the width it is given, not its content's.
+    let last = ui.data(|data| data.get_temp::<f32>(key)).unwrap_or_default();
+    let room = crate::floating::body_width(ui.ctx(), t);
+    ui.set_min_width(last.min(room));
+    let shown = egui::ScrollArea::both().id_salt(id).max_height(height).show(ui, |ui| {
+        add(ui);
+        if last > room {
+            // The bar that scrolls sideways floats over the content: keep it off the last row.
+            let bar = ui.spacing().scroll;
+            ui.add_space(bar.bar_inner_margin + bar.bar_width + bar.bar_outer_margin);
         }
-        let (text, billed) = may_be_billed(jobs);
-        ui.label(egui::RichText::new(text).color(if billed { t.stale } else { t.text_muted }));
     });
+    let width = shown.content_size.x;
+    if width.is_finite() && (width - last).abs() > 0.5 {
+        ui.data_mut(|data| data.insert_temp(key, width));
+        ui.ctx().request_discard("the queue's rows changed width");
+    }
 }
 
 /// The stop button beside a running card's status. `at` is where it starts, in the canvas's
