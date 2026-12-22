@@ -17,7 +17,7 @@ fn log_macros_and_panics_reach_the_file_without_what_is_private() {
     log::warn!(target: "wgpu_core::device", "another crate's warning");
     let line = line!() + 2;
     let panicked = std::thread::Builder::new().name("nodecraft-test".into()).spawn(move || {
-        assert!(prompt.is_empty(), "refused {prompt:?} with {key} in {}", "/Users/maria/fox.ncraft");
+        assert!(std::hint::black_box(false), "refused {prompt:?} with {key} in {}", "/Users/maria/fox.ncraft");
     });
     assert!(panicked.unwrap().join().is_err());
 
