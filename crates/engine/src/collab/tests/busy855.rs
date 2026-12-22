@@ -6,6 +6,7 @@ use nodecraft_format::{
     ProjectStorage,
     asset_source::{AssetRange, AssetSource, MemorySource},
 };
+use std::io::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -126,13 +127,19 @@ fn an_ask_the_storage_is_too_busy_for_is_answered_later_in_the_session() {
     let dir = tempfile::tempdir().unwrap();
     let mut session = on_disk(empty(), &dir.path().join("sharer"));
     let bytes: Arc<[u8]> = noise(1 << 20).into();
-    let range = AssetRange::new(Arc::new(MemorySource::new(bytes)), 0, 1 << 20).unwrap();
+    let range = AssetRange::new(Arc::new(MemorySource::new(bytes.clone())), 0, 1 << 20).unwrap();
     let hash = session.import_asset_from(&range, &Default::default(), &Default::default()).unwrap();
     let mut card = Node::new(nid(1), "text");
     card.params.insert("image".into(), Value::Media(AssetRef { hash, mime: "application/octet-stream".parse().unwrap(), meta: MediaMeta::default() }));
     session.apply_remote(Changeset::new(vec![Change::AddNode { canvas: canvas(), node: card }])).unwrap();
-    let file = dir.path().join("shared.ncraft");
-    session.dispatch("file.save_as", &json!({"location": file})).unwrap();
+    // The same project as a file of its own, whose media is checked only once it is used.
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("project.json", stored).unwrap();
+    zip.write_all(&serde_json::to_vec(&json!({"version": 4, "epoch": 0, "project": session.document()})).unwrap()).unwrap();
+    zip.start_file(format!("assets/{hash}"), stored).unwrap();
+    zip.write_all(&bytes).unwrap();
+    let file: Arc<[u8]> = zip.finish().unwrap().into_inner().into();
     let mut net = Net::new();
     net.enter(Person { id: 1, collab: Collab::share(&session, room_id()).unwrap(), session: Some(session) });
     net.settle();
@@ -146,9 +153,8 @@ fn an_ask_the_storage_is_too_busy_for_is_answered_later_in_the_session() {
     open.store(true, Ordering::Release);
     sealing.join().unwrap().unwrap();
 
-    // The same media, not read yet: straight from the project file.
-    let bytes: Arc<[u8]> = std::fs::read(&file).unwrap().into();
-    let archive = AssetRange::new(Arc::new(MemorySource::new(bytes.clone())), 0, bytes.len() as u64).unwrap();
+    // The same media, not read yet.
+    let archive = AssetRange::new(Arc::new(MemorySource::new(file.clone())), 0, file.len() as u64).unwrap();
     let index = nodecraft_format::zip_index::ArchiveIndex::read(&archive, &TransferCancel::default(), &StreamMetrics::default()).unwrap();
     let storage = nodecraft_format::NativeStorage::new(dir.path().join("unread")).unwrap();
     let unread = nodecraft_format::decode_indexed(&index, storage.asset_context().unwrap()).unwrap().assets;
