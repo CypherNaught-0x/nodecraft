@@ -35,12 +35,25 @@ fn ratio(s: &str, sep: char, cap: u64) -> Result<(u64, u64)> {
     }
     Ok((a, b))
 }
-fn color(s: &Value, policy: ColorPolicy) -> Result<VideoColorInfo> {
+/// Whether a pixel format is one we decode, and whether it is one of the `yuvj` names FFmpeg gives
+/// full-range 4:2:0, 4:2:2 and 4:4:4 (what many phones and webcams record).
+fn pixel_format(name: &str) -> Option<bool> {
+    match name {
+        "yuv420p" | "yuv422p" | "yuv444p" => Some(false),
+        "yuvj420p" | "yuvj422p" | "yuvj444p" => Some(true),
+        _ => None,
+    }
+}
+fn color(s: &Value, policy: ColorPolicy, full_range_format: bool) -> Result<VideoColorInfo> {
     if ["color_space", "color_primaries", "color_transfer", "color_range"].iter().any(|k| text(s, k).is_some_and(|v| v.len() > 32)) {
         return Err(VideoError::InvalidMetadata);
     }
-    let original = ["color_space", "color_primaries", "color_transfer", "color_range"]
+    let mut original = ["color_space", "color_primaries", "color_transfer", "color_range"]
         .map(|k| text(s, k).filter(|v| !matches!(*v, "unknown" | "unspecified")).map(str::to_owned));
+    // A `yuvj` format is itself the declaration that the picture is full range.
+    if full_range_format && let Some(range) = original.last_mut() {
+        *range = Some("pc".to_owned());
+    }
     if policy == ColorPolicy::RequireDeclared && original.iter().any(Option::is_none) {
         return Err(VideoError::Unsupported);
     }
@@ -55,8 +68,10 @@ fn color(s: &Value, policy: ColorPolicy) -> Result<VideoColorInfo> {
         ColorProfile::Smpte170m => ("smpte170m", "smpte170m"),
         ColorProfile::Bt470bg => ("bt470bg", "bt709"),
     };
+    // BT.709 and SMPTE 170M name the same transfer curve, and phones tag either one, whatever
+    // the primaries: the filters are given the one the video names.
     if original.get(1).and_then(Option::as_deref).is_some_and(|v| v != p)
-        || original.get(2).and_then(Option::as_deref).is_some_and(|v| v != t && !(profile != ColorProfile::Bt709 && v == "bt709"))
+        || original.get(2).and_then(Option::as_deref).is_some_and(|v| v != t && !matches!(v, "bt709" | "smpte170m"))
     {
         return Err(VideoError::Unsupported);
     }
@@ -79,10 +94,8 @@ pub(super) fn parse(bytes: &[u8], policy: ColorPolicy) -> Result<VideoMetadata> 
         return Err(VideoError::Limit);
     }
     let s = streams.iter().find(|s| text(s, "codec_type") == Some("video")).ok_or(VideoError::Unsupported)?;
-    if !matches!(text(s, "codec_name"), Some("h264" | "vp8" | "vp9"))
-        || !matches!(text(s, "pix_fmt"), Some("yuv420p" | "yuv422p" | "yuv444p"))
-        || text(s, "field_order").is_some_and(|v| !matches!(v, "progressive" | "unknown"))
-    {
+    let full_range_format = text(s, "pix_fmt").and_then(pixel_format).ok_or(VideoError::Unsupported)?;
+    if !matches!(text(s, "codec_name"), Some("h264" | "vp8" | "vp9")) || text(s, "field_order").is_some_and(|v| !matches!(v, "progressive" | "unknown")) {
         return Err(VideoError::Unsupported);
     }
     let width = u32::try_from(number(s, "width")?).map_err(|_| VideoError::Limit)?;
@@ -151,11 +164,13 @@ pub(super) fn parse(bytes: &[u8], policy: ColorPolicy) -> Result<VideoMetadata> 
                         values.push(n.parse::<i64>().map_err(|_| VideoError::Unsupported)?);
                     }
                 }
+                // The first two numbers of the last row only slide the turned picture back into
+                // view (phone cameras write the frame's edge there), so they don't matter here.
                 let clockwise = match values.as_slice() {
-                    [65536, 0, 0, 0, 65536, 0, 0, 0, 1073741824] => 0,
-                    [0, -65536, 0, 65536, 0, 0, 0, 0, 1073741824] => 270,
-                    [-65536, 0, 0, 0, -65536, 0, 0, 0, 1073741824] => 180,
-                    [0, 65536, 0, -65536, 0, 0, 0, 0, 1073741824] => 90,
+                    [65536, 0, 0, 0, 65536, 0, _, _, 1073741824] => 0,
+                    [0, -65536, 0, 65536, 0, 0, _, _, 1073741824] => 270,
+                    [-65536, 0, 0, 0, -65536, 0, _, _, 1073741824] => 180,
+                    [0, 65536, 0, -65536, 0, 0, _, _, 1073741824] => 90,
                     _ => return Err(VideoError::Unsupported),
                 };
                 let declared = data.get("rotation").and_then(Value::as_i64).ok_or(VideoError::Unsupported)?;
@@ -179,7 +194,7 @@ pub(super) fn parse(bytes: &[u8], policy: ColorPolicy) -> Result<VideoMetadata> 
         rotation: rotation.unwrap_or(0),
         sar: (u32::try_from(sar.0).map_err(|_| VideoError::Limit)?, u32::try_from(sar.1).map_err(|_| VideoError::Limit)?),
         frame_rate: text(s, "avg_frame_rate").and_then(|s| ratio(s, '/', 1_000_000_000).ok()),
-        color: color(s, policy)?,
+        color: color(s, policy, full_range_format)?,
         format_start,
         stream_start,
         timebase: tb,
@@ -437,6 +452,55 @@ mod tests {
         assert!(matches!(parse(&serde_json::to_vec(&value).unwrap(), ColorPolicy::RequireDeclared), Err(VideoError::InvalidMetadata)));
         value["streams"][0]["side_data_list"][0]["rotation"] = i64::MIN.into();
         assert!(parse(&serde_json::to_vec(&value).unwrap(), ColorPolicy::RequireDeclared).is_err());
+    }
+    #[test]
+    fn a_quarter_turn_that_slides_the_picture_back_into_view_is_accepted() {
+        let turned = |rotation: i64, matrix: &str| {
+            let mut value = metadata();
+            value["streams"][0]["side_data_list"] = serde_json::json!([{"rotation": rotation, "displaymatrix": matrix}]);
+            parse(&serde_json::to_vec(&value).unwrap(), ColorPolicy::RequireDeclared).map(|m| m.rotation)
+        };
+        // As an upright phone clip is written: tx is 1080 in 16.16, tx and ty for one held upside down.
+        assert_eq!(turned(-90, "0: 0 65536 0\n1: -65536 0 0\n2: 70778880 0 1073741824"), Ok(90));
+        assert_eq!(turned(90, "0: 0 -65536 0\n1: 65536 0 0\n2: 0 125829120 1073741824"), Ok(270));
+        assert_eq!(turned(-180, "0: -65536 0 0\n1: 0 -65536 0\n2: 125829120 70778880 1073741824"), Ok(180));
+        // Still refused: mirrored, sheared, scaled, a perspective row, and an angle that disagrees.
+        for matrix in [
+            "0: -65536 0 0\n1: 0 65536 0\n2: 70778880 0 1073741824",
+            "0: 65536 1 0\n1: 0 65536 0\n2: 70778880 0 1073741824",
+            "0: 131072 0 0\n1: 0 131072 0\n2: 0 0 1073741824",
+            "0: 65536 0 1\n1: 0 65536 0\n2: 0 0 1073741824",
+            "0: 65536 0 0\n1: 0 65536 0\n2: 0 0 1073741823",
+        ] {
+            assert_eq!(turned(0, matrix), Err(VideoError::Unsupported), "{matrix}");
+        }
+        assert_eq!(turned(90, "0: 0 65536 0\n1: -65536 0 0\n2: 70778880 0 1073741824"), Err(VideoError::InvalidMetadata));
+    }
+    #[test]
+    fn full_range_phone_video_is_accepted_and_known_to_be_full_range() {
+        let tagged = |format: &str, range: Option<&str>, matrix: &str, transfer: &str| {
+            let mut value = metadata();
+            let stream = value["streams"][0].as_object_mut().unwrap();
+            stream.insert("pix_fmt".into(), format.into());
+            stream.insert("color_space".into(), matrix.into());
+            stream.insert("color_primaries".into(), matrix.into());
+            stream.insert("color_transfer".into(), transfer.into());
+            match range {
+                Some(range) => stream.insert("color_range".into(), range.into()),
+                None => stream.remove("color_range"),
+            };
+            parse(&serde_json::to_vec(&value).unwrap(), ColorPolicy::RequireDeclared).map(|m| (m.color.profile, m.color.full_range, m.color.assumed_fields))
+        };
+        for format in ["yuvj420p", "yuvj422p", "yuvj444p"] {
+            assert_eq!(tagged(format, Some("pc"), "bt470bg", "smpte170m"), Ok((ColorProfile::Bt470bg, true, 0)));
+            assert_eq!(tagged(format, None, "bt709", "bt709"), Ok((ColorProfile::Bt709, true, 0)), "the format says it");
+        }
+        assert_eq!(tagged("yuv420p", Some("tv"), "bt470bg", "smpte170m"), Ok((ColorProfile::Bt470bg, false, 0)));
+        assert_eq!(tagged("yuv420p", Some("tv"), "bt709", "smpte170m"), Ok((ColorProfile::Bt709, false, 0)));
+        assert_eq!(tagged("yuv420p", Some("pc"), "bt709", "bt709"), Ok((ColorProfile::Bt709, true, 0)));
+        for (format, transfer) in [("yuv420p", "smpte2084"), ("yuv420p", "bt470bg"), ("yuv420p10le", "bt709"), ("yuvj411p", "bt709"), ("gbrp", "bt709")] {
+            assert_eq!(tagged(format, Some("pc"), "bt470bg", transfer), Err(VideoError::Unsupported), "{format} {transfer}");
+        }
     }
     #[test]
     fn hostile_format_duration_subtraction_returns_error_instead_of_overflow() {

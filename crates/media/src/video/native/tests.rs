@@ -1047,3 +1047,57 @@ fn actual_extract_audio_writes_a_probed_ogg_copied_or_encoded() {
     drop(silent);
     assert!(service.begin_shutdown().wait_blocking(Duration::from_secs(10)).is_ok());
 }
+/// A clip made by FFmpeg with these arguments, `out.mp4` last.
+fn made(args: &[&str]) -> Arc<[u8]> {
+    let id = SERVICE_ID.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("nodecraft-made-fixture-{}-{id}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("out.mp4");
+    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let status = std::process::Command::new(tool).args(["-v", "error", "-nostdin", "-y"]).args(args).arg(&path).status().unwrap();
+    assert!(status.success());
+    let bytes = fs::read(&path).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    Arc::from(bytes)
+}
+fn finished<T>(job: &mut VideoJob<T>) -> Result<T> {
+    let deadline = Instant::now() + Duration::from_secs(240);
+    loop {
+        if let Some(value) = job.try_result()? {
+            return Ok(value);
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+#[test]
+#[ignore = "explicit installed tools only"]
+fn actual_a_phone_clip_is_upright_and_its_white_is_white() {
+    let service = service();
+    // Full-range 4:2:0 tagged as phones do, top half white and bottom half black, held upright.
+    let clip = made(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "color=white:s=64x64:r=10:d=1,drawbox=y=32:h=32:color=black:t=fill,scale=out_range=pc:out_color_matrix=bt470bg,format=yuvj420p,setparams=range=pc:color_primaries=bt470bg:color_trc=smpte170m:colorspace=bt470bg",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-x264-params",
+        "fullrange=on:colorprim=bt470bg:transfer=smpte170m:colormatrix=bt470bg",
+    ]);
+    let video = finished(&mut service.import(clip, ColorPolicy::RequireDeclared).ok().unwrap()).unwrap();
+    assert!(video.metadata.color.full_range);
+    let sample = |asset: &VideoAsset| {
+        let frame = finished(&mut service.frame(asset, FrameRequest::new(500_000, 64, 64).unwrap()).unwrap()).unwrap();
+        let at = |y: usize| frame.pixels().get((y * 64 + 32) * 4..(y * 64 + 32) * 4 + 3).unwrap().to_vec();
+        (at(8), at(56))
+    };
+    let (white, black) = sample(&video);
+    assert!(white.iter().all(|v| *v >= 250) && black.iter().all(|v| *v <= 5), "{white:?} {black:?}");
+    let spec = ComposeSpec::new(64, 64, (10, 1), [0, 0, 0], vec![ComposeClip::new(video, 0, 1_000_000).unwrap()]).unwrap();
+    let render = finished(&mut service.compose(spec).unwrap()).unwrap();
+    let (white, black) = sample(render.asset());
+    assert!(white.iter().all(|v| *v >= 245) && black.iter().all(|v| *v <= 10), "rendered: {white:?} {black:?}");
+}

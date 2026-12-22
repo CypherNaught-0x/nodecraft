@@ -47,12 +47,16 @@ the requested time, not an invented exact PTS or nearest VFR frame. End-of-strea
 
 Preview geometry respects SAR and exact supported quarter-turn display matrices. FFprobe display
 matrix rotation is counterclockwise; internal rotation is clockwise. Autorotation is disabled
-and the normalized transform applied once. Mirrored/nonorthogonal/conflicting matrices and legacy
-rotate tags without a verified interpretation are Unsupported. Output is square-pixel RGBA8.
+and the normalized transform applied once. A matrix may also move the picture, as phones write
+one to turn it about its corner; only its turn is used. Mirrored/nonorthogonal/conflicting matrices
+and legacy rotate tags without a verified interpretation are Unsupported. Output is square-pixel
+RGBA8.
 
 Default `AssumeBt709ForUnspecified` fills absent SDR tags with a documented effective profile;
 `assumed_fields` and original/effective color information make this visible. `RequireDeclared`
-refuses missing properties. Finite BT709/601 profiles are supported; explicit HDR/wide-gamut,
+refuses missing properties. Finite BT709/601 profiles are supported, limited or full range
+(`yuvj420p` and its kin are full range), with the BT709 or SMPTE170M transfer in either profile,
+as phones mix them; explicit HDR/wide-gamut,
 unsupported bit depths, alpha-video and interlacing are rejected. No HDR/ICC fidelity claim.
 Conversions use fixed colorspace filters to sRGB, not just metadata retagging.
 
