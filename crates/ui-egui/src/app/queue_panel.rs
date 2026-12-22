@@ -56,6 +56,8 @@ impl NodeCraftApp {
         let left = self.session.document().canvases().get(&self.canvas).and_then(|canvas| runs.left_waiting(canvas));
         let empty = jobs.is_empty() && held.is_empty();
         let finished = jobs.iter().any(|view| view.state.is_final());
+        // The room at the right of every row for the button that stops one, while any has one.
+        let stops = if jobs.iter().any(|view| !view.state.is_final()) { t.card_row_height } else { 0.0 };
         let session = crate::budgets::session_line(&runs.spent(&self.session), &self.budget_caps);
         let panel = crate::floating::panel(ctx, "Queue", egui::Id::new("nodecraft.queue"), crate::floating::Home::RightTop, t)
             .open(&mut open)
@@ -68,7 +70,7 @@ impl NodeCraftApp {
             }
             let row = |ui: &mut egui::Ui, view: &JobView, action: &mut Option<Action>| {
                 let picture = pictures.get(&view.key).copied();
-                self.queue_row(ui, view, picture, left.as_ref(), t, action);
+                self.queue_row(ui, view, picture, stops, left.as_ref(), t, action);
             };
             let of = |group: Group| jobs.iter().filter(move |view| Group::of(view) == group).peekable();
             if of(Group::Now).peek().is_some() {
@@ -156,7 +158,7 @@ impl NodeCraftApp {
         let marked = held.iter().any(|view| view.saved) && held.iter().any(|view| !view.saved);
         for view in held {
             let node = self.session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
-            row(ui, self.tile_of(node, t), t, |ui| {
+            row(ui, self.tile_of(node, t), 0.0, t, |ui| {
                 let made_by = format!("{} · {}", provider_name(&view.provider), view.model);
                 ui.label(Role::Name.text(self.title_of(node), t.text)).on_hover_text(&made_by);
                 ui.horizontal_wrapped(|ui| {
@@ -200,25 +202,31 @@ impl NodeCraftApp {
             .map_or(Tile::Kind(Icon::File, t.text_muted), |port| Tile::Kind(Icon::of(port.port_type.modality), t.wire(port.port_type.modality)))
     }
 
+    /// One job. `stops` is the width kept free at the right for a stop button, whether this one has
+    /// it or not, so that every price, status and progress line ends at the same edge.
+    #[allow(clippy::too_many_arguments)]
     fn queue_row(
         &self,
         ui: &mut egui::Ui,
         view: &JobView,
         picture: Option<Tile<'_>>,
+        stops: f32,
         left: Option<&super::runs::LeftWaiting>,
         t: &Tokens,
         action: &mut Option<Action>,
     ) {
         let node = self.session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
         let title = self.title_of(node);
-        row(ui, picture.unwrap_or_else(|| self.tile_of(node, t)), t, |ui| {
-            let live = !view.state.is_final();
-            // As tall as the button beside it, so that the title and the price share a line.
-            ui.spacing_mut().interact_size.y = if live { t.card_row_height } else { t.min_target };
+        let column = if stops > 0.0 { stops + t.space_s } else { 0.0 };
+        row(ui, picture.unwrap_or_else(|| self.tile_of(node, t)), column, t, |ui| {
+            let line = ui.available_rect_before_wrap();
+            let button = (!view.state.is_final()).then(|| {
+                let centre = Pos2::new(line.right() + column - stops / 2.0, line.top() + t.min_target / 2.0);
+                Rect::from_center_size(centre, Vec2::splat(stops))
+            });
             ui.horizontal(|ui| {
                 let price = controls::width_of(ui, &price(view), Role::Name.weight(500.0));
-                let stop = if live { t.card_row_height + t.space_s } else { 0.0 };
-                let room = (ui.available_width() - price - stop - t.space_m).max(t.control_height);
+                let room = (ui.available_width() - price - t.space_m).max(t.control_height);
                 ui.scope(|ui| {
                     ui.set_max_width(room);
                     let words = Role::Name.text(&title, t.text);
@@ -233,14 +241,16 @@ impl NodeCraftApp {
                         *action = Some(Action::Show(view.canvas, view.node));
                     }
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if live {
-                        let icon = if matches!(view.state, JobState::Queued) { Icon::Close } else { Icon::Stop };
-                        let stop = ui.add_enabled_ui(!view.cancel_requested, |ui| controls::icon_button(ui, t, icon, "Cancel", None, Size::Panel, false)).inner;
-                        if stop.on_hover_text("Stop this job").on_disabled_hover_text("It is already stopping").clicked() {
-                            *action = Some(Action::Cancel(view.key));
-                        }
+                // Its own child: the button is higher than the line, which it must not stretch.
+                if let Some(rect) = button {
+                    let icon = if matches!(view.state, JobState::Queued) { Icon::Close } else { Icon::Stop };
+                    let mut beside = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    let stop = beside.add_enabled_ui(!view.cancel_requested, |ui| controls::icon_button(ui, t, icon, "Cancel", None, Size::Panel, false)).inner;
+                    if stop.on_hover_text("Stop this job").on_disabled_hover_text("It is already stopping").clicked() {
+                        *action = Some(Action::Cancel(view.key));
                     }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(Role::Name.text(self::price(view), t.text));
                 });
             });
@@ -375,7 +385,7 @@ fn counts(jobs: &[JobView]) -> String {
 /// The most finished jobs whose picture is shown: more would push the cards' own out of the cache.
 const MOST_PICTURES: usize = 24;
 
-/// The pictures the newest finished jobs' cards show now.
+/// What the newest finished jobs made, whatever their cards show now.
 fn pictures(
     previews: &mut crate::preview::Previews,
     session: &Session,
@@ -387,7 +397,7 @@ fn pictures(
     let done = jobs.iter().filter(|view| view.state == JobState::Done).take(MOST_PICTURES);
     done.filter_map(|view| {
         let node = session.document().canvases().get(&view.canvas)?.nodes().get(&view.node)?;
-        let asset = nodecraft_engine::split::preview_image_of(node)?;
+        let asset = nodecraft_engine::split::image_made(node, &view.made.as_ref()?.assets)?;
         match previews.request_asset(ctx, asset.hash, edge, || session.assets().preview_read(asset)) {
             crate::preview::Preview::Ready { texture, size, .. } => Some((view.key, Tile::Picture(texture, size))),
             _ => None,
@@ -412,13 +422,13 @@ fn caption(ui: &mut egui::Ui, text: &str, t: &Tokens) {
     ui.label(Role::Caps.text(text.to_uppercase(), t.text_muted));
 }
 
-/// A row: its picture, and what `add` says beside it.
-fn row(ui: &mut egui::Ui, picture: Tile<'_>, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
+/// A row: its picture, and what `add` says beside it. `column` stays free at the right.
+fn row(ui: &mut egui::Ui, picture: Tile<'_>, column: f32, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = t.space_m;
         controls::tile(ui, t, picture, t.object_picture);
         ui.vertical(|ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width((ui.available_width() - column).max(t.control_height));
             ui.spacing_mut().item_spacing = Vec2::new(t.space_s, 0.0);
             // A target of its own height for the title; the lines below follow close.
             ui.spacing_mut().interact_size.y = t.min_target;
@@ -511,7 +521,14 @@ fn now(ui: &mut egui::Ui, jobs: &[JobView], behind: (usize, bool), t: &Tokens, a
         cards => format!("{cards} waiting cards won't be sent"),
     };
     let text = [billed, unsent].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(". ");
-    ui.label(Role::Hint.text(text, if may_be { t.stale } else { t.text_muted }));
+    if may_be {
+        ui.scope(|ui| {
+            ui.style_mut().override_text_style = Some(egui::TextStyle::Small);
+            crate::feedback::remark(ui, t, crate::feedback::Tone::Warning, text);
+        });
+    } else {
+        ui.label(Role::Hint.text(text, t.text_muted));
+    }
     ui.add_space(t.space_xs);
 }
 

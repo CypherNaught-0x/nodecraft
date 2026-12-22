@@ -98,15 +98,25 @@ pub fn preview_image_of(node: &Node) -> Option<&AssetRef> {
     first_image(node, preview_image)
 }
 
+/// The image a job made, by the media its result holds ([`crate::run_jobs::Made`]): from the result
+/// it left on its card, whichever the card shows now. `None` once that result is gone.
+pub fn image_made<'a>(node: &'a Node, made: &[nodecraft_types::Blake3]) -> Option<&'a AssetRef> {
+    let of_job = |value: &'a Value| preview_image(value).filter(|asset| made.contains(&asset.hash));
+    node.history.iter().rev().find_map(|result| image_in(result, of_job))
+}
+
 fn first_image(node: &Node, accept: fn(&Value) -> Option<&AssetRef>) -> Option<&AssetRef> {
     if node.kind == "source.image" {
         return node.params.get("asset").and_then(accept);
     }
-    let result = node.history.iter().find(|g| Some(g.id) == node.active)?;
+    image_in(node.history.iter().find(|g| Some(g.id) == node.active)?, accept)
+}
+
+fn image_in<'a>(result: &'a Generation, accept: impl Fn(&'a Value) -> Option<&'a AssetRef>) -> Option<&'a AssetRef> {
     let fanned = !result.items.is_empty();
     result.outputs.iter().find_map(|value| match value {
         Value::List(items) => items.iter().find_map(|item| match item {
-            Value::List(inner) if fanned => inner.iter().find_map(accept),
+            Value::List(inner) if fanned => inner.iter().find_map(&accept),
             single => accept(single),
         }),
         single => accept(single),

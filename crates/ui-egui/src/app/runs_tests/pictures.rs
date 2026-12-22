@@ -26,6 +26,41 @@ fn sharp(h: Harness<'static, NodeCraftApp>, size: Vec2) -> Harness<'static, Node
     h
 }
 
+/// Every price, status and progress line of the queue ends at one edge, whether its row has a button
+/// that stops the job or not, and the button stands beside that edge in the row's first line.
+#[test]
+fn every_row_of_the_queue_ends_at_the_same_edge() {
+    let mut h = scene(making(image(MockModel::new(MockOutput::Image))));
+    generated(&mut h);
+    h.state_mut().queue_open = true;
+    h.state_mut().runs.as_mut().unwrap().test_edit_jobs(every_state);
+    h.set_size(Vec2::new(900.0, 1300.0));
+    h.run_steps(8);
+    let panel = egui::AreaState::load(&h.ctx, egui::Id::new("nodecraft.queue")).unwrap().rect();
+    let texts: Vec<_> = super::super::overview_tests::texts(&h).into_iter().filter(|(_, rect)| panel.contains_rect(*rect)).collect();
+    let is_price = |text: &str| text.ends_with(" est.") || text == "Not charged";
+    let prices: Vec<Rect> = texts.iter().filter(|(text, _)| is_price(text)).map(|(_, rect)| *rect).collect();
+    assert_eq!(prices.len(), 6, "{texts:?}");
+    let edge = prices[0].right();
+    assert!(prices.iter().all(|rect| (rect.right() - edge).abs() < 1.5), "{prices:?}");
+    for status in ["Queued", "Done"] {
+        let rect = texts.iter().find(|(text, _)| text == status).unwrap_or_else(|| panic!("{status}: {texts:?}")).1;
+        assert!((rect.right() - edge).abs() < 1.5, "{status} {rect:?} ends at {edge}");
+    }
+    let stops: Vec<Rect> = h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Cancel").map(|button| button.rect()).collect();
+    assert_eq!(stops.len(), 3);
+    for stop in &stops {
+        assert!(stop.left() > edge && stop.right() <= panel.right() - 15.0, "{stop:?} is beside the column that ends at {edge}");
+        assert!(prices.iter().any(|price| (price.center().y - stop.center().y).abs() < 2.0), "{stop:?} stands in the line of its price");
+    }
+    let progress = h
+        .output()
+        .shapes
+        .iter()
+        .any(|clipped| matches!(&clipped.shape, egui::Shape::Rect(line) if line.rect.height() < 4.0 && (line.rect.right() - edge).abs() < 1.5));
+    assert!(progress, "the progress line ends there too");
+}
+
 /// One job of each kind, made from the one that ran.
 fn every_state(jobs: &mut Vec<JobView>) {
     let made = jobs.first().unwrap().clone();

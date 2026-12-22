@@ -141,6 +141,29 @@ fn only_decodable_image_types_can_be_split() {
     assert!(image_of(&node).is_none(), "SVG isn't offered");
 }
 
+/// The queue shows what each job made, not what its card shows now.
+#[test]
+fn a_jobs_image_is_the_one_it_made_whichever_its_card_shows() {
+    let s = session(4, 4);
+    let source = s.document().canvases().get(&C).unwrap().nodes().get(&SOURCE).unwrap().clone();
+    let Some(Value::Media(asset)) = source.params.get("asset").cloned() else { panic!() };
+    let mut node = Node::new(NodeId::from_bytes([60; 16]), "test.gen");
+    let mut images = Vec::new();
+    for n in 1..=2u8 {
+        let image = nodecraft_types::AssetRef { hash: nodecraft_types::Blake3::from_bytes([n; 32]), ..asset.clone() };
+        let id = nodecraft_types::GenerationId::from_bytes([n; 16]);
+        node.history.push(nodecraft_graph::Generation::new(id, vec![Value::Text("a note".into()), Value::Media(image.clone())]));
+        node.active = Some(id);
+        images.push(image);
+    }
+    let [first, second] = images.as_slice() else { panic!() };
+    assert_eq!(image_made(&node, &[first.hash]), Some(first), "the card shows the second");
+    assert_eq!(image_made(&node, &[second.hash]), Some(second));
+    assert_eq!(image_made(&node, &[]), None, "a job that made no media");
+    node.history.remove(0);
+    assert_eq!(image_made(&node, &[first.hash]), None, "its result is gone");
+}
+
 #[test]
 fn a_fanned_result_shows_a_row_of_images_per_item() {
     let s = session(5, 5);
