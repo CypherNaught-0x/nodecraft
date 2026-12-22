@@ -28,7 +28,7 @@ use line::{Heard, Line, Meter, Queue, Watched, cost};
 use nodecraft_sync::{Frame, MAX_FRAME_BYTES, Out, PROTOCOL, Peer, Role, Room};
 use nodecraft_types::{Error, ErrorKind};
 use store::{RoomKey, Snapshot, Store};
-use tls::{Stream, Tls};
+use tls::{Socket, Stream, Tls};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
@@ -544,10 +544,10 @@ fn connection(
     }
     let stream = match tls {
         Some(tls) => {
-            let Some(secure) = tls.accept(stream) else { return };
+            let Some(secure) = tls.accept(Socket::new(stream)) else { return };
             secure
         }
-        None => Stream::Plain(stream),
+        None => Stream::Plain(Socket::new(stream)),
     };
     let Ok(mut socket) = tungstenite::accept_with_config(Watched::new(stream, incoming), Some(config(MAX_HELLO_BYTES))) else { return };
     let queue = Arc::new(Queue::default());
@@ -566,9 +566,7 @@ fn connection(
         Some(Role::Edit | Role::Owner) => MAX_FRAME_BYTES,
     };
     socket.set_config(|c| *c = config(largest));
-    if let Some(line) = Line::new(socket, queue, limits.silent) {
-        serve(line, peer, rooms);
-    }
+    serve(Line::new(socket, queue, limits.silent), peer, rooms);
 }
 
 /// Reads the hello and joins its room; `false` if the peer doesn't get in.

@@ -13,7 +13,10 @@ and relays of 0.6.0 work with these.
   only look or discuss is refused by size before it is read.
 - **Large frames go out in pieces.** The relay writes a frame as WebSocket fragments between
   reads, so a slow reader's connection goes on hearing it, and so pings keep going through. Every
-  client puts fragments together already.
+  client puts fragments together already. What a slow reader doesn't take at once goes on in the
+  next pass, so once in a room the socket is written to without waiting. A short write timeout
+  won't do: Windows doesn't say what a write that timed out had sent, and asks for the connection
+  to be closed.
 - **Clients ask for a few assets at a time**: four, and up to 64 while they are small. When
   nothing has come for about twenty seconds, those asked for stop holding up the rest, as nobody
   in the room may have them. This keeps a client within what a relay of 0.6.0 lets wait.

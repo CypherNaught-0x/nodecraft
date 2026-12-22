@@ -21,15 +21,14 @@ use tungstenite::protocol::frame::coding::{Data, OpCode};
 use tungstenite::{Message, WebSocket};
 
 use super::lock;
-use super::tls::Stream;
+use super::tls::{Socket, Stream};
 
 /// The most bytes of a frame sent before the line reads again.
 const CHUNK: usize = 64 << 10;
 /// The most bytes sent in one pass, when the peer takes them as fast as they come.
 const BURST: usize = 1 << 20;
-/// How long a write may hold up the pass; what is left goes on in the next.
-const WRITE_SLICE: Duration = Duration::from_millis(20);
-/// How long a pass reads when nothing waits to be sent, and when something does.
+/// How long a pass reads when nothing waits to be sent, and when something does. While the peer
+/// takes nothing, it goes from the second to the first the longer that lasts.
 const POLL: Duration = Duration::from_millis(20);
 const GLANCE: Duration = Duration::from_millis(1);
 /// How long a peer may take to accept a chunk before the relay gives up on it.
@@ -195,8 +194,8 @@ impl Watched {
         Self { stream, heard: Instant::now(), until: None, incoming, unfinished: 0 }
     }
 
-    pub fn tcp(&self) -> &std::net::TcpStream {
-        self.stream.tcp()
+    pub fn socket(&mut self) -> &mut Socket {
+        self.stream.socket()
     }
 
     /// Everything that came is dealt with.
@@ -284,11 +283,12 @@ pub struct Line {
 }
 
 impl Line {
-    /// The line over `socket`, whose handshake and hello are done. `None` if the socket fails.
-    pub fn new(socket: WebSocket<Watched>, queue: Arc<Queue>, silent: Duration) -> Option<Self> {
-        socket.get_ref().tcp().set_write_timeout(Some(WRITE_SLICE)).ok()?;
-        let _ = socket.get_ref().tcp().set_nodelay(true);
-        Some(Self { socket, queue, sending: None, stalled: None, pinged: Instant::now(), silent, given: false })
+    /// The line over `socket`, whose handshake and hello are done.
+    pub fn new(mut socket: WebSocket<Watched>, queue: Arc<Queue>, silent: Duration) -> Self {
+        // What a peer doesn't take now goes on in the next pass.
+        socket.get_mut().socket().write_at_once(true);
+        let _ = socket.get_mut().socket().tcp().set_nodelay(true);
+        Self { socket, queue, sending: None, stalled: None, pinged: Instant::now(), silent, given: false }
     }
 
     /// Sends some of what waits, then reads for a moment.
@@ -304,8 +304,12 @@ impl Line {
         if !self.asked() {
             return Heard::Ended;
         }
-        let wait = if left { GLANCE } else { POLL };
-        if self.socket.get_ref().tcp().set_read_timeout(Some(wait)).is_err() {
+        let wait = match self.stalled {
+            _ if !left => POLL,
+            Some(since) => since.elapsed().clamp(GLANCE, POLL),
+            None => GLANCE,
+        };
+        if self.socket.get_mut().socket().tcp().set_read_timeout(Some(wait)).is_err() {
             return Heard::Ended;
         }
         self.socket.get_mut().until = Instant::now().checked_add(wait);
@@ -365,7 +369,11 @@ impl Line {
         }
         if let Some(since) = self.stalled {
             match self.socket.flush() {
-                Ok(()) => self.stalled = None,
+                Ok(()) => {
+                    self.stalled = None;
+                    // It took what it hadn't: the peer is there.
+                    self.socket.get_mut().heard = Instant::now();
+                }
                 Err(error) if self.stall(&error) && since.elapsed() < WRITE_WITHIN => return Sent::Some,
                 Err(_) => return Sent::Ended,
             }
@@ -421,9 +429,12 @@ impl Line {
 
     /// Says goodbye, once what was written has gone out.
     fn hang_up(&mut self) {
-        let _ = self.socket.get_ref().tcp().set_write_timeout(Some(WRITE_WITHIN));
-        let _ = self.socket.flush();
-        let _ = self.socket.close(None);
-        let _ = self.socket.flush();
+        let socket = self.socket.get_mut().socket();
+        socket.write_at_once(false);
+        let _ = socket.tcp().set_write_timeout(Some(WRITE_WITHIN));
+        // Nothing more goes out after a write that timed out.
+        if self.socket.flush().is_ok() {
+            let _ = self.socket.close(None);
+        }
     }
 }

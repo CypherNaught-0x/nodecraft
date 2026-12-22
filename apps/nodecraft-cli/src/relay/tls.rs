@@ -25,9 +25,9 @@ impl Tls {
         backend::Acceptor::new(&cert, &key).map(Self)
     }
 
-    /// Runs the TLS handshake on `tcp`; `None` when it fails or times out.
-    pub fn accept(&self, tcp: TcpStream) -> Option<Stream> {
-        self.0.accept(tcp).map(|tls| Stream::Tls(Box::new(tls)))
+    /// Runs the TLS handshake on `socket`; `None` when it fails or times out.
+    pub fn accept(&self, socket: Socket) -> Option<Stream> {
+        self.0.accept(socket).map(|tls| Stream::Tls(Box::new(tls)))
     }
 }
 
@@ -41,18 +41,70 @@ fn read(path: &Path, what: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// The socket under a connection. Reads wait, up to its read timeout. So do writes, until
+/// [`Self::write_at_once`]: from then on one takes what fits and says so at once, or takes
+/// nothing. A write timeout can't stand in for that: Windows doesn't say how much a write that
+/// timed out had sent, so there is no going on after one.
+pub struct Socket {
+    tcp: TcpStream,
+    write_at_once: bool,
+    /// Whether calls wait now.
+    waits: bool,
+}
+
+impl Socket {
+    pub fn new(tcp: TcpStream) -> Self {
+        Self { tcp, write_at_once: false, waits: true }
+    }
+
+    /// For its timeouts.
+    pub fn tcp(&self) -> &TcpStream {
+        &self.tcp
+    }
+
+    /// Whether a write says at once what it took, or waits up to the write timeout.
+    pub fn write_at_once(&mut self, at_once: bool) {
+        self.write_at_once = at_once;
+    }
+
+    fn set_waits(&mut self, waits: bool) -> std::io::Result<()> {
+        if self.waits != waits {
+            self.tcp.set_nonblocking(!waits)?;
+            self.waits = waits;
+        }
+        Ok(())
+    }
+}
+
+impl Read for Socket {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.set_waits(true)?;
+        self.tcp.read(buf)
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.set_waits(!self.write_at_once)?;
+        self.tcp.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.tcp.flush()
+    }
+}
+
 /// One connection, plain or secure.
 pub enum Stream {
-    Plain(TcpStream),
+    Plain(Socket),
     Tls(Box<backend::Stream>),
 }
 
 impl Stream {
-    /// The socket under it, for its timeouts.
-    pub fn tcp(&self) -> &TcpStream {
+    /// The socket under it.
+    pub fn socket(&mut self) -> &mut Socket {
         match self {
-            Self::Plain(tcp) => tcp,
-            Self::Tls(tls) => backend::tcp(tls),
+            Self::Plain(socket) => socket,
+            Self::Tls(tls) => backend::socket(tls),
         }
     }
 }
@@ -60,7 +112,7 @@ impl Stream {
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
-            Self::Plain(tcp) => tcp.read(buf),
+            Self::Plain(socket) => socket.read(buf),
             Self::Tls(tls) => tls.read(buf),
         }
     }
@@ -69,13 +121,13 @@ impl Read for Stream {
 impl Write for Stream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
-            Self::Plain(tcp) => tcp.write(buf),
+            Self::Plain(socket) => socket.write(buf),
             Self::Tls(tls) => tls.write(buf),
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
-            Self::Plain(tcp) => tcp.flush(),
+            Self::Plain(socket) => socket.flush(),
             Self::Tls(tls) => tls.flush(),
         }
     }
@@ -86,10 +138,11 @@ mod backend {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     use rustls::{ServerConfig, ServerConnection, StreamOwned};
-    use std::net::TcpStream;
     use std::sync::Arc;
 
-    pub type Stream = StreamOwned<ServerConnection, TcpStream>;
+    use super::Socket;
+
+    pub type Stream = StreamOwned<ServerConnection, Socket>;
 
     pub struct Acceptor(Arc<ServerConfig>);
 
@@ -112,26 +165,25 @@ mod backend {
         }
 
         /// rustls shakes hands as the stream is first read, under the socket's read timeout.
-        pub fn accept(&self, tcp: TcpStream) -> Option<Stream> {
+        pub fn accept(&self, mut socket: Socket) -> Option<Stream> {
             let mut connection = ServerConnection::new(Arc::clone(&self.0)).ok()?;
-            let mut tcp = tcp;
             while connection.is_handshaking() {
-                connection.complete_io(&mut tcp).ok()?;
+                connection.complete_io(&mut socket).ok()?;
             }
-            Some(StreamOwned::new(connection, tcp))
+            Some(StreamOwned::new(connection, socket))
         }
     }
 
-    pub fn tcp(stream: &Stream) -> &TcpStream {
-        &stream.sock
+    pub fn socket(stream: &mut Stream) -> &mut Socket {
+        &mut stream.sock
     }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 mod backend {
-    use std::net::TcpStream;
+    use super::Socket;
 
-    pub type Stream = native_tls::TlsStream<TcpStream>;
+    pub type Stream = native_tls::TlsStream<Socket>;
 
     pub struct Acceptor(native_tls::TlsAcceptor);
 
@@ -143,12 +195,12 @@ mod backend {
         }
 
         /// The handshake runs now, under the socket's read timeout.
-        pub fn accept(&self, tcp: TcpStream) -> Option<Stream> {
-            self.0.accept(tcp).ok()
+        pub fn accept(&self, socket: Socket) -> Option<Stream> {
+            self.0.accept(socket).ok()
         }
     }
 
-    pub fn tcp(stream: &Stream) -> &TcpStream {
-        stream.get_ref()
+    pub fn socket(stream: &mut Stream) -> &mut Socket {
+        stream.get_mut()
     }
 }

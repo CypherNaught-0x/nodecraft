@@ -335,9 +335,9 @@ fn an_unfinished_message_counts_until_it_is_dealt_with() {
     let client = thread::spawn(move || connect(&url));
     let (stream, _) = listener.accept().unwrap();
     let coming = Meter::default();
-    let socket = tungstenite::accept(Watched::new(Stream::Plain(stream), coming.clone())).unwrap();
+    let socket = tungstenite::accept(Watched::new(Stream::Plain(Socket::new(stream)), coming.clone())).unwrap();
     let mut client = client.join().unwrap();
-    let mut line = Line::new(socket, Arc::new(Queue::default()), SILENT).unwrap();
+    let mut line = Line::new(socket, Arc::new(Queue::default()), SILENT);
     let pass_until = |line: &mut Line, done: &dyn Fn(&Heard) -> bool| {
         for _ in 0..500 {
             let heard = line.pass();
@@ -368,4 +368,163 @@ fn an_unfinished_message_counts_until_it_is_dealt_with() {
     pass_until(&mut line, &|heard| matches!(heard, Heard::Frame(bytes) if bytes.len() == len + 1));
     pass_until(&mut line, &|_| true);
     assert_eq!(coming.bytes(), 0);
+}
+
+/// `len` bytes that don't repeat, so any lost, doubled or moved show.
+fn noise(n: u8, len: usize) -> Vec<u8> {
+    let mut bytes = vec![0; len];
+    blake3::Hasher::new().update(&[n]).finalize_xof().fill(&mut bytes);
+    bytes
+}
+
+/// A connection that takes a little at a time, some 8 MiB a second.
+struct Slow<S> {
+    stream: S,
+    /// Bytes taken since it last paused.
+    taken: usize,
+}
+
+impl<S: std::io::Read> std::io::Read for Slow<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.taken >= 32 << 10 {
+            self.taken = 0;
+            thread::sleep(Duration::from_millis(4));
+        }
+        let most = buf.len().min(32 << 10);
+        let n = self.stream.read(&mut buf[..most])?;
+        self.taken += n;
+        Ok(n)
+    }
+}
+
+impl<S: std::io::Write> std::io::Write for Slow<S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+/// Sends two large frames to a peer that reads slowly, over `serve`'s and `connect`'s ends of a
+/// connection, and checks that every byte comes, though it takes longer than a peer may be silent.
+fn a_slow_reader_gets_it_all<S: std::io::Read + std::io::Write>(serve: impl FnOnce(Socket) -> Stream + Send + 'static, connect: impl FnOnce(TcpStream) -> S) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let frames: Vec<([u8; 32], Vec<u8>)> = (0..2)
+        .map(|n| {
+            let bytes = noise(n, 16 << 20);
+            (*blake3::hash(&bytes).as_bytes(), bytes)
+        })
+        .collect();
+    let queue = Arc::new(Queue::default());
+    for (hash, bytes) in &frames {
+        queue.push_asset(*hash, Arc::new(Frame::AssetPut { hash: *hash, bytes: bytes.clone() }));
+    }
+    let relay = thread::spawn(move || {
+        let (tcp, _) = listener.accept().unwrap();
+        let socket = tungstenite::accept(Watched::new(serve(Socket::new(tcp)), Meter::default())).unwrap();
+        let mut line = Line::new(socket, queue, Duration::from_secs(2));
+        while !matches!(line.pass(), Heard::Ended) {}
+    });
+    let tcp = TcpStream::connect(addr).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let (mut client, _) = tungstenite::client(format!("ws://{addr}/"), Slow { stream: connect(tcp), taken: 0 }).unwrap();
+    for (hash, bytes) in frames {
+        let got = loop {
+            if let Message::Binary(got) = client.read().unwrap() {
+                break Frame::decode(&got).unwrap();
+            }
+        };
+        assert!(matches!(got, Frame::AssetPut { hash: h, bytes: b } if h == hash && b == bytes), "what came isn't what was sent");
+    }
+    drop(client);
+    relay.join().unwrap();
+}
+
+#[test]
+fn a_peer_that_reads_slowly_gets_large_frames_byte_for_byte() {
+    a_slow_reader_gets_it_all(Stream::Plain, |tcp| tcp);
+}
+
+/// The same over TLS, whose records are cut across what the socket takes. The certificate is
+/// made for the test; without `openssl` the test says so and passes. Not on Windows, which
+/// takes another kind of key.
+#[cfg(not(windows))]
+#[test]
+fn a_peer_that_reads_slowly_gets_large_frames_byte_for_byte_over_tls() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cert, key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
+    let made = std::process::Command::new("openssl")
+        .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-keyout"])
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let Ok(made) = made else {
+        eprintln!("skipped: no openssl to make a test certificate");
+        return;
+    };
+    assert!(made.success());
+    let tls = Tls::load(&cert, &key).unwrap();
+    #[cfg(target_os = "macos")]
+    let connect = |tcp| native_tls::TlsConnector::builder().danger_accept_invalid_certs(true).build().unwrap().connect("localhost", tcp).unwrap();
+    #[cfg(not(target_os = "macos"))]
+    let connect = |tcp| {
+        use rustls::pki_types::pem::PemObject;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(rustls::pki_types::CertificateDer::from_pem_file(&cert).unwrap()).unwrap();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connection = rustls::ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap()).unwrap();
+        rustls::StreamOwned::new(connection, tcp)
+    };
+    a_slow_reader_gets_it_all(move |socket| tls.accept(socket).unwrap(), connect);
+}
+
+/// Once writes are to say at once what they took, one that says it would have to wait took
+/// nothing: exactly what the others said is what comes. Reads go on waiting.
+#[test]
+fn a_write_that_would_wait_took_nothing() {
+    use std::io::{ErrorKind, Read, Write};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut socket = Socket::new(listener.accept().unwrap().0);
+    socket.tcp().set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    socket.tcp().set_write_timeout(Some(Duration::from_secs(60))).unwrap();
+    socket.write_at_once(true);
+    let sent = noise(7, 64 << 20);
+    let mut at = 0;
+    let mut full = 0;
+    let started = Instant::now();
+    // Fills what lies between them, then drains some of it, a few times over.
+    while full < 5 {
+        match socket.write(&sent[at..(at + (64 << 10)).min(sent.len())]) {
+            Ok(n) => at += n,
+            Err(error) => {
+                assert_eq!(error.kind(), ErrorKind::WouldBlock);
+                full += 1;
+                let before = Instant::now();
+                assert!(matches!(socket.read(&mut [0; 8]).unwrap_err().kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut));
+                assert!(before.elapsed() > Duration::from_millis(50), "a read waits");
+                if full < 5 {
+                    let mut some = vec![0; 200 << 10];
+                    let from = (full - 1) * some.len();
+                    peer.read_exact(&mut some).unwrap();
+                    assert!(some == sent[from..from + some.len()]);
+                }
+            }
+        }
+        assert!(at < sent.len(), "the peer took 64 MiB without reading");
+    }
+    assert!(started.elapsed() < Duration::from_secs(50), "no write waited");
+    drop(socket);
+    let mut rest = Vec::new();
+    peer.read_to_end(&mut rest).unwrap();
+    assert!(rest == sent[4 * (200 << 10)..at], "{} came of {at}", rest.len());
 }
