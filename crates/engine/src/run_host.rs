@@ -47,6 +47,7 @@ use crate::ownership_cmds::{self, OWNERSHIP_SERVICE};
 use crate::provider_routing::RegisteredProvider;
 use crate::resolve_cmds::{self, RESOLUTION_SERVICE};
 use crate::run_cmds::{AuthorizedRun, BudgetState, PreparedRun, UsageSnapshot};
+use crate::run_job_cmds::Accepted;
 use crate::run_jobs::{JobKey, JobState, JobView, MAX_RECENT, Reports, RunJobs};
 use crate::run_journal::{JOURNAL_VERSION, Journal, JournalStore, MAX_PARKED_LAUNCHES, Submitted};
 use nodecraft_exec::cost::{Budgets, Charge, Spent, UsageLog};
@@ -115,18 +116,43 @@ struct AcceptedRun {
     stopped: BTreeSet<NodeId>,
 }
 
-/// The inbox as `run.cancel_all` reaches it.
-struct AcceptedRuns(Arc<Mutex<Inbox>>);
+/// The runs that haven't started, as everything that stops them reaches them. A stop is remembered
+/// there and then with what an earlier run left of a card, because these runs may never start.
+struct AcceptedRuns {
+    inbox: Arc<Mutex<Inbox>>,
+    journal: Arc<Mutex<Shared>>,
+}
 
-impl crate::run_job_cmds::Accepted for AcceptedRuns {
+impl AcceptedRuns {
+    /// Remembers that the cards (of a project's canvas) that `stopped` picks were stopped.
+    fn remember(&self, stopped: impl Fn(ProjectId, CanvasId, NodeId) -> bool) {
+        let mut journal = lock(&self.journal);
+        let any = journal.stop_kept(|job| stopped(job.entry.project, job.entry.canvas, job.entry.node));
+        journal.changed |= any;
+    }
+}
+
+impl Accepted for AcceptedRuns {
     fn stop_card(&self, canvas: CanvasId, node: NodeId) -> usize {
-        let mut inbox = lock(&self.0);
-        let runs = inbox.waiting.iter_mut().filter(|run| run.prepared.canvas_id() == canvas && run.prepared.runs(node));
-        runs.map(|run| run.stopped.insert(node)).count()
+        let projects: Vec<ProjectId> = {
+            let mut inbox = lock(&self.inbox);
+            let runs = inbox.waiting.iter_mut().filter(|run| run.prepared.canvas_id() == canvas && run.prepared.runs(node));
+            runs.map(|run| {
+                run.stopped.insert(node);
+                run.prepared.project()
+            })
+            .collect()
+        };
+        self.remember(|project, on, card| (on, card) == (canvas, node) && projects.contains(&project));
+        projects.len()
     }
 
     fn drop_all(&self) -> usize {
-        std::mem::take(&mut lock(&self.0).waiting).len()
+        let runs = std::mem::take(&mut lock(&self.inbox).waiting);
+        self.remember(|project, canvas, card| {
+            runs.iter().any(|run| (run.prepared.project(), run.prepared.canvas_id()) == (project, canvas) && run.prepared.runs(card))
+        });
+        runs.len()
     }
 }
 
@@ -413,6 +439,8 @@ struct Shared {
     unfinished: Vec<unfinished::Unfinished>,
     /// The host is shutting down: nothing new is sent.
     closing: bool,
+    /// What is kept changed outside a pump: the next one saves it.
+    changed: bool,
     /// An ownership decision changed the usage log since the budget resources were refreshed.
     reconciled: bool,
     /// What may still settle a charge, as of the last pump (#298).
@@ -646,18 +674,20 @@ impl RunHost {
 
     /// Ends a restored job that was stopped before the provider was known to have it, without
     /// sending it again. It may have been sent before the restart, so its charge stays unresolved,
-    /// and it is kept: running its card again asks for it under its old key instead of buying
-    /// another. It is shown once, when its charge stops being open.
-    fn give_up_stopped(&mut self, entry: Submitted, up_to: bool) {
+    /// and it is kept until a person decides that charge, whether or not its price is known: running
+    /// its card again asks for it under its old key instead of buying another. It is shown once. It
+    /// was looked at and kept on purpose, so the launches it has waited start over.
+    fn give_up_stopped(&mut self, mut entry: Submitted, up_to: bool) {
+        entry.launches = 0;
         self.journal_changed = true;
-        let charge = lock(&self.budget.log).charge_target(&entry.target, &entry.sent_key()).map(|charge| charge.status);
-        if matches!(charge, None | Some(Charge::Estimate)) {
-            settle_unresolved(&self.budget, &entry);
+        settle_unresolved(&self.budget, &entry);
+        if !entry.ended {
             let view = self.resumes.never_followed(&entry, up_to);
             keep_recent(&mut self.recent, &mut self.charged, std::iter::once(view));
             self.held.push(RunNotice::Cancelled { canvas: entry.canvas, node: entry.node });
         }
-        if entry.priced && matches!(charge, Some(Charge::Estimate | Charge::Unresolved)) {
+        let decided = lock(&self.budget.log).is_decided(&entry.target, &entry.sent_key());
+        if entry.priced && !decided {
             lock(&self.journal).keep_unfinished(unfinished::Unfinished::restored(entry));
         }
     }
@@ -905,7 +935,11 @@ impl RunHost {
             inbox.going || !inbox.waiting.is_empty()
         })?;
         held::register(&self.results, services)?;
-        crate::run_job_cmds::register(&self.job_board, AcceptedRuns(Arc::clone(&self.inbox)), services)
+        crate::run_job_cmds::register(&self.job_board, self.accepted(), services)
+    }
+
+    fn accepted(&self) -> AcceptedRuns {
+        AcceptedRuns { inbox: Arc::clone(&self.inbox), journal: Arc::clone(&self.journal) }
     }
 
     /// Registers the `run.estimate` service (#663); call once, before the session is built, on a
@@ -1107,6 +1141,7 @@ impl RunHost {
         {
             let progress = active.run.stop_card(node, CANCELLED);
             active.stops.push(progress);
+            stop_sending(active);
         }
         Ok(())
     }
@@ -1117,7 +1152,7 @@ impl RunHost {
     /// through [`Self::pump`]. Returns whether there was anything to stop.
     pub fn stop_card(&mut self, canvas: CanvasId, node: NodeId) -> bool {
         // A run accepted but not started stops it before it sends anything.
-        let mut any = crate::run_job_cmds::Accepted::stop_card(&AcceptedRuns(Arc::clone(&self.inbox)), canvas, node) > 0;
+        let mut any = self.accepted().stop_card(canvas, node) > 0;
         any |= self.stop_started(canvas, node);
         any
     }
@@ -1132,19 +1167,16 @@ impl RunHost {
                 any = true;
             }
         }
-        // Its own jobs, sent or not, and those of the cards waiting on it with a request to send.
-        let live = self
-            .runs
-            .iter()
-            .flat_map(|active| active.jobs.live.values().map(move |view| (view, active.run.is_stopped(view.node) && has_a_request_to_send(active, view))));
-        let resumed = self.resumes.jobs.live.values().map(|view| (view, false));
-        let keys: Vec<JobKey> = live
-            .chain(resumed)
-            .filter(|(view, unsent)| view.canvas == canvas && !view.cancel_requested && (view.node == node || *unsent))
-            .map(|(view, _)| view.key)
-            .collect();
+        // Its own jobs, sent or not.
+        let live = self.runs.iter().flat_map(|active| active.jobs.live.values()).chain(self.resumes.jobs.live.values());
+        let own = live.filter(|view| (view.canvas, view.node) == (canvas, node) && !view.cancel_requested);
+        let keys: Vec<JobKey> = own.map(|view| view.key).collect();
         for key in keys {
             any |= self.cancel(key).is_ok();
+        }
+        // And those of the cards waiting on it, as far as they would still send something.
+        for active in self.runs.iter_mut().filter(|active| active.canvas == canvas) {
+            any |= stop_sending(active);
         }
         any | self.stop_parked(|entry| entry.canvas == canvas && entry.node == node)
     }
@@ -1192,7 +1224,7 @@ impl RunHost {
     /// are asked to cancel, and nothing they unlock is sent. A job that finishes anyway is still
     /// recorded. The notices arrive through [`Self::pump`].
     pub fn cancel_all(&mut self) {
-        let waiting = std::mem::take(&mut lock(&self.inbox).waiting).len();
+        let waiting = self.accepted().drop_all();
         self.held.extend(dropped(waiting));
         self.cancel_started();
     }
@@ -1260,7 +1292,7 @@ impl RunHost {
             }
         }
         let mut settled = false;
-        let mut journal_changed = false;
+        let mut journal_changed = std::mem::take(&mut lock(&self.journal).changed);
         // While a background save writes, recording a result (or adopting its media) would wait
         // for the disk on this, the UI thread (#367). Finished work stays in its mailbox, held by
         // nobody, and is absorbed on the first pump after the save settles; nothing is refused
@@ -1629,6 +1661,20 @@ fn has_a_request_to_send(active: &Active, view: &JobView) -> bool {
     !view.sent || (!matches!(view.state, JobState::Running { .. }) && !active.runner.provider.has_handle(view.key.job))
 }
 
+/// Keeps the cards stopped in `active` from sending anything more. A job of theirs that would is
+/// stopped now. One whose request is out, or that its provider has, goes on; its runner sends no
+/// other for it. Returns whether it stopped one.
+fn stop_sending(active: &mut Active) -> bool {
+    let stopped = active.jobs.live.values().filter(|view| !view.cancel_requested && active.run.is_stopped(view.node));
+    let stopped: Vec<(JobId, bool)> = stopped.map(|view| (view.key.job, has_a_request_to_send(active, view))).collect();
+    let mut any = false;
+    for (job, unsent) in stopped {
+        active.runner.provider.withdraw(job);
+        any |= unsent && stop_job(active, job).is_some();
+    }
+    any
+}
+
 /// Marks the jobs `which` picks as stopped in what is saved of them, so a restart doesn't undo it.
 fn remember_stopped(active: &mut Active, which: impl Fn(JobId) -> bool) {
     for (_, entry) in lock(&active.templates).iter_mut().filter(|(job, _)| which(**job)) {
@@ -1842,6 +1888,7 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
                 view.provider = Some(queued.provider.target().adapter().to_owned());
                 view.model = Some(queued.job.model.clone());
                 view.estimate = estimate;
+                view.priced = price.is_some() && crate::run_jobs::costs(estimate);
                 view.up_to = estimate.is_some() && bounded(session, queued.provider.target().adapter(), &queued.job.model);
             }
             let template = Submitted {
@@ -1861,6 +1908,7 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
                 answered,
                 staged: None,
                 stopped: false,
+                ended: false,
                 plugin: session.plugins().provider(queued.provider.target().adapter()).map(|p| crate::run_journal::PluginGrant::of(&p.stamp)),
                 request: active.run.job_request(spec.id),
             };
@@ -2008,11 +2056,6 @@ fn absorb(
             }
             Event::Retrying { job, next_attempt, error, .. } => {
                 active.jobs.retrying(job, next_attempt, &error);
-                // Its card was stopped behind another one while this attempt was out: that is the
-                // last one, unless the next only asks for what the provider has.
-                if active.jobs.live.get(&job).is_some_and(|view| active.run.is_stopped(view.node) && has_a_request_to_send(active, view)) {
-                    stop_job(active, job);
-                }
                 continue;
             }
             Event::Queued { .. } => continue,
@@ -2022,6 +2065,8 @@ fn absorb(
             advance(session, active, progress, notices, runtime, budget, held);
         }
     }
+    // A stopped card's attempt that failed was its last: there is no next one to wait for.
+    stop_sending(active);
     notices.append(&mut active.cut_short);
     active.jobs.absorb_reports(&mut reports);
     notices.extend(active.jobs.notes.drain(..).map(|(canvas, node, reason)| RunNotice::Partial { canvas, node, reason }));

@@ -7,8 +7,10 @@
 //! - **Never sent:** cancelled before it started. Nothing was charged.
 //! - **Sent:** cancelled after it started, when a request may already be with the provider. It
 //!   may still be billed, so the cost stays unresolved. It is never shown as refunded or free.
-//! - **Refused:** the provider refused to stop it, or didn't confirm. It may still run and be
-//!   billed, so it is followed to its end and its result kept ([`JobView::cancel_refused`]).
+//! - **Refused:** the provider refused to stop it, or didn't answer. It may still be billed, so it is
+//!   followed to its end and its result kept ([`JobView::cancel_refused`]).
+//! - **Stopping:** the provider took the cancel, but the job goes on for now, as one that stops only
+//!   between two steps does. It is followed the same way ([`JobView::stopping`]).
 //! - **Skipped:** the card never got a job, because it or a card it waits on was stopped. It has a
 //!   view of its own that says so ([`JobView::skipped`]).
 //! - **Too late:** it finished, or failed, before the cancel took effect. The result is kept.
@@ -74,6 +76,9 @@ pub struct JobView {
     pub model: Option<String>,
     /// What the run admitted for it, when it is priced.
     pub estimate: Option<Money>,
+    /// It costs something, known beforehand or not. False for local jobs and for models that are free,
+    /// such as those on a ComfyUI of one's own.
+    pub priced: bool,
     /// [`Self::estimate`] is the most it can cost: the provider measures what it bills.
     pub up_to: bool,
     pub state: JobState,
@@ -82,9 +87,11 @@ pub struct JobView {
     pub sent: bool,
     /// A cancel was asked for and has not yet been answered by the job's end.
     pub cancel_requested: bool,
-    /// The provider refused to stop the job, or didn't confirm it did: it may still run and be
-    /// billed, so it is followed to its end.
+    /// The provider refused to stop the job, or didn't answer: it may still be billed, so it is
+    /// followed to its end.
     pub cancel_refused: bool,
+    /// The provider took the cancel, and the job hadn't ended when it was last asked about.
+    pub stopping: bool,
     /// No job at all: a card that was never sent because it, or a card it waits on, was stopped.
     /// It ended as [`JobState::Cancelled`].
     pub skipped: bool,
@@ -234,11 +241,13 @@ impl JobView {
             provider: None,
             model: None,
             estimate: None,
+            priced: false,
             up_to: false,
             state: if skipped { JobState::Cancelled } else { JobState::Queued },
             sent: false,
             cancel_requested: false,
             cancel_refused: false,
+            stopping: false,
             skipped,
             reported_sent: false,
             partial: None,
@@ -291,7 +300,10 @@ impl JobView {
         match &self.state {
             JobState::Queued if self.cancel_requested => "Cancelling…".into(),
             JobState::Queued => "Queued".into(),
-            JobState::Running { .. } if self.cancel_refused => "Cancel refused; still running (may be billed)".into(),
+            JobState::Running { .. } if self.cancel_refused || self.stopping => {
+                let what = if self.cancel_refused { "Cancel refused" } else { "Asked to stop" };
+                format!("{what}; still running{}", if self.priced { " (may be billed)" } else { "" })
+            }
             JobState::Running { .. } if self.cancel_requested => "Cancelling…".into(),
             JobState::Running { reconnecting: true, .. } => "Couldn't check on it, retrying".into(),
             // A local job says what it is doing or waiting for in its own words, how far it is
@@ -312,7 +324,8 @@ impl JobView {
             JobState::Failed { cause: Some(cause), reason } => format!("Failed: {}", failure_label(*cause, reason)),
             JobState::Failed { .. } => "Failed".into(),
             JobState::Cancelled if self.skipped => "Stopped before it was sent".into(),
-            JobState::Cancelled if self.sent => "Cancelled after it was sent (cost unresolved)".into(),
+            JobState::Cancelled if self.sent && self.priced => "Cancelled after it was sent (cost unresolved)".into(),
+            JobState::Cancelled if self.sent => "Cancelled after it was sent".into(),
             JobState::Cancelled => "Cancelled before it was sent".into(),
         }
     }
@@ -334,6 +347,12 @@ impl JobView {
             _ => false,
         }
     }
+}
+
+/// Whether a job admitted at `estimate` costs something: a price of zero is free, one that isn't
+/// known is not.
+pub(crate) fn costs(estimate: Option<Money>) -> bool {
+    estimate.is_none_or(|price| price.micros > 0)
 }
 
 /// A cause that, as the answer to a create, means the provider refused the job before running it,
@@ -429,6 +448,7 @@ pub(crate) struct Report {
     /// A poll failed after the latest progress and is being retried.
     reconnecting: bool,
     cancel_refused: bool,
+    stopping: bool,
     /// Text streamed since the last pump, by attempt `text_attempt`.
     text: String,
     text_attempt: u32,
@@ -498,6 +518,10 @@ impl Reports {
                 report.sent = true;
                 report.cancel_refused = true;
             }
+            RunUpdate::Stopping(_) => {
+                report.sent = true;
+                report.stopping = true;
+            }
             RunUpdate::Note(note) => report.note = Some(bounded(note)),
             RunUpdate::Text(piece) => {
                 report.sent = true;
@@ -533,6 +557,7 @@ impl RunJobs {
             view.sent |= report.sent;
             view.reported_sent |= report.sent;
             view.cancel_refused |= report.cancel_refused;
+            view.stopping |= report.stopping;
             if let Some(note) = report.note.take() {
                 self.notes.push((view.canvas, view.node, note.clone()));
                 view.note = Some(note);
@@ -719,11 +744,13 @@ mod tests {
             provider: Some("mock".into()),
             model: Some("m".into()),
             estimate: None,
+            priced: true,
             up_to: false,
             state,
             sent: false,
             cancel_requested: false,
             cancel_refused: false,
+            stopping: false,
             skipped: false,
             reported_sent: false,
             partial: None,
@@ -791,9 +818,34 @@ mod tests {
         assert_eq!(v.status(), "Cancelled before it was sent");
         v.sent = true;
         assert!(v.status().contains("cost unresolved"), "{}", v.status());
+        v.priced = false;
+        assert_eq!(v.status(), "Cancelled after it was sent", "free work has no cost to resolve");
         let mut done = view(JobState::Done);
         done.cancel_requested = true;
         assert_eq!(done.status(), "Finished before it could be cancelled");
+    }
+
+    /// A provider that took the cancel refused nothing, and free work is never billed.
+    #[test]
+    fn a_job_that_goes_on_after_its_cancel_says_why_and_whether_it_may_be_billed() {
+        let after = |update: RunUpdate, priced: bool| {
+            let mut jobs = RunJobs::default();
+            let running = JobState::Running { attempt: 1, waiting: false, position: None, fraction: None, message: None, reconnecting: false };
+            jobs.live.insert(JobId(1), JobView { cancel_requested: true, priced, ..view(running) });
+            let mut reports = Reports::default();
+            reports.note(JobId(1), 1, &update);
+            jobs.absorb_reports(&mut reports);
+            let live = jobs.live[&JobId(1)].clone();
+            jobs.end(JobId(1), JobState::Done);
+            (live.status(), live.cancel_refused, jobs.ended.remove(0).status())
+        };
+        let (stopping, refused) = (|| RunUpdate::Stopping("still running".into()), || RunUpdate::CancelRefused("no".into()));
+        let finished = "Finished before it could be cancelled".to_owned();
+        assert_eq!(after(stopping(), false), ("Asked to stop; still running".into(), false, finished.clone()));
+        assert_eq!(after(stopping(), true), ("Asked to stop; still running (may be billed)".into(), false, finished));
+        let finished = "Finished; the provider refused to cancel".to_owned();
+        assert_eq!(after(refused(), false), ("Cancel refused; still running".into(), true, finished.clone()));
+        assert_eq!(after(refused(), true), ("Cancel refused; still running (may be billed)".into(), true, finished));
     }
 
     #[test]

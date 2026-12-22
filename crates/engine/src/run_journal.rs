@@ -74,7 +74,8 @@ pub struct Submitted {
     /// several jobs), which is followed to its end so its charge settles, but not recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<ResumeRecipe>,
-    /// Launches it has come back at without ending (see [`MAX_PARKED_LAUNCHES`]).
+    /// Launches it has come back at without ending (see [`MAX_PARKED_LAUNCHES`]). A stopped request
+    /// that a launch looked at, and kept for its card's next run, counts from there again.
     #[serde(default)]
     pub launches: u32,
     /// How often its provider was asked for the result, answered, and gave none (see
@@ -88,6 +89,10 @@ pub struct Submitted {
     /// to stop it again, and a request that may not have been sent yet isn't sent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+    /// It ended here without its result, and was shown so. It is kept for its card's next run, and a
+    /// launch that doesn't follow it says nothing more about it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
     /// For a plugin provider's job, the grant it was sent under (#174): after a restart it is
     /// followed only if that same grant still stands. A plugin job saved without one (by an
     /// earlier NodeCraft) is given up rather than followed under whatever grant stands now.

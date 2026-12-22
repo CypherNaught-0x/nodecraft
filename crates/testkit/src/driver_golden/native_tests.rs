@@ -82,6 +82,7 @@ fn client(url: &str, bad: bool) -> Arc<super::Gated> {
         submit_gate,
         poll_gate,
         calls: Mutex::new(super::Calls::default()),
+        stopped: Default::default(),
         global: Arc::default(),
         fault: super::Fault::default(),
         synthetic: false,

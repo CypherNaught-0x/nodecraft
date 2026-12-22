@@ -1328,6 +1328,7 @@ mod plugin_maker_tests {
             answered: 0,
             staged: None,
             stopped: false,
+            ended: false,
             plugin: None,
             request: None,
         };

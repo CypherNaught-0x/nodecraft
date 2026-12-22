@@ -11,8 +11,8 @@
 //! A new adapter gets a row in [`cases`]. What is particular to one is tested in its own module.
 use crate::secrets::Secret;
 use crate::{
-    BoxFuture, CancelSignal, Clock, ErrorKind, Http, HttpMethod, HttpRequest, HttpResponse, JobHandle, JobInput, JobProgress, Output, Provider, ProviderError,
-    ProviderJob, RunLimits, Submission, SubmitContext,
+    BoxFuture, CancelSignal, Clock, ErrorKind, Http, HttpMethod, HttpRequest, HttpResponse, JobHandle, JobInput, Output, Provider, ProviderError, ProviderJob,
+    RunLimits, Submission, SubmitContext,
 };
 use futures::executor::block_on;
 use serde_json::{Value, json};
@@ -55,6 +55,16 @@ impl Http for Script {
     }
     fn send_no_redirect(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
         self.next(request)
+    }
+}
+/// Cancelled from the start.
+struct Cancelled;
+impl CancelSignal for Cancelled {
+    fn is_cancelled(&self) -> bool {
+        true
+    }
+    fn cancelled(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
     }
 }
 struct Never;
@@ -593,32 +603,59 @@ fn a_file_that_isnt_there_yet_is_fetched_again_without_the_key_or_a_second_job()
     }
 }
 
+/// Runs `case`'s job, which is cancelled once it is queued, against `replies` to the cancel and
+/// what follows it.
+fn cancel(case: &Case, queue: &Queue, replies: impl IntoIterator<Item = HttpResponse>) -> (Result<crate::Completed, crate::RunFailure>, Arc<Script>) {
+    let http = Script::new(case.before.iter().cloned().chain([ok(queue.created.clone())]).chain(replies));
+    let provider = (case.build)(http.clone());
+    let handle = match block_on(provider.submit(&case.job)) {
+        Ok(Submission::Queued(handle)) => handle,
+        other => panic!("{}: {other:?}", case.name),
+    };
+    let result = block_on(crate::resume(provider.as_ref(), &handle, &Cancelled, &Waited::default(), RunLimits::default(), |_| {}));
+    (result, http)
+}
+
 #[test]
 fn cancelling_a_finished_job_keeps_its_result() {
     for case in cases() {
         let Some(queue) = &case.queue else { continue };
-        let replies = case
-            .before
-            .iter()
-            .cloned()
-            .chain([ok(queue.created.clone())])
-            .chain(queue.cancel.iter().cloned())
-            .chain(queue.finished.iter().cloned())
-            .chain(queue.file.iter().map(|bytes| file(bytes)));
-        let http = Script::new(replies);
-        let provider = (case.build)(http.clone());
-        let handle = match block_on(provider.submit(&case.job)) {
-            Ok(Submission::Queued(handle)) => handle,
-            other => panic!("{}: {other:?}", case.name),
-        };
-        // Some providers refuse to stop a finished job and some say it is over: either is fine.
-        let _ = block_on(provider.cancel(&handle));
+        // Some providers refuse to stop a finished job and some say it is over: the result is kept
+        // either way.
+        let replies = queue.cancel.iter().chain(&queue.finished).cloned().chain(queue.file.iter().map(|bytes| file(bytes)));
+        let (result, http) = cancel(&case, queue, replies);
+        let done = result.unwrap_or_else(|failure| panic!("{}: {failure}", case.name));
+        assert!(makes_media(&done.outputs), "{}", case.name);
         assert!(http.sent().iter().all(|request| request.method != HttpMethod::Delete), "{}: nothing is deleted", case.name);
-        match block_on(provider.poll(&handle)) {
-            Ok(JobProgress::Done(done)) => assert!(makes_media(&done.outputs), "{}", case.name),
-            other => panic!("{}: {other:?}", case.name),
-        }
         assert!(http.is_done(), "{}", case.name);
+    }
+}
+
+/// The providers with a cancel that can be taken too late to stop a job.
+#[test]
+fn a_job_that_finishes_although_its_cancel_was_taken_keeps_its_result() {
+    let taken = [
+        ("fal", HttpResponse { status: 202, ..ok(json!({"status": "CANCELLATION_REQUESTED"})) }, json!({"status": "IN_PROGRESS"})),
+        ("replicate", ok(prediction("processing", Value::Null)), prediction("processing", Value::Null)),
+        ("comfy-cloud", ok(json!({"id": UUID, "status": "running"})), json!({"id": UUID, "status": "running"})),
+        ("higgsfield", HttpResponse { status: 202, ..ok(json!({})) }, json!({"request_id": UUID, "status": "in_progress"})),
+    ];
+    let cases = cases();
+    for (name, reply, running) in taken {
+        let case = cases.iter().find(|case| case.name == name).unwrap();
+        let queue = case.queue.as_ref().unwrap();
+        let finished = || queue.finished.iter().cloned().chain(queue.file.iter().map(|bytes| file(bytes)));
+        let (result, http) = cancel(case, queue, [reply.clone(), ok(running)].into_iter().chain(finished()));
+        assert!(makes_media(&result.unwrap_or_else(|failure| panic!("{name}: {failure}")).outputs), "{name}");
+        assert!(http.is_done(), "{name}");
+        // One the provider no longer has is over.
+        let gone = match name {
+            "comfy-cloud" => json!({"error": {"code": "not_found", "message": "no such job"}}),
+            _ => json!({"detail": "no such request"}),
+        };
+        let (result, _) = cancel(case, queue, [reply, HttpResponse { status: 404, ..ok(gone) }]);
+        let failure = result.unwrap_err();
+        assert!(failure.stopped && failure.error.kind == ErrorKind::Cancelled, "{name}: {failure:?}");
     }
 }
 

@@ -52,11 +52,16 @@ Amends the records on partial batches (2026-10-20, #480 and #517), resumed runs 
   - A stop settles nothing on its own. A job stopped before it was sent again, or before any reply
     came, keeps its old key and seeds: its provider wasn't asked to stop anything, so what it has
     under that key is as it was. A batch item's partial result records it as failed rather than
-    cancelled, since only those have keys. A stop the provider confirmed, or a failure it reported,
-    is what gives the next run a new key.
+    cancelled, since only those have keys. A job that ended after its provider took the stop
+    ([decision](2026-12-22-a-cancel-never-drops-a-result.md)), or a failure it reported, is what
+    gives the next run a new key.
     The same goes across a restart: a request that was stopped before any reply came is not sent
     again by itself, but it stays in the journal, so the card's next run asks for it under its old
-    key. It is shown as stopped once, not at every launch. A job the provider accepted, whose stop
+    key. It stays until a person decides its charge, also when its model has no known price and the
+    usage log has no charge to show for it. A launch that finds its project open and its provider set
+    up keeps it on purpose, so only launches in a row without either count towards
+    `MAX_PARKED_LAUNCHES`. It is shown as stopped once, not at every launch: the
+    journal says which jobs have been shown to end (`ended`), whatever their charge says. A job the provider accepted, whose stop
     can't be delivered after a restart (no connection, an overload), stays in the journal by its
     handle: the card's next run follows it, and each launch until then asks for the stop again.
   - An answer that can't be used, or that is too large to fetch, is asked for once more, then the job

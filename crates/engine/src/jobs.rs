@@ -233,6 +233,8 @@ struct RegisteredJob {
     queued: QueuedJob,
     identity: Arc<()>,
     scheduler: Option<SchedulerLease>,
+    /// See [`ProviderRunner::withdraw`].
+    withdrawn: bool,
 }
 
 impl std::ops::Deref for RegisteredJob {
@@ -713,7 +715,7 @@ impl ProviderRunner {
         let incoming = s.registered(job.provider.target(), job.job.idempotency_key.clone());
         let scheduler = s.jobs.get_mut(&id).filter(|old| old.provider.target() == job.provider.target()).and_then(|old| old.scheduler.take());
         s.metadata.retain(|attempt, held| held.job != id || *attempt == incoming || scheduler.as_ref().is_some_and(|lease| lease.attempt == *attempt));
-        if let Some(old) = s.jobs.insert(id, RegisteredJob { queued: job, identity: Arc::new(()), scheduler }) {
+        if let Some(old) = s.jobs.insert(id, RegisteredJob { queued: job, identity: Arc::new(()), scheduler, withdrawn: false }) {
             let attempt = s.registered(old.queued.provider.target(), old.queued.job.idempotency_key);
             s.prune_handle(&attempt);
             if let Some(lease) = old.scheduler {
@@ -817,6 +819,16 @@ impl ProviderRunner {
     /// that. Ask before [`Self::forget`].
     pub fn is_over(&self, id: JobId) -> bool {
         self.lock().over.contains(&id)
+    }
+
+    /// Keeps `id` from sending another request: an attempt that would send one ends as cancelled
+    /// instead. One that is out goes on, and a job its provider has is followed by its handle as
+    /// before. Asked by the attempt itself, so it holds however late the host learns that an earlier
+    /// one failed.
+    pub fn withdraw(&self, id: JobId) {
+        if let Some(job) = self.lock().jobs.get_mut(&id) {
+            job.withdrawn = true;
+        }
     }
 
     /// Whether the next attempt at `id` follows a job its provider has, by its handle, rather than
@@ -976,7 +988,8 @@ impl JobRunner for ProviderRunner {
             // A separate cancelled Start owns no active invocation's lease or metadata. A job restored
             // by its handle goes on: it was sent before the restart, so its provider is asked to stop
             // it, and it is followed to its end when that is refused.
-            if signal.is_cancelled() && !(queued.resume_only && handle.is_some()) {
+            let withdrawn = handle.is_none() && lock().jobs.get(&job_id).is_some_and(|job| job.withdrawn);
+            if withdrawn || signal.is_cancelled() && !(queued.resume_only && handle.is_some()) {
                 let mut s = lock();
                 let active = s.invocations.values().any(|(id, active)| *id == job_id && active.provider == attempt.provider && active.base == attempt.base);
                 if !active {

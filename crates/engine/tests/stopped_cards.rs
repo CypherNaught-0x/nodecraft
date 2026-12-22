@@ -14,6 +14,7 @@ use nodecraft_engine::{
     run_host::{RunHost, RunNotice},
     run_jobs::JobKey,
     run_journal::MemoryJournal,
+    save_runner::{SaveJob, SaveRunner},
 };
 use nodecraft_exec::{
     cost::{Budgets, Charge, UsageLog},
@@ -21,11 +22,13 @@ use nodecraft_exec::{
     scheduler::RetryPolicy,
     variations::VARIATIONS_CONFIG,
 };
+use nodecraft_format::MemoryStorage;
 use nodecraft_graph::{Canvas, Change, Edge, Endpoint, Project};
 use nodecraft_nodes::generation::TEXT_KIND;
 use nodecraft_providers::{BoxFuture, Completed, ErrorKind, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission};
 use nodecraft_types::{CanvasId, Currency, EdgeId, Money, NodeId, ProjectId, TechniqueId, Unsigned, Value};
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -106,6 +109,10 @@ struct Canned {
     stuck: Arc<Mutex<Option<(String, usize)>>>,
     /// Asked to cancel, it says no and keeps running the job.
     refuses: Arc<AtomicBool>,
+    /// Asked to cancel, it says yes, too late for the job to notice.
+    too_late: Arc<AtomicBool>,
+    /// The jobs it stopped.
+    stopped: Arc<Mutex<BTreeSet<usize>>>,
     /// Asked to cancel, it never answers.
     silent: Arc<AtomicBool>,
     cancels: Arc<AtomicUsize>,
@@ -180,7 +187,9 @@ impl Provider for Canned {
             let error = ProviderError::new(ErrorKind::Server, "the result couldn't be fetched");
             return Box::pin(async move { Err(ProviderError { retry_after_ms: Some(1), ..error }) });
         }
-        let progress = if self.waits(at) {
+        let progress = if self.stopped.lock().unwrap().contains(&at) {
+            JobProgress::Failed(ProviderError::new(ErrorKind::Cancelled, "it was stopped"))
+        } else if self.waits(at) {
             JobProgress::Running { fraction: None, message: None, partial: None }
         } else if self.blocks.load(Ordering::SeqCst) {
             JobProgress::Failed(ProviderError::new(ErrorKind::BlockedContent, "the result was withheld"))
@@ -189,12 +198,15 @@ impl Provider for Canned {
         };
         Box::pin(async move { Ok(progress) })
     }
-    fn cancel<'a>(&'a self, _handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+    fn cancel<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
         self.cancels.fetch_add(1, Ordering::SeqCst);
         if self.silent.load(Ordering::SeqCst) {
             return Box::pin(futures::future::pending());
         }
         let refused = self.refuses.load(Ordering::SeqCst);
+        if !refused && !self.too_late.load(Ordering::SeqCst) {
+            self.stopped.lock().unwrap().insert(handle.remote_id.parse().unwrap());
+        }
         Box::pin(async move { if refused { Err(ProviderError::new(ErrorKind::Server, "it can't be stopped")) } else { Ok(()) } })
     }
     fn poll_interval_ms(&self, _progress: &JobProgress) -> u64 {
@@ -388,6 +400,16 @@ fn drive(f: &mut Fixture) -> Vec<RunNotice> {
 /// As the stop button on CARD does.
 fn stop(f: &mut Fixture) -> serde_json::Value {
     f.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": C, "node": CARD})).unwrap()
+}
+
+/// Stops CARD, or its only job, which stops the card too.
+fn stop_writer(f: &mut Fixture, by_job: bool) {
+    if by_job {
+        let writer = f.host.jobs().into_iter().find(|job| job.node == CARD && job.model.is_some()).unwrap();
+        f.host.cancel(writer.key).unwrap();
+    } else {
+        stop(f);
+    }
 }
 
 /// How many results `node` has.
@@ -683,7 +705,7 @@ fn a_job_behind_a_stopped_card_that_waits_to_be_sent_again_is_stopped() {
 /// fails after that. One whose job the provider has is only asked about, so it goes on.
 #[test]
 fn a_job_behind_a_stopped_card_is_not_tried_again() {
-    for waiting in [true, false] {
+    for (waiting, by_job) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut f = fixture(Card::Beside);
         f.host = f.host.with_retry(RetryPolicy { max_attempts: 3, base_delay_ms: 300, max_delay_ms: 300 });
         f.canned.hold("writer|", 0);
@@ -692,11 +714,11 @@ fn a_job_behind_a_stopped_card_is_not_tried_again() {
         run(&mut f, &[CARD, AFTER]);
         let status = if waiting { "Retrying (attempt 2)" } else { "Generating" };
         pump_until(&mut f, "the editor never got there", |f| f.canned.sent("writer") == 1 && editing(f).as_deref() == Some(status));
-        stop(&mut f);
+        stop_writer(&mut f, by_job);
         f.host.pump(&mut f.session);
         f.canned.lets_go.store(true, Ordering::SeqCst);
         drive(&mut f);
-        assert_eq!((f.canned.sent("editor"), f.canned.sent("after")), (1, 0), "waiting: {waiting}, {:?}", f.canned.calls.lock().unwrap());
+        assert_eq!((f.canned.sent("editor"), f.canned.sent("after")), (1, 0), "waiting: {waiting}, by job: {by_job}, {:?}", f.canned.calls.lock().unwrap());
         assert!(f.host.possibly_charged().contains(&(C, AFTER)));
     }
 
@@ -714,6 +736,105 @@ fn a_job_behind_a_stopped_card_is_not_tried_again() {
     assert_eq!((f.canned.sent("editor"), f.canned.sent("after"), f.canned.cancels.load(Ordering::SeqCst)), (1, 0, 1));
     let held = f.host.held_results();
     assert_eq!(held.len(), 1, "the editor's paid result is kept: {held:?}");
+}
+
+/// The project is being saved in the background while the card is stopped, so nothing the run reports
+/// is taken in, for longer than a job waits to try again. A job behind the card whose attempt fails
+/// meanwhile, or had just failed, is still not sent again.
+#[test]
+fn a_job_behind_a_stopped_card_is_not_tried_again_during_a_save() {
+    // Stopped as a card, or as the card's only job.
+    for (failed_first, by_job) in [(false, false), (true, false), (false, true)] {
+        let mut f = fixture(Card::Beside);
+        let gate = Arc::new(Gate::default());
+        f.session.attach_storage(Box::new(MemoryStorage::default())).unwrap();
+        f.session.set_save_runner(gate.clone());
+        f.host = f.host.with_retry(RetryPolicy { max_attempts: 3, base_delay_ms: 1_000, max_delay_ms: 1_000 });
+        f.canned.hold("writer|", 0);
+        f.canned.loses.store(true, Ordering::SeqCst);
+        run(&mut f, &[CARD, AFTER]);
+        pump_until(&mut f, "the editor never got there", |f| f.canned.sent("writer") == 1 && editing(f).as_deref() == Some("Generating"));
+        let save = f.session.dispatch("file.save_as", &json!({"location": "/projects/stopped.ncraft", "background": true})).unwrap();
+        assert_eq!(save["saving"], true, "{save}");
+        if failed_first {
+            f.canned.lets_go.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        stop_writer(&mut f, by_job);
+        f.host.pump(&mut f.session);
+        f.canned.lets_go.store(true, Ordering::SeqCst);
+        let resent = Instant::now() + Duration::from_millis(2_000);
+        while Instant::now() < resent {
+            f.host.pump(&mut f.session);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(f.session.file_status().saving);
+        assert_eq!(editing(&f).as_deref(), Some("Generating"), "what became of it waits for the save");
+        assert_eq!(f.canned.sent("editor"), 1, "failed first: {failed_first}, by job: {by_job}, {:?}", f.canned.calls.lock().unwrap());
+        gate.release();
+        while f.session.poll_file().is_none() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let notices = drive(&mut f);
+        assert_eq!((f.canned.sent("editor"), f.canned.sent("after")), (1, 0), "{:?}", f.canned.calls.lock().unwrap());
+        assert!(notices.contains(&RunNotice::Cancelled { canvas: C, node: AFTER }), "stopped, not failed: {notices:?}");
+        assert!(f.host.possibly_charged().contains(&(C, AFTER)), "its only request may have been charged");
+        assert!(f.budget.log.lock().unwrap().entries().all(|entry| entry.status == Charge::Unresolved), "and nothing stays reserved");
+    }
+}
+
+/// Holds each save until the test releases it.
+#[derive(Default)]
+struct Gate(Mutex<Vec<SaveJob>>);
+impl SaveRunner for Gate {
+    fn spawn(&self, job: SaveJob) -> Result<(), SaveJob> {
+        self.0.lock().unwrap().push(job);
+        Ok(())
+    }
+}
+impl Gate {
+    fn release(&self) {
+        let jobs = std::mem::take(&mut *self.0.lock().unwrap());
+        jobs.into_iter().for_each(SaveJob::run);
+    }
+}
+
+/// The provider takes the cancel of a job that finishes all the same, as fal and Replicate do. The
+/// result is paid for: it goes on its card, also when the stop is only delivered after a restart, and
+/// what waits on the card still isn't sent.
+#[test]
+fn a_job_that_finishes_although_its_cancel_was_taken_keeps_its_result() {
+    for restarted in [false, true] {
+        let journal = MemoryJournal::default();
+        let canned = Canned::default();
+        canned.hold("writer|", 0);
+        canned.too_late.store(true, Ordering::SeqCst);
+        canned.silent.store(restarted, Ordering::SeqCst);
+        let mut f = launch(Card::Plain, &canned, Some(&journal), None);
+        start(&mut f);
+        pump_until(&mut f, "the writer's handle was never saved", |f| {
+            results(f, ASIDE) == 1
+                && journal.saved().is_some_and(|saved| saved.submitted.iter().any(|entry| entry.node == CARD && !entry.handle.remote_id.is_empty()))
+        });
+        stop(&mut f);
+        pump_until(&mut f, "the provider was never asked", |f| f.canned.cancels.load(Ordering::SeqCst) == 1);
+        canned.release();
+        if restarted {
+            f.runtime.kill();
+            let project = f.session.document().clone();
+            drop(f);
+            canned.silent.store(false, Ordering::SeqCst);
+            f = launch(Card::Plain, &canned, Some(&journal), Some(project));
+            let binding = f.binding.clone();
+            f.host.resume(&f.session, &binding);
+        }
+        let notices = drive(&mut f);
+        assert!(recorded(&notices, CARD) && results(&f, CARD) == 1, "restarted: {restarted}, {notices:?}");
+        assert_eq!((canned.sent("writer"), canned.sent("after")), (1, 0), "{:?}", canned.calls.lock().unwrap());
+        let log = f.budget.log.lock().unwrap().clone();
+        assert!(log.entries().all(|entry| entry.status == Charge::Actual), "what it cost is known: {log:?}");
+        assert!(f.host.possibly_charged().is_empty() && journal.saved().unwrap().submitted.is_empty());
+    }
 }
 
 /// Work that is never sent holds no budget: with room for exactly what was sent and one more run,

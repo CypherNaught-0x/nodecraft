@@ -589,6 +589,8 @@ fn the_queue_still_counts_a_sent_job_that_is_already_stopping() {
 /// A provider that refuses every cancel and keeps its jobs running until it is let go.
 #[derive(Clone)]
 struct Stubborn {
+    /// Takes every cancel instead, but its jobs go on, and it fails to say so when asked next.
+    agrees: bool,
     mock: MockProvider,
     go: Arc<std::sync::atomic::AtomicBool>,
     /// Refuses whatever is sent from now on.
@@ -615,10 +617,16 @@ impl nodecraft_providers::Provider for Stubborn {
         if self.go.load(Ordering::SeqCst) {
             return self.mock.poll(handle);
         }
+        if self.agrees && self.asked.swap(0, Ordering::SeqCst) > 0 {
+            return Box::pin(async { Err(nodecraft_providers::ProviderError::new(nodecraft_providers::ErrorKind::Network, "no answer")) });
+        }
         Box::pin(async { Ok(nodecraft_providers::JobProgress::Running { fraction: None, message: None, partial: None }) })
     }
     fn cancel<'a>(&'a self, _: &'a nodecraft_providers::JobHandle) -> nodecraft_providers::BoxFuture<'a, Result<(), nodecraft_providers::ProviderError>> {
         self.asked.fetch_add(1, Ordering::SeqCst);
+        if self.agrees {
+            return Box::pin(async { Ok(()) });
+        }
         Box::pin(async { Err(nodecraft_providers::ProviderError::new(nodecraft_providers::ErrorKind::UnsupportedInput, "it can't be stopped")) })
     }
     fn poll_interval_ms(&self, _: &nodecraft_providers::JobProgress) -> u64 {
@@ -679,7 +687,7 @@ fn stubborn() -> Stubborn {
     let mut model = MockModel::new(MockOutput::Image);
     // Not done as soon as it is sent.
     model.polls = 1;
-    Stubborn { mock: image(model), go: Arc::default(), fails: Arc::default(), asked: Arc::default() }
+    Stubborn { agrees: false, mock: image(model), go: Arc::default(), fails: Arc::default(), asked: Arc::default() }
 }
 
 /// Only one job is live, but a paid card waits behind it: Cancel all is there, also once the job's
@@ -715,6 +723,27 @@ fn cancel_all_is_offered_while_a_paid_card_waits_behind_one_job() {
     h.run();
     assert_eq!(provider.mock.requests().len(), 2);
     assert!(h.query_by_label("Stopped").is_none());
+}
+
+/// The provider took the cancel and the job goes on for now: neither the queue nor the card says
+/// that it was refused.
+#[test]
+fn a_job_that_is_slow_to_stop_says_it_was_asked_to() {
+    let provider = Stubborn { agrees: true, ..stubborn() };
+    let made = provider.clone();
+    let mut h = chain_running(Box::new(move |_, _| Ok(Arc::new(made.clone()))));
+    open_queue(&mut h);
+    click(&mut h, "Cancel all");
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|view| view.stopping)));
+    h.get_by_label("Asked to stop; still running (may be billed)");
+    let status = h.state().runs.as_ref().and_then(|runs| runs.card_status(C, N));
+    assert_eq!(status.as_deref(), Some("Cancelling…"));
+    assert!(h.query_by_label_contains("efused").is_none());
+    shoot(&mut h, "queue-slow-to-stop.png");
+    provider.go.store(true, Ordering::SeqCst);
+    frames_until(&mut h, idle);
+    h.get_by_label("Finished before it could be cancelled");
+    assert_eq!(node(h.state()).history.len(), 1, "the result it was billed for is kept");
 }
 
 /// Stopping the first card stops the one behind it; the queue offers both again as one run.

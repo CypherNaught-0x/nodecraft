@@ -31,6 +31,8 @@ pub(super) struct Unfinished {
     pub(super) entry: Submitted,
     /// Whether the next launch follows it: it cost something, and there is something to follow.
     pub(super) saved: bool,
+    /// The number of the run that left it; 0 for one from an earlier session.
+    pub(super) run: u64,
 }
 
 /// How a job that failed is worth asking for again, for its card.
@@ -112,7 +114,7 @@ impl Unfinished {
     /// A restored job the host stops following for now.
     pub(super) fn restored(entry: Submitted) -> Self {
         let key = entry.sent_key();
-        Self { entry: Submitted { key, generation: 0, ..entry }, saved: true }
+        Self { entry: Submitted { key, generation: 0, ..entry }, saved: true, run: 0 }
     }
 
     /// Whether the provider can be asked for it, rather than sent it again.
@@ -130,12 +132,29 @@ impl Unfinished {
 }
 
 impl Shared {
-    pub(super) fn keep_unfinished(&mut self, job: Unfinished) {
+    /// Keeps `job`, which ended here and was shown so, for a later run and the next launch.
+    pub(super) fn keep_unfinished(&mut self, mut job: Unfinished) {
+        job.entry.ended = true;
         self.unfinished.retain(|kept| (&kept.entry.target, &kept.entry.key) != (&job.entry.target, &job.entry.key));
         if self.unfinished.len() >= MAX_UNFINISHED {
             self.unfinished.remove(0);
         }
         self.unfinished.push(job);
+    }
+
+    /// Remembers that a card was stopped with the kept requests `of_card` picks. One that no handle
+    /// came back for may never have arrived, so a restart must not send it by itself. Following a job
+    /// by its handle sends nothing, so that goes on unless the job itself was stopped. Whether there
+    /// was one.
+    pub(super) fn stop_kept(&mut self, of_card: impl Fn(&Unfinished) -> bool) -> bool {
+        let mut any = false;
+        for job in &mut self.unfinished {
+            if !job.entry.stopped && job.entry.handle.remote_id.is_empty() && of_card(job) {
+                job.entry.stopped = true;
+                any = true;
+            }
+        }
+        any
     }
 }
 
@@ -196,18 +215,16 @@ pub(super) fn never_asked(active: &mut Active, job: JobId, recalled: Option<Unfi
 
 /// Remembers that the cards stopped in `active` were, for their requests that no handle came back
 /// for: one kept from an earlier job, whether or not this run got to asking for it, or one that is
-/// out. Such a request may never have arrived, so a restart must not send it by itself. Following a
-/// job by its handle sends nothing, so that goes on unless the job itself was stopped. Returns
-/// whether there was one.
+/// out ([`Shared::stop_kept`]). One that a later run of the card left isn't what was stopped here.
+/// Returns whether there was one.
 pub(super) fn stop_kept(active: &Active, project: ProjectId) -> bool {
     let mut shared = lock(&active.shared);
-    let Shared { unfinished, staging, .. } = &mut *shared;
-    let kept = unfinished.iter_mut().map(|job| &mut job.entry);
-    let out = staging.iter_mut().filter(|((run, _), _)| *run == active.seq).map(|(_, entry)| entry);
-    let mut any = false;
-    for entry in kept.chain(out).filter(|entry| !entry.stopped && entry.handle.remote_id.is_empty()) {
-        let card = (entry.project, entry.canvas) == (project, active.canvas) && active.order.contains_key(&entry.node);
-        if card && active.run.is_stopped(entry.node) {
+    let stopped = |entry: &Submitted| {
+        (entry.project, entry.canvas) == (project, active.canvas) && active.order.contains_key(&entry.node) && active.run.is_stopped(entry.node)
+    };
+    let mut any = shared.stop_kept(|job| job.run <= active.seq && stopped(&job.entry));
+    for ((run, _), entry) in &mut shared.staging {
+        if *run == active.seq && !entry.stopped && entry.handle.remote_id.is_empty() && stopped(entry) {
             entry.stopped = true;
             any = true;
         }
@@ -262,7 +279,7 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
         return None;
     }
     let handle = billed.handle.unwrap_or_else(|| template.handle.clone());
-    let mut kept = Unfinished { entry: Submitted { key: billed.key, generation: 0, handle, staged, answered, ..template }, saved: false };
+    let mut kept = Unfinished { entry: Submitted { key: billed.key, generation: 0, handle, staged, answered, ..template }, saved: false, run: active.seq };
     kept.saved = priced && kept.followable();
     shared.keep_unfinished(kept);
     drop(shared);

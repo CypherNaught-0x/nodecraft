@@ -11,7 +11,9 @@ Now the run remembers the stop. From then on:
 - **Cards that wait on it aren't sent either**, however far down. Cards that don't wait on it carry
   on. A job of theirs that waits in the queue, or to try again, is stopped, even one whose request an
   earlier run or attempt may have sent. One that is running, or is only asked about because the
-  provider has it, goes on. Results already made are kept (a finished first step of a technique is
+  provider has it, goes on, but it sends no further request. The job's runner checks that right
+  before it sends one, so it holds while the project is being saved too, when the host takes in
+  nothing its jobs report. Results already made are kept (a finished first step of a technique is
   held, as any paid result its card can't take).
 - **They read as stopped, not failed**: `RunNotice::Stopped`, a `run.jobs` row with `skipped: true`
   and "Stopped" under the card. No budget is held for them, since a job reserves its cost only when it
@@ -30,7 +32,10 @@ before anything is sent. A job that was sent is saved as stopped in the run jour
 its provider is asked to stop it again, and it is followed to its end if that is refused. A request
 that was staged but not known to have been sent is not sent again; as it may have arrived, its cost
 stays unresolved, and running the card again asks for it under its old key. That goes for a request an
-earlier run left too, when the card was run again and stopped before it was sent again.
+earlier run left too, when the card was run again and stopped before it was sent again. A run stopped
+before it started may never start, so that is noted when it is stopped, for one card or for
+everything. A stop is about the runs there are: what a later run of the card leaves behind isn't
+stopped by it.
 
 *Rejected:* letting cards after a stopped one run from what it had already made. It would spend money
 right after the person said stop, on a partial result.

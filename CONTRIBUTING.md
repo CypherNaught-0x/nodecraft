@@ -173,7 +173,8 @@ in [`AGENTS.md`](AGENTS.md#quality-gates). The full gate is `cargo xtask ci`; wh
 2. **A new provider** is a module in `crates/providers/src/<provider>/` behind its own Cargo
    feature. It implements `Provider` (`submit`, `poll`, `cancel`), maps errors onto the shared
    error kinds (blocked content, unsupported input, busy, timeout, budget, auth, network), uses
-   idempotency keys where the API supports them, caps download sizes, and sends API keys only
+   idempotency keys where the API supports them, never deletes a finished job to cancel it, caps
+   download sizes, and sends API keys only
    through `HttpRequest::secret_header` so they never follow a redirect to another host. Use
    `crates/providers/src/common.rs` for `Retry-After`, choices, counts, data URIs and fetching the
    finished file, and `reason.rs` for anything the provider said.

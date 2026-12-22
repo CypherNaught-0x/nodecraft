@@ -166,6 +166,7 @@ enum Mode {
 struct Held {
     prompt: String,
     failed: bool,
+    stopped: bool,
     polls: usize,
 }
 
@@ -218,7 +219,7 @@ impl Keeper {
         self.sent.lock().unwrap().clone()
     }
     fn hold(&self, key: &str, prompt: &str, failed: bool) {
-        self.jobs.lock().unwrap().insert(key.into(), Held { prompt: prompt.into(), failed, polls: 0 });
+        self.jobs.lock().unwrap().insert(key.into(), Held { prompt: prompt.into(), failed, stopped: false, polls: 0 });
     }
 }
 
@@ -337,6 +338,7 @@ impl Provider for Keeper {
             let mut jobs = self.jobs.lock().unwrap();
             match jobs.get_mut(&handle.remote_id) {
                 None => Err(ProviderError::new(ErrorKind::NotFound, "no such job")),
+                Some(held) if held.stopped => Ok(JobProgress::Failed(ProviderError::new(ErrorKind::Cancelled, "it was stopped"))),
                 Some(held) if held.failed => Ok(JobProgress::Failed(ProviderError::new(ErrorKind::JobFailed, "the model refused"))),
                 Some(held) => {
                     held.polls += 1;
@@ -367,7 +369,12 @@ impl Provider for Keeper {
         let answer = match prompt.map(|prompt| self.mode(&prompt)) {
             Some(Mode::Swamped) => Err(overloaded()),
             Some(Mode::Unreachable) => Err(unreachable_host()),
-            _ => Ok(()),
+            _ => {
+                if let Some(held) = self.jobs.lock().unwrap().get_mut(&handle.remote_id) {
+                    held.stopped = true;
+                }
+                Ok(())
+            }
         };
         Box::pin(async move { answer })
     }
