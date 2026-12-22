@@ -61,7 +61,7 @@ fn ask_to_split(h: &mut Harness<'static, NodeCraftApp>) {
 #[test]
 fn a_split_leaves_the_frame_at_once_and_can_be_cancelled() {
     let mut h = harness();
-    // Large enough that its tiles can't be ready within the frames below.
+    // Large enough that its tiles can't be ready within the frame that asks for them.
     let side = 3000u32;
     let pixels: Vec<u8> = (0..side * side).flat_map(|i| [(i % side / 12) as u8, (i / side / 12) as u8, 90, 255]).collect();
     let png = nodecraft_media::encode_png(side, side, &pixels, &Default::default()).unwrap();
@@ -71,9 +71,16 @@ fn a_split_leaves_the_frame_at_once_and_can_be_cancelled() {
     h.run();
     let before = h.state().session.document().clone();
     ask_to_split(&mut h);
+    for _ in 0..4 {
+        h.step();
+        if h.state().splitting.is_some() {
+            break;
+        }
+    }
+    // Its tiles never come, however fast this computer is, so there is time to cancel.
+    let (_waiting, never) = std::sync::mpsc::channel();
+    h.state_mut().splitting.as_mut().expect("the tiles are cut elsewhere").result = never;
     h.step();
-    h.step();
-    assert!(h.state().splitting.is_some(), "the tiles are cut elsewhere: {:?}", h.state().notice);
     assert_eq!(h.state().session.document(), &before);
     assert!(h.query_by_label("Splitting the image into 4…").is_some());
     if let Some(root) = std::env::var_os("NODECRAFT_SCREENSHOT_DIR") {

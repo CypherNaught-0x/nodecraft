@@ -15,7 +15,7 @@ pub(super) struct Splitting {
     canvas: CanvasId,
     tiles: usize,
     cancel: TransferCancel,
-    result: mpsc::Receiver<Result<CutTiles, Error>>,
+    pub(super) result: mpsc::Receiver<Result<CutTiles, Error>>,
 }
 
 impl Drop for Splitting {
