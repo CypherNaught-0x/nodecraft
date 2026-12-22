@@ -999,6 +999,147 @@ fn a_window_that_stopped_sharing_resumes_in_the_same_room() {
     assert_eq!(owner.session.dispatch("share.status", &json!({})).unwrap()["resume"]["relay"], json!(relay));
 }
 
+/// `app` in a window that is asked to close as the desktop's is; its frames never wait on a dialog.
+fn window(app: NodeCraftApp) -> egui_kittest::Harness<'static, NodeCraftApp> {
+    let builder = shots(egui_kittest::Harness::builder().with_size(egui::vec2(1100.0, 760.0)).with_max_steps(60));
+    let mut h = builder.build_ui_state(
+        |ui, app: &mut NodeCraftApp| {
+            app.keep_copy_close_request(ui.ctx());
+            app.show(ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h
+}
+
+/// Asks `h`'s window to close; whether it does.
+fn closes(h: &mut egui_kittest::Harness<'static, NodeCraftApp>) -> bool {
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    h.step();
+    let held = commands(h).contains(&egui::ViewportCommand::CancelClose);
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.clear();
+    h.run_steps(2);
+    !held
+}
+
+fn commands(h: &egui_kittest::Harness<'static, NodeCraftApp>) -> Vec<egui::ViewportCommand> {
+    h.output().viewport_output.get(&egui::ViewportId::ROOT).map(|out| out.commands.clone()).unwrap_or_default()
+}
+
+/// A project joined from someone else is in the window's memory only: when the sharing ends, and
+/// when the window closes, whoever may edit it is asked whether to keep a copy.
+#[test]
+fn a_joined_project_can_be_kept_when_the_sharing_ends_and_when_the_window_closes() {
+    use egui_kittest::kittest::Queryable;
+    const ASKED: &str = "Keep a copy of this project?";
+    let _serial = super::super::export_tests::EXPORT_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let relay = relay();
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = app(&Rc::default());
+    let card = NodeId::from_bytes([0x91; 16]);
+    text_note(&mut owner, card);
+    owner.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    let mut joiner = app(&Rc::default());
+    joiner.join_live(&egui::Context::default(), &link(&owner)).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| holds(apps[1], card) && chip(apps[1]) == "Live");
+    let id = joiner.session.document().id();
+    let asked = |h: &egui_kittest::Harness<'static, NodeCraftApp>| h.query_all_by_label(ASKED).next().is_some();
+    let mut h = window(joiner);
+    assert!(!asked(&h), "nothing is asked while it is shared");
+
+    // Closing while it is shared is held; Cancel goes on.
+    assert!(!closes(&mut h), "the window would take the project with it");
+    h.get_by_label("Close without a copy");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(!asked(&h));
+    assert_eq!(chip(h.state()), "Live");
+
+    // The sharing ends: it asks, and Not now leaves the project here.
+    h.state_mut().session.dispatch("share.stop", &json!({})).unwrap();
+    until(&mut [h.state_mut()], |apps| chip(apps[0]) == "Share");
+    h.run_steps(3);
+    assert!(asked(&h));
+    shot(&mut h, "keep-a-copy");
+    h.get_by_label("Not now").click();
+    h.run_steps(3);
+    assert!(!asked(&h) && holds(h.state(), card));
+
+    // Closing asks again. A cancelled save dialog keeps the window.
+    assert!(!closes(&mut h));
+    shot(&mut h, "keep-a-copy-closing");
+    h.get_by_label("Save a copy…").click();
+    super::super::export_tests::finish(&mut h);
+    assert!(!commands(&h).contains(&egui::ViewportCommand::Close), "nothing was saved");
+    assert!(!closes(&mut h));
+    // Saved, the window closes by itself, and what it saved is the project.
+    let path = dir.path().join("kept.ncraft");
+    h.state_mut().exports.answer = Some(path.clone());
+    h.get_by_label("Save a copy…").click();
+    let started = Instant::now();
+    let mut closed = false;
+    while !closed {
+        assert!(started.elapsed() < Duration::from_secs(10), "never saved: {:?}", h.state().notice);
+        h.step();
+        closed = commands(&h).contains(&egui::ViewportCommand::Close);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let kept = nodecraft_format::decode(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(kept.project.id(), id);
+    assert!(kept.project.canvases().values().any(|canvas| canvas.nodes().contains_key(&card)));
+    assert!(closes(&mut h), "it is kept");
+}
+
+/// The File menu saves a copy at any time. Once saved, closing asks only after another change.
+#[test]
+fn the_file_menu_saves_a_copy_of_a_joined_project() {
+    use egui_kittest::kittest::Queryable;
+    let _serial = super::super::export_tests::EXPORT_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kept.ncraft");
+    let mut owner = app(&Rc::default());
+    let card = NodeId::from_bytes([0x92; 16]);
+    text_note(&mut owner, card);
+    owner.session.dispatch("share.start", &json!({"relay": relay()})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    let mut joiner = app(&Rc::default());
+    joiner.join_live(&egui::Context::default(), &link(&owner)).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| holds(apps[1], card) && chip(apps[1]) == "Live");
+    let mut h = window(joiner);
+    h.state_mut().exports.answer = Some(path.clone());
+    let ctx = h.ctx.clone();
+    h.state_mut().toggle_file_menu(&ctx);
+    h.run_steps(2);
+    shot(&mut h, "file-menu-joined");
+    h.get_by_label("Save a copy…").click();
+    super::super::export_tests::finish(&mut h);
+    assert_eq!(h.state().notice.as_deref(), Some("Saved a copy as kept.ncraft."));
+    assert!(path.exists());
+    assert!(closes(&mut h));
+    text_note(h.state_mut(), NodeId::from_bytes([0x93; 16]));
+    assert!(!closes(&mut h), "it changed since the copy");
+}
+
+/// A link that only lets its holder look doesn't let them keep the project: they aren't asked,
+/// and the command stays refused once the sharing has ended.
+#[test]
+fn who_may_only_view_a_project_isnt_asked_to_keep_it() {
+    let mut owner = app(&Rc::default());
+    let card = NodeId::from_bytes([0x94; 16]);
+    text_note(&mut owner, card);
+    let mut h = window(owner);
+    h.state_mut().keep_copy.joined();
+    h.state_mut().session.set_access(Access::left(Role::View));
+    h.state_mut().sharing_left(0);
+    h.run_steps(2);
+    assert!(egui_kittest::kittest::Queryable::query_all_by_label(&h, "Keep a copy of this project?").next().is_none());
+    assert!(closes(&mut h));
+    let copy = json!({"path": std::env::temp_dir().join("never.ncraft")});
+    assert_eq!(h.state_mut().session.dispatch("file.save_copy", &copy).unwrap_err().kind, ErrorKind::Forbidden);
+}
+
 #[test]
 fn how_long_ago_a_project_was_shared_is_said_in_words() {
     for (then, said) in [(1000, "just now"), (940, "1 minute ago"), (0, "16 minutes ago")] {

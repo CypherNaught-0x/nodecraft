@@ -11,6 +11,8 @@ pub struct Access {
     pub role: Role,
     /// The name this session's discussions are written under; none for a local note.
     author: Option<String>,
+    /// It may keep a copy of the project (`file.save_copy`).
+    copies: bool,
 }
 
 impl Default for Access {
@@ -22,7 +24,14 @@ impl Default for Access {
 impl Access {
     /// Anything goes: a local project, or the owner of a shared one.
     pub fn owner() -> Self {
-        Self { role: Role::Owner, author: None }
+        Self { role: Role::Owner, author: None, copies: true }
+    }
+
+    /// What is left once the sharing a session joined as `role` has ended: the project here is
+    /// the person's own to change, but a link that didn't let them edit it doesn't let them keep
+    /// a copy of it either.
+    pub fn left(role: Role) -> Self {
+        Self { copies: role.edits(), ..Self::owner() }
     }
 
     pub fn new(role: Role, author: Option<String>) -> Result<Self, Error> {
@@ -32,7 +41,7 @@ impl Access {
         if role == Role::Comment && author.is_none() {
             return Err(Error::new(ErrorKind::InvalidInput, "a commenter writes under a name"));
         }
-        Ok(Self { role, author })
+        Ok(Self { role, author, copies: role.edits() })
     }
 
     pub fn author(&self) -> Option<&str> {
@@ -62,6 +71,11 @@ impl Access {
     /// Refused unless this session may start runs, which write their results into the project.
     pub fn runs(&self) -> Result<(), Error> {
         if self.role.edits() { Ok(()) } else { Err(Error::new(ErrorKind::Forbidden, "this share link doesn't let you run cards")) }
+    }
+
+    /// Refused unless this session may write a copy of the project to a file.
+    pub fn copies(&self) -> Result<(), Error> {
+        if self.copies { Ok(()) } else { Err(Error::new(ErrorKind::Forbidden, "this share link doesn't let you keep a copy of the project")) }
     }
 
     /// Whether this session may edit, move or delete a message written by `author`: its own, or

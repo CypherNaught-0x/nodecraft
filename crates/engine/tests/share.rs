@@ -180,3 +180,54 @@ fn a_joiner_takes_up_the_shared_projects_id_unless_it_has_edits() {
     edited.dispatch("node.add", &json!({"canvas": common::canvas(), "node": common::node(5)})).unwrap();
     assert_eq!(edited.adopt_joined(nodecraft_engine::collab::joining(id).unwrap()).unwrap_err().kind, ErrorKind::Conflict);
 }
+
+/// A joined project lives in memory (review item documents-i3): someone who may edit it writes it
+/// with its media to a project file of their own, which opens as any does.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_joined_project_is_kept_as_a_copy_if_the_link_lets_its_holder_edit() {
+    use nodecraft_types::{AssetRef, MediaMeta, Value as Param};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kept.ncraft");
+    let copy = |overwrite: bool| json!({"path": path, "overwrite": overwrite});
+    let mut s = session(Role::Owner, "Ana");
+    let hash = s.import_asset(b"a file someone shared").unwrap();
+    let mut card = common::node(5);
+    card.params.insert("file".into(), Param::Media(AssetRef { hash, mime: "text/plain".parse().unwrap(), meta: MediaMeta::default() }));
+    s.dispatch("node.add", &json!({"canvas": common::canvas(), "node": card})).unwrap();
+    for (access, may) in [
+        (Access::new(Role::View, None).unwrap(), false),
+        (Access::new(Role::Comment, Some("Ana".into())).unwrap(), false),
+        (Access::left(Role::Comment), false),
+        (Access::new(Role::Edit, None).unwrap(), true),
+        (Access::left(Role::Edit), true),
+        (Access::owner(), true),
+    ] {
+        s.set_access(access.clone());
+        assert_eq!(s.enabled("file.save_copy", &copy(true)).is_ok(), may, "{access:?}");
+        if !may {
+            forbidden(&mut s, "file.save_copy", copy(true));
+            assert!(!path.exists());
+        }
+    }
+    let before = (s.revision(), s.document().clone());
+    let written = s.dispatch("file.save_copy", &copy(false)).unwrap();
+    assert_eq!(written["bytes"].as_u64().unwrap(), std::fs::metadata(&path).unwrap().len());
+    assert_eq!((s.revision(), s.document()), (before.0, &before.1), "the session goes on as it was");
+    assert!(s.file_status().location.is_none());
+    let kept = nodecraft_format::decode(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(kept.project, before.1);
+    assert_eq!(kept.assets.get(&hash).unwrap(), b"a file someone shared");
+    // A file already there stays unless asked.
+    assert_eq!(s.dispatch("file.save_copy", &copy(false)).unwrap_err().kind, ErrorKind::Conflict);
+    s.dispatch("file.save_copy", &copy(true)).unwrap();
+    assert_eq!(s.dispatch("file.save_copy", &json!({"path": "kept.ncraft"})).unwrap_err().kind, ErrorKind::InvalidInput);
+    // Nor over the project's own file, however its path is spelled: the session is writing there.
+    s.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.path().join("journal")).unwrap())).unwrap();
+    let own = dir.path().join("own.ncraft");
+    s.dispatch("file.save_as", &json!({"location": own})).unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    for spelled in [own.clone(), dir.path().join("sub").join("..").join("own.ncraft")] {
+        assert_eq!(s.dispatch("file.save_copy", &json!({"path": spelled, "overwrite": true})).unwrap_err().kind, ErrorKind::Conflict);
+    }
+}

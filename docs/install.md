@@ -115,7 +115,19 @@ a restart loses nothing and a share link works while its owner is away. A room n
 takes the place of those used longest ago, but only of rooms nobody used for seven days. If that
 wouldn't make enough space, none of them goes, and the store keeps the growing room as it last had
 it, with its current share links. Folders are named by a hash of the room id; the id is never
-written.
+written. A relay from NodeCraft 0.6.0 or older doesn't read all that a newer one keeps there: keep a
+copy of the folder before you go back.
+
+### Sharing again, and keeping a copy
+
+After you stop sharing or restart the desktop app, **Share › Resume sharing** goes back into the same
+room, with the same links. It continues from the project as last saved. This needs a relay that
+still has the room, or takes the project from you again. **New room** gives the project a new link;
+the old one no longer leads to you.
+
+A window that joined someone else's project holds it in memory. When the sharing ends or the window
+closes, NodeCraft asks whether to keep a copy, if the link lets you edit. **File › Save a copy…**
+does it at any time.
 
 ### Running a relay others can reach
 

@@ -416,6 +416,7 @@ pub const HUMAN_ONLY: &[&str] = &[
     // What lands on the person's clipboard is what they paste next: theirs to put there (#831).
     "history.copy",
     "deck.export",
+    "file.save_copy",
     // Writing result files into a folder is a person's decision, for the same reason `file.save`
     // is: the destination is outside the project and outside undo (#98).
     "export.local_run",
@@ -436,8 +437,8 @@ pub const HUMAN_ONLY: &[&str] = &[
     "canvas.set_private",
     // Sharing the project, or opening someone else's, is the person's call (#698).
     "share.start",
-    "share.join",
     "share.resume",
+    "share.join",
     // Compose opens an empty draft in the person's window and takes their keyboard focus for
     // them to type into; an agent writes a discussion with `comment.create` instead (#360).
     "comment.compose",

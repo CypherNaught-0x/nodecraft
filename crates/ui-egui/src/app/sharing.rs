@@ -592,14 +592,18 @@ impl NodeCraftApp {
 
     /// Leaves the shared session; the project stays here as it is, the person's own again.
     fn stop_sharing(&mut self, said: Option<(NoticeKind, String)>) {
+        // How many files hadn't come, when what ended was joined.
+        let mut left: Option<usize> = None;
         if let Some(sharing) = &mut self.sharing {
             #[cfg(not(target_arch = "wasm32"))]
             sharing.disk.reset();
             if let Some(live) = sharing.live.take() {
+                let (role, from_here, joining, missing) = (live.status.role, live.from_here, live.joining, live.missing());
                 let links = sharing.desk.try_borrow().map(|desk| desk.links.kept()).ok();
                 // One the relay never took leaves the room before it to go back to.
                 sharing.last = links.and_then(|links| Last::of(live, links, &self.session)).or(sharing.last.take());
-                self.session.set_access(Access::owner());
+                self.session.set_access(role.filter(|_| !from_here).map_or_else(Access::owner, Access::left));
+                left = (!from_here && !joining).then_some(missing);
             }
             if let Ok(mut desk) = sharing.desk.try_borrow_mut() {
                 *desk = Desk::default();
@@ -613,6 +617,18 @@ impl NodeCraftApp {
         if let Some((kind, said)) = said {
             self.notice = self.notices.notify(kind, said);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(missing) = left {
+            self.sharing_left(missing);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = left;
+    }
+
+    /// The files of the shared project that haven't come, while it is shared.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn sharing_missing(&self) -> Option<usize> {
+        self.sharing.as_ref()?.live.as_ref().map(Live::missing)
     }
 
     /// One frame of live sharing: the requests that came, then the connection.
@@ -642,7 +658,7 @@ impl NodeCraftApp {
                     let said = if self.session.file_status().available {
                         (NoticeKind::Success, "Stopped sharing live. The project stays open here.")
                     } else {
-                        (NoticeKind::Warning, "Stopped sharing live. The project stays open here, but this window can't save it.")
+                        (NoticeKind::Warning, "Stopped sharing live. The project stays open here, but only in this window: save a copy to keep it.")
                     };
                     self.stop_sharing(Some((said.0, said.1.into())));
                 }
@@ -727,6 +743,8 @@ impl NodeCraftApp {
         {
             self.session.adopt_joined(joining(id).map_err(|e| e.message)?).map_err(|e| e.message)?;
             live.joining = false;
+            #[cfg(not(target_arch = "wasm32"))]
+            self.keep_copy.joined();
             live.lineage = Some(self.session.document_lineage());
             live.sent = None;
             replaced = true;
@@ -837,6 +855,11 @@ impl NodeCraftApp {
 }
 
 impl Live {
+    /// The files of the project that haven't come, or can't.
+    fn missing(&self) -> usize {
+        self.status.waiting_for_assets.saturating_add(self.status.unusable_assets)
+    }
+
     /// Whether this session holds what the room holds, as far as it has heard.
     fn caught_up(&self) -> bool {
         self.status.caught_up && !self.dirty

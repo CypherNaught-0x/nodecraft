@@ -158,13 +158,21 @@ fn effects_that_read_alike_differ_when_they_would_do_something_else() {
 }
 
 #[test]
-fn a_host_request_names_the_file_and_what_it_replaces() {
+fn a_request_to_the_host_names_the_file_and_what_it_replaces() {
     let (session, _host) = session();
-    let at = if cfg!(windows) { "C:\\tmp\\sea.ncraft" } else { "/tmp/sea.ncraft" };
-    let Impact::Host(effects) = session.impact("file.open", &json!({"location": at, "discard_dirty": true})).unwrap() else { panic!() };
-    assert_eq!(text(&effects)[0], "Throws away changes that aren't saved", "what is lost comes first");
-    assert!(effects.lines[0].removes);
-    assert!(effects.lines[1].text.contains("sea.ncraft"), "{effects:?}");
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("sea.ncraft");
+    let copy = |overwrite: bool| {
+        let Impact::Host(effects) = session.impact("file.save_copy", &json!({"path": at, "overwrite": overwrite})).unwrap() else { panic!() };
+        effects
+    };
+    let effects = copy(false);
+    assert_eq!(effects.lines.len(), 1);
+    assert!(effects.lines[0].text.contains("sea.ncraft") && !effects.lines[0].removes, "{effects:?}");
+    std::fs::write(&at, b"older").unwrap();
+    let effects = copy(true);
+    assert!(effects.lines.iter().any(|line| line.removes), "a file it would replace is said: {effects:?}");
+    assert!(effects.lines.iter().any(|line| line.text.contains("sea.ncraft")), "{effects:?}");
 }
 
 #[test]

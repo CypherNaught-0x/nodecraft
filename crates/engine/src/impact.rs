@@ -227,6 +227,12 @@ fn asked(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Effe
         }
         Effect::Save { location: Some(location), .. } => said.line(format!("Saves the project to {}", place(location)), false),
         Effect::Save { location: None, .. } => said.line("Saves the project to its file".into(), false),
+        Effect::Export { what: crate::export::Exported::Project(_), path: at, overwrite, .. } => {
+            said.line(format!("Saves a copy of the project to {}", path(at)), false);
+            if *overwrite {
+                said.line("Replaces a file already there".into(), true);
+            }
+        }
         Effect::Export { path: at, overwrite, .. } => {
             said.line(format!("Writes the file {}", path(at)), false);
             if *overwrite {
