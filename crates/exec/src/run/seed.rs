@@ -8,7 +8,7 @@
 //! ([`draw_card`]): drawn the same way, or counted on from the last one it sent ([`SeedCounts`]).
 use nodecraft_graph::{Canvas, Node};
 use nodecraft_nodes::JobSpec;
-use nodecraft_nodes::comfy_workflow::{self, RunSeed, SeedMode};
+use nodecraft_nodes::comfy_workflow::{self, Counted, RunSeed, SeedMode, SentSeed};
 use nodecraft_types::{CanvasId, Error, NodeId, ParamValues, Unsigned, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -40,42 +40,40 @@ const MAX_COUNTS: usize = 4096;
 /// so runs of the same card that overlap don't send the same number twice, and a card inside a
 /// technique, whose own results aren't kept, counts on too.
 #[derive(Clone, Default)]
-pub struct SeedCounts(Arc<Mutex<BTreeMap<SeedKey, Count>>>);
+pub struct SeedCounts(Arc<Mutex<BTreeMap<SeedKey, Counted>>>);
 
 /// The canvas, the node and the seed parameter.
 type SeedKey = (CanvasId, NodeId, String);
 
-#[derive(Clone, Copy)]
-struct Count {
-    /// The number the user set, which it counted from.
-    start: i128,
-    last: i128,
-}
-
 impl SeedCounts {
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<SeedKey, Count>> {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<SeedKey, Counted>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Takes up the counting seeds of `nodes`, as they are to run, from their results on `live`,
-    /// the document's canvas: a run's own copy has only the active one. A number sent since then
+    /// the document's canvas: a run's own copy has only the active one. A number sent after them
     /// stands.
     pub(crate) fn take_up<'a>(&self, canvas: CanvasId, nodes: impl Iterator<Item = &'a Node>, live: &Canvas) {
         for node in nodes {
             // A card that can't be read fails its own step, with the reason.
             for seed in comfy_workflow::run_seeds(node).unwrap_or_default().iter().filter(|seed| seed.mode != SeedMode::Randomise) {
-                let Some(last) = live.nodes().get(&node.id).and_then(|node| seed.counted(&node.history)) else { continue };
+                let Some(mut counted) = live.nodes().get(&node.id).and_then(|node| seed.counted(&node.history)) else { continue };
                 let key = (canvas, node.id, seed.name.clone());
                 let mut counts = self.lock();
-                if counts.get(&key).is_none_or(|count| count.start != seed.start) {
-                    set(&mut counts, key, Count { start: seed.start, last });
+                if let Some(known) = counts.get(&key) {
+                    // Another starting number, which undo may have brought back with its results.
+                    if known.start == seed.start && known.sent.order >= counted.sent.order {
+                        continue;
+                    }
+                    counted.sent.order = counted.sent.order.max(known.sent.order);
                 }
+                set(&mut counts, key, counted);
             }
         }
     }
 }
 
-fn set(counts: &mut BTreeMap<SeedKey, Count>, key: SeedKey, count: Count) {
+fn set(counts: &mut BTreeMap<SeedKey, Counted>, key: SeedKey, count: Counted) {
     if counts.len() >= MAX_COUNTS && !counts.contains_key(&key) {
         counts.pop_first();
     }
@@ -92,25 +90,28 @@ pub(super) fn draw_card(usage: &mut Usage, run: &[u8; 16], counts: &SeedCounts, 
     // Held until the numbers are taken, so a run starting beside this one gets the next.
     let mut counts = counts.lock();
     let key = |seed: &RunSeed| (canvas, node.id, seed.name.clone());
-    let last: Vec<Option<i128>> = seeds.iter().map(|seed| counts.get(&key(seed)).filter(|count| count.start == seed.start).map(|count| count.last)).collect();
+    let known: Vec<Option<Counted>> = seeds.iter().map(|seed| counts.get(&key(seed)).copied()).collect();
     let mut sent = Vec::new();
     for (index, job) in jobs.iter_mut().enumerate() {
         let index = job_index(index)?;
-        let used = |(s, last): (&RunSeed, &Option<i128>)| {
-            let number = match s.mode {
-                SeedMode::Randomise => s.random(seed(run, node.id, index, &s.name, None).0),
-                _ => s.stepped(*last, index),
+        let used = |(s, known): (&RunSeed, &Option<Counted>)| {
+            let sent = match s.mode {
+                SeedMode::Randomise => SentSeed { number: s.random(seed(run, node.id, index, &s.name, None).0), order: 0 },
+                _ => SentSeed {
+                    number: s.stepped(known.filter(|known| known.start == s.start).map(|known| known.sent.number), index),
+                    order: known.map_or(0, |known| known.sent.order).saturating_add(index).saturating_add(1),
+                },
             };
-            (s.clone(), number)
+            (s.clone(), sent)
         };
-        let used: Vec<(RunSeed, i128)> = seeds.iter().zip(&last).map(used).collect();
+        let used: Vec<(RunSeed, SentSeed)> = seeds.iter().zip(&known).map(used).collect();
         let before = measure::job(job, None)?;
         comfy_workflow::apply_seeds(job, &used)?;
         usage.reserve(node.id, measure::job(job, None)?.saturating_sub(before))?;
         sent = used;
     }
-    for (seed, last) in sent.iter().filter(|(seed, _)| seed.mode != SeedMode::Randomise) {
-        set(&mut counts, key(seed), Count { start: seed.start, last: *last });
+    for (seed, last) in sent.into_iter().filter(|(seed, _)| seed.mode != SeedMode::Randomise) {
+        set(&mut counts, key(&seed), Counted { start: seed.start, sent: last });
     }
     Ok(())
 }

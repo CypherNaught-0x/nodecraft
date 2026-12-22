@@ -399,9 +399,13 @@ fn a_counting_seed_never_sends_a_number_twice() {
     assert_eq!(overlapping, [14, 15]);
 
     // The project opened again, with an earlier result shown: only its results say where it was.
+    // The two that overlapped were recorded with the later number first.
+    let mut results = studio.card().history.clone();
+    let name = studio.seed_names().0;
+    results[3..].sort_by_key(|result| std::cmp::Reverse(result.settings[0].params[&name] == Value::Unsigned(Unsigned(15))));
     let (mut reopened, server) = fake(1, NOISE);
     reopened.set_mode("increment");
-    for generation in &studio.card().history {
+    for generation in &results {
         reopened.session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": CARD, "generation": generation}]})).unwrap();
     }
     reopened.session.dispatch("history.select", &json!({"canvas": C, "id": CARD, "generation": first})).unwrap();

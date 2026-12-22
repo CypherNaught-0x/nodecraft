@@ -437,7 +437,7 @@ fn a_signed_number_changes_from_run_to_run_too() {
     assert_eq!(seed(&node(i64::MAX, "increment")).stepped(None, 1), -i128::from(i64::MAX));
     let card = node(-5, "decrement");
     let mut jobs = plan(&card, &[]).unwrap();
-    apply_seeds(jobs.first_mut().unwrap(), &[(seed(&card), -6)]).unwrap();
+    apply_seeds(jobs.first_mut().unwrap(), &[(seed(&card), SentSeed { number: -6, order: 2 })]).unwrap();
     let Some(JobSpec::Generate { params, inputs, .. }) = jobs.first() else { panic!("a generation") };
     assert!(params.values().any(|value| *value == Value::Integer(Integer(-6))) && params.values().any(|value| *value == Value::Integer(Integer(-5))));
     let Some(Value::Text(values)) = inputs.iter().find(|i| i.role == VALUES_ROLE).map(|i| &i.value) else { panic!("values") };
@@ -451,10 +451,10 @@ fn a_signed_number_changes_from_run_to_run_too() {
 fn counting_goes_on_from_the_last_counted_result() {
     let node = noisy("increment");
     let up = seed(&node);
-    let result = |sent: &[i128]| {
-        let settings = sent.iter().map(|number| {
+    let result = |sent: &[(i128, u64)]| {
+        let settings = sent.iter().map(|(number, order)| {
             let mut jobs = plan(&node, &[]).unwrap();
-            apply_seeds(jobs.first_mut().unwrap(), &[(up.clone(), *number)]).unwrap();
+            apply_seeds(jobs.first_mut().unwrap(), &[(up.clone(), SentSeed { number: *number, order: *order })]).unwrap();
             let Some(JobSpec::Generate { provider, model, params, .. }) = jobs.into_iter().next() else { panic!("a generation") };
             let (inputs, instance) = (Vec::new(), None);
             nodecraft_graph::JobSettings { provider, instance, model, params, inputs, item: None, billable_units: None, execution_ms: None }
@@ -462,11 +462,15 @@ fn counting_goes_on_from_the_last_counted_result() {
         let id = nodecraft_types::GenerationId::from_bytes([u8::try_from(sent.len()).unwrap(); 16]);
         nodecraft_graph::Generation { settings: settings.collect(), ..nodecraft_graph::Generation::new(id, Vec::new()) }
     };
-    assert_eq!(up.counted(&[]), None);
-    assert_eq!(up.counted(&[result(&[98]), result(&[99, 100]), result(&[])]), Some(100), "results made without counting are passed over");
-    let mut other = node.clone();
-    other.params.insert("noise_seed".into(), Value::Unsigned(Unsigned(5)));
-    assert_eq!(seed(&other).counted(&[result(&[98])]), None, "another starting seed begins again");
+    let last = |results: &[nodecraft_graph::Generation]| up.counted(results).map(|counted| (counted.start, counted.sent.number, counted.sent.order));
+    assert_eq!(last(&[]), None);
+    assert_eq!(last(&[result(&[(98, 1)]), result(&[(99, 2), (100, 3)]), result(&[])]), Some((98, 100, 3)), "results made without counting are passed over");
+    assert_eq!(last(&[result(&[(98, 1)]), result(&[(100, 3)]), result(&[(99, 2)])]), Some((98, 100, 3)), "overlapping runs may finish in another order");
+    // A partial result completed later lists its jobs by item; the numbers may have wrapped too.
+    assert_eq!(last(&[result(&[(1, 5), (99, 2), (100, 3)])]), Some((98, 1, 5)));
+    let mut older = result(&[(98, 1)]);
+    older.settings[0].params.remove("noise_seed_mode_order");
+    assert_eq!(last(&[older]), Some((98, 98, 0)), "a number without its place is still read");
 }
 
 #[test]
@@ -474,7 +478,7 @@ fn a_drawn_seed_replaces_the_value_sent_and_is_recorded() {
     let node = noisy("increment");
     let mut jobs = plan(&node, &[]).unwrap();
     let job = jobs.first_mut().unwrap();
-    apply_seeds(job, &[(seed(&node), 99)]).unwrap();
+    apply_seeds(job, &[(seed(&node), SentSeed { number: 99, order: 2 })]).unwrap();
     let JobSpec::Generate { params, inputs, .. } = job else { panic!("a generation") };
     let Some(Value::Text(values)) = inputs.iter().find(|i| i.role == VALUES_ROLE).map(|i| &i.value) else { panic!("values") };
     assert_eq!(serde_json::from_str::<serde_json::Value>(values).unwrap()["2.seed"], 99);
@@ -482,6 +486,7 @@ fn a_drawn_seed_replaces_the_value_sent_and_is_recorded() {
         ("noise_seed", Value::Unsigned(Unsigned(99))),
         ("noise_seed_mode", Value::Text("fixed".into())),
         ("noise_seed_mode_start", Value::Unsigned(Unsigned(98))),
+        ("noise_seed_mode_order", Value::Unsigned(Unsigned(2))),
     ];
     assert_eq!(params, &recorded.map(|(name, value)| (name.to_owned(), value)).into());
 }

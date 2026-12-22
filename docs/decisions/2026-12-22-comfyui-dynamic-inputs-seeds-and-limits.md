@@ -25,7 +25,10 @@ parameter holding ComfyUI's own words (`fixed`, `randomize`, `increment`, `decre
 - The last number sent is kept by the run host (`exec::run::SeedCounts`), shared by its runs, and
   taken up from the card's whole history when a run starts. A run's own copy of the canvas holds
   only the active result, two runs of a card can overlap, and a card inside a Technique records
-  no result. A failed run uses up its number. After a restart only saved results count, so a job
+  no result. Each number is recorded with its place in the order they were sent
+  (`<mode>_order`), and the one with the highest place is the last: overlapping runs may finish,
+  and a completed batch may list its jobs, in another order. The numbers themselves don't tell,
+  since they wrap and can change direction. A failed run uses up its number. After a restart only saved results count, so a job
   still being followed from before it isn't counted until its result is recorded, and a card inside
   a Technique starts over: saving its count would put inner settings on the Technique's result,
   which nothing else needs.

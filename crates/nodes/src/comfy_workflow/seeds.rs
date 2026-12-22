@@ -2,7 +2,7 @@
 //! is a parameter of its own beside the seed, so the seed parameter keeps the number the user
 //! typed. The run draws the seed it sends ([`apply`]) and records it with the result.
 use super::*;
-use nodecraft_graph::{Generation, JobSettings};
+use nodecraft_graph::Generation;
 
 /// The modes, as ComfyUI saves them and as the card's parameter holds them.
 const FIXED: &str = "fixed";
@@ -94,6 +94,28 @@ impl MappedSeed {
     fn start_key(&self) -> String {
         format!("{}_start", self.name)
     }
+
+    /// The recorded place of an increasing or decreasing seed's number among those the card sent.
+    fn order_key(&self) -> String {
+        format!("{}_order", self.name)
+    }
+}
+
+/// A number a job was sent with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SentSeed {
+    pub number: i128,
+    /// For an increasing or decreasing seed, its place among the numbers the card sent, from 1.
+    /// Results can be recorded in another order than they were sent.
+    pub order: u64,
+}
+
+/// The last number an increasing or decreasing seed sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Counted {
+    /// The number the user had set, which it counted from.
+    pub start: i128,
+    pub sent: SentSeed,
 }
 
 /// A seed whose value the run chooses.
@@ -113,6 +135,7 @@ pub struct RunSeed {
     target: String,
     mode_name: String,
     start_key: String,
+    order_key: String,
 }
 
 impl RunSeed {
@@ -125,11 +148,17 @@ impl RunSeed {
         min.saturating_add(i128::try_from(offset).unwrap_or(0))
     }
 
-    /// The last number `results` were counted to, when that was from this same starting seed.
-    pub fn counted(&self, results: &[Generation]) -> Option<i128> {
-        let number = |job: &JobSettings, key: &str| job.params.get(key).and_then(whole);
-        let job = results.iter().rev().find_map(|result| result.settings.iter().rev().find(|job| job.params.contains_key(&self.start_key)))?;
-        number(job, &self.name).filter(|_| number(job, &self.start_key) == Some(self.start))
+    /// The last number `results` say was sent, whichever order they were recorded in.
+    pub fn counted(&self, results: &[Generation]) -> Option<Counted> {
+        results.iter().flat_map(|result| &result.settings).filter_map(|job| self.read(&job.params)).max_by_key(|counted| counted.sent.order)
+    }
+
+    /// The counted number recorded in `params`, if it was counted.
+    fn read(&self, params: &ParamValues) -> Option<Counted> {
+        let number = |key: &str| params.get(key).and_then(whole);
+        let start = number(&self.start_key)?;
+        let order = number(&self.order_key).and_then(|order| u64::try_from(order).ok()).unwrap_or(0);
+        Some(Counted { start, sent: SentSeed { number: number(&self.name)?, order } })
     }
 
     /// The seed of job `index` of a run that goes on from `last`, the last number sent, or begins
@@ -210,15 +239,16 @@ pub fn run_seeds(node: &Node) -> Result<Vec<RunSeed>, Error> {
             target: format!("{}.{}", param.node, param.input),
             mode_name: seed.name.clone(),
             start_key: seed.start_key(),
+            order_key: seed.order_key(),
         });
     }
     Ok(seeds)
 }
 
-/// Sends `used` (the seeds with the number this job uses) with `job`, and adds them to its
+/// Sends `used` (the seeds with the number each uses in this job) with `job`, and adds them to its
 /// parameters, which the result keeps: the seed used with the mode `fixed`, the settings that
 /// make the same result again.
-pub fn apply(job: &mut JobSpec, used: &[(RunSeed, i128)]) -> Result<(), Error> {
+pub fn apply(job: &mut JobSpec, used: &[(RunSeed, SentSeed)]) -> Result<(), Error> {
     let JobSpec::Generate { params, inputs, .. } = job else { return Ok(()) };
     if used.is_empty() {
         return Ok(());
@@ -227,13 +257,14 @@ pub fn apply(job: &mut JobSpec, used: &[(RunSeed, i128)]) -> Result<(), Error> {
     let Value::Text(text) = &mut values.value else { return Err(invalid("a ComfyUI workflow card's values aren't text")) };
     let mut map: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(text).map_err(|_| invalid("a ComfyUI workflow card's values are malformed"))?;
-    for (seed, number) in used {
-        let value = seed.value(*number)?;
+    for (seed, sent) in used {
+        let value = seed.value(sent.number)?;
         map.insert(seed.target.clone(), to_json(&value)?);
         params.insert(seed.name.clone(), value);
         params.insert(seed.mode_name.clone(), Value::Text(FIXED.into()));
         if seed.mode != SeedMode::Randomise {
             params.insert(seed.start_key.clone(), seed.value(seed.start)?);
+            params.insert(seed.order_key.clone(), Value::Unsigned(Unsigned(sent.order)));
         }
     }
     *text = serde_json::to_string(&map).map_err(|_| Error::new(ErrorKind::Internal, "a ComfyUI workflow card's values could not be sent"))?;
