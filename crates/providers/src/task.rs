@@ -113,7 +113,8 @@ impl RunFailure {
     }
 
     fn submit_failed(error: ProviderError, proven: bool) -> Self {
-        let answered = !says_nothing(&error);
+        // Stopped here meanwhile, it has no answer at all.
+        let answered = !says_nothing(&error) && error.kind != ErrorKind::Cancelled;
         Self { error, handle: None, finished: false, uncertain: !proven, stopped: false, answered }
     }
 

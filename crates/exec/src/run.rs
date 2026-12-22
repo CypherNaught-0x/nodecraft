@@ -1505,7 +1505,8 @@ impl Run {
 
 /// Ends the jobs of `group` (a fanned item, or a variation) other than `job`, which just failed:
 /// they can't make it whole any more. Unfinished ones are cancelled, results already in are let
-/// go. Returns how many jobs ended, `job` included.
+/// go. One that was to go under a key kept from an earlier run keeps it: nothing says that job is
+/// settled. Returns how many jobs ended, `job` included.
 #[allow(clippy::too_many_arguments)]
 fn end_group(
     states: &mut BTreeMap<JobId, JobState>,
@@ -1527,6 +1528,9 @@ fn end_group(
             }
             if !state.done {
                 state.done = true;
+                if state.billed_key.is_none() {
+                    state.billed_key.clone_from(&state.key);
+                }
                 progress.cancel.push(*other);
                 ended = ended.saturating_add(1);
             }

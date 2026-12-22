@@ -153,6 +153,8 @@ enum Mode {
     /// Queues it; the provider made it but can't hand it over, as with a download link that
     /// expired: every poll fails on its side.
     Gone,
+    /// Takes the request and never answers it.
+    Mute,
 }
 
 /// A job the provider holds under its key.
@@ -175,6 +177,8 @@ struct Keeper {
     seeds: Arc<Mutex<Vec<Option<u64>>>>,
     /// Says sending a job again under its key isn't safe, as providers that ignore keys do.
     ignores_keys: Arc<std::sync::atomic::AtomicBool>,
+    /// Takes one job at a time: the others wait for their turn.
+    one_at_a_time: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Keeper {
@@ -203,6 +207,7 @@ impl Keeper {
             sent: Arc::new(Mutex::new(self.sent())),
             seeds: Arc::new(Mutex::new(self.seeds.lock().unwrap().clone())),
             ignores_keys: Arc::clone(&self.ignores_keys),
+            one_at_a_time: Arc::clone(&self.one_at_a_time),
         }
     }
     fn sent(&self) -> Vec<String> {
@@ -247,6 +252,9 @@ impl Provider for Keeper {
     fn id(&self) -> &str {
         "mock"
     }
+    fn max_jobs_at_once(&self) -> Option<usize> {
+        self.one_at_a_time.load(std::sync::atomic::Ordering::SeqCst).then_some(1)
+    }
     fn retry_ambiguous_submit(&self) -> bool {
         !self.ignores_keys.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -274,9 +282,12 @@ impl Provider for Keeper {
         self.sent.lock().unwrap().push(key.clone());
         self.seeds.lock().unwrap().push(job.params.get("seed").and_then(serde_json::Value::as_u64));
         let prompt = prompt_of(job);
+        if self.mode(&prompt) == Mode::Mute {
+            return Box::pin(futures::future::pending());
+        }
         let known = self.jobs.lock().unwrap().get(&key).cloned();
         let answer = match known {
-            Some(held) if held.failed => Ok(queued(&key)),
+            Some(held) if held.failed || self.mode(&prompt) == Mode::Swamped => Ok(queued(&key)),
             Some(_) => Ok(Submission::Finished(Completed::new(vec![image()]))),
             None => match self.mode(&prompt) {
                 Mode::Answer => {
@@ -291,7 +302,15 @@ impl Provider for Keeper {
                     self.hold(&key, &prompt, false);
                     Err(ProviderError::new(ErrorKind::BlockedContent, "the result was withheld"))
                 }
-                Mode::SpoilFirstPoll | Mode::SpoilAlways | Mode::Hang | Mode::LockedOut | Mode::Outage | Mode::Overloaded | Mode::Swamped | Mode::Gone => {
+                Mode::Mute
+                | Mode::SpoilFirstPoll
+                | Mode::SpoilAlways
+                | Mode::Hang
+                | Mode::LockedOut
+                | Mode::Outage
+                | Mode::Overloaded
+                | Mode::Swamped
+                | Mode::Gone => {
                     self.hold(&key, &prompt, false);
                     Ok(queued(&key))
                 }
@@ -1145,4 +1164,102 @@ fn a_rerun_upstream_that_comes_out_different_runs_every_item() {
     drive(&mut f);
     assert!(active(&f).incomplete.is_none());
     assert_eq!(f.keeper.sent().len(), 2 + 2, "every item of the changed input is sent: {:?}", f.keeper.sent());
+}
+
+/// The items of the active partial result that are missing: which, why, and the keys and seeds kept.
+fn missing(f: &Fixture) -> Vec<(u32, Missing, Vec<(String, nodecraft_types::ParamValues)>)> {
+    let items = active(f).incomplete.map(|incomplete| incomplete.missing).unwrap_or_default();
+    items.into_iter().map(|item| (item.item, item.why, item.keys.into_iter().map(|sent| (sent.key, sent.seeds)).collect())).collect()
+}
+
+/// The fox's, the owl's and the hen's jobs, the last two billed with their replies lost, as a later
+/// launch finds them: it has only the partial result to go by. The owl is sent again and followed;
+/// the hen waits its turn, or `mute`, was sent again and got no answer. Returns what is missing too.
+fn owl_followed_and_hen_not(mute: bool) -> (Fixture, Vec<(u32, Missing, Vec<(String, nodecraft_types::ParamValues)>)>) {
+    let mut f = fixture_of(seeded_catalog());
+    let text = json!({"type": "text", "value": "a fox\nan owl\na hen"});
+    f.session.dispatch("node.param_set", &json!({"canvas": C, "id": BATCH, "name": "text", "value": text})).unwrap();
+    f.keeper.set("an owl", Mode::LoseReply);
+    f.keeper.set("a hen", Mode::LoseReply);
+    run(&mut f);
+    let before = missing(&f);
+    assert!(matches!(before.as_slice(), [(1, _, owl), (2, _, hen)] if owl.len() == 1 && hen.len() == 1 && !hen[0].1.is_empty()), "{before:?}");
+
+    f.keeper.one_at_a_time.store(!mute, std::sync::atomic::Ordering::SeqCst);
+    f.keeper.set("an owl", Mode::Swamped);
+    f.keeper.set("a hen", if mute { Mode::Mute } else { Mode::Answer });
+    let mut f = relaunch_seeded(&f);
+    start(&mut f);
+    pump_until(&mut f, "the owl was never followed", |f| f.host.jobs().iter().any(|job| job.status() == "Couldn't check on it, retrying"));
+    let sent = if mute { 5 } else { 4 };
+    pump_until(&mut f, "the hen was never sent", |f| f.keeper.sent().len() >= sent);
+    assert_eq!(f.keeper.sent().len(), sent, "the hen waits unless it is mute");
+    (f, before)
+}
+
+/// A later launch, with only the project and the usage log of `f`.
+fn relaunch_seeded(f: &Fixture) -> Fixture {
+    let usage = f.budget.log.lock().unwrap().clone();
+    fixture_with(&f.keeper, f.session.document().clone(), usage, seeded_catalog(), 1)
+}
+
+/// After `stop`, the owl finishes all the same (its provider refuses to stop it) while the hen
+/// doesn't: the new partial result still has the hen's key and seed, and a later launch gets the
+/// hen already paid for.
+fn hen_survives(what: &str, mut f: Fixture, before: &[(u32, Missing, Vec<(String, nodecraft_types::ParamValues)>)], stop: impl Fn(&mut Fixture)) {
+    let sent = f.keeper.sent().len();
+    let whole = what != "the job";
+    stop(&mut f);
+    pump_until(&mut f, "the stop was never answered", |f| f.host.jobs().iter().all(|job| job.state.is_final() || job.cancel_refused || !whole));
+    f.keeper.set("an owl", Mode::Answer);
+    drive(&mut f);
+    assert_eq!(f.keeper.sent().len(), sent, "{what}: nothing is sent after the stop");
+    let hen = &before[1].2;
+    assert_eq!(missing(&f), [(2, Missing::Failed, hen.clone())], "{what}: only the hen is missing, with its key and its seed");
+
+    f.keeper.set("a hen", Mode::Answer);
+    let mut f = relaunch_seeded(&f);
+    run(&mut f);
+    assert!(active(&f).incomplete.is_none(), "{what}");
+    assert_eq!((f.keeper.sent().last(), f.keeper.billed()), (Some(&hen[0].0), 3), "{what}: nothing is bought twice");
+    let made = active(&f).settings.into_iter().find(|job| job.item == Some(2)).unwrap();
+    assert_eq!(made.params.get("seed"), hen[0].1.get("seed"), "{what}");
+}
+
+fn cancel_job(f: &mut Fixture, which: impl Fn(&nodecraft_engine::run_jobs::JobView) -> bool) {
+    let jobs: Vec<_> = f.host.jobs().into_iter().filter(|job| !job.state.is_final() && which(job)).collect();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    f.host.cancel(jobs[0].key).unwrap();
+}
+
+fn stop_by_command(f: &mut Fixture) {
+    f.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": C, "node": PAINTER})).unwrap();
+}
+
+#[test]
+fn an_item_stopped_before_it_was_sent_again_keeps_its_key_and_its_seed() {
+    let stops: [(&str, fn(&mut Fixture)); 4] = [
+        ("the card", |f| assert!(f.host.stop_card(C, PAINTER))),
+        ("the card, by command", stop_by_command),
+        ("the run", |f| f.host.cancel_all()),
+        ("the job", |f| cancel_job(f, |job| job.state == JobState::Queued)),
+    ];
+    for (what, stop) in stops {
+        let (f, before) = owl_followed_and_hen_not(false);
+        hen_survives(what, f, &before, stop);
+    }
+}
+
+/// The same, stopped just as it went out: no reply came, so the job already paid for is as it was.
+#[test]
+fn an_item_stopped_while_it_was_sent_again_keeps_its_key_and_its_seed() {
+    let stops: [(&str, fn(&mut Fixture)); 3] = [
+        ("the card", |f| assert!(f.host.stop_card(C, PAINTER))),
+        ("the run", |f| f.host.cancel_all()),
+        ("the job", |f| cancel_job(f, |job| job.status() != "Couldn't check on it, retrying")),
+    ];
+    for (what, stop) in stops {
+        let (f, before) = owl_followed_and_hen_not(true);
+        hen_survives(what, f, &before, stop);
+    }
 }

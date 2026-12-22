@@ -46,6 +46,11 @@ Amends the records on partial batches (2026-10-20, #480 and #517), resumed runs 
     proves only that this request bought nothing. It says nothing about the job sent before, so
     that job, or the key in its partial result, is kept and its charge stays unresolved. The same
     goes for a run that ends before it asks. The card counts as possibly charged throughout.
+  - A stop settles nothing on its own. A job stopped before it was sent again, or before any reply
+    came, keeps its old key and seeds: its provider wasn't asked to stop anything, so what it has
+    under that key is as it was. A batch item's partial result records it as failed rather than
+    cancelled, since only those have keys. A stop the provider confirmed, or a failure it reported,
+    is what gives the next run a new key.
   - An answer that can't be used is asked for once more, then the job is bought again.
   - Some results never come: a download link expired, or the key now belongs to another account.
     After `MAX_ANSWERS` (5) runs or launches in which the provider answered without giving the

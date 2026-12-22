@@ -1253,11 +1253,13 @@ impl JobRunner for ProviderRunner {
                         // keeping at any provider: following it sends nothing. Sending the job again
                         // needs one whose policy allows it: one that ignores keys would bill the job
                         // again while the usage log kept one charge. A provider that reported the
-                        // job failed, a cancel, or a deadline (the provider was asked to stop it) is
-                        // over: none is sent again under this key.
+                        // job failed is over, and so is one it was asked to stop, by a cancel or at a
+                        // deadline: none is sent again under this key. A cancel before the reply came
+                        // stopped nothing at the provider: whatever has that key there is still so.
+                        let asked_to_stop = failure.handle.is_some() && matches!(failure.error.kind, ErrorKind::Cancelled | ErrorKind::Expired);
                         let resend = queued.provider.provider().retry_ambiguous_submit()
                             && !failure.finished
-                            && !matches!(failure.error.kind, ErrorKind::Cancelled | ErrorKind::Expired)
+                            && !asked_to_stop
                             && (failure.handle.is_some() || failure.uncertain);
                         let left = failure.unfinished().cloned();
                         {
