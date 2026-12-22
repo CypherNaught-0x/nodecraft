@@ -696,6 +696,10 @@ impl NodeKind for TimelineKind {
     fn plan(&self, ctx: &PlanCtx<'_>) -> Result<Vec<JobSpec>, Error> {
         let mut params = self.validate_instance(ctx.node, true)?.into_visible_values();
         params.insert(SPEC_PARAM.into(), Value::Text(stored(ctx.node)?.into()));
+        // The fonts its captions name, held as a Layer Editor holds its own.
+        if let Some(fonts) = crate::layers::fonts_param(ctx.node) {
+            params.insert(crate::layers::FONTS_PARAM.into(), fonts);
+        }
         let mut inputs = Vec::new();
         let mut sources = Vec::new();
         let mut ports = Vec::new();

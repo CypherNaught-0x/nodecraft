@@ -178,7 +178,7 @@ fn saving_every_item_numbers_them_in_a_folder_past_files_already_there() {
 }
 
 #[derive(Default)]
-struct Held(std::sync::Mutex<Option<nodecraft_engine::save_runner::SaveJob>>);
+pub(super) struct Held(pub(super) std::sync::Mutex<Option<nodecraft_engine::save_runner::SaveJob>>);
 impl nodecraft_engine::save_runner::SaveRunner for Held {
     fn spawn(&self, job: nodecraft_engine::save_runner::SaveJob) -> Result<(), nodecraft_engine::save_runner::SaveJob> {
         *self.0.lock().unwrap() = Some(job);

@@ -2,6 +2,7 @@ use super::color::{Pixel, mask};
 use super::geometry::{pixel, sample};
 use super::params::*;
 use super::validate::{add, mul};
+use super::wide::WideBlur;
 use super::{CpuExecutor, ImageError as E, ImageInputs, ImageLimits, ImageRequest, Raster};
 fn support(s: f64) -> u32 {
     (s * 3.).ceil() as u32
@@ -12,8 +13,15 @@ fn sigma(b: &Blur) -> Option<f64> {
         _ => None,
     }
 }
+/// How `b` is computed on a reduced copy, when its Gaussian is too wide to compute exactly.
+pub(super) fn wide(w: u32, h: u32, b: &Blur) -> Option<WideBlur> {
+    WideBlur::new(w, h, sigma(b)?)
+}
 pub(super) fn cost(w: u32, h: u32, b: &Blur) -> Result<(u64, u64), E> {
     let p = u64::from(w) * u64::from(h);
+    if let Some(plan) = wide(w, h, b) {
+        return plan.cost(w, h);
+    }
     if let Some(s) = sigma(b) {
         let r = u64::from(support(s));
         let taps = 2 * r + 1;
@@ -55,6 +63,9 @@ pub(super) fn apply(src: &Raster, b: &Blur, exec: &mut CpuExecutor, l: ImageLimi
     super::validate::plan(&ImageRequest::Blur { options: b.clone() }, ImageInputs::single(src), l)?;
     if identity(b) {
         return Ok(src.clone());
+    }
+    if let Some(plan) = wide(src.width(), src.height(), b) {
+        return super::wide::apply(src, plan, exec, l, |x, y, blurred| post(src, b, x, y, blurred));
     }
     if let Some(s) = sigma(b) {
         return separable(src, b, support(s), Some(s), exec, l);
@@ -270,4 +281,11 @@ fn separable(src: &Raster, b: &Blur, r: u32, s: Option<f64>, exec: &mut CpuExecu
         }
     }
     Raster::output(src.width(), src.height(), out, l)
+}
+
+/// `src` under the Gaussian of `sigma` itself, summed tap by tap out to six sigmas, where nothing
+/// of it is left: what a wide blur is held to.
+#[cfg(test)]
+pub(super) fn exact(src: &Raster, sigma: f64) -> Raster {
+    separable(src, &Blur::Gaussian { sigma }, (sigma * 6.).ceil() as u32, Some(sigma), &mut CpuExecutor::serial(), ImageLimits::default()).unwrap()
 }

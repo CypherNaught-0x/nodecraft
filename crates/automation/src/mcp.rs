@@ -324,6 +324,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "timeline.caption_add",
     "timeline.caption_update",
     "timeline.caption_remove",
+    "timeline.font_add",
+    "timeline.font_remove",
     // Elements only add and wire cards; the sheet card runs (and is quoted) through run.start.
     "element.create",
     "element.sheet",
@@ -420,6 +422,7 @@ pub const HUMAN_ONLY: &[&str] = &[
     // What lands on the person's clipboard is what they paste next: theirs to put there (#831).
     "history.copy",
     "deck.export",
+    "deck.export_images",
     // Writing result files into a folder is a person's decision, for the same reason `file.save`
     // is: the destination is outside the project and outside undo (#98).
     "export.local_run",

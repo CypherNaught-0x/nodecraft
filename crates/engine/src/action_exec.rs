@@ -18,6 +18,7 @@ use nodecraft_exec::run::{ActionExecutor, Watch};
 use nodecraft_format::AssetStore;
 use nodecraft_types::{AssetRef, Blake3, MediaMeta, ParamValues, Value};
 use serde_json::{Map, Value as Json, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,6 +34,9 @@ pub struct LocalActions {
     /// For a drag preview (#88): input images larger than this, in pixels on their longer edge,
     /// are scaled down to it before an action works on them.
     preview_edge: Option<u32>,
+    /// In a drag preview, how much smaller than its full-size self each staged image is, by
+    /// content hash; one that isn't listed is full size.
+    scales: Mutex<BTreeMap<Blake3, f64>>,
     /// Closing the owning live round or run stops later GPU views and queued captures.
     capture_cancel: Arc<AtomicBool>,
     work: Option<Arc<control::Work>>,
@@ -47,6 +51,7 @@ impl LocalActions {
             videos: Mutex::default(),
             video: None,
             preview_edge: None,
+            scales: Mutex::default(),
             capture_cancel: Arc::default(),
             work: None,
         }
@@ -130,10 +135,18 @@ fn matcher(p: &ParamValues) -> Result<Json, String> {
     Ok(json!({"target": color(word(p, "target")?)?, "tolerance": number(p, "tolerance")?, "softness": number(p, "softness")?}))
 }
 
-/// The image request for action `action` with `params`.
-fn image_request(action: &str, p: &ParamValues) -> Result<ImageRequest, String> {
+/// A blur strength of `sigma` full-size pixels on an image at `scale`: weaker than the actions
+/// accept is no blur.
+fn scaled_sigma(sigma: f64, scale: f64) -> f64 {
+    let scaled = sigma * scale;
+    if scale < 1.0 && scaled < 1.0 / 256.0 { 0.0 } else { scaled }
+}
+
+/// The image request for action `action` with `params`, for an input at `scale`
+/// ([`LocalActions::raster_scaled`]).
+fn image_request(action: &str, p: &ParamValues, scale: f64) -> Result<ImageRequest, String> {
     let body = match action {
-        "image.blur" => json!({"options": {"kind": "gaussian", "sigma": number(p, "sigma")?}}),
+        "image.blur" => json!({"options": {"kind": "gaussian", "sigma": scaled_sigma(number(p, "sigma")?, scale)}}),
         "image.grade" => {
             json!({"options": {"warmth": number(p, "warmth")?, "contrast": number(p, "contrast")?, "saturation": number(p, "saturation")?, "brightness": number(p, "brightness")?}})
         }
@@ -162,7 +175,7 @@ fn image_request(action: &str, p: &ParamValues) -> Result<ImageRequest, String> 
         }
         "image.overlay" => json!({"options": {
             "anchor": {"kind": word(p, "anchor")?}, "offset_x": 0, "offset_y": 0,
-            "size": {"kind": "relative_width", "fraction": number(p, "size")?}, "opacity": number(p, "opacity")?, "resampling": "bilinear"}}),
+            "size": {"kind": "relative_width", "fraction": number(p, "size")?}, "opacity": number(p, "opacity")?, "resampling": "area"}}),
         "image.duplicate" => json!({"count": whole(p, "count")?}),
         "image.resize" => json!({"options": {"size": {"kind": "scale", "factor": number(p, "factor")?}, "resampling": word(p, "resampling")?}}),
         _ => return Err(format!("{action} isn't an image action this host runs")),
@@ -246,10 +259,17 @@ impl LocalActions {
     /// The image `value` names, decoded within the actions' limits: one of the project's, or one
     /// an earlier action in this run made (chains).
     fn raster(&self, value: Option<&Value>) -> Result<Raster, String> {
+        self.raster_scaled(value).map(|(raster, _)| raster)
+    }
+
+    /// The image `value` names, and how many of its pixels stand for one of the full-size image:
+    /// 1, or less in a drag preview that works on a smaller copy. Settings counted in pixels are
+    /// multiplied by it, so the preview shows what the recorded result will.
+    fn raster_scaled(&self, value: Option<&Value>) -> Result<(Raster, f64), String> {
         self.raster_with_svg(value, None)
     }
 
-    fn raster_with_svg(&self, value: Option<&Value>, svg_edge: Option<u32>) -> Result<Raster, String> {
+    fn raster_with_svg(&self, value: Option<&Value>, svg_edge: Option<u32>) -> Result<(Raster, f64), String> {
         self.check_work()?;
         let Some(Value::Media(source)) = value else { return Err("connect an image first".into()) };
         if svg_edge.is_some() && source.mime.essence() != nodecraft_media::svg::MIME {
@@ -289,19 +309,25 @@ impl LocalActions {
         if let Some(edge) = svg_edge {
             let svg = nodecraft_media::svg::render(bytes, edge, &limits).map_err(|e| format!("the SVG can't be rasterized: {e}"))?;
             self.check_work()?;
-            return Raster::new(svg.width, svg.height, svg.rgba, actions).map_err(|e| format!("the SVG can't be processed: {e}"));
+            let raster = Raster::new(svg.width, svg.height, svg.rgba, actions).map_err(|e| format!("the SVG can't be processed: {e}"))?;
+            return Ok((raster, 1.0));
         }
         let meta = nodecraft_media::probe_image(bytes, &limits).map_err(|e| format!("the input image can't be read: {e}"))?;
         if u64::from(meta.width).saturating_mul(u64::from(meta.height)) > actions.pixels {
             return Err(format!("the input image is larger than {} megapixels", actions.pixels / 1_000_000));
         }
         let (_, decoded) = nodecraft_media::decode_image(bytes, &limits).map_err(|e| format!("the input image can't be read: {e}"))?;
-        if let Some(edge) = self.preview_edge.filter(|edge| decoded.width().max(decoded.height()) > *edge) {
+        let scale = self.scales.lock().unwrap_or_else(PoisonError::into_inner).get(&source.hash).copied().unwrap_or(1.0);
+        let longer = decoded.width().max(decoded.height());
+        if let Some(edge) = self.preview_edge.filter(|edge| longer > *edge) {
             let small = nodecraft_media::thumbnail(&decoded, edge).map_err(|e| format!("the input image can't be read: {e}"))?;
-            return Raster::new(small.width(), small.height(), small.into_rgba(), actions).map_err(|e| format!("the image can't be processed: {e}"));
+            let scale = scale * f64::from(small.width().max(small.height())) / f64::from(longer);
+            let raster = Raster::new(small.width(), small.height(), small.into_rgba(), actions).map_err(|e| format!("the image can't be processed: {e}"))?;
+            return Ok((raster, scale));
         }
         let rgba = decoded.into_rgba8();
-        Raster::new(rgba.width(), rgba.height(), rgba.into_raw(), actions).map_err(|e| format!("the image can't be processed: {e}"))
+        let raster = Raster::new(rgba.width(), rgba.height(), rgba.into_raw(), actions).map_err(|e| format!("the image can't be processed: {e}"))?;
+        Ok((raster, scale))
     }
 
     /// Encodes `out` as PNG into staging; its reference.
@@ -318,16 +344,31 @@ impl LocalActions {
         Ok(Value::Media(AssetRef { hash, mime, meta: MediaMeta { width: Some(out.width()), height: Some(out.height()), ..MediaMeta::default() } }))
     }
 
+    /// [`Self::stage`] for a result made from an image at `scale` ([`Self::raster_scaled`]), so an
+    /// action after it scales its settings too.
+    fn stage_scaled(&self, out: &Raster, scale: f64) -> Result<Value, String> {
+        let staged = self.stage(out)?;
+        if let Value::Media(asset) = &staged {
+            let mut scales = self.scales.lock().unwrap_or_else(PoisonError::into_inner);
+            if scale == 1.0 {
+                scales.remove(&asset.hash);
+            } else {
+                scales.insert(asset.hash, scale);
+            }
+        }
+        Ok(staged)
+    }
+
     fn image(&self, action: &str, params: &ParamValues, inputs: &[Value]) -> Result<Value, String> {
         if action == nodecraft_nodes::svg::RASTERIZE {
             let edge = u32::try_from(whole(params, "edge")?).ok().filter(|n| (1..=2048).contains(n)).ok_or("SVG raster edge must be 1 to 2048")?;
             if params.len() != 1 || inputs.len() != 1 {
                 return Err("SVG rasterization requires one image and one edge setting".into());
             }
-            return self.stage(&self.raster_with_svg(inputs.first(), Some(edge))?);
+            return self.stage(&self.raster_with_svg(inputs.first(), Some(edge))?.0);
         }
-        let request = image_request(action, params)?;
-        let source = self.raster(inputs.first())?;
+        let (source, scale) = self.raster_scaled(inputs.first())?;
+        let request = image_request(action, params, scale)?;
         let overlay = if action == "image.overlay" { Some(self.raster(inputs.get(1))?) } else { None };
         let inputs = nodecraft_actions::image::ImageInputs { source: &source, overlay: overlay.as_ref() };
         let result = match self.image_on_gpu(&request, inputs)? {
@@ -338,14 +379,14 @@ impl LocalActions {
             }
         };
         match result {
-            ImageResult::Image(out) => self.stage(&out),
+            ImageResult::Image(out) => self.stage_scaled(&out, scale),
             // Duplicate's copies are the same image: encode once, refer to it as often as asked.
             ImageResult::Images(all) => match all.first() {
                 Some(first) if all.iter().all(|r| r.width() == first.width() && r.height() == first.height() && r.pixels() == first.pixels()) => {
-                    let one = self.stage(first)?;
+                    let one = self.stage_scaled(first, scale)?;
                     Ok(Value::List(vec![one; all.len()]))
                 }
-                _ => all.iter().map(|out| self.stage(out)).collect::<Result<Vec<_>, _>>().map(Value::List),
+                _ => all.iter().map(|out| self.stage_scaled(out, scale)).collect::<Result<Vec<_>, _>>().map(Value::List),
             },
         }
     }
@@ -390,9 +431,12 @@ impl LocalActions {
     /// A brush mask over its image, or an image on an expanded canvas (#102).
     fn mask(&self, action: &str, params: &ParamValues, inputs: &[Value]) -> Result<Value, String> {
         use nodecraft_actions::mask::{self, Margins, MaskOptions, Strokes};
-        let source = self.raster(inputs.first())?;
+        let (source, scale) = self.raster_scaled(inputs.first())?;
         let out = if action == "image.expand" {
-            let side = |name| whole(params, name).and_then(|v| u32::try_from(v).map_err(|_| format!("the {name} margin is too large")));
+            let side = |name| {
+                let margin = whole(params, name).and_then(|v| u32::try_from(v).map_err(|_| format!("the {name} margin is too large")))?;
+                Ok::<_, String>(if scale < 1.0 { (f64::from(margin) * scale).round() as u32 } else { margin })
+            };
             let margins = Margins { left: side("left")?, top: side("top")?, right: side("right")?, bottom: side("bottom")? };
             mask::expand_controlled(&source, margins, ImageLimits::default(), self.work_check().as_ref())
         } else {
@@ -402,7 +446,7 @@ impl LocalActions {
             mask::render_controlled(&strokes, options, &source, ImageLimits::default(), self.work_check().as_ref())
         }
         .map_err(|e| self.control_error(format!("{action} failed: {e}")))?;
-        self.stage(&out)
+        self.stage_scaled(&out, scale)
     }
 }
 
@@ -441,7 +485,7 @@ impl LocalActions {
                 _ => p.default as f32,
             })
             .collect();
-        let source = self.raster(inputs.first())?;
+        let (source, scale) = self.raster_scaled(inputs.first())?;
         shader_state::with(|gpu| {
             if gpu.as_ref().is_none_or(nodecraft_gpu::shader::ShaderRunner::is_lost) {
                 *gpu = Some(nodecraft_gpu::shader::ShaderRunner::request().map_err(|_| "custom shaders need a GPU, and none is available".to_owned())?);
@@ -466,7 +510,7 @@ impl LocalActions {
             };
             let out =
                 Raster::new(source.width(), source.height(), pixels, ImageLimits::default()).map_err(|e| format!("the shader's result can't be used: {e}"))?;
-            self.stage(&out)
+            self.stage_scaled(&out, scale)
         })
     }
 }
