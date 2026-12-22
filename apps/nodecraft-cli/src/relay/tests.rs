@@ -28,7 +28,7 @@ fn say(client: &mut Client, frame: &Frame) {
 
 fn hello(url: &str, n: u8) -> Client {
     let mut client = connect(url);
-    say(&mut client, &Frame::Hello { protocol: PROTOCOL, room: room(n) });
+    say(&mut client, &Frame::Hello { protocol: PROTOCOL, room: room(n), token: None });
     client
 }
 
@@ -130,7 +130,7 @@ fn an_edit_overtakes_the_assets_that_wait() {
 /// but answers pings stays.
 #[test]
 fn a_peer_that_stops_answering_is_let_go_and_a_quiet_one_is_not() {
-    let url = relay(Limits { silent: Duration::from_millis(900) });
+    let url = relay(Limits { silent: Duration::from_millis(900), ..Limits::default() });
     let mut quiet = hello(&url, 1);
     let mut asleep = hello(&url, 1);
     say(&mut asleep, &Frame::Presence(nodecraft_sync::Presence::default()));
@@ -208,6 +208,9 @@ fn asking_for_the_document_again_makes_no_pile_of_answers() {
     let (_, update) = Mirror::share(&project).unwrap();
     say(&mut owner, &Frame::Step2(update));
     let ask = Frame::Step1(Mirror::join().state_vector().unwrap());
+    // The room has it once it answers its owner with it.
+    say(&mut owner, &ask);
+    wait_for(&mut owner, "the document in the room", |frame| matches!(frame, Frame::Step2(_)));
     let mut guest = hello(&url, 1);
     // Far more answers than may wait for one peer (some 96 MiB), were each made.
     for _ in 0..60 {
@@ -218,4 +221,105 @@ fn asking_for_the_document_again_makes_no_pile_of_answers() {
     drop(answered);
     say(&mut guest, &ask);
     wait_for(&mut guest, "the document again", |frame| matches!(frame, Frame::Step2(_)));
+}
+
+fn hello_with(url: &str, n: u8, token: Option<nodecraft_sync::AccessToken>) -> Client {
+    let mut client = connect(url);
+    say(&mut client, &Frame::Hello { protocol: PROTOCOL, room: room(n), token });
+    client
+}
+
+fn first(client: &mut Client) -> Frame {
+    next(client, Duration::from_secs(20)).unwrap().expect("an answer")
+}
+
+/// Every place taken by rooms nobody shared anything in doesn't keep someone who does out.
+#[test]
+fn rooms_with_nothing_in_them_make_way_for_a_new_project() {
+    let url = relay(Limits { blank: Duration::from_millis(400), ..Limits::default() });
+    let mut idle: Vec<Client> = (0..MAX_ROOMS).map(|n| hello(&url, u8::try_from(n).unwrap())).collect();
+    for client in &mut idle {
+        assert!(matches!(first(client), Frame::Step1(_)));
+    }
+    // One of them has something in it, and isn't given up.
+    let (_, update) = Mirror::share(&nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([1; 16]), "Shared").unwrap()).unwrap();
+    say(&mut idle[0], &Frame::Step2(update));
+    assert!(matches!(first(&mut hello(&url, 200)), Frame::RefusedForNow(why) if why.contains("no room for another project")), "not at once");
+    thread::sleep(Duration::from_millis(500));
+    assert!(matches!(first(&mut hello(&url, 200)), Frame::Step1(_)));
+    // The one that made way was the first with nothing in it, and is told it may come back.
+    assert!(matches!(first(&mut idle[1]), Frame::RefusedForNow(_)));
+    assert!(matches!(first(&mut hello(&url, 0)), Frame::Step1(_)));
+    assert!(next(&mut idle[0], Duration::from_millis(200)).is_err(), "still in its room");
+}
+
+#[test]
+fn one_address_has_only_so_many_connections_and_rooms() {
+    let url = relay(Limits { count_loopback: true, per_address_connections: 4, per_address_rooms: 2, ..Limits::default() });
+    let mut one = hello(&url, 1);
+    let mut two = hello(&url, 2);
+    assert!(matches!((first(&mut one), first(&mut two)), (Frame::Step1(_), Frame::Step1(_))));
+    assert!(matches!(first(&mut hello(&url, 3)), Frame::RefusedForNow(why) if why.contains("your address")));
+    // Joining a room that is open takes no place of its own.
+    let mut joined = hello(&url, 1);
+    assert!(matches!(first(&mut joined), Frame::Step1(_)));
+    let until = Instant::now() + Duration::from_secs(20);
+    // The one turned away may still be closing.
+    let _fourth = loop {
+        assert!(Instant::now() < until, "a fourth connection fits");
+        if let Ok((socket, _)) = tungstenite::connect(&url) {
+            break socket;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(tungstenite::connect(&url).is_err(), "a fifth doesn't");
+    // Leaving gives the place back.
+    drop((one, joined));
+    loop {
+        assert!(Instant::now() < until, "a place never came free");
+        if let Ok((mut socket, _)) = tungstenite::connect(&url) {
+            say(&mut socket, &Frame::Hello { protocol: PROTOCOL, room: room(3), token: None });
+            if matches!(first(&mut socket), Frame::Step1(_)) {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_ipv6_network_counts_as_one_address_and_this_machine_or_a_proxy_as_none() {
+    let limits = Limits::default();
+    let at = |text: &str| limits.counted(text.parse().unwrap());
+    assert_eq!(at("2001:db8:1:2:3:4:5:6"), at("2001:db8:1:2::1"));
+    assert_ne!(at("2001:db8:1:2::1"), at("2001:db8:1:3::1"));
+    assert_eq!(at("::ffff:192.0.2.7"), at("192.0.2.7"));
+    assert!(at("192.0.2.7").is_some() && at("192.0.2.7") != at("192.0.2.8"));
+    assert!(["127.0.0.1", "::1", "::ffff:127.0.0.1"].iter().all(|text| at(text).is_none()));
+    let proxied = Limits { behind_proxy: true, ..Limits::default() };
+    assert_eq!(proxied.counted("192.0.2.7".parse().unwrap()), None);
+}
+
+/// Only opening a project takes the token: whoever joins one needs none.
+#[test]
+fn a_relay_with_an_access_token_opens_a_project_only_for_who_has_it() {
+    let token: nodecraft_sync::AccessToken = "a-word-of-sixteen".parse().unwrap();
+    let url = relay(Limits { access: Some(token.hash()), ..Limits::default() });
+    assert!(matches!(first(&mut hello_with(&url, 1, Some(nodecraft_sync::AccessToken::none()))), Frame::Refused(why) if why.contains("needs an access token")));
+    let wrong = "another-word-altogether".parse().unwrap();
+    assert!(matches!(first(&mut hello_with(&url, 1, Some(wrong))), Frame::Refused(why) if !why.contains("another-word")));
+    // Someone joining before the project is there comes back for it.
+    assert!(matches!(first(&mut hello(&url, 1)), Frame::RefusedForNow(_)));
+    let mut owner = hello_with(&url, 1, Some(token));
+    assert!(matches!(first(&mut owner), Frame::Step1(_)));
+    assert!(matches!(first(&mut hello(&url, 1)), Frame::Step1(_)));
+}
+
+#[test]
+fn the_status_line_counts_and_names_nobody() {
+    let mut rooms = Rooms::default();
+    rooms.open([7; 32], Room::new(), None);
+    in_room(&mut rooms, [7; 32], 1);
+    rooms.handle(1, Frame::AssetPut { hash: *blake3::hash(b"x").as_bytes(), bytes: b"x".to_vec() });
+    assert_eq!(rooms.status(0), "In use: 1 of 64 projects, 1 people, 1 of 2048 MiB held, 1 of 1024 MiB on its way out, 0 MiB on its way in.");
 }

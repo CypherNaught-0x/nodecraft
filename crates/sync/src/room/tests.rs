@@ -595,3 +595,21 @@ fn a_great_many_tiny_assets_count_toward_the_room() {
     }
     assert!(room.held() - before >= 100 * ASSET_COST);
 }
+
+#[test]
+fn a_room_is_blank_until_something_is_shared_in_it_and_takes_no_more_than_it_is_let() {
+    let mut room = Room::new();
+    room.join(1);
+    assert!(room.is_blank());
+    room.handle(1, Frame::Presence(Presence::default()));
+    assert!(room.is_blank());
+    room.limit_to(1 << 20);
+    let bytes = vec![7; 600 << 10];
+    let hash = *blake3::hash(&bytes).as_bytes();
+    room.handle(1, Frame::AssetPut { hash, bytes });
+    assert!(!room.is_blank());
+    // Past what it is let, media still goes to the others but isn't kept.
+    let bytes = vec![8; 600 << 10];
+    room.handle(1, Frame::AssetPut { hash: *blake3::hash(&bytes).as_bytes(), bytes });
+    assert_eq!(room.assets().count(), 1);
+}

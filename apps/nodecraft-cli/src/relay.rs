@@ -20,7 +20,7 @@ use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -55,6 +55,8 @@ const CATCH_UP_BELOW: usize = 1 << 20;
 /// How long a peer may say nothing at all, not even answer a ping, before the relay takes it for
 /// gone.
 const SILENT: Duration = Duration::from_secs(60);
+/// How long a room nobody has shared anything in keeps its place once every place is taken.
+const BLANK: Duration = Duration::from_secs(60);
 /// The largest message before the hello: a hello is small.
 const MAX_HELLO_BYTES: usize = 4096;
 /// The largest message from who may only look: an ask for assets, or what it has of the document.
@@ -75,17 +77,66 @@ const TRY_AGAIN_AFTER: Duration = Duration::from_secs(60);
 /// How often the store forgets the rooms nobody used for its keep.
 const EXPIRE_STORED_EVERY: Duration = Duration::from_secs(3600);
 
-/// What one peer, or one address, may use of the relay.
+/// What one peer, one address or one project may use of the relay, and who may open one.
 #[derive(Clone, Debug)]
 pub struct Limits {
     /// How long a peer may say nothing before the relay takes it for gone.
     pub silent: Duration,
+    /// How long a room nobody has shared anything in keeps its place when others need it.
+    pub blank: Duration,
+    /// The most connections, and open rooms, from one address.
+    pub per_address_connections: usize,
+    pub per_address_rooms: usize,
+    /// Behind a proxy every peer has the proxy's address: nothing is counted by address.
+    pub behind_proxy: bool,
+    /// Whether this machine's own addresses are counted too.
+    pub count_loopback: bool,
+    /// The most bytes one room's document, and its media, may each grow to.
+    pub room_bytes: Option<usize>,
+    /// The hash of the token whoever opens a room must say, if any.
+    pub access: Option<blake3::Hash>,
+    /// How often the relay says how much of it is in use, when that changed.
+    pub status: Option<Duration>,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { silent: SILENT }
+        Self {
+            silent: SILENT,
+            blank: BLANK,
+            per_address_connections: 64,
+            per_address_rooms: 16,
+            behind_proxy: false,
+            count_loopback: false,
+            room_bytes: None,
+            access: None,
+            status: Some(Duration::from_secs(600)),
+        }
     }
+}
+
+impl Limits {
+    /// The address a peer from `from` counts against, if any: for IPv6 its network, as one
+    /// machine has every address of a /64.
+    fn counted(&self, from: IpAddr) -> Option<IpAddr> {
+        let from = network(from);
+        (!self.behind_proxy && (self.count_loopback || !from.is_loopback())).then_some(from)
+    }
+}
+
+/// `address`, or for IPv6 its /64; an IPv4 address written as IPv6 is the IPv4 one. The IPv6
+/// loopback address stays as it is.
+fn network(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(v6) if !v6.is_loopback() => IpAddr::V6(std::net::Ipv6Addr::from_bits(v6.to_bits() & !u128::from(u64::MAX))),
+        address => address,
+    }
+}
+
+/// Whoever opened a room, if they are counted, and when.
+struct Opened {
+    from: Option<IpAddr>,
+    at: Instant,
 }
 
 /// Where the relay keeps its rooms, and for how long and how much (#1068).
@@ -108,6 +159,9 @@ struct Inbox {
 struct Rooms {
     rooms: BTreeMap<RoomKey, Room>,
     peers: BTreeMap<Peer, Inbox>,
+    /// Who opened each room in memory, and when.
+    opened: BTreeMap<RoomKey, Opened>,
+    limits: Arc<Limits>,
     /// The bytes waiting for every peer together.
     queued: Meter,
     /// When links were last checked for having run out.
@@ -278,6 +332,7 @@ impl Rooms {
             // With a store, an empty room goes once the store has all of it.
             if state.is_empty() && self.wake.is_none() {
                 self.rooms.remove(&room);
+                self.opened.remove(&room);
             } else if state.is_empty() && self.changed.contains_key(&room) {
                 // The last peer leaving is the room's last use: the store notes when, at once.
                 self.touch(room, true);
@@ -310,7 +365,9 @@ struct Shared {
     store: Option<Arc<Mutex<Store>>>,
     open: Arc<AtomicUsize>,
     next: Arc<AtomicU64>,
-    waiting: Waiting,
+    waiting: ByAddress,
+    /// Every connection, by address, where that is counted.
+    here: ByAddress,
     /// What every connection holds of messages that haven't come whole.
     incoming: Meter,
     limits: Arc<Limits>,
@@ -318,13 +375,16 @@ struct Shared {
 
 /// Accepts connections on `listener`, each served on a thread of its own, with TLS when `tls`.
 fn accept(listener: TcpListener, tls: Option<Arc<Tls>>, shared: Shared) -> Result<thread::JoinHandle<()>, Error> {
-    let Shared { rooms, store, open, next, waiting, incoming, limits } = shared;
+    let Shared { rooms, store, open, next, waiting, here, incoming, limits } = shared;
     thread::Builder::new()
         .name(if tls.is_some() { "relay wss" } else { "relay" }.into())
         .spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
-                let Some(hello) = stream.peer_addr().ok().and_then(|addr| Hello::new(&waiting, addr.ip())) else { continue };
+                let Ok(from) = stream.peer_addr().map(|addr| addr.ip()) else { continue };
+                let Some(hello) = Counted::new(&waiting, network(from), MAX_WAITING_PER_ADDRESS) else { continue };
+                let from = limits.counted(from);
+                let Ok(counted) = from.map(|from| Counted::new(&here, from, limits.per_address_connections).ok_or(())).transpose() else { continue };
                 if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                     open.fetch_sub(1, Ordering::SeqCst);
                     continue;
@@ -332,8 +392,9 @@ fn accept(listener: TcpListener, tls: Option<Arc<Tls>>, shared: Shared) -> Resul
                 let (rooms, count, peer) = (Arc::clone(&rooms), Arc::clone(&open), next.fetch_add(1, Ordering::SeqCst));
                 let (store, tls, incoming, limits) = (store.clone(), tls.clone(), incoming.clone(), Arc::clone(&limits));
                 let spawned = thread::Builder::new().name("relay peer".into()).spawn(move || {
-                    connection(stream, tls.as_deref(), peer, &rooms, store.as_deref(), hello, incoming, &limits);
+                    connection(stream, tls.as_deref(), Newcomer { peer, from }, &rooms, store.as_deref(), hello, incoming, &limits);
                     lock(&rooms).leave(peer);
+                    drop(counted);
                     count.fetch_sub(1, Ordering::SeqCst);
                 });
                 if spawned.is_err() {
@@ -350,31 +411,42 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
     held.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Connections waiting to say which room they want, by address.
-type Waiting = Arc<Mutex<BTreeMap<IpAddr, usize>>>;
+/// How many connections each address has: those waiting to say which room they want, or all.
+type ByAddress = Arc<Mutex<BTreeMap<IpAddr, usize>>>;
 
-/// One connection counted as waiting until it is dropped.
-struct Hello {
-    waiting: Waiting,
+/// A peer that hasn't said which room it wants.
+#[derive(Clone, Copy)]
+struct Newcomer {
+    peer: Peer,
+    /// The address its rooms count against, where they are counted.
+    from: Option<IpAddr>,
+}
+
+/// One connection counted against its address until it is dropped.
+struct Counted {
+    counts: ByAddress,
     from: IpAddr,
 }
 
-impl Hello {
-    /// Counts in a connection from `from`, if that address has room for another.
-    fn new(waiting: &Waiting, from: IpAddr) -> Option<Self> {
-        let mut held = lock(waiting);
+impl Counted {
+    /// Counts in a connection from `from`, unless that address has `most` already.
+    fn new(counts: &ByAddress, from: IpAddr, most: usize) -> Option<Self> {
+        let mut held = lock(counts);
         let count = held.entry(from).or_default();
-        if *count >= MAX_WAITING_PER_ADDRESS {
+        if *count >= most {
+            if *count == 0 {
+                held.remove(&from);
+            }
             return None;
         }
         *count = count.saturating_add(1);
-        Some(Self { waiting: Arc::clone(waiting), from })
+        Some(Self { counts: Arc::clone(counts), from })
     }
 }
 
-impl Drop for Hello {
+impl Drop for Counted {
     fn drop(&mut self) {
-        let mut held = lock(&self.waiting);
+        let mut held = lock(&self.counts);
         if let Some(count) = held.get_mut(&self.from) {
             *count = count.saturating_sub(1);
             if *count == 0 {
@@ -405,7 +477,8 @@ pub fn start(listen: SocketAddr, keeping: Option<Keeping>, tls: Option<(Tls, Soc
                 .map_err(|_| Error::new(ErrorKind::Network, "the relay can't listen for wss:// on that address (--tls-listen)"))
         })
         .transpose()?;
-    let rooms = Arc::new(Mutex::new(Rooms::default()));
+    let limits = Arc::new(limits);
+    let rooms = Arc::new(Mutex::new(Rooms { limits: Arc::clone(&limits), ..Rooms::default() }));
     let store = store.map(|store| Arc::new(Mutex::new(store)));
     if let Some(store) = &store {
         let (wake, woken) = channel();
@@ -420,14 +493,23 @@ pub fn start(listen: SocketAddr, keeping: Option<Keeping>, tls: Option<(Tls, Soc
             .spawn(move || saver(&rooms, &store, &woken))
             .map_err(|_| Error::new(ErrorKind::Internal, "the relay can't start"))?;
     }
+    let incoming = Meter::default();
+    if let Some(every) = limits.status {
+        let (rooms, incoming) = (Arc::downgrade(&rooms), incoming.clone());
+        thread::Builder::new()
+            .name("relay status".into())
+            .spawn(move || say_status(&rooms, &incoming, every))
+            .map_err(|_| Error::new(ErrorKind::Internal, "the relay can't start"))?;
+    }
     let shared = Shared {
         rooms,
         store,
         open: Arc::default(),
         next: Arc::new(AtomicU64::new(1)),
-        waiting: Waiting::default(),
-        incoming: Meter::default(),
-        limits: Arc::new(limits),
+        waiting: ByAddress::default(),
+        here: ByAddress::default(),
+        incoming,
+        limits,
     };
     let mut accepting = vec![accept(listener, None, shared.clone())?];
     let secure = match secure {
@@ -449,10 +531,10 @@ fn config(largest: usize) -> WebSocketConfig {
 fn connection(
     stream: TcpStream,
     tls: Option<&Tls>,
-    peer: Peer,
+    newcomer: Newcomer,
     rooms: &Mutex<Rooms>,
     store: Option<&Mutex<Store>>,
-    hello: Hello,
+    hello: Counted,
     incoming: Meter,
     limits: &Limits,
 ) {
@@ -469,9 +551,10 @@ fn connection(
     };
     let Ok(mut socket) = tungstenite::accept_with_config(Watched::new(stream, incoming), Some(config(MAX_HELLO_BYTES))) else { return };
     let queue = Arc::new(Queue::default());
-    if !enter(&mut socket, peer, &queue, rooms, store) {
+    if !enter(&mut socket, newcomer, &queue, rooms, store) {
         return;
     }
+    let peer = newcomer.peer;
     drop(hello);
     // Only an editor sends anything large; what a viewer may send is an ask for assets, and a
     // commenter a discussion.
@@ -489,7 +572,7 @@ fn connection(
 }
 
 /// Reads the hello and joins its room; `false` if the peer doesn't get in.
-fn enter(socket: &mut WebSocket<Watched>, peer: Peer, queue: &Arc<Queue>, rooms: &Mutex<Rooms>, store: Option<&Mutex<Store>>) -> bool {
+fn enter(socket: &mut WebSocket<Watched>, Newcomer { peer, from }: Newcomer, queue: &Arc<Queue>, rooms: &Mutex<Rooms>, store: Option<&Mutex<Store>>) -> bool {
     let started = Instant::now();
     let hello = loop {
         match socket.read() {
@@ -499,9 +582,9 @@ fn enter(socket: &mut WebSocket<Watched>, peer: Peer, queue: &Arc<Queue>, rooms:
             Ok(_) => return false,
         }
     };
-    let (room, link) = match hello {
-        Ok(Frame::Hello { protocol: PROTOCOL, room }) => (Some(store::key(&room)), None),
-        Ok(Frame::HelloLink { protocol: PROTOCOL, link }) => (None, Some(link.hash())),
+    let (room, token, link) = match hello {
+        Ok(Frame::Hello { protocol: PROTOCOL, room, token }) => (Some(store::key(&room)), token, None),
+        Ok(Frame::HelloLink { protocol: PROTOCOL, link }) => (None, None, Some(link.hash())),
         Ok(Frame::Hello { .. } | Frame::HelloLink { .. }) => return refuse(socket, "this relay speaks another version of the protocol"),
         _ => return refuse(socket, "a connection starts with a hello"),
     };
@@ -510,13 +593,21 @@ fn enter(socket: &mut WebSocket<Watched>, peer: Peer, queue: &Arc<Queue>, rooms:
     if let Some(store) = store {
         let wanted = lock(rooms).to_bring_back(room.as_ref(), link.as_ref());
         if let Some(key) = wanted {
+            // A link's holder opens the owner's room, not one of their own.
+            let from = from.filter(|_| link.is_none());
+            if let Err(why) = lock(rooms).may_open(from) {
+                return refuse_for_now(socket, why);
+            }
             let mut held = lock(store);
             if held.has(&key) {
                 let restored = held.load(&key);
                 let assets = held.assets_of(&key);
                 drop(held);
-                if let Some(restored) = restored {
-                    lock(rooms).bring_back(key, restored, assets);
+                // Past the relay's limits, the peer waits.
+                if let Some(restored) = restored
+                    && !lock(rooms).bring_back(key, restored, assets, from)
+                {
+                    return refuse_for_now(socket, FULL);
                 }
             }
         }
@@ -530,10 +621,10 @@ fn enter(socket: &mut WebSocket<Watched>, peer: Peer, queue: &Arc<Queue>, rooms:
             if let Some(restored) = held.has(&key).then(|| held.load(&key)).flatten() {
                 let assets = held.assets_of(&key);
                 drop(held);
-                // Never an empty room over a kept one: past the relay's limits, the peer waits.
-                if !rooms.bring_back(key, restored, assets) {
+                // Never an empty room over a kept one.
+                if !rooms.bring_back(key, restored, assets, from.filter(|_| link.is_none())) {
                     drop(rooms);
-                    return refuse_for_now(socket, "the relay is full; try again in a moment");
+                    return refuse_for_now(socket, FULL);
                 }
             }
         }
@@ -556,20 +647,55 @@ fn enter(socket: &mut WebSocket<Watched>, peer: Peer, queue: &Arc<Queue>, rooms:
         return true;
     }
     let Some(room) = room else { return false };
-    if !rooms.rooms.contains_key(&room) && rooms.rooms.len() >= MAX_ROOMS {
-        drop(rooms);
-        return refuse_for_now(socket, "the relay has no room for another project");
+    if !rooms.rooms.contains_key(&room) {
+        // Only opening a room takes the token, so whoever joins needs none.
+        match (rooms.limits.access, token) {
+            (Some(access), Some(token)) if token.hash() != access => {
+                drop(rooms);
+                let why = if token.is_none() { "this relay needs an access token to share a project" } else { "this relay doesn't take that access token" };
+                return refuse(socket, why);
+            }
+            // Someone joining, before the project's owner is back.
+            (Some(_), None) => {
+                drop(rooms);
+                return refuse_for_now(socket, "that project isn't open on this relay, and opening one here needs an access token");
+            }
+            _ => {}
+        }
+        if let Err(why) = rooms.may_open(from) {
+            drop(rooms);
+            return refuse_for_now(socket, why);
+        }
+        rooms.open(room, Room::new(), from);
     }
     rooms.peers.insert(peer, Inbox { room, queue: Arc::clone(queue) });
-    let known = rooms.rooms.contains_key(&room);
-    let outs = rooms.rooms.entry(room).or_default().join(peer);
-    rooms.deliver(outs);
     // A join of a room the relay has is a use. A new room counts once its owner sends something,
     // so a hello with a made-up id leaves nothing in the store.
-    if known {
+    let used = rooms.rooms.get(&room).is_some_and(|room| !room.is_blank());
+    let outs = rooms.rooms.get_mut(&room).map(|state| state.join(peer)).unwrap_or_default();
+    rooms.deliver(outs);
+    if used {
         rooms.touch(room, false);
     }
     true
+}
+
+/// Every place in the relay is taken, or what its rooms may take in.
+const FULL: &str = "the relay is full; try again in a moment";
+
+/// Says every so often, when it changed, how much of the relay is in use: counts only, never
+/// which rooms or who is in them. Ends with the relay.
+fn say_status(rooms: &Weak<Mutex<Rooms>>, incoming: &Meter, every: Duration) {
+    let mut said = String::new();
+    loop {
+        thread::sleep(every);
+        let Some(rooms) = rooms.upgrade() else { return };
+        let status = lock(&rooms).status(incoming.bytes());
+        if status != said {
+            let _ = writeln!(std::io::stderr(), "{status}");
+            said = status;
+        }
+    }
 }
 
 /// Turns a peer away for good: trying again changes nothing.
@@ -798,6 +924,61 @@ impl Rooms {
         Some((at, Snapshot { document, links, assets, used: now() }, self.busy()))
     }
 
+    /// Whether one more room may be open, for a peer from `from`; else why not now. A room nobody
+    /// has shared anything in for a while makes way when every place is taken.
+    fn may_open(&mut self, from: Option<IpAddr>) -> Result<(), &'static str> {
+        if from.is_some() && self.opened.values().filter(|opened| opened.from == from).count() >= self.limits.per_address_rooms {
+            return Err("your address has as many projects open on this relay as it may");
+        }
+        if self.rooms.len() < MAX_ROOMS {
+            return Ok(());
+        }
+        let blank = self.rooms.iter().filter(|(_, room)| room.is_blank()).filter_map(|(key, _)| Some((self.opened.get(key)?.at, *key))).min();
+        match blank {
+            Some((at, key)) if at.elapsed() >= self.limits.blank => {
+                self.close(key);
+                Ok(())
+            }
+            _ => Err("the relay has no room for another project"),
+        }
+    }
+
+    /// Lets go of a room nobody shared anything in, with whoever is in it: they come back.
+    fn close(&mut self, key: RoomKey) {
+        let peers: Vec<Peer> = self.peers.iter().filter(|(_, inbox)| inbox.room == key).map(|(peer, _)| *peer).collect();
+        for peer in peers {
+            self.deliver(vec![Out::Close(
+                peer,
+                Frame::RefusedForNow("the relay gave this project's place to another, as nothing was shared in it yet".into()),
+            )]);
+            self.leave(peer);
+        }
+        self.forget(key);
+    }
+
+    fn open(&mut self, key: RoomKey, mut room: Room, from: Option<IpAddr>) {
+        if let Some(bytes) = self.limits.room_bytes {
+            room.limit_to(bytes);
+        }
+        self.rooms.insert(key, room);
+        self.opened.insert(key, Opened { from, at: Instant::now() });
+    }
+
+    /// How much of the relay is in use, in one line that names no one.
+    fn status(&self, incoming: usize) -> String {
+        let mib = |bytes: usize| bytes.div_ceil(1 << 20);
+        format!(
+            "In use: {} of {MAX_ROOMS} projects, {} people, {} of {} MiB held, {} of {} MiB on its way out, {} MiB on its way in.",
+            self.rooms.len(),
+            self.peers.len(),
+            mib(self.held()),
+            mib(MAX_RELAY_BYTES),
+            mib(self.queued.bytes()),
+            mib(MAX_QUEUED_BYTES),
+            mib(incoming)
+        )
+    }
+
     /// The room a hello asks for, by its key or a link, when only the store has it.
     fn to_bring_back(&self, room: Option<&RoomKey>, link: Option<&[u8; 32]>) -> Option<RoomKey> {
         let key = match (room, link) {
@@ -811,14 +992,14 @@ impl Rooms {
     /// Puts a room read back from the store into memory, as the store has it, if there is room
     /// for it: no more rooms than [`MAX_ROOMS`] and no more bytes than [`MAX_RELAY_BYTES`].
     /// Whether it is in memory now.
-    fn bring_back(&mut self, key: RoomKey, restored: Room, assets: BTreeSet<[u8; 32]>) -> bool {
+    fn bring_back(&mut self, key: RoomKey, restored: Room, assets: BTreeSet<[u8; 32]>, from: Option<IpAddr>) -> bool {
         if self.rooms.contains_key(&key) {
             return true;
         }
-        if self.rooms.len() >= MAX_ROOMS || self.held().saturating_add(restored.held()) > MAX_RELAY_BYTES {
+        if self.may_open(from).is_err() || self.held().saturating_add(restored.held()) > MAX_RELAY_BYTES {
             return false;
         }
-        self.rooms.insert(key, restored);
+        self.open(key, restored, from);
         self.changed.insert(key, 0);
         self.saved.insert(key, 0);
         self.stored_assets.insert(key, assets);
@@ -828,6 +1009,7 @@ impl Rooms {
     /// Lets an empty room go from memory; the store keeps it.
     fn forget(&mut self, key: RoomKey) {
         self.rooms.remove(&key);
+        self.opened.remove(&key);
         self.changed.remove(&key);
         self.saved.remove(&key);
         self.stored_assets.remove(&key);

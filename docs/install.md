@@ -108,8 +108,39 @@ the `#room=` or `#link=` part. A TLS proxy in front of the relay works as well.
 A relay keeps its rooms only in memory unless you start it with a store folder:
 `nodecraft-cli relay --store <folder>` keeps each room, its share links and its media there, so
 a restart loses nothing and a share link works while its owner is away. A room nobody joined for
-`--keep-days` (default 30) is forgotten, and past `--store-max-gib` (default 8) the rooms used
-longest ago go first. Folders are named by a hash of the room id; the id is never written.
+`--keep-days` (default 30) is forgotten. Past `--store-max-gib` (default 8) a room that grows
+takes the place of those used longest ago, but only of rooms nobody used for seven days; if there
+are none, the store keeps the room as it last had it, with its current share links. Folders are
+named by a hash of the room id; the id is never written.
+
+### Running a relay others can reach
+
+Anyone who can reach a relay can use it. Without further options, one address may have 64
+connections and 16 projects open at once (`--per-address-connections`, `--per-address-rooms`);
+connections from the relay's own machine aren't counted. If a proxy stands in front, every
+connection has the proxy's address: start the relay with `--behind-proxy`, which turns these two
+limits off, and limit connections in the proxy.
+
+To decide who may share projects, put a token of 16 to 256 letters, digits and signs in a file
+only the relay can read, and hand it to those people:
+
+```sh
+openssl rand -hex 24 > relay-token
+nodecraft-cli relay --listen 0.0.0.0:7342 --access-token-file relay-token
+```
+
+They enter it once under **Share › Access token**; NodeCraft keeps it in the keychain, for that
+relay. People who join a project need no token. Over plain `ws://` the token travels unencrypted,
+as the project itself does. NodeCraft 0.6.0 and older can join projects on such a relay but can't
+share one.
+
+`--room-max-mib <n>` bounds how large one project's document, and its media, may each grow (at
+most, and by default, 512). Every ten minutes (`--status-minutes <n>`, 0 for never) the relay
+writes a line to its standard error with how many projects and people it has and how much it
+holds, if that changed; it names neither. A peer that hasn't answered for a minute is let go, and
+its app connects again by itself. When the relay is full, the app says so and keeps trying.
+
+### Joining in the browser
 
 The browser has a single window, so joining replaces the project in the current tab. It is refused
 while that tab has changes of its own; save them first, or join in a new tab.

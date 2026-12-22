@@ -150,6 +150,8 @@ pub struct Room {
     measured: usize,
     /// The most the document may hold ([`MAX_ROOM_UPDATE_BYTES`]).
     limit: usize,
+    /// The most the assets it keeps may take ([`MAX_ROOM_ASSET_BYTES`]).
+    asset_limit: usize,
     assets: BTreeMap<[u8; 32], Kept>,
     /// The bytes of `assets`, with [`ASSET_COST`] for each.
     asset_bytes: usize,
@@ -178,6 +180,7 @@ impl Room {
             merged: 0,
             measured: 0,
             limit: MAX_ROOM_UPDATE_BYTES,
+            asset_limit: MAX_ROOM_ASSET_BYTES,
             assets: BTreeMap::new(),
             asset_bytes: 0,
             wanted: BTreeMap::new(),
@@ -189,6 +192,18 @@ impl Room {
 
     pub fn is_empty(&self) -> bool {
         self.peers.is_empty()
+    }
+
+    /// Lets the room take in no more than `bytes` of a document and `bytes` of assets, if that is
+    /// less than it may anyway. What it holds already stays.
+    pub fn limit_to(&mut self, bytes: usize) {
+        self.limit = self.limit.min(bytes);
+        self.asset_limit = self.asset_limit.min(bytes);
+    }
+
+    /// Whether nothing was ever shared in the room: no document, media or links.
+    pub fn is_blank(&self) -> bool {
+        self.assets.is_empty() && self.links.is_empty() && self.doc.try_transact().is_ok_and(|doc| doc.state_vector().is_empty())
     }
 
     /// Whether the document can no longer be read whole: nobody new gets in, nor is it stored.
@@ -236,7 +251,7 @@ impl Room {
 
     /// Whether an asset of `len` bytes still fits among those the room keeps.
     fn keeps(&self, len: usize) -> bool {
-        self.asset_bytes.saturating_add(len).saturating_add(ASSET_COST) <= MAX_ROOM_ASSET_BYTES
+        self.asset_bytes.saturating_add(len).saturating_add(ASSET_COST) <= self.asset_limit
     }
 
     fn keep(&mut self, hash: [u8; 32], asset: Kept) {

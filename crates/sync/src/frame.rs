@@ -138,6 +138,43 @@ impl fmt::Debug for LinkKey {
     }
 }
 
+/// What a relay may ask of whoever opens a project on it: a word its operator hands out. Kept
+/// out of logs, as a room id is.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AccessToken(String);
+
+impl AccessToken {
+    /// What someone who opens a project says when they have none: the relay then tells them it
+    /// needs one, where someone joining is told to come back.
+    pub fn none() -> Self {
+        Self(String::new())
+    }
+    pub fn is_none(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// What a relay keeps of the token it asks for.
+    pub fn hash(&self) -> blake3::Hash {
+        blake3::hash(self.0.as_bytes())
+    }
+}
+
+impl FromStr for AccessToken {
+    type Err = Error;
+    fn from_str(value: &str) -> Result<Self, Error> {
+        if (16..=256).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic()) {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(Error::new(ErrorKind::InvalidInput, "an access token is 16 to 256 letters, digits and signs, without spaces"))
+        }
+    }
+}
+
+impl fmt::Debug for AccessToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccessToken(..)")
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HelloLink {
@@ -173,13 +210,17 @@ struct CommentPut {
 struct Hello {
     protocol: u32,
     room: String,
+    /// Not known to NodeCraft 0.6.0, whose relay passes over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
 }
 
 /// One message between a peer and the relay.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Frame {
-    /// A peer's first frame: which room, in which protocol.
-    Hello { protocol: u32, room: RoomId },
+    /// A peer's first frame: which room, in which protocol. Whoever opens the room says a
+    /// token, or [`AccessToken::none`]; whoever joins one that should be there says nothing.
+    Hello { protocol: u32, room: RoomId, token: Option<AccessToken> },
     /// "This is what I have": a state vector, answered with a `Step2`.
     Step1(Vec<u8>),
     /// What the asker lacks, as one update.
@@ -268,8 +309,8 @@ impl Frame {
     /// A frame that carries no bulk, whole.
     fn small(&self) -> Result<Vec<u8>, Error> {
         let (tag, body) = match self {
-            Self::Hello { protocol, room } => {
-                let hello = Hello { protocol: *protocol, room: room.0.clone() };
+            Self::Hello { protocol, room, token } => {
+                let hello = Hello { protocol: *protocol, room: room.0.clone(), token: token.as_ref().map(|token| token.0.clone()) };
                 let body = serde_json::to_vec(&hello).map_err(|_| Error::new(ErrorKind::Internal, "the hello can't be written"))?;
                 (HELLO, body)
             }
@@ -326,7 +367,12 @@ impl Frame {
         Ok(match tag {
             HELLO => {
                 let hello: Hello = serde_json::from_slice(body).map_err(|_| invalid("the hello isn't readable"))?;
-                Self::Hello { protocol: hello.protocol, room: hello.room.parse()? }
+                let token = match hello.token {
+                    Some(token) if token.is_empty() => Some(AccessToken::none()),
+                    Some(token) => Some(token.parse()?),
+                    None => None,
+                };
+                Self::Hello { protocol: hello.protocol, room: hello.room.parse()?, token }
             }
             STEP1 => Self::Step1(body.to_vec()),
             STEP2 => Self::Step2(checked(body, MAX_UPDATE_BYTES, "update")?.to_vec()),
@@ -502,7 +548,9 @@ mod tests {
         let bytes = b"pixels".to_vec();
         let hash = *blake3::hash(&bytes).as_bytes();
         for frame in [
-            Frame::Hello { protocol: PROTOCOL, room: room() },
+            Frame::Hello { protocol: PROTOCOL, room: room(), token: None },
+            Frame::Hello { protocol: PROTOCOL, room: room(), token: Some(AccessToken::none()) },
+            Frame::Hello { protocol: PROTOCOL, room: room(), token: Some("a-word-of-sixteen".parse().unwrap()) },
             Frame::Step1(vec![1, 2]),
             Frame::Step2(vec![3]),
             Frame::Update(Vec::new()),
@@ -592,6 +640,18 @@ mod tests {
         assert!("AB".repeat(32).parse::<RoomId>().is_err());
         assert!("ab".parse::<RoomId>().is_err());
         assert!(!format!("{:?}", room()).contains("ab"));
+    }
+
+    #[test]
+    fn an_access_token_stays_out_of_debug_output_and_a_hello_without_one_is_as_before() {
+        let token: AccessToken = "a-word-of-sixteen".parse().unwrap();
+        let hello = Frame::Hello { protocol: PROTOCOL, room: room(), token: Some(token) };
+        assert!(!format!("{hello:?}").contains("word"));
+        for bad in ["too short", "with a space in it", &"x".repeat(257), "sixteen-or-more\n"] {
+            assert!(bad.parse::<AccessToken>().is_err(), "{bad:?}");
+        }
+        let plain = Frame::Hello { protocol: PROTOCOL, room: room(), token: None }.encode().unwrap();
+        assert_eq!(plain[1..], *serde_json::to_vec(&serde_json::json!({"protocol": PROTOCOL, "room": room().as_str()})).unwrap());
     }
 
     #[test]

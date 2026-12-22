@@ -440,7 +440,7 @@ fn a_hello_alone_leaves_nothing_in_the_store() {
     let relay = relay_with(&["--store", &path]);
     for n in 0..4u8 {
         let (mut socket, _) = tungstenite::connect(&relay.url).unwrap();
-        let hello = Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: RoomId::from_bytes([100 + n; 32]) };
+        let hello = Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: RoomId::from_bytes([100 + n; 32]), token: None };
         socket.send(Message::binary(hello.encode().unwrap())).unwrap();
         let _ = socket.close(None);
     }
@@ -556,7 +556,7 @@ fn a_relay_with_a_certificate_serves_wss() {
     let connection = rustls::ClientConnection::new(std::sync::Arc::new(config), "localhost".try_into().unwrap()).unwrap();
     let tls = rustls::StreamOwned::new(connection, tcp);
     let (mut socket, _) = tungstenite::client(format!("wss://localhost:{port}/"), tls).unwrap();
-    socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room() }.encode().unwrap())).unwrap();
+    socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None }.encode().unwrap())).unwrap();
     let answer = loop {
         match socket.read().unwrap() {
             Message::Binary(bytes) => break Frame::decode(&bytes).unwrap(),
@@ -569,7 +569,7 @@ fn a_relay_with_a_certificate_serves_wss() {
     // desktop app, and its peers share the same rooms.
     assert!(tungstenite::connect(format!("ws://{addr}/")).is_err());
     let (mut desktop, _) = tungstenite::connect(format!("ws://{plain}/")).unwrap();
-    desktop.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room() }.encode().unwrap())).unwrap();
+    desktop.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None }.encode().unwrap())).unwrap();
     let answer = loop {
         match desktop.read().unwrap() {
             Message::Binary(bytes) => break Frame::decode(&bytes).unwrap(),

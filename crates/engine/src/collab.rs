@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use nodecraft_format::asset_source::{StreamMetrics, TransferCancel};
 use nodecraft_format::{AssetStore, SealedAsset};
 use nodecraft_graph::{CanvasKind, Change, Changeset, Node, Project, diff};
-use nodecraft_sync::{CommentChange, Frame, LinkKey, Materialized, Mirror, PROTOCOL, Person, Presence, Role, RoomId};
+use nodecraft_sync::{AccessToken, CommentChange, Frame, LinkKey, Materialized, Mirror, PROTOCOL, Person, Presence, Role, RoomId};
 use nodecraft_types::{Blake3, CanvasId, Error, ErrorKind, ProjectId};
 
 use crate::access::Access;
@@ -81,6 +81,9 @@ enum Entry {
 pub struct Collab {
     mirror: Mirror,
     entry: Entry,
+    /// For whoever shares the project: what the relay may ask of who opens a room on it, or that
+    /// they have none. `None` for whoever joins.
+    token: Option<AccessToken>,
     /// What this session may do in the room: the owner's from the start, a link's once the
     /// relay has said what it is.
     role: Option<Role>,
@@ -280,7 +283,9 @@ impl Collab {
     /// sharing away from the session (#714) shares a copy.
     pub fn share_project(project: &Project, revision: u64, room: RoomId) -> Result<Self, Error> {
         let (mirror, _) = Mirror::share(&*shared(project)?)?;
-        Ok(Self::with(mirror, Entry::Room(room), Some(revision)))
+        let mut collab = Self::with(mirror, Entry::Room(room), Some(revision));
+        collab.token = Some(AccessToken::none());
+        Ok(collab)
     }
 
     /// Joins `room` as its owner. Once [`Self::project_id`] knows the project, the host opens
@@ -299,6 +304,7 @@ impl Collab {
         Self {
             mirror,
             entry,
+            token: None,
             role,
             name: None,
             published,
@@ -340,6 +346,14 @@ impl Collab {
             self.spool.discard(hash);
         }
         self.spool = spool;
+        self
+    }
+
+    /// Opens the room with `token`, for a relay that asks for one. Only for whoever shares.
+    pub fn with_access(mut self, token: AccessToken) -> Self {
+        if self.token.is_some() {
+            self.token = Some(token);
+        }
         self
     }
 
@@ -543,7 +557,7 @@ impl Collab {
         let hello = match &self.entry {
             Entry::Room(room) => {
                 self.outbox = self.links.again();
-                Frame::Hello { protocol: PROTOCOL, room: room.clone() }
+                Frame::Hello { protocol: PROTOCOL, room: room.clone(), token: self.token.clone() }
             }
             Entry::Link(link) => {
                 // The link's terms may have changed while away.
