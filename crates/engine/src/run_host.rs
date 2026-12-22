@@ -92,6 +92,24 @@ struct Inbox {
     running: usize,
 }
 
+/// The inbox as `run.cancel_all` reaches it.
+struct AcceptedRuns(Arc<Mutex<Inbox>>);
+
+impl crate::run_job_cmds::Accepted for AcceptedRuns {
+    fn on_canvas(&self, canvas: CanvasId) -> bool {
+        lock(&self.0).waiting.iter().any(|run| run.canvas_id() == canvas)
+    }
+
+    fn drop_all(&self) -> usize {
+        std::mem::take(&mut lock(&self.0).waiting).len()
+    }
+}
+
+/// What is said about `count` accepted runs that were cancelled before they started.
+fn dropped(count: usize) -> impl Iterator<Item = RunNotice> {
+    std::iter::repeat_n(RunNotice::Refused { reason: "cancelled before it started".into() }, count)
+}
+
 /// Applies a person's decision to the usage log: tried on a copy and saved in the journal
 /// first, then applied to the live log in place, never replaced, since running jobs hold
 /// reservations tied to its identity. A failed save leaves both as they were. `guard` refuses
@@ -699,7 +717,7 @@ impl RunHost {
         let inbox = Arc::clone(&self.inbox);
         services.register_run_host_idle(move || lock(&inbox).waiting.is_empty())?;
         held::register(&self.results, services)?;
-        crate::run_job_cmds::register(&self.job_board, services)
+        crate::run_job_cmds::register(&self.job_board, AcceptedRuns(Arc::clone(&self.inbox)), services)
     }
 
     /// Registers the `run.estimate` service (#663); call once, before the session is built, on a
@@ -875,8 +893,13 @@ impl RunHost {
     /// are asked to cancel, and nothing they unlock is sent. A job that finishes anyway is still
     /// recorded. The notices arrive through [`Self::pump`].
     pub fn cancel_all(&mut self) {
-        let waiting = std::mem::take(&mut lock(&self.inbox).waiting);
-        self.held.extend(waiting.into_iter().map(|_| RunNotice::Refused { reason: "cancelled before it started".into() }));
+        let waiting = std::mem::take(&mut lock(&self.inbox).waiting).len();
+        self.held.extend(dropped(waiting));
+        self.cancel_started();
+    }
+
+    /// Stops every run that has started, as [`Self::cancel_all`] does.
+    fn cancel_started(&mut self) {
         for active in &mut self.runs {
             stop(active);
             for view in active.jobs.live.values_mut() {
@@ -916,6 +939,7 @@ impl RunHost {
         // meanwhile has nothing left to stop.
         let (cancels, many) = {
             let mut board = lock(&self.job_board);
+            notices.extend(dropped(std::mem::take(&mut board.dropped)));
             (std::mem::take(&mut board.cancels), std::mem::take(&mut board.cancel_all))
         };
         for key in cancels {
@@ -923,7 +947,8 @@ impl RunHost {
         }
         for scope in many {
             match scope {
-                None => self.cancel_all(),
+                // What was accepted before it was dropped then; what was accepted since is new.
+                None => self.cancel_started(),
                 Some((canvas, node)) => self.cancel_card(canvas, node),
             }
         }

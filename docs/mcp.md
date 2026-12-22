@@ -219,6 +219,8 @@ provider and wasn't proven refused, finished or not: count these when tallying s
 billed). None of them spends money. A job not yet sent is cancelled as asked; one already sent is
 cancelled only with `accept_loss: true` (which `run.cancel_all` always asks for, saying how many were sent), since a cancel is no refund: its result may be billed and
 lost, and getting it again means paying again. A provider that can't stop it is followed to its end.
+A run accepted moments ago has no jobs yet: `run.cancel_all` drops it unsent and counts it in
+`not_started`, and refuses one card's cancel as busy until such a run on its canvas has started.
 Standalone `nodecraft-cli mcp` runs no jobs; connect to the app with `--bridge`. The
 `plugins.*` changes (import, update, reload, enable, disable, rollback, uninstall, prune) read package files
 and decide what extends the app, like installing software, so only a person runs them; agents can
