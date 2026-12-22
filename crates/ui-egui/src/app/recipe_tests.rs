@@ -85,7 +85,7 @@ fn show(app: NodeCraftApp) -> Harness<'static, NodeCraftApp> {
 /// A picture for a person to look at, when `NODECRAFT_RECIPE_EVIDENCE` names a folder.
 pub(in crate::app) fn evidence(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
     if let Some(dir) = std::env::var_os("NODECRAFT_RECIPE_EVIDENCE") {
-        for _ in 0..20 {
+        for _ in 0..6 {
             h.step();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -218,7 +218,8 @@ fn the_preview_shows_what_is_stored_and_holds_the_same_choice() {
     h.get_by_label_contains("Goes inside the PNG file");
     h.get_by_label("Left out: web addresses, file paths, email addresses or keys in the prompt.");
     press(&mut h, "Everything in it");
-    h.run();
+    // The section opens over a few frames, and the centred window moves with it.
+    h.run_steps(12);
     h.get_by_label_contains("\"nodecraft_recipe\": 1");
     evidence(&mut h, "4-preview-all");
     press_top(&mut h, INCLUDE);

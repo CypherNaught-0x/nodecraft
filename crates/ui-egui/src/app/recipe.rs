@@ -189,7 +189,11 @@ impl NodeCraftApp {
                 Some(Ok(shown)) => {
                     // The heading, the steps and the two rows below stay on the screen.
                     let room = (floating::question_height(ctx, &t) - 5.0 * t.toolbar_height).max(t.toolbar_height);
-                    egui::ScrollArea::vertical().max_height(room).show(ui, |ui| contents(ui, name, shown, &t));
+                    egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(room).show(ui, |ui| {
+                        // The scroll bar floats over the content's edge.
+                        ui.set_max_width((ui.available_width() - t.card_padding).max(0.0));
+                        contents(ui, name, shown, &t);
+                    });
                 }
                 Some(Err(error)) => {
                     ui.colored_label(t.danger, error);
