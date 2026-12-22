@@ -167,10 +167,11 @@ pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String 
     if quote["resumable"].as_array().is_some_and(|nodes| !nodes.is_empty()) {
         out.push_str("Some batches may run only the items they lack, so this total is an upper bound\n");
     }
-    for reason in strings("blocked").into_iter().chain(strings("blocks")) {
+    let reasons: Vec<_> = strings("blocked").into_iter().chain(strings("blocks")).chain(quote["no_room"].as_str().map(str::to_owned)).collect();
+    for reason in &reasons {
         out.push_str(&format!("Blocked: {reason}\n"));
     }
-    if quote["allowed"] != true && quote["blocked"].as_array().is_none_or(Vec::is_empty) && quote["blocks"].as_array().is_none_or(Vec::is_empty) {
+    if quote["allowed"] != true && reasons.is_empty() {
         out.push_str("Blocked: the run isn't allowed\n");
     }
     out

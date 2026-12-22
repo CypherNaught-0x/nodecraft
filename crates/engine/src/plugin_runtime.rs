@@ -468,6 +468,13 @@ impl ActionExecutor for Routed {
         self.local.execute_cancellable(action, params, inputs, cancelled)
     }
 
+    fn execute_watched(&self, action: &str, params: &ParamValues, inputs: &[Value], watch: nodecraft_exec::run::Watch<'_>) -> Result<Value, String> {
+        if is_plugin(action) {
+            return self.plugin(action)?.run(params, inputs, watch.cancelled);
+        }
+        self.local.execute_watched(action, params, inputs, watch)
+    }
+
     fn execute(&self, action: &str, params: &ParamValues, inputs: &[Value]) -> Result<Value, String> {
         if is_plugin(action) {
             return self.plugin(action)?.run(params, inputs, &|| false);

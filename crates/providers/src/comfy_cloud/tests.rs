@@ -232,6 +232,7 @@ fn a_documented_refusal_of_the_create_proves_no_job_but_other_failures_may_hide_
         let (error, refused) = create(status(at, refusal(code)));
         assert_eq!(error.kind, kind, "{code}");
         assert!(refused, "{code}: Comfy made no job");
+        assert!(!error.message.contains("billed"), "{}", error.message);
     }
     // A 5xx, a lost reply, an unparsed body, a code at another status or a key Comfy already took
     // may each hide a job.
@@ -247,8 +248,10 @@ fn a_documented_refusal_of_the_create_proves_no_job_but_other_failures_may_hide_
     .into_iter()
     .enumerate()
     {
-        let (_, refused) = create(reply);
+        let (error, refused) = create(reply);
         assert!(!refused, "case {n}: the job may exist");
+        // The last one says that Comfy already has the job.
+        assert!(n == 6 || error.message.contains("the job may have been created"), "case {n}: {}", error.message);
     }
     // A refusal too large to read is unread. No upload, so the limit only meets the create.
     let big = json!({"error": {"code": "queue_full", "message": "x".repeat(64)}});

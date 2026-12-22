@@ -1,6 +1,7 @@
-//! Stable private lock inodes are never unlinked. Only active and pending handles live
-//! in a storage session; a failed transition cannot release the active destination.
+//! The project files a storage session holds, through [`crate::project_locks`]. Only active and
+//! pending handles live in a session; a failed transition cannot release the active destination.
 use super::*;
+use crate::project_locks::{LockGuard, ProjectLocks, SWEEP_WAIT};
 
 // Upstream's writability probe is named by PID. All this crate's calls must share
 // this mutex so independent sessions cannot mistake probe contention for read-only.
@@ -24,22 +25,36 @@ fn project_path(path: &Path) -> Result<PathBuf, Error> {
 
 pub(super) struct Destination {
     pub(super) path: PathBuf,
+    /// The location as the caller named it, which `path` resolved: a link in it can lead
+    /// elsewhere later.
+    named: PathBuf,
     pub(super) access: ProjectAccess,
-    guard: Option<File>,
-    admission: Option<File>,
+    guard: Option<LockGuard>,
+    admission: Option<LockGuard>,
+    /// What the file held when it was last read or published here.
+    pub(super) baseline: Option<FileBaseline>,
+}
+impl Destination {
+    /// Whether this is the file at `path`, or was named as `named` was and leads elsewhere now.
+    pub(super) fn is(&self, named: &Path, path: &Path) -> bool {
+        self.path == path || self.named == named
+    }
+}
+fn named(location: &StorageLocation) -> PathBuf {
+    match location {
+        StorageLocation::Path(path) => path.clone(),
+        StorageLocation::Key(_) => PathBuf::new(),
+    }
 }
 pub(super) struct Destinations {
-    root: Option<PathBuf>,
+    /// `None` where there is no lock folder: projects then open read-only.
+    locks: Option<ProjectLocks>,
     active: Option<Destination>,
     pending: Option<Destination>,
 }
 impl Destinations {
-    pub(super) fn new() -> Self {
-        Self {
-            root: craft_settings::paths::data_dir("io.github.cyphernaught0x.nodecraft").map(|path| path.join("project-locks-v1")),
-            active: None,
-            pending: None,
-        }
+    pub(super) fn new(root: Option<PathBuf>) -> Self {
+        Self { locks: root.map(ProjectLocks::new), active: None, pending: None }
     }
     fn path(&self, location: &StorageLocation, recovery: &Path, lock: &Path) -> Result<PathBuf, Error> {
         let StorageLocation::Path(path) = location else {
@@ -49,73 +64,26 @@ impl Destinations {
         if path == resolved(recovery)? || path == resolved(lock)? {
             return Err(invalid("project location conflicts with session recovery files"));
         }
-        if self.root.as_ref().and_then(|root| root.canonicalize().ok()).is_some_and(|root| path.starts_with(root)) {
+        if self.locks.as_ref().is_some_and(|locks| locks.contains(&path)) {
             return Err(invalid("project location conflicts with private storage locks"));
         }
         Ok(path)
     }
-    fn lock_inode(&self, path: &Path, namespace: &str) -> Result<File, Error> {
-        let root = self.root.as_ref().ok_or_else(|| io_error("private project lock directory is unavailable"))?;
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(root).map_err(|_| io_error("cannot access private project lock directory"))?;
-        let metadata = std::fs::symlink_metadata(root).map_err(|_| io_error("cannot inspect private project lock directory"))?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(io_error("private project lock directory is unsafe"));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if metadata.permissions().mode() & 0o077 != 0 {
-                return Err(io_error("private project lock directory permissions are unsafe"));
-            }
-        }
-        let digest = blake3::hash(path.as_os_str().as_encoded_bytes());
-        let lock = root.join(format!("{namespace}{digest}.lock"));
-        if std::fs::symlink_metadata(&lock).is_ok_and(|metadata| !metadata.is_file() || metadata.file_type().is_symlink()) {
-            return Err(io_error("private project lock file is unsafe"));
-        }
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let file = options.open(lock).map_err(|_| io_error("cannot access private project lock file"))?;
-        Ok(file)
+    fn lock(&self, path: &Path, namespace: &str, patience: Duration) -> Result<Option<LockGuard>, Error> {
+        let locks = self.locks.as_ref().ok_or_else(|| io_error("private project lock directory is unavailable"))?;
+        locks.lock(&ProjectLocks::name(path, namespace), patience)
     }
-    fn acquire(&self, path: &Path) -> Result<Option<File>, Error> {
+    fn acquire(&self, path: &Path) -> Result<Option<LockGuard>, Error> {
         if self.active.as_ref().is_some_and(|active| active.path == path && active.guard.is_some()) {
             return Ok(None);
         }
-        let file = self.lock_inode(path, "")?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
-            Err(std::fs::TryLockError::WouldBlock) => Err(Error::new(ErrorKind::Busy, "project is already open in another session")),
-            Err(_) => Err(io_error("project locking is unavailable")),
-        }
+        // Not to wait for another window, only for the lock folder's sweep.
+        self.lock(path, "", SWEEP_WAIT)?.map(Some).ok_or_else(|| Error::new(ErrorKind::Busy, "project is already open in another session"))
     }
-    fn admission(&self, path: &Path) -> Result<File, Error> {
+    fn admission(&self, path: &Path) -> Result<LockGuard, Error> {
         let parent = path.parent().ok_or_else(|| invalid("project needs a parent directory"))?;
         let parent = parent.canonicalize().map_err(|_| io_error("cannot resolve project directory"))?;
-        let file = self.lock_inode(&parent, "admission-")?;
-        let started = std::time::Instant::now();
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(file),
-                Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < Duration::from_secs(2) => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(std::fs::TryLockError::WouldBlock) => return Err(Error::new(ErrorKind::Busy, "project directory admission is busy; retry")),
-                Err(_) => return Err(io_error("project admission locking is unavailable")),
-            }
-        }
+        self.lock(&parent, "admission-", Duration::from_secs(2))?.ok_or_else(|| Error::new(ErrorKind::Busy, "project directory admission is busy; retry"))
     }
     fn writable(path: &Path) -> bool {
         let Some(parent) = path.parent() else { return false };
@@ -144,7 +112,7 @@ impl Destinations {
             Err(_) => (None, false),
         };
         let access = if admission.is_some() && locked && Self::writable(&path) { ProjectAccess::ReadWrite } else { ProjectAccess::ReadOnly };
-        self.pending = Some(Destination { path: path.clone(), access, guard, admission: None });
+        self.pending = Some(Destination { path: path.clone(), named: named(location), access, guard, admission: None, baseline: None });
         Ok((path, access))
     }
     pub(super) fn save_candidate(&self, location: &StorageLocation, recovery: &Path, lock: &Path) -> Result<Destination, Error> {
@@ -158,7 +126,21 @@ impl Destinations {
         if !Self::writable(&path) {
             return Err(io_error("destination is read-only; choose a writable Save As destination"));
         }
-        Ok(Destination { path, access: ProjectAccess::ReadWrite, guard, admission: Some(admission) })
+        Ok(Destination { path, named: named(location), access: ProjectAccess::ReadWrite, guard, admission: Some(admission), baseline: None })
+    }
+    pub(super) fn baseline(&self) -> Option<&FileBaseline> {
+        self.active.as_ref().and_then(|active| active.baseline.as_ref())
+    }
+    /// Whether `candidate` is the active project's own file, by the file it leads to or by the
+    /// location it was named with, and what this window last read or wrote there.
+    pub(super) fn own(&self, candidate: &Destination) -> Option<(Option<&FileBaseline>, &Path)> {
+        self.active.as_ref().filter(|active| candidate.is(&active.named, &active.path)).map(|active| (active.baseline.as_ref(), active.path.as_path()))
+    }
+    /// Records what a staged open read, for [`Self::commit`] to adopt with it.
+    pub(super) fn read(&mut self, baseline: FileBaseline) {
+        if let Some(pending) = &mut self.pending {
+            pending.baseline = Some(baseline);
+        }
     }
     pub(super) fn published(&self, destination: Destination) -> Destination {
         self.published_with(destination, |path| path.canonicalize().map_err(|_| io_error("cannot resolve published project")), Self::acquire)
@@ -167,7 +149,7 @@ impl Destinations {
         &self,
         mut destination: Destination,
         resolve: impl FnOnce(&Path) -> Result<PathBuf, Error>,
-        acquire: impl FnOnce(&Self, &Path) -> Result<Option<File>, Error>,
+        acquire: impl FnOnce(&Self, &Path) -> Result<Option<LockGuard>, Error>,
     ) -> Destination {
         // Publication has happened. No error from here may masquerade as an
         // unpublished save. Admission remains held until adoption below.
@@ -224,7 +206,7 @@ mod tests {
         std::fs::create_dir(&targets).unwrap();
         let recovery = targets.join("recovery");
         let lock = targets.join("recovery.lock");
-        let destinations = Destinations { root: Some(root.clone()), active: None, pending: None };
+        let destinations = Destinations::new(Some(root.clone()));
         for (index, target) in [targets.join("new.ncraft"), recovery.clone(), lock.clone(), root.join("reserved.lock")].into_iter().enumerate() {
             let alias = aliases.join(format!("alias-{index}"));
             symlink(&target, &alias).unwrap();
@@ -269,7 +251,7 @@ mod tests {
     fn publication_failures_adopt_readonly_and_release_only_after_successful_publication() {
         for fail_identity in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let mut owner = Destinations { root: Some(dir.path().join("locks")), active: None, pending: None };
+            let mut owner = Destinations::new(Some(dir.path().join("locks")));
             let recovery = dir.path().join("recovery");
             let lock = dir.path().join("recovery.lock");
             let old = StorageLocation::Path(dir.path().join("old.ncraft"));
@@ -279,10 +261,10 @@ mod tests {
             owner.adopt(owner.published(candidate));
             let candidate = owner.save_candidate(&next, &recovery, &lock).unwrap();
             // Deterministic protocol proof: gate remains locked across publication.
-            let gate = owner.lock_inode(candidate.path.parent().unwrap(), "admission-").unwrap();
+            let gate = ProjectLocks::new(dir.path().join("locks")).open(&ProjectLocks::name(candidate.path.parent().unwrap(), "admission-")).unwrap();
             assert!(matches!(gate.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
             let old_path = owner.active.as_ref().unwrap().path.clone();
-            let contender = Destinations { root: owner.root.clone(), active: None, pending: None };
+            let contender = Destinations::new(Some(dir.path().join("locks")));
             assert_eq!(contender.acquire(&old_path).unwrap_err().kind, ErrorKind::Busy);
             std::fs::write(&candidate.path, b"published").unwrap();
             let candidate = owner.published_with(
@@ -309,7 +291,7 @@ mod tests {
         let location = StorageLocation::Path(path);
         let recovery = dir.path().join("recovery");
         let lock = dir.path().join("recovery.lock");
-        let mut destinations = Destinations { root: None, active: None, pending: None };
+        let mut destinations = Destinations::new(None);
         let (_, access) = destinations.prepare(&location, &recovery, &lock).unwrap();
         assert_eq!(access, ProjectAccess::ReadOnly);
         destinations.commit();
@@ -324,7 +306,7 @@ mod tests {
         let location = StorageLocation::Path(dir.path().join("example.ncraft"));
         let recovery = dir.path().join("recovery");
         let lock = dir.path().join("recovery.lock");
-        let mut first = Destinations { root: Some(root.clone()), active: None, pending: None };
+        let mut first = Destinations::new(Some(root.clone()));
         let candidate = first.save_candidate(&location, &recovery, &lock).unwrap();
         std::fs::write(&candidate.path, b"example").unwrap();
         let candidate = first.published(candidate);
@@ -339,7 +321,7 @@ mod tests {
             use std::os::unix::fs::MetadataExt;
             std::fs::metadata(&inode).unwrap().ino()
         };
-        let second = Destinations { root: Some(root), active: None, pending: None };
+        let second = Destinations::new(Some(root));
         assert!(first.save_candidate(&StorageLocation::Path(inode.clone()), &recovery, &lock).is_err());
         assert_eq!(second.save_candidate(&location, &recovery, &lock).err().unwrap().kind, ErrorKind::Busy);
         first.close();

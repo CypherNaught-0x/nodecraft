@@ -12,6 +12,8 @@ struct StatusReply {
     id: String,
     status: String,
     result: Option<Box<serde_json::value::RawValue>>,
+    #[serde(default)]
+    details: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 struct ImageResult {
@@ -69,17 +71,44 @@ fn delivery_url(value: &str, key: &Secret) -> Result<(), ProviderError> {
     }
     Ok(())
 }
-pub(super) fn check(reply: &HttpResponse) -> Result<(), ProviderError> {
+/// Black Forest Labs' own reason in an error reply: `detail`, a message or a list of field errors,
+/// or a plain `error` or `message`.
+fn reason(body: &[u8]) -> Option<String> {
+    let reply = crate::reason::json(body)?;
+    crate::reason::detail(&reply).or_else(|| crate::reason::text(&reply, &["error", "message"]).map(str::to_owned))
+}
+/// Whether a create was refused before a task existed (#631): one of the statuses Black Forest
+/// Labs documents for a request it doesn't take (bad input, no credits, a key without access, too
+/// many active tasks), with a readable reason. A 5xx, a redirect or any other body stays possibly
+/// billed.
+pub(super) fn refused_create(reply: &HttpResponse) -> bool {
+    matches!(reply.status, 400 | 401 | 402 | 403 | 422 | 429) && reply.body.len() <= METADATA_BYTES && reason(&reply.body).is_some()
+}
+/// An API reply's error with Black Forest Labs' own reason, when its body gives one. Only a refused
+/// create says what to do before running again: a task already taken may still run whatever a
+/// status check is told.
+pub(super) fn check(reply: &HttpResponse, key: &Secret, about: About) -> Result<(), ProviderError> {
     if reply.body.len() > METADATA_BYTES {
         return Err(malformed("Black Forest Labs metadata exceeds 64 KiB"));
     }
     if reply.status == 200 {
         return Ok(());
     }
-    let mut error = ProviderError::new(
-        ProviderError::from_status(reply.status, b"").kind,
-        "Black Forest Labs refused the request; inspect the API key, credits and input bounds",
-    );
+    let refused = about == About::Create && refused_create(reply);
+    let what = match reply.status {
+        _ if !refused => "the Black Forest Labs request failed",
+        401 | 403 => "Black Forest Labs refused the key",
+        402 => "the Black Forest Labs account is out of credits; add credits, then run again",
+        429 => "Black Forest Labs is already running as many tasks as this account may have",
+        400 | 422 => "Black Forest Labs refused the prompt, image or settings",
+        _ => "the Black Forest Labs request failed",
+    };
+    let why = crate::reason::said(&reason(&reply.body).unwrap_or_default(), |text| crate::reason::repeats(text, key.expose()));
+    let message = about.refused("Black Forest Labs", reply.status, &why).unwrap_or_else(|| {
+        let billed = if refused { "" } else { "; it may have been billed" };
+        format!("{}{billed}", crate::reason::because(&format!("{what} (HTTP {})", reply.status), &why))
+    });
+    let mut error = ProviderError::new(ProviderError::from_status(reply.status, b"").kind, message);
     error.retry_after_ms = reply
         .header("retry-after")
         .filter(|s| s.len() <= 10)
@@ -88,12 +117,18 @@ pub(super) fn check(reply: &HttpResponse) -> Result<(), ProviderError> {
         .filter(|ms| *ms <= 3_600_000);
     Err(error)
 }
+/// Which rules a moderated request broke, as Black Forest Labs lists them.
+fn moderation(details: Option<&serde_json::Value>, key: &Secret) -> String {
+    let listed = details.and_then(|d| d.get("Moderation Reasons")).and_then(serde_json::Value::as_array);
+    let names: Vec<&str> = listed.into_iter().flatten().take(8).filter_map(serde_json::Value::as_str).collect();
+    crate::reason::said(&names.join(", "), |text| crate::reason::repeats(text, key.expose()))
+}
 pub(super) fn status(body: &[u8], id: &str, key: &Secret) -> Result<Status, ProviderError> {
     let reply: StatusReply = serde_json::from_slice(body).map_err(|_| malformed("Black Forest Labs task status is invalid"))?;
     if reply.id != id {
         return Err(malformed("Black Forest Labs returned another task's status"));
     }
-    let failed = |kind, message| Ok(Status::Progress(JobProgress::Failed(ProviderError::new(kind, message))));
+    let failed = |kind, message: &str| Ok(Status::Progress(JobProgress::Failed(ProviderError::new(kind, message))));
     match reply.status.as_str() {
         "Pending" => Ok(Status::Progress(JobProgress::Queued { position: None })),
         "Reasoning" | "Generating" => Ok(Status::Progress(JobProgress::Running { fraction: None, message: None, partial: None })),
@@ -103,7 +138,14 @@ pub(super) fn status(body: &[u8], id: &str, key: &Secret) -> Result<Status, Prov
             delivery_url(&result.sample, key)?;
             Ok(Status::Ready(result.sample))
         }
-        "Request Moderated" | "Content Moderated" => failed(ErrorKind::BlockedContent, "Black Forest Labs declined the generation under its content policy"),
+        "Request Moderated" => failed(
+            ErrorKind::BlockedContent,
+            &crate::reason::because("Black Forest Labs refused the prompt or image under its content policy", &moderation(reply.details.as_ref(), key)),
+        ),
+        "Content Moderated" => failed(
+            ErrorKind::BlockedContent,
+            &crate::reason::because("Black Forest Labs withheld the finished image under its content policy", &moderation(reply.details.as_ref(), key)),
+        ),
         "Task not found" => failed(ErrorKind::NotFound, "Black Forest Labs no longer has this task"),
         "No Card Generated" | "Error" | "Failed" => failed(ErrorKind::JobFailed, "Black Forest Labs could not generate the image"),
         _ => Err(malformed("Black Forest Labs task status is unknown")),

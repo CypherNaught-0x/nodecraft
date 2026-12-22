@@ -1,6 +1,7 @@
 //! Higgsfield's replies: `{detail}` errors, receipts, request status, upload grants, estimates,
 //! the restyle preset list and Soul IDs.
 use super::*;
+pub(super) use crate::reason::said;
 use serde_json::Value;
 
 fn json(body: &[u8]) -> Result<Value, ProviderError> {
@@ -14,16 +15,6 @@ pub(super) fn detail(body: &[u8]) -> Option<String> {
         Value::Array(items) => items.first().and_then(|i| i.get("msg")).and_then(Value::as_str).map(|s| format!("invalid request: {s}")),
         _ => None,
     }
-}
-/// Higgsfield's message, cleaned and shortened, unless it echoes a credential or URL.
-pub(super) fn said(text: &str, leaks: impl Fn(&str) -> bool) -> String {
-    // Provider detail, training failures and job status are untrusted. Withhold the entire
-    // message rather than attempt to trim query parameters (which may contain signed tokens).
-    let lower = text.to_ascii_lowercase();
-    if leaks(text) || lower.contains("http://") || lower.contains("https://") || lower.contains("www.") {
-        return "(message withheld)".into();
-    }
-    text.chars().filter(|c| !c.is_control()).take(300).collect()
 }
 /// A 422 that says the key was used before with another body: the earlier request may have
 /// been accepted and billed, and this one is not a new request.
@@ -42,8 +33,9 @@ pub(super) fn refused_submit(r: &HttpResponse) -> bool {
     let detail = detail(&r.body);
     detail.is_some() && matches!(r.status, 400 | 401 | 403 | 404 | 422 | 423 | 503) && !reused_key(r.status, detail.as_deref())
 }
-/// A reply that fits the limit, with a failing status turned into an error.
-pub(super) fn check(r: &HttpResponse, l: Limits, leaks: impl Fn(&str) -> bool) -> Result<(), ProviderError> {
+/// A reply that fits the limit, with a failing status turned into an error. `about` is the request
+/// it answers.
+pub(super) fn check(r: &HttpResponse, l: Limits, about: About, leaks: impl Fn(&str) -> bool) -> Result<(), ProviderError> {
     if r.body.len() > l.response_bytes {
         return Err(malformed("Higgsfield reply exceeds the size limit"));
     }
@@ -71,6 +63,7 @@ pub(super) fn check(r: &HttpResponse, l: Limits, leaks: impl Fn(&str) -> bool) -
             (e.kind, None, format!("Higgsfield failed (HTTP {status}): {message}"))
         }
     };
+    let text = about.refused("Higgsfield", r.status, &message).unwrap_or(text);
     let mut error = ProviderError::new(kind, text);
     error.retry_after_ms = r
         .header("retry-after")

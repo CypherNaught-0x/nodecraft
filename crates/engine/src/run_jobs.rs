@@ -20,6 +20,8 @@ use std::sync::Arc;
 pub const MAX_RECENT: usize = 64;
 /// Longest progress message or failure reason kept, in characters.
 const MAX_TEXT: usize = 240;
+/// Most lines of [`JobView::detail`] kept.
+const MAX_DETAIL_LINES: usize = 4;
 /// Largest preview of a sound kept (#875): as much as the largest speech reply read. A bigger
 /// one is dropped, and the job shows the one before.
 pub const MAX_PREVIEW_BYTES: usize = 32 * 1024 * 1024;
@@ -38,7 +40,8 @@ pub struct JobKey {
 pub enum JobState {
     /// Waiting in NodeCraft's queue for a free slot.
     Queued,
-    /// Working. `waiting` while the provider has it queued, at `position` when it says;
+    /// Working. `waiting` while the provider has it queued, at `position` when it says, or while
+    /// a local job waits for other work here, which its `message` names;
     /// `fraction` is 0–1 when the provider says; `reconnecting` while a failed poll is retried.
     Running { attempt: u32, waiting: bool, position: Option<u32>, fraction: Option<f32>, message: Option<String>, reconnecting: bool },
     /// Failed for a passing reason and waiting to try again.
@@ -78,7 +81,8 @@ pub struct JobView {
     /// The provider refused to stop the job, or didn't confirm it did: it may still run and be
     /// billed, so it is followed to its end.
     pub cancel_refused: bool,
-    /// The provider itself reported the job (submitted, queued or running), so it was sent.
+    /// The provider itself reported the job (submitted, queued or running), or answered it with
+    /// blocked content it may have made first, so it was sent and may be billed.
     pub(crate) reported_sent: bool,
     /// The text answer so far, while it streams (#504), at most
     /// [`nodecraft_providers::MAX_STREAMED_TEXT`] bytes. View state: only the finished answer is
@@ -102,7 +106,27 @@ pub struct JobView {
     /// What the provider said about a result it only partly delivered: files too large to fetch,
     /// and where they still are.
     pub note: Option<String>,
+    /// More about why a local job failed than its reason says, such as what the video tool it ran
+    /// said: a few short lines without paths. View state: it isn't recorded with the project.
+    pub detail: Option<String>,
+    /// How long it has been working, and how long its model usually takes.
+    pub timing: Timing,
 }
+
+/// How long a job has been working. Waiting in a queue, here or at the provider, doesn't count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Timing {
+    /// When it began, on the host's clock.
+    started_ms: Option<u64>,
+    /// `None` while it isn't running, and for a job followed after a restart, whose start is
+    /// unknown. Stands still while a local job waits for other work.
+    pub elapsed_ms: Option<u64>,
+    /// See [`crate::run_times::RunTimes::typical_ms`]; `None` when nothing is known.
+    pub typical_ms: Option<u64>,
+}
+
+/// Shorter work than this shows no time: most of it is over before a clock would help.
+const SHOW_TIME_AFTER_MS: u64 = 5_000;
 
 /// One attempt of one job (#875): a retry is another take, whose sound starts afresh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -194,6 +218,39 @@ fn is_picture(mime: &str) -> bool {
 }
 
 impl JobView {
+    /// The time a running job has taken, against what is usual, once it has taken a while:
+    /// `1:40, usually about 2 min`.
+    fn time_note(&self) -> Option<String> {
+        let elapsed = self.timing.elapsed_ms.filter(|ms| *ms >= SHOW_TIME_AFTER_MS)?;
+        let clock = crate::run_times::clock(elapsed);
+        let typical = self.timing.typical_ms.filter(|ms| *ms > 0);
+        Some(match typical {
+            Some(typical) if elapsed > typical.saturating_mul(2) => format!("{clock}, longer than the usual {}", crate::run_times::round(typical)),
+            Some(typical) => format!("{clock}, usually about {}", crate::run_times::round(typical)),
+            None => clock,
+        })
+    }
+
+    /// Moves the job's clock to `now` on the host's clock. It starts afresh when an attempt
+    /// starts and when the provider takes the job off its queue. A local job may wait for other
+    /// work between its steps, so its clock stops for that and then goes on.
+    pub(crate) fn tick(&mut self, now: u64) {
+        if matches!(self.state, JobState::Running { waiting: false, .. }) {
+            let started = *self.timing.started_ms.get_or_insert(now);
+            self.timing.elapsed_ms = Some(now.saturating_sub(started));
+        } else if let (true, JobState::Running { .. }, Some(worked)) = (self.provider.is_none(), &self.state, self.timing.elapsed_ms) {
+            self.timing.started_ms = Some(now.saturating_sub(worked));
+        } else {
+            self.timing.started_ms = None;
+            self.timing.elapsed_ms = None;
+        }
+    }
+
+    /// How long a job that just finished worked, by `now` on the host's clock.
+    pub(crate) fn took_ms(&self, now: u64) -> Option<u64> {
+        self.timing.started_ms.filter(|_| self.state == JobState::Done).map(|started| now.saturating_sub(started))
+    }
+
     /// A short, plain status line for the panel.
     pub fn status(&self) -> String {
         match &self.state {
@@ -202,11 +259,15 @@ impl JobView {
             JobState::Running { .. } if self.cancel_refused => "Cancel refused; still running (may be billed)".into(),
             JobState::Running { .. } if self.cancel_requested => "Cancelling…".into(),
             JobState::Running { reconnecting: true, .. } => "Connection lost, retrying".into(),
+            // A local job says what it is doing or waiting for in its own words, how far it is
+            // included.
+            JobState::Running { message: Some(message), .. } if self.provider.is_none() => message.clone(),
+            JobState::Running { waiting: true, position: Some(0), .. } => "Next in the provider's queue".into(),
             JobState::Running { waiting: true, position: Some(position), .. } => format!("Waiting at the provider (#{position})"),
             JobState::Running { waiting: true, .. } => "Waiting at the provider".into(),
             JobState::Running { fraction: Some(fraction), .. } => format!("Generating {}%", percent(*fraction)),
-            JobState::Running { message: Some(message), .. } => message.clone(),
-            JobState::Running { .. } => "Generating".into(),
+            JobState::Running { message: Some(message), .. } => self.time_note().map_or_else(|| message.clone(), |time| format!("{message} ({time})")),
+            JobState::Running { .. } => self.time_note().map_or_else(|| "Generating".into(), |time| format!("Generating {time}")),
             JobState::Retrying { .. } if self.cancel_requested => "Cancelling…".into(),
             JobState::Retrying { next_attempt, .. } => format!("Retrying (attempt {next_attempt})"),
             JobState::Done if self.cancel_refused => "Finished; the provider refused to cancel".into(),
@@ -226,18 +287,21 @@ impl JobView {
     /// provider and then ended for a reason that doesn't prove the provider refused it (a
     /// timeout, a lost connection, a provider-side failure, an unreadable reply, a cancel after
     /// it was sent). Running its row again sends new keys, so a bulk "retry failed" leaves such a
-    /// row for the person to decide (#163). A refusal (blocked content, unsupported input, busy,
-    /// rate limited, budget, API key) was not run, so it isn't.
+    /// row for the person to decide (#163). A create refused outright (blocked content,
+    /// unsupported input, busy, rate limited, budget, API key) was not run, so it isn't. The same
+    /// causes prove nothing about a job the provider took: a safety filter may withhold a result
+    /// that was made and billed, and a refused status check says nothing about the job.
     pub fn may_have_been_charged(&self) -> bool {
         match &self.state {
-            JobState::Failed { cause, .. } => self.sent && (self.unrefused_attempt || !refusal(*cause)),
+            JobState::Failed { cause, .. } => self.sent && (self.unrefused_attempt || self.reported_sent || !refusal(*cause)),
             JobState::Cancelled => self.sent,
             _ => false,
         }
     }
 }
 
-/// A cause that means the provider refused the job before running it, so it wasn't charged.
+/// A cause that, as the answer to a create, means the provider refused the job before running it,
+/// so it wasn't charged. It says nothing about a job the provider already took.
 fn refusal(cause: Option<Cause>) -> bool {
     matches!(cause, Some(Cause::BlockedContent | Cause::UnsupportedInput | Cause::Busy | Cause::RateLimited | Cause::Budget | Cause::Auth))
 }
@@ -330,11 +394,18 @@ pub(crate) struct Report {
     note: Option<String>,
     /// The latest preview since the last pump, and the attempt it came from.
     preview: Option<(u32, Preview)>,
+    /// What a local job said about why it is failing.
+    detail: Option<String>,
 }
 
 enum Latest {
     Waiting(Option<u32>),
-    Running { fraction: Option<f32>, message: Option<String> },
+    /// A local job waits for other work here.
+    WaitingHere(String),
+    Running {
+        fraction: Option<f32>,
+        message: Option<String>,
+    },
 }
 
 impl Reports {
@@ -348,11 +419,26 @@ impl Reports {
         }
     }
 
+    /// Notes what local job `job` says about itself. It says nothing about being sent: a local
+    /// job costs nothing.
+    pub(crate) fn note_local(&mut self, job: JobId, said: nodecraft_exec::run::Report) {
+        use nodecraft_exec::run::Report as Said;
+        let report = self.0.entry(job).or_default();
+        match said {
+            Said::Progress { fraction, message } => {
+                let fraction = fraction.filter(|f| f.is_finite()).map(|f| f.clamp(0.0, 1.0));
+                report.latest = Some(Latest::Running { fraction, message: Some(bounded(&message)) });
+            }
+            Said::Waiting(message) => report.latest = Some(Latest::WaitingHere(bounded(&message))),
+            Said::Detail(detail) => report.detail = Some(bounded_detail(&detail)),
+        }
+    }
+
     /// Notes `update` from `attempt` of `job` (1 for the first).
     pub(crate) fn note(&mut self, job: JobId, attempt: u32, update: &RunUpdate) {
         let report = self.0.entry(job).or_default();
         match update {
-            RunUpdate::Submitted(_) => report.sent = true,
+            RunUpdate::Submitted(_) | RunUpdate::Withheld => report.sent = true,
             RunUpdate::Progress(JobProgress::Queued { position }) => {
                 report.sent = true;
                 report.latest = Some(Latest::Waiting(*position));
@@ -409,6 +495,9 @@ impl RunJobs {
                 self.notes.push((view.canvas, view.node, note.clone()));
                 view.note = Some(note);
             }
+            if let Some(detail) = report.detail.take() {
+                view.detail = Some(detail);
+            }
             if !report.text.is_empty() {
                 let text = std::mem::take(&mut report.text);
                 // The scheduler's retry events may come in the same pump as the new attempt's
@@ -444,6 +533,11 @@ impl RunJobs {
                     *waiting = true;
                     *position = *at;
                     *message = None;
+                }
+                Some(Latest::WaitingHere(what_for)) => {
+                    *waiting = true;
+                    *position = None;
+                    *message = Some(what_for.clone());
                 }
                 Some(Latest::Running { fraction: reported, message: said }) => {
                     *waiting = false;
@@ -525,6 +619,9 @@ impl RunJobs {
         if view.state != JobState::Done {
             view.made = None;
         }
+        if !matches!(view.state, JobState::Failed { .. }) {
+            view.detail = None;
+        }
         self.ended.push(view);
     }
 }
@@ -551,6 +648,11 @@ fn append(text: &mut String, piece: &str) {
         end = end.saturating_sub(1);
     }
     text.push_str(piece.get(..end).unwrap_or_default());
+}
+
+/// The first few lines of `text`, each cut to [`MAX_TEXT`] characters.
+fn bounded_detail(text: &str) -> String {
+    text.lines().take(MAX_DETAIL_LINES).map(bounded).collect::<Vec<_>>().join("\n")
 }
 
 /// `text` cut to [`MAX_TEXT`] characters.
@@ -587,7 +689,47 @@ mod tests {
             picture: None,
             made: None,
             note: None,
+            detail: None,
+            timing: Timing::default(),
         }
+    }
+
+    #[test]
+    fn a_job_without_progress_shows_its_time_against_the_usual() {
+        let running = |waiting, fraction| JobState::Running { attempt: 1, waiting, position: None, fraction, message: None, reconnecting: false };
+        let mut v = view(running(false, None));
+        v.timing.typical_ms = Some(118_000);
+        v.tick(1_000);
+        assert_eq!(v.status(), "Generating", "a clock helps only once it takes a while");
+        v.tick(101_000);
+        assert_eq!(v.status(), "Generating 1:40, usually about 2 min");
+        v.tick(301_000);
+        assert_eq!(v.status(), "Generating 5:00, longer than the usual 2 min");
+        v.timing.typical_ms = None;
+        assert_eq!(v.status(), "Generating 5:00");
+        v.state = running(false, Some(0.4));
+        assert_eq!(v.status(), "Generating 40%", "the provider's own progress says more");
+        let message = Some("Veo is generating the video".to_owned());
+        v.state = JobState::Running { attempt: 1, waiting: false, position: None, fraction: None, message, reconnecting: false };
+        assert_eq!(v.status(), "Veo is generating the video (5:00)");
+        // Time in the provider's queue isn't time spent working.
+        v.state = running(true, None);
+        v.tick(400_000);
+        v.state = running(false, None);
+        v.tick(500_000);
+        v.tick(510_000);
+        assert_eq!(v.status(), "Generating 0:10");
+        assert_eq!(v.took_ms(512_000), None, "only a finished job counts");
+        v.state = JobState::Done;
+        assert_eq!(v.took_ms(512_000), Some(12_000));
+    }
+
+    #[test]
+    fn the_place_in_the_providers_queue_is_shown() {
+        let waiting = |position| view(JobState::Running { attempt: 1, waiting: true, position, fraction: None, message: None, reconnecting: false }).status();
+        assert_eq!(waiting(Some(3)), "Waiting at the provider (#3)");
+        assert_eq!(waiting(Some(0)), "Next in the provider's queue");
+        assert_eq!(waiting(None), "Waiting at the provider");
     }
 
     #[test]
@@ -617,12 +759,20 @@ mod tests {
             v.sent = sent;
             v.may_have_been_charged()
         };
-        for cause in [Some(Cause::Timeout), Some(Cause::Network), Some(Cause::Server), Some(Cause::Malformed), Some(Cause::JobFailed), None] {
+        for cause in
+            [Some(Cause::Timeout), Some(Cause::Network), Some(Cause::Server), Some(Cause::Malformed), Some(Cause::TooLarge), Some(Cause::JobFailed), None]
+        {
             assert!(failed(cause, true), "{cause:?}");
             assert!(!failed(cause, false), "never sent: {cause:?}");
         }
         for cause in [Cause::BlockedContent, Cause::UnsupportedInput, Cause::Busy, Cause::RateLimited, Cause::Budget, Cause::Auth] {
             assert!(!failed(Some(cause), true), "a refusal: {cause:?}");
+        }
+        // Once the provider took the job, the same causes don't say it wasn't run.
+        for cause in Cause::ALL {
+            let mut taken = view(JobState::Failed { reason: "x".into(), cause: Some(cause) });
+            (taken.sent, taken.reported_sent) = (true, true);
+            assert!(taken.may_have_been_charged(), "taken, then: {cause:?}");
         }
         let mut cancelled = view(JobState::Cancelled);
         assert!(!cancelled.may_have_been_charged());
@@ -667,6 +817,79 @@ mod tests {
         assert_eq!(message.as_ref().unwrap().chars().count(), MAX_TEXT + 1);
         assert_eq!(jobs.live[&JobId(2)].status(), "Generating 100%");
         assert!(jobs.live[&JobId(1)].sent);
+    }
+
+    #[test]
+    fn a_local_job_says_how_it_is_doing_and_why_it_failed_and_is_never_billed() {
+        use nodecraft_exec::run::Report as Said;
+        let local = || {
+            let mut v = view(JobState::Running { attempt: 1, waiting: false, position: None, fraction: None, message: None, reconnecting: false });
+            (v.provider, v.model) = (None, None);
+            v
+        };
+        let mut jobs = RunJobs::default();
+        jobs.live.insert(JobId(1), local());
+        jobs.live.insert(JobId(2), local());
+        let mut reports = Reports::default();
+        reports.note_local(JobId(1), Said::Progress { fraction: Some(0.4), message: "Rendering 40%, about 2 min left".into() });
+        reports.note_local(JobId(2), Said::Progress { fraction: Some(f32::NAN), message: "é".repeat(10_000) });
+        jobs.absorb_reports(&mut reports);
+        let first = &jobs.live[&JobId(1)];
+        assert_eq!(first.status(), "Rendering 40%, about 2 min left");
+        assert!(matches!(first.state, JobState::Running { fraction: Some(f), .. } if (f - 0.4).abs() < 1e-6));
+        assert!(jobs.live[&JobId(2)].status().chars().count() <= MAX_TEXT + 1);
+        reports.note_local(JobId(1), Said::Detail("moov atom not found\nb\nc\nd\ne".into()));
+        reports.note_local(JobId(2), Said::Detail("said on the way".into()));
+        jobs.absorb_reports(&mut reports);
+        jobs.end(JobId(1), JobState::Failed { reason: "a connected video can't be read".into(), cause: None });
+        jobs.end(JobId(2), JobState::Done);
+        assert_eq!(jobs.ended[0].detail.as_deref(), Some("moov atom not found\nb\nc\nd"));
+        assert_eq!(jobs.ended[1].detail, None, "a finished job has nothing to explain");
+        assert!(jobs.ended.iter().all(|v| !v.sent && !v.reported_sent && !v.may_have_been_charged()));
+    }
+
+    #[test]
+    fn what_a_partial_result_left_behind_stays_on_the_finished_job_beside_its_time() {
+        let mut jobs = RunJobs::default();
+        jobs.live.insert(JobId(1), view(JobState::Queued));
+        jobs.started(JobId(1), 1);
+        jobs.live.get_mut(&JobId(1)).unwrap().tick(1_000);
+        let mut reports = Reports::default();
+        reports.note(JobId(1), 1, &RunUpdate::Note("1 file was too large to fetch: long.mp4".into()));
+        jobs.absorb_reports(&mut reports);
+        jobs.absorb_reports(&mut reports);
+        jobs.end(JobId(1), JobState::Done);
+        let done = &jobs.ended[0];
+        assert_eq!(done.note.as_deref(), Some("1 file was too large to fetch: long.mp4"));
+        assert_eq!((done.detail.as_deref(), done.took_ms(61_000)), (None, Some(60_000)), "it counts towards the usual time");
+        assert_eq!(jobs.notes, [(done.canvas, done.node, "1 file was too large to fetch: long.mp4".to_owned())], "told once");
+    }
+
+    #[test]
+    fn a_render_waiting_for_another_is_not_at_a_provider_and_its_clock_stands_still() {
+        use nodecraft_exec::run::Report as Said;
+        let mut v = view(JobState::Running { attempt: 1, waiting: false, position: None, fraction: None, message: None, reconnecting: false });
+        (v.provider, v.model) = (None, None);
+        let mut jobs = RunJobs::default();
+        jobs.live.insert(JobId(1), v);
+        let mut reports = Reports::default();
+        let mut at = |now, said| {
+            reports.note_local(JobId(1), said);
+            jobs.absorb_reports(&mut reports);
+            let view = jobs.live.get_mut(&JobId(1)).unwrap();
+            view.tick(now);
+            (view.status(), view.timing.elapsed_ms)
+        };
+        let part = |n: u32| Said::Progress { fraction: Some(0.5), message: format!("Part {n}") };
+        let wait = || Said::Waiting("Waiting for another video to finish rendering".into());
+        let waiting = "Waiting for another video to finish rendering".to_owned();
+        assert_eq!(at(1_000, wait()), (waiting.clone(), None), "it hasn't begun");
+        assert_eq!(at(90_000, part(1)), ("Part 1".into(), Some(0)));
+        assert_eq!(at(100_000, part(1)), ("Part 1".into(), Some(10_000)));
+        // The next part has to wait for its turn again.
+        assert_eq!(at(101_000, wait()), (waiting.clone(), Some(10_000)));
+        assert_eq!(at(500_000, wait()), (waiting, Some(10_000)));
+        assert_eq!(at(505_000, part(2)), ("Part 2".into(), Some(15_000)), "what it worked before still counts");
     }
 
     #[test]

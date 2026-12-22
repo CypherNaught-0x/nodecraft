@@ -118,3 +118,37 @@ fn storage_prepared_on_another_thread_is_attached_without_writing_and_only_over_
     assert!(!changed.file_status().available);
     assert!(NativeStorage::new(other).is_ok(), "the refused storage let its lock go");
 }
+
+/// While the host asks what to do with recovered work, no surface may change the document its
+/// answer could replace, start a run on it, or save or open anything; reads still answer.
+#[test]
+fn a_recovery_question_refuses_everything_but_reads_until_it_is_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = NativeStorage::new(dir.path().join("recovery")).unwrap();
+    let mut session = Session::new(project()).unwrap();
+    session.attach_storage(Box::new(storage)).unwrap();
+    let file = dir.path().join("a.ncraft");
+    let before = (session.document().clone(), session.revision(), session.status_revision());
+    session.hold_for_recovery(true);
+    assert!(session.status_revision() > before.2, "surfaces that watch the status look again");
+    let edit = json!({"canvas": C, "node": Node::new(NodeId::from_bytes([5; 16]), "source.text")});
+    let save = json!({"location": file.to_str().unwrap()});
+    for (id, params) in [("node.add", &edit), ("file.save_as", &save), ("file.open", &json!({"location": "x", "discard_dirty": true}))] {
+        for error in [
+            session.dispatch(id, params).unwrap_err(),
+            session.dispatch_without_waiting(id, params).unwrap_err(),
+            session.enabled(id, params).unwrap_err(),
+            session.impact(id, params).unwrap_err(),
+        ] {
+            assert_eq!(error.kind, ErrorKind::Busy, "{id}: {error}");
+            assert!(error.message.contains("answer that question"), "{id}: {error}");
+        }
+    }
+    assert!(session.settle_without_waiting().is_err(), "host commands that edit are refused too");
+    assert!(session.import_asset(b"bytes").is_err());
+    session.dispatch("file.status", &json!({})).unwrap();
+    assert_eq!((session.document(), session.revision()), (&before.0, before.1));
+    assert!(!file.exists());
+    session.hold_for_recovery(false);
+    session.dispatch("node.add", &edit).unwrap();
+}

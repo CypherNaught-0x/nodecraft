@@ -90,6 +90,7 @@ pub mod plugin_text;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod plugin_try;
 pub mod private_cmds;
+pub mod project_storage;
 pub mod provider_quotes;
 pub mod resolve_cmds;
 pub mod results_export;
@@ -110,6 +111,7 @@ pub mod run_cmds;
 pub mod run_host;
 pub mod run_jobs;
 pub mod run_journal;
+pub mod run_times;
 pub mod save_runner;
 pub mod secrets;
 pub mod session;

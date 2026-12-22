@@ -65,11 +65,13 @@ pub struct MockModel {
     pub billable_units: Option<BillableUnits>,
     pub execution_ms: Option<u64>,
     pub fail: Option<MockFailure>,
+    /// Never says how far a running job is, as many providers don't.
+    pub silent: bool,
 }
 
 impl MockModel {
     pub fn new(output: MockOutput) -> Self {
-        Self { output, polls: 0, cost: None, tokens: None, billable_units: None, execution_ms: None, fail: None }
+        Self { output, polls: 0, cost: None, tokens: None, billable_units: None, execution_ms: None, fail: None, silent: false }
     }
 }
 
@@ -413,7 +415,7 @@ impl Provider for MockProvider {
             *left = left.saturating_sub(1);
             if *left > 0 {
                 let fraction = 1.0 - (*left as f32 / model.polls.max(1) as f32);
-                return Ok(JobProgress::Running { fraction: Some(fraction), message: None, partial: None });
+                return Ok(JobProgress::Running { fraction: (!model.silent).then_some(fraction), message: None, partial: None });
             }
             let done = result(&model, job);
             if let Some(progress) = s.scripted.get_mut(&key) {

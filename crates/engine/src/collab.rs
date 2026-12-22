@@ -32,16 +32,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use nodecraft_format::asset_source::{StreamMetrics, TransferCancel};
 use nodecraft_format::{AssetStore, SealedAsset};
 use nodecraft_graph::{CanvasKind, Change, Changeset, Node, Project, diff};
-use nodecraft_sync::{CommentChange, Frame, LinkKey, Materialized, Mirror, PROTOCOL, Person, Presence, Role, RoomId};
+use nodecraft_sync::{AccessToken, CommentChange, Frame, LinkKey, Materialized, Mirror, PROTOCOL, Person, Presence, Role, RoomId};
 use nodecraft_types::{Blake3, CanvasId, Error, ErrorKind, ProjectId};
 
 use crate::access::Access;
 use crate::session::Session;
 
+mod asks;
 mod join;
 mod links;
 mod parts;
 
+use asks::Asks;
 pub use join::{JoinLink, Key, MAX_RELAY_BYTES, relay_address};
 pub use links::{LINKS_SERVICE, Links};
 use parts::Incoming;
@@ -67,6 +69,9 @@ const MAX_PEOPLE: usize = 64;
 /// The most of a relay's reason shown to the person.
 const MAX_REASON_BYTES: usize = 200;
 
+/// The largest refusal looked at; a relay's are a short line.
+const MAX_REFUSAL_BYTES: usize = 4096;
+
 /// How this session comes into the room.
 enum Entry {
     Room(RoomId),
@@ -76,6 +81,9 @@ enum Entry {
 pub struct Collab {
     mirror: Mirror,
     entry: Entry,
+    /// For whoever shares the project: what the relay may ask of who opens a room on it, or that
+    /// they have none. `None` for whoever joins.
+    token: Option<AccessToken>,
     /// What this session may do in the room: the owner's from the start, a link's once the
     /// relay has said what it is.
     role: Option<Role>,
@@ -87,6 +95,8 @@ pub struct Collab {
     unsettled: bool,
     /// Assets asked of the others, and those that arrived before the edit that needs them.
     asked: BTreeSet<Blake3>,
+    /// Those still to be asked for, a few at a time.
+    asks: Asks,
     arrived: BTreeMap<Blake3, Arrival>,
     /// Assets coming in parts, kept across connections so a new one asks only for the rest.
     incoming: BTreeMap<Blake3, Incoming>,
@@ -273,7 +283,9 @@ impl Collab {
     /// sharing away from the session (#714) shares a copy.
     pub fn share_project(project: &Project, revision: u64, room: RoomId) -> Result<Self, Error> {
         let (mirror, _) = Mirror::share(&*shared(project)?)?;
-        Ok(Self::with(mirror, Entry::Room(room), Some(revision)))
+        let mut collab = Self::with(mirror, Entry::Room(room), Some(revision));
+        collab.token = Some(AccessToken::none());
+        Ok(collab)
     }
 
     /// Joins `room` as its owner. Once [`Self::project_id`] knows the project, the host opens
@@ -292,11 +304,13 @@ impl Collab {
         Self {
             mirror,
             entry,
+            token: None,
             role,
             name: None,
             published,
             unsettled: false,
             asked: BTreeSet::new(),
+            asks: Asks::default(),
             arrived: BTreeMap::new(),
             incoming: BTreeMap::new(),
             spool: Box::new(MemorySpool::default()),
@@ -332,6 +346,14 @@ impl Collab {
             self.spool.discard(hash);
         }
         self.spool = spool;
+        self
+    }
+
+    /// Opens the room with `token`, for a relay that asks for one. Only for whoever shares.
+    pub fn with_access(mut self, token: AccessToken) -> Self {
+        if self.token.is_some() {
+            self.token = Some(token);
+        }
         self
     }
 
@@ -428,20 +450,24 @@ impl Collab {
     /// How many assets this session waits for before it can take in what the others did.
     pub fn waiting_for_assets(&self) -> usize {
         let sealing = self.arrived.values().filter(|arrival| matches!(arrival, Arrival::Range(_))).count();
-        self.asked.len().saturating_add(self.put_off.len()).saturating_add(sealing)
+        self.asked.len().saturating_add(self.asks.waiting()).saturating_add(self.put_off.len()).saturating_add(sealing)
     }
 
-    /// Whether assets the spool couldn't keep, or asks the storage was too busy to answer,
-    /// wait for [`Self::retry_put_off`].
+    /// Whether assets the spool couldn't keep, asks the storage was too busy to answer, or
+    /// assets not asked for yet wait for [`Self::retry_put_off`].
     pub fn puts_off(&self) -> bool {
-        !self.put_off.is_empty() || !self.busy_asks.is_empty()
+        !self.put_off.is_empty() || !self.busy_asks.is_empty() || self.asks.waiting() > 0
     }
 
     /// Asks again, at the next plan, for the assets the spool had no file for, and for those it
     /// had no room for once it has, and answers again the asks the storage was too busy for;
-    /// the host calls it after a while. Whether it asks or answers any.
+    /// when nothing asked for has come for some time, asks the relay whether anything is on its
+    /// way, and for more if not. The host calls it every
+    /// couple of seconds while [`Self::puts_off`]. Whether it asks or answers any.
     pub fn retry_put_off(&mut self) -> bool {
-        let answers = !self.busy_asks.is_empty();
+        let more = self.asks.quiet();
+        self.unsettled |= more;
+        let answers = !self.busy_asks.is_empty() || more;
         for (hash, stretch) in std::mem::take(&mut self.busy_asks) {
             self.want(hash, stretch);
         }
@@ -523,6 +549,7 @@ impl Collab {
     /// until the relay says again.
     pub fn hello(&mut self) -> Frame {
         self.asked.clear();
+        self.asks = Asks::default();
         // The relay knows only this connection's reports.
         self.reported.clear();
         self.unsettled = true;
@@ -531,7 +558,7 @@ impl Collab {
         let hello = match &self.entry {
             Entry::Room(room) => {
                 self.outbox = self.links.again();
-                Frame::Hello { protocol: PROTOCOL, room: room.clone() }
+                Frame::Hello { protocol: PROTOCOL, room: room.clone(), token: self.token.clone() }
             }
             Entry::Link(link) => {
                 // The link's terms may have changed while away.
@@ -640,11 +667,30 @@ impl Collab {
     /// Takes one frame from the relay. An error ends the sharing: the host closes the
     /// connection and tells the person why.
     pub fn receive(&mut self, frame: Frame) -> Result<Vec<Frame>, Error> {
+        // The relay sends nobody else's document as this frame: it answers this session's ask.
+        let answer = matches!(frame, Frame::Step2(_));
+        let mut out = self.take_in(frame)?;
+        if answer {
+            self.asks.document_came();
+        }
+        // What came may have made room for the next asset to be asked for.
+        out.extend(self.ask_more()?);
+        Ok(out)
+    }
+
+    /// Part of a frame came that isn't here whole yet: a large asset over a slow connection isn't
+    /// taken for one nobody has. For a host that sees frames come in; one that doesn't (the
+    /// browser) needn't say.
+    pub fn arriving(&mut self) {
+        self.asks.arriving();
+    }
+
+    fn take_in(&mut self, frame: Frame) -> Result<Vec<Frame>, Error> {
         match frame {
             // The relay asks what this peer has when it joins: answer, and ask back. Only an
             // editor's document is asked for.
             Frame::Step1(state_vector) if self.role.is_some_and(Role::edits) => {
-                Ok(vec![Frame::Step2(self.mirror.update_for(&state_vector)?), Frame::Step1(self.mirror.state_vector()?)])
+                Ok(vec![Frame::Step2(self.mirror.update_for(&state_vector)?), self.ask_for_document()?])
             }
             Frame::Step2(update) | Frame::Update(update) if self.role.is_some() => {
                 self.mirror.receive(&update)?;
@@ -654,9 +700,12 @@ impl Collab {
             }
             Frame::AssetPut { hash, bytes } => {
                 let hash = Blake3::from_bytes(hash);
-                let held: u64 = self.arrived.values().filter(|arrival| matches!(arrival, Arrival::Bytes(_))).map(Arrival::byte_len).sum();
-                if self.asked.remove(&hash) && held.saturating_add(bytes.len() as u64) <= MAX_ARRIVED_BYTES as u64 {
-                    self.arrived.insert(hash, Arrival::Bytes(bytes));
+                if self.landed(&hash) {
+                    self.asks.heard(Some(bytes.len()));
+                    // One there is no room for is asked for again at the next plan.
+                    if self.held().saturating_add(bytes.len() as u64) <= MAX_ARRIVED_BYTES as u64 {
+                        self.arrived.insert(hash, Arrival::Bytes(bytes));
+                    }
                     self.unsettled = true;
                 }
                 Ok(Vec::new())
@@ -695,7 +744,7 @@ impl Collab {
                 self.name = name;
                 self.unsettled = true;
                 // Nobody asks a viewer or commenter for its document: it asks for the project.
-                if role.edits() { Ok(Vec::new()) } else { Ok(vec![Frame::Step1(self.mirror.state_vector()?)]) }
+                if role.edits() { Ok(Vec::new()) } else { Ok(vec![self.ask_for_document()?]) }
             }
             Frame::CommentDone { seq, refused } if self.role == Some(Role::Comment) => {
                 self.pending.retain(|(sent, _)| *sent > seq);
@@ -716,6 +765,8 @@ impl Collab {
                 Ok(Vec::new())
             }
             Frame::Refused(reason) => Err(Error::new(ErrorKind::Conflict, format!("the relay ended the shared session: {}", shown(&reason)))),
+            // A host that comes back by itself takes this up before it gets here.
+            Frame::RefusedForNow(reason) => Err(Error::new(ErrorKind::Busy, format!("the relay can't take this session now: {}", shown(&reason)))),
             Frame::Step1(_)
             | Frame::Step2(_)
             | Frame::Update(_)
@@ -750,6 +801,50 @@ impl Collab {
         frames
     }
 
+    /// The bytes of the assets that came whole and wait for the edit that needs them.
+    fn held(&self) -> u64 {
+        self.arrived.values().filter(|arrival| matches!(arrival, Arrival::Bytes(_))).map(Arrival::byte_len).sum()
+    }
+
+    /// Asks for the next assets that wait their turn, as many as may be on their way at once:
+    /// for the rest of one that was coming on an earlier connection, else for all of it. None
+    /// while those that came wait to be taken in, so none need be dropped. When nothing has come
+    /// for a while, asks the relay whether anything is on its way ([`Asks`]).
+    fn ask_more(&mut self) -> Result<Vec<Frame>, Error> {
+        if self.asks.waiting() == 0 || self.held() >= MAX_ARRIVED_BYTES as u64 / 2 {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        if self.asks.doubts() {
+            out.push(self.ask_for_document()?);
+        }
+        let mut whole = Vec::new();
+        while let Some(hash) = self.asks.next(|hash| self.incoming.contains_key(hash)) {
+            self.asked.insert(hash);
+            match self.incoming.get_mut(&hash) {
+                Some(incoming) => out.push(incoming.resume(&hash)),
+                None => whole.push(*hash.as_bytes()),
+            }
+        }
+        if !whole.is_empty() {
+            out.push(Frame::AssetGet(whole));
+        }
+        Ok(out)
+    }
+
+    /// Asks the relay for what this session lacks of the document.
+    fn ask_for_document(&mut self) -> Result<Frame, Error> {
+        let ask = Frame::Step1(self.mirror.state_vector()?);
+        self.asks.asked_document();
+        Ok(ask)
+    }
+
+    /// `hash` is no longer on its way. Whether it was asked for.
+    fn landed(&mut self, hash: &Blake3) -> bool {
+        self.asks.landed(hash);
+        self.asked.remove(hash)
+    }
+
     /// Notes an ask for `stretch` of an asset, answered at the next publish.
     fn want(&mut self, hash: Blake3, stretch: Stretch) {
         if self.wanted.len() < MAX_WANTED {
@@ -776,7 +871,7 @@ impl Collab {
             }
             // Over budget, it waits for the others to be taken and is asked for again.
             if spooled.saturating_add(total) > self.spool.budget() {
-                self.asked.remove(&hash);
+                self.landed(&hash);
                 self.put_off.insert(hash);
                 self.room_for.insert(hash, total);
                 return Ok(Vec::new());
@@ -797,12 +892,13 @@ impl Collab {
             return Ok(Vec::new());
         }
         incoming.take(bytes);
+        self.asks.heard(None);
         if !incoming.whole() {
             return Ok(incoming.more(&hash).into_iter().collect());
         }
         let checks = incoming.checks(&hash);
         self.incoming.remove(&hash);
-        self.asked.remove(&hash);
+        self.landed(&hash);
         match checks.then(|| self.spool.finish(&hash)) {
             Some(Ok(range)) => {
                 self.arrived.insert(hash, Arrival::Range(range));
@@ -832,6 +928,7 @@ impl Collab {
             self.spool.discard(&hash);
         }
         self.asked.insert(hash);
+        self.asks.again(hash);
         vec![Frame::AssetBad(*hash.as_bytes())]
     }
 
@@ -848,7 +945,7 @@ impl Collab {
         if self.incoming.remove(&hash).is_some() {
             self.spool.discard(&hash);
         }
-        self.asked.remove(&hash);
+        self.landed(&hash);
         self.put_off.insert(hash);
     }
 
@@ -857,7 +954,7 @@ impl Collab {
         if self.incoming.remove(&hash).is_some() {
             self.spool.discard(&hash);
         }
-        self.asked.remove(&hash);
+        self.landed(&hash);
         self.unusable.insert(hash);
     }
 
@@ -976,23 +1073,17 @@ impl Collab {
         for hash in unneeded {
             self.incoming.remove(&hash);
             self.spool.discard(&hash);
-            self.asked.remove(&hash);
+            self.landed(&hash);
         }
-        // Ask once for each asset still missing, or for the rest of one that was coming on an
-        // earlier connection; the cards that use one wait for it, and the rest goes in now.
-        let mut ask = Vec::new();
-        for hash in missing.iter().filter(|hash| !self.unusable.contains(hash) && !self.put_off.contains(hash) && !self.arrived.contains_key(hash)) {
-            if !self.asked.insert(*hash) {
-                continue;
-            }
-            match self.incoming.get_mut(hash) {
-                Some(incoming) => out.push(Out::Frame(incoming.resume(hash))),
-                None => ask.push(*hash.as_bytes()),
-            }
-        }
-        if !ask.is_empty() {
-            out.push(Out::Frame(Frame::AssetGet(ask)));
-        }
+        // Ask once for each asset still missing, a few at a time; the cards that use one wait
+        // for it, and the rest goes in now.
+        let ask = missing
+            .iter()
+            .filter(|hash| !self.unusable.contains(hash) && !self.put_off.contains(hash) && !self.arrived.contains_key(hash) && !self.asked.contains(hash))
+            .copied()
+            .collect();
+        self.asks.queue(ask, &missing);
+        out.extend(self.ask_more()?.into_iter().map(Out::Frame));
         let project = if missing.is_empty() { project } else { waiting_without(view.document, project, &missing)? };
         // Only a joiner that never took anything starts from the empty placeholder.
         let start = self.published.is_none() && *view.document == joining(view.document.id())?;
@@ -1057,6 +1148,20 @@ fn overlaid(project: Project, change: &CommentChange) -> Project {
     };
     let mut next = project.clone();
     if Changeset::new(vec![set]).apply(&mut next).is_ok() { next } else { project }
+}
+
+/// Why the relay can't go on with a connection for now, if `frame` (as it came) says so: the host
+/// drops the connection, keeps the [`Collab`] and connects again after a while, as when a
+/// connection is lost.
+pub fn refused_for_now(frame: &[u8]) -> Option<String> {
+    // Only a refusal is this small and says so; an asset needn't be read to tell.
+    if frame.len() > MAX_REFUSAL_BYTES {
+        return None;
+    }
+    match Frame::decode(frame) {
+        Ok(Frame::RefusedForNow(reason)) => Some(shown(&reason)),
+        _ => None,
+    }
 }
 
 /// A relay's reason, as the person may read it: one line, not too long.

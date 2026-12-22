@@ -37,12 +37,9 @@ pub(super) fn refused(r: &HttpResponse) -> bool {
     }
 }
 
-/// ElevenLabs's own words, cleaned and shortened, unless they echo the key.
+/// ElevenLabs's own words, safe to show.
 fn said(text: &str, key: &Secret) -> String {
-    if text.contains(key.expose()) {
-        return "(message withheld)".into();
-    }
-    text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(300).collect::<String>().trim().to_owned()
+    crate::reason::said(text, |text| crate::reason::repeats(text, key.expose()))
 }
 fn kind(status: &str, http: u16) -> ErrorKind {
     match status {
@@ -81,7 +78,11 @@ fn failure(r: &HttpResponse, key: &Secret) -> ProviderError {
 /// The MP3 the request made, with the characters it billed when that's how it's priced.
 pub(super) fn parse(r: HttpResponse, l: Limits, key: &Secret, characters: Option<u64>) -> Result<Completed, ProviderError> {
     if !r.is_success() {
-        return Err(failure(&r, key));
+        let mut error = failure(&r, key);
+        if !refused(&r) {
+            error.message.push_str("; it may have been billed");
+        }
+        return Err(error);
     }
     if r.body.len() > l.output_bytes {
         return Err(malformed("ElevenLabs audio exceeds the size limit"));

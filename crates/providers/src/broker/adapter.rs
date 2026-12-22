@@ -8,8 +8,8 @@
 //! automatically: a template's idempotency header is the publisher's claim, which the host can't
 //! check, so the job ends with a possible charge recorded and the person decides.
 //!
-//! The template's `limits.concurrency` bounds what it is sent at once twice: the most of one
-//! run's jobs it holds ([`Provider::max_jobs_at_once`], the scheduler lane's cap), and the most
+//! The template's `limits.concurrency` bounds what it is sent at once twice: the most jobs it
+//! holds over every run ([`Provider::max_jobs_at_once`], the scheduler lane's cap), and the most
 //! requests in flight to it from every run and restored job together ([`RequestGate`]).
 
 use std::sync::Arc;
@@ -37,6 +37,11 @@ pub const MAX_PACKAGE_BYTES: usize = 2 * MAX_JOB_BYTES;
 const DOWNLOAD_TIMEOUT_MS: u64 = 300_000;
 const REDACTED: &str = "[redacted]";
 
+/// `error` for a status check or cancel: whatever it was told, the service already took the job.
+fn still_billed(mut error: ProviderError) -> ProviderError {
+    error.message.push_str("; the job may still run and be billed");
+    error
+}
 fn unsupported(message: impl Into<String>) -> ProviderError {
     ProviderError::new(ErrorKind::UnsupportedInput, message)
 }
@@ -256,9 +261,9 @@ impl Broker {
         if self.leaks(&handle.remote_id) {
             return Err(malformed("the job's id carries the credential"));
         }
-        let reply = self.api(plan_poll(&self.template, handle)?).await?;
+        let reply = self.api(plan_poll(&self.template, handle)?).await.map_err(still_billed)?;
         if !reply.is_success() {
-            return Err(self.status_error(&reply));
+            return Err(still_billed(self.status_error(&reply)));
         }
         match read_poll(&self.template, &reply.body, self.key()).map_err(|e| self.scrub(e))? {
             JobProgress::Done(done) => {
@@ -384,9 +389,9 @@ impl Provider for Broker {
             let Some(request) = plan_cancel(&self.template, handle)? else {
                 return Err(unsupported("this plugin provider can't cancel a job; it runs to the end and is billed"));
             };
-            let reply = self.api(request).await?;
+            let reply = self.api(request).await.map_err(still_billed)?;
             if !reply.is_success() {
-                return Err(self.status_error(&reply));
+                return Err(still_billed(self.status_error(&reply)));
             }
             // A cancel the service accepts is no promise of a refund.
             Ok(())

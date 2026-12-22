@@ -41,37 +41,69 @@ impl AssetStore {
     /// store or any other of its context. It takes as long as an import; run it on a clone.
     /// Another verification in the context meanwhile is told it is busy, as during an import.
     pub fn seal(&self, source: &AssetRange, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<SealedAsset, Error> {
-        if source.byte_len() > MAX_LARGE_ASSET_BYTES {
-            return Err(invalid("asset exceeds 8 GiB limit"));
-        }
-        if !self.context.supports_large_assets() {
-            return Err(Error::new(ErrorKind::Unsupported, "large asset storage is unavailable on this host"));
-        }
+        self.check_sealable(source)?;
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _operation = self.context.operation()?;
             self.context.prune_cache()?;
-            self.pack_if_needed(cancel, metrics, 30)?;
+            self.context.pack_if_needed(cancel, metrics, super::COMPACT_BEFORE_IMPORT, None)?;
             let workspace = self.context.0.workspace.as_ref().ok_or_else(crate::asset_context::unavailable)?;
-            let (count, retained) = self.context.retained_usage()?;
-            if count >= crate::MAX_ASSETS || retained.checked_add(source.byte_len()).is_none_or(|n| n > crate::asset_source::MAX_LARGE_TOTAL_ASSET_BYTES) {
-                return Err(invalid("retained asset budget is full; release unused assets/readers before importing"));
-            }
+            self.context.check_room(source.byte_len())?;
             let sealed = workspace.seal_copy(source, crate::disk_quota::DiskPool::Verified, None, cancel, metrics)?;
-            let digest = sealed.digest();
-            let identity = self.context.claim(digest.hash, digest.bytes)?;
-            // Already held, the asset keeps the copy it has.
-            if self.context.cached(&identity)?.is_none() {
-                let data = super::facts(sealed.range()?, digest.crc32, metrics)?;
-                self.context.cache_verified(&identity, data)?;
-            }
-            Ok(SealedAsset { identity, crc32: digest.crc32, context: self.context.clone() })
+            self.sealed(sealed, metrics)
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = (cancel, metrics);
             Err(Error::new(ErrorKind::Unsupported, "large asset storage is unavailable on this host"))
         }
+    }
+
+    /// [`Self::seal`] beside everything else: edits, saves and imports go on meanwhile, and none
+    /// of them is told the storage is busy, nor is this one. Several at once take turns, and one
+    /// that finds no room for another file packs first or waits for the pack that is running, so
+    /// call it on a thread that may block. `cancel` ends the waiting too. For what arrives by
+    /// itself, such as a model's result.
+    pub fn seal_aside(&self, source: &AssetRange, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<SealedAsset, Error> {
+        self.check_sealable(source)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _turn = super::pack::wait_for(&self.context.0.sealing, cancel)?;
+            cancel.check()?;
+            self.context.prune_cache()?;
+            self.context.compact_for_one_more(cancel, metrics)?;
+            let workspace = self.context.0.workspace.as_ref().ok_or_else(crate::asset_context::unavailable)?;
+            self.context.check_room(source.byte_len())?;
+            let sealed = workspace.seal_copy_aside(source, cancel, metrics)?;
+            self.sealed(sealed, metrics)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (cancel, metrics);
+            Err(Error::new(ErrorKind::Unsupported, "large asset storage is unavailable on this host"))
+        }
+    }
+
+    fn check_sealable(&self, source: &AssetRange) -> Result<(), Error> {
+        if source.byte_len() > MAX_LARGE_ASSET_BYTES {
+            return Err(invalid("asset exceeds 8 GiB limit"));
+        }
+        if !self.context.supports_large_assets() {
+            return Err(Error::new(ErrorKind::Unsupported, "large asset storage is unavailable on this host"));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sealed(&self, sealed: crate::native_assets::SealedBytes, metrics: &StreamMetrics) -> Result<SealedAsset, Error> {
+        let digest = sealed.digest();
+        let identity = self.context.claim(digest.hash, digest.bytes)?;
+        // Already held, the asset keeps the copy it has.
+        if self.context.cached(&identity)?.is_none() {
+            let data = super::facts(sealed.range()?, digest.crc32, metrics)?;
+            self.context.cache_verified(&identity, data)?;
+        }
+        Ok(SealedAsset { identity, crc32: digest.crc32, context: self.context.clone() })
     }
 
     /// Adds an asset [`Self::seal`] made in this store's context; one it holds already stays

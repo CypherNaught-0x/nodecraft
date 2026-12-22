@@ -53,8 +53,13 @@ pub(super) enum Write {
         seq: u64,
         bytes: Vec<u8>,
     },
-    /// The slot's checkpoint is itself unsaved work: recovered, and not saved since.
+    /// The slot's checkpoint is itself unsaved work: recovered and not saved since, or saved and
+    /// not yet written to its file.
     Hold {
+        slot: String,
+    },
+    /// The slot's checkpoint reached its file: only frames after it are unsaved.
+    Release {
         slot: String,
     },
     Remove {
@@ -65,7 +70,7 @@ pub(super) enum Write {
 impl Write {
     fn slot(&self) -> &str {
         match self {
-            Self::Checkpoint { slot, .. } | Self::Frame { slot, .. } | Self::Hold { slot } | Self::Remove { slot } => slot,
+            Self::Checkpoint { slot, .. } | Self::Frame { slot, .. } | Self::Hold { slot } | Self::Release { slot } | Self::Remove { slot } => slot,
         }
     }
 }
@@ -138,6 +143,8 @@ pub(super) struct Journal {
     seq: u64,
     /// The slot's checkpoint is unsaved work (see [`Write::Hold`]).
     held: bool,
+    /// Counts holds, so letting go of an earlier one never lets go of a later one.
+    holds: u64,
     pending: Vec<Write>,
     /// Other slots to remove once this slot is written whole: a removal whose batch failed,
     /// which may be the work this slot now holds.
@@ -157,7 +164,7 @@ fn copy(bytes: &[u8]) -> Result<Vec<u8>, Error> {
 
 impl Journal {
     pub(super) fn new(slot: String) -> Self {
-        Self { slot, kept: Vec::new(), seq: 0, held: false, pending: Vec::new(), deferred: Vec::new(), failed: false, off: false }
+        Self { slot, kept: Vec::new(), seq: 0, held: false, holds: 0, pending: Vec::new(), deferred: Vec::new(), failed: false, off: false }
     }
 
     pub(super) fn checkpoint(&mut self, recovery: &[u8]) -> Result<(), Error> {
@@ -209,11 +216,27 @@ impl Journal {
         }
     }
 
-    /// The checkpoint just made is unsaved work, kept until the next one.
-    fn hold(&mut self) {
+    /// The checkpoint just made is unsaved work, kept until the next one or [`Self::release`]
+    /// with what this returns.
+    pub(super) fn hold(&mut self) -> u64 {
         self.held = true;
+        self.holds = self.holds.saturating_add(1);
         if !self.off {
             self.pending.push(Write::Hold { slot: self.slot.clone() });
+        }
+        self.holds
+    }
+
+    /// The checkpoint held as `hold` is saved after all. Nothing happens if another checkpoint
+    /// has taken its place.
+    pub(super) fn release(&mut self, hold: u64) {
+        if !self.held || self.holds != hold {
+            return;
+        }
+        self.held = false;
+        // After a failure the slot is written again whole, without the hold.
+        if !self.off && !self.failed {
+            self.pending.push(Write::Release { slot: self.slot.clone() });
         }
     }
 
@@ -405,6 +428,15 @@ impl WebRecovery {
     }
 }
 
+/// When the tab that kept `slot` was opened, which its name starts with ([`fresh_slot`]).
+fn opened(slot: &str) -> Option<String> {
+    let millis = u64::from_str_radix(slot.split_once('-')?.0, 16).ok()?;
+    #[cfg(target_arch = "wasm32")]
+    return browser::date(millis);
+    #[cfg(not(target_arch = "wasm32"))]
+    super::when::date(std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(millis))?)
+}
+
 fn quoted(title: &str) -> String {
     let title = title.trim();
     if title.is_empty() {
@@ -427,6 +459,8 @@ impl NodeCraftApp {
                 Poll::Pending => recovery.scan = Some(scan),
                 Poll::Ready(Ok(scanned)) => {
                     if let Some(offer) = &scanned.offer {
+                        // `cargo xtask web-boot` waits for this line.
+                        log::info!("recovery: asking about unsaved work ({} changes)", offer.found.as_ref().map_or(0, |found| found.changes));
                         recovery.reserved.push(offer.slot.clone());
                     }
                     recovery.offer = scanned.offer;
@@ -513,6 +547,8 @@ impl NodeCraftApp {
         {
             recovery.recovered = None;
         }
+        // Nothing else, the canvas agent included, changes the document the answer may replace.
+        self.session.hold_for_recovery(recovery.offer.is_some());
         let t = *self.theme.tokens();
         self.web_recovery_dialog(ctx, &t);
         if owned {
@@ -544,10 +580,16 @@ impl NodeCraftApp {
 
     fn web_recovery_dialog(&mut self, ctx: &egui::Context, t: &Tokens) {
         let Some(offer) = self.web_recovery.as_ref().and_then(|recovery| recovery.offer.as_ref()) else { return };
-        let mut choice = None;
-        egui::Modal::new(egui::Id::new("nodecraft.web_recovery")).show(ctx, |ui| {
-            ui.set_max_width(t.dialog_width);
-            ui.heading("Recover unsaved work?");
+        let id = egui::Id::new("nodecraft.web_recovery");
+        // Enter recovers, which loses nothing; nothing here is Escape's to cancel, and it doesn't
+        // reach the canvas either.
+        let keys = crate::floating::answer_keys(ctx, id, None, crate::floating::Keys::EnterAndEscape);
+        let mut choice = keys.enter.then_some(if offer.found.is_ok() { Choice::Recover } else { Choice::Later });
+        const TITLE: &str = "Recover unsaved work?";
+        crate::floating::question(ctx, id, TITLE, t).show(ctx, |ui| {
+            ui.set_max_width(crate::floating::question_width(ctx, t));
+            ui.heading(TITLE);
+            let since = opened(&offer.slot).map_or_else(|| "An earlier tab".to_owned(), |at| format!("The tab opened {at}"));
             match &offer.found {
                 Ok(found) => {
                     let title = quoted(&found.title);
@@ -556,31 +598,36 @@ impl NodeCraftApp {
                         1 => format!("1 unsaved change to {title} can be recovered."),
                         n => format!("{n} unsaved changes to {title} can be recovered."),
                     };
-                    ui.label(format!("NodeCraft didn't close cleanly in this browser last time. {what}"));
+                    ui.label(format!("{since} ended with unsaved work. {what}"));
                     if found.damaged {
                         ui.label(
                             egui::RichText::new("Recovery stopped at an incomplete or damaged record. Only complete changes before that point are included.")
                                 .color(t.danger),
                         );
                     }
-                    ui.label(egui::RichText::new("Recover opens that work as an untitled, unsaved project. Discard deletes it.").color(t.text_muted));
+                    ui.label(
+                        egui::RichText::new("Recover opens that work as an untitled, unsaved project. Discard these changes deletes them for good.")
+                            .color(t.text_muted),
+                    );
+                    ui.add_space(t.control_gap);
                     ui.horizontal(|ui| {
-                        if ui.button("Recover").clicked() {
+                        if ui.add(crate::floating::primary_button("Recover", t)).clicked() {
                             choice = Some(Choice::Recover);
                         }
-                        if ui.button("Discard").clicked() {
+                        if ui.button("Discard these changes").clicked() {
                             choice = Some(Choice::Discard);
                         }
                     });
                 }
                 Err(why) => {
-                    ui.label(format!("NodeCraft didn't close cleanly in this browser last time, but its record of unsaved work can't be replayed ({why})."));
-                    ui.label(egui::RichText::new("Keep it to be asked again next time, or discard it.").color(t.text_muted));
+                    ui.label(format!("{since} ended with unsaved work, but its record of that work can't be replayed ({why})."));
+                    ui.label(egui::RichText::new("Keep it to be asked again next time, or delete it for good.").color(t.text_muted));
+                    ui.add_space(t.control_gap);
                     ui.horizontal(|ui| {
-                        if ui.button("Keep").clicked() {
+                        if ui.add(crate::floating::primary_button("Keep", t)).clicked() {
                             choice = Some(Choice::Later);
                         }
-                        if ui.button("Discard").clicked() {
+                        if ui.button("Delete").clicked() {
                             choice = Some(Choice::Discard);
                         }
                     });
@@ -595,6 +642,8 @@ impl NodeCraftApp {
 
     fn decide_web_recovery(&mut self, choice: Choice) {
         let Some(offer) = self.web_recovery.as_mut().and_then(|recovery| recovery.offer.take()) else { return };
+        // The answer itself may change the document now.
+        self.session.hold_for_recovery(false);
         match (choice, offer.found) {
             (Choice::Recover, Ok(found)) => {
                 let title = quoted(&found.title);
@@ -626,7 +675,7 @@ impl NodeCraftApp {
         }
     }
 
-    fn web_journal(&self, f: impl FnOnce(&mut Journal)) {
+    pub(super) fn web_journal(&self, f: impl FnOnce(&mut Journal)) {
         if let Some(recovery) = &self.web_recovery
             && let Ok(mut journal) = recovery.journal.try_borrow_mut()
         {

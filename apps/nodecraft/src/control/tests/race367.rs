@@ -18,7 +18,7 @@ fn a_control_client_meets_a_background_open_busy_and_then_the_opened_project() {
     let base = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(base.path().join("settings")));
-    let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), open: None };
+    let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), locks: None, open: None };
     let mut app = NodeCraftApp::with_settings_and_storage(&ctx, store, Some(storage)).unwrap();
     draw(&mut app, &ctx);
     let file = base.path().join("raced.ncraft");
@@ -54,7 +54,7 @@ fn a_control_client_meets_a_background_save_busy_instead_of_blocking_the_window(
     let base = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(base.path().join("settings")));
-    let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), open: None };
+    let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), locks: None, open: None };
     let mut app = NodeCraftApp::with_settings_and_storage(&ctx, store, Some(storage)).unwrap();
     draw(&mut app, &ctx);
     let file = base.path().join("saving.ncraft");

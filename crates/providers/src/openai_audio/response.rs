@@ -52,7 +52,8 @@ pub(super) fn parse(reply: HttpResponse, model: &str) -> Result<Completed, Provi
             (429, Some("insufficient_quota")) => ErrorKind::Budget,
             _ => ProviderError::from_status(reply.status, b"").kind,
         });
-        let mut error = ProviderError::new(kind, format!("OpenAI audio refused or failed (HTTP {}); check the model, input and account", reply.status));
+        let billed = if refusal_kind(&reply).is_some() { "" } else { "; it may have been billed" };
+        let mut error = ProviderError::new(kind, format!("OpenAI audio refused or failed (HTTP {}); check the model, input and account{billed}", reply.status));
         error.retry_after_ms = reply
             .header("retry-after")
             .filter(|s| s.len() <= 16)

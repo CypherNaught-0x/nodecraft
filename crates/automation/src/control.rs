@@ -712,7 +712,14 @@ impl Client {
             return Err(Error::new(ErrorKind::Unsupported, "the app speaks a different control protocol; use a matching nodecraft-cli"));
         }
         admission_left(deadline).map_err(|e| network(e.to_string()))?;
-        client.writer.set_read_timeout(Some(wait)).and_then(|()| client.writer.set_write_timeout(Some(WRITE_TIMEOUT))).map_err(|e| network(e.to_string()))?;
+        // Each on the half that uses it: on Windows, whatever the docs of `try_clone` and Winsock
+        // say, a timeout set on one half after cloning doesn't reach the other.
+        client
+            .reader
+            .get_ref()
+            .set_read_timeout(Some(wait))
+            .and_then(|()| client.writer.set_write_timeout(Some(WRITE_TIMEOUT)))
+            .map_err(|e| network(e.to_string()))?;
         Ok(client)
     }
 

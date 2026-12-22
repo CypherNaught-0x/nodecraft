@@ -445,6 +445,7 @@ impl NodeCraftApp {
         self.techniques_panel(ui.ctx(), t);
         self.elements_panel(ui.ctx(), t);
         self.budgets_panel(ui.ctx(), t);
+        self.project_storage_panel(ui.ctx(), t);
         self.plugin_panel.show(ui.ctx(), &mut self.session, t);
         self.browser_providers_panel(ui.ctx(), t);
         #[cfg(not(target_arch = "wasm32"))]

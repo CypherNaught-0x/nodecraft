@@ -133,7 +133,7 @@ fn without_layers_the_graph_is_unchanged_and_with_them_tracks_stack_and_mix() {
     let s = span(0, 2_000_000);
     let plain = graph(FRAME, &[(Media::Video(&m), &s)], &[], &[]).unwrap();
     assert!(!plain.contains("overlay") && !plain.contains("amix") && plain.contains("[vout]"), "{plain}");
-    let music = AudioMetadata { duration_us: 9_000_000, stream: 0, codec: "flac", format_start: 0, stream_start: 0, sample_rate: 48_000, channels: 2 };
+    let music = AudioMetadata { duration_us: 9_000_000, stream: 0, codec: "flac", format_start: 0, stream_start: 0, lead: 0, sample_rate: 48_000, channels: 2 };
     let mut tune = span(1_000_000, 4_000_000);
     tune.fade_out_us = 500_000;
     let mut logo = span(0, 1_000_000);
@@ -154,7 +154,25 @@ fn without_layers_the_graph_is_unchanged_and_with_them_tracks_stack_and_mix() {
     assert!(g.contains("[b2]trim=end_frame=105,setpts=PTS-STARTPTS[vout]"), "{g}");
     assert!(g.contains("[1:0]aresample=48000") && g.contains(",adelay=delays=24000S:all=1[s0];"), "half a second at 48 kHz: {g}");
     assert!(g.contains("[3:1]aresample") && g.contains("[s2];"), "a video layer's own sound joins the mix: {g}");
-    assert!(g.ends_with("[ma][s0][s2]amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,apad,atrim=duration=3.500000[aout]"), "{g}");
+    assert!(
+        g.ends_with(
+            "[ma][s0][s2]amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,apad=whole_dur=3.500000,asettb=1/48000,asetpts=N,atrim=duration=3.500000[aout]"
+        ),
+        "{g}"
+    );
+}
+/// `concat` hands sound back in microseconds, where counting samples would play them 48 times too close.
+#[test]
+fn sound_that_was_joined_is_timed_in_samples() {
+    let m = meta(1280, 720, 0, true);
+    let s = span(0, 2_000_000);
+    let still = Media::Still { width: 64, height: 64 };
+    let g = graph(FRAME, &[(Media::Video(&m), &s), (Media::Video(&m), &s)], &[(still, &s, 0)], &[]).unwrap();
+    assert!(g.contains("concat=n=2:v=1:a=1[c1][ma];"), "{g}");
+    assert!(g.ends_with("[ma]apad=whole_dur=4.000000,asettb=1/48000,asetpts=N,atrim=duration=4.000000[aout]"), "a layer without sound: {g}");
+    let long = span(0, 130_000_000);
+    let g = graph(FRAME, &[(Media::Video(&m), &long)], &[], &[]).unwrap();
+    assert!(g.contains("concat=n=2:v=0:a=1,apad=whole_dur=130.000000,asettb=1/48000,asetpts=N,"), "a sound filled in pieces: {g}");
 }
 #[test]
 fn layers_stay_bounded() {
@@ -165,7 +183,16 @@ fn layers_stay_bounded() {
         graph(
             card,
             &[(
-                Media::Audio(&AudioMetadata { duration_us: 1, stream: 0, codec: "mp3", format_start: 0, stream_start: 0, sample_rate: 48_000, channels: 2 }),
+                Media::Audio(&AudioMetadata {
+                    duration_us: 1,
+                    stream: 0,
+                    codec: "mp3",
+                    format_start: 0,
+                    stream_start: 0,
+                    lead: 0,
+                    sample_rate: 48_000,
+                    channels: 2
+                }),
                 &span(0, 1)
             )],
             &[],
@@ -216,13 +243,47 @@ fn speed_shortens_the_output_and_tempo_stays_within_atempo_range() {
     assert_eq!(Span { speed: 3000, ..span(0, 1) }.length_us(), 1, "a played clip lasts at least a microsecond");
     let g = graph(FRAME, &[(Media::Video(&m), &s)], &[], &[]).unwrap();
     assert!(g.contains("[0:0]setpts=(PTS-STARTPTS)*1000/2000,colorspace"), "{g}");
-    assert!(g.contains("asetpts=PTS-STARTPTS,atempo=2.000,apad,atrim=duration=2.000000"), "{g}");
+    assert!(
+        g.contains(
+            "channel_layouts=stereo,aresample=48000:async=1:first_pts=0,atempo=2.000,apad=whole_dur=2.000000,asettb=1/48000,asetpts=N,atrim=duration=2.000000"
+        ),
+        "{g}"
+    );
     assert!(g.contains("trim=end_frame=60"), "{g}");
     assert_eq!(tempo(1000), "");
     assert_eq!(tempo(250), ",atempo=0.5,atempo=0.500");
     assert_eq!(tempo(750), ",atempo=0.750");
     assert_eq!(tempo(3001), ",atempo=2.0,atempo=1.5005");
     assert_eq!(tempo(4000), ",atempo=2.0,atempo=2.0000");
+}
+
+#[test]
+fn a_sound_keeps_its_place_against_its_picture() {
+    let m = meta(1280, 720, 0, true);
+    let chain = |in_us: u64, out_us: u64, speed: u16| {
+        let g = graph(FRAME, &[(Media::Video(&m), &Span { speed, ..span(in_us, out_us) })], &[], &[]).unwrap();
+        let start = g.find("[0:1]").unwrap();
+        g.get(start..g.find("volume=").unwrap()).unwrap().to_owned()
+    };
+    // Silence after no sound at all has no timestamps of its own, so they are counted at the end,
+    // and only there: the first timestamp isn't reset, so silence fills the time before the sound starts.
+    assert_eq!(
+        chain(0, 9_000_000, 1000),
+        "[0:1]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,aresample=48000:async=1:first_pts=0,apad=whole_dur=9.000000,asettb=1/48000,asetpts=N,atrim=duration=9.000000,"
+    );
+    assert!(chain(1_000_000, 121_000_000, 2000).contains("stereo,aresample=48000:async=1:first_pts=0,atempo=2.000,apad"));
+    // What is made in one go is held in memory, so a longer sound is filled two minutes at a time:
+    // stereo floats at 48 kHz, in a buffer FFmpeg may double, within the 128 MiB a render allows.
+    const { assert!(PIECE_SECONDS * 48_000 * 2 * 4 * 2 <= 134_217_728) };
+    let long = chain(1_000_000, 122_000_000, 2000);
+    assert!(long.contains(",asplit=2[g0_0][g0_1];[g0_0]atrim=start_pts=0:end_pts=5760000,asetpts=PTS-0,aresample=48000:async=1:first_pts=0,"), "{long}");
+    assert!(long.contains(";[g0_1]atrim=start_pts=5760000:end_pts=11520000,asetpts=PTS-5760000,"), "{long}");
+    assert!(long.contains("[h0_1];[h0_0][h0_1]concat=n=2:v=0:a=1,atempo=2.000,apad=whole_dur=60.500000,asettb=1/48000,asetpts=N,"), "{long}");
+    // The most sound a render can read keeps its script within bounds.
+    let hour = span(0, 3_600_000_000);
+    let layers = vec![(Media::Video(&m), &hour, 0); MAX_CLIPS - 1];
+    let g = graph(FRAME, &[(Media::Video(&m), &hour)], &layers, &[]).unwrap();
+    assert!(g.matches("asplit=30").count() == MAX_CLIPS && g.len() < 512 * 1024, "{}", g.len());
 }
 
 #[test]

@@ -77,7 +77,7 @@ fn turntable_actual_frames_repeat_and_form_an_ordinary_video() {
             let Value::Media(output) = actions.execute(nodecraft_nodes::mesh::TURNTABLE, &p, std::slice::from_ref(&model)).unwrap() else { panic!("a video") };
             assert_eq!(output.mime.essence(), "video/webm");
             assert_eq!((output.meta.width, output.meta.height, output.meta.duration_ms), (Some(64), Some(48), Some(1000)));
-            let video = actions.import_video(&open, Some(&Value::Media(output)), "a video", &|| false).unwrap();
+            let video = actions.import_video(&open, Some(&Value::Media(output)), "a video", nodecraft_exec::run::Watch::quiet(&|| false)).unwrap();
             let metadata = video.metadata();
             assert_eq!((metadata.width, metadata.height, metadata.frame_rate), (64, 48, Some((12, 1))));
             assert!(!metadata.has_audio());

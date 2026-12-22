@@ -38,6 +38,11 @@ role gates; v3 and streaming v4 admit the current graph model. Classic NCRJ0001/
 replays against the original embedded archive hash. Native hosts checkpoint the recovered
 project into NCRJ0004 before publishing new edits; a classic envelope is never parsed as v4.
 
+`Session::storage_use` (`project.storage`) reports the retained media and the recovery copy against
+these limits, and `project.remove_unused_media` lets go of media only undo and redo keep, with the
+steps that need it, unless a run is in progress. `run.quote` refuses a run whose media would not fit, before anything is sent
+([decision](decisions/2026-12-22-project-storage-limits-and-packing.md)).
+
 The historical physical runs below used the unmerged prototype v2 headers. They establish
 streaming mechanics and byte counts, not a fresh physical run of the v4 allocation.
 
@@ -144,7 +149,12 @@ though the live graph, history and logical asset map were not published.
 
 Packing uses only already verified bytes and publishes cache relocation atomically. Old readers
 retain their old ranges and charges. Old plus new disk/backing capacity is reserved before work;
-slot exhaustion refuses safely rather than temporarily exceeding limits. Internal compaction and
+slot exhaustion refuses safely rather than temporarily exceeding limits. A background thread
+packs from 24 backings on, once two seconds have passed without a new one: a few of similar size at a
+time, without the operation lock or the staging gate, so the session's edits, imports and saves go on
+meanwhile. It waits while the disk has less room than the copy and 1 GiB more. An import that finds
+30 in use packs first.
+Internal compaction and
 metadata probes add reads beyond caller bytes; metrics and the physical harness report them.
 
 ## Disk, recovery and failures
@@ -179,7 +189,9 @@ semantic violations are hard errors. Operational I/O/cancellation/quota and fore
 errors are not classified by error message and do not blanket-latch all conflicts.
 
 Native operation serialization uses a nonblocking try_lock: overlapping operations return
-Busy rather than waiting; it does not move synchronous storage I/O off the UI thread. Save
+Busy rather than waiting; it does not move synchronous storage I/O off the UI thread. What arrives by
+itself is sealed on a thread of its own without that lock (`AssetStore::seal_aside`), so that a result
+never makes an edit or a save Busy, nor holds a thread that polls other jobs. Save
 may retain a private prepared base plus a same-directory publication stage alongside the old
 file, and self-contained recovery keeps its own archive/journal owners. Streaming bounds
 transfer buffers, not total disk copies; off-UI cancellation/progress and copy reduction remain
@@ -252,7 +264,8 @@ Only the new protocol is automatically reclaimable. Legacy `nodecraft-assets-<pi
 partial/unknown markers and unknown files remain untouched. Preupgrade residues need explicit
 human inspection/removal with all old instances closed; no PID/age/size heuristic is authority.
 Recovery journals/locks, original archives, Save destinations and external atomic stages are
-outside the sweep namespace. NCRJ0004 retains complete checkpoint/frame bodies; tiny real crash
+outside this sweep's namespace; the app's own sweep of unused lock files and cut-off atomic writes
+is described in [architecture.md](architecture.md). NCRJ0004 retains complete checkpoint/frame bodies; tiny real crash
 fixtures verify recovery after private orphan files are removed. Tests never sweep preexisting
 user directories. The cooperative private-namespace contract excludes hostile same-user gate/
 path replacement; metadata and same-file equality are mismatch diagnostics, not a universal

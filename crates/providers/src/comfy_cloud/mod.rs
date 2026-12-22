@@ -24,6 +24,7 @@ mod response;
 mod tests;
 
 use crate::oversize::LeftBehind;
+use crate::reason::About;
 use crate::secrets::Secret;
 use crate::{
     BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission,
@@ -84,10 +85,12 @@ fn malformed(s: impl Into<String>) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
 
+/// What is added to an error about the result of a job that succeeded.
+const FINISHED: &str = "; the job has finished and may have been billed";
+
 /// A transport failure, saying when it may hide a created (billable) job.
-fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    let message = if paid { "Comfy Cloud transport failed; the job may have been created" } else { "Comfy Cloud transport failed" };
-    ProviderError { kind: e.kind, message: message.into(), retry_after_ms: e.retry_after_ms.filter(|ms| *ms <= 3_600_000) }
+fn transport(e: ProviderError, about: About) -> ProviderError {
+    crate::reason::lost(e, "Comfy Cloud", about.lost("the job may have been created"))
 }
 
 /// The Comfy Cloud adapter. Constructing it sends nothing.
@@ -121,8 +124,8 @@ impl ComfyCloud {
     }
 
     /// One request to Comfy, without following redirects; a failing status becomes an error.
-    async fn send(&self, request: HttpRequest, max_bytes: usize, paid: bool) -> Result<HttpResponse, ProviderError> {
-        self.send_with(request, max_bytes, paid, None).await
+    async fn send(&self, request: HttpRequest, max_bytes: usize, about: About) -> Result<HttpResponse, ProviderError> {
+        self.send_with(request, max_bytes, about, None).await
     }
 
     /// [`Self::send`]; a `refusal` scope learns of a documented refusal of the paid create.
@@ -130,10 +133,10 @@ impl ComfyCloud {
         &self,
         request: HttpRequest,
         max_bytes: usize,
-        paid: bool,
+        about: About,
         refusal: Option<&crate::SubmitContext>,
     ) -> Result<HttpResponse, ProviderError> {
-        let reply = self.http.send_no_redirect(request.max_response_bytes(max_bytes)).await.map_err(|e| transport(e, paid))?;
+        let reply = self.http.send_no_redirect(request.max_response_bytes(max_bytes)).await.map_err(|e| transport(e, about))?;
         if reply.body.len() > max_bytes {
             return Err(malformed("the Comfy Cloud reply exceeds the size limit"));
         }
@@ -142,7 +145,7 @@ impl ComfyCloud {
         {
             context.refused();
         }
-        response::check(&reply, &self.key)?;
+        response::check(&reply, &self.key, about)?;
         Ok(reply)
     }
 
@@ -155,7 +158,7 @@ impl ComfyCloud {
             return Ok(Arc::clone(c));
         }
         let request = HttpRequest::get(format!("{ORIGIN}/api/object_info")).secret_header("X-API-Key", self.key.expose()).timeout_ms(120_000);
-        let reply = self.send(request, nodecraft_comfy::MAX_OBJECT_INFO_BYTES, false).await?;
+        let reply = self.send(request, nodecraft_comfy::MAX_OBJECT_INFO_BYTES, About::Free).await?;
         let (catalog, _skipped) = NodeCatalog::parse(&reply.body).map_err(|e| malformed(format!("Comfy Cloud's node list can't be read: {e}")))?;
         let catalog = Arc::new(catalog);
         *self.catalog.lock().unwrap_or_else(PoisonError::into_inner) = Some((now, Arc::clone(&catalog)));
@@ -179,7 +182,7 @@ impl ComfyCloud {
                 &[("file", &upload.file_name, upload.mime, &upload.bytes)],
             )?
             .timeout_ms(600_000);
-            let reply = self.send(self.bearer(request), self.limits.response_bytes, false).await?;
+            let reply = self.send(self.bearer(request), self.limits.response_bytes, About::Free).await?;
             let asset = response::asset(&reply.body)?;
             prepared.set_asset(&upload, &asset)?;
         }
@@ -193,7 +196,7 @@ impl ComfyCloud {
         if let Some(context) = context {
             context.paid();
         }
-        let reply = self.send_with(submit, self.limits.response_bytes, true, context).await?;
+        let reply = self.send_with(submit, self.limits.response_bytes, About::Create, context).await?;
         let created = response::job(&reply.body)?;
         Ok(Submission::Queued(JobHandle { remote_id: created.id, data: handle_data }))
     }
@@ -205,7 +208,7 @@ impl ComfyCloud {
         }
         let order = crate::comfyui::output_selection::read(&handle.data)?;
         let request = self.bearer(HttpRequest::get(format!("{ORIGIN}/api/v2/jobs/{}", handle.remote_id))).timeout_ms(30_000);
-        let reply = self.send(request, self.limits.response_bytes, false).await?;
+        let reply = self.send(request, self.limits.response_bytes, About::Status).await?;
         let job = response::job(&reply.body)?;
         if job.id != handle.remote_id {
             return Err(malformed("Comfy Cloud answered about another job"));
@@ -261,11 +264,12 @@ impl ComfyCloud {
             }
         }
         if results.is_empty() {
-            if let Some(error) = left.error() {
-                return Err(error);
-            }
-            let names: Vec<String> = skipped.iter().take(5).cloned().collect();
-            return Err(ProviderError::new(ErrorKind::JobFailed, format!("the workflow saved no files NodeCraft can use (skipped: {})", names.join(", "))));
+            let mut error = left.error().unwrap_or_else(|| {
+                let names: Vec<String> = skipped.iter().take(5).cloned().collect();
+                ProviderError::new(ErrorKind::JobFailed, format!("the workflow saved no files NodeCraft can use (skipped: {})", names.join(", ")))
+            });
+            error.message.push_str(FINISHED);
+            return Err(error);
         }
         Ok(Completed { notice: left.notice(), ..Completed::new(results) })
     }
@@ -275,17 +279,16 @@ impl ComfyCloud {
     async fn content(&self, asset: &str, cap: usize) -> Result<Vec<u8>, ProviderError> {
         response::check_id(asset)?;
         let request = self.bearer(HttpRequest::get(format!("{ORIGIN}/api/v2/assets/{asset}/content"))).max_response_bytes(cap).timeout_ms(600_000);
-        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, false))?;
+        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, About::Status))?;
         let reply = match reply.status {
             301 | 302 | 303 | 307 | 308 => {
                 let location = response::signed_location(&reply, &self.key)?;
                 drop(reply);
                 let signed = HttpRequest::get(location).max_response_bytes(cap).timeout_ms(600_000);
-                let signed = self.http.send_no_redirect(signed).await.map_err(|e| transport(e, false))?;
+                let signed = self.http.send_no_redirect(signed).await.map_err(|e| transport(e, About::Status))?;
                 if !signed.is_success() {
                     // Signed links expire; the next poll mints fresh ones, so a paid result isn't given up.
-                    let mut error =
-                        ProviderError::new(ErrorKind::Server, format!("a Comfy Cloud output download failed (HTTP {}); the job has finished", signed.status));
+                    let mut error = ProviderError::new(ErrorKind::Server, format!("a Comfy Cloud output download failed (HTTP {}){FINISHED}", signed.status));
                     error.retry_after_ms = ProviderError::from_status(signed.status, b"").retry_after_ms;
                     return Err(error);
                 }
@@ -293,7 +296,10 @@ impl ComfyCloud {
             }
             // Comfy's own answer: a revoked key, an expired asset or blocked content says so.
             _ => {
-                response::check(&reply, &self.key)?;
+                response::check(&reply, &self.key, About::Free).map_err(|mut error| {
+                    error.message.push_str(FINISHED);
+                    error
+                })?;
                 reply
             }
         };
@@ -315,7 +321,7 @@ impl ComfyCloud {
             .bearer(HttpRequest { method: crate::HttpMethod::Post, ..HttpRequest::get(format!("{ORIGIN}/api/v2/jobs/{}/cancel", handle.remote_id)) })
             .timeout_ms(30_000);
         // Idempotent: canceling a finished job answers with its final state.
-        self.send(request, self.limits.response_bytes, false).await.map(|_| ())
+        self.send(request, self.limits.response_bytes, About::Cancel).await.map(|_| ())
     }
 }
 
