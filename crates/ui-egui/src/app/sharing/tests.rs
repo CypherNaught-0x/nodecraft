@@ -1091,6 +1091,7 @@ fn a_joined_project_can_be_kept_when_the_sharing_ends_and_when_the_window_closes
     assert!(!closes(&mut h));
     shot(&mut h, "keep-a-copy-closing");
     h.get_by_label("Save a copy…").click();
+    h.run_steps(2);
     super::super::export_tests::finish(&mut h);
     assert!(!commands(&h).contains(&egui::ViewportCommand::Close), "nothing was saved");
     assert!(!closes(&mut h));
@@ -1134,6 +1135,7 @@ fn the_file_menu_saves_a_copy_of_a_joined_project() {
     h.run_steps(2);
     shot(&mut h, "file-menu-joined");
     h.get_by_label("Save a copy…").click();
+    h.run_steps(2);
     super::super::export_tests::finish(&mut h);
     assert_eq!(h.state().notice.as_deref(), Some("Saved a copy as kept.ncraft."));
     assert!(path.exists());
