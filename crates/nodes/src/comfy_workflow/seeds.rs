@@ -50,7 +50,7 @@ pub fn follows(control: &str) -> bool {
 }
 
 /// Whether `control` holds whole numbers a mode can step or draw.
-fn seedable(control: &ParamControl) -> bool {
+pub fn seedable(control: &ParamControl) -> bool {
     matches!(control, ParamControl::Seed { .. } | ParamControl::Unsigned { .. } | ParamControl::Integer { .. })
 }
 

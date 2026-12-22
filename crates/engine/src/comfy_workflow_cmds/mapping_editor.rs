@@ -4,7 +4,7 @@ use crate::commands::Context;
 use nodecraft_comfy::{Exposed, ExposedKind};
 use nodecraft_graph::Node;
 use nodecraft_nodes::comfy_workflow::{self as card, Mapping, OutputName};
-use nodecraft_types::{Modality, ParamControl, Value as Typed};
+use nodecraft_types::{Modality, Value as Typed};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -194,8 +194,7 @@ fn preserve_parameter_names(mapping: &mut Mapping, old: &Mapping, node: &Node) -
             Some(old) => parameter.spec.name = old.spec.name.clone(),
             None => unique(&mut parameter.spec.name, &mut names)?,
         }
-        let whole = matches!(parameter.spec.control, ParamControl::Seed { .. } | ParamControl::Unsigned { .. });
-        match old.and_then(|old| old.seed.clone()).filter(|_| whole) {
+        match old.and_then(|old| old.seed.clone()).filter(|_| card::seedable(&parameter.spec.control)) {
             // Values start afresh from the mapping, so the mode chosen on the card becomes its default.
             Some(mut seed) => {
                 if let Some(Typed::Text(mode)) = node.params.get(&seed.name)

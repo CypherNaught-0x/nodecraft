@@ -722,7 +722,7 @@ mod cache_bytes;
 mod editing;
 mod seeds;
 pub use editing::{bake_values, save_image_previews};
-pub use seeds::{MappedSeed, RunSeed, SeedMode, apply as apply_seeds, follows as follows_control, run_seeds};
+pub use seeds::{MappedSeed, RunSeed, SeedMode, apply as apply_seeds, follows as follows_control, run_seeds, seedable};
 
 #[cfg(test)]
 mod tests;

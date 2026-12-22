@@ -472,6 +472,24 @@ fn editing_the_fields_keeps_the_seed_mode() {
     assert_eq!(studio.used_seed().0, 11);
 }
 
+/// The same for a signed number, such as the Int node's: runs after the edit still differ.
+#[test]
+fn editing_the_fields_keeps_a_signed_numbers_mode() {
+    let (mut studio, server) = fake(1, INT_SEED);
+    let names = studio.seed_names();
+    assert_eq!(studio.mode(), Some(&Value::Text("randomize".into())));
+    let fields = studio.session.dispatch("comfy.workflow.mapping", &json!({"canvas": C, "id": CARD})).unwrap();
+    let edit = json!({"canvas": C, "id": CARD, "binding": fields["binding"], "inputs": [{"node": "2", "input": "value", "name": "Noise number"}],
+        "outputs": [{"node": fields["outputs"][0]["node"], "label": "Noise"}]});
+    studio.session.dispatch("comfy.workflow.mapping_set", &edit).unwrap();
+    assert_eq!(studio.seed_names(), names, "both parameters keep their names");
+    assert_eq!(studio.mode(), Some(&Value::Text("randomize".into())));
+    studio.run();
+    studio.run();
+    let prompts = server.prompts.lock().unwrap();
+    assert_ne!(prompts[0]["prompt"]["2"]["inputs"]["value"], prompts[1]["prompt"]["2"]["inputs"]["value"]);
+}
+
 /// Nested dynamic choices, read from the UI format.
 #[test]
 fn a_video_example_is_read() {
