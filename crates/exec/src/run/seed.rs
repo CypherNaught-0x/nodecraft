@@ -7,22 +7,25 @@ use nodecraft_nodes::JobSpec;
 use nodecraft_types::{Error, NodeId, ParamValues, Unsigned, Value};
 
 use crate::admission::{Usage, Witness, measure};
+use std::collections::BTreeSet;
 
 /// Adds the drawn seeds to `job`, job `index` of `node`'s step, charging them to the step.
-pub(super) fn draw(witness: &Witness, usage: &mut Usage, run: &[u8; 16], node: NodeId, index: usize, job: &mut JobSpec) -> Result<(), Error> {
+/// Returns the names of the parameters drawn.
+pub(super) fn draw(witness: &Witness, usage: &mut Usage, run: &[u8; 16], node: NodeId, index: usize, job: &mut JobSpec) -> Result<BTreeSet<String>, Error> {
     let seeds = witness.seeds(node, job)?;
     if seeds.is_empty() {
-        return Ok(());
+        return Ok(BTreeSet::new());
     }
     let index = u64::try_from(index).map_err(|_| Error::new(nodecraft_types::ErrorKind::Overflow, "a step has too many jobs to seed"))?;
     let drawn: ParamValues = seeds.iter().map(|(name, max)| (name.clone(), Value::Unsigned(seed(run, node, index, name, *max)))).collect();
-    let JobSpec::Generate { params, .. } = job else { return Ok(()) };
+    let JobSpec::Generate { params, .. } = job else { return Ok(BTreeSet::new()) };
     if drawn.keys().any(|name| params.contains_key(name)) {
         return Err(Error::new(nodecraft_types::ErrorKind::InvalidInput, "a drawn seed is already set"));
     }
     usage.reserve(node, measure::params(&drawn)?)?;
+    let names = drawn.keys().cloned().collect();
     params.extend(drawn);
-    Ok(())
+    Ok(names)
 }
 
 fn seed(run: &[u8; 16], node: NodeId, index: u64, name: &str, max: Option<Unsigned>) -> Unsigned {

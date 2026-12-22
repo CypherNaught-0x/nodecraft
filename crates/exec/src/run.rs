@@ -157,8 +157,10 @@ struct JobState {
     /// the item fails.
     billed_key: Option<String>,
     /// The key it is sent under, when it is not the run's own: a job of an item a partial result
-    /// lacks, sent again under the key it may have been billed under (#517).
+    /// lacks, or one an earlier run may have been billed for, sent again under its key (#517).
     key: Option<String>,
+    /// The parameters that are seeds this run drew, in order.
+    drawn: BTreeSet<String>,
 }
 
 /// One run of a plan. See the module docs.
@@ -800,6 +802,7 @@ impl Run {
             Ok(jobs) if self.jobs.len().saturating_add(jobs.len()) > MAX_RUN_JOBS => Err(format!("the run would have more than {MAX_RUN_JOBS} jobs")),
             other => other,
         };
+        let mut drawn: Vec<BTreeSet<String>> = Vec::new();
         let jobs = jobs.and_then(|mut jobs| {
             let instance = self.canvas.nodes().get(&node).ok_or_else(|| "the step node is missing".to_owned())?;
             crate::generation_contract::validate_outputs(instance, &jobs).map_err(str::to_owned)?;
@@ -814,7 +817,7 @@ impl Run {
                     witness.normalize(node, &mut jobs, usage).map_err(|e| e.message)?;
                 }
                 for (n, job) in jobs.iter_mut().enumerate() {
-                    seed::draw(witness, usage, &self.id, node, n, job).map_err(|e| e.message)?;
+                    drawn.push(seed::draw(witness, usage, &self.id, node, n, job).map_err(|e| e.message)?);
                 }
             }
             Ok(jobs)
@@ -836,7 +839,9 @@ impl Run {
         let mut progress = Progress::default();
         let mut ids = Vec::with_capacity(jobs.len());
         let reused = self.steps.get(&node).map(|s| reused_keys(&s.step, &job_items)).unwrap_or_default();
+        let mut drawn = drawn.into_iter();
         for (n, (work, lane)) in jobs.into_iter().zip(lanes).enumerate() {
+            let drawn = drawn.next().unwrap_or_default();
             let id = JobId(self.next_job);
             let Some(next) = self.next_job.checked_add(1) else { return (self.fail(node, "the run ran out of job ids".into()), Vec::new()) };
             self.next_job = next;
@@ -855,6 +860,7 @@ impl Run {
                     execution_ms: None,
                     billed_key: None,
                     key,
+                    drawn,
                 },
             );
             progress.jobs.push(scheduler::JobSpec { id, deps: Vec::new(), lane, retry: self.retry, idempotency_key: self.key(id) });
@@ -1716,8 +1722,10 @@ impl crate::driver::JobRunner for SourceRunner {
     }
 }
 
+mod again;
 mod resume;
 mod seed;
+pub use again::JobRequest;
 pub use resume::{RecipePort, ResumeRecipe};
 #[cfg(test)]
 mod tests;
