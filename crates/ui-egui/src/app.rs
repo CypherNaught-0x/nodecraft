@@ -2234,16 +2234,20 @@ impl NodeCraftApp {
                         hover.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
                         if let Some(why) = why {
                             hover.on_hover_text(why);
-                            if runs.failed_job(self.canvas, node.id).is_some() {
-                                let at = text.right_top() + Vec2::new(t.control_gap * 2.0, 0.0);
-                                let link = tag_painter.text(
-                                    at,
-                                    egui::Align2::LEFT_TOP,
-                                    queue_panel::SHOW_DETAILS,
-                                    egui::FontId::proportional(t.label_size),
-                                    t.accent_text,
-                                );
-                                let link = ui.interact(self.view.rect_to_screen(viewport.min, link), ui.id().with(("run_details", node.id)), Sense::click());
+                            // Too small to read or hit below the zoom where a card's controls go.
+                            if self.view.zoom >= card::BODY_MIN_ZOOM && runs.failed_job(self.canvas, node.id).is_some() {
+                                let link = card::overview::one_line(&tag_painter, queue_panel::SHOW_DETAILS, size, f32::INFINITY, t.accent_text);
+                                // Beside the status, or under it where that would reach the badge
+                                // in the other corner or the next card.
+                                let beside = text.right_top() + Vec2::new(t.control_gap * 2.0, 0.0);
+                                let at = if beside.x + link.size().x <= r.rect.right() - badge {
+                                    beside
+                                } else {
+                                    text.left_bottom() + Vec2::new(0.0, t.control_gap)
+                                };
+                                let area = Rect::from_min_size(at, link.size());
+                                tag_painter.galley(at, link, t.accent_text);
+                                let link = ui.interact(self.view.rect_to_screen(viewport.min, area), ui.id().with(("run_details", node.id)), Sense::click());
                                 link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, queue_panel::SHOW_DETAILS));
                                 if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !canvas_blocks {
                                     explain = Some(node.id);

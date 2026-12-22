@@ -1584,6 +1584,42 @@ fn a_failed_card_shows_its_details_in_the_queue() {
     assert_eq!(in_queue, 2, "one on the card, one in the queue");
 }
 
+/// The link follows the rules of the status it belongs to: readable, clear of the badge in the
+/// card's other corner, and gone where the card's other controls are.
+#[test]
+fn a_failed_cards_link_stays_readable_and_clear_of_the_badge() {
+    let mut h = failed_render();
+    let badges = |h: &mut Harness<'static, NodeCraftApp>| {
+        let badges = h.state_mut().stale_badges.as_mut().unwrap();
+        badges.nodes.clear();
+        badges.unchecked = Some((N, "It can't be checked".into()));
+        h.run();
+    };
+    for zoom in [1.0, 0.8, 0.7, 0.6, super::card::BODY_MIN_ZOOM] {
+        h.state_mut().view.zoom = zoom;
+        h.run();
+        badges(&mut h);
+        let texts = super::overview_tests::texts(&h);
+        let find = |what: &str, is: &dyn Fn(&str) -> bool| {
+            texts.iter().find(|(text, _)| is(text)).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("no {what} at {zoom}: {texts:?}"))
+        };
+        let status = find("status", &|text| text.starts_with("Run f"));
+        let link = find("link", &|text| text == super::queue_panel::SHOW_DETAILS);
+        let badge = find("badge", &|text| text == "Can't check" || text == "?");
+        assert!(!link.intersects(badge), "the link runs under the badge at {zoom}: {link:?} {badge:?}");
+        assert!(!link.intersects(status), "the link runs over the status at {zoom}: {link:?} {status:?}");
+        // 59 points wide at 100%, in 11-point letters; card text is never under 9.
+        assert!(link.width() >= 59.0 * 9.0 / 11.0 - 1.0, "the link is too small to read at {zoom}: {link:?}");
+        shoot(&mut h, &format!("failed-link-{}.png", (zoom * 100.0).round()));
+    }
+    for zoom in [0.54, 0.4, 0.3] {
+        h.state_mut().view.zoom = zoom;
+        h.run();
+        assert!(h.query_by_role_and_label(Role::Link, "Show details").is_none(), "nothing to hit at {zoom}");
+    }
+    shoot(&mut h, "failed-link-zoomed-out.png");
+}
+
 #[test]
 fn a_local_render_says_how_far_it_is_on_its_card_and_in_the_queue() {
     let mut h = rendering();
