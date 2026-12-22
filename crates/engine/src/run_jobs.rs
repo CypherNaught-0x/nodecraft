@@ -76,7 +76,8 @@ pub struct JobView {
     /// The provider refused to stop the job, or didn't confirm it did: it may still run and be
     /// billed, so it is followed to its end.
     pub cancel_refused: bool,
-    /// The provider itself reported the job (submitted, queued or running), so it was sent.
+    /// The provider itself reported the job (submitted, queued or running), or answered it with
+    /// blocked content it may have made first, so it was sent and may be billed.
     pub(crate) reported_sent: bool,
     /// The text answer so far, while it streams (#504), at most
     /// [`nodecraft_providers::MAX_STREAMED_TEXT`] bytes. View state: only the finished answer is
@@ -94,7 +95,24 @@ pub struct JobView {
     pub preview: Option<AudioPreview>,
     /// What a finished job made (#875), so a card knows the sound it shows is this job's take.
     pub made: Option<Made>,
+    /// How long it has been working, and how long its model usually takes.
+    pub timing: Timing,
 }
+
+/// How long a job has been working. Waiting in a queue, here or at the provider, doesn't count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Timing {
+    /// When it began, on the host's clock.
+    started_ms: Option<u64>,
+    /// `None` while it isn't running, and for a job followed after a restart, whose start is
+    /// unknown.
+    pub elapsed_ms: Option<u64>,
+    /// See [`crate::run_times::RunTimes::typical_ms`]; `None` when nothing is known.
+    pub typical_ms: Option<u64>,
+}
+
+/// Shorter work than this shows no time: most of it is over before a clock would help.
+const SHOW_TIME_AFTER_MS: u64 = 5_000;
 
 /// One attempt of one job (#875): a retry is another take, whose sound starts afresh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -162,6 +180,36 @@ impl Preview {
 }
 
 impl JobView {
+    /// The time a running job has taken, against what is usual, once it has taken a while:
+    /// `1:40, usually about 2 min`.
+    fn time_note(&self) -> Option<String> {
+        let elapsed = self.timing.elapsed_ms.filter(|ms| *ms >= SHOW_TIME_AFTER_MS)?;
+        let clock = crate::run_times::clock(elapsed);
+        let typical = self.timing.typical_ms.filter(|ms| *ms > 0);
+        Some(match typical {
+            Some(typical) if elapsed > typical.saturating_mul(2) => format!("{clock}, longer than the usual {}", crate::run_times::round(typical)),
+            Some(typical) => format!("{clock}, usually about {}", crate::run_times::round(typical)),
+            None => clock,
+        })
+    }
+
+    /// Moves the job's clock to `now` on the host's clock. It starts afresh when an attempt
+    /// starts and when the provider takes the job off its queue.
+    pub(crate) fn tick(&mut self, now: u64) {
+        if matches!(self.state, JobState::Running { waiting: false, .. }) {
+            let started = *self.timing.started_ms.get_or_insert(now);
+            self.timing.elapsed_ms = Some(now.saturating_sub(started));
+        } else {
+            self.timing.started_ms = None;
+            self.timing.elapsed_ms = None;
+        }
+    }
+
+    /// How long a job that just finished worked, by `now` on the host's clock.
+    pub(crate) fn took_ms(&self, now: u64) -> Option<u64> {
+        self.timing.started_ms.filter(|_| self.state == JobState::Done).map(|started| now.saturating_sub(started))
+    }
+
     /// A short, plain status line for the panel.
     pub fn status(&self) -> String {
         match &self.state {
@@ -170,11 +218,12 @@ impl JobView {
             JobState::Running { .. } if self.cancel_refused => "Cancel refused; still running (may be billed)".into(),
             JobState::Running { .. } if self.cancel_requested => "Cancelling…".into(),
             JobState::Running { reconnecting: true, .. } => "Couldn't check on it, retrying".into(),
+            JobState::Running { waiting: true, position: Some(0), .. } => "Next in the provider's queue".into(),
             JobState::Running { waiting: true, position: Some(position), .. } => format!("Waiting at the provider (#{position})"),
             JobState::Running { waiting: true, .. } => "Waiting at the provider".into(),
             JobState::Running { fraction: Some(fraction), .. } => format!("Generating {}%", percent(*fraction)),
-            JobState::Running { message: Some(message), .. } => message.clone(),
-            JobState::Running { .. } => "Generating".into(),
+            JobState::Running { message: Some(message), .. } => self.time_note().map_or_else(|| message.clone(), |time| format!("{message} ({time})")),
+            JobState::Running { .. } => self.time_note().map_or_else(|| "Generating".into(), |time| format!("Generating {time}")),
             JobState::Retrying { .. } if self.cancel_requested => "Cancelling…".into(),
             JobState::Retrying { next_attempt, .. } => format!("Retrying (attempt {next_attempt})"),
             JobState::Done if self.cancel_refused => "Finished; the provider refused to cancel".into(),
@@ -194,18 +243,21 @@ impl JobView {
     /// provider and then ended for a reason that doesn't prove the provider refused it (a
     /// timeout, a lost connection, a provider-side failure, an unreadable reply, a cancel after
     /// it was sent). Running its row again sends new keys, so a bulk "retry failed" leaves such a
-    /// row for the person to decide (#163). A refusal (blocked content, unsupported input, busy,
-    /// rate limited, budget, API key) was not run, so it isn't.
+    /// row for the person to decide (#163). A create refused outright (blocked content,
+    /// unsupported input, busy, rate limited, budget, API key) was not run, so it isn't. The same
+    /// causes prove nothing about a job the provider took: a safety filter may withhold a result
+    /// that was made and billed, and a refused status check says nothing about the job.
     pub fn may_have_been_charged(&self) -> bool {
         match &self.state {
-            JobState::Failed { cause, .. } => self.sent && (self.unrefused_attempt || !refusal(*cause)),
+            JobState::Failed { cause, .. } => self.sent && (self.unrefused_attempt || self.reported_sent || !refusal(*cause)),
             JobState::Cancelled => self.sent,
             _ => false,
         }
     }
 }
 
-/// A cause that means the provider refused the job before running it, so it wasn't charged.
+/// A cause that, as the answer to a create, means the provider refused the job before running it,
+/// so it wasn't charged. It says nothing about a job the provider already took.
 fn refusal(cause: Option<Cause>) -> bool {
     matches!(cause, Some(Cause::BlockedContent | Cause::UnsupportedInput | Cause::Busy | Cause::RateLimited | Cause::Budget | Cause::Auth))
 }
@@ -316,7 +368,7 @@ impl Reports {
     pub(crate) fn note(&mut self, job: JobId, attempt: u32, update: &RunUpdate) {
         let report = self.0.entry(job).or_default();
         match update {
-            RunUpdate::Submitted(_) => report.sent = true,
+            RunUpdate::Submitted(_) | RunUpdate::Withheld => report.sent = true,
             RunUpdate::Progress(JobProgress::Queued { position }) => {
                 report.sent = true;
                 report.latest = Some(Latest::Waiting(*position));
@@ -537,7 +589,46 @@ mod tests {
             unrefused_attempt: false,
             preview: None,
             made: None,
+            timing: Timing::default(),
         }
+    }
+
+    #[test]
+    fn a_job_without_progress_shows_its_time_against_the_usual() {
+        let running = |waiting, fraction| JobState::Running { attempt: 1, waiting, position: None, fraction, message: None, reconnecting: false };
+        let mut v = view(running(false, None));
+        v.timing.typical_ms = Some(118_000);
+        v.tick(1_000);
+        assert_eq!(v.status(), "Generating", "a clock helps only once it takes a while");
+        v.tick(101_000);
+        assert_eq!(v.status(), "Generating 1:40, usually about 2 min");
+        v.tick(301_000);
+        assert_eq!(v.status(), "Generating 5:00, longer than the usual 2 min");
+        v.timing.typical_ms = None;
+        assert_eq!(v.status(), "Generating 5:00");
+        v.state = running(false, Some(0.4));
+        assert_eq!(v.status(), "Generating 40%", "the provider's own progress says more");
+        let message = Some("Veo is generating the video".to_owned());
+        v.state = JobState::Running { attempt: 1, waiting: false, position: None, fraction: None, message, reconnecting: false };
+        assert_eq!(v.status(), "Veo is generating the video (5:00)");
+        // Time in the provider's queue isn't time spent working.
+        v.state = running(true, None);
+        v.tick(400_000);
+        v.state = running(false, None);
+        v.tick(500_000);
+        v.tick(510_000);
+        assert_eq!(v.status(), "Generating 0:10");
+        assert_eq!(v.took_ms(512_000), None, "only a finished job counts");
+        v.state = JobState::Done;
+        assert_eq!(v.took_ms(512_000), Some(12_000));
+    }
+
+    #[test]
+    fn the_place_in_the_providers_queue_is_shown() {
+        let waiting = |position| view(JobState::Running { attempt: 1, waiting: true, position, fraction: None, message: None, reconnecting: false }).status();
+        assert_eq!(waiting(Some(3)), "Waiting at the provider (#3)");
+        assert_eq!(waiting(Some(0)), "Next in the provider's queue");
+        assert_eq!(waiting(None), "Waiting at the provider");
     }
 
     #[test]
@@ -573,6 +664,12 @@ mod tests {
         }
         for cause in [Cause::BlockedContent, Cause::UnsupportedInput, Cause::Busy, Cause::RateLimited, Cause::Budget, Cause::Auth] {
             assert!(!failed(Some(cause), true), "a refusal: {cause:?}");
+        }
+        // Once the provider took the job, the same causes don't say it wasn't run.
+        for cause in Cause::ALL {
+            let mut taken = view(JobState::Failed { reason: "x".into(), cause: Some(cause) });
+            (taken.sent, taken.reported_sent) = (true, true);
+            assert!(taken.may_have_been_charged(), "taken, then: {cause:?}");
         }
         let mut cancelled = view(JobState::Cancelled);
         assert!(!cancelled.may_have_been_charged());

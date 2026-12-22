@@ -82,8 +82,17 @@ impl Runtime for Tokio {
         })
     }
     fn now_ms(&self) -> u64 {
-        u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
+        let now = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        #[cfg(test)]
+        let now = now.saturating_add(LATER_MS.get());
+        now
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Moves the run host's clock ahead on this thread, so a test needn't wait.
+    pub(super) static LATER_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// A sleep's timer task, aborted when the sleep is dropped unfinished.
@@ -829,7 +838,11 @@ impl Runs {
         Some(match &view.state {
             _ if view.cancel_refused => "Cancel refused".into(),
             _ if view.cancel_requested => "Cancelling…".into(),
-            JobState::Running { waiting: false, fraction: None, message: None, reconnecting: false, .. } => "Generating…".into(),
+            // Once it has taken a while, the time says more than dots.
+            JobState::Running { waiting: false, fraction: None, message: None, reconnecting: false, .. } => match view.status() {
+                status if status == "Generating" => "Generating…".into(),
+                status => status,
+            },
             JobState::Retrying { .. } => "Retrying…".into(),
             _ => view.status(),
         })

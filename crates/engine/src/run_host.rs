@@ -291,6 +291,10 @@ pub struct RunHost {
     save_failed: Option<(u64, bool)>,
     /// When the usage log was last compared with the saved one.
     checked_at: u64,
+    /// Jobs running on providers and servers with their own cap, over every run.
+    lanes: nodecraft_exec::lanes::SharedLanes,
+    /// How long each model's runs took.
+    times: crate::run_times::RunTimes,
     /// Paid results that couldn't be kept, waiting for a decision (#369).
     results: Arc<Mutex<held::Held>>,
     /// Nobody can act on what is held: see [`Self::headless`].
@@ -408,6 +412,8 @@ impl RunHost {
             journal_changed: false,
             save_failed: None,
             checked_at: 0,
+            lanes: nodecraft_exec::lanes::SharedLanes::default(),
+            times: Default::default(),
             results,
             headless: false,
             job_board: Arc::default(),
@@ -432,6 +438,7 @@ impl RunHost {
     /// before [`Self::install`] and the first run. A journal that can't be read is moved aside
     /// and the error returned; the host then starts a new one in `store`.
     pub fn open_journal(&mut self, store: Box<dyn JournalStore>) -> Result<(), Error> {
+        self.times = store.load_times();
         let loaded = store.load();
         let loaded = match loaded {
             Ok(loaded) => loaded,
@@ -1035,6 +1042,9 @@ impl RunHost {
         let recent = &mut self.recent;
         let charged = &mut self.charged;
         let finished = &mut self.finished;
+        let times = &mut self.times;
+        let mut timed = false;
+        let clock = self.runtime.now_ms();
         self.runs.retain_mut(|active| {
             if deferred {
                 note_submitted(active);
@@ -1042,6 +1052,7 @@ impl RunHost {
                 // Absorbing again later is harmless: streamed text is taken as it is absorbed.
                 active.jobs.absorb_reports(&mut mailbox.reports);
                 drop(mailbox);
+                tick(session, &mut active.jobs, times, clock);
                 journal_changed |= std::mem::take(&mut active.journal_changed);
                 return true;
             }
@@ -1049,6 +1060,13 @@ impl RunHost {
             let ended = lock(&active.mailbox).ended;
             settled |= absorb(session, active, &mut notices, &self.runtime, &self.budget, &self.results);
             journal_changed |= std::mem::take(&mut active.journal_changed);
+            for view in &active.jobs.ended {
+                if let (Some(provider), Some(model), Some(ms)) = (&view.provider, &view.model, view.took_ms(clock)) {
+                    times.note(provider, model, ms);
+                    timed = true;
+                }
+            }
+            tick(session, &mut active.jobs, times, clock);
             keep_recent(recent, charged, active.jobs.ended.drain(..));
             if ended {
                 // A run torn down before its steps ended (its runtime stopped) holds what it had.
@@ -1066,6 +1084,9 @@ impl RunHost {
             self.finished.retain(|key, _| results.needs_handle(*key));
         }
         journal_changed |= self.finished.len() != handles;
+        if timed && let Some(store) = &lock(&self.journal).store {
+            store.save_times(&self.times);
+        }
         lock(&self.inbox).running = self.runs.len();
         let (resumed, handled) =
             if deferred { (Vec::new(), self.resumes.note_submitted()) } else { self.resumes.absorb(session, &self.budget, &self.results, &mut notices) };
@@ -1124,7 +1145,7 @@ impl RunHost {
         let options = RunOptions { id, first_job: 1, limits: self.run_limits, retry: self.retry };
         let (run, progress) = session.authorize_prepared_run(prepared, options)?;
         let canvas = run.canvas_id();
-        // Per run: a server's cap on jobs at once holds within each run (#864).
+        // A provider's or server's own cap on jobs at once is counted over every run.
         let lane_limits = run.lane_limits().unwrap_or_default();
         let mailbox: Arc<Mutex<Mailbox>> = Arc::default();
         let preparation = assets::Scope::default();
@@ -1175,7 +1196,7 @@ impl RunHost {
         let routed = crate::plugin_runtime::Routed { local: actions.clone(), plugins: plugins.clone() };
         let sources = SourceRunner::default().with_actions(Arc::new(routed));
         let runner = Arc::new(Either { provider: Arc::new(provider), sources, local: Mutex::default() });
-        let (driver, handle) = driver(Scheduler::new(lane_limits));
+        let (driver, handle) = driver(Scheduler::sharing(lane_limits, &self.lanes));
         let mut active = Active {
             seq,
             canvas,
@@ -1232,6 +1253,26 @@ fn settle_unresolved(budget: &JobBudget, entry: &Submitted) {
     let mut log = lock(&budget.log);
     let Some(cost) = log.charge_target(&entry.target, &key).filter(|charge| charge.status == Charge::Estimate).map(|charge| charge.cost) else { return };
     let _ = log.settle_target(&entry.target, &key, cost, Charge::Unresolved);
+}
+
+/// Moves the clocks of a run's live jobs to `now`; one that just began learns what is usual for
+/// its model.
+fn tick(session: &Session, jobs: &mut RunJobs, times: &crate::run_times::RunTimes, now: u64) {
+    for view in jobs.live.values_mut() {
+        let running = view.timing.elapsed_ms.is_some();
+        view.tick(now);
+        if !running
+            && view.timing.elapsed_ms.is_some()
+            && let (Some(provider), Some(model)) = (&view.provider, &view.model)
+        {
+            let catalog = session.generation_catalog().ok().map(|generation| generation.run_catalog());
+            let hint = catalog.as_ref().and_then(|catalog| {
+                let named = |known: &&nodecraft_catalog::ModelDescriptor| known.provider == *provider && known.provider_model == *model && known.latency_s > 0;
+                catalog.catalog().models().find(named).map(|known| u64::from(known.latency_s).saturating_mul(1000))
+            });
+            view.timing.typical_ms = times.typical_ms(provider, model, hint);
+        }
+    }
 }
 
 /// Marks the run's driver as returned when dropped: when the task ends, or when a runtime that is
@@ -1433,6 +1474,7 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
         unrefused_attempt: false,
         preview: None,
         made: None,
+        timing: Default::default(),
     };
     match work {
         JobSpec::Generate { node, outputs, .. } => {

@@ -14,7 +14,7 @@ workspace = true
 [features]
 default = ["http", "llm", "comfyui"]
 # The reqwest transport (desktop and browser). Off for crates that only need the traits.
-http = ["dep:reqwest"]
+http = ["dep:reqwest", "dep:tokio"]
 # Chat endpoints: OpenAI-compatible (OpenAI, Ollama, LM Studio, vLLM, OpenRouter, LiteLLM, through
 # rig-core), Anthropic, and Amazon Bedrock with a Bedrock API key or AWS credentials, signed with
 # SigV4 by the pure-Rust `aws` module (hmac, sha2; web-time for the clock in the browser too).
@@ -141,6 +141,8 @@ reqwest = { workspace = true, optional = true, features = ["rustls"] }
 # ComfyUI's progress socket (plain ws://; the browser build polls instead).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tungstenite = { workspace = true, optional = true }
+# The clock for a stalled reply (feature `http`); reqwest already runs on it.
+tokio = { workspace = true, optional = true, features = ["time"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # `stream`: a body read chunk by chunk as `fetch` delivers it, for streamed speech (#1070).
 reqwest = { workspace = true, optional = true, features = ["stream"] }

@@ -238,7 +238,8 @@ impl Inner {
             other => return Err(ProviderError::new(ErrorKind::UnsupportedInput, format!("the chat client asked for an HTTP {other} request"))),
         };
         let url = self.url.clone().unwrap_or_else(|| parts.uri.to_string());
-        let mut out = HttpRequest::get(url).timeout_ms(self.timeout_ms).max_response_bytes(self.max_response_bytes);
+        let mut out =
+            HttpRequest::get(url).timeout_ms(self.timeout_ms).idle_timeout_ms(crate::llm::STREAM_IDLE_TIMEOUT_MS).max_response_bytes(self.max_response_bytes);
         out.method = method;
         for (name, value) in &parts.headers {
             if self.forward.contains(&name.as_str()) {
