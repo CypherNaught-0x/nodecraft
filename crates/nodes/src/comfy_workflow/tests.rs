@@ -323,3 +323,119 @@ fn cache_budget_counts_both_parsed_mapping_and_descriptor_payloads() {
     assert!(cache.iter().map(|entry| entry.bytes).sum::<usize>() <= MAX_CACHED_BYTES);
     assert!(cache.iter().all(|entry| entry.bytes > entry.text.len() * 2), "both copies of large default text must count");
 }
+
+const DYNAMIC: &str = r#"{
+  "Source": {"input": {"required": {"width": ["INT", {"min": 1, "max": 64}]}}, "output": ["IMAGE"]},
+  "Noise": {"input": {"required": {"image": ["IMAGE", {}], "seed": ["INT", {"min": 0, "max": 100, "control_after_generate": true}]}}, "output": ["IMAGE"]},
+  "Resize": {"input": {"required": {"input": ["IMAGE", {}], "mode": ["COMFY_DYNAMICCOMBO_V3", {"options": [
+    {"key": "exact", "inputs": {"required": {"width": ["INT", {"min": 1, "max": 4096}]}}}]}]}}, "output": ["IMAGE"]},
+  "SaveImage": {"input": {"required": {"images": ["IMAGE", {}], "filename_prefix": ["STRING", {}]}}, "output": [], "output_node": true}
+}"#;
+const NOISY: &str = r#"{
+  "1": {"class_type": "Source", "inputs": {"width": 8}},
+  "2": {"class_type": "Noise", "inputs": {"image": ["1", 0], "seed": 98}},
+  "3": {"class_type": "Resize", "inputs": {"input": ["2", 0], "mode": "exact", "mode.width": 640}},
+  "4": {"class_type": "SaveImage", "inputs": {"images": ["3", 0], "filename_prefix": "nc"}}
+}"#;
+
+/// A card showing the noise seed, in the mode ComfyUI saved, and the size inside a dynamic input.
+fn noisy(mode: &str) -> Node {
+    let catalog = NodeCatalog::parse(DYNAMIC.as_bytes()).unwrap().0;
+    let workflow = ApiWorkflow::parse(NOISY.as_bytes(), Some(&catalog)).unwrap();
+    let mut exposed = discover(&workflow, &catalog).unwrap();
+    exposed.inputs.retain(|i| i.node != "1" && i.node != "4");
+    let controls = BTreeMap::from([(("2".to_owned(), "seed".to_owned()), mode.to_owned())]);
+    place(propose_with(&workflow, &exposed, &controls).unwrap().config).unwrap()
+}
+
+fn seed(node: &Node) -> RunSeed {
+    run_seeds(node).unwrap().into_iter().next().expect("a changing seed")
+}
+
+#[test]
+fn an_input_of_a_dynamic_one_is_a_parameter_in_format_3() {
+    let node = noisy("fixed");
+    assert_eq!(node.config.get(VERSION), Some(&Value::Unsigned(Unsigned(3))), "an older NodeCraft refuses it rather than misreads it");
+    let mapping = mapping(&node).unwrap();
+    let width = mapping.params.iter().find(|p| p.input == "mode.width").expect("the size is offered");
+    assert_eq!(node.params.get(&width.spec.name), Some(&Value::Unsigned(Unsigned(640))));
+    let jobs = plan(&node, &[]).unwrap();
+    let [JobSpec::Generate { inputs, .. }] = jobs.as_slice() else { panic!("{jobs:?}") };
+    let Some(Value::Text(values)) = inputs.iter().find(|i| i.role == VALUES_ROLE).map(|i| &i.value) else { panic!("values") };
+    let values: serde_json::Value = serde_json::from_str(values).unwrap();
+    assert_eq!((&values["3.mode.width"], &values["2.seed"]), (&serde_json::json!(640), &serde_json::json!(98)));
+}
+
+#[test]
+fn a_seed_has_a_mode_beside_it_and_only_changing_ones_are_drawn() {
+    let node = noisy("randomize");
+    let kind = kind();
+    let resolved = kind.resolve_instance(&node).unwrap();
+    let names: Vec<_> = resolved.params.params.iter().map(|p| p.name.as_str()).collect();
+    let at = names.iter().position(|name| *name == "noise_seed").unwrap();
+    assert_eq!(names.get(at + 1), Some(&"noise_seed_mode"), "{names:?}");
+    assert_eq!(seed(&node).mode, SeedMode::Randomise);
+    assert!(run_seeds(&noisy("fixed")).unwrap().is_empty());
+    // A mode NodeCraft doesn't know starts fixed.
+    assert!(run_seeds(&noisy("increment-wrap")).unwrap().is_empty());
+    // A card made before seeds had modes stays as set.
+    assert!(run_seeds(&place(config()).unwrap()).unwrap().is_empty());
+    let mut broken = noisy("randomize");
+    broken.params.insert("noise_seed_mode".into(), Value::Text("sometimes".into()));
+    assert_eq!(run_seeds(&broken).unwrap_err().kind, ErrorKind::InvalidInput);
+}
+
+#[test]
+fn drawn_and_counted_seeds_stay_in_the_inputs_range() {
+    let random = seed(&noisy("randomize"));
+    for raw in [0, 100, 101, u64::MAX] {
+        assert!(random.random(raw) <= 100, "{raw}");
+    }
+    assert_eq!((random.random(100), random.random(101)), (100, 0));
+    // From 98 up, past the largest, to the smallest; job by job of a batch.
+    let node = noisy("increment");
+    let up = seed(&node);
+    assert_eq!((0..5).map(|index| up.stepped(&node, index)).collect::<Vec<_>>(), [98, 99, 100, 0, 1]);
+    assert_eq!(up.stepped(&node, u64::MAX), up.stepped(&node, u64::MAX % 101));
+    let mut node = noisy("decrement");
+    node.params.insert("noise_seed".into(), Value::Unsigned(Unsigned(1)));
+    let down = seed(&node);
+    assert_eq!((0..4).map(|index| down.stepped(&node, index)).collect::<Vec<_>>(), [1, 0, 100, 99]);
+}
+
+#[test]
+fn a_drawn_seed_replaces_the_value_sent_and_is_recorded() {
+    let node = noisy("increment");
+    let mut jobs = plan(&node, &[]).unwrap();
+    let job = jobs.first_mut().unwrap();
+    apply_seeds(job, &[(seed(&node), 99)]).unwrap();
+    let JobSpec::Generate { params, inputs, .. } = job else { panic!("a generation") };
+    let Some(Value::Text(values)) = inputs.iter().find(|i| i.role == VALUES_ROLE).map(|i| &i.value) else { panic!("values") };
+    assert_eq!(serde_json::from_str::<serde_json::Value>(values).unwrap()["2.seed"], 99);
+    let recorded = [
+        ("noise_seed", Value::Unsigned(Unsigned(99))),
+        ("noise_seed_mode", Value::Text("fixed".into())),
+        ("noise_seed_mode_start", Value::Unsigned(Unsigned(98))),
+    ];
+    assert_eq!(params, &recorded.map(|(name, value)| (name.to_owned(), value)).into());
+}
+
+#[test]
+fn a_malformed_seed_mode_is_refused() {
+    let node = noisy("randomize");
+    let good = mapping(&node).unwrap();
+    let at = good.params.iter().position(|p| p.seed.is_some()).unwrap();
+    let edit = |change: &dyn Fn(&mut MappedParam)| {
+        let mut mapping = good.clone();
+        change(mapping.params.get_mut(at).unwrap());
+        mapping.check()
+    };
+    assert!(edit(&|_| {}).is_ok());
+    for (what, change) in [
+        ("an unknown mode", &(|p: &mut MappedParam| p.seed.as_mut().unwrap().mode = "maybe".into()) as &dyn Fn(&mut MappedParam)),
+        ("a name taken twice", &|p| p.seed.as_mut().unwrap().name = p.spec.name.clone()),
+        ("a mode on text", &|p| p.spec.control = ParamControl::Text { multiline: false, max_bytes: 8 }),
+    ] {
+        assert_eq!(edit(change).unwrap_err().kind, ErrorKind::InvalidInput, "{what}");
+    }
+}

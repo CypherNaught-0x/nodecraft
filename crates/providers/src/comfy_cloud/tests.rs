@@ -14,6 +14,9 @@ const OBJECT_INFO: &str = r#"{
   "LoadImage": {"input": {"required": {"image": [["example.png"], {"image_upload": true}]}}, "output": ["IMAGE", "MASK"]},
   "CLIPTextEncode": {"input": {"required": {"text": ["STRING", {"multiline": true}]}}, "output": ["CONDITIONING"]},
   "SaveImage": {"input": {"required": {"images": ["IMAGE", {}], "filename_prefix": ["STRING", {}]}}, "output": [], "output_node": true},
+  "Resize": {"input": {"required": {"input": ["IMAGE", {}], "mode": ["COMFY_DYNAMICCOMBO_V3", {"options": [
+    {"key": "exact", "inputs": {"required": {"width": ["INT", {"min": 1, "max": 4096}]}}},
+    {"key": "factor", "inputs": {"required": {"by": ["FLOAT", {"min": 0.1, "max": 8.0}]}}}]}]}}, "output": ["IMAGE"]},
   "PartnerImage": {"input": {"required": {"prompt": ["STRING", {}]}}, "output": ["IMAGE"], "api_node": true}
 }"#;
 
@@ -127,6 +130,32 @@ fn submit_checks_uploads_the_input_as_an_asset_and_creates_one_job_with_a_stable
     assert_eq!(key_header.len(), 36);
     assert_ne!(key_header, request::idempotency_key("nodecraft:run-uuid:2"));
     assert!(scope.finish_error().is_none(), "the job was created");
+}
+
+/// A dynamic input's own inputs are set and checked like any other, as on a local server.
+#[test]
+fn an_input_of_a_dynamic_one_is_checked_and_sent() {
+    let sized = |target: &str, value: Value| {
+        let workflow = json!({
+            "1": {"class_type": "LoadImage", "inputs": {"image": "example.png"}},
+            "2": {"class_type": "Resize", "inputs": {"input": ["1", 0], "mode": "exact", "mode.width": 512}},
+            "3": {"class_type": "SaveImage", "inputs": {"images": ["2", 0], "filename_prefix": "NodeCraft"}}
+        });
+        job_with(json!({"workflow": workflow, "values": {target: value}}), vec![])
+    };
+    let http = Transport::new(vec![object_info(), job_reply("queued", json!({}))]);
+    let mut job = sized("2.mode.width", json!(640));
+    // A value the card keeps for another choice isn't sent.
+    job.params["values"]["2.mode.by"] = json!(2.0);
+    block_on(provider(http.clone()).submit(&job)).unwrap();
+    let body: Value = serde_json::from_slice(&http.requests()[1].body).unwrap();
+    assert_eq!(body["workflow"]["2"]["inputs"], json!({"input": ["1", 0], "mode": "exact", "mode.width": 640}));
+    for (target, value) in [("2.mode.width", json!(9999)), ("2.mode.height", json!(64)), ("2.mode", json!("sideways"))] {
+        let http = Transport::new(vec![object_info()]);
+        let error = block_on(provider(http.clone()).submit(&sized(target, value))).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::UnsupportedInput, "{target}: {error}");
+        assert_eq!(http.paths(), ["/api/object_info"], "{target}: nothing is paid for");
+    }
 }
 
 #[test]

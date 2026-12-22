@@ -1755,8 +1755,22 @@ current values survive hiding, and renamed ports keep their wires. The editor as
 before disconnecting wires or clearing history after a change of result media types. Finish or
 cancel a card's run before editing its fields.
 
+**Dynamic inputs.** Newer ComfyUI nodes have inputs that depend on other inputs: a resize node
+shows `width` or `multiplier` by its mode, and a batch node grows one more image each time one is
+connected. NodeCraft reads these from the server's node list and treats each as an input of its
+own, named as ComfyUI names it in the API format: `resize_type.width`, `images.image0`,
+`loras.0.strength`. They can be exposed, checked and sent like any other, in both file formats. A
+card using one, or a seed mode, writes workflow config version 3, which older NodeCraft builds
+refuse as unsupported.
+
+**Seeds.** An exposed seed has a mode beside it, starting as the workflow saved it: **Fixed**,
+**Randomise** (each run draws its own), **Add 1** or **Subtract 1** (count from the seed on the
+card, going on from its last result). The seed on the card stays the number you set. The result's
+settings record the seed that was sent, with the mode Fixed, so using them again makes the same
+result.
+
 New imports expose image/video/audio upload inputs, prompts (including single-line prompt
-widgets), seeds, steps, CFG and dimensions. Other scalar widgets, such as reference data,
+widgets), seeds, steps, CFG, dimensions and numbers ComfyUI changed after each run. Other scalar widgets, such as reference data,
 model choices and custom settings, can be exposed in the editor. Internally linked inputs stay
 inside the workflow. Compatible core `PreviewImage` nodes become `SaveImage` nodes in the
 imported copy so PBR previews are retained as results; the source workflow file is untouched.

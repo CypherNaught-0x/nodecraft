@@ -128,3 +128,70 @@ pub const UI_WORKFLOW: &str = r#"{
   ],
   "groups": [], "config": {}, "extra": {}
 }"#;
+
+/// Node classes with ComfyUI's dynamic inputs (V3 schema), written for these tests: a choice with
+/// inputs of its own (nested once), growing inputs by prefix and by name, rows, a type followed
+/// from input to output, and types only the editor's own widgets fill.
+pub const DYNAMIC_INFO: &str = r##"{
+  "MakeImage": {"input": {"required": {"width": ["INT", {"default": 64, "min": 1, "max": 4096}]}}, "output": ["IMAGE"]},
+  "MakeText": {"input": {"required": {"value": ["STRING", {}]}}, "output": ["STRING"]},
+  "Resize": {
+    "input": {"required": {
+      "input": ["COMFY_MATCHTYPE_V3", {"template": {"template_id": "kind", "allowed_types": "IMAGE,MASK"}}],
+      "resize_type": ["COMFY_DYNAMICCOMBO_V3", {"options": [
+        {"key": "to size", "inputs": {"required": {
+          "width": ["INT", {"default": 512, "min": 0, "max": 4096}],
+          "height": ["INT", {"default": 256, "min": 0, "max": 4096}],
+          "crop": ["COMBO", {"default": "center", "options": ["none", "center"]}]}}},
+        {"key": "by factor", "inputs": {"required": {"factor": ["FLOAT", {"default": 1.0, "min": 0.1, "max": 8.0}]}}},
+        {"key": "to width", "inputs": {"required": {"width": ["INT", {"default": 512, "min": 0, "max": 4096}]}}},
+        {"key": "like", "inputs": {"required": {"other": ["IMAGE", {}]}}}
+      ]}],
+      "method": ["COMBO", {"default": "area", "options": ["area", "lanczos"]}]
+    }},
+    "input_order": {"required": ["input", "resize_type", "method"]},
+    "output": ["COMFY_MATCHTYPE_V3"], "output_name": ["resized"], "output_matchtypes": ["kind"], "display_name": "Resize"
+  },
+  "Batch": {
+    "input": {"required": {"images": ["COMFY_AUTOGROW_V3", {"template": {"input": {"required": {"image": ["IMAGE", {}]}}, "prefix": "image", "min": 1, "max": 50}}]}},
+    "output": ["IMAGE"]
+  },
+  "Format": {
+    "input": {"required": {
+      "values": ["COMFY_AUTOGROW_V3", {"template": {"input": {"required": {"value": ["*", {}]}}, "names": ["a", "b", "c"], "min": 0}}],
+      "text": ["STRING", {"default": "{a}"}]}},
+    "output": ["STRING"]
+  },
+  "Switch": {
+    "input": {
+      "required": {"on": ["BOOLEAN", {}]},
+      "optional": {
+        "on_false": ["COMFY_MATCHTYPE_V3", {"lazy": true, "template": {"template_id": "t", "allowed_types": "*"}}],
+        "on_true": ["COMFY_MATCHTYPE_V3", {"lazy": true, "template": {"template_id": "t", "allowed_types": "*"}}]}},
+    "output": ["COMFY_MATCHTYPE_V3"], "output_matchtypes": ["t"]
+  },
+  "Loras": {
+    "input": {"required": {
+      "loras": ["COMFY_DYNAMICGROUP_V3", {"min": 1, "max": 3, "template": {"required": {
+        "name": ["COMBO", {"options": ["x", "y"]}], "strength": ["FLOAT", {"default": 1.0, "min": -2.0, "max": 2.0}]}}}],
+      "seed": ["INT", {"default": 0, "control_after_generate": true}]}},
+    "output": ["IMAGE"]
+  },
+  "Pad": {
+    "input": {"required": {
+      "image": ["IMAGE", {}], "colour": ["COLOR", {"default": "#000000", "socketless": true}],
+      "boxes": ["BOXES", {"default": []}], "view": ["VIEW_3D", {}], "future": ["COMFY_FUTURE_V9", {}]}},
+    "output": ["IMAGE"]
+  },
+  "Encode": {
+    "input": {"required": {
+      "images": ["IMAGE", {}], "prefix": ["STRING", {"default": "out"}],
+      "format": ["COMFY_DYNAMICCOMBO_V3", {"options": [
+        {"key": "auto", "inputs": {"required": {}}},
+        {"key": "video", "inputs": {"required": {"codec": ["COMFY_DYNAMICCOMBO_V3", {"options": [
+          {"key": "auto", "inputs": {"required": {}}},
+          {"key": "h264", "inputs": {"required": {"crf": ["FLOAT", {"default": 18.0, "min": 0.0, "max": 51.0}]}}}]}]}}}
+      ]}]}},
+    "output": [], "output_node": true, "display_name": "Encode image"
+  }
+}"##;

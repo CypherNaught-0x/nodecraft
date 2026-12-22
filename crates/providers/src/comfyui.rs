@@ -273,21 +273,16 @@ impl ComfyProvider {
             (Some(_), Some(_)) => return Err(plain(ProviderError::new(ErrorKind::UnsupportedInput, "the job carries two ComfyUI workflows"))),
             (None, None) => return Err(plain(ProviderError::new(ErrorKind::UnsupportedInput, "the job has no ComfyUI workflow"))),
         };
-        for (target, value) in values {
-            let (node, input) = split_target(target).map_err(plain)?;
-            workflow.set_input(catalog, node, input, value.clone()).map_err(from_catalog)?;
-        }
+        let values = values.iter().map(|(target, value)| split_target(target).map(|(node, input)| (node, input, value.clone())));
+        workflow.set_inputs(catalog, values.collect::<Result<Vec<_>, _>>().map_err(plain)?).map_err(from_catalog)?;
         // Every media input must target an upload input of a node in the workflow.
         let mut uploads = Vec::new();
         for input in &job.inputs {
             let JobInput::Media { role, bytes, .. } = input else { continue };
             let (node, name) = split_target(role).map_err(plain)?;
-            let class = workflow
-                .nodes
-                .get(node)
-                .map(|n| n.class_type.clone())
-                .ok_or_else(|| plain(ProviderError::new(ErrorKind::UnsupportedInput, format!("no node {node} in the workflow"))))?;
-            let loader = catalog.get(&class).and_then(|i| i.input(name)).and_then(|spec| match spec.kind {
+            let found =
+                workflow.nodes.get(node).ok_or_else(|| plain(ProviderError::new(ErrorKind::UnsupportedInput, format!("no node {node} in the workflow"))))?;
+            let loader = catalog.get(&found.class_type).and_then(|i| i.active_input(&found.inputs, name)).and_then(|spec| match spec.kind {
                 InputKind::Combo { upload, .. } => upload,
                 _ => None,
             });

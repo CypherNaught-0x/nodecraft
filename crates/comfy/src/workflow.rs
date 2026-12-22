@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::{Map, Value};
 
 use crate::ComfyError;
-use crate::object_info::{InputKind, NodeCatalog};
+use crate::dynamic::{Lookup, MAX_GROWN, option};
+use crate::object_info::{InputKind, InputSpec, NodeCatalog, NodeInfo};
+use crate::ordered::OValue;
 
 /// Cap on a workflow file.
 pub const MAX_WORKFLOW_BYTES: usize = 32 * 1024 * 1024;
@@ -220,9 +222,27 @@ impl ApiWorkflow {
         let err = |message: String| ComfyError::InvalidInput { node: node.into(), input: input.into(), message };
         let n = self.nodes.get_mut(node).ok_or_else(|| err("no such node in the workflow".into()))?;
         let info = catalog.get(&n.class_type).ok_or_else(|| ComfyError::MissingNodes(vec![n.class_type.clone()]))?;
-        let spec = info.input(input).ok_or_else(|| err(format!("{} has no input named {input}", n.class_type)))?;
-        spec.check(&value).map_err(err)?;
-        n.inputs.insert(input.into(), InputValue::Value(value));
+        info.set(&mut n.inputs, input, value).map_err(err)
+    }
+
+    /// Sets several literal inputs, `(node, input, value)`. A value for a choice that isn't made (the
+    /// width of a resize that now scales by a multiplier) is left out: the server would ignore it.
+    pub fn set_inputs<'a>(&mut self, catalog: &NodeCatalog, values: impl IntoIterator<Item = (&'a str, &'a str, Value)>) -> Result<(), ComfyError> {
+        let mut values: Vec<_> = values.into_iter().collect();
+        // A choice goes before the inputs it brings.
+        values.sort_by_key(|(_, input, _)| input.matches('.').count());
+        for (node, input, value) in values {
+            let inactive = self
+                .nodes
+                .get(node)
+                .and_then(|n| Some((n, catalog.get(&n.class_type)?)))
+                .is_some_and(|(n, info)| info.lookup(&n.inputs, input) == Lookup::Inactive);
+            if inactive {
+                crate::json_bounds::dispose(value);
+            } else {
+                self.set_input(catalog, node, input, value)?;
+            }
+        }
         Ok(())
     }
 
@@ -238,17 +258,19 @@ impl ApiWorkflow {
             for (id, node) in &self.nodes {
                 let Some(info) = catalog.get(&node.class_type) else { continue };
                 budget.container(info.inputs.len(), 0)?;
-                for spec in &info.inputs {
+                let inputs = info.active(&node.inputs);
+                budget.container(inputs.len(), 0)?;
+                for input in &inputs {
                     // Every input can produce a report row with copied context.
                     budget.text(id, 1)?;
-                    budget.text(&spec.name, 1)?;
+                    budget.text(&input.name, 1)?;
                     budget.bytes(256)?;
-                    if let Some(InputValue::Link { node: from, output }) = node.inputs.get(&spec.name) {
+                    if let Some(InputValue::Link { node: from, output }) = node.inputs.get(&input.name) {
                         if let Some(kind) = self.nodes.get(from).and_then(|src| catalog.get(&src.class_type)).and_then(|src| src.outputs.get(*output as usize))
                         {
                             budget.text(&kind.kind, 1)?;
                         }
-                        if let InputKind::Link(kind) = &spec.kind {
+                        if let InputKind::Link(kind) = &input.spec.kind {
                             budget.text(kind, 1)?;
                         }
                     }
@@ -261,6 +283,7 @@ impl ApiWorkflow {
             return report;
         }
         let mut missing = HashSet::new();
+        let mut editor_types: HashMap<&str, bool> = HashMap::new();
         for id in self.ids() {
             let Some(node) = self.nodes.get(id) else { continue };
             let Some(info) = catalog.get(&node.class_type) else {
@@ -270,23 +293,34 @@ impl ApiWorkflow {
                 continue;
             };
             let mut problem = |input: &str, message: String| report.problems.push(InputProblem { node: id.into(), input: input.into(), message });
-            for spec in &info.inputs {
-                match node.inputs.get(&spec.name) {
-                    None if spec.required => problem(&spec.name, "required input is not set".into()),
+            for input in info.active(&node.inputs) {
+                let (name, spec) = (input.name.as_str(), input.spec);
+                match node.inputs.get(name) {
+                    // A dynamic input newer than this client may be set through inputs of its own.
+                    None if matches!(spec.kind, InputKind::Custom { .. }) && node.inputs.keys().any(|k| is_under(k, name)) => {}
+                    None if input.required => problem(name, "required input is not set".into()),
                     None => {}
                     Some(InputValue::Value(v)) => {
-                        if let Err(m) = spec.check(v) {
-                            problem(&spec.name, m);
+                        // An input no node on the server has an output for can only be filled in the
+                        // editor (a 3D view, a recording), so a value there is right.
+                        let mut editor_only = || match &spec.kind {
+                            InputKind::Link(ty) => *editor_types.entry(ty).or_insert_with(|| !catalog.produces(ty)),
+                            _ => false,
+                        };
+                        if let Err(m) = spec.check(v)
+                            && !editor_only()
+                        {
+                            problem(name, m);
                         }
                     }
                     Some(InputValue::Link { node: from, output }) => match self.nodes.get(from) {
-                        None => problem(&spec.name, format!("connected to node {from}, which is not in the workflow")),
+                        None => problem(name, format!("connected to node {from}, which is not in the workflow")),
                         Some(src) => {
                             let out = catalog.get(&src.class_type).map(|i| i.outputs.get(*output as usize).map(|o| o.kind.clone()));
                             match (out, &spec.kind) {
-                                (Some(None), _) => problem(&spec.name, format!("node {from} has no output {output}")),
+                                (Some(None), _) => problem(name, format!("node {from} has no output {output}")),
                                 (Some(Some(kind)), InputKind::Link(want)) if !types_match(&kind, want) => {
-                                    problem(&spec.name, format!("expects {want} but is connected to {kind}"));
+                                    problem(name, format!("expects {want} but is connected to {kind}"));
                                 }
                                 _ => {}
                             }
@@ -299,9 +333,16 @@ impl ApiWorkflow {
     }
 }
 
-/// ComfyUI's `*` type and comma-separated type lists match loosely.
+/// ComfyUI's `*` type and comma-separated type lists match loosely, on either side: an output that
+/// follows its input's type (`IMAGE,MASK`) fits wherever one of its types does.
 fn types_match(have: &str, want: &str) -> bool {
-    have == want || have == "*" || want == "*" || want.split(',').any(|w| w.trim() == have)
+    let any = |list: &str| list.split(',').any(|t| t.trim() == "*");
+    have == want || any(have) || any(want) || want.split(',').any(|w| have.split(',').any(|h| h.trim() == w.trim()))
+}
+
+/// Whether `name` belongs to the dynamic input `parent`.
+fn is_under(name: &str, parent: &str) -> bool {
+    name.strip_prefix(parent).is_some_and(|rest| rest.starts_with('.'))
 }
 
 /// What [`ApiWorkflow::check`] found.
@@ -360,12 +401,45 @@ struct UiNode {
     output_types: Vec<String>,
     has_output_links: bool,
     widgets: Value,
+    /// The same values by input name, which newer editors save beside the positional list.
+    named: Option<NamedWidgets>,
+}
+
+/// Widget values by input name. The editor's own widgets are among them: the "control after
+/// generate" mode follows its input's value.
+#[derive(Default)]
+struct NamedWidgets {
+    values: HashMap<String, Value>,
+    controls: HashMap<String, String>,
+}
+
+impl NamedWidgets {
+    /// Reads a node's `widgets_values_named`, whose order carries meaning.
+    fn read(node: &OValue) -> Option<Self> {
+        let entries = node.get("widgets_values_named")?.as_object()?;
+        let mut named = Self::default();
+        let mut last: Option<&str> = None;
+        for (name, value) in entries {
+            // A node with several modes numbers them: `control_after_generate#1`.
+            if name == CONTROL_WIDGET || name.strip_prefix(CONTROL_WIDGET).is_some_and(|n| n.starts_with('#')) {
+                if let (Some(input), Some(mode)) = (last.take(), value.as_str().filter(|mode| SEED_CONTROLS.contains(mode))) {
+                    named.controls.insert(input.to_owned(), mode.to_owned());
+                }
+                continue;
+            }
+            named.values.insert(name.clone(), value.to_value());
+            last = Some(name);
+        }
+        Some(named)
+    }
 }
 
 struct UiInput {
     name: String,
     kind: String,
     link: Option<i64>,
+    /// The input is a widget the editor also lets one wire.
+    widget: bool,
 }
 
 enum Source<'a> {
@@ -393,7 +467,16 @@ fn parse_ui_node(v: &Value) -> Option<UiNode> {
     let inputs = v
         .get("inputs")
         .and_then(Value::as_array)
-        .map(|a| a.iter().map(|i| UiInput { name: str_of(i, "name"), kind: str_of(i, "type"), link: i.get("link").and_then(Value::as_i64) }).collect())
+        .map(|a| {
+            a.iter()
+                .map(|i| UiInput {
+                    name: str_of(i, "name"),
+                    kind: str_of(i, "type"),
+                    link: i.get("link").and_then(Value::as_i64),
+                    widget: i.get("widget").is_some_and(Value::is_object),
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let outputs = v.get("outputs").and_then(Value::as_array);
     let output_types = outputs.map(|a| a.iter().map(|o| str_of(o, "type")).collect()).unwrap_or_default();
@@ -407,6 +490,7 @@ fn parse_ui_node(v: &Value) -> Option<UiNode> {
         output_types,
         has_output_links,
         widgets: v.get("widgets_values").cloned().unwrap_or(Value::Null),
+        named: None,
     })
 }
 
@@ -416,6 +500,8 @@ const MODE_BYPASS: i64 = 4;
 
 /// Values of the editor's "control after generate" widget, saved after seed widgets.
 const SEED_CONTROLS: &[&str] = &["fixed", "increment", "decrement", "randomize"];
+/// The name of that widget among a node's named values.
+const CONTROL_WIDGET: &str = "control_after_generate";
 /// Values the editor saves for an upload button, after a loader's required widgets.
 const UPLOAD_MARKERS: &[&str] = &["image", "video", "audio", "upload"];
 
@@ -429,13 +515,16 @@ impl ApiWorkflow {
             let catalog = catalog.ok_or_else(|| {
                 ComfyError::InvalidWorkflow("this is a ComfyUI editor (UI) workflow; connect to a server to convert it, or export it in API format".into())
             })?;
-            return from_ui(&v, catalog);
+            // Named widget values are read in document order, which `Value` doesn't keep.
+            let named = v.get("nodes").and_then(Value::as_array).is_some_and(|nodes| nodes.iter().any(|n| n.get("widgets_values_named").is_some()));
+            let ordered: Option<OValue> = named.then(|| crate::error::parse_json("workflow", bytes, MAX_WORKFLOW_BYTES)).transpose()?;
+            return from_ui(&v, ordered.as_ref(), catalog);
         }
         Ok(Conversion { workflow: Self::from_api_json(v)?, ..Conversion::default() })
     }
 }
 
-fn from_ui(v: &Value, catalog: &NodeCatalog) -> Result<Conversion, ComfyError> {
+fn from_ui(v: &Value, ordered: Option<&OValue>, catalog: &NodeCatalog) -> Result<Conversion, ComfyError> {
     let raw_nodes = v.get("nodes").and_then(Value::as_array).cloned().unwrap_or_default();
     if raw_nodes.len() > MAX_NODES {
         return Err(ComfyError::InvalidWorkflow(format!("{} nodes is more than the {MAX_NODES}-node limit", raw_nodes.len())));
@@ -447,9 +536,11 @@ fn from_ui(v: &Value, catalog: &NodeCatalog) -> Result<Conversion, ComfyError> {
         .map(|a| a.iter().filter_map(|s| s.get("id").and_then(Value::as_str)).map(str::to_owned).collect())
         .unwrap_or_default();
     let group_nodes = v.get("extra").and_then(|e| e.get("groupNodes")).and_then(Value::as_object);
+    let ordered = ordered.and_then(|v| v.get("nodes")).and_then(OValue::as_array).unwrap_or_default();
     let mut nodes: HashMap<String, UiNode> = HashMap::new();
-    for raw in &raw_nodes {
-        let node = parse_ui_node(raw).ok_or_else(|| ComfyError::InvalidWorkflow("a node has no id or type".into()))?;
+    for (n, raw) in raw_nodes.iter().enumerate() {
+        let mut node = parse_ui_node(raw).ok_or_else(|| ComfyError::InvalidWorkflow("a node has no id or type".into()))?;
+        node.named = ordered.get(n).and_then(NamedWidgets::read);
         if subgraphs.contains(&node.class) {
             return Err(ComfyError::InvalidWorkflow("subgraphs aren't supported yet; unpack them in ComfyUI and export again".into()));
         }
@@ -499,8 +590,12 @@ fn from_ui(v: &Value, catalog: &NodeCatalog) -> Result<Conversion, ComfyError> {
                 // A bypassed node passes through the input in the same slot when its type
                 // matches (positive→positive, negative→negative), else the first input of that type.
                 let ty = origin.output_types.get(*slot as usize)?;
+                let wired = |i: &&UiInput| i.link.is_some() && !i.widget;
                 let same_slot = origin.inputs.get(*slot as usize).filter(|i| &i.kind == ty && i.link.is_some());
-                current = same_slot.or_else(|| origin.inputs.iter().find(|i| &i.kind == ty && i.link.is_some()))?.link?;
+                let same_type = || origin.inputs.iter().find(|i| &i.kind == ty && i.link.is_some());
+                // An input that takes several types (`IMAGE,MASK`) is saved with all of them.
+                let fits = || origin.inputs.iter().filter(wired).find(|i| types_match(&i.kind, ty));
+                current = same_slot.or_else(same_type).or_else(fits)?.link?;
             } else {
                 return Some(Source::Link { node: origin_id.as_str(), output: *slot });
             }
@@ -542,104 +637,23 @@ fn from_ui(v: &Value, catalog: &NodeCatalog) -> Result<Conversion, ComfyError> {
         if let Some(title) = &node.title {
             output_budget.text(title, 1)?;
         }
-        let mut inputs = BTreeMap::new();
-        let saved = node.widgets.as_array();
-        let mut positional = saved.map(|a| a.iter().peekable());
-        let mut consumed = 0usize;
-        let has_upload = info.inputs.iter().any(|i| matches!(i.kind, InputKind::Combo { upload: Some(_), .. }));
-        let mut upload_marker_checked = false;
-        let skip_upload_marker = |values: &mut std::iter::Peekable<std::slice::Iter<'_, Value>>, consumed: &mut usize| {
-            if has_upload && values.peek().and_then(|v| v.as_str()).is_some_and(|s| UPLOAD_MARKERS.contains(&s)) {
-                values.next();
-                *consumed += 1;
-            }
+        let mut widgets = Widgets::new(node, info);
+        let mut converter = NodeConverter {
+            id,
+            node,
+            resolve: &resolve,
+            widgets: &mut widgets,
+            budget: &mut output_budget,
+            inputs: BTreeMap::new(),
+            controls: &mut conversion.controls,
         };
-        for spec in &info.inputs {
-            if !spec.required
-                && !upload_marker_checked
-                && let Some(values) = &mut positional
-            {
-                upload_marker_checked = true;
-                skip_upload_marker(values, &mut consumed);
-            }
-            let linked = node.inputs.iter().find(|i| i.name == spec.name).and_then(|i| i.link).and_then(resolve);
-            let mut widget_value = None;
-            let mut own_mode = None;
-            if spec.is_widget() {
-                match (&mut positional, &node.widgets) {
-                    (Some(values), _) => {
-                        widget_value = values.next();
-                        if widget_value.is_some() {
-                            consumed += 1;
-                        }
-                        let control = values.peek().and_then(|v| v.as_str()).filter(|s| SEED_CONTROLS.contains(s)).map(str::to_owned);
-                        let is_int = matches!(spec.kind, InputKind::Int { .. });
-                        if let Some(mode) = control
-                            && (spec.control_after_generate || is_int)
-                        {
-                            values.next();
-                            consumed += 1;
-                            own_mode = Some(mode);
-                        }
-                    }
-                    (None, Value::Object(by_name)) => widget_value = by_name.get(&spec.name),
-                    _ => {}
-                }
-            }
-            // The editor's seed mode belongs to whatever supplies the value: a primitive's own mode,
-            // none for a live connection, else the node's saved one.
-            let (value, mode) = match linked {
-                Some(Source::Link { node, output }) => {
-                    output_budget.text(node, 4)?;
-                    (Some(InputValue::Link { node: node.into(), output }), None)
-                }
-                Some(Source::Value(v, mode)) => {
-                    output_budget.value(v, 3)?;
-                    (Some(InputValue::Value(v.clone())), mode)
-                }
-                None => {
-                    let value = match widget_value {
-                        Some(value) => {
-                            output_budget.value(value, 3)?;
-                            Some(InputValue::Value(value.clone()))
-                        }
-                        None => None,
-                    };
-                    (value, own_mode)
-                }
-            };
-            if let Some(mode) = mode {
-                output_budget.text(id, 1)?;
-                output_budget.text(&spec.name, 1)?;
-                conversion.controls.insert((id.clone(), spec.name.clone()), mode);
-            }
-            if let Some(value) = value {
-                output_budget.key(&spec.name, 3)?;
-                inputs.insert(spec.name.clone(), value);
-            }
-        }
-        if !upload_marker_checked && let Some(values) = &mut positional {
-            skip_upload_marker(values, &mut consumed);
-        }
-        if let Some(saved) = saved
-            && saved.len() != consumed
-        {
-            conversion.warnings.push(format!(
-                "node {id} ({}): {} saved widget values but {consumed} matched the server's inputs; check its settings",
-                node.class,
-                saved.len()
-            ));
-        }
-        // Dynamic inputs some custom nodes add at runtime aren't in /object_info; keep their links.
-        for input in &node.inputs {
-            if !inputs.contains_key(&input.name)
-                && info.input(&input.name).is_none()
-                && let Some(Source::Link { node, output }) = input.link.and_then(resolve)
-            {
-                output_budget.key(&input.name, 3)?;
-                output_budget.text(node, 4)?;
-                inputs.insert(input.name.clone(), InputValue::Link { node: node.into(), output });
-            }
+        converter.convert(&info.inputs, "")?;
+        converter.wires()?;
+        let inputs = converter.inputs;
+        if let Some((saved, consumed)) = widgets.unmatched() {
+            conversion
+                .warnings
+                .push(format!("node {id} ({}): {saved} saved widget values but {consumed} matched the server's inputs; check its settings", node.class,));
         }
         conversion.workflow.nodes.insert(node.id.clone(), ApiNode { class_type: node.class.clone(), inputs, title: node.title.clone() });
     }
@@ -651,6 +665,190 @@ fn from_ui(v: &Value, catalog: &NodeCatalog) -> Result<Conversion, ComfyError> {
     }
     conversion.workflow.validate_budget(&mut crate::json_bounds::Budget::default(), 0)?;
     Ok(conversion)
+}
+
+/// A node's saved widget values: by name when the editor saved them so, else by position.
+struct Widgets<'a> {
+    node: &'a UiNode,
+    positional: Option<std::iter::Peekable<std::slice::Iter<'a, Value>>>,
+    consumed: usize,
+    /// The node uploads a file, so the editor saves a marker for its button after the required
+    /// widgets.
+    has_upload: bool,
+    upload_marker_checked: bool,
+}
+
+impl<'a> Widgets<'a> {
+    fn new(node: &'a UiNode, info: &NodeInfo) -> Self {
+        let positional = if node.named.is_some() { None } else { node.widgets.as_array().map(|a| a.iter().peekable()) };
+        let has_upload = info.inputs.iter().any(|i| matches!(i.kind, InputKind::Combo { upload: Some(_), .. }));
+        Self { node, positional, consumed: 0, has_upload, upload_marker_checked: false }
+    }
+
+    /// Whether the editor saved a value for `name`: always for the kinds it edits as a widget, and
+    /// for others when it says the input is one.
+    fn saves(&self, spec: &InputSpec, name: &str) -> bool {
+        spec.is_widget() || (matches!(spec.kind, InputKind::Link(_) | InputKind::Custom { .. }) && self.node.inputs.iter().any(|i| i.widget && i.name == name))
+    }
+
+    /// The value saved for `name` and its "control after generate" mode.
+    fn take(&mut self, spec: &InputSpec, name: &str) -> (Option<&'a Value>, Option<String>) {
+        if let Some(named) = &self.node.named {
+            return (named.values.get(name), named.controls.get(name).cloned());
+        }
+        let Some(values) = &mut self.positional else {
+            return (self.node.widgets.get(name), None);
+        };
+        let value = values.next();
+        self.consumed = self.consumed.saturating_add(usize::from(value.is_some()));
+        let control = values.peek().and_then(|v| v.as_str()).filter(|s| SEED_CONTROLS.contains(s)).map(str::to_owned);
+        let has_control = spec.control_after_generate || matches!(spec.kind, InputKind::Int { .. });
+        let mode = control.filter(|_| has_control);
+        if mode.is_some() {
+            values.next();
+            self.consumed = self.consumed.saturating_add(1);
+        }
+        (value, mode)
+    }
+
+    fn skip_upload_marker(&mut self) {
+        if std::mem::replace(&mut self.upload_marker_checked, true) || !self.has_upload {
+            return;
+        }
+        if let Some(values) = &mut self.positional
+            && values.peek().and_then(|v| v.as_str()).is_some_and(|s| UPLOAD_MARKERS.contains(&s))
+        {
+            values.next();
+            self.consumed = self.consumed.saturating_add(1);
+        }
+    }
+
+    /// How many values were saved and how many found an input, when those differ.
+    fn unmatched(&mut self) -> Option<(usize, usize)> {
+        self.skip_upload_marker();
+        self.positional.as_ref()?;
+        let saved = self.node.widgets.as_array()?.len();
+        (saved != self.consumed).then_some((saved, self.consumed))
+    }
+}
+
+/// Turns one editor node's wires and widget values into API inputs.
+struct NodeConverter<'a, 'b, R> {
+    id: &'a str,
+    node: &'a UiNode,
+    resolve: &'b R,
+    widgets: &'b mut Widgets<'a>,
+    budget: &'b mut crate::json_bounds::Budget,
+    inputs: BTreeMap<String, InputValue>,
+    controls: &'b mut BTreeMap<(String, String), String>,
+}
+
+impl<'a, R: Fn(i64) -> Option<Source<'a>>> NodeConverter<'a, '_, R> {
+    /// Converts `specs`, named under `prefix`. A dynamic input's own inputs follow it, as the
+    /// editor saves them. Recursion follows the parsed catalog's nesting, which is bounded.
+    fn convert(&mut self, specs: &[InputSpec], prefix: &str) -> Result<(), ComfyError> {
+        for spec in specs {
+            let name = format!("{prefix}{}", spec.name);
+            if prefix.is_empty() && !spec.required {
+                self.widgets.skip_upload_marker();
+            }
+            match &spec.kind {
+                // Mostly wires, which `wires` copies; an editor may save values too.
+                InputKind::Autogrow(grow) => {
+                    if let Some(named) = &self.node.named {
+                        let below = format!("{name}.");
+                        for (item, value) in &named.values {
+                            if item.strip_prefix(&below).is_some_and(|item| grow.has(item)) {
+                                self.literal(item, Some(value))?;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                InputKind::DynamicGroup { row, max, .. } => {
+                    // The editor saves how many rows there are, then each row's values.
+                    let (rows, _) = self.widgets.take(spec, &name);
+                    let rows = rows.and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+                    for n in 0..rows.min(max.unwrap_or(MAX_GROWN)).min(MAX_GROWN) {
+                        self.budget.container(row.len(), 3)?;
+                        self.convert(row, &format!("{name}.{n}."))?;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let (saved, own_mode) = if self.widgets.saves(spec, &name) { self.widgets.take(spec, &name) } else { (None, None) };
+            // The editor's seed mode belongs to whatever supplies the value: a primitive's own mode,
+            // none for a live connection, else the node's saved one.
+            let mode = match self.wire(&name) {
+                Some(source) => self.connect(&name, source)?,
+                None => {
+                    self.literal(&name, saved)?;
+                    own_mode
+                }
+            };
+            if let Some(mode) = mode {
+                self.budget.text(self.id, 1)?;
+                self.budget.text(&name, 1)?;
+                self.controls.insert((self.id.to_owned(), name.clone()), mode);
+            }
+            if let InputKind::DynamicCombo { options } = &spec.kind {
+                let chosen = match self.inputs.get(&name) {
+                    Some(InputValue::Value(Value::String(key))) => option(options, Some(key)),
+                    _ => None,
+                };
+                if let Some(chosen) = chosen {
+                    self.budget.container(chosen.inputs.len(), 3)?;
+                    self.convert(&chosen.inputs, &format!("{name}."))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Copies the wires into inputs `/object_info` doesn't name: the items of a growing input, and
+    /// inputs some custom nodes add at runtime.
+    fn wires(&mut self) -> Result<(), ComfyError> {
+        for input in &self.node.inputs {
+            if !matches!(self.inputs.get(&input.name), Some(InputValue::Link { .. }))
+                && let Some(source) = input.link.and_then(self.resolve)
+            {
+                self.connect(&input.name, source)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn wire(&self, name: &str) -> Option<Source<'a>> {
+        self.node.inputs.iter().find(|i| i.name == name).and_then(|i| i.link).and_then(self.resolve)
+    }
+
+    /// Sets `name` to what is wired into it; returns the mode a primitive carries.
+    fn connect(&mut self, name: &str, source: Source<'a>) -> Result<Option<String>, ComfyError> {
+        match source {
+            Source::Link { node, output } => {
+                self.budget.key(name, 3)?;
+                self.budget.text(node, 4)?;
+                self.inputs.insert(name.to_owned(), InputValue::Link { node: node.into(), output });
+                Ok(None)
+            }
+            Source::Value(value, mode) => {
+                self.literal(name, Some(value))?;
+                Ok(mode)
+            }
+        }
+    }
+
+    /// Sets `name` to a saved value; an empty one (`null`) leaves it unset, as the editor does.
+    fn literal(&mut self, name: &str, value: Option<&Value>) -> Result<(), ComfyError> {
+        let Some(value) = value.filter(|v| !v.is_null()) else { return Ok(()) };
+        self.budget.key(name, 3)?;
+        self.budget.value(value, 3)?;
+        // The API format reads a bare list as a connection, so the editor wraps one that is a value.
+        let value = if value.is_array() { serde_json::json!({ "__value__": value }) } else { value.clone() };
+        self.inputs.insert(name.to_owned(), InputValue::Value(value));
+        Ok(())
+    }
 }
 
 #[cfg(test)]

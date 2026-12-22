@@ -304,7 +304,8 @@ bridge to the desktop app it works, while the standalone CLI reports it unavaila
 
 **ComfyUI workflows:** `comfy.workflow.import` places a ComfyUI workflow file (API or UI
 format, passed as text) as one card: its file inputs become ports, its prompts, seeds, steps, CFG and dimensions (or the
-`node.input` names in `params`) become parameters, and its save nodes become results (#9). It
+`node.input` names in `params`, such as `3.resize_type.width`) become parameters, each seed with a mode parameter
+(`fixed`, `randomize`, `increment`, `decrement`), and its save nodes become results (#9). It
 reads the workflow against the ComfyUI server's node list, so call `comfy.nodes.refresh` first
 (`{pending: id}`) and check `comfy.nodes.status`, whose `last.server` also gives the server's
 ComfyUI version, first device with free VRAM, and queue lengths. With several servers set up

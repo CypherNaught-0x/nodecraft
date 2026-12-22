@@ -65,10 +65,8 @@ pub(super) fn prepare(job: &ProviderJob, catalog: &NodeCatalog, limits: Limits) 
         (Some(_), Some(_)) => return Err(invalid("the job carries two ComfyUI workflows")),
         (None, None) => return Err(invalid("the job has no ComfyUI workflow")),
     };
-    for (target, value) in values {
-        let (node, input) = split_target(target)?;
-        workflow.set_input(catalog, node, input, value.clone()).map_err(comfy_error)?;
-    }
+    let values = values.iter().map(|(target, value)| split_target(target).map(|(node, input)| (node, input, value.clone())));
+    workflow.set_inputs(catalog, values.collect::<Result<Vec<_>, _>>()?).map_err(comfy_error)?;
     // Partner nodes bill credits no quote here covers; refused before anything is uploaded or run.
     for (id, node) in &workflow.nodes {
         if catalog.get(&node.class_type).is_some_and(|info| info.api_node) {
@@ -82,8 +80,8 @@ pub(super) fn prepare(job: &ProviderJob, catalog: &NodeCatalog, limits: Limits) 
     for input in &job.inputs {
         let JobInput::Media { role, bytes, .. } = input else { continue };
         let (node, name) = split_target(role)?;
-        let class = workflow.nodes.get(node).map(|n| n.class_type.clone()).ok_or_else(|| invalid(format!("no node {node} in the workflow")))?;
-        let loader = catalog.get(&class).and_then(|i| i.input(name)).and_then(|spec| match spec.kind {
+        let found = workflow.nodes.get(node).ok_or_else(|| invalid(format!("no node {node} in the workflow")))?;
+        let loader = catalog.get(&found.class_type).and_then(|i| i.active_input(&found.inputs, name)).and_then(|spec| match spec.kind {
             InputKind::Combo { upload, .. } => upload,
             _ => None,
         });

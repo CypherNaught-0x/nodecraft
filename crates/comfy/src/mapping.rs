@@ -4,10 +4,11 @@
 //! This only proposes; the user picks, names and orders the exposed inputs in the mapping editor,
 //! and `nodes` turns the result into typed ports and a parameter schema.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
+use crate::dynamic::ActiveInput;
 pub use crate::object_info::Media;
 use crate::object_info::{InputKind, NodeCatalog};
 use crate::workflow::{ApiWorkflow, InputValue};
@@ -132,15 +133,18 @@ pub fn discover(workflow: &ApiWorkflow, catalog: &NodeCatalog) -> Result<Exposed
             budget.text(id, 1)?;
             budget.text(&node.class_type, 1)?;
         }
-        for spec in info.inputs.iter().filter(|spec| spec.is_widget()) {
-            if matches!(node.inputs.get(&spec.name), Some(InputValue::Link { .. })) {
+        budget.container(info.inputs.len(), 0)?;
+        let active = info.active(&node.inputs);
+        budget.container(active.len(), 0)?;
+        for ActiveInput { name, spec, .. } in active.iter().filter(|input| input.spec.is_widget()) {
+            if matches!(node.inputs.get(name), Some(InputValue::Link { .. })) {
                 continue;
             }
-            if let Some(InputValue::Value(value)) = node.inputs.get(&spec.name) {
+            if let Some(InputValue::Value(value)) = node.inputs.get(name) {
                 budget.value(value, 1)?;
             }
             budget.container(12, 0)?;
-            for text in [id.as_str(), spec.name.as_str(), label, spec.name.as_str(), spec.tooltip.as_deref().unwrap_or("")] {
+            for text in [id.as_str(), name.as_str(), label, name.as_str(), spec.tooltip.as_deref().unwrap_or("")] {
                 budget.text(text, 1)?;
             }
             match &spec.kind {
@@ -154,6 +158,12 @@ pub fn discover(workflow: &ApiWorkflow, catalog: &NodeCatalog) -> Result<Exposed
                     }
                     if let Some(default) = default {
                         budget.text(default, 1)?;
+                    }
+                }
+                InputKind::DynamicCombo { options } => {
+                    budget.container(options.len(), 1)?;
+                    for option in options {
+                        budget.text(&option.key, 2)?;
                     }
                 }
                 InputKind::String { default: Some(default), .. } => budget.text(default, 1)?,
@@ -183,8 +193,15 @@ pub fn discover(workflow: &ApiWorkflow, catalog: &NodeCatalog) -> Result<Exposed
                 preview: node.class_type.to_ascii_lowercase().starts_with("preview"),
             });
         }
-        for spec in info.inputs.iter().filter(|s| s.is_widget()) {
-            let current = match node.inputs.get(&spec.name) {
+        let active = info.active(&node.inputs);
+        // `resize_type.width` is shown as `width`, unless the node has another `width`.
+        let mut last_names: HashMap<&str, usize> = HashMap::new();
+        for input in &active {
+            let seen = last_names.entry(last_name(&input.name)).or_default();
+            *seen = seen.saturating_add(1);
+        }
+        for ActiveInput { name, required, spec } in active.iter().filter(|input| input.spec.is_widget()) {
+            let current = match node.inputs.get(name) {
                 Some(InputValue::Link { .. }) => continue,
                 Some(InputValue::Value(v)) => Some(v.clone()),
                 None => None,
@@ -200,40 +217,38 @@ pub fn discover(workflow: &ApiWorkflow, catalog: &NodeCatalog) -> Result<Exposed
                 (InputKind::String { multiline, .. }, None) => ExposedKind::Text { multiline: *multiline },
                 (InputKind::Boolean { .. }, None) => ExposedKind::Bool,
                 (InputKind::Combo { options, .. }, None) => ExposedKind::Choice { options: options.clone() },
-                (InputKind::Link(_), None) => continue,
+                (InputKind::DynamicCombo { options }, None) => ExposedKind::Choice { options: options.iter().map(|o| o.key.clone()).collect() },
+                (InputKind::Link(_) | InputKind::Autogrow(_) | InputKind::DynamicGroup { .. } | InputKind::Custom { .. }, None) => continue,
             };
-            let role = role_of(&spec.name, &kind, negative.contains(id));
+            let short = last_name(name);
+            let shown = if last_names.get(short).is_some_and(|n| *n > 1) { name.as_str() } else { short };
+            let role = role_of(short, &kind, negative.contains(id));
             let label = match role {
                 InputRole::Prompt if node.title.is_none() => "Prompt".to_owned(),
                 InputRole::NegativePrompt if node.title.is_none() => "Negative prompt".to_owned(),
                 InputRole::Prompt | InputRole::NegativePrompt => node_label.clone(),
-                _ => format!("{node_label} · {}", spec.name),
-            };
-            let default = match &spec.kind {
-                InputKind::Int { default, .. } => {
-                    default.and_then(|d| i64::try_from(d).ok().map(Value::from).or_else(|| u64::try_from(d).ok().map(Value::from)))
-                }
-                InputKind::Float { default, .. } => default.and_then(|d| serde_json::Number::from_f64(d).map(Value::Number)),
-                InputKind::String { default, .. } => default.clone().map(Value::String),
-                InputKind::Boolean { default } => default.map(Value::Bool),
-                InputKind::Combo { default, .. } => default.clone().map(Value::String),
-                InputKind::Link(_) => None,
+                _ => format!("{node_label} · {shown}"),
             };
             out.inputs.push(ExposedInput {
                 node: id.into(),
-                input: spec.name.clone(),
+                input: name.clone(),
                 label,
                 role,
                 kind,
                 current,
-                default,
-                required: spec.required,
+                default: spec.default_value(),
+                required: *required,
                 tooltip: spec.tooltip.clone(),
                 control_after_generate: spec.control_after_generate,
             });
         }
     }
     Ok(out)
+}
+
+/// The part of a dynamic input's name after its last dot.
+fn last_name(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
 }
 
 /// Nodes whose output feeds an input named `negative` (the negative prompt's encoder).
