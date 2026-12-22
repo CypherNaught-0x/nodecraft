@@ -195,26 +195,28 @@ impl Store {
         // Make space: the rooms used longest ago go first, never this one or one in use. A room
         // the store doesn't keep yet takes only free space, so new rooms (anyone can open one)
         // never push out kept ones.
-        let new_room = !self.rooms.contains_key(&key);
-        loop {
-            let others: u64 = self.rooms.iter().filter(|(k, _)| **k != key).map(|(_, kept)| kept.bytes).fold(0, u64::saturating_add);
-            let count = self.rooms.len().saturating_add(usize::from(!self.rooms.contains_key(&key)));
-            if others.saturating_add(bytes) <= self.max_bytes && count <= MAX_STORED_ROOMS {
-                break;
-            }
-            if new_room {
-                return Err(NotKept::Full);
-            }
-            let oldest = self
-                .rooms
-                .iter()
-                .filter(|(k, kept)| **k != key && !busy.contains(*k) && snapshot.used.saturating_sub(kept.used) >= MIN_AGE)
-                .min_by_key(|(_, kept)| kept.used)
-                .map(|(k, _)| *k);
-            match oldest {
-                Some(oldest) => self.remove(&oldest),
-                None => return Err(NotKept::Full),
-            }
+        let mut others: u64 = self.rooms.iter().filter(|(k, _)| **k != key).map(|(_, kept)| kept.bytes).fold(0, u64::saturating_add);
+        let mut count = self.rooms.len();
+        let mut idle: Vec<(u64, RoomKey, u64)> = Vec::new();
+        if self.rooms.contains_key(&key) {
+            let may_go = |k: &RoomKey, kept: &Kept| *k != key && !busy.contains(k) && snapshot.used.saturating_sub(kept.used) >= MIN_AGE;
+            idle = self.rooms.iter().filter(|(k, kept)| may_go(k, kept)).map(|(k, kept)| (kept.used, *k, kept.bytes)).collect();
+            idle.sort_unstable();
+        } else {
+            count = count.saturating_add(1);
+        }
+        // Which rooms go is settled before any does: if all of them wouldn't be enough, none is
+        // forgotten for nothing.
+        let mut going = Vec::new();
+        let mut idle = idle.into_iter();
+        while others.saturating_add(bytes) > self.max_bytes || count > MAX_STORED_ROOMS {
+            let Some((_, oldest, freed)) = idle.next() else { return Err(NotKept::Full) };
+            others = others.saturating_sub(freed);
+            count = count.saturating_sub(1);
+            going.push(oldest);
+        }
+        for oldest in going {
+            self.remove(&oldest);
         }
         fs::create_dir_all(dir.join("assets")).map_err(|_| NotKept::Io)?;
         for (hash, bytes) in new_assets {
@@ -229,14 +231,19 @@ impl Store {
     }
 
     /// After a save that failed: keeps the room `key` as the store last had it, but with `links`,
-    /// so a link taken back since stays so. A room the store never had, or whose links can't be
-    /// written either, is forgotten: what is on disk could let someone in who no longer may.
+    /// so a link taken back since stays so. A room the store never had is forgotten, and so is
+    /// one whose links have changed and can't be written either: what is on disk could let
+    /// someone in who no longer may.
     pub fn keep_links(&mut self, key: &RoomKey, links: &[([u8; 32], Grant)], used: u64) {
-        let kept = self.has(key) && write_links(&self.room_dir(key), links, used).is_ok();
+        let kept = self.rooms.get(key).is_some_and(|kept| {
+            // Written even when they are the same, for when the room was used; but a full disk
+            // then costs it nothing.
+            write_links(&self.room_dir(key), links, used).is_ok() || kept.links == links
+        });
         // Read again: the save may have written some of what it was to.
         match kept.then(|| self.read_kept(key)).flatten() {
             Some(kept) => {
-                self.rooms.insert(*key, kept);
+                self.rooms.insert(*key, Kept { used, ..kept });
             }
             None => self.remove(key),
         }

@@ -127,6 +127,61 @@ fn a_room_that_grows_takes_no_room_used_lately_and_keeps_what_the_store_had_of_i
     assert!(!store.has(&[4; 32]) && !path.join(hex(&[4; 32])).exists());
 }
 
+/// A room that wouldn't fit even with every unused room gone takes none of them.
+#[test]
+fn a_room_that_cant_fit_whoever_goes_takes_nobodys_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = {
+        let mut probe = Store::open(&dir.path().join("probe"), 3600, 1 << 30, 0).unwrap();
+        probe.save([0; 32], snapshot(0), &BTreeSet::new()).unwrap();
+        probe.held().1
+    };
+    let now = 2 * MIN_AGE;
+    let mut store = Store::open(&dir.path().join("store"), u64::MAX, one * 4 + one / 2, 0).unwrap();
+    store.save([1; 32], snapshot(1), &BTreeSet::new()).unwrap();
+    for n in 2..=4 {
+        store.save([n; 32], snapshot(now), &BTreeSet::new()).unwrap();
+    }
+    let grown = |by: u64| {
+        let mut grown = snapshot(now);
+        grown.assets.push(asset(vec![7; usize::try_from(by).unwrap()]));
+        grown
+    };
+    // The one unused room isn't enough for two rooms' bytes more, so it stays.
+    assert_eq!(store.save([4; 32], grown(one * 2), &BTreeSet::new()), Err(NotKept::Full));
+    assert!((1..=4).all(|n| store.has(&[n; 32])), "{:?}", store.held());
+    assert!(store.load(&[1; 32]).is_some(), "with its files");
+    // It is enough for one room's.
+    store.save([4; 32], grown(one), &BTreeSet::new()).unwrap();
+    assert!(!store.has(&[1; 32]) && (2..=4).all(|n| store.has(&[n; 32])), "{:?}", store.held());
+}
+
+/// When nothing can be written, a room whose links are as they were keeps what the store has of
+/// it, and one with a link taken back is forgotten.
+#[cfg(unix)]
+#[test]
+fn a_full_disk_costs_a_room_its_copy_only_if_its_links_changed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path(), u64::MAX, 1 << 30, 0).unwrap();
+    store.save([1; 32], snapshot(0), &BTreeSet::new()).unwrap();
+    let folder = dir.path().join(hex(&[1; 32]));
+    let writable = |yes: bool| fs::set_permissions(&folder, fs::Permissions::from_mode(if yes { 0o755 } else { 0o555 })).unwrap();
+    writable(false);
+    if tempfile::NamedTempFile::new_in(&folder).is_ok() {
+        eprintln!("skipped: this user may write anywhere");
+        return;
+    }
+    let links = snapshot(0).links;
+    store.keep_links(&[1; 32], &links, 60);
+    let kept = store.load(&[1; 32]).map(|room| (room.assets().count(), room.links().count()));
+    store.keep_links(&[1; 32], &[], 70);
+    let forgotten = !store.has(&[1; 32]);
+    writable(true);
+    assert_eq!(kept, Some((1, 1)));
+    assert!(forgotten, "its link on disk still lets someone in");
+}
+
 #[test]
 fn what_doesnt_read_back_is_forgotten_and_never_panics() {
     let dir = tempfile::tempdir().unwrap();

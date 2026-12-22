@@ -109,9 +109,10 @@ A relay keeps its rooms only in memory unless you start it with a store folder:
 `nodecraft-cli relay --store <folder>` keeps each room, its share links and its media there, so
 a restart loses nothing and a share link works while its owner is away. A room nobody joined for
 `--keep-days` (default 30) is forgotten. Past `--store-max-gib` (default 8) a room that grows
-takes the place of those used longest ago, but only of rooms nobody used for seven days; if there
-are none, the store keeps the room as it last had it, with its current share links. Folders are
-named by a hash of the room id; the id is never written.
+takes the place of those used longest ago, but only of rooms nobody used for seven days. If that
+wouldn't make enough space, none of them goes, and the store keeps the growing room as it last had
+it, with its current share links. Folders are named by a hash of the room id; the id is never
+written.
 
 ### Running a relay others can reach
 

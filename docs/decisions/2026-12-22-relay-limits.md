@@ -44,7 +44,8 @@ and relays of 0.6.0 work with these.
   command's parameter.
 - **The store:** a kept room that grows takes the place only of rooms nobody used for seven days.
   This replaces the rule of [`2026-11-06-relay-room-store.md`](2026-11-06-relay-room-store.md)
-  that it takes any room no one is in. A room that can't be kept as it is now stays as the store
-  last had it, with its links written anew so that a revoked one stays revoked; only if that can't
-  be written either is it forgotten. A share link held by a kept room can't be registered by
+  that it takes any room no one is in. If all of those together wouldn't make enough space, none
+  is taken. A room that can't be kept as it is now stays as the store last had it, with its links
+  written anew so that a revoked one stays revoked; only if they have changed and can't be written
+  either is it forgotten. A share link held by a kept room can't be registered by
   another room, and one that is passed over no longer ends its owner's session.
