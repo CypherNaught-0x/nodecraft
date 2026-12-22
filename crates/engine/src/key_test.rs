@@ -164,21 +164,24 @@ pub fn is_comfy(account: &Account) -> bool {
 }
 
 /// The address of the server in `host`'s settings whose token `account` is, or why its token
-/// can't be checked. The token goes only where a run would send it.
+/// can't be checked. The token goes only where a run would send it, so every view that has the
+/// server must let it go there.
 fn comfy_url(host: &KeyTestHost, account: &Account) -> Result<nodecraft_providers::base_url::ServerUrl, &'static str> {
     let views = host.providers.as_ref().ok_or(NO_CHECK)?();
-    let mut why = COMFY_GONE;
-    for server in views.iter().flat_map(crate::settings::ProviderSettings::comfy_servers).filter(|server| !server.is_cloud()) {
-        if Account::server("comfyui", &server.url).is_ok_and(|own| own == *account)
-            && let Ok(url) = nodecraft_providers::base_url::ServerUrl::parse(&server.url)
-        {
-            if url.may_send_key() || server.allow_insecure_token {
-                return Ok(url);
-            }
-            why = COMFY_IN_CLEAR;
+    let mut found = Err(COMFY_GONE);
+    for view in &views {
+        let here = view.comfy_servers().into_iter().filter(|server| !server.is_cloud()).filter_map(|server| {
+            let url = nodecraft_providers::base_url::ServerUrl::parse(&server.url).ok()?;
+            Account::server("comfyui", &server.url).is_ok_and(|own| own == *account).then_some((url, server.allow_insecure_token))
+        });
+        let here: Vec<_> = here.collect();
+        if here.is_empty() {
+            continue;
         }
+        let Some((url, _)) = here.into_iter().find(|(url, allowed)| *allowed || url.may_send_key()) else { return Err(COMFY_IN_CLEAR) };
+        found = found.or(Ok(url));
     }
-    Err(why)
+    found
 }
 
 /// Checks a ComfyUI server's token with its status request (`/system_stats`), sent with the
@@ -419,9 +422,19 @@ mod tests {
 
     /// Checks `account`'s token against one configured server, and returns what was asked.
     fn comfy(account: &str, server: crate::settings::ComfyServer, accepts: &'static str, bare: u16) -> (Result<KeyCheck, Error>, Vec<HttpRequest>) {
+        comfy_views(account, vec![vec![server]], accepts, bare)
+    }
+
+    /// As [`comfy`], with the servers of each view of the settings.
+    fn comfy_views(
+        account: &str,
+        views: Vec<Vec<crate::settings::ComfyServer>>,
+        accepts: &'static str,
+        bare: u16,
+    ) -> (Result<KeyCheck, Error>, Vec<HttpRequest>) {
         let http = Arc::new(ComfyFake { accepts, bare, sent: Mutex::default() });
-        let settings = crate::settings::ProviderSettings { comfyui: vec![server], ..Default::default() };
-        let host = KeyTestHost { runtime: Arc::new(NoRuntime), http: http.clone(), providers: Some(Arc::new(move || vec![settings.clone()])) };
+        let views: Vec<_> = views.into_iter().map(|comfyui| crate::settings::ProviderSettings { comfyui, ..Default::default() }).collect();
+        let host = KeyTestHost { runtime: Arc::new(NoRuntime), http: http.clone(), providers: Some(Arc::new(move || views.clone())) };
         let checked = futures::executor::block_on(check_comfy(&Account::new(account).unwrap(), &Secret::new(KEY).unwrap(), &host));
         let sent = http.sent.lock().unwrap().clone();
         (checked, sent)
@@ -459,6 +472,24 @@ mod tests {
         let allowed = ComfyServer { allow_insecure_token: true, ..server };
         assert_eq!(comfy("comfyui:gpu.example:8188", allowed, KEY, 401).0, Ok(KeyCheck::Verified));
         assert_eq!(comfy("comfyui:192.168.1.5:8188", ComfyServer::new("lan", "http://192.168.1.5:8188"), KEY, 401).0, Ok(KeyCheck::Verified));
+    }
+
+    /// The settings the app runs with and the file as it is now can differ: the token goes out only
+    /// when both let it.
+    #[test]
+    fn a_comfyui_token_check_needs_every_view_of_the_settings_to_allow_it() {
+        use crate::settings::ComfyServer;
+        let refused = ComfyServer::new("studio", "http://gpu.example:8188");
+        let allowed = ComfyServer { allow_insecure_token: true, ..refused.clone() };
+        let secure = ComfyServer::new("studio", "https://gpu.example:8188");
+        let check = |views| comfy_views("comfyui:gpu.example:8188", views, KEY, 401);
+        for views in [vec![vec![refused.clone()], vec![allowed.clone()]], vec![vec![allowed.clone()], vec![refused.clone()]], vec![vec![secure], vec![refused]]]
+        {
+            let (checked, sent) = check(views);
+            assert_eq!((checked, sent.len()), (Ok(KeyCheck::Unverifiable(COMFY_IN_CLEAR)), 0));
+        }
+        assert_eq!(check(vec![vec![allowed.clone()], vec![allowed.clone()]]).0, Ok(KeyCheck::Verified));
+        assert_eq!(check(vec![vec![allowed], vec![]]).0, Ok(KeyCheck::Verified), "a server only one view has is checked there");
     }
 
     #[test]
