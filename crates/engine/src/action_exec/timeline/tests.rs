@@ -219,6 +219,39 @@ fn an_input_that_cannot_be_taken_in_is_not_blamed_on_the_output() {
     assert_eq!(input_message(VideoError::Cancelled), message(VideoError::Cancelled));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_render_waits_for_its_turn_until_it_comes_or_is_cancelled() {
+    use super::native::{begin, message};
+    use crate::action_exec::video_progress::Meter;
+    use nodecraft_exec::run::{Report, Watch};
+    use nodecraft_media::video::VideoError;
+    use std::cell::{Cell, RefCell};
+    let heard = RefCell::new(Vec::new());
+    let report = |r| heard.borrow_mut().push(r);
+    let stop = Cell::new(false);
+    let cancelled = || stop.get();
+    let mut meter = Meter::new(Watch { cancelled: &cancelled, report: &report });
+    let mut tries = 0;
+    let mut start = |until: u32| {
+        tries += 1;
+        if tries < until { Err(VideoError::Busy) } else { Ok(tries) }
+    };
+    assert_eq!(begin(|| start(4), &mut meter), Ok(4));
+    let waiting = Report::Progress { fraction: None, message: "Waiting for another video to finish rendering".into() };
+    assert_eq!(*heard.borrow(), vec![waiting]);
+    let refused = begin(|| Err::<(), _>(VideoError::Unsupported), &mut meter);
+    assert_eq!(refused, Err(message(VideoError::Unsupported)));
+    let ended = begin(
+        || {
+            stop.set(true);
+            Err::<(), _>(VideoError::Busy)
+        },
+        &mut meter,
+    );
+    assert_eq!(ended, Err(message(VideoError::Cancelled)), "not a failure to wait long enough");
+}
+
 /// Opt in with NODECRAFT_VIDEO_TEST_FFMPEG and NODECRAFT_VIDEO_TEST_FFPROBE (absolute paths).
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

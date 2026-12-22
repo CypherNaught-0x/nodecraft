@@ -462,8 +462,7 @@ impl LocalActions {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod native {
-    use super::super::timeline::native::{BUSY_WAIT, POLL, closed, message, service, wait};
-    use super::super::timeline::native::{explain, follow};
+    use super::super::timeline::native::{POLL, begin, closed, explain, follow, message, service, wait};
     use super::super::video::{frame_for, quality};
     use super::super::video_progress::Meter;
     use super::reversible;
@@ -479,15 +478,14 @@ pub(super) mod native {
     use nodecraft_nodes::video_frames::{MAX_FRAME_SIDE, MAX_REVERSED};
     use nodecraft_types::{ParamValues, Value};
     use std::sync::Arc;
-    use std::time::Instant;
 
     /// The frame at `time_us`, fitted within `width`×`height`.
     fn grab(service: &VideoService, video: &VideoAsset, time_us: u64, (width, height): (u32, u32), cancelled: &dyn Fn() -> bool) -> Result<VideoFrame, String> {
         let request = FrameRequest::new(time_us, width, height).map_err(message)?;
-        let started = Instant::now();
         let job = loop {
             match service.frame(video, request) {
-                Err(VideoError::Busy) if started.elapsed() < BUSY_WAIT && !cancelled() => std::thread::sleep(POLL),
+                // The queue is full of work that ends by itself.
+                Err(VideoError::Busy) if !cancelled() => std::thread::sleep(POLL),
                 other => break other.map_err(|error| message(closed(error)))?,
             }
         };
@@ -503,16 +501,7 @@ pub(super) mod native {
         spec: RenderSpec,
         meter: &mut Meter<'_>,
     ) -> Result<(FrameSender, VideoJob<RenderedVideo>), String> {
-        let started = Instant::now();
-        loop {
-            match service.render(spec) {
-                Err(VideoError::Busy) if started.elapsed() < BUSY_WAIT && !meter.cancelled() => {
-                    meter.queued();
-                    std::thread::sleep(POLL.saturating_mul(10));
-                }
-                other => return other.map_err(|error| message(closed(error))),
-            }
-        }
+        begin(|| service.render(spec), meter)
     }
 
     /// Hands frame `index` to the renderer, waiting while its queue is full. A renderer that

@@ -83,7 +83,7 @@ pub(super) mod native {
     use nodecraft_types::{AssetRef, Blake3, MediaMeta, ParamValues, Value};
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex, PoisonError};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     type Tools = (PathBuf, PathBuf);
 
@@ -91,8 +91,6 @@ pub(super) mod native {
     static SERVICE: Mutex<Option<(Tools, Arc<VideoService>)>> = Mutex::new(None);
     /// How often a wait looks for a result or a cancel.
     pub(in crate::action_exec) const POLL: Duration = Duration::from_millis(10);
-    /// Longest wait for another render to free the service's one render slot.
-    pub(in crate::action_exec) const BUSY_WAIT: Duration = Duration::from_secs(3600);
 
     /// The render quality a Timeline node's parameters ask for; a job planned before there was
     /// a choice renders as it did then.
@@ -249,18 +247,25 @@ pub(super) mod native {
         }
     }
 
-    fn compose(service: &VideoService, spec: ComposeSpec, watch: Watch<'_>) -> Result<RenderedVideo, String> {
-        let started = Instant::now();
-        let mut meter = Meter::new(watch);
-        let job = loop {
-            match service.compose(spec.clone()) {
-                Err(VideoError::Busy) if started.elapsed() < BUSY_WAIT && !meter.cancelled() => {
+    /// The render `start` begins, once the service's one render slot is free. The wait has no
+    /// limit of its own: the card says what it is for, a cancel ends it, and the render that has
+    /// the slot is stopped when it gets stuck.
+    pub(in crate::action_exec) fn begin<T>(mut start: impl FnMut() -> Result<T, VideoError>, meter: &mut Meter<'_>) -> Result<T, String> {
+        loop {
+            match start() {
+                Err(VideoError::Busy) if meter.cancelled() => return Err(message(VideoError::Cancelled)),
+                Err(VideoError::Busy) => {
                     meter.queued();
                     std::thread::sleep(POLL.saturating_mul(10));
                 }
-                other => break other.map_err(|error| message(closed(error)))?,
+                other => return other.map_err(|error| message(closed(error))),
             }
-        };
+        }
+    }
+
+    fn compose(service: &VideoService, spec: ComposeSpec, watch: Watch<'_>) -> Result<RenderedVideo, String> {
+        let mut meter = Meter::new(watch);
+        let job = begin(|| service.compose(spec.clone()), &mut meter)?;
         follow(job, &mut meter).map_err(message)
     }
 

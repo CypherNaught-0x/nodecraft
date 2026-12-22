@@ -8,6 +8,8 @@ lost.
 
 - **The clock starts when a worker picks the operation up.** Waiting is not failing. The queue is
   bounded (32 jobs) and cancelling still ends a waiting job at once, so nothing waits unseen.
+  A render waiting for the one render slot waits as long as it takes, too: its card says so, and
+  the render ahead of it is stopped if it gets stuck.
 - **An encoder is stopped after 5 minutes without progress.** FFmpeg writes how many frames it has
   made (`-progress pipe:1`); that count is what counts as progress, and it also drives the
   percentage on the card. Time is counted in steps of at most a second, so a laptop that slept
