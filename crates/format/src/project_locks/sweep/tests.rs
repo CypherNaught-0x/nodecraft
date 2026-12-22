@@ -22,6 +22,10 @@ fn name(n: u32) -> String {
 fn aged(path: &Path, age: Duration) {
     File::options().create(true).truncate(false).write(true).open(path).unwrap().set_modified(SystemTime::now() - age).unwrap();
 }
+/// Dates a file that may be locked.
+fn date(path: &Path, age: Duration) {
+    File::options().write(true).open(path).unwrap().set_modified(SystemTime::now() - age).unwrap();
+}
 fn names(folder: &Path) -> Vec<String> {
     let mut names: Vec<_> = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
     names.sort();
@@ -37,6 +41,8 @@ fn only_old_unused_lock_files_go() {
         aged(&root.join(name(n)), DAYS);
     }
     let held = ProjectLocks::new(root.clone()).lock(&name(7), Duration::ZERO).unwrap().unwrap();
+    // Open for days.
+    date(&root.join(name(7)), DAYS);
     // New, in use, not empty, and names NodeCraft doesn't give.
     aged(&root.join(name(1000)), Duration::from_secs(60));
     std::fs::write(root.join(name(1001)), b"x").unwrap();
@@ -51,6 +57,25 @@ fn only_old_unused_lock_files_go() {
     assert_eq!(names(&root), left);
     assert_eq!(names(&retired_folder(&root)), Vec::<String>::new());
     drop(held);
+}
+
+/// A project in daily use keeps its lock file, however long ago that was made.
+#[test]
+fn a_lock_file_is_unused_from_when_it_was_last_taken_or_released() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = folder(dir.path());
+    let (path, locks) = (root.join(name(1)), ProjectLocks::new(root.clone()));
+    let age = || SystemTime::now().duration_since(std::fs::metadata(&path).unwrap().modified().unwrap()).unwrap_or_default();
+    aged(&path, DAYS);
+    let held = locks.lock(&name(1), Duration::ZERO).unwrap().unwrap();
+    assert!(age() < Duration::from_secs(60), "taken just now");
+    date(&path, DAYS);
+    drop(held);
+    assert!(age() < Duration::from_secs(60), "released just now");
+    let pace = Pace { delay: Duration::ZERO, grace: Duration::ZERO, ..PACE };
+    assert_eq!(sweep(&root, pace, &Shared::default()).retired, 0);
+    date(&path, DAYS);
+    assert_eq!(sweep(&root, pace, &Shared::default()).retired, 1);
 }
 
 #[test]

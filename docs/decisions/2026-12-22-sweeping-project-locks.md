@@ -30,7 +30,8 @@ and holding it for the grace needs a file handle for each of hundreds of thousan
 **The sweep** starts ten seconds after the app, on its own thread. It reads the folder as a stream,
 handles 32 files at a time and rests in between, and checks for a stop before each, so quitting waits
 for one file at most. What it didn't reach, the next launch takes. Only empty regular files with a name
-NodeCraft gives, a day old or more, are touched.
+NodeCraft gives, neither taken nor released for a day, are touched; locking a file and releasing it
+date it. Older versions don't date theirs, so what they use counts from when it was made.
 
 **Tests and tools stay out of the profile.** `NativeStorage::new` keeps locks beside its journal. Only
 the desktop app passes the shared folder (`with_locks`), and only when `NODECRAFT_CONFIG_DIR` isn't

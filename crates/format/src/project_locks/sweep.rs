@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 struct Pace {
     /// Before the first look, so starting the app comes first.
     delay: Duration,
-    /// Lock files younger than this stay.
+    /// Lock files used (locked or released) more recently than this stay.
     idle: Duration,
     /// See [`GRACE`].
     grace: Duration,

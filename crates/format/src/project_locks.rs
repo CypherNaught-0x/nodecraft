@@ -57,8 +57,24 @@ fn retired_folder(root: &Path) -> PathBuf {
 /// A held project (or folder) lock; dropping it releases it.
 #[derive(Debug)]
 pub(crate) struct LockGuard {
-    _file: File,
+    file: File,
     _retired: Option<File>,
+}
+impl LockGuard {
+    fn new(file: File, retired: Option<File>) -> Self {
+        used_now(&file);
+        Self { file, _retired: retired }
+    }
+}
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        used_now(&self.file);
+    }
+}
+/// Dates a lock file by its last use, which is what the sweep goes by. Locking alone leaves the
+/// date alone. A file that can't be dated is only swept sooner, which rules 1 and 2 allow.
+fn used_now(file: &File) {
+    let _ = file.set_modified(std::time::SystemTime::now());
 }
 
 /// One lock folder and its retired files.
@@ -97,8 +113,8 @@ impl ProjectLocks {
             if try_lock(&file)? && is_at(&file, &path)? {
                 // The name is ours: nobody retires another file under it meanwhile.
                 match open_lock(&self.retired.join(name), false)? {
-                    None => return Ok(Some(LockGuard { _file: file, _retired: None })),
-                    Some(retired) if try_lock(&retired)? => return Ok(Some(LockGuard { _file: file, _retired: Some(retired) })),
+                    None => return Ok(Some(LockGuard::new(file, None))),
+                    Some(retired) if try_lock(&retired)? => return Ok(Some(LockGuard::new(file, Some(retired)))),
                     // An older copy holds it, or the sweep is deleting it.
                     Some(_) => {}
                 }

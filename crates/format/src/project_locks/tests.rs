@@ -29,7 +29,7 @@ fn a_file_moved_between_opening_and_locking_is_not_taken_for_the_lock() {
         .unwrap()
         .unwrap();
     assert_eq!(opened, 2, "the first file was no longer at its name");
-    assert!(is_at(&guard._file, &locks.root.join(&name)).unwrap());
+    assert!(is_at(&guard.file, &locks.root.join(&name)).unwrap());
     assert!(locks.lock(&name, Duration::ZERO).unwrap().is_none(), "the file at the name is the lock");
 }
 
