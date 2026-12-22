@@ -10,7 +10,7 @@
 //! - file paths, except those in NodeCraft's own folder, which start with `<app-folder>` then;
 //! - e-mail addresses and the account name on this computer;
 //! - words that look like a key, a hash or an id;
-//! - the whole message when it names a credential or a prompt next to a value (`key=…`,
+//! - the whole message when it names a credential or a prompt before a value (`key=…`,
 //!   `Authorization: …`), or holds encoded data. Cutting out part of such a message could leave
 //!   the rest of a secret.
 //!

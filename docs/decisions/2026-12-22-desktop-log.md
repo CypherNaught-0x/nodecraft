@@ -11,7 +11,7 @@ A warning went to a terminal most people never see, and a crash left nothing beh
 - **Safe by construction.** The log and the report take only the type `Redacted`, and
   `Redactor::redact` is the only way to make one from a message. So no caller can forget it. It goes
   by the shape of the text: links, paths, quoted text, addresses, words that look like keys. A
-  message that names a credential or a prompt next to a value is left out whole, because cutting out a part
+  message that names a credential or a prompt before a value is left out whole, because cutting out a part
   could leave the rest of a secret. The cost is that some harmless words go too.
 - **What it can't find** is a prompt written as plain words with nothing around it. Log calls therefore
   quote what a person wrote (`CONTRIBUTING.md`), notices shown in the window aren't logged (they may

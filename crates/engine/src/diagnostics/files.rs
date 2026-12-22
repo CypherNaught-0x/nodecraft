@@ -191,8 +191,8 @@ fn sessions(dir: &Path) -> Vec<String> {
     names.into_iter().collect()
 }
 
-/// Whether `session` runs no more. A session removes its lock file when it ends; after a crash
-/// the file is there but nobody holds it.
+/// Whether `session` runs no more: its lock file is gone, or nobody holds it. The app's own log
+/// lives as long as the process, so its lock file stays behind until the session is removed.
 fn ended(dir: &Path, session: &str) -> bool {
     let path = dir.join(format!("{session}.lock"));
     match std::fs::symlink_metadata(&path) {
