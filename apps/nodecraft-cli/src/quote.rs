@@ -159,6 +159,7 @@ pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String 
         (true, false) => "Unknown price".to_owned(),
         (false, true) if !up_to.is_empty() => format!("up to {}", totals.join(" + ")),
         (false, true) => totals.join(" + "),
+        (false, false) if !up_to.is_empty() => format!("up to {} so far; some steps are priced during the run", totals.join(" + ")),
         (false, false) => format!("{} so far; some steps are priced during the run", totals.join(" + ")),
     };
     out.push_str(&format!("Total: {total}\n"));
@@ -239,6 +240,19 @@ mod tests {
         let quote = quote(&mut session, CANVAS, &[NODE]).unwrap();
         let text = quote_text(&session, CANVAS, &quote);
         assert!(text.contains("Total:"), "{text}");
+    }
+
+    #[test]
+    fn a_total_that_is_a_bound_says_up_to_even_when_part_of_the_price_is_unknown() {
+        let session = Session::new(project(1, "")).unwrap();
+        let mut quote = json!({
+            "steps": [{"node": NODE, "price": {"text": "0.67 USD"}}, {"node": NodeId::from_bytes([4; 16]), "unpriced": "usage based"}],
+            "steps_total": 2, "totals": {"USD": {"text": "0.67 USD"}}, "complete": false, "allowed": true, "up_to": [NODE],
+        });
+        let text = quote_text(&session, CANVAS, &quote);
+        assert!(text.contains("Total: up to 0.67 USD so far; some steps are priced during the run\n"), "{text}");
+        quote["up_to"] = json!([]);
+        assert!(quote_text(&session, CANVAS, &quote).contains("Total: 0.67 USD so far;"));
     }
 
     #[test]

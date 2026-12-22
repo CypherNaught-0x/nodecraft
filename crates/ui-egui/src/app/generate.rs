@@ -248,6 +248,8 @@ impl Quote {
             (true, false) => "Unknown price".into(),
             (false, true) if self.up_to => format!("Up to {}", self.totals.join(" + ")),
             (false, true) => self.totals.join(" + "),
+            // What is known is the most those steps can cost, not what they will cost.
+            (false, false) if self.up_to => format!("Up to {} so far", self.totals.join(" + ")),
             (false, false) => format!("{} so far", self.totals.join(" + ")),
         }
     }
@@ -1069,6 +1071,10 @@ mod tests {
         assert!(!partial.acceptable(false), "unknown cost needs its own consent");
         assert!(partial.acceptable(true));
         assert_eq!(partial.price(), "$0.08 so far");
+        let mut bounded = quote(json!([{"jobs": 1, "price": {"micros": 80_000}, "unpriced": null}, {"jobs": 1, "price": null, "unpriced": "by usage"}]), false);
+        bounded["up_to"] = json!(["00000000-0000-0000-0000-000000000003"]);
+        let bounded = Quote::read(&bounded).unwrap();
+        assert_eq!((bounded.price(), bounded.price_after_for()), ("Up to $0.08 so far".into(), "up to $0.08 so far".into()));
         assert!(!partial.resumable);
         let mut v = quote(json!([]), false);
         v["resumable"] = json!(["00000000-0000-0000-0000-000000000003"]);
