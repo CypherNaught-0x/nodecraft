@@ -1784,6 +1784,15 @@ own, named as ComfyUI names it in the API format: `resize_type.width`, `images.i
 card using one, or a seed mode, writes workflow config version 3, which older NodeCraft builds
 refuse as unsupported.
 
+**Subgraphs and group nodes.** An editor file with subgraphs, or with the older group nodes, is
+opened up when it is imported: each one is replaced by the nodes inside it, as ComfyUI does before
+it queues a workflow, at any depth. The inner nodes are named by the path to them, so node `4`
+inside `8` inside `9` is `9:8:4`, the id ComfyUI's own API export gives it. Values set on the
+outside of a subgraph win over the ones saved inside, and a bypassed one passes its input through.
+A file that names a subgraph or group node but doesn't hold its contents is refused; open it in
+ComfyUI, save it again and import that. Subgraphs nested more than 32 deep, or that contain
+themselves, are refused too.
+
 **Seeds.** An exposed seed has a mode beside it, starting as the workflow saved it: **Fixed**,
 **Randomise** (each run draws its own), **Add 1** or **Subtract 1** (count from the seed on the
 card, going on from the last one it sent, whichever result is showing). The seed on the card stays

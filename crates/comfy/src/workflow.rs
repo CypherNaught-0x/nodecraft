@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 
 use crate::ComfyError;
 use crate::dynamic::{Lookup, MAX_GROWN, option};
+use crate::expand::{CONTROL_WIDGET, Graph, LinkId, SEED_CONTROLS, Source, UiNode};
 use crate::object_info::{InputKind, InputSpec, NodeCatalog, NodeInfo};
 use crate::ordered::OValue;
 
@@ -19,8 +20,6 @@ use crate::ordered::OValue;
 pub const MAX_WORKFLOW_BYTES: usize = 32 * 1024 * 1024;
 /// Cap on nodes in one workflow.
 pub const MAX_NODES: usize = 10_000;
-/// Longest chain of reroutes, primitives or bypassed nodes followed when resolving a link.
-const MAX_LINK_HOPS: usize = 256;
 
 /// Node types the ComfyUI editor shows but the server never executes.
 const FRONTEND_ONLY: &[&str] = &["Note", "MarkdownNote", "Reroute", "PrimitiveNode", "SetNode", "GetNode"];
@@ -84,8 +83,22 @@ pub struct ApiWorkflow {
     pub nodes: BTreeMap<String, ApiNode>,
 }
 
-/// Node ids are usually numbers; order them numerically, then the rest by text.
+/// Node ids are usually numbers; order them numerically, then the rest by text. The parts of a
+/// node inside a subgraph (`10:3`) are compared one by one, so it comes right after that subgraph.
 pub(crate) fn id_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut a, mut b) = (a.split(':'), b.split(':'));
+    loop {
+        match (a.next(), b.next()) {
+            (Some(x), Some(y)) => match part_order(x, y) {
+                std::cmp::Ordering::Equal => {}
+                order => return order,
+            },
+            (x, y) => return x.is_some().cmp(&y.is_some()),
+        }
+    }
+}
+
+fn part_order(a: &str, b: &str) -> std::cmp::Ordering {
     match (a.parse::<u64>(), b.parse::<u64>()) {
         (Ok(x), Ok(y)) => x.cmp(&y),
         (Ok(_), Err(_)) => std::cmp::Ordering::Less,
@@ -335,7 +348,7 @@ impl ApiWorkflow {
 
 /// ComfyUI's `*` type and comma-separated type lists match loosely, on either side: an output that
 /// follows its input's type (`IMAGE,MASK`) fits wherever one of its types does.
-fn types_match(have: &str, want: &str) -> bool {
+pub(crate) fn types_match(have: &str, want: &str) -> bool {
     let any = |list: &str| list.split(',').any(|t| t.trim() == "*");
     have == want || any(have) || any(want) || want.split(',').any(|w| have.split(',').any(|h| h.trim() == w.trim()))
 }
@@ -392,116 +405,6 @@ pub struct Conversion {
     pub warnings: Vec<String>,
 }
 
-struct UiNode {
-    id: String,
-    class: String,
-    mode: i64,
-    title: Option<String>,
-    inputs: Vec<UiInput>,
-    output_types: Vec<String>,
-    has_output_links: bool,
-    widgets: Value,
-    /// The same values by input name, which newer editors save beside the positional list.
-    named: Option<NamedWidgets>,
-}
-
-/// Widget values by input name. The editor's own widgets are among them: the "control after
-/// generate" mode follows its input's value.
-#[derive(Default)]
-struct NamedWidgets {
-    values: HashMap<String, Value>,
-    controls: HashMap<String, String>,
-}
-
-impl NamedWidgets {
-    /// Reads a node's `widgets_values_named`, whose order carries meaning.
-    fn read(node: &OValue) -> Option<Self> {
-        let entries = node.get("widgets_values_named")?.as_object()?;
-        let mut named = Self::default();
-        let mut last: Option<&str> = None;
-        for (name, value) in entries {
-            // A node with several modes numbers them: `control_after_generate#1`.
-            if name == CONTROL_WIDGET || name.strip_prefix(CONTROL_WIDGET).is_some_and(|n| n.starts_with('#')) {
-                if let (Some(input), Some(mode)) = (last.take(), value.as_str().filter(|mode| SEED_CONTROLS.contains(mode))) {
-                    named.controls.insert(input.to_owned(), mode.to_owned());
-                }
-                continue;
-            }
-            named.values.insert(name.clone(), value.to_value());
-            last = Some(name);
-        }
-        Some(named)
-    }
-}
-
-struct UiInput {
-    name: String,
-    kind: String,
-    link: Option<i64>,
-    /// The input is a widget the editor also lets one wire.
-    widget: bool,
-}
-
-enum Source<'a> {
-    Link {
-        node: &'a str,
-        output: u32,
-    },
-    /// A value from a PrimitiveNode, with its own "control after generate" mode.
-    Value(&'a Value, Option<String>),
-}
-
-/// ComfyUI writes ids as numbers; newer files may use strings.
-fn id_text(v: &Value) -> Option<String> {
-    match v {
-        Value::Number(n) => Some(n.to_string()),
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
-        _ => None,
-    }
-}
-
-fn parse_ui_node(v: &Value) -> Option<UiNode> {
-    let id = id_text(v.get("id")?)?;
-    let class = v.get("type")?.as_str()?.to_owned();
-    let str_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
-    let inputs = v
-        .get("inputs")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .map(|i| UiInput {
-                    name: str_of(i, "name"),
-                    kind: str_of(i, "type"),
-                    link: i.get("link").and_then(Value::as_i64),
-                    widget: i.get("widget").is_some_and(Value::is_object),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let outputs = v.get("outputs").and_then(Value::as_array);
-    let output_types = outputs.map(|a| a.iter().map(|o| str_of(o, "type")).collect()).unwrap_or_default();
-    let has_output_links = outputs.is_some_and(|a| a.iter().any(|o| o.get("links").and_then(Value::as_array).is_some_and(|l| !l.is_empty())));
-    Some(UiNode {
-        id,
-        class,
-        mode: v.get("mode").and_then(Value::as_i64).unwrap_or(0),
-        title: v.get("title").and_then(Value::as_str).map(str::to_owned),
-        inputs,
-        output_types,
-        has_output_links,
-        widgets: v.get("widgets_values").cloned().unwrap_or(Value::Null),
-        named: None,
-    })
-}
-
-/// Node modes in UI workflows.
-const MODE_MUTED: i64 = 2;
-const MODE_BYPASS: i64 = 4;
-
-/// Values of the editor's "control after generate" widget, saved after seed widgets.
-const SEED_CONTROLS: &[&str] = &["fixed", "increment", "decrement", "randomize"];
-/// The name of that widget among a node's named values.
-const CONTROL_WIDGET: &str = "control_after_generate";
 /// Values the editor saves for an upload button, after a loader's required widgets.
 const UPLOAD_MARKERS: &[&str] = &["image", "video", "audio", "upload"];
 
@@ -516,7 +419,10 @@ impl ApiWorkflow {
                 ComfyError::InvalidWorkflow("this is a ComfyUI editor (UI) workflow; connect to a server to convert it, or export it in API format".into())
             })?;
             // Named widget values are read in document order, which `Value` doesn't keep.
-            let named = v.get("nodes").and_then(Value::as_array).is_some_and(|nodes| nodes.iter().any(|n| n.get("widgets_values_named").is_some()));
+            let names =
+                |graph: &Value| graph.get("nodes").and_then(Value::as_array).is_some_and(|nodes| nodes.iter().any(|n| n.get("widgets_values_named").is_some()));
+            let subgraphs = v.get("definitions").and_then(|d| d.get("subgraphs")).and_then(Value::as_array);
+            let named = names(&v) || subgraphs.is_some_and(|subgraphs| subgraphs.iter().any(names));
             let ordered: Option<OValue> = named.then(|| crate::error::parse_json("workflow", bytes, MAX_WORKFLOW_BYTES)).transpose()?;
             return from_ui(&v, ordered.as_ref(), catalog);
         }
@@ -525,94 +431,24 @@ impl ApiWorkflow {
 }
 
 fn from_ui(v: &Value, ordered: Option<&OValue>, catalog: &NodeCatalog) -> Result<Conversion, ComfyError> {
-    let raw_nodes = v.get("nodes").and_then(Value::as_array).cloned().unwrap_or_default();
-    if raw_nodes.len() > MAX_NODES {
-        return Err(ComfyError::InvalidWorkflow(format!("{} nodes is more than the {MAX_NODES}-node limit", raw_nodes.len())));
+    let count = v.get("nodes").and_then(Value::as_array).map_or(0, Vec::len);
+    if count > MAX_NODES {
+        return Err(ComfyError::InvalidWorkflow(format!("{count} nodes is more than the {MAX_NODES}-node limit")));
     }
-    let subgraphs: HashSet<String> = v
-        .get("definitions")
-        .and_then(|d| d.get("subgraphs"))
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|s| s.get("id").and_then(Value::as_str)).map(str::to_owned).collect())
-        .unwrap_or_default();
+    let mut graph = Graph::read(v, ordered, catalog)?;
     let group_nodes = v.get("extra").and_then(|e| e.get("groupNodes")).and_then(Value::as_object);
-    let ordered = ordered.and_then(|v| v.get("nodes")).and_then(OValue::as_array).unwrap_or_default();
-    let mut nodes: HashMap<String, UiNode> = HashMap::new();
-    for (n, raw) in raw_nodes.iter().enumerate() {
-        let mut node = parse_ui_node(raw).ok_or_else(|| ComfyError::InvalidWorkflow("a node has no id or type".into()))?;
-        node.named = ordered.get(n).and_then(NamedWidgets::read);
-        if subgraphs.contains(&node.class) {
-            return Err(ComfyError::InvalidWorkflow("subgraphs aren't supported yet; unpack them in ComfyUI and export again".into()));
-        }
-        let group_name = node.class.strip_prefix("workflow>").or_else(|| node.class.strip_prefix("workflow/"));
-        if group_name.is_some_and(|g| group_nodes.is_none_or(|gn| gn.contains_key(g))) {
-            return Err(ComfyError::InvalidWorkflow("group nodes aren't supported yet; convert them back to nodes in ComfyUI and export again".into()));
-        }
-        nodes.insert(node.id.clone(), node);
-    }
-    // link id -> (origin node, origin slot); both the array and the object link forms.
-    let mut links: HashMap<i64, (String, u32)> = HashMap::new();
-    for l in v.get("links").and_then(Value::as_array).into_iter().flatten() {
-        let (id, origin, slot) = match l {
-            Value::Array(a) => (a.first(), a.get(1), a.get(2)),
-            Value::Object(_) => (l.get("id"), l.get("origin_id"), l.get("origin_slot")),
-            _ => continue,
-        };
-        if let (Some(id), Some(origin), Some(slot)) = (id.and_then(Value::as_i64), origin.and_then(id_text), slot.and_then(Value::as_u64)) {
-            links.insert(id, (origin, u32::try_from(slot).unwrap_or(u32::MAX)));
-        }
-    }
-    // Frontend "set/get" variable nodes (KJNodes): a GetNode reads the SetNode with its name.
-    let first_widget = |n: &UiNode| n.widgets.as_array().and_then(|a| a.first()).and_then(Value::as_str).map(str::to_owned);
-    let setters: HashMap<String, i64> =
-        nodes.values().filter(|n| n.class == "SetNode").filter_map(|n| Some((first_widget(n)?, n.inputs.first()?.link?))).collect();
-
-    let resolve = |link: i64| -> Option<Source<'_>> {
-        let mut current = link;
-        let mut seen = HashSet::new();
-        for _ in 0..MAX_LINK_HOPS {
-            if !seen.insert(current) {
-                return None;
-            }
-            let (origin_id, slot) = links.get(&current)?;
-            let origin = nodes.get(origin_id)?;
-            if origin.class == "Reroute" || origin.class == "SetNode" {
-                current = origin.inputs.first()?.link?;
-            } else if origin.class == "GetNode" {
-                current = *setters.get(&first_widget(origin)?)?;
-            } else if origin.class == "PrimitiveNode" {
-                let widgets = origin.widgets.as_array()?;
-                let mode = widgets.get(1).and_then(Value::as_str).filter(|s| SEED_CONTROLS.contains(s)).map(str::to_owned);
-                return widgets.first().map(|v| Source::Value(v, mode));
-            } else if origin.mode == MODE_MUTED {
-                return None;
-            } else if origin.mode == MODE_BYPASS {
-                // A bypassed node passes through the input in the same slot when its type
-                // matches (positive→positive, negative→negative), else the first input of that type.
-                let ty = origin.output_types.get(*slot as usize)?;
-                let wired = |i: &&UiInput| i.link.is_some() && !i.widget;
-                let same_slot = origin.inputs.get(*slot as usize).filter(|i| &i.kind == ty && i.link.is_some());
-                let same_type = || origin.inputs.iter().find(|i| &i.kind == ty && i.link.is_some());
-                // An input that takes several types (`IMAGE,MASK`) is saved with all of them.
-                let fits = || origin.inputs.iter().filter(wired).find(|i| types_match(&i.kind, ty));
-                current = same_slot.or_else(same_type).or_else(fits)?.link?;
-            } else {
-                return Some(Source::Link { node: origin_id.as_str(), output: *slot });
-            }
-        }
-        None
-    };
+    let resolve = |link: LinkId| graph.resolve(link);
 
     // Source bytes are bounded, but shared primitive values and catalog metadata can be
     // copied into many consumers. Charge the retained output before each clone.
     let mut output_budget = crate::json_bounds::Budget::default();
     let mut conversion = Conversion::default();
     let mut missing: Vec<String> = Vec::new();
-    let mut ids: Vec<&String> = nodes.keys().collect();
+    let mut ids: Vec<&String> = graph.nodes.keys().collect();
     ids.sort_by(|a, b| id_order(a, b));
     for id in ids {
-        let Some(node) = nodes.get(id) else { continue };
-        if node.mode == MODE_MUTED || node.mode == MODE_BYPASS || matches!(node.class.as_str(), "SetNode" | "GetNode") {
+        let Some(node) = graph.nodes.get(id) else { continue };
+        if node.is_off() || matches!(node.class.as_str(), "SetNode" | "GetNode") {
             continue;
         }
         let Some(info) = catalog.get(&node.class) else {
@@ -623,6 +459,11 @@ fn from_ui(v: &Value, ordered: Option<&OValue>, catalog: &NodeCatalog) -> Result
             // most likely a frontend helper (group bypassers, bookmarks) and is left out.
             let connected = node.has_output_links || node.inputs.iter().any(|i| i.link.is_some());
             if connected {
+                if is_uuid(&node.class) || node.group_name().is_some_and(|_| group_nodes.is_none()) {
+                    return Err(ComfyError::InvalidWorkflow(format!(
+                        "node {id} is a subgraph or group node, but the file doesn't say what is inside it; open the workflow in ComfyUI, save it again and import that"
+                    )));
+                }
                 if !missing.contains(&node.class) {
                     missing.push(node.class.clone());
                 }
@@ -660,11 +501,56 @@ fn from_ui(v: &Value, ordered: Option<&OValue>, catalog: &NodeCatalog) -> Result
     if !missing.is_empty() {
         return Err(ComfyError::MissingNodes(missing));
     }
+    conversion.warnings.append(&mut graph.warnings);
     if conversion.workflow.nodes.is_empty() {
         return Err(ComfyError::InvalidWorkflow("the workflow has no nodes the server can run".into()));
     }
     conversion.workflow.validate_budget(&mut crate::json_bounds::Budget::default(), 0)?;
     Ok(conversion)
+}
+
+/// Whether `class` is an id the editor gives a subgraph (a UUID), not a node's class.
+fn is_uuid(class: &str) -> bool {
+    class.len() == 36 && class.char_indices().all(|(n, c)| if matches!(n, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
+/// Deals the values a group node saved for all the widgets inside it out to `nodes`, in order.
+/// Returns whether they all found a widget, or nothing (and changes nothing) when that can't be
+/// told, because a node inside isn't on the server.
+pub(crate) fn share_widgets(values: &[Value], nodes: &mut [UiNode], catalog: &NodeCatalog) -> Option<bool> {
+    let mut start = 0usize;
+    let mut shares = Vec::with_capacity(nodes.len());
+    for node in nodes.iter() {
+        let Some(info) = catalog.get(&node.class) else {
+            if FRONTEND_ONLY.contains(&node.class.as_str()) && node.class != "PrimitiveNode" {
+                shares.push(None);
+                continue;
+            }
+            return None;
+        };
+        let rest = values.get(start..).unwrap_or_default();
+        let mut widgets = Widgets { positional: Some(rest.iter().peekable()), ..Widgets::new(node, info) };
+        let mut converter = NodeConverter {
+            id: "",
+            node,
+            resolve: &|_| None,
+            widgets: &mut widgets,
+            budget: &mut crate::json_bounds::Budget::default(),
+            inputs: BTreeMap::new(),
+            controls: &mut BTreeMap::new(),
+        };
+        converter.convert(&info.inputs, "").ok()?;
+        widgets.skip_upload_marker();
+        let share = rest.get(..widgets.consumed).unwrap_or_default();
+        start = start.saturating_add(share.len());
+        shares.push(Some(share.to_vec()));
+    }
+    for (node, share) in nodes.iter_mut().zip(shares) {
+        if let Some(share) = share {
+            node.widgets = Value::Array(share);
+        }
+    }
+    Some(start == values.len())
 }
 
 /// A node's saved widget values: by name when the editor saved them so, else by position.
@@ -699,7 +585,18 @@ impl<'a> Widgets<'a> {
     }
 
     /// The value saved for `name` and its "control after generate" mode.
+    /// A value set on the outer node of a subgraph comes before the node's own.
     fn take(&mut self, spec: &InputSpec, name: &str) -> (Option<&'a Value>, Option<String>) {
+        let (own, mode) = self.take_own(spec, name);
+        let overrides = &self.node.overrides;
+        let set = overrides.get(CONTROL_WIDGET).and_then(Value::as_str).filter(|set| SEED_CONTROLS.contains(set));
+        (overrides.get(name).or(own), mode.map(|mode| set.map_or(mode, str::to_owned)))
+    }
+
+    fn take_own(&mut self, spec: &InputSpec, name: &str) -> (Option<&'a Value>, Option<String>) {
+        if self.node.unlisted.contains(name) {
+            return (None, None);
+        }
         if let Some(named) = &self.node.named {
             return (named.values.get(name), named.controls.get(name).cloned());
         }
@@ -750,7 +647,7 @@ struct NodeConverter<'a, 'b, R> {
     controls: &'b mut BTreeMap<(String, String), String>,
 }
 
-impl<'a, R: Fn(i64) -> Option<Source<'a>>> NodeConverter<'a, '_, R> {
+impl<'a, R: Fn(LinkId) -> Option<Source<'a>>> NodeConverter<'a, '_, R> {
     /// Converts `specs`, named under `prefix`. A dynamic input's own inputs follow it, as the
     /// editor saves them. Recursion follows the parsed catalog's nesting, which is bounded.
     fn convert(&mut self, specs: &[InputSpec], prefix: &str) -> Result<(), ComfyError> {
@@ -788,6 +685,10 @@ impl<'a, R: Fn(i64) -> Option<Source<'a>>> NodeConverter<'a, '_, R> {
             // The editor's seed mode belongs to whatever supplies the value: a primitive's own mode,
             // none for a live connection, else the node's saved one.
             let mode = match self.wire(&name) {
+                Some(Source::Shown(value)) => {
+                    self.literal(&name, Some(value))?;
+                    own_mode
+                }
                 Some(source) => self.connect(&name, source)?,
                 None => {
                     self.literal(&name, saved)?;
@@ -842,6 +743,10 @@ impl<'a, R: Fn(i64) -> Option<Source<'a>>> NodeConverter<'a, '_, R> {
             Source::Value(value, mode) => {
                 self.literal(name, Some(value))?;
                 Ok(mode)
+            }
+            Source::Shown(value) => {
+                self.literal(name, Some(value))?;
+                Ok(None)
             }
         }
     }
@@ -973,7 +878,7 @@ mod tests {
         let wf = ApiWorkflow::parse(looped.as_bytes(), Some(&c)).unwrap();
         assert!(wf.nodes["3"].inputs.is_empty());
         let subgraph = r#"{"nodes":[{"id":1,"type":"5d1f-uuid"}],"links":[],"definitions":{"subgraphs":[{"id":"5d1f-uuid"}]}}"#;
-        assert!(ApiWorkflow::parse(subgraph.as_bytes(), Some(&c)).unwrap_err().to_string().contains("subgraphs"));
+        assert!(ApiWorkflow::parse(subgraph.as_bytes(), Some(&c)).unwrap_err().to_string().contains("no nodes"), "an empty subgraph");
     }
 
     /// Replaces random leaves of the fixtures with hostile values; conversion, checking and
@@ -1104,10 +1009,8 @@ mod tests {
     }
 
     #[test]
-    fn group_nodes_and_unconnected_helpers() {
+    fn unconnected_helpers_are_ignored() {
         let c = catalog();
-        let group = r#"{"nodes":[{"id":1,"type":"workflow>MyGroup"}],"links":[],"extra":{"groupNodes":{"MyGroup":{}}}}"#;
-        assert!(ApiWorkflow::parse(group.as_bytes(), Some(&c)).unwrap_err().to_string().contains("group nodes"));
         let helper = r#"{"id":9,"type":"Fast Groups Bypasser (rgthree)","inputs":[],"outputs":[]}"#;
         let conv = ApiWorkflow::convert(ui(&[CKPT, helper].join(","), "").as_bytes(), Some(&c)).unwrap();
         assert_eq!(conv.warnings.len(), 1);

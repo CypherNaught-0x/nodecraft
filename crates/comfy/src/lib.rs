@@ -13,6 +13,7 @@
 
 mod dynamic;
 mod error;
+mod expand;
 #[cfg(test)]
 mod fixtures;
 mod json_bounds;
