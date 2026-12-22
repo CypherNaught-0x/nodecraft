@@ -456,7 +456,7 @@ mod wire_body;
 mod wire_rules;
 #[cfg(test)]
 mod wiring951_tests;
-pub(crate) use export::card_unavailable as card_export_unavailable;
+pub(crate) use export::card_unavailable as folder_saving_unavailable;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web_files::pick_package;
 #[cfg(any(test, target_arch = "wasm32"))]

@@ -31,9 +31,8 @@ impl NodeCraftApp {
         self.pick_results_folder(params);
     }
     fn pick_results_folder(&mut self, params: Value) {
-        if !cfg!(all(unix, not(target_arch = "wasm32"))) {
-            self.notice =
-                Some("Secure folder saving is currently available on macOS and Linux; export individual results with Save as on this platform.".into());
+        if let Some(why) = super::card_unavailable() {
+            self.notice = self.notices.warning(why);
             return;
         }
         self.pick_export(Target::Results(params), "");

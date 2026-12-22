@@ -461,10 +461,11 @@ fn bulk(ui: &mut egui::Ui, t: &Tokens, browsers: &mut Browsers, can_save: bool, 
             *action = Some(Browse::Attach(places));
         }
         let exports: Option<Vec<ResultSelector>> = picks.iter().map(|pick| pick.export.clone()).collect();
-        let export = ui.add_enabled(exports.is_some(), egui::Button::new("Export…"));
+        let no_folder = super::folder_saving_unavailable();
+        let export = ui.add_enabled(exports.is_some() && no_folder.is_none(), egui::Button::new("Export…"));
         if export
             .on_hover_text("Save the ticked results' original files, with their run settings, to a folder you choose")
-            .on_disabled_hover_text("Only media results made on this canvas export to files; place an asset and run, or open its canvas")
+            .on_disabled_hover_text(no_folder.unwrap_or("Only media results made on this canvas export to files; place an asset and run, or open its canvas"))
             .clicked()
             && let Some(exports) = exports
         {

@@ -761,11 +761,9 @@ impl NodeCraftApp {
                 }
                 ui.separator();
                 save_results = ui
-                    .add_enabled(cfg!(all(unix, not(target_arch = "wasm32"))), crate::icons::Icon::Save.button(ui, "Save workflow results…", t))
+                    .add_enabled(super::folder_saving_unavailable().is_none(), crate::icons::Icon::Save.button(ui, "Save workflow results…", t))
                     .on_hover_text("Save all history for selected nodes, or all nodes when none are selected")
-                    .on_disabled_hover_text(
-                        "Secure folder saving is currently available on macOS and Linux; use an individual result’s Save as on this platform",
-                    )
+                    .on_disabled_hover_text(super::folder_saving_unavailable().unwrap_or_default())
                     .clicked();
                 import_folder = ui
                     .add_enabled(!importing, crate::icons::Icon::Open.button(ui, "Import folder…", t))

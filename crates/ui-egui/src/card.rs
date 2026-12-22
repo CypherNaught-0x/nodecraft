@@ -753,7 +753,7 @@ pub fn show(
 /// An Export to folder card's folder and Export button (#746). The folder is the person's choice
 /// in this window; the card's parameters below describe the names and policy.
 fn export_controls(ui: &mut egui::Ui, folder: Option<&str>, intents: &mut Vec<Intent>, t: &Tokens) {
-    if let Some(why) = crate::app::card_export_unavailable() {
+    if let Some(why) = crate::app::folder_saving_unavailable() {
         ui.label(egui::RichText::new(why).color(t.text_muted));
         return;
     }

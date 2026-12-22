@@ -770,15 +770,18 @@ fn export_offers_the_selected_results_else_all_and_refuses_too_many() {
     let ids: Vec<NodeId> = (0..=MAX_EXPORT_ROWS)
         .map(|n| NodeId::from_bytes([u8::try_from(n % 250).unwrap(), u8::try_from(n / 250).unwrap(), 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]))
         .collect();
-    let all = export_choice(Vec::new(), ids[..3].to_vec());
+    let all = export_choice(Vec::new(), ids[..3].to_vec(), None);
     assert_eq!((all.label.as_str(), all.rows.len(), all.problem.is_none()), ("Export all", 3, true), "selected rows without results fall back to all");
-    let some = export_choice(vec![ids[1]], ids[..3].to_vec());
+    let some = export_choice(vec![ids[1]], ids[..3].to_vec(), None);
     assert_eq!((some.label.as_str(), some.rows.clone()), ("Export 1", vec![ids[1]]));
-    let none = export_choice(Vec::new(), Vec::new());
+    let none = export_choice(Vec::new(), Vec::new(), None);
     assert!(none.problem.is_some());
-    let many = export_choice(Vec::new(), ids.clone());
+    let many = export_choice(Vec::new(), ids.clone(), None);
     assert!(many.problem.unwrap().contains("at most 256 rows"), "the shared save takes at most 256 nodes");
-    assert!(export_choice(Vec::new(), ids[..MAX_EXPORT_ROWS].to_vec()).problem.is_none());
+    assert!(export_choice(Vec::new(), ids[..MAX_EXPORT_ROWS].to_vec(), None).problem.is_none());
+    // Where results can't go to a folder the button says so, rather than after the click.
+    let elsewhere = export_choice(Vec::new(), ids[..3].to_vec(), Some("Saving to a folder works on macOS and Linux for now"));
+    assert!(elsewhere.problem.is_some_and(|why| why.contains("macOS and Linux")));
 }
 
 #[test]
