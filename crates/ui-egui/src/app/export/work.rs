@@ -170,16 +170,20 @@ impl Work {
             return if self.folder.is_none() || (self.together && self.written == 0) {
                 "Export cancelled; no file was written.".into()
             } else {
-                format!("Export cancelled after {} of {} files; completed files were kept.", self.written, self.total)
+                let recipes = self.recipes.sentence(false);
+                format!("Export cancelled after {} of {} files; completed files were kept.{recipes}", self.written, self.total)
             };
         }
         let text = match &self.failed {
             Some(why) if self.folder.is_none() || (self.together && self.written == 0) => why.clone(),
             Some(why) => format!("Exported {} of {} files; {why}", self.written, self.total),
-            None if self.folder.is_none() => format!("Exported {}.{}", self.single_name, self.recipes.sentence(true)),
-            None => format!("Exported {} files.{}", self.written, self.recipes.sentence(false)),
+            None if self.folder.is_none() => format!("Exported {}.", self.single_name),
+            None => format!("Exported {} files.", self.written),
         };
-        format!("{text}{}{}{}", empty_boxes(self.boxes), font_notice(self.fonts), gap_notice(self.gaps))
+        // What became of the files that were written holds whatever stopped the rest.
+        let more = [self.recipes.sentence(self.folder.is_none()), empty_boxes(self.boxes), font_notice(self.fonts), gap_notice(self.gaps)].concat();
+        let end = if more.is_empty() || text.ends_with(['.', '!', '?', '\u{2026}']) { "" } else { "." };
+        format!("{text}{end}{more}")
     }
 }
 impl NodeCraftApp {
@@ -403,6 +407,35 @@ mod tests {
             work.settle_outcome(item(), "", Some(outcome));
             assert_eq!(work.notice(), says);
         }
+    }
+
+    /// What happened to the recipes of the files that were written is said although others weren't.
+    #[test]
+    fn a_partly_done_or_cancelled_export_still_says_what_became_of_the_recipes() {
+        let left = " 1 recipe file with a new image\u{2019}s name was already there. It may describe another image.";
+        let written = || ExportResult::Exported { bytes: 1, details: json!({"old_recipe": "left"}).as_object().cloned().unwrap() };
+        let full =
+            || ExportResult::Failed { error: nodecraft_types::Error::new(nodecraft_types::ErrorKind::Internal, "not enough disk space"), name_taken: false };
+        // One file after another.
+        let mut one = Work { written: 0, ..work() };
+        one.settle_outcome(item(), "result-1.txt", Some(written()));
+        one.settle_outcome(item(), "result-2.txt", Some(full()));
+        assert_eq!(one.notice(), format!("Exported 1 of 3 files; result-2.txt: not enough disk space.{left}"));
+        let mut stopped = Work { written: 0, ..work() };
+        stopped.settle_outcome(item(), "result-1.txt", Some(written()));
+        stopped.cancel();
+        assert_eq!(stopped.notice(), format!("Export cancelled after 1 of 3 files; completed files were kept.{left}"));
+
+        // A deck's images, one job: its files say it, and its count when it was cancelled.
+        let deck = || Work { together: true, total: 1, written: 0, files: VecDeque::new(), ..work() };
+        let details = json!({"files": [{"slide": "a", "file": "Talk-1.png", "old_recipe": "left"}, {"slide": "b", "file": "Talk-2.png"}]});
+        let mut done = deck();
+        done.settle_outcome(item(), "", Some(ExportResult::Exported { bytes: 2, details: details.as_object().cloned().unwrap() }));
+        assert_eq!((done.notice(), done.notice_kind()), (format!("Exported 2 files.{left}"), NoticeKind::Warning));
+        let mut stopped = deck();
+        stopped.count(&ExportProgress { completed: 2, total: 3, written: 2, failed: 0, recipes_left: 1 }, Some(&ExportResult::Cancelled));
+        stopped.settle_outcome(item(), "", Some(ExportResult::Cancelled));
+        assert_eq!(stopped.notice(), format!("Export cancelled after 2 of 3 files; completed files were kept.{left}"));
     }
 
     #[test]

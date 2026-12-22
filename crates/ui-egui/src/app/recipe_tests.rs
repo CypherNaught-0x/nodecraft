@@ -243,6 +243,7 @@ fn saving_over_an_image_without_a_recipe_takes_the_old_recipe_file_away() {
     assert_eq!(save(false), said);
     assert!(beside.exists());
     assert_eq!(h.state().notices.kind_of(said), Some(NoticeKind::Warning));
+    evidence(&mut h, "16-recipe-file-left");
 }
 
 #[test]
