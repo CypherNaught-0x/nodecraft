@@ -214,6 +214,22 @@ fn a_lost_answer_whose_lookup_fails_too_is_followed() {
     assert!(!error.is_transient() && error.message.contains("may still run and spend comfy.org credits"), "{error}");
 }
 
+/// Some servers list the key in their queue, which an error page can quote.
+#[test]
+fn an_error_while_following_or_cancelling_never_shows_the_key() {
+    let server = Server::new(Answer::Queued, true, None);
+    let p = provider(&server, with_key());
+    let handle = submit(&p, &job(true), true).unwrap();
+    // The second is cut off inside the key.
+    for body in [format!("queue entry {KEY}"), format!("{}{KEY}", "x".repeat(280))] {
+        let page = Answer::Status(500, body);
+        server.fail_lookups(&[page.clone(), page]);
+        for error in [block_on(p.poll(&handle)).unwrap_err(), block_on(p.cancel(&handle)).unwrap_err()] {
+            assert!(error.is_transient() && !error.message.contains("comfyui-fix"), "{error}");
+        }
+    }
+}
+
 #[test]
 fn a_redirect_or_refusal_queues_nothing_and_never_shows_the_key() {
     let server = Server::new(Answer::Status(307, String::new()), false, None);

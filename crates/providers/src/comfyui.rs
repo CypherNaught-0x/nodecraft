@@ -226,7 +226,10 @@ impl ComfyProvider {
     }
 
     async fn send_ok(&self, request: comfy::Request, max_bytes: usize) -> Result<HttpResponse, ProviderError> {
-        self.send(request, max_bytes, None).await?.error_for_status()
+        let mut response = self.send(request, max_bytes, None).await?;
+        // Some servers list the Comfy key in their queue and history, and an error quotes the reply.
+        response.body = self.partners.scrub_body(response.body);
+        response.error_for_status()
     }
 
     /// The server's node catalog, cached for a few minutes.
@@ -348,7 +351,7 @@ impl ComfyProvider {
 
     async fn history(&self, prompt_id: &str) -> Result<Option<HistoryEntry>, ProviderError> {
         let response = self.send_ok(self.server.history(prompt_id).map_err(comfy_error)?, 64 * 1024 * 1024).await?;
-        HistoryEntry::parse(&self.partners.scrub_body(response.body), prompt_id).map_err(comfy_error)
+        HistoryEntry::parse(&response.body, prompt_id).map_err(comfy_error)
     }
 
     /// The server's health check (#9): its versions, devices and free VRAM.
@@ -407,7 +410,11 @@ impl ComfyProvider {
                     left.add(&file.filename);
                     continue;
                 }
-                other => other?.error_for_status()?,
+                Ok(mut refused) if !refused.is_success() => {
+                    refused.body = self.partners.scrub_body(refused.body);
+                    refused.error_for_status()?
+                }
+                other => other?,
             };
             if let Some(announced) = response.header("content-length").and_then(|v| v.trim().parse::<usize>().ok())
                 && response.header("content-encoding").is_none()
