@@ -604,4 +604,4 @@ pub(super) mod native {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

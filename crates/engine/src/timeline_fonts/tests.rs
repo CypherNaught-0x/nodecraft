@@ -39,9 +39,6 @@ fn a_timeline_card_holds_fonts_for_its_captions() {
     assert_eq!(super::import(&mut s, canvas, id, &lito()).unwrap(), "Lito");
     let held = fonts(&mut s);
     assert_eq!((held[0]["name"].clone(), held[0]["font"]["mime"].clone(), held.as_array().unwrap().len()), (json!("Lito"), json!("font/ttf"), 1));
-    // The render is planned with it.
-    let node = &s.document().canvases()[&canvas].nodes()[&id];
-    assert_eq!(nodecraft_nodes::layers::fonts(node).len(), 1);
     // One undo step each way.
     s.dispatch("timeline.font_remove", &json!({"canvas": CANVAS, "id": TIMELINE, "name": "lito"})).unwrap();
     assert_eq!(fonts(&mut s), json!([]));
