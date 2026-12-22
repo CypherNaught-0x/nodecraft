@@ -103,6 +103,7 @@ fn job(canvas: CanvasId, node: NodeId, n: u64, state: JobState, sent: bool) -> J
         provider: Some("mock".into()),
         model: Some("mock-image".into()),
         estimate: None,
+        up_to: false,
         state,
         sent,
         cancel_requested: false,
@@ -113,6 +114,7 @@ fn job(canvas: CanvasId, node: NodeId, n: u64, state: JobState, sent: bool) -> J
         unrefused_attempt: false,
         preview: None,
         made: None,
+        detail: None,
         timing: Default::default(),
     }
 }

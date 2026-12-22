@@ -90,26 +90,28 @@ impl Tally {
             }
         }
     }
-    /// The same from a batch export's result, where outcomes are JSON.
+    /// The same from an export's result, where outcomes are JSON.
+    pub(super) fn add_entry(&mut self, entry: &serde_json::Map<String, Json>) {
+        match entry.get("old_recipe").and_then(Json::as_str) {
+            Some("removed") => self.add_old(OldRecipe::Removed),
+            Some("kept") => self.add_old(OldRecipe::Kept),
+            Some("left") => self.add_old(OldRecipe::Left),
+            _ => {}
+        }
+        let Some(recipe) = entry.get("recipe") else { return };
+        let text = |key: &str| recipe[key].as_str().unwrap_or("unknown").chars().take(200).collect::<String>();
+        match recipe["state"].as_str() {
+            Some("embedded") => self.add(&RecipeOutcome::Embedded),
+            Some("sidecar") => self.add(&RecipeOutcome::Sidecar { file: text("file") }),
+            Some("not_recorded") => self.add(&RecipeOutcome::NotRecorded { reason: text("reason") }),
+            Some("not_saved") => self.add(&RecipeOutcome::NotSaved { reason: text("reason") }),
+            _ => {}
+        }
+    }
+    /// [`Self::add_entry`] for every file of a batch export.
     pub(super) fn of_entries(entries: &Json) -> Self {
         let mut tally = Self::default();
-        for entry in entries.as_array().into_iter().flatten() {
-            match entry["old_recipe"].as_str() {
-                Some("removed") => tally.add_old(OldRecipe::Removed),
-                Some("kept") => tally.add_old(OldRecipe::Kept),
-                Some("left") => tally.add_old(OldRecipe::Left),
-                _ => {}
-            }
-            let recipe = &entry["recipe"];
-            let text = |key: &str| recipe[key].as_str().unwrap_or("unknown").chars().take(200).collect::<String>();
-            match recipe["state"].as_str() {
-                Some("embedded") => tally.add(&RecipeOutcome::Embedded),
-                Some("sidecar") => tally.add(&RecipeOutcome::Sidecar { file: text("file") }),
-                Some("not_recorded") => tally.add(&RecipeOutcome::NotRecorded { reason: text("reason") }),
-                Some("not_saved") => tally.add(&RecipeOutcome::NotSaved { reason: text("reason") }),
-                _ => {}
-            }
-        }
+        entries.as_array().into_iter().flatten().filter_map(Json::as_object).for_each(|entry| tally.add_entry(entry));
         tally
     }
     /// Whether a recipe the person asked for, and that exists, was lost, or one that is or may be

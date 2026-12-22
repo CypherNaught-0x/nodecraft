@@ -51,6 +51,10 @@ pub enum Unit {
     Call,
     Image,
     Second,
+    /// A second of video counted from its frames, 16 to a second, started seconds whole: fal
+    /// bills Wan 2.2 by the second at that rate while the setting is a number of frames.
+    #[serde(rename = "second_of_16_frames")]
+    SecondOf16Frames,
     Megapixel,
     /// Priced per 1000; usage-based (LLM tokens), so without a `count` the quote waits for
     /// the run.
@@ -66,8 +70,12 @@ impl Unit {
     fn per(self) -> u64 {
         match self {
             Self::ThousandTokens | Self::ThousandCharacters | Self::ThousandSteps => 1000,
-            Self::Call | Self::Image | Self::Second | Self::Megapixel => 1,
+            Self::Call | Self::Image | Self::Second | Self::SecondOf16Frames | Self::Megapixel => 1,
         }
+    }
+    /// The priced count for a setting's whole number.
+    fn counted(self, n: u64) -> u64 {
+        if self == Self::SecondOf16Frames { n.div_ceil(16) } else { n }
     }
     pub fn usage_based(self) -> bool {
         matches!(self, Self::ThousandTokens | Self::ThousandCharacters)
@@ -124,7 +132,22 @@ pub enum Pricing {
     /// By the output's area (#1062, Black Forest Labs' FLUX.2): `first` for the first megapixel
     /// and `additional` for each further one, the area (`width` × `height` settings) rounded up
     /// to whole megapixels of 1024 × 1024 pixels, never less than one.
-    PerOutputMegapixel { width: String, height: String, first: Price, additional: Price },
+    PerOutputMegapixel {
+        width: String,
+        height: String,
+        first: Price,
+        additional: Price,
+        /// The setting that says how many images of that size one job makes; one without it.
+        #[serde(default)]
+        images: Option<String>,
+        /// Count megapixels of 1,000,000 pixels, for a provider that doesn't say which it means:
+        /// never fewer than the binary ones.
+        #[serde(default)]
+        decimal: bool,
+    },
+    /// The most a model billed by measured usage can cost for the text it is sent: `short` for a
+    /// text of at most `short_bytes` UTF-8 bytes, `long` for a longer one or one not known yet.
+    ByTextLength { short_bytes: u64, short: Price, long: Price },
 }
 
 /// Pixels in one priced megapixel (1024 × 1024).
@@ -135,7 +158,9 @@ impl Pricing {
         match self {
             Self::Free => None,
             Self::ByUsage { currency } => Some(*currency),
-            Self::PerCall { price } | Self::PerUnit { price, .. } | Self::PerOutputMegapixel { first: price, .. } => Some(price.0.currency),
+            Self::PerCall { price } | Self::PerUnit { price, .. } | Self::PerOutputMegapixel { first: price, .. } | Self::ByTextLength { long: price, .. } => {
+                Some(price.0.currency)
+            }
             Self::PerSourceSecond { prices, .. } | Self::PerUnitByChoice { prices, .. } => prices.values().next().map(|price| price.0.currency),
         }
     }
@@ -186,16 +211,25 @@ impl Pricing {
                     _ => Ok(base),
                 }
             }
-            Self::PerOutputMegapixel { width, height, first, additional } => {
+            Self::PerOutputMegapixel { width, height, first, additional, images, decimal } => {
                 let side = |name: &str| match get(name) {
                     Some(Value::Unsigned(n)) => Ok(n.0),
                     Some(Value::Integer(n)) => u64::try_from(n.0).map_err(|_| invalid("an image side can't be negative")),
                     _ => Err(invalid("the price depends on the image's width and height")),
                 };
+                let images = match images {
+                    None => 1,
+                    Some(name) => match get(name) {
+                        Some(Value::Unsigned(n)) => n.0.max(1),
+                        _ => return Err(invalid("the price depends on how many images are made")),
+                    },
+                };
                 let area = side(width)?.checked_mul(side(height)?).ok_or_else(|| invalid("the image's area is out of range"))?;
-                let megapixels = area.div_ceil(MEGAPIXEL).max(1);
-                first.0.checked_add(additional.0.checked_mul_ratio(megapixels - 1, 1, Rounding::Up)?).map(Some)
+                let megapixels = area.div_ceil(if *decimal { 1_000_000 } else { MEGAPIXEL }).max(1);
+                let one = first.0.checked_add(additional.0.checked_mul_ratio(megapixels - 1, 1, Rounding::Up)?)?;
+                one.checked_mul_ratio(images, 1, Rounding::Up).map(Some)
             }
+            Self::ByTextLength { long, .. } => Ok(Some(long.0)),
             Self::Free => Ok(Some(Money::zero(fallback))),
             Self::ByUsage { .. } => Ok(None),
             Self::PerCall { price } => Ok(Some(price.0)),
@@ -206,11 +240,17 @@ impl Pricing {
                     (None, Some(n)) => price.0.checked_mul_ratio(*n, per, Rounding::Up).map(Some),
                     (None, None) if unit.usage_based() => Ok(None),
                     (None, None) => Err(invalid("this model's price needs a count")),
-                    (Some(Value::Unsigned(n)), _) => price.0.checked_mul_ratio(n.0, per, Rounding::Up).map(Some),
+                    (Some(Value::Unsigned(n)), _) => price.0.checked_mul_ratio(unit.counted(n.0), per, Rounding::Up).map(Some),
                     (Some(Value::Integer(n)), _) => {
                         let n = u64::try_from(n.0).map_err(|_| invalid("a price count can't be negative"))?;
-                        price.0.checked_mul_ratio(n, per, Rounding::Up).map(Some)
+                        price.0.checked_mul_ratio(unit.counted(n), per, Rounding::Up).map(Some)
                     }
+                    // A choice of whole numbers, such as a clip's "5" or "10" seconds.
+                    (Some(Value::Text(choice)), _) => {
+                        let n = choice_count(choice).ok_or_else(|| invalid("a price count parameter must be a number"))?;
+                        price.0.checked_mul_ratio(unit.counted(n), per, Rounding::Up).map(Some)
+                    }
+                    (Some(Value::Number(_)), _) if *unit == Unit::SecondOf16Frames => Err(invalid("a number of frames is a whole number")),
                     (Some(Value::Number(n)), _) => {
                         let micros = ceil_micros(n.get()).ok_or_else(|| invalid("a price count is out of range"))?;
                         let denominator = per.checked_mul(1_000_000).ok_or_else(|| invalid("a price count is out of range"))?;
@@ -221,6 +261,11 @@ impl Pricing {
             }
         }
     }
+}
+
+/// The whole number a choice's value stands for, when it is one of at least 1.
+pub(crate) fn choice_count(value: &str) -> Option<u64> {
+    (value.len() <= 9 && value.bytes().all(|b| b.is_ascii_digit())).then(|| value.parse().ok()).flatten().filter(|n| *n >= 1)
 }
 
 /// The price listed for the value of choice setting `param`.
@@ -435,6 +480,42 @@ mod tests {
         params.insert("max_tokens".into(), Value::Unsigned(Unsigned(1)));
         assert_eq!(tokens.quote(&params, Currency::USD).unwrap(), Some(usd(2)));
         assert_eq!(Pricing::Free.quote(&ParamValues::new(), Currency::EUR).unwrap(), Some(Money::zero(Currency::EUR)));
+    }
+
+    #[test]
+    fn frames_count_as_started_seconds_and_a_choice_of_seconds_as_its_number() {
+        let price = "0.04 USD".parse::<Price>().unwrap();
+        let per = |unit| Pricing::PerUnit { unit, price, count: Some("n".into()), default_count: None };
+        let quote = |unit, value| per(unit).quote(&[("n".to_owned(), value)].into(), Currency::USD);
+        for (frames, micros) in [(1, 40_000), (16, 40_000), (17, 80_000), (80, 200_000), (81, 240_000), (161, 440_000)] {
+            assert_eq!(quote(Unit::SecondOf16Frames, Value::Unsigned(Unsigned(frames))).unwrap(), Some(usd(micros)), "{frames}");
+        }
+        assert!(quote(Unit::SecondOf16Frames, Value::Number(Number::new(80.5).unwrap())).is_err());
+        assert_eq!(quote(Unit::Second, Value::Text("10".into())).unwrap(), Some(usd(400_000)));
+        for junk in ["", "0", "-5", "5 s", "+5", "1e3", "٣", "99999999999999999999"] {
+            assert!(quote(Unit::Second, Value::Text(junk.into())).is_err(), "{junk}");
+        }
+    }
+
+    #[test]
+    fn an_area_price_counts_images_and_can_count_decimal_megapixels() {
+        let price = "0.003 USD".parse::<Price>().unwrap();
+        let area = |decimal, images: Option<&str>| Pricing::PerOutputMegapixel {
+            width: "w".into(),
+            height: "h".into(),
+            first: price,
+            additional: price,
+            images: images.map(str::to_owned),
+            decimal,
+        };
+        let params =
+            |side: u64, n: u64| -> ParamValues { [("w", side), ("h", side), ("n", n)].map(|(name, v)| (name.to_owned(), Value::Unsigned(Unsigned(v)))).into() };
+        assert_eq!(area(false, None).quote(&params(1024, 4), Currency::USD).unwrap(), Some(usd(3_000)));
+        assert_eq!(area(true, None).quote(&params(1024, 4), Currency::USD).unwrap(), Some(usd(6_000)), "1,048,576 pixels is over a million");
+        assert_eq!(area(true, Some("n")).quote(&params(1000, 4), Currency::USD).unwrap(), Some(usd(12_000)));
+        assert_eq!(area(true, Some("n")).quote(&params(1024, 3), Currency::USD).unwrap(), Some(usd(18_000)));
+        assert!(area(true, Some("missing")).quote(&params(1024, 1), Currency::USD).is_err());
+        assert!(area(true, Some("n")).quote(&params(1024, u64::MAX), Currency::USD).is_err());
     }
 
     #[test]

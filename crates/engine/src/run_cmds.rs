@@ -228,7 +228,7 @@ pub struct Priced {
     pub totals: BTreeMap<String, u64>,
     /// Every step priced and every job count known: the totals are the whole cost.
     pub complete: bool,
-    /// The budgets allow the run (possibly provisionally).
+    /// The budgets allow the run (possibly provisionally), and its results have room.
     pub allowed: bool,
     /// Live Session/source-generation, immutable catalog identity and canonical request.
     /// Budgets remain live rechecks; the trusted host must retain the verified execution
@@ -405,6 +405,12 @@ fn alike(catalog: &Catalog, canvas: &nodecraft_graph::Canvas, steps: &[StepQuote
         .collect()
 }
 
+/// The steps whose catalog price is the most they can cost, not what they will cost.
+fn up_to(catalog: &Catalog, steps: &[StepQuote]) -> Vec<NodeId> {
+    let bounded = |id: &String| catalog.get(id).is_some_and(|model| model.up_to);
+    steps.iter().filter(|step| matches!(step.per_job, Ok(Some(_))) && step.models.iter().any(bounded)).map(|step| step.node).collect()
+}
+
 fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error> {
     let document = c.document;
     let kinds = c.kinds;
@@ -430,7 +436,7 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
             // Native hook messages stay private. Built-in/planner validation text is bounded
             // separately; at most one hundred UUID/code records share the report byte cap.
             let reasons = blocked_reasons(&blockers);
-            let response = json!({"token": token, "blocked": reasons, "steps": [], "totals": {}, "complete": false, "allowed": false, "blocks": [], "provisional": [], "estimated": [], "resumable": [], "quoted": [], "reused": reused, "waiting": waiting, "waiting_total": waiting_total, "requests": [], "requests_complete": false});
+            let response = json!({"token": token, "blocked": reasons, "steps": [], "totals": {}, "complete": false, "allowed": false, "blocks": [], "provisional": [], "estimated": [], "resumable": [], "quoted": [], "up_to": [], "reused": reused, "waiting": waiting, "waiting_total": waiting_total, "requests": [], "requests_complete": false});
             return Ok(Priced { response, totals: BTreeMap::new(), complete: false, allowed: false, token });
         }
     };
@@ -459,7 +465,7 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
             .chain(refused)
             .take(MAX_RUN_BLOCKS_LISTED)
             .collect();
-        let response = json!({"token": token, "blocked": reasons, "steps": [], "totals": {}, "complete": false, "allowed": false, "blocks": [], "provisional": [], "estimated": [], "resumable": [], "quoted": [], "reused": reused, "waiting": waiting, "waiting_total": waiting_total, "requests": requests_json, "requests_complete": requests_complete});
+        let response = json!({"token": token, "blocked": reasons, "steps": [], "totals": {}, "complete": false, "allowed": false, "blocks": [], "provisional": [], "estimated": [], "resumable": [], "quoted": [], "up_to": [], "reused": reused, "waiting": waiting, "waiting_total": waiting_total, "requests": requests_json, "requests_complete": requests_complete});
         return Ok(Priced { response, totals: BTreeMap::new(), complete: false, allowed: false, token });
     }
     let scratch_headroom = request_scratch(p)?;
@@ -474,7 +480,7 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
         Err(error) => {
             let reason = admission_reason(&error);
             return Ok(Priced {
-                response: json!({"token":token,"blocked":[reason],"steps":[],"totals":{},"complete":false,"allowed":false,"blocks":[],"provisional":[],"estimated":[],"resumable":[],"quoted":[],"reused":reused,"waiting":waiting,"waiting_total":waiting_total,"requests":requests_json,"requests_complete":requests_complete}),
+                response: json!({"token":token,"blocked":[reason],"steps":[],"totals":{},"complete":false,"allowed":false,"blocks":[],"provisional":[],"estimated":[],"resumable":[],"quoted":[],"up_to":[],"reused":reused,"waiting":waiting,"waiting_total":waiting_total,"requests":requests_json,"requests_complete":requests_complete}),
                 totals: BTreeMap::new(),
                 complete: false,
                 allowed: false,
@@ -482,7 +488,7 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
             });
         }
     };
-    storage::check(&priced, catalog, c.assets.context().supports_large_assets())?;
+    storage::check(&priced, catalog, canvas, c.assets.context().supports_large_assets())?;
     // Prices providers quoted (#663) count against budgets like catalog prices.
     crate::comfy_partner_quotes::apply(resources, &c.routing.routing, canvas, &mut priced)?;
     let found = crate::provider_quotes::found(&run_plan, resources, c.routing.nonce)?;
@@ -490,6 +496,9 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
     // A custom endpoint (#960) is never free.
     crate::custom_endpoints::apply(&c.routing.routing, &mut priced)?;
     let admission = check(&priced, &budget.budgets, &admission_spent(c, budget))?;
+    // A paid result needs a place in the project.
+    let no_room = media_room::refusal(c, media_room::Known::of(&run_plan).with(&priced, catalog))?;
+    let allowed = admission.allowed() && no_room.is_none();
     let totals: BTreeMap<String, u64> = priced.totals.iter().map(|(currency, m)| (String::from(*currency), m.micros)).collect();
     let mut totals_json = Map::new();
     for m in priced.totals.values() {
@@ -501,17 +510,20 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
     let resumable = owned(&mut run_plan.resumable(canvas));
     let provisional = owned(&mut admission.provisional.iter().copied());
     let quoted = owned(&mut quoted.into_iter());
+    let up_to = owned(&mut up_to(catalog, &priced.steps).into_iter());
     let response = json!({
         "steps": priced.steps.iter().take(MAX_LISTED).map(|step| step_json(step, expanded.owner(step.node))).collect::<Vec<_>>(),
         "steps_total": priced.steps.len(),
         "totals": Value::Object(totals_json),
         "complete": priced.is_complete(),
-        "allowed": admission.allowed(),
-        "blocks": admission.blocks.iter().take(MAX_LISTED).map(|b| b.message()).collect::<Vec<_>>(),
+        "allowed": allowed,
+        "blocks": admission.blocks.iter().map(|b| b.message()).take(MAX_LISTED).collect::<Vec<_>>(),
+        "no_room": no_room,
         "provisional": provisional,
         "estimated": estimated,
         "resumable": resumable,
         "quoted": quoted,
+        "up_to": up_to,
         "reused": reused,
         "waiting": waiting,
         "waiting_total": waiting_total,
@@ -520,7 +532,7 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
         "requests_complete": requests_complete,
         "token": token,
     });
-    Ok(Priced { response, totals, complete: priced.is_complete(), allowed: admission.allowed(), token })
+    Ok(Priced { response, totals, complete: priced.is_complete(), allowed, token })
 }
 
 fn priced_in(c: &Context<'_>, p: &RunParams) -> Result<Priced, Error> {
@@ -594,8 +606,13 @@ pub struct PreparedRun {
     /// The binding the run was prepared under: the accepted quote's, or the one after the reused
     /// results were applied.
     bound: String,
+    /// The media files it brings into the project at least.
+    media: u64,
 }
 impl PreparedRun {
+    pub(crate) fn media(&self) -> u64 {
+        self.media
+    }
     pub(crate) fn reuses(&self) -> bool {
         self.reuse.is_some()
     }
@@ -681,7 +698,7 @@ pub(crate) fn authorize(
     options: nodecraft_exec::run::RunOptions,
 ) -> Result<(AuthorizedRun, nodecraft_exec::run::Progress), Error> {
     let catalog = c.resources.require::<RunCatalog>()?;
-    storage::check(&prepared.quote, catalog.catalog(), c.assets.context().supports_large_assets())?;
+    storage::check(&prepared.quote, catalog.catalog(), prepared.admitted.canvas(), c.assets.context().supports_large_assets())?;
     if prepared.routing_nonce != c.routing.nonce || binding(c, catalog, &prepared.run, MAX_BINDING_BYTES)? != prepared.bound {
         return Err(invalid("the prepared run is stale; quote and prepare again"));
     }
@@ -762,6 +779,7 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     let temporary = nodecraft_exec::admission::measure::add(metadata, request_scratch(&run)?)?;
     limits.scratch_bytes = limits.scratch_bytes.checked_sub(temporary).ok_or_else(|| invalid("run request metadata exceeds scratch limit"))?;
     // Read before admission takes the plan; applied to the admitted quote below.
+    let known = media_room::Known::of(&plan);
     let found = crate::provider_quotes::found(&plan, c.resources, c.routing.nonce)?;
     let (mut admitted, mut quote) = nodecraft_exec::admission::admit_run_with_targets(
         plan,
@@ -773,7 +791,7 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
         c.routing.routing.targets(),
     )
     .map_err(|error| Error::new(error.kind, admission_reason(&error)))?;
-    storage::check(&quote, catalog.catalog(), c.assets.context().supports_large_assets())?;
+    storage::check(&quote, catalog.catalog(), admitted.canvas(), c.assets.context().supports_large_assets())?;
     crate::comfy_partner_quotes::apply(c.resources, &c.routing.routing, admitted.canvas(), &mut quote)?;
     crate::provider_quotes::apply(&mut quote, &found)?;
     crate::custom_endpoints::apply(&c.routing.routing, &mut quote)?;
@@ -782,9 +800,13 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     admitted.reserve_metadata(metadata)?;
     let bindings = capture_bindings(&mut admitted, &c.routing.routing)?;
     accept_quote(c, &quote, &accept)?;
+    let media = known.with(&quote, catalog.catalog());
+    if let Some(reason) = media_room::refusal(c, media)? {
+        return Err(Error::new(ErrorKind::Conflict, reason));
+    }
     let bound = accept.token.clone();
     Ok(Effect::PreparedRun {
-        prepared: Box::new(PreparedRun { admitted, quote, run, accept, routing_nonce: c.routing.nonce, bindings, reuse: applied, reused, bound }),
+        prepared: Box::new(PreparedRun { admitted, quote, run, accept, routing_nonce: c.routing.nonce, bindings, reuse: applied, reused, bound, media }),
     })
 }
 
@@ -990,7 +1012,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: quote_schema,
-            params_doc: "{canvas, mode: selected|with_upstream|field|all_stale|pending|workflow, nodes?: [NodeId], field?: FieldId} -> {steps: [{node, jobs, models, price, unpriced}] (first 500), steps_total, totals: {CUR: {currency, micros, text}}, complete, allowed, blocks, provisional, estimated, resumable, quoted, reused, waiting, waiting_total, alike, requests, requests_complete, blocked?, token}. `nodes` is used by selected and with_upstream. `pending` covers every generation, action and technique node that is stale, part-made or has no result, with the upstream it needs (run.changed); `workflow` adds every other generation and technique node (run.workflow). Both also run any node with work between two of their nodes, so nothing runs from an outdated input, and list in `waiting` (first 500; `waiting_total` counts them all) the nodes left for a later run because they follow a batch fed by this one (a batch collects existing results). `reused` lists nodes with caching on (node.cache_set) whose identical result is already in the project: they aren't steps and cost nothing. `quoted` lists by-usage nodes priced from their providers' quotes (run.estimate). `alike` lists [{node, variations, seeds}] for nodes asking for several variations with a pinned seed: a deterministic model returns the same result each time, at the price of all of them. `resumable` lists batch nodes priced for every item that may run only the items their partial result lacks. `requests` lists, per node whose model calls are already known, its largest call counted against one call's limits (`values`, `inputs`, `bytes`, `media_bytes`, each with its `*_limit`) and why it would be `refused` (`jobs` of `total_jobs` checked; refused first, first 500); a refused call blocks the run. `requests_complete` is false when some known calls were left to runtime admission (at most 4,096 are checked, each node's first before any node's second). Read-only.",
+            params_doc: "{canvas, mode: selected|with_upstream|field|all_stale|pending|workflow, nodes?: [NodeId], field?: FieldId} -> {steps: [{node, jobs, models, price, unpriced}] (first 500), steps_total, totals: {CUR: {currency, micros, text}}, complete, allowed, blocks, no_room, provisional, estimated, resumable, quoted, up_to, reused, waiting, waiting_total, alike, requests, requests_complete, blocked?, token}. `nodes` is used by selected and with_upstream. `blocks` says which budgets refuse the price, `no_room` (or null) why the project has no room for the media the run makes, and `blocked` what else is in the way; each makes `allowed` false. `pending` covers every generation, action and technique node that is stale, part-made or has no result, with the upstream it needs (run.changed); `workflow` adds every other generation and technique node (run.workflow). Both also run any node with work between two of their nodes, so nothing runs from an outdated input, and list in `waiting` (first 500; `waiting_total` counts them all) the nodes left for a later run because they follow a batch fed by this one (a batch collects existing results). `reused` lists nodes with caching on (node.cache_set) whose identical result is already in the project: they aren't steps and cost nothing. `quoted` lists by-usage nodes priced from their providers' quotes (run.estimate). `up_to` lists nodes whose price is the most they can cost: the provider measures what it bills, so they may cost less. `alike` lists [{node, variations, seeds}] for nodes asking for several variations with a pinned seed: a deterministic model returns the same result each time, at the price of all of them. `resumable` lists batch nodes priced for every item that may run only the items their partial result lacks. `requests` lists, per node whose model calls are already known, its largest call counted against one call's limits (`values`, `inputs`, `bytes`, `media_bytes`, each with its `*_limit`) and why it would be `refused` (`jobs` of `total_jobs` checked; refused first, first 500); a refused call blocks the run. `requests_complete` is false when some known calls were left to runtime admission (at most 4,096 are checked, each node's first before any node's second). Read-only.",
             enabled: enabled_quote,
             run: run_quote,
         },
@@ -1031,6 +1053,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 mod estimate;
+mod media_room;
 mod media_size;
 mod request_size;
 mod reuse;
@@ -1038,6 +1061,7 @@ mod storage;
 mod whole;
 pub(crate) use estimate::jobs as estimate_jobs;
 pub use estimate::{EstimateJob, Estimating};
+pub(crate) use media_room::of_job as media_of_job;
 pub use whole::{CHANGED_MODE, WORKFLOW_MODE};
 
 #[cfg(test)]

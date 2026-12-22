@@ -541,7 +541,9 @@ impl Worker {
         }
         let steps = runner.run_within(session, canvas, &[id], &quote, Consent { spend: true }, deadline).map_err(|e| (e, Some(quote.clone())))?;
         let failed = steps.iter().any(|step| step["status"] != "recorded");
-        let outputs = if failed { Vec::new() } else { outputs(session, canvas, id, &job.names).map_err(|e| (e, Some(quote.clone())))? };
+        // A result cut short is still what was paid for: it is given, and the run says why it failed.
+        let made = steps.iter().all(|step| step["status"] == "recorded" || step["status"] == "cut_short");
+        let outputs = if !made { Vec::new() } else { outputs(session, canvas, id, &job.names).map_err(|e| (e, Some(quote.clone())))? };
         Ok(Done { quote, steps, outputs, failed })
     }
 
@@ -573,6 +575,7 @@ impl Worker {
 /// `run.start`'s.
 pub fn within(quote: &Value, policy: &Policy) -> Result<(), Error> {
     let refused = |message: String| Error::new(ErrorKind::Budget, message);
+    let costs = if crate::quote::up_to(quote) { "could cost up to" } else { "would cost" };
     for (code, total) in quote["totals"].as_object().into_iter().flatten() {
         let micros = total["micros"].as_u64().ok_or_else(|| Error::new(ErrorKind::Internal, "the quote's total is unreadable"))?;
         if micros == 0 {
@@ -580,10 +583,10 @@ pub fn within(quote: &Value, policy: &Policy) -> Result<(), Error> {
         }
         match policy.max_cost.get(code) {
             Some(limit) if micros <= *limit => {}
-            Some(limit) => return Err(refused(format!("the run would cost {} {code}, over the limit of {} {code}", amount(micros), amount(*limit)))),
+            Some(limit) => return Err(refused(format!("the run {costs} {} {code}, over the limit of {} {code}", amount(micros), amount(*limit)))),
             None => {
                 return Err(refused(format!(
-                    "the run would cost {} {code}, and the server may not spend {code}; start it with `--max-cost {code}=<amount>`",
+                    "the run {costs} {} {code}, and the server may not spend {code}; start it with `--max-cost {code}=<amount>`",
                     amount(micros)
                 )));
             }

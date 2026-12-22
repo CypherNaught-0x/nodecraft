@@ -240,6 +240,7 @@ fn run_events_map_to_kinds_in_one_place() {
     ] {
         assert_eq!(kind_for(&event), Some(NoticeKind::Error));
     }
+    assert_eq!(kind_for(&RunNotice::CutShort { canvas, node, reason: reason() }), Some(NoticeKind::Warning));
     assert_eq!(kind_for(&RunNotice::Placed { canvas, node }), Some(NoticeKind::Success));
     for event in [
         RunNotice::Started { canvas, nodes: vec![node] },

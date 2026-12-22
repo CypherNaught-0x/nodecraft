@@ -3,10 +3,9 @@
 //! frame; the browser build says export needs the desktop app. Saving every item of a result
 //! (#581) asks for a folder instead and never replaces a file already there. A Timeline's
 //! interchange archive (#166) is asked for the same way and written by
-//! `timeline.export_interchange`, and a Deck's slides (#692) by `deck.export`: a PDF to one file,
-//! PNGs into a folder.
+//! `timeline.export_interchange`, and a Deck's slides (#692) by `deck.export` to one file, or by
+//! `deck.export_images` as PNGs into a folder.
 use super::NodeCraftApp;
-use crate::app::notices::NoticeKind;
 use nodecraft_types::{CanvasId, GenerationId, NodeId};
 use serde_json::json;
 use std::{
@@ -44,6 +43,9 @@ pub(super) enum Target {
     /// The command that writes each file, its params without the path, and the suggested file
     /// name each is numbered from.
     Folder(&'static str, Vec<(serde_json::Value, String)>),
+    /// Every slide of a deck as its own image, written by one `deck.export_images` with these
+    /// params, so all of them are the deck as it is when the folder is chosen.
+    Slides(serde_json::Value),
 }
 
 /// Most numbers tried for one file before a folder export gives up on it.
@@ -176,8 +178,7 @@ impl NodeCraftApp {
             self.pick_export(Target::File("deck.export", json!({"canvas": canvas, "id": id, "format": "png", "slide": slide})), &name);
             return;
         }
-        let files = slides.into_iter().map(|slide| (json!({"canvas": canvas, "id": id, "format": "png", "slide": slide}), name.clone())).collect();
-        self.pick_export(Target::Folder("deck.export", files), "");
+        self.pick_export(Target::Slides(json!({"canvas": canvas, "id": id, "name": stem})), "");
     }
 
     pub(super) fn pick_export(&mut self, target: Target, name: &str) {
@@ -185,7 +186,7 @@ impl NodeCraftApp {
             self.notice = self.notices.warning("Another export is in progress; finish or cancel that first.");
             return;
         }
-        let folder = matches!(target, Target::Folder(..) | Target::Results(..) | Target::Card(..));
+        let folder = matches!(target, Target::Folder(..) | Target::Slides(..) | Target::Results(..) | Target::Card(..));
         let future = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.export_pick(name, folder))) {
             Ok(Some(future)) => future,
             Ok(None) => {
@@ -255,79 +256,28 @@ impl NodeCraftApp {
                 params["path"] = json!(path);
                 // The dialog already asked before replacing a file.
                 params["overwrite"] = json!(true);
-                if matches!(command, "history.export" | "timeline.export_interchange") {
-                    self.exports.work = Some(work::Work::file(self, command, params, path));
-                    self.poll_export_work(ctx);
+                if command == "library.export_element" {
+                    // One small library entry, which has no background form.
+                    self.notice = match self.session.dispatch(command, &params) {
+                        Ok(_) => self.notices.success(format!("Exported {}.", work::short_name(&path))),
+                        Err(error) => self.notices.error(error.message),
+                    };
                     return;
                 }
-                match self.session.dispatch(command, &params) {
-                    Ok(result) => {
-                        let name: String = path.file_name().map(|n| n.to_string_lossy().chars().take(80).collect()).unwrap_or_default();
-                        self.notice =
-                            self.notices.success(format!("Exported {name}.{}{}", empty_boxes(missing(&result)), font_notice(font_fallbacks(&result))));
-                    }
-                    Err(error) => self.notice = self.notices.error(error.message),
-                }
+                self.exports.work = Some(work::Work::file(self, command, params, path));
+                self.poll_export_work(ctx);
+            }
+            Target::Slides(mut params) => {
+                params["folder"] = json!(path);
+                self.exports.work = Some(work::Work::slides(self, params, path));
+                self.poll_export_work(ctx);
             }
             Target::Folder(command, files) => {
-                if command == "history.export" {
-                    self.exports.work = Some(work::Work::folder(self, files, path));
-                    self.poll_export_work(ctx);
-                    return;
-                }
-                let total = files.len();
-                let mut written = 0usize;
-                let mut boxes = 0usize;
-                let mut fonts = 0usize;
-                let mut failed = None;
-                // One counter for the whole folder: a name already taken moves on to the next
-                // number, so saving into the same folder again adds files instead of failing.
-                let mut next = 1usize;
-                for (mut params, base) in files {
-                    let mut outcome = Err(format!("{base}: no free number left for it"));
-                    for _ in 0..MAX_NUMBERS {
-                        let name = numbered(&base, next);
-                        next = next.saturating_add(1);
-                        // A folder pick never agreed to replace anything, so a file there is kept.
-                        params["path"] = json!(path.join(&name));
-                        match self.session.dispatch(command, &params) {
-                            Ok(result) => {
-                                boxes = boxes.saturating_add(missing(&result));
-                                fonts = fonts.saturating_add(font_fallbacks(&result));
-                                outcome = Ok(());
-                            }
-                            Err(error) if error.kind == nodecraft_types::ErrorKind::Conflict => continue,
-                            Err(error) => outcome = Err(format!("{name}: {}", error.message)),
-                        }
-                        break;
-                    }
-                    match outcome {
-                        Ok(()) => written = written.saturating_add(1),
-                        Err(why) => {
-                            failed.get_or_insert(why);
-                        }
-                    }
-                }
-                let (kind, text) = match failed {
-                    None => (NoticeKind::Success, format!("Exported {written} files.{}{}", empty_boxes(boxes), font_notice(fonts))),
-                    Some(why) => (
-                        if written == 0 { NoticeKind::Error } else { NoticeKind::Warning },
-                        format!("Exported {written} of {total} files; {why}{}{}", empty_boxes(boxes), font_notice(fonts)),
-                    ),
-                };
-                self.notify(kind, text);
+                self.exports.work = Some(work::Work::folder(self, command, files, path));
+                self.poll_export_work(ctx);
             }
         }
     }
-}
-
-/// How many sources an export drew as empty boxes (`deck.export`'s `missing`).
-fn missing(result: &serde_json::Value) -> usize {
-    result.get("missing").and_then(serde_json::Value::as_array).map_or(0, Vec::len)
-}
-
-fn font_fallbacks(result: &serde_json::Value) -> usize {
-    result.get("font_fallbacks").and_then(serde_json::Value::as_array).map_or(0, Vec::len)
 }
 
 fn font_notice(count: usize) -> String {
@@ -335,6 +285,15 @@ fn font_notice(count: usize) -> String {
         0 => String::new(),
         1 => " 1 text layer used Lato because its font was unavailable.".into(),
         n => format!(" {n} text layers used Lato because their fonts were unavailable."),
+    }
+}
+
+/// What a notice adds for text layers with characters no font here has.
+fn gap_notice(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => " 1 text layer has characters no font here has; they are left out.".into(),
+        n => format!(" {n} text layers have characters no font here has; they are left out."),
     }
 }
 

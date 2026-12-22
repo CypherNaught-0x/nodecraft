@@ -399,6 +399,7 @@ mod metrics;
 mod models;
 mod navigation;
 mod notices;
+mod project_storage;
 mod recipe;
 use notices::NoticeKind;
 pub(crate) use recipe::{INCLUDE as INCLUDE_RECIPE, INCLUDE_HINT as INCLUDE_RECIPE_HINT, PREVIEW as PREVIEW_RECIPE};
@@ -595,6 +596,8 @@ pub struct NodeCraftApp {
     /// The split being picked: seen in this frame's open menu, shown on the card next frame.
     split_seen: Option<(NodeId, u32, u32)>,
     split_shown: Option<(NodeId, u32, u32)>,
+    /// The split a worker is cutting tiles for.
+    splitting: Option<split::Splitting>,
     /// The "Turn into" menu after a new noodle was dropped on empty canvas.
     turn_into: Option<TurnInto>,
     topbar: topbar::Topbar,
@@ -646,6 +649,7 @@ pub struct NodeCraftApp {
     pub guidance: bool,
     /// The Budgets panel, and the caps runs are checked against (from settings, #201).
     pub budgets: crate::budgets::BudgetsPanel,
+    project_storage: project_storage::ProjectStoragePanel,
     /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
     pub automation: automation::AutomationPanel,
     budget_caps: nodecraft_engine::settings::BudgetSettings,
@@ -1331,6 +1335,7 @@ impl NodeCraftApp {
             split_size: (2, 2),
             split_seen: None,
             split_shown: None,
+            splitting: None,
             turn_into: None,
             topbar: Default::default(),
             model_choice: None,
@@ -1362,6 +1367,7 @@ impl NodeCraftApp {
             key_accounts: nodecraft_engine::settings::KeySettings::default(),
             guidance: false,
             budgets: crate::budgets::BudgetsPanel::default(),
+            project_storage: Default::default(),
             automation: automation::AutomationPanel::default(),
             budget_caps: nodecraft_engine::settings::BudgetSettings::default(),
             browser_providers: None,
@@ -1611,6 +1617,7 @@ impl NodeCraftApp {
         self.poll_paste_media(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_folder_import(ui.ctx(), t);
+        self.poll_split(ui.ctx(), t);
         let search_blocks = if model_blocks { true } else { self.search_overlay(ui) };
         let selected_before = self.selection.clone();
         let mut minimap_press = None;
@@ -1879,6 +1886,8 @@ impl NodeCraftApp {
         let mut query = None;
         let mut split_request = None;
         let mut mask_request = None;
+        // The failed card whose "Show details" was clicked.
+        let mut explain = None;
         let mut layers_request = None;
         let mut present_request = None;
         let mut reader_request = None;
@@ -1899,6 +1908,7 @@ impl NodeCraftApp {
         let mut comment_target = None;
         let mut split_after = None;
         let mut mask_after = None;
+        let mut explain_after = None;
         let mut layers_after = None;
         let mut present_after = None;
         let mut reader_after = None;
@@ -2192,6 +2202,21 @@ impl NodeCraftApp {
                         hover.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
                         if let Some(why) = why {
                             hover.on_hover_text(why);
+                            if runs.failed_job(self.canvas, node.id).is_some() {
+                                let at = text.right_top() + Vec2::new(t.control_gap * 2.0, 0.0);
+                                let link = tag_painter.text(
+                                    at,
+                                    egui::Align2::LEFT_TOP,
+                                    queue_panel::SHOW_DETAILS,
+                                    egui::FontId::proportional(t.label_size),
+                                    t.accent_text,
+                                );
+                                let link = ui.interact(self.view.rect_to_screen(viewport.min, link), ui.id().with(("run_details", node.id)), Sense::click());
+                                link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, queue_panel::SHOW_DETAILS));
+                                if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !canvas_blocks {
+                                    explain = Some(node.id);
+                                }
+                            }
                         }
                     }
                     // A card being refreshed keeps its stale result until the run records, but
@@ -2628,6 +2653,7 @@ impl NodeCraftApp {
             }
             split_after = split_request;
             mask_after = mask_request;
+            explain_after = explain;
             layers_after = layers_request;
             present_after = present_request;
             reader_after = reader_request;
@@ -2729,6 +2755,9 @@ impl NodeCraftApp {
         if let Some(node) = timeline_after {
             self.open_timeline_editor(node);
         }
+        if let Some(node) = explain_after {
+            self.show_failure(ui.ctx(), node);
+        }
         if let Some(node) = mask_after {
             self.mask_editor = Some(mask_editor::MaskEditor::new(self.canvas, node));
         }
@@ -2764,6 +2793,13 @@ impl NodeCraftApp {
         {
             self.notice = self.notices.error(error.message);
         }
+        if let Some((id, model)) = intents.iter().find_map(|(id, intent)| match intent {
+            Intent::ReplaceModel(model) => Some((*id, model.clone())),
+            _ => None,
+        }) && let Err(error) = self.review_model(id, &model)
+        {
+            self.notice = self.notices.error(error.message);
+        }
         for (id, intent) in intents {
             // A model-opening click can make a text draft lose focus in this same pass.
             // Preserve its draft; never auto-commit it before constructing the preview.
@@ -2794,7 +2830,7 @@ impl NodeCraftApp {
                 Intent::Variations(count) => ("node.variations_set", json!({"canvas":self.canvas,"id":id,"count":count}), None),
                 Intent::VariationCards(cards) => ("canvas.set_variation_cards", json!({"canvas":self.canvas,"cards":cards}), None),
                 Intent::Cache(enabled) => ("node.cache_set", json!({"canvas":self.canvas,"id":id,"enabled":enabled}), None),
-                Intent::Model => continue,
+                Intent::Model | Intent::ReplaceModel(_) => continue,
                 Intent::Migrate => {
                     self.migrate_card(id);
                     continue;
@@ -2916,6 +2952,11 @@ impl NodeCraftApp {
                     }
                     Err(error) => self.notice = self.notices.error(error.message),
                 },
+                // A panel shows the numbers; the command itself is for other callers.
+                palette::Outcome::Chosen(palette::Target::Command("project.storage")) => {
+                    self.project_storage.open();
+                    palette::remember(ui.ctx(), &palette::Target::Command("project.storage"));
+                }
                 palette::Outcome::Chosen(palette::Target::Command(id)) => {
                     // A file command runs once its file is picked; choosing it opens the picker.
                     let ran = if matches!(id, "file.open" | "file.save" | "file.save_as") {
@@ -2958,6 +2999,7 @@ impl NodeCraftApp {
         self.comfy_server_panel(ui.ctx(), t);
         self.comfy_mapping_window(ui.ctx(), t);
         self.budgets_panel(ui.ctx(), t);
+        self.project_storage_panel(ui.ctx(), t);
         self.automation_panel(ui.ctx(), t);
         self.queue_panel(ui.ctx(), t);
         self.batch_review_window(ui.ctx(), t);
@@ -3964,6 +4006,8 @@ mod prompt_overlay_tests;
 mod reader_tests;
 #[cfg(test)]
 mod recraft35_tests;
+#[cfg(test)]
+mod retired_model_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod runs_tests;

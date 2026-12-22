@@ -24,7 +24,7 @@ fn a_control_request_queued_before_the_first_frame_meets_the_startup_open_busy()
     {
         let ctx = egui::Context::default();
         let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(base.path().join("seed-settings")));
-        let setup = StorageSetup { recovery: base.path().join("seed-settings/recovery/session.journal"), open: None };
+        let setup = StorageSetup { recovery: base.path().join("seed-settings/recovery/session.journal"), locks: None, open: None };
         let mut seed = NodeCraftApp::with_settings_and_storage(&ctx, store, Some(setup)).unwrap();
         let canvas = seed.canvas;
         seed.session.dispatch("node.create", &json!({"canvas":canvas,"id":marker,"kind":"source.text","pos":{"x":300,"y":0}})).unwrap();
@@ -46,7 +46,7 @@ fn a_control_request_queued_before_the_first_frame_meets_the_startup_open_busy()
     let mut pending = Some((calls, canvas_tx));
     let mut h = Harness::builder().with_size(egui::vec2(1000.0, 700.0)).build_eframe(|cc| {
         let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(base.path().join("settings")));
-        let setup = StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), open: Some(file.clone()) };
+        let setup = StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), locks: None, open: Some(file.clone()) };
         let mut app = NodeCraftApp::with_settings_and_storage(&cc.egui_ctx, store, Some(setup)).unwrap();
         app.session.set_save_runner(gate.clone());
         let (calls, canvas_tx) = pending.take().unwrap();
@@ -56,7 +56,7 @@ fn a_control_request_queued_before_the_first_frame_meets_the_startup_open_busy()
         let listener = control::Listener { addr: std::net::SocketAddr::from(([127, 0, 0, 1], 0)), calls };
         let channel = Channel { listener, pump: CallPump::new(FileRoots::default()), token_file: None };
         let agent = crate::agent_panel::AgentPanel::new(Err("no agent in this test".into()), Default::default());
-        Shell { app, agent, channel: Some(channel), storage_window: None, storage_window_pending: None, mcp: None }
+        Shell { app, agent, channel: Some(channel), storage_window: None, storage_window_pending: None, mcp: None, sweep: None }
     });
     // Building the harness ran the first frame: logic (open, then the pump), then the window.
     let error = reply.join().unwrap().unwrap_err();

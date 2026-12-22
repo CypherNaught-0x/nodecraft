@@ -77,9 +77,9 @@ fn session() -> Session {
 #[test]
 fn sixty_four_equal_tiles_have_one_shared_encoded_body() {
     let s = session();
-    let mut planned = Tiles::new(&s, 64).unwrap();
+    let mut planned = Tiles::new(s.assets(), 64).unwrap();
     for _ in 0..64 {
-        planned.admit(&s, vec![1; 4096], 1, 1).unwrap();
+        planned.admit(s.assets(), vec![1; 4096], 1, 1).unwrap();
     }
     assert_eq!((planned.tiles.len(), planned.unique.len(), planned.bytes), (64, 1, 4096));
     assert!(planned.tiles.iter().all(|tile| tile.source == 0));
@@ -93,13 +93,13 @@ fn sixty_four_equal_tiles_have_one_shared_encoded_body() {
 #[test]
 fn encoded_table_refuses_beyond_exact_unique_and_per_tile_caps_without_partial_entry() {
     let s = session();
-    let mut planned = Tiles::new(&s, 4).unwrap();
+    let mut planned = Tiles::new(s.assets(), 4).unwrap();
     for fill in [1, 2, 3] {
-        planned.admit(&s, vec![fill; MAX_ASSET_BYTES], 1, 1).unwrap();
+        planned.admit(s.assets(), vec![fill; MAX_ASSET_BYTES], 1, 1).unwrap();
     }
     assert_eq!(planned.bytes, MAX_TOTAL_ASSET_BYTES as u64);
-    assert!(planned.admit(&s, vec![4], 1, 1).is_err());
+    assert!(planned.admit(s.assets(), vec![4], 1, 1).is_err());
     assert_eq!((planned.tiles.len(), planned.unique.len()), (3, 3));
-    assert!(planned.admit(&s, vec![5; MAX_ASSET_BYTES + 1], 1, 1).is_err());
+    assert!(planned.admit(s.assets(), vec![5; MAX_ASSET_BYTES + 1], 1, 1).is_err());
     assert_eq!(planned.bytes, MAX_TOTAL_ASSET_BYTES as u64);
 }

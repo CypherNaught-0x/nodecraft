@@ -27,6 +27,32 @@ pub mod broker;
 pub mod comfy_cloud;
 #[cfg(feature = "comfyui")]
 pub mod comfyui;
+// Each adapter uses the parts its provider needs.
+#[cfg(any(
+    feature = "bfl",
+    feature = "comfy-cloud",
+    feature = "deepgram",
+    feature = "elevenlabs",
+    feature = "fal",
+    feature = "gemini-images",
+    feature = "gemini-llm",
+    feature = "gemini-video",
+    feature = "google-cloud",
+    feature = "higgsfield",
+    feature = "kling",
+    feature = "magnific",
+    feature = "meshy",
+    feature = "openai-audio",
+    feature = "openai-images",
+    feature = "replicate",
+    feature = "runway",
+    feature = "seedance",
+    feature = "seedream",
+    feature = "stability",
+    feature = "tripo",
+))]
+#[allow(dead_code)]
+mod common;
 #[cfg(feature = "deepgram")]
 pub mod deepgram;
 mod delivery;
@@ -35,6 +61,9 @@ pub mod elevenlabs;
 mod error;
 #[cfg(feature = "fal")]
 pub mod fal;
+/// The Gemini API's error table, shared by its image and video adapters.
+#[cfg(any(feature = "gemini-images", feature = "gemini-video"))]
+mod gemini_error;
 #[cfg(feature = "gemini-images")]
 pub mod gemini_images;
 #[cfg(feature = "gemini-llm")]
@@ -66,6 +95,9 @@ mod model_file;
 mod modelark;
 #[cfg(feature = "openai-audio")]
 pub mod openai_audio;
+/// OpenAI's error table, shared by its audio and image adapters.
+#[cfg(any(feature = "openai-audio", feature = "openai-images"))]
+mod openai_error;
 #[cfg(feature = "openai-images")]
 pub mod openai_images;
 mod provider;
@@ -76,6 +108,7 @@ mod provider;
     feature = "deepgram",
     feature = "elevenlabs",
     feature = "fal",
+    feature = "gemini-images",
     feature = "gemini-llm",
     feature = "gemini-video",
     feature = "google-cloud",
@@ -84,6 +117,7 @@ mod provider;
     feature = "magnific",
     feature = "meshy",
     feature = "openai-audio",
+    feature = "openai-images",
     feature = "replicate",
     feature = "runway",
     feature = "seedance",
@@ -128,12 +162,20 @@ pub use task::{
 #[cfg(all(
     feature = "bfl",
     feature = "comfy-cloud",
+    feature = "deepgram",
+    feature = "elevenlabs",
     feature = "fal",
+    feature = "gemini-images",
     feature = "gemini-video",
+    feature = "google-gemini-images",
+    feature = "google-tts",
+    feature = "google-veo",
     feature = "higgsfield",
     feature = "kling",
     feature = "magnific",
     feature = "meshy",
+    feature = "openai-audio",
+    feature = "openai-images",
     feature = "replicate",
     feature = "runway",
     feature = "seedance",
@@ -141,7 +183,7 @@ pub use task::{
     feature = "stability",
     feature = "tripo",
 ))]
-mod refusal_tests;
+mod conformance_tests;
 
 #[cfg(test)]
 #[path = "mock/tests.rs"]

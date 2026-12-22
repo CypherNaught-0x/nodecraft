@@ -119,7 +119,7 @@ pub(super) fn prepare(j: &ProviderJob, l: Limits, model: Model) -> Result<(Recor
         observe(0);
         drop(nodecraft_media::decode_image(bytes, &l.image(true)).map_err(|_| invalid("Grok reference codec refused"))?);
     }
-    let uris: Vec<String> = images.iter().zip(lengths).map(|((mime, bytes), size)| uri(mime, bytes, size)).collect::<Result<_, _>>()?;
+    let uris: Vec<String> = images.iter().map(|(mime, bytes)| uri(mime, bytes)).collect::<Result<_, _>>()?;
     body.image_url = (model == Model::GrokFrames).then(|| uris.first().map(String::as_str)).flatten();
     body.image_urls = edit.then(|| uris.iter().map(String::as_str).collect());
     let mut out = Vec::new();

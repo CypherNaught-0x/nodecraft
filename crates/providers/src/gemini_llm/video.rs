@@ -227,12 +227,7 @@ pub fn error(reply: &HttpResponse) -> ProviderError {
     // context-window one; its documented code is shown instead.
     let code = error_code(&reply.body).map(|code| format!(", {code}")).unwrap_or_default();
     let mut e = ProviderError::new(kind, format!("the Gemini video request failed (HTTP {}{code}); it may have been billed", reply.status));
-    e.retry_after_ms = reply
-        .header("retry-after")
-        .filter(|s| s.len() <= 16)
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .and_then(|n| n.checked_mul(1000))
-        .filter(|n| *n <= 3_600_000);
+    e.retry_after_ms = crate::common::retry_after(reply);
     e
 }
 
@@ -283,5 +278,5 @@ pub fn parse(reply: &HttpResponse) -> Result<Completed, ProviderError> {
         return Err(malformed("Gemini returned no answer about the video"));
     }
     let usage = parsed.usage.and_then(|raw| serde_json::from_str::<Tokens>(raw.get()).ok()).map_or_else(Usage::default, |t| t.usage());
-    Ok(Completed { outputs: vec![Output::Text(answer)], usage })
+    Ok(Completed { outputs: vec![Output::Text(answer)], usage, cut_short: None })
 }

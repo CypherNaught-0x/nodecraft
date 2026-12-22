@@ -12,6 +12,8 @@ description="Generate one 1.5 MP raster image through the direct Stability API. 
 latency_s=15
 quality=3
 pricing={type="per_call",price="0.03 USD"}
+price_source="https://docs.stability.ai/pricing"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="text-to-image"
@@ -51,6 +53,8 @@ description="Generate 1–380 seconds of stereo 44.1 kHz WAV through Stability's
 latency_s=60
 quality=3
 pricing={type="per_call",price="0.08 USD"}
+price_source="https://docs.stability.ai/pricing"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="text-to-audio"
@@ -90,6 +94,8 @@ description="Turn one JPEG, PNG or WebP into a self-contained GLB. Host inputs: 
 latency_s=15
 quality=3
 pricing={type="per_call",price="0.10 USD"}
+price_source="https://docs.stability.ai/pricing"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="image-to-mesh"

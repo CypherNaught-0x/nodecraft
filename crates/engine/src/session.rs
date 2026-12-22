@@ -89,6 +89,23 @@ impl History {
             self.bytes = self.bytes.saturating_sub(old.bytes);
         }
     }
+    /// How many steps, from the oldest, have to go so that none is left naming media outside
+    /// `used`.
+    fn keeping_other_than(&self, used: &std::collections::BTreeSet<nodecraft_types::Blake3>) -> Result<usize, Error> {
+        let mut drop = 0;
+        for (index, entry) in self.entries.iter().enumerate() {
+            if !nodecraft_format::assets_in_changes(&entry.inverse)?.is_subset(used) {
+                drop = index.saturating_add(1);
+            }
+        }
+        Ok(drop)
+    }
+    fn drop_oldest(&mut self, steps: usize) {
+        for _ in 0..steps {
+            let Some(old) = self.entries.pop_front() else { return };
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+        }
+    }
 }
 
 enum Direction {
@@ -201,7 +218,7 @@ pub struct Session {
     kinds: Arc<nodecraft_nodes::Registry>,
     /// The granted plugins' actions (#173); their kinds are in `kinds`.
     plugins: Arc<crate::plugin_runtime::PluginSnapshot>,
-    resources: Resources,
+    pub(crate) resources: Resources,
     services: Services,
     undo: History,
     redo: History,
@@ -695,18 +712,60 @@ impl Session {
     /// may perform owned cleanup and retain debt; no explicit fallible step follows publication.
     pub fn collect_assets(&mut self) -> Result<bool, Error> {
         self.settle_for_edit()?;
+        // Keep the complete live map until all explicit fallible maintenance succeeds.
+        guard(|| self.retain_rooted(|assets| assets.collect_garbage()))
+    }
+    /// Lets go of the media nothing in the session keeps, once `first` has succeeded; whether
+    /// there was any.
+    fn retain_rooted(&mut self, first: impl FnOnce(&nodecraft_format::AssetStore) -> Result<(), Error>) -> Result<bool, Error> {
+        let roots = self.retained_assets()?;
+        let changed = self.assets.hashes().any(|hash| !roots.contains(hash));
+        let authority = if changed { Some((self.execution.next()?, Arc::new(()))) } else { None };
+        first(&self.assets)?;
+        if let Some((next, identity)) = authority {
+            self.assets.retain(&roots);
+            self.admission_identity = identity;
+            self.execution.advance(next);
+        }
+        Ok(changed)
+    }
+    /// How full the project's storage is, for a host to show and warn about. Cheap enough to ask
+    /// every frame.
+    pub fn storage_use(&self) -> Result<crate::project_storage::StorageUse, Error> {
+        crate::project_storage::StorageUse::of(&self.assets, self.persistence.as_ref().map(crate::persistence::Persistence::recovery_use))
+    }
+    /// The media the project holds that no canvas uses: files, and their bytes. Only undo and
+    /// redo keep it, unless [`Self::runs_in_progress`], whose results may be among it. Walks the
+    /// whole document.
+    pub fn unused_media(&self) -> Result<(u64, u64), Error> {
+        Ok(crate::project_storage::outside(&self.assets, &self.assets.validate_project_presence(&self.document)?))
+    }
+    /// Whether a run is waiting or going in this session's host, or a restored job is followed.
+    pub fn runs_in_progress(&self) -> bool {
+        self.services.run_host_busy()
+    }
+    /// `project.remove_unused_media`: lets go of the media no canvas uses, and of the undo and
+    /// redo steps that keep it. Steps are taken in order, so the ones behind such a step go too;
+    /// newer undo steps stay.
+    fn remove_unused_media(&mut self) -> Result<Value, Error> {
+        self.settle_for_edit()?;
         guard(|| {
-            let roots = self.retained_assets()?;
-            let changed = self.assets.hashes().any(|hash| !roots.contains(hash));
-            let authority = if changed { Some((self.execution.next()?, Arc::new(()))) } else { None };
-            // Keep the complete live map until all explicit fallible maintenance succeeds.
+            let used = self.assets.validate_project_presence(&self.document)?;
+            let (undo, redo) = (self.undo.keeping_other_than(&used)?, self.redo.keeping_other_than(&used)?);
+            let before = crate::project_storage::outside(&self.assets, &used);
+            // The step that is refused while another thread uses the storage comes first, and
+            // only once: nothing is dropped if it fails.
             self.assets.collect_garbage()?;
-            if let Some((next, identity)) = authority {
-                self.assets.retain(&roots);
-                self.admission_identity = identity;
-                self.execution.advance(next);
-            }
-            Ok(changed)
+            self.undo.drop_oldest(undo);
+            self.redo.drop_oldest(redo);
+            self.gesture = None;
+            self.retain_rooted(|_| Ok(()))?;
+            let after = crate::project_storage::outside(&self.assets, &used);
+            Ok(serde_json::json!({
+                "files": before.0.saturating_sub(after.0),
+                "bytes": before.1.saturating_sub(after.1),
+                "steps": undo.saturating_add(redo),
+            }))
         })
     }
     /// Compatibility name for explicit logical housekeeping, not import rollback.
@@ -1076,6 +1135,7 @@ impl Session {
             file: self.file_status(),
             file_last: self.persistence.as_ref().and_then(crate::persistence::Persistence::last),
             execution: &self.execution,
+            recovery: self.persistence.as_ref().map(crate::persistence::Persistence::recovery_use),
             perf: &self.perf,
             access: &self.access,
         }
@@ -1407,6 +1467,7 @@ impl Session {
                 }
                 return Ok(crate::perf_cmds::applied(action, self.perf.enabled()));
             }
+            Effect::RemoveUnusedMedia => return self.remove_unused_media(),
             Effect::CancelExport { id } => {
                 self.exports.cancel(id)?;
                 return Ok(serde_json::json!({"cancelling":true}));
@@ -1762,6 +1823,7 @@ impl Session {
             | Effect::Open { .. }
             | Effect::Save { .. }
             | Effect::Perf { .. }
+            | Effect::RemoveUnusedMedia
             | Effect::CancelFile
             | Effect::CancelExport { .. }
             | Effect::Elements { .. }
@@ -2296,6 +2358,9 @@ mod admission_tests;
 
 #[cfg(test)]
 mod clipboard_tests;
+
+#[cfg(test)]
+mod media_storage_tests;
 
 /// Project storage checkpointed off the UI thread for a session to take over (#367): see
 /// [`Session::prepare_storage`].

@@ -18,6 +18,8 @@ description = "Expressive speech for dramatic delivery, in 70+ languages. Charac
 latency_s=10
 quality=5
 pricing={type="per_unit",unit="thousand_characters",price="0.08 USD"}
+price_source="https://elevenlabs.io/pricing/api"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="text-to-speech"
@@ -137,6 +139,8 @@ description = "Consistent multilingual speech suited to longer narration. Charac
 latency_s=10
 quality=4
 pricing={type="per_unit",unit="thousand_characters",price="0.08 USD"}
+price_source="https://elevenlabs.io/pricing/api"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="text-to-speech"
@@ -244,6 +248,8 @@ description = "Fast speech for latency-sensitive applications, in 32 languages. 
 latency_s=5
 quality=3
 pricing={type="per_unit",unit="thousand_characters",price="0.04 USD"}
+price_source="https://elevenlabs.io/pricing/api"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="text-to-speech"
@@ -361,6 +367,8 @@ description = "Create a sound effect from a description, with optional looping. 
 latency_s=10
 quality=4
 pricing={type="per_unit",unit="second",price="0.002 USD",count="duration_seconds"}
+price_source="https://elevenlabs.io/pricing/api"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="text-to-audio"
@@ -394,6 +402,8 @@ description = "Create a song or instrumental from a description. Pricing and wai
 latency_s=60
 quality=4
 pricing={type="per_unit",unit="second",price="0.0025 USD",count="duration"}
+price_source="https://elevenlabs.io/pricing/api"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="text-to-audio"

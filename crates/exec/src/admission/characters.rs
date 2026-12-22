@@ -8,14 +8,18 @@ use nodecraft_nodes::JobSpec;
 use nodecraft_types::{Error, Money, Rounding, Value};
 
 pub(super) fn quote(model: &ModelDescriptor, step: &Step, bytes: &mut usize) -> Result<Option<Money>, Error> {
-    let Pricing::PerUnit { unit: Unit::ThousandCharacters, price, count: None, default_count: None } = &model.pricing else {
-        return Ok(None);
+    let rule = match &model.pricing {
+        Pricing::PerUnit { unit: Unit::ThousandCharacters, price, count: None, default_count: None } => Rule::PerThousand(price.0),
+        Pricing::ByTextLength { short_bytes, short, long } => Rule::ByLength { short_bytes: *short_bytes, short: short.0, long: long.0 },
+        _ => return Ok(None),
     };
     // Count only adapters whose billed request shape is modelled here. Other providers
     // may add separators, instructions or wrappers that are absent from these inputs.
-    // MiniMax's billing page says characters without defining Unicode units. Full UTF-8 bytes
-    // conservatively bound Unicode scalar/UTF-16 counts and preserve all sent whitespace.
-    let utf8_bound = model.provider == "fal" && model.provider_model == "fal-ai/minimax/speech-2.8-hd";
+    // MiniMax's and Kokoro's billing pages say characters without defining Unicode units. Full
+    // UTF-8 bytes conservatively bound Unicode scalar/UTF-16 counts and preserve all sent
+    // whitespace. A price by text length counts bytes itself.
+    let utf8_bound = matches!(rule, Rule::ByLength { .. })
+        || model.provider == "fal" && matches!(model.provider_model.as_str(), "fal-ai/minimax/speech-2.8-hd" | "fal-ai/kokoro/american-english");
     if model.provider != "elevenlabs" && !utf8_bound {
         return Ok(None);
     }
@@ -48,7 +52,16 @@ pub(super) fn quote(model: &ModelDescriptor, step: &Step, bytes: &mut usize) -> 
         }
         largest = Some(largest.unwrap_or(0).max(characters));
     }
-    largest.map(|count| price.0.checked_mul_ratio(count, 1000, Rounding::Up)).transpose()
+    largest
+        .map(|count| match rule {
+            Rule::PerThousand(price) => price.checked_mul_ratio(count, 1000, Rounding::Up),
+            Rule::ByLength { short_bytes, short, long } => Ok(if count <= short_bytes { short } else { long }),
+        })
+        .transpose()
+}
+enum Rule {
+    PerThousand(Money),
+    ByLength { short_bytes: u64, short: Money, long: Money },
 }
 
 /// Called only after measure::job admitted the immutable input tree's recursion bounds.

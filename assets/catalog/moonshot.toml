@@ -21,6 +21,8 @@ description = "Moonshot's flagship thinking model for long-horizon coding and kn
 latency_s = 30
 quality = 5
 pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.01 USD", count = "max_tokens" }
+price_source = "https://platform.kimi.ai/docs/pricing/chat"
+price_checked = "2026-12-18"
 # Charged at these per-1000-token rates once the reply reports its usage.
 usage = { input = "0.002 USD", output = "0.01 USD" }
 
@@ -66,6 +68,8 @@ description = "Moonshot's K3 thinking model for coding, knowledge work and deep 
 latency_s = 30
 quality = 4
 pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.015 USD", count = "max_tokens" }
+price_source = "https://platform.kimi.ai/docs/pricing/chat"
+price_checked = "2026-12-18"
 # Charged at these per-1000-token rates once the reply reports its usage.
 usage = { input = "0.003 USD", output = "0.015 USD" }
 

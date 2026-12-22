@@ -97,6 +97,18 @@ fn catalog_id(m: &str) -> &'static str {
         _ => panic!(),
     }
 }
+/// What one job is quoted, `None` when fal's price has no bound before the run (ESRGAN bills
+/// compute seconds). Kokoro is priced for the 13 characters of the fixture's prompt.
+fn quoted(m: &str) -> Option<Money> {
+    match m {
+        // Four images of up to two megapixels.
+        FLUX => Some(usd(24_000)),
+        WAN => Some(usd(240_000)),
+        KOKORO => Some(usd(260)),
+        TRELLIS => Some(usd(250_000)),
+        _ => None,
+    }
+}
 fn modality(m: &str) -> Modality {
     match m {
         FLUX | ESRGAN => Modality::Image,
@@ -286,7 +298,7 @@ fn all_five_genuine_consent_run_driver_converter_record_and_undo() {
     let runtime = Arc::new(Immediate::default());
     for m in [FLUX, WAN, KOKORO, TRELLIS, ESRGAN] {
         let (mut session, captured, input, transport) = fixture(m, Budgets::default());
-        let accepted = consent(&mut session, m != TRELLIS, 250_000);
+        let accepted = consent(&mut session, quoted(m).is_none(), 250_000);
         let revision = session.revision();
         session.dispatch("run.start", &accepted).unwrap();
         assert_eq!(session.revision(), revision);
@@ -300,7 +312,7 @@ fn all_five_genuine_consent_run_driver_converter_record_and_undo() {
         assert_eq!(step.models, [catalog_id(m)]);
         assert!(!matches!(step.per_job, Ok(None)), "no Fal model is free");
         let estimate = step.per_job.as_ref().ok().copied().flatten();
-        assert_eq!(estimate, if m == TRELLIS { Some(usd(250_000)) } else { None });
+        assert_eq!(estimate, quoted(m));
         let (mut run, progress) = session
             .authorize_prepared_run(
                 prepared,
@@ -401,8 +413,8 @@ fn all_five_genuine_consent_run_driver_converter_record_and_undo() {
         assert_eq!(delivery.completed, original);
         assert_eq!(transport.calls.load(Ordering::SeqCst), if m == FLUX { 7 } else { 4 });
         let rows = b.log.lock().unwrap();
-        if m == TRELLIS {
-            assert_eq!(rows.entries().map(|e| (e.status, e.cost)).collect::<Vec<_>>(), [(Charge::Actual, usd(250_000))]);
+        if let Some(price) = quoted(m) {
+            assert_eq!(rows.entries().map(|e| (e.status, e.cost)).collect::<Vec<_>>(), [(Charge::Actual, price)]);
         } else {
             assert_eq!(rows.entries().count(), 0, "unknown usage is not a free monetary receipt");
         }
@@ -410,7 +422,7 @@ fn all_five_genuine_consent_run_driver_converter_record_and_undo() {
 }
 #[test]
 fn quote_start_refusals_never_invoke_service_or_provider() {
-    for m in [FLUX, TRELLIS] {
+    for m in [ESRGAN, TRELLIS] {
         for kind in 0..5 {
             let caps = if kind == 0 { Budgets { per_call: Some(usd(0)), ..Default::default() } } else { Default::default() };
             let (mut s, called, _, transport) = fixture(m, caps);
@@ -878,7 +890,7 @@ fn factory_built_fal_keeps_unknown_price_consent_and_job_count_admission() {
     keys.set(&Account::new("fal").unwrap(), &Secret::new("fixture-key-not-real").unwrap()).unwrap();
     for capped in [false, true] {
         let caps = if capped { Budgets { per_call: Some(usd(1_000_000)), ..Default::default() } } else { Budgets::default() };
-        let (mut session, captured, _, transport) = fixture(FLUX, caps);
+        let (mut session, captured, input, transport) = fixture(ESRGAN, caps);
         let settings = ProviderSettings::default();
         let env = provider_setup::HostEnv { keys: &keys, http: transport.clone(), settings: &settings, now_ms: Arc::new(|| 0), progress: None };
         let setup = provider_setup::build(&nodecraft_catalog::Catalog::builtin().unwrap(), |adapter| provider_setup::make(adapter, &env));
@@ -903,7 +915,7 @@ fn factory_built_fal_keeps_unknown_price_consent_and_job_count_admission() {
                 .authorize_prepared_run(prepared, RunOptions { id: [8; 16], first_job: 1, limits: Default::default(), retry: RetryPolicy::default() })
                 .unwrap();
             let spec = &progress.jobs[0];
-            let queued = run.queued_job(spec.id, &spec.idempotency_key).unwrap();
+            let queued = run.queued_job_with_media(spec.id, &spec.idempotency_key, &OneAsset(input)).unwrap();
             assert!(queued.is_authorized());
             assert_eq!(queued.charged_price().unwrap().estimate, None);
             assert_eq!(run.unpriced_jobs(), (1, 0));

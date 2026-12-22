@@ -53,15 +53,10 @@ pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret, about: About) -> 
     let why = if code == 0 { message.clone() } else { crate::reason::because(&format!("code {code}"), &message) };
     let text = about.refused("Tripo", r.status, &why).unwrap_or_else(|| {
         let billed = if about == About::Create && !refused_create(r) { "; the task may have been created and billed" } else { "" };
-        format!("Tripo refused the request (HTTP {}, code {code}): {message}{billed}", r.status)
+        format!("{}{billed}", crate::reason::because(&format!("Tripo refused the request (HTTP {}, code {code})", r.status), &message))
     });
     let mut error = ProviderError::new(kind(code, r.status), text);
-    error.retry_after_ms = r
-        .header("retry-after")
-        .filter(|v| v.len() <= 16)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .filter(|ms| *ms <= 3_600_000);
+    error.retry_after_ms = crate::common::retry_after(r);
     Err(error)
 }
 fn data(body: &[u8]) -> Result<Value, ProviderError> {

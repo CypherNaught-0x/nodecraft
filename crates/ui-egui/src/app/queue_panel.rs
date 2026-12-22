@@ -92,8 +92,10 @@ impl NodeCraftApp {
         let full = held.len() >= MAX_HELD;
         let heading = if full {
             format!("{} paid results need a decision before anything else runs", held.len())
+        } else if held.len() == 1 {
+            "1 paid result isn't on its card".to_owned()
         } else {
-            format!("{} paid result{} couldn't be kept", held.len(), if held.len() == 1 { "" } else { "s" })
+            format!("{} paid results aren't on their cards", held.len())
         };
         ui.label(egui::RichText::new(heading).color(if full { t.danger } else { t.text }));
         let kept = if held.iter().all(|view| view.saved) {
@@ -125,7 +127,7 @@ impl NodeCraftApp {
                     let idle = view.pending.is_none();
                     let retry = ui.add_enabled(idle && view.retry, egui::Button::new("Retry"));
                     let retry = if view.retry {
-                        retry.on_hover_text("Record it on its card again")
+                        retry.on_hover_text("Record it on its card; nothing is sent or charged")
                     } else {
                         retry.on_disabled_hover_text("Its step needed other jobs' results too")
                     };
@@ -175,19 +177,29 @@ impl NodeCraftApp {
             JobState::Done | JobState::Cancelled => t.text_muted,
             _ => t.accent_text,
         };
-        let status = if matches!(view.state, JobState::Failed { .. }) {
-            // The error icon beside the danger colour: colour is never the only cue (#1110).
-            ui.horizontal(|ui| {
-                ui.add(crate::icons::Icon::Error.image(ui.ctx(), t.icon_size, t).tint(color));
-                ui.label(egui::RichText::new(view.status()).color(color))
-            })
-            .inner
-        } else {
-            ui.label(egui::RichText::new(view.status()).color(color))
-        };
         if let JobState::Failed { reason, cause } = &view.state {
             let hint = cause.or_else(|| cause_of(reason)).map(|cause| failure_hint(cause, reason));
-            status.on_hover_text(hint.map_or_else(|| reason.clone(), |hint| format!("{reason}\n\n{hint}")));
+            ui.vertical(|ui| {
+                let id = details_id(view.key);
+                let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+                ui.horizontal(|ui| {
+                    // The error icon beside the danger colour: colour is never the only cue (#1110).
+                    ui.add(crate::icons::Icon::Error.image(ui.ctx(), t.icon_size, t).tint(color));
+                    ui.label(egui::RichText::new(view.status()).color(color))
+                        .on_hover_text(hint.map_or_else(|| reason.clone(), |hint| format!("{reason}\n\n{hint}")));
+                    // A selectable link is read out as plain text.
+                    ui.style_mut().interaction.selectable_labels = false;
+                    if ui.link(if open { HIDE_DETAILS } else { SHOW_DETAILS }).clicked() {
+                        open = !open;
+                        ui.data_mut(|data| data.insert_temp(id, open));
+                    }
+                });
+                if open {
+                    details(ui, view, reason, hint, t);
+                }
+            });
+        } else {
+            ui.label(egui::RichText::new(view.status()).color(color));
         }
         ui.label(price(view));
         if !view.state.is_final() {
@@ -215,18 +227,53 @@ impl NodeCraftApp {
     }
 }
 
+/// The link beside a failure that says more about it, and what it says once it does.
+pub(super) const SHOW_DETAILS: &str = "Show details";
+const HIDE_DETAILS: &str = "Hide details";
+
+/// Where the panel remembers that a failed job's details are shown.
+fn details_id(key: nodecraft_engine::run_jobs::JobKey) -> egui::Id {
+    egui::Id::new(("queue_details", key.run, key.job.0))
+}
+
+/// Why a job failed, what to do about it and what the tool it ran said, to read and copy.
+fn details(ui: &mut egui::Ui, view: &JobView, reason: &str, hint: Option<&str>, t: &Tokens) {
+    ui.set_max_width(t.minimap_height * 2.0);
+    ui.add(egui::Label::new(reason).wrap());
+    if let Some(hint) = hint {
+        ui.add(egui::Label::new(hint).wrap());
+    }
+    if let Some(detail) = &view.detail {
+        ui.label(egui::RichText::new("The video tool said:").color(t.text_muted));
+        ui.add(egui::Label::new(egui::RichText::new(detail).monospace()).wrap());
+    }
+}
+
+impl NodeCraftApp {
+    /// Opens the queue at card `node`'s failed job, with its details shown.
+    pub(super) fn show_failure(&mut self, ctx: &egui::Context, node: NodeId) {
+        if let Some(key) = self.runs.as_ref().and_then(|runs| runs.failed_job(self.canvas, node)) {
+            ctx.data_mut(|data| data.insert_temp(details_id(key), true));
+            self.queue_open = true;
+        }
+    }
+}
+
 /// The price column: the run's estimate, since the settled charge isn't shown here yet. A job
 /// that may have reached the provider is never shown as refunded or free.
 fn price(view: &JobView) -> String {
     if view.provider.is_none() {
         return "Free".into();
     }
-    let estimate = view.estimate.map(nodecraft_exec::cost::format_money);
+    let estimate = view.estimate.map(|estimate| {
+        let estimate = nodecraft_exec::cost::format_money(estimate);
+        if view.up_to { format!("Up to {estimate}") } else { format!("{estimate} est.") }
+    });
     match (&view.state, estimate) {
         (JobState::Cancelled | JobState::Failed { .. }, _) if !view.sent => "Not charged".into(),
-        (JobState::Cancelled | JobState::Failed { .. }, Some(estimate)) => format!("{estimate} est., unresolved"),
+        (JobState::Cancelled | JobState::Failed { .. }, Some(estimate)) => format!("{estimate}, unresolved"),
         (JobState::Cancelled | JobState::Failed { .. }, None) => "Unresolved".into(),
-        (_, Some(estimate)) => format!("{estimate} est."),
+        (_, Some(estimate)) => estimate,
         (_, None) => "Unpriced".into(),
     }
 }

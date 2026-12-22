@@ -30,6 +30,8 @@ description = "Fast image generation and reference-guided editing with Nano Bana
 latency_s = 60
 quality = 4
 pricing = { type = "per_unit_by_choice", unit = "image", default_count = 1, param = "image_size", prices = { "1K" = "0.0672 USD", "2K" = "0.1008 USD", "4K" = "0.1512 USD" } }
+price_source = "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing"
+price_checked = "2026-10-23"
 usage = { input = "0.0005 USD", output = "0.06 USD" }
 [[model.modes]]
 id = "text-to-image"
@@ -59,6 +61,8 @@ description = "Create detailed image assets with Nano Banana Pro on Google Cloud
 latency_s = 60
 quality = 5
 pricing = { type = "per_unit_by_choice", unit = "image", default_count = 1, param = "image_size", prices = { "1K" = "0.1344 USD", "2K" = "0.1344 USD", "4K" = "0.24 USD" } }
+price_source = "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing"
+price_checked = "2026-10-23"
 usage = { input = "0.002 USD", output = "0.12 USD" }
 [[model.modes]]
 id = "text-to-image"
@@ -88,6 +92,8 @@ description = "Fast image generation and reference-guided editing with Nano Bana
 latency_s = 60
 quality = 4
 pricing = { type = "per_unit_by_choice", unit = "image", default_count = 1, param = "image_size", prices = { "1K" = "0.0336 USD", "2K" = "0.0504 USD", "4K" = "0.1134 USD" } }
+price_source = "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing"
+price_checked = "2026-10-23"
 usage = { input = "0.0015 USD", output = "0.03 USD" }
 [[model.modes]]
 id = "text-to-image"
@@ -117,6 +123,8 @@ description = "Generate and edit 1K images with Flash Lite on Google Cloud. Per-
 latency_s = 60
 quality = 3
 pricing = { type = "per_unit", unit = "image", price = "0.0336 USD", default_count = 1 }
+price_source = "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing"
+price_checked = "2026-10-23"
 usage = { input = "0.00025 USD", output = "0.03 USD" }
 [[model.modes]]
 id = "text-to-image"
@@ -137,10 +145,14 @@ id = "google-gemini-images.2.5-flash"
 provider = "google-gemini-images"
 provider_model = "gemini-2.5-flash-image"
 label = "Gemini 2.5 Flash Image (Vertex AI)"
-description = "Legacy Nano Banana image generation and editing. Per-image estimate; Google Cloud retirement is March 15, 2027."
+description = "Legacy Nano Banana image generation and editing. Per-image estimate."
+# https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/model-versions (read 2026-12-22)
+retires = { on = "2027-03-15", replacement = "google-gemini-images.3.1-flash-lite" }
 latency_s = 60
 quality = 3
 pricing = { type = "per_unit", unit = "image", price = "0.0387 USD", default_count = 1 }
+price_source = "https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing"
+price_checked = "2026-10-23"
 usage = { input = "0.0003 USD", output = "0.03 USD" }
 [[model.modes]]
 id = "text-to-image"

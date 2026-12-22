@@ -453,7 +453,7 @@ impl LocalActions {
         action: &str,
         params: &ParamValues,
         inputs: &[nodecraft_types::Value],
-        _: &dyn Fn() -> bool,
+        _: nodecraft_exec::run::Watch<'_>,
     ) -> Result<nodecraft_types::Value, String> {
         job(action, params, inputs.len())?;
         Err("working with video frames needs the desktop app".into())
@@ -462,51 +462,54 @@ impl LocalActions {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod native {
-    use super::super::timeline::native::{BUSY_WAIT, POLL, closed, message, service, wait};
+    use super::super::timeline::native::{POLL, begin, closed, explain, follow, message, service, wait};
     use super::super::video::{frame_for, quality};
+    use super::super::video_progress::Meter;
     use super::reversible;
     use super::{
         Exposure, Job, LocalActions, Pick, Sheet, fit, frame_count, frame_start, job, on_frame, pan_frame, picks, reversed, scaled, scene_picks, spread, view,
         within_side,
     };
     use nodecraft_actions::image::{ImageLimits, Raster};
+    use nodecraft_exec::run::Watch;
     use nodecraft_media::video::{
         FramePacket, FrameRequest, FrameSender, RenderSpec, RenderedVideo, VideoAsset, VideoError, VideoFrame, VideoJob, VideoService,
     };
     use nodecraft_nodes::video_frames::{MAX_FRAME_SIDE, MAX_REVERSED};
     use nodecraft_types::{ParamValues, Value};
     use std::sync::Arc;
-    use std::time::Instant;
 
     /// The frame at `time_us`, fitted within `width`×`height`.
     fn grab(service: &VideoService, video: &VideoAsset, time_us: u64, (width, height): (u32, u32), cancelled: &dyn Fn() -> bool) -> Result<VideoFrame, String> {
         let request = FrameRequest::new(time_us, width, height).map_err(message)?;
-        let started = Instant::now();
         let job = loop {
             match service.frame(video, request) {
-                Err(VideoError::Busy) if started.elapsed() < BUSY_WAIT && !cancelled() => std::thread::sleep(POLL),
+                // The queue is full of work that ends by itself.
+                Err(VideoError::Busy) if cancelled() => return Err(message(VideoError::Cancelled)),
+                Err(VideoError::Busy) => std::thread::sleep(POLL),
                 other => break other.map_err(|error| message(closed(error)))?,
             }
         };
-        wait(job, cancelled).map_err(|error| match error {
-            VideoError::NoFrame => format!("the video has no frame at {}", super::super::timeline::seconds(time_us)),
+        wait(job, cancelled).map_err(|error| frame_message(error, time_us))
+    }
+
+    /// [`message`] for the frame at `time_us`, which no render was needed for.
+    pub(in crate::action_exec) fn frame_message(error: VideoError, time_us: u64) -> String {
+        let at = super::super::timeline::seconds(time_us);
+        match error {
+            VideoError::NoFrame => format!("the video has no frame at {at}"),
+            VideoError::Timeout => format!("reading the frame at {at} took too long; try again when the computer is less busy"),
             other => message(other),
-        })
+        }
     }
 
     /// The frame renderer for `spec`, once the service's one render slot is free.
     pub(in crate::action_exec) fn renderer(
         service: &VideoService,
         spec: RenderSpec,
-        cancelled: &dyn Fn() -> bool,
+        meter: &mut Meter<'_>,
     ) -> Result<(FrameSender, VideoJob<RenderedVideo>), String> {
-        let started = Instant::now();
-        loop {
-            match service.render(spec) {
-                Err(VideoError::Busy) if started.elapsed() < BUSY_WAIT && !cancelled() => std::thread::sleep(POLL.saturating_mul(10)),
-                other => return other.map_err(|error| message(closed(error))),
-            }
-        }
+        begin(|| service.render(spec), meter)
     }
 
     /// Hands frame `index` to the renderer, waiting while its queue is full. A renderer that
@@ -516,11 +519,12 @@ pub(super) mod native {
         job: &mut VideoJob<RenderedVideo>,
         index: u32,
         rgba: Vec<u8>,
-        cancelled: &dyn Fn() -> bool,
+        meter: &mut Meter<'_>,
     ) -> Result<(), String> {
         let mut packet = FramePacket { index, rgba: Arc::from(rgba) };
         loop {
-            if cancelled() {
+            meter.tick(job.progress());
+            if meter.cancelled() {
                 return Err(message(VideoError::Cancelled));
             }
             match sender.try_send(packet) {
@@ -531,7 +535,10 @@ pub(super) mod native {
                 }
                 Err(refused) => {
                     return Err(match job.try_result() {
-                        Err(error) => message(closed(error)),
+                        Err(error) => {
+                            explain(job, meter.watch());
+                            message(closed(error))
+                        }
                         _ => message(closed(refused.error)),
                     });
                 }
@@ -540,22 +547,17 @@ pub(super) mod native {
     }
 
     impl LocalActions {
-        pub(in crate::action_exec) fn video_frames(
-            &self,
-            action: &str,
-            params: &ParamValues,
-            inputs: &[Value],
-            cancelled: &dyn Fn() -> bool,
-        ) -> Result<Value, String> {
+        pub(in crate::action_exec) fn video_frames(&self, action: &str, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
+            let cancelled = watch.cancelled;
             let job = job(action, params, inputs.len())?;
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to work with videos")?;
             if let Job::Pan { length_us, fps, size, motion } = job {
                 let picture = self.raster(inputs.first())?;
                 let service = service(tools, cancelled)?;
-                return self.pan(&service, &picture, length_us, fps, size, motion, params, cancelled);
+                return self.pan(&service, &picture, length_us, fps, size, motion, params, watch);
             }
             let service = service(tools, cancelled)?;
-            let video = self.import_video(&service, inputs.first(), "connect a video first", cancelled)?;
+            let video = self.import_video(&service, inputs.first(), "connect a video first", watch)?;
             let length = video.metadata().duration_us;
             let m = video.metadata();
             let (shape, fps) = frame_for(m.width, m.height, m.sar, m.rotation, m.frame_rate);
@@ -620,13 +622,14 @@ pub(super) mod native {
                     let order = reversed(count, boomerang);
                     let out = u32::try_from(order.len()).map_err(|_| "the video is too long")?;
                     let spec = RenderSpec::new(size.0, size.1, fps, out, [0; 3]).map_err(message)?.with_quality(quality(params)?);
-                    let (mut sender, mut render) = renderer(&service, spec, cancelled)?;
+                    let mut meter = Meter::new(watch);
+                    let (mut sender, mut render) = renderer(&service, spec, &mut meter)?;
                     for (index, source) in order.into_iter().enumerate() {
                         let frame = grab(&service, &video, frame_start(source, fps, length), size, cancelled)?;
                         let index = u32::try_from(index).map_err(|_| "the video is too long")?;
-                        push(&mut sender, &mut render, index, fit(frame.pixels(), (frame.width, frame.height), size), cancelled)?;
+                        push(&mut sender, &mut render, index, fit(frame.pixels(), (frame.width, frame.height), size), &mut meter)?;
                     }
-                    self.finish(&service, sender, render, size, fps, out, cancelled)
+                    self.finish(&service, sender, render, size, fps, out, meter)
                 }
                 Job::Pan { .. } => Err("pan and zoom takes a picture".into()),
             }
@@ -643,19 +646,20 @@ pub(super) mod native {
             size: u32,
             motion: super::Motion,
             params: &ParamValues,
-            cancelled: &dyn Fn() -> bool,
+            watch: Watch<'_>,
         ) -> Result<Value, String> {
             let source = (picture.width(), picture.height());
             let out = scaled(source, size);
             let count = u32::try_from(frame_count(length_us, (fps, 1))).map_err(|_| "the video is too long")?;
             let spec = RenderSpec::new(out.0, out.1, (fps, 1), count, [0; 3]).map_err(message)?.with_quality(quality(params)?);
-            let (mut sender, mut render) = renderer(service, spec, cancelled)?;
+            let mut meter = Meter::new(watch);
+            let (mut sender, mut render) = renderer(service, spec, &mut meter)?;
             let last = f64::from(count.saturating_sub(1).max(1));
             for index in 0..count {
                 let frame = pan_frame(picture.pixels(), source, out, view(motion, f64::from(index) / last, source));
-                push(&mut sender, &mut render, index, frame, cancelled)?;
+                push(&mut sender, &mut render, index, frame, &mut meter)?;
             }
-            self.finish(service, sender, render, out, (fps, 1), count, cancelled)
+            self.finish(service, sender, render, out, (fps, 1), count, meter)
         }
 
         /// Ends a frame render of `count` frames at `fps` and stages the soundless video.
@@ -668,12 +672,12 @@ pub(super) mod native {
             size: (u32, u32),
             fps: (u32, u32),
             count: u32,
-            cancelled: &dyn Fn() -> bool,
+            mut meter: Meter<'_>,
         ) -> Result<Value, String> {
             sender.finish().map_err(|_| "not every frame reached the renderer".to_owned())?;
-            let rendered = wait(render, cancelled).map_err(message)?;
+            let rendered = follow(render, &mut meter).map_err(message)?;
             let duration_us = u64::try_from(u128::from(count) * u128::from(fps.1) * 1_000_000 / u128::from(fps.0.max(1))).unwrap_or(u64::MAX);
-            self.keep(service, &rendered, size, duration_us, false, cancelled)
+            self.keep(service, &rendered, size, duration_us, false, meter.watch().cancelled)
         }
 
         fn keep_raster(&self, width: u32, height: u32, pixels: Vec<u8>) -> Result<Value, String> {

@@ -135,6 +135,10 @@ fn main() -> ExitCode {
     // Built-in image actions run on the GPU when there is one, the CPU reference otherwise
     // (#1058); NODECRAFT_IMAGE_GPU=0 keeps them on the CPU.
     nodecraft_engine::action_exec::image_gpu::enable(true);
+    // Characters no font of the project has draw with this computer's own fonts;
+    // NODECRAFT_SYSTEM_FONTS=0 leaves them out.
+    nodecraft_engine::text_fonts::enable(true);
+    nodecraft_engine::text_fonts::warm();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id(APP_ID)
@@ -163,10 +167,13 @@ fn main() -> ExitCode {
             // Project files and crash recovery: the journal lives in the settings folder. Without
             // one (an in-memory settings store), the window still opens, without saving.
             // A joined window holds the shared project, not this person's files.
-            let storage = dir
-                .as_ref()
-                .filter(|_| join.is_none())
-                .map(|dir| nodecraft_ui_egui::app::storage::StorageSetup { recovery: dir.join("recovery").join("session.journal"), open: project.clone() });
+            let storage = dir.as_ref().filter(|_| join.is_none()).map(|dir| nodecraft_ui_egui::app::storage::StorageSetup {
+                recovery: dir.join("recovery").join("session.journal"),
+                locks: nodecraft_engine::settings::shared_project_locks(),
+                open: project.clone(),
+            });
+            let sweep =
+                storage.as_ref().and_then(|setup| setup.sweep(dir.clone()).map_err(|error| log::warn!("unused files aren't removed: {}", error.message)).ok());
             if storage.is_none() && join.is_none() {
                 log::warn!("no settings folder: project files are unavailable in this window");
             }
@@ -230,7 +237,7 @@ fn main() -> ExitCode {
                 .flatten();
             let agent = agent_panel::AgentPanel::live(&cc.egui_ctx, app.agent_settings(), app.loaded_provider_settings());
             let storage_window_pending = recovery_path.filter(|_| keeping_aside);
-            Ok(Box::new(shell::Shell { app, agent, channel, storage_window, storage_window_pending, mcp }))
+            Ok(Box::new(shell::Shell { app, agent, channel, storage_window, storage_window_pending, mcp, sweep }))
         }),
     );
     match result {

@@ -127,8 +127,16 @@ fn large_png() -> Arc<[u8]> {
     })
     .clone()
 }
+/// The same size in one colour: a few KB.
+fn small_png() -> Arc<[u8]> {
+    let png = nodecraft_media::encode_png(4096, 2048, &[90, 140, 60, 255].repeat(4096 * 2048), &Default::default()).unwrap();
+    assert!(png.len() < nodecraft_format::MAX_ASSET_BYTES);
+    png.into()
+}
 struct Answer {
+    png: Mutex<Arc<[u8]>>,
     wait: AtomicBool,
+    cut_short: AtomicBool,
     creates: AtomicUsize,
 }
 impl Provider for Answer {
@@ -144,7 +152,8 @@ impl Provider for Answer {
             Ok(if self.wait.load(Ordering::SeqCst) {
                 JobProgress::Running { fraction: None, message: None, partial: None }
             } else {
-                JobProgress::Done(Completed::new(vec![Output::Bytes { mime: "image/png".into(), bytes: large_png() }]))
+                let made = Completed::new(vec![Output::Bytes { mime: "image/png".into(), bytes: self.png.lock().unwrap().clone() }]);
+                JobProgress::Done(Completed { cut_short: self.cut_short.load(Ordering::SeqCst).then(|| "it stops before the end".into()), ..made })
             })
         })
     }
@@ -170,6 +179,11 @@ fn empty() -> Project {
     project
 }
 fn fixture() -> Fixture {
+    let runtime = Threads::new();
+    fixture_on(runtime.clone(), runtime)
+}
+/// A fixture whose host runs on `on`.
+fn fixture_on(on: Arc<dyn Runtime>, runtime: Arc<Threads>) -> Fixture {
     let _ = large_png(); // Authored data before the controlled timing interval.
     let dir = tempfile::tempdir().unwrap();
     let mut session = Session::with_storage(
@@ -197,13 +211,13 @@ fn fixture() -> Fixture {
             &json!({"canvas":C,"edge":{"id":EdgeId::from_bytes([140;16]),"from":{"node":IMAGE,"port":"out"},"to":{"node":N,"port":"image"},"order":0}}),
         )
         .unwrap();
-    let runtime = Threads::new();
     let budget = JobBudget { log: Arc::default(), budgets: Arc::default(), session: "worker137".into(), wall_clock_ms: Arc::new(|| 0) };
-    let host = RunHost::new(runtime.clone(), budget);
+    let host = RunHost::new(on, budget);
     let mut services = Services::default();
     host.register(&mut services).unwrap();
     session = session.with_services(services);
-    let answer = Arc::new(Answer { wait: AtomicBool::new(false), creates: AtomicUsize::new(0) });
+    let answer =
+        Arc::new(Answer { png: Mutex::new(large_png()), wait: AtomicBool::new(false), cut_short: AtomicBool::new(false), creates: AtomicUsize::new(0) });
     let mut routing = ProviderRouting::new();
     let binding = routing.bind_default(answer.clone()).unwrap();
     routing.select(N, "fal", binding.target()).unwrap();
@@ -244,7 +258,7 @@ impl Fixture {
         let lease = self.session.assets().open_verified(asset, &Default::default(), &metrics).unwrap();
         let mut bytes = Vec::new();
         lease.reader(metrics).take(64 * 1024 * 1024).read_to_end(&mut bytes).unwrap();
-        assert_eq!(bytes.as_slice(), large_png().as_ref());
+        assert_eq!(bytes.as_slice(), self.answer.png.lock().unwrap().as_ref());
         assert_eq!(self.answer.creates.load(Ordering::SeqCst), 1);
     }
     fn make_held(&mut self) {
@@ -272,6 +286,154 @@ fn topaz37_blocked_completion_worker_keeps_pump_edit_and_cancel_live() {
     assert_eq!(f.host.held_results().len(), 1, "known paid bytes survive cancellation");
     assert_eq!(f.answer.creates.load(Ordering::SeqCst), 1);
     f.runtime.idle();
+}
+
+/// A small result is copied to disk and synced as a large one is: not on the pump's thread.
+#[test]
+fn a_small_result_is_sealed_by_its_worker_while_the_pump_and_edits_go_on() {
+    let mut f = fixture();
+    *f.answer.png.lock().unwrap() = small_png();
+    let gate = Arc::new(Gate::default());
+    f.host.preparation_hook = Some(gate.hook());
+    f.start();
+    f.until(|_| gate.entered());
+    f.edit_while_blocked(&gate);
+    gate.release();
+    f.done();
+    assert!(f.host.held_results().is_empty());
+    f.exact();
+    f.runtime.idle();
+}
+
+/// A result its provider cut short was copied to disk by its worker like any other, and is held all
+/// the same: nothing of it is in the project until the person keeps it, whole and unpaid.
+#[test]
+fn a_cut_short_result_sealed_by_its_worker_is_held_and_can_be_kept() {
+    let mut f = fixture();
+    *f.answer.png.lock().unwrap() = small_png();
+    f.answer.cut_short.store(true, Ordering::SeqCst);
+    let gate = Arc::new(Gate::default());
+    f.host.preparation_hook = Some(gate.hook());
+    f.start();
+    f.until(|_| gate.entered());
+    gate.release();
+    f.done();
+    let held = f.host.held_results();
+    assert_eq!(held.iter().map(|result| result.reason.as_str()).collect::<Vec<_>>(), ["it stops before the end"]);
+    assert_eq!(f.session.assets().len(), 1, "only the picture it was made from");
+    f.session.dispatch("run.held_retry", &json!({"id": held[0].id})).unwrap();
+    f.until(|f| f.host.held_results().is_empty());
+    f.exact();
+    f.runtime.idle();
+}
+
+/// One thread for every task, as the app's few are when several results arrive at once.
+struct OneThread(tokio::runtime::Handle, Instant);
+impl OneThread {
+    /// The runtime ends when the sender is dropped.
+    fn new() -> (Self, tokio::sync::oneshot::Sender<()>) {
+        let tokio = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let handle = tokio.handle().clone();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || tokio.block_on(stopped));
+        (Self(handle, Instant::now()), stop)
+    }
+    /// Whether the thread is free to poll another job.
+    fn is_free(&self) -> bool {
+        let (send, polled) = std::sync::mpsc::channel();
+        self.0.spawn(async move {
+            let _ = send.send(());
+        });
+        polled.recv_timeout(Duration::from_secs(5)).is_ok()
+    }
+}
+impl Runtime for OneThread {
+    fn spawn(&self, task: TaskFuture<()>) {
+        self.0.spawn(task);
+    }
+    fn sleep(&self, ms: u64) -> TaskFuture<()> {
+        let timer = self.0.spawn(tokio::time::sleep(Duration::from_millis(ms)));
+        Box::pin(async move {
+            let _ = timer.await;
+        })
+    }
+    fn now_ms(&self) -> u64 {
+        self.1.elapsed().as_millis().try_into().unwrap_or(u64::MAX)
+    }
+}
+/// A result that waits for the disk holds none of the threads that poll the other jobs.
+#[test]
+fn the_runtime_goes_on_while_a_result_is_prepared() {
+    let (on, _stop) = OneThread::new();
+    let on = Arc::new(on);
+    let mut f = fixture_on(on.clone(), Threads::new());
+    let gate = Arc::new(Gate::default());
+    f.host.preparation_hook = Some(gate.hook());
+    f.start();
+    f.until(|_| gate.entered());
+    assert!(on.is_free());
+    gate.still_blocked();
+    // Its card goes meanwhile, so the result is held; putting it on the canvas prepares it again.
+    f.session.dispatch("node.remove", &json!({"canvas":C,"id":N})).unwrap();
+    gate.release();
+    f.done();
+    let id = f.host.held_results()[0].id;
+    let gate = Arc::new(Gate::default());
+    f.host.held_preparation.hook = Some(gate.hook());
+    f.session.dispatch("run.held_place", &json!({"id":id})).unwrap();
+    f.until(|_| gate.entered());
+    assert!(on.is_free());
+    gate.still_blocked();
+    gate.release();
+    f.until(|f| f.host.held_results().is_empty());
+}
+
+#[test]
+fn the_pump_gets_a_small_result_as_a_receipt_and_as_bytes_only_when_sealing_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::with_storage(
+        nodecraft_format::Snapshot { project: empty(), assets: Default::default(), epoch: 0 },
+        Box::new(nodecraft_format::NativeStorage::new(dir.path().join("recovery")).unwrap()),
+    )
+    .unwrap();
+    let completed = Completed::new(vec![Output::Bytes { mime: "image/png".into(), bytes: small_png() }]);
+    let routes = vec![GenerateOutput { port: "out".into(), modality: nodecraft_types::Modality::Image, style_family: None }];
+    let input = Input { store: Arc::new(session.assets().clone()), routes, cancel: Default::default(), hook: None };
+    let made = prepare(&input, &completed).unwrap();
+    assert_eq!((made.sealed.len(), made.made.assets.len()), (1, 0));
+    made.adopt(&mut session).unwrap();
+    assert_eq!(session.assets().len(), 1);
+    // Cancelled just then, the result that was paid for still arrives.
+    input.cancel.cancel();
+    let made = prepare(&input, &completed).unwrap();
+    assert_eq!((made.sealed.len(), made.made.assets.len()), (0, 1));
+}
+
+#[test]
+fn what_a_local_job_makes_is_sealed_once_before_the_pump_adopts_it() {
+    use nodecraft_exec::run::ActionExecutor;
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::with_storage(
+        nodecraft_format::Snapshot { project: empty(), assets: Default::default(), epoch: 0 },
+        Box::new(nodecraft_format::NativeStorage::new(dir.path().join("recovery")).unwrap()),
+    )
+    .unwrap();
+    let png = nodecraft_media::encode_png(8, 8, &[90, 140, 60, 255].repeat(64), &Default::default()).unwrap();
+    let hash = session.import_asset(&png).unwrap();
+    let source = Value::Media(nodecraft_types::AssetRef { hash, mime: "image/png".parse().unwrap(), meta: Default::default() });
+    let store = session.assets().clone();
+    let actions = crate::action_exec::LocalActions::new(store.clone());
+    let half =
+        [("factor".to_owned(), Value::Number(nodecraft_types::Number::new(0.5).unwrap())), ("resampling".to_owned(), Value::Text("bilinear".into()))].into();
+    let Value::Media(made) = actions.execute("image.resize", &half, &[source]).unwrap() else { panic!("image") };
+    let seals = LocalSeals::default();
+    seals.seal(&actions, &store);
+    seals.seal(&actions, &store);
+    assert_eq!(seals.ready.lock().unwrap().len(), 1);
+    assert!(!session.assets().contains(&made.hash));
+    assert!(seals.adopt(&mut session, &made.hash));
+    assert!(session.assets().contains(&made.hash));
+    assert!(!seals.adopt(&mut session, &made.hash), "there is one receipt for it");
 }
 
 #[test]
@@ -451,4 +613,35 @@ fn topaz37_dropped_held_writer_clears_busy_but_keeps_original_in_memory() {
     assert_eq!(view.id, id);
     assert!(!view.saved);
     assert_eq!(view.outputs, 1);
+}
+
+/// Held for another reason (a cancel, a closed project), a result its provider cut short still
+/// says it is incomplete, in the queue and in the saved record.
+#[test]
+fn a_cut_short_result_held_for_another_reason_still_says_it_is_incomplete() {
+    let store = crate::held_store::MemoryHeld::default();
+    let held = crate::run_host::held::new(Arc::new(DroppedWorker));
+    super::super::lock(&held).open(Box::new(store.clone())).unwrap();
+    let audio = Completed::new(vec![Output::Bytes { mime: "audio/wav".into(), bytes: Arc::from([1, 2, 3].as_slice()) }]);
+    crate::run_host::held::hold(
+        &held,
+        crate::run_host::held::HeldResult {
+            project: ProjectId::from_bytes([137; 16]),
+            canvas: C,
+            node: N,
+            provider: "openai-audio".into(),
+            model: "openai-audio.realtime-mini".into(),
+            reason: "cancelled while keeping a completed paid result".into(),
+            completed: Completed { cut_short: Some("the speech stops before the text ends".into()), ..audio },
+            routes: Vec::new(),
+            recipe: None,
+        },
+    );
+    let expected = "cancelled while keeping a completed paid result; the speech stops before the text ends";
+    let reopened = crate::run_host::held::new(Arc::new(DroppedWorker));
+    super::super::lock(&reopened).open(Box::new(store)).unwrap();
+    for held in [held, reopened] {
+        let reasons: Vec<_> = super::super::lock(&held).views().iter().map(|result| result.reason.clone()).collect();
+        assert_eq!(reasons, [expected]);
+    }
 }

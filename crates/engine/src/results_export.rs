@@ -459,15 +459,7 @@ fn copy<'a>(
     file: &mut std::fs::File,
     cancel: &nodecraft_format::asset_source::TransferCancel,
 ) -> Result<(u64, store::Copied<'a>), Error> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let lease = loop {
-        cancel.check()?;
-        match assets.open_export_verified(asset, cancel, &Default::default()) {
-            Ok(lease) => break lease,
-            Err(e) if e.kind == ErrorKind::Busy && std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(e) => return Err(e),
-        }
-    };
+    let lease = crate::export::Wait::worker(cancel).read(|| assets.open_export_verified(asset, cancel, &Default::default()))?;
     store::copy(asset, recipe, file, |out| lease.copy_to(out, cancel, &Default::default()))
 }
 

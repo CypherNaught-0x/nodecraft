@@ -157,13 +157,22 @@ impl GeminiImages {
     async fn perform(&self, job: &ProviderJob, context: Option<&SubmitContext>) -> Result<Completed, ProviderError> {
         let prepared = request::prepare(job, &self.limits)?;
         let request = prepared.encode(&self.key, &self.limits)?;
-        // The no-redirect trait does not provide affirmative delivery evidence. Taint BEFORE its
-        // future constructor, even for transports which perform effects synchronously there.
+        // The no-redirect trait does not provide affirmative delivery evidence. Mark the paid
+        // request BEFORE its future constructor, even for transports which perform effects
+        // synchronously there. It is this scope's only one, so a documented refusal clears it.
         if let Some(c) = context {
-            c.unknown();
+            c.paid();
         }
-        let response = self.http.send_no_redirect(request).await?;
-        response::parse(response, &self.limits)
+        let reply = self.http.send_no_redirect(request).await.map_err(|e| crate::reason::lost(e, "Gemini", "the images may have been made and billed"))?;
+        let refused = reply.body.len() <= self.limits.response_bytes && crate::gemini_error::refused_create(&reply);
+        if !refused {
+            return response::parse(reply, &self.limits);
+        }
+        if let Some(c) = context {
+            c.refused();
+        }
+        let what = crate::reason::because(&format!("Gemini refused the image request (HTTP {})", reply.status), &crate::gemini_error::why(&reply, &self.key));
+        response::parse(reply, &self.limits).map_err(|error| ProviderError { message: what, ..error })
     }
 }
 impl Provider for GeminiImages {

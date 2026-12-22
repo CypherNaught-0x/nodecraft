@@ -578,6 +578,8 @@ fn pdf_work_scene(builder: egui_kittest::HarnessBuilder<NodeCraftApp>, palette: 
     session.dispatch("edge.connect", &json!({"canvas":canvas,"edge":{"id":EdgeId::from_bytes([120;16]),"from":{"node":PDF_WORK_SOURCE,"port":"out"},"to":{"node":PDF_WORK_TEXT,"port":"document"},"order":0}})).unwrap();
     let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
     app.theme = palette;
+    // The browser's limit: the desktop's takes minutes of an unoptimized build to use up.
+    app.live.work_limit = Some(100_000_000);
     let mut h = builder.with_size(egui::Vec2::new(1400.0, 1000.0)).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     crate::theme::apply(&h.ctx, palette);
     let ctx = h.ctx.clone();
@@ -642,7 +644,7 @@ impl nodecraft_engine::save_runner::SaveRunner for Gate367 {
 #[test]
 fn a_live_result_waits_for_a_background_save_and_frames_go_on() {
     let dir = tempfile::tempdir().unwrap();
-    let setup = crate::app::storage::StorageSetup { recovery: dir.path().join("session.journal"), open: None };
+    let setup = crate::app::storage::StorageSetup { recovery: dir.path().join("session.journal"), locks: None, open: None };
     let (session, canvas, _, _) = NodeCraftApp::storage_session(setup).unwrap();
     let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
     let source = *app.session.document().canvases().get(&canvas).unwrap().nodes().keys().next().unwrap();
