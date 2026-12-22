@@ -155,7 +155,10 @@ fn without_layers_the_graph_is_unchanged_and_with_them_tracks_stack_and_mix() {
     assert!(g.contains("[b2]trim=end_frame=105,setpts=PTS-STARTPTS[vout]"), "{g}");
     assert!(g.contains("[1:0]aresample=48000") && g.contains(",adelay=delays=24000S:all=1[s0];"), "half a second at 48 kHz: {g}");
     assert!(g.contains("[3:1]aresample") && g.contains("[s2];"), "a video layer's own sound joins the mix: {g}");
-    assert!(g.ends_with("[aout]"), "{g}");
+    assert!(
+        g.ends_with("[ma][s0][s2]amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,apad=whole_dur=3.500000,atrim=duration=3.500000[aout]"),
+        "{g}"
+    );
 }
 #[test]
 fn layers_stay_bounded() {
@@ -226,7 +229,7 @@ fn speed_shortens_the_output_and_tempo_stays_within_atempo_range() {
     assert_eq!(Span { speed: 3000, ..span(0, 1) }.length_us(), 1, "a played clip lasts at least a microsecond");
     let g = graph(FRAME, &[(Media::Video(&m), &s)], &[], &[]).unwrap();
     assert!(g.contains("[0:0]setpts=(PTS-STARTPTS)*1000/2000,colorspace"), "{g}");
-    assert!(g.contains("channel_layouts=stereo,atempo=2.000,apad,atrim=duration=2.000000"), "{g}");
+    assert!(g.contains("channel_layouts=stereo,atempo=2.000,apad=whole_dur=2.000000,atrim=duration=2.000000"), "{g}");
     assert!(g.contains("trim=end_frame=60"), "{g}");
     assert_eq!(tempo(1000), "");
     assert_eq!(tempo(250), ",atempo=0.5,atempo=0.500");
@@ -246,7 +249,7 @@ fn a_sound_that_starts_after_its_picture_stays_there() {
     // The first timestamp isn't reset, so silence fills the time before the sound starts.
     assert_eq!(
         chain(&m, 0, 1000),
-        "[0:1]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=9.000000,asetpts=PTS-STARTPTS,"
+        "[0:1]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur=9.000000,atrim=duration=9.000000,asetpts=PTS-STARTPTS,"
     );
     m.audio_lead = 2_000_000;
     assert!(
@@ -255,7 +258,7 @@ fn a_sound_that_starts_after_its_picture_stays_there() {
     // A long wait is made by a filter that doesn't hold it in memory; none is needed past it.
     m.audio_lead = 300_000_000;
     let g = chain(&m, 1_000_000, 1000);
-    assert!(g.starts_with("[0:1]asetpts=PTS-STARTPTS,aresample=48000:async=1,") && g.contains("stereo,adelay=delays=299000:all=1,apad"), "{g}");
+    assert!(g.starts_with("[0:1]asetpts=PTS-STARTPTS,aresample=48000:async=1,") && g.contains("stereo,adelay=delays=299000:all=1,apad="), "{g}");
     m.audio_lead = -300_000_000;
     assert!(chain(&m, 0, 1000).contains("first_pts=0"));
 }

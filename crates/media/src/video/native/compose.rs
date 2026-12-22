@@ -8,6 +8,7 @@ const NEEDS: &[(&str, &str)] = &[
     ("filter=acrossfade", "curve1"),
     ("filter=tpad", "stop_mode"),
     ("filter=anullsrc", "channel_layout"),
+    ("filter=apad", "whole_dur"),
     ("encoder=libopus", "Encoder libopus"),
 ];
 /// What layers need on top: stacking pictures, delaying and mixing sound.

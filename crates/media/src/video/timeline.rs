@@ -806,6 +806,13 @@ fn aligned(k: usize, stream: u32, late_us: u64) -> String {
 fn late_us(m: &VideoMetadata, span: &Span) -> u64 {
     u64::try_from(m.audio_lead).unwrap_or(0).saturating_sub(span.in_us)
 }
+/// Makes a sound last exactly `us`, with silence after it or its end cut off. The silence is
+/// bounded in itself: `apad` without an end now and then outran the `atrim` after it, and FFmpeg
+/// then encoded silence until it was stopped.
+fn lasting(us: u64) -> String {
+    let t = seconds(us);
+    format!("apad=whole_dur={t},atrim=duration={t}")
+}
 /// Whether [`graph`] delays the sound of a clip with `adelay` rather than filling its lead.
 pub(super) fn is_delayed(m: &VideoMetadata, span: &Span) -> bool {
     late_us(m, span) > MAX_FILLED_LEAD_US
@@ -819,10 +826,10 @@ fn sound(g: &mut String, k: usize, media: Media<'_>, stream: u32, span: &Span, f
     };
     write!(
         g,
-        "{}{},apad,atrim=duration={},asetpts=PTS-STARTPTS,volume={}.{:03}",
+        "{}{},{},asetpts=PTS-STARTPTS,volume={}.{:03}",
         aligned(k, stream, late),
         tempo(span.speed),
-        seconds(shown),
+        lasting(shown),
         span.volume / 1000,
         span.volume % 1000
     )
@@ -930,7 +937,7 @@ pub(super) fn graph(frame: Frame, parts: &[(Media<'_>, &Span)], layers: &[(Media
         } else {
             g.push_str("[ma]");
         }
-        write!(g, "apad,atrim=duration={}[aout];", seconds(total)).map_err(|_| VideoError::Limit)?;
+        write!(g, "{}[aout];", lasting(total)).map_err(|_| VideoError::Limit)?;
     }
     // Each caption shows while a frame's time is within half a frame of its first to its last.
     let half = frame_us(1, frame.fps) / 2;
