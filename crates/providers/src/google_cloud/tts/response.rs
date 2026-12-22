@@ -32,9 +32,11 @@ fn failure(r: &HttpResponse, project: &str, bearer: &str) -> ProviderError {
         ),
         404 => "Google TTS has no such voice or model".into(),
         429 => "Google Cloud's Text-to-Speech quota is used up for now; try again shortly".into(),
-        _ => "the Google TTS request failed; it may have been billed".into(),
+        _ => "the Google TTS request failed".into(),
     };
-    let mut error = ProviderError::new(kind, crate::reason::because(&format!("{message} (HTTP {})", r.status), &why(r, bearer)));
+    let billed = if refused(r) { "" } else { "; it may have been billed" };
+    let what = crate::reason::because(&format!("{message} (HTTP {})", r.status), &why(r, bearer));
+    let mut error = ProviderError::new(kind, format!("{what}{billed}"));
     error.retry_after_ms = crate::common::retry_after(r);
     error
 }

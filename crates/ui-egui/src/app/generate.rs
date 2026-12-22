@@ -236,7 +236,7 @@ impl Quote {
         self.allowed && self.listed && (self.complete || partial)
     }
 
-    /// [`Self::price`] inside a sentence: "Generate for up to $0.08".
+    /// [`Self::price`] inside a sentence: "Generate for up to 0.08 USD".
     fn price_after_for(&self) -> String {
         let price = self.price();
         price.strip_prefix("Up to ").map_or_else(|| price.clone(), |most| format!("up to {most}"))

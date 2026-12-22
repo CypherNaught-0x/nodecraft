@@ -890,7 +890,7 @@ fn factory_built_fal_keeps_unknown_price_consent_and_job_count_admission() {
     keys.set(&Account::new("fal").unwrap(), &Secret::new("fixture-key-not-real").unwrap()).unwrap();
     for capped in [false, true] {
         let caps = if capped { Budgets { per_call: Some(usd(1_000_000)), ..Default::default() } } else { Budgets::default() };
-        let (mut session, captured, _, transport) = fixture(ESRGAN, caps);
+        let (mut session, captured, input, transport) = fixture(ESRGAN, caps);
         let settings = ProviderSettings::default();
         let env = provider_setup::HostEnv { keys: &keys, http: transport.clone(), settings: &settings, now_ms: Arc::new(|| 0), progress: None };
         let setup = provider_setup::build(&nodecraft_catalog::Catalog::builtin().unwrap(), |adapter| provider_setup::make(adapter, &env));
@@ -915,7 +915,7 @@ fn factory_built_fal_keeps_unknown_price_consent_and_job_count_admission() {
                 .authorize_prepared_run(prepared, RunOptions { id: [8; 16], first_job: 1, limits: Default::default(), retry: RetryPolicy::default() })
                 .unwrap();
             let spec = &progress.jobs[0];
-            let queued = run.queued_job(spec.id, &spec.idempotency_key).unwrap();
+            let queued = run.queued_job_with_media(spec.id, &spec.idempotency_key, &OneAsset(input)).unwrap();
             assert!(queued.is_authorized());
             assert_eq!(queued.charged_price().unwrap().estimate, None);
             assert_eq!(run.unpriced_jobs(), (1, 0));

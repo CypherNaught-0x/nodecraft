@@ -273,7 +273,7 @@ pub(super) fn refusal(reply: &HttpResponse, limits: Limits) -> bool {
 pub(super) fn check(reply: &HttpResponse, limits: Limits, key: &Secret, create: bool) -> Result<(), ProviderError> {
     status(reply, limits.response_bytes).map_err(|mut error| {
         let documented = matches!(reply.status, 400..=499).then(|| documented(reply)).flatten().unwrap_or_default();
-        let why = crate::reason::said(&documented, |text| text.contains(key.expose()));
+        let why = crate::reason::said(&documented, |text| crate::reason::repeats(text, key.expose()));
         let billed = if create && refusal(reply, limits) { "" } else { "; the request may have been billed" };
         error.message = format!("{}{billed}", crate::reason::because(&error.message, &why));
         error

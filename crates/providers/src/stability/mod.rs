@@ -5,6 +5,7 @@ mod response;
 mod tests;
 mod wav;
 
+use crate::reason::About;
 use crate::secrets::Secret;
 use crate::{BoxFuture, Completed, ErrorKind, Http, HttpRequest, JobHandle, JobProgress, Provider, ProviderError, ProviderJob, Submission, SubmitContext};
 use serde::{Deserialize, Serialize};
@@ -106,7 +107,7 @@ impl Stability {
             context.refused();
         }
         if prepared.model == Model::Audio {
-            response::status(&reply, 202, &self.key)?;
+            response::status(&reply, 202, &self.key, About::Create)?;
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Accepted {
@@ -120,7 +121,7 @@ impl Stability {
                 serde_json::to_value(AudioHandle { v: 1, duration: prepared.duration }).map_err(|_| malformed("the Stability AI job couldn't be saved"))?;
             Ok(Submission::Queued(JobHandle { remote_id: accepted.id, data }))
         } else {
-            response::status(&reply, 200, &self.key)?;
+            response::status(&reply, 200, &self.key, About::Create)?;
             response::media(reply, prepared.model, None).map(Submission::Finished)
         }
     }
@@ -165,7 +166,7 @@ impl Provider for Stability {
                 }
                 return Ok(JobProgress::Running { fraction: None, message: None, partial: None });
             }
-            response::status(&reply, 200, &self.key)?;
+            response::status(&reply, 200, &self.key, About::Status)?;
             response::media(reply, Model::Audio, Some(handle.duration)).map(JobProgress::Done)
         })
     }

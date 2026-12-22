@@ -65,7 +65,7 @@ pub(super) struct Reason {
 pub(super) fn reason(r: &HttpResponse, key: &Secret) -> Option<Reason> {
     use serde_json::Value;
     let body: Value = serde_json::from_slice(&r.body).ok()?;
-    let said = |text: &str| crate::reason::said(text, |t| t.contains(key.expose()));
+    let said = |text: &str| crate::reason::said(text, |t| crate::reason::repeats(t, key.expose()));
     if let Some(entries) = body.get("detail").and_then(Value::as_array) {
         // The content filter's verdict matters more than any other entry.
         let policy = |entry: &&Value| entry.get("type").and_then(Value::as_str) == Some(POLICY);
@@ -91,7 +91,7 @@ pub(super) fn refused_create(r: &HttpResponse) -> bool {
 }
 /// A finished job's failure, from the status reply's `error` and `error_type`.
 pub(super) fn failed(error: &str, kind: &str, key: &Secret) -> ProviderError {
-    let said = crate::reason::said(if error.trim().is_empty() { kind } else { error }, |text| text.contains(key.expose()));
+    let said = crate::reason::said(if error.trim().is_empty() { kind } else { error }, |text| crate::reason::repeats(text, key.expose()));
     let (kind, what) =
         if kind == POLICY { (ErrorKind::BlockedContent, "fal refused the prompt or an input") } else { (ErrorKind::JobFailed, "fal couldn't make the result") };
     ProviderError::new(kind, format!("{}; it may have been billed", crate::reason::because(what, &said)))

@@ -348,18 +348,25 @@ pub(super) fn refused_create(reply: &crate::HttpResponse) -> bool {
     matches!(reply.status, 401 | 402 | 422 | 429)
         && crate::reason::json(&reply.body).is_some_and(|body| crate::reason::text(&body, &["detail"]).is_some() && body.get("id").is_none())
 }
-/// `error` with Replicate's own reason, when the reply gives one.
-pub(super) fn explained(mut error: ProviderError, reply: &crate::HttpResponse, key: &Secret) -> ProviderError {
+/// `error` with Replicate's own reason, when the reply gives one. `about` is the request the
+/// reply answers.
+pub(super) fn explained(mut error: ProviderError, reply: &crate::HttpResponse, key: &Secret, about: About) -> ProviderError {
+    let mut why = String::new();
     if matches!(reply.status, 400 | 401 | 402 | 403 | 413 | 422 | 429) {
         let detail = crate::reason::json(&reply.body).and_then(|body| crate::reason::detail(&body)).unwrap_or_default();
-        error.message = crate::reason::because(&error.message, &crate::reason::said(&detail, |text| text.contains(key.expose())));
+        why = crate::reason::said(&detail, |text| crate::reason::repeats(text, key.expose()));
     }
+    error.message = match about.refused("Replicate", reply.status, &why) {
+        // An oversized reply is an error of its own.
+        Some(said) if !reply.is_success() => said,
+        _ => crate::reason::because(&error.message, &why),
+    };
     error
 }
 /// A failed prediction's own `error`, safe to show.
 pub(super) fn failed(error: Option<&RawValue>, key: &Secret) -> ProviderError {
     let error = error.and_then(|raw| serde_json::from_str::<String>(raw.get()).ok()).unwrap_or_default();
-    let why = crate::reason::said(&error, |text| text.contains(key.expose()));
+    let why = crate::reason::said(&error, |text| crate::reason::repeats(text, key.expose()));
     // Models with a safety checker report it as a failure in these words.
     let (kind, what) = if error.to_ascii_lowercase().contains("nsfw") {
         (ErrorKind::BlockedContent, "the model's safety checker withheld the result")

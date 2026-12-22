@@ -23,7 +23,13 @@ fn messages_go_both_ways_and_a_closed_connection_is_an_error() {
         let mut server = tungstenite::accept(tcp).unwrap();
         server.send(Message::Ping("still there?".into())).unwrap();
         server.send(Message::text("hello")).unwrap();
-        let Message::Text(asked) = server.read().unwrap() else { panic!("the client's text, or its pong first") };
+        // The client's answer to the ping comes first.
+        let asked = loop {
+            match server.read().unwrap() {
+                Message::Text(asked) => break asked,
+                other => assert!(matches!(other, Message::Pong(_)), "{other:?}"),
+            }
+        };
         server.send(Message::text(format!("you said {asked}"))).unwrap();
         server.close(None).unwrap();
         let _ = server.flush();

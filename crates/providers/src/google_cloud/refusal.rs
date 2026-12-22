@@ -41,5 +41,5 @@ pub(super) fn why(r: &HttpResponse, bearer: &str) -> String {
         400 | 403 | 404 | 429 => status(&r.body).map(|(_, message)| message).unwrap_or_default(),
         _ => String::new(),
     };
-    crate::reason::said(&message, |text| !bearer.is_empty() && text.contains(bearer))
+    crate::reason::said(&message, |text| crate::reason::repeats(text, bearer))
 }

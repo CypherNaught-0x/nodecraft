@@ -6,6 +6,7 @@ mod request;
 mod response;
 #[cfg(test)]
 mod tests;
+use crate::reason::About;
 use crate::secrets::Secret;
 use crate::{
     BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission,
@@ -58,8 +59,8 @@ fn invalid(s: impl Into<String>) -> ProviderError {
 fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
-fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    crate::reason::lost(e, "Tripo", if paid { "the task may have been created and billed" } else { "" })
+fn transport(e: ProviderError, about: About) -> ProviderError {
+    crate::reason::lost(e, "Tripo", about.lost("the task may have been created and billed"))
 }
 /// A task id as Tripo issues them (a UUID); anything else is refused before it reaches a URL.
 fn task_id(s: &str, key: &Secret) -> Result<(), ProviderError> {
@@ -85,17 +86,19 @@ impl Tripo {
     fn auth(&self, r: HttpRequest) -> HttpRequest {
         r.secret_header("Authorization", format!("Bearer {}", self.key.expose())).max_response_bytes(self.limits.response_bytes)
     }
-    async fn send(&self, request: HttpRequest, paid: bool) -> Result<HttpResponse, ProviderError> {
-        self.send_with(request, paid, None).await
+    async fn send(&self, request: HttpRequest, about: About) -> Result<HttpResponse, ProviderError> {
+        self.send_with(request, about, None).await
     }
     /// [`Self::send`]; a `refusal` scope learns of a documented refusal of the paid create.
-    async fn send_with(&self, request: HttpRequest, paid: bool, refusal: Option<&crate::SubmitContext>) -> Result<HttpResponse, ProviderError> {
-        let reply = self.http.send_no_redirect(self.auth(request)).await.map_err(|e| transport(e, paid))?;
-        let refused = paid && reply.body.len() <= self.limits.response_bytes && response::refused_create(&reply);
-        if refused && let Some(context) = refusal {
+    async fn send_with(&self, request: HttpRequest, about: About, refusal: Option<&crate::SubmitContext>) -> Result<HttpResponse, ProviderError> {
+        let reply = self.http.send_no_redirect(self.auth(request)).await.map_err(|e| transport(e, about))?;
+        if let Some(context) = refusal
+            && reply.body.len() <= self.limits.response_bytes
+            && response::refused_create(&reply)
+        {
             context.refused();
         }
-        response::check(&reply, self.limits, &self.key).map_err(|error| crate::common::uncertain(error, refused || !paid))?;
+        response::check(&reply, self.limits, &self.key, about)?;
         Ok(reply)
     }
     async fn create(&self, job: &ProviderJob, context: Option<&crate::SubmitContext>) -> Result<Submission, ProviderError> {
@@ -106,7 +109,7 @@ impl Tripo {
         for image in &prepared.images {
             let upload =
                 HttpRequest::post_multipart(format!("{API}/upload"), &[], &[("file", image.file_name(), image.mime, image.bytes)])?.timeout_ms(120_000);
-            let reply = self.send(upload, false).await?;
+            let reply = self.send(upload, About::Free).await?;
             tokens.push(response::upload_token(&reply.body, &self.key)?);
         }
         let body = prepared.body(&tokens)?;
@@ -116,7 +119,7 @@ impl Tripo {
         if let Some(context) = context {
             context.paid();
         }
-        let reply = self.send_with(create, true, context).await?;
+        let reply = self.send_with(create, About::Create, context).await?;
         let id = response::created(&reply.body, &self.key)?;
         Ok(Submission::Queued(JobHandle { remote_id: id, data: serde_json::json!({"v": 1, "type": prepared.task}) }))
     }
@@ -126,7 +129,7 @@ impl Tripo {
         if handle.data.get("v").and_then(serde_json::Value::as_u64) != Some(1) || task.is_none() {
             return Err(invalid("Tripo handle record refused"));
         }
-        let reply = self.send(HttpRequest::get(format!("{API}/task/{}", handle.remote_id)).timeout_ms(30_000), false).await?;
+        let reply = self.send(HttpRequest::get(format!("{API}/task/{}", handle.remote_id)).timeout_ms(30_000), About::Status).await?;
         match response::status(&reply.body, &handle.remote_id, &self.key)? {
             response::Status::Done(url) => {
                 drop(reply);
@@ -139,7 +142,7 @@ impl Tripo {
     async fn download(&self, url: &str) -> Result<Arc<[u8]>, ProviderError> {
         let request = HttpRequest::get(url).max_response_bytes(self.limits.output_bytes).timeout_ms(300_000);
         let failed = |status| format!("the Tripo model download failed (HTTP {status}); the task was billed");
-        let reply = crate::common::download(self.http.as_ref(), request, |e| transport(e, false), failed).await?;
+        let reply = crate::common::download(self.http.as_ref(), request, |e| transport(e, About::Status), failed).await?;
         if reply.body.len() > self.limits.output_bytes {
             return Err(malformed("the Tripo model exceeds the download limit"));
         }

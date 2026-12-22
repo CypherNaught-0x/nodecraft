@@ -60,7 +60,7 @@ pub(super) fn parse(reply: HttpResponse, key: &Secret) -> Result<Completed, Prov
         let message = match refusal {
             Some(refusal) => crate::reason::because(
                 &format!("Deepgram refused the recording (HTTP {})", reply.status),
-                &crate::reason::said(&refusal.err_msg, |text| text.contains(key.expose())),
+                &crate::reason::said(&refusal.err_msg, |text| crate::reason::repeats(text, key.expose())),
             ),
             None => format!("Deepgram transcription failed (HTTP {}); it may have been billed", reply.status),
         };

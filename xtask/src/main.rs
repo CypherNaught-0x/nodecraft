@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 /// Every optional provider adapter: clippy, tests and the wasm check build them all.
-const PROVIDER_FEATURES: &str = "nodecraft-providers/openai-audio,nodecraft-providers/openai-images,nodecraft-providers/replicate,nodecraft-providers/runway,nodecraft-providers/seedream,nodecraft-providers/bfl,nodecraft-providers/gemini-images,nodecraft-providers/gemini-llm,nodecraft-providers/huggingface,nodecraft-providers/gemini-video,nodecraft-providers/google-veo,nodecraft-providers/google-tts,nodecraft-providers/google-gemini-images,nodecraft-providers/google-gemini-llm,nodecraft-providers/seedance,nodecraft-providers/fal,nodecraft-providers/tripo,nodecraft-providers/meshy,nodecraft-providers/higgsfield,nodecraft-providers/kling,nodecraft-providers/elevenlabs,nodecraft-providers/deepgram,nodecraft-providers/stability,nodecraft-providers/magnific,nodecraft-providers/comfy-cloud";
+const PROVIDER_FEATURES: &str = "nodecraft-providers/all-adapters";
 
 const USAGE: &str = "\
 usage: cargo xtask <command>
@@ -48,8 +48,9 @@ commands:
                   NODECRAFT_SHARED_TARGET). Use `shared --clean` to remove an owned cache.
   version [set X.Y.Z[-pre]]
                   print the workspace version, or set it (Cargo.toml + Cargo.lock)
-  update-key <secret file>
-                  make an update signing key pair: the public key goes in packaging/update-key.pub
+  update-key <secret file> | --check
+                  make an update signing key pair: the public key goes in packaging/update-key.pub.
+                  `update-key --check` fails when a release has only one half of the pair
   update-feed <artifact folder> <version>
                   write and sign the release's update feed (NODECRAFT_UPDATE_SIGNING_KEY)
 
@@ -386,4 +387,24 @@ fn cmd_ci(root: &Path, args: &[&str]) -> Result<(), String> {
         println!("Quick: unaffected packages, slow tests, doctests and wasm were not checked. Run `cargo xtask ci` before a pull request.");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Features of `nodecraft-providers` that aren't an optional adapter of their own: the defaults
+    /// (always on), what adapters share, the list itself and the test tooling.
+    const NOT_ADAPTERS: &[&str] = &["default", "http", "llm", "comfyui", "google-cloud", "all-adapters", "testkit"];
+
+    #[test]
+    fn all_adapters_lists_every_adapter_feature() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/providers/Cargo.toml");
+        let manifest: toml::Table = toml::from_str(&std::fs::read_to_string(manifest).unwrap()).unwrap();
+        let features = manifest["features"].as_table().unwrap();
+        let listed: Vec<&str> = features["all-adapters"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+        let missing: Vec<&String> = features.keys().filter(|f| !NOT_ADAPTERS.contains(&f.as_str()) && !listed.contains(&f.as_str())).collect();
+        assert!(missing.is_empty(), "add {missing:?} to all-adapters in crates/providers/Cargo.toml");
+        for name in &listed {
+            assert!(features.contains_key(*name) && !NOT_ADAPTERS.contains(name), "all-adapters lists {name}, which is no adapter's feature");
+        }
+    }
 }

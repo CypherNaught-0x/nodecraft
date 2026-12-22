@@ -24,7 +24,7 @@ struct ErrorBody {
 
 /// Comfy's own message, safe to show.
 fn said(message: Option<&str>, key: &Secret) -> String {
-    crate::reason::said(message.unwrap_or_default(), |text| text.contains(key.expose()))
+    crate::reason::said(message.unwrap_or_default(), |text| crate::reason::repeats(text, key.expose()))
 }
 
 fn kind(code: &str, status: u16) -> ErrorKind {
@@ -55,7 +55,8 @@ pub(super) fn refused_create(r: &HttpResponse) -> bool {
 }
 
 /// A failing status becomes an error carrying Comfy's code, its message and any `Retry-After`.
-pub(super) fn check(r: &HttpResponse, key: &Secret) -> Result<(), ProviderError> {
+/// `about` is the request the reply answers.
+pub(super) fn check(r: &HttpResponse, key: &Secret, about: About) -> Result<(), ProviderError> {
     if r.is_success() {
         return Ok(());
     }
@@ -70,7 +71,12 @@ pub(super) fn check(r: &HttpResponse, key: &Secret) -> Result<(), ProviderError>
         )
     } else {
         let label = if code.is_empty() { String::new() } else { format!(", {code}") };
-        ProviderError::new(kind(&code, r.status), crate::reason::because(&format!("Comfy Cloud refused the request (HTTP {}{label})", r.status), &message))
+        let why = if code.is_empty() { message.clone() } else { crate::reason::because(&code, &message) };
+        let text = about.refused("Comfy Cloud", r.status, &why).unwrap_or_else(|| {
+            let billed = if about == About::Create && !refused_create(r) { "; the job may have been created and billed" } else { "" };
+            format!("{}{billed}", crate::reason::because(&format!("Comfy Cloud refused the request (HTTP {}{label})", r.status), &message))
+        });
+        ProviderError::new(kind(&code, r.status), text)
     };
     out.retry_after_ms = crate::common::retry_after(r);
     Err(out)

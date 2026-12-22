@@ -5,9 +5,8 @@ Rust. This page covers how to claim work, the rules every change follows, and st
 checklists for the most common kinds of change.
 
 > [!NOTE]
-> NodeCraft is at milestone M0. The crates from [`docs/plan.md`](docs/plan.md) §4.1 exist but are
-> mostly empty; some paths below (such as `crates/engine/src/<area>_cmds.rs`) appear in M1. Start
-> with [`AGENTS.md`](AGENTS.md), then pick an open issue from the `M0` or `M1` milestone.
+> [`ROADMAP.md`](ROADMAP.md) says which milestone is current and what is still open in it. Read
+> [`AGENTS.md`](AGENTS.md), then pick an open issue from that milestone.
 
 ## Claiming an issue
 
@@ -44,16 +43,9 @@ The bot lives in [`scripts/claim/claim.js`](scripts/claim/claim.js) and runs fro
 
 ### Parallel agents on one machine
 
-- Use your own target dir (`CARGO_TARGET_DIR=target/agent-<name>`) so builds don't wait on
-  Cargo's lock. Edit only the files your task owns.
-- Make small, surgical edits to shared registries (the command list in `crates/engine`, the
-  node registry in `crates/nodes`, `xtask/src/layers.rs`), and re-read them right before editing.
-- Put new commands, node kinds and providers in **new modules** rather than growing a shared
-  file.
-- Keep every `Cargo.toml` valid at all times: the `crates/*` glob means one broken manifest
-  breaks everyone's build. To write a manifest, write it outside `crates/`, then `mv` it into
-  place.
-- If someone else's in-progress edit breaks the build, wait and retry. Don't fix their files.
+Work in your own git worktree with its own `target/`, edit only the files your task owns, and put
+new commands, node kinds and providers in new modules. The full rules, with how to keep disk use
+down, are in [`AGENTS.md`](AGENTS.md#parallel-agents-on-one-machine).
 
 ## Rules that aren't negotiable
 
@@ -131,17 +123,9 @@ Every change comes with tests.
 - **UI:** render offscreen with `egui_kittest` and look at the PNG. Attach before/after
   screenshots to the PR for anything visible.
 
-Before you push:
-
-```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test -p <crates you touched>
-cargo xtask layers
-cargo xtask wasm                                        # if you touched a crate below ui-egui
-cargo test -p nodecraft-engine --test panic_hunt -- --ignored   # if you added or changed commands
-node --test scripts/claim/*.test.js                     # if you touched the claim bot
-```
+Before you push, run the full gate and the extra checks that apply to your change; both are listed
+in [`AGENTS.md`](AGENTS.md#quality-gates). The full gate is `cargo xtask ci`; while iterating,
+`cargo xtask ci --quick` tests only the packages you changed and those that depend on them.
 
 ## Checklists
 
@@ -189,6 +173,8 @@ node --test scripts/claim/*.test.js                     # if you touched the cla
    through `HttpRequest::secret_header` so they never follow a redirect to another host. Use
    `crates/providers/src/common.rs` for `Retry-After`, choices, counts, data URIs and fetching the
    finished file, and `reason.rs` for anything the provider said.
+   Add the feature to `all-adapters` in `crates/providers/Cargo.toml`: CI, `cargo xtask ci` and the
+   engine build with that list, and a test fails if an adapter is missing from it.
 3. **Tests:** fixture-based contract tests for submit, progress, success, every error kind and
    cancellation, and a row in `crates/providers/src/conformance_tests.rs`. Add one opt-in live smoke
    test.
@@ -198,9 +184,10 @@ node --test scripts/claim/*.test.js                     # if you touched the cla
 ## Sending a change
 
 1. Claim the issue (above), branch from the latest `main`, and keep the PR to one topic.
-2. Run the checks under *Tests*. CI runs them on Linux, Windows and macOS. The exception is a pull
-   request aimed at `main` that touches nothing but documentation and repository tooling: it skips
-   those three legs and runs the docs gate instead (`docs/development.md`).
+2. Run the checks under *Tests* on what you are about to push. CI runs them on Linux, Windows and
+   macOS. The exception is a pull request aimed at `main` that touches nothing but documentation and
+   repository tooling: it skips those three legs and runs the docs gate instead
+   (`docs/development.md`).
 3. In the PR, say what you changed, how you tested it and what you measured. For anything
    visible, attach real screenshots or a short recording. Diagrams don't replace evidence of
    visible behaviour. Coding agents should capture that evidence themselves rather than asking a

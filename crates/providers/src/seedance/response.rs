@@ -8,8 +8,9 @@ use serde_json::Value;
 fn json(body: &[u8]) -> Result<Value, ProviderError> {
     serde_json::from_slice(body).map_err(|_| malformed("Seedance reply isn't the expected JSON"))
 }
-/// A reply that fits the limit, with a failing status turned into an error.
-pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret, paid: bool) -> Result<(), ProviderError> {
+/// A reply that fits the limit, with a failing status turned into an error. `about` is
+/// the request it answers.
+pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret, about: About) -> Result<(), ProviderError> {
     if r.body.len() > l.response_bytes {
         return Err(malformed("Seedance reply exceeds the size limit"));
     }
@@ -17,8 +18,12 @@ pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret, paid: bool) -> Re
         return Ok(());
     }
     let (code, message) = error(&r.body, key);
-    let billed = if paid && !refused_create(r) { "; the task may have been created and billed once it succeeds" } else { "" };
-    let mut e = ProviderError::new(kind(&code, r.status), format!("Seedance refused the request (HTTP {}, {code}): {message}{billed}", r.status));
+    let why = if code.is_empty() { message.clone() } else { crate::reason::because(&code, &message) };
+    let text = about.refused("Seedance", r.status, &why).unwrap_or_else(|| {
+        let billed = if refused_create(r) { "" } else { "; the task may have been created and billed once it succeeds" };
+        format!("Seedance refused the request (HTTP {}, {code}): {message}{billed}", r.status)
+    });
+    let mut e = ProviderError::new(kind(&code, r.status), text);
     e.retry_after_ms = crate::common::retry_after(r);
     Err(e)
 }

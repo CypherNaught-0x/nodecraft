@@ -1,6 +1,7 @@
 //! A card whose model its provider switches off says so, and one click opens the ordinary review
 //! of the change to its replacement.
 use super::*;
+use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
 use nodecraft_engine::{calendar::Calendar, generation_catalog::GenerationCatalog};
 
@@ -31,8 +32,9 @@ fn harness(day: &str) -> Harness<'static, NodeCraftApp> {
     h.run();
     h
 }
-/// A real press and release at the middle of the control.
+/// A real press and release at the middle of the control, once a dialog has settled in its place.
 fn click(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+    h.run();
     let at = h.get_by_label(label).rect().center();
     h.event(egui::Event::PointerMoved(at));
     for pressed in [true, false] {
@@ -42,6 +44,9 @@ fn click(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
 }
 fn model(h: &Harness<'static, NodeCraftApp>) -> Value {
     h.state().session.document().canvases().get(&C).unwrap().nodes().get(&CARD).unwrap().params.get("model").unwrap().clone()
+}
+fn reviewing(h: &Harness<'static, NodeCraftApp>) -> bool {
+    h.query_by_role_and_label(Role::Dialog, "Review model change").is_some()
 }
 /// Saves what the window shows when `NODECRAFT_SHOTS` names a folder, to look at.
 fn shot(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
@@ -55,8 +60,9 @@ fn a_switched_off_model_is_replaced_from_its_card_after_a_review() {
     let mut h = harness("2027-01-07");
     shot(&mut h, "retired-card");
     click(&mut h, "Model switched off");
-    assert!(h.query_by_label("Review model change").is_some(), "the ordinary review opens");
+    assert!(reviewing(&h), "the ordinary review opens");
     assert_eq!(model(&h), Value::Text(OLD.into()), "nothing changes before it is applied");
+    h.run();
     shot(&mut h, "retired-review");
     click(&mut h, "Apply model change");
     assert_eq!(model(&h), Value::Text(NEW.into()));
@@ -80,13 +86,22 @@ fn a_switched_off_model_cannot_be_picked() {
     let revision = h.state().session.revision();
     h.state_mut().open_model_picker(C, vec![CARD], revision).unwrap();
     h.run();
+    h.event(egui::Event::Text("OpenAI".into()));
+    h.run();
+    assert!(h.query_by_label("OpenAI speech").is_none(), "it is no longer offered");
+    // The list of everything has its row with the reason, and clicking it does nothing.
+    click(&mut h, "Selectable only");
+    h.run();
     shot(&mut h, "retired-picker");
-    // The row is there with its reason, and clicking it does nothing.
     click(&mut h, "OpenAI speech");
-    assert!(h.query_by_label("Review model change").is_none());
-    h.run_steps(20);
+    assert!(!reviewing(&h));
+    // Its tip comes once the pointer moves again and rests.
+    let at = h.get_by_label("OpenAI speech").rect().center() + egui::vec2(4.0, 0.0);
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(60);
+    shot(&mut h, "retired-picker-reason");
     let why = "OpenAI speech was switched off by its provider on 6 January 2027. Switch to OpenAI Realtime speech.";
     assert!(h.query_by_label(why).is_some(), "the row says why");
     click(&mut h, "OpenAI Realtime speech");
-    assert!(h.query_by_label("Review model change").is_some());
+    assert!(reviewing(&h));
 }

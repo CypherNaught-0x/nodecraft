@@ -58,7 +58,7 @@ struct Metadata {
 }
 /// Google's own words, safe to show.
 fn said(text: &str, bearer: &str) -> String {
-    crate::reason::said(text, |text| !bearer.is_empty() && text.contains(bearer))
+    crate::reason::said(text, |text| crate::reason::repeats(text, bearer))
 }
 
 fn failure(r: &HttpResponse, project: &str, bearer: &str) -> ProviderError {
@@ -80,9 +80,11 @@ fn failure(r: &HttpResponse, project: &str, bearer: &str) -> ProviderError {
         ),
         404 => "Google Cloud has no such Gemini image model for this project".into(),
         429 => "Google Cloud's Gemini image quota is used up for now; try again shortly".into(),
-        _ => "the Gemini image request failed; it may have been billed".into(),
+        _ => "the Gemini image request failed".into(),
     };
-    let mut error = ProviderError::new(kind, crate::reason::because(&format!("{message} (HTTP {})", r.status), &why(r, bearer)));
+    let billed = if refused(r) { "" } else { "; it may have been billed" };
+    let what = crate::reason::because(&format!("{message} (HTTP {})", r.status), &why(r, bearer));
+    let mut error = ProviderError::new(kind, format!("{what}{billed}"));
     error.retry_after_ms = crate::common::retry_after(r);
     error
 }

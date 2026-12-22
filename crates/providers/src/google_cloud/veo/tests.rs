@@ -184,6 +184,34 @@ fn http_refusals_say_what_to_fix_without_quoting_the_reply() {
     assert_eq!(requests[3].1.url, endpoint(FAST, "fetchPredictOperation"));
 }
 
+/// Only a refusal Google documents drops the billing warning: a proxy can answer with the same
+/// status after the video was started.
+#[test]
+fn an_unreadable_refusal_of_the_start_says_the_video_may_have_been_billed() {
+    for (status, code) in [(401, "UNAUTHENTICATED"), (403, "PERMISSION_DENIED"), (404, "NOT_FOUND"), (429, "RESOURCE_EXHAUSTED")] {
+        let documented = json!({"error": {"code": status, "status": code, "message": "no"}}).to_string();
+        for (body, billed) in [("<html>no</html>".to_owned(), true), (String::new(), true), (documented, false)] {
+            let reply = HttpResponse { status, headers: vec![], body: body.clone().into_bytes() };
+            let t = Transport::new(vec![granted(TOKEN), Ok(reply)]);
+            let error = block_on(provider(&t).submit(&job(GENERATE, vec![prompt("a")]))).unwrap_err();
+            assert_eq!(error.message.ends_with("; it may have been billed"), billed, "{status} {body:?}: {}", error.message);
+        }
+    }
+}
+
+/// A video already started goes on whatever a status check is told.
+#[test]
+fn a_failed_status_check_says_the_video_may_still_be_billed() {
+    let handle = JobHandle { remote_id: name(PROJECT, GENERATE), data: json!({"v": 1}) };
+    for status in [400u16, 401, 403, 404, 429, 500] {
+        let reply = HttpResponse { status, headers: vec![], body: b"{}".to_vec() };
+        let error = block_on(provider(&Transport::new(vec![granted(TOKEN), Ok(reply)])).poll(&handle)).unwrap_err();
+        let said = error.message;
+        assert!(said.starts_with(&format!("the Veo status check failed (HTTP {status})")), "{said}");
+        assert!(said.ends_with("; a submitted generation may still run and be billed"), "{said}");
+    }
+}
+
 /// Google's canonical refusals prove no video was started, and a bad request says why without
 /// showing the token or a link.
 #[test]

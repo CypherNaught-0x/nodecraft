@@ -27,7 +27,7 @@ pub(super) fn parse(reply: HttpResponse, model: &str, key: &Secret) -> Result<Co
         let message = if crate::openai_error::refusal_kind(&reply).is_some() {
             crate::reason::because(&format!("OpenAI refused the audio request (HTTP {})", reply.status), &crate::openai_error::why(&reply, key))
         } else {
-            format!("OpenAI audio refused or failed (HTTP {}); it may have been billed. Check the model, input and account", reply.status)
+            format!("OpenAI audio refused or failed (HTTP {}); check the model, input and account; it may have been billed", reply.status)
         };
         let mut error = ProviderError::new(kind, message);
         error.retry_after_ms = crate::common::retry_after(&reply);

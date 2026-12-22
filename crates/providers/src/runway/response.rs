@@ -42,7 +42,7 @@ pub(super) fn check(reply: &HttpResponse, limits: Limits, key: &Secret, create: 
     }
     let mut error = ProviderError::from_status(reply.status, b"");
     let body = crate::reason::json(&reply.body).unwrap_or_default();
-    let why = crate::reason::said(&rejected(&body).unwrap_or_default(), |text| text.contains(key.expose()));
+    let why = crate::reason::said(&rejected(&body).unwrap_or_default(), |text| crate::reason::repeats(text, key.expose()));
     let failed = crate::reason::because(&format!("Runway request failed (HTTP {})", reply.status), &why);
     error.message = format!("{failed}; an accepted task may still run and be billed");
     if create && refused_create(reply, limits) {

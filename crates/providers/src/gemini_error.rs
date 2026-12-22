@@ -24,5 +24,5 @@ pub(crate) fn refused_create(reply: &HttpResponse) -> bool {
 pub(crate) fn why(reply: &HttpResponse, key: &Secret) -> String {
     let body = crate::reason::json(&reply.body);
     let message = body.as_ref().and_then(|body| body.get("error")).and_then(|error| crate::reason::text(error, &["message"])).unwrap_or_default();
-    crate::reason::said(message, |text| text.contains(key.expose()))
+    crate::reason::said(message, |text| crate::reason::repeats(text, key.expose()))
 }

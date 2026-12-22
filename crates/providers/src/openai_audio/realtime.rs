@@ -198,7 +198,7 @@ impl OpenAiAudio {
     fn refusal(&self, error: Option<&Value>) -> (ProviderError, bool) {
         let field = |name: &str| error.and_then(|error| error.get(name)).and_then(Value::as_str).unwrap_or_default();
         let kind = crate::openai_error::code_kind(field("code"), field("type"));
-        let why = crate::reason::said(field("message"), |text| text.contains(self.key.expose()));
+        let why = crate::reason::said(field("message"), |text| crate::reason::repeats(text, self.key.expose()));
         let message = if why.is_empty() { "OpenAI refused the speech".to_owned() } else { format!("OpenAI refused the speech: {why}") };
         (ProviderError::new(kind.unwrap_or(ErrorKind::Server), message), kind.is_some())
     }

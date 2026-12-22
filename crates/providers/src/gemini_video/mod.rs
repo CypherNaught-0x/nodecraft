@@ -8,6 +8,7 @@ mod request;
 mod response;
 #[cfg(test)]
 mod tests;
+use crate::reason::About;
 use crate::secrets::Secret;
 use crate::{
     BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission,
@@ -71,8 +72,8 @@ fn invalid(s: impl Into<String>) -> ProviderError {
 fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
-fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    crate::reason::lost(e, "Gemini", if paid { "the video may have been generated and billed" } else { "" })
+fn transport(e: ProviderError, about: About) -> ProviderError {
+    crate::reason::lost(e, "Gemini", if about == About::Create { "the video may have been generated and billed" } else { "the video was billed" })
 }
 /// A file id as it may appear in a URL path: the Files API names files `files/<id>` with a short
 /// lowercase id, so only the characters a path segment carries safely are accepted.
@@ -97,17 +98,17 @@ impl GeminiVideo {
         Ok(Self { key, http, limits: limits.validate()? })
     }
     /// `create` is the paid request's scope: a documented refusal of it proves no video was made.
-    async fn send(&self, request: HttpRequest, paid: bool, create: Option<&SubmitContext>) -> Result<HttpResponse, ProviderError> {
+    async fn send(&self, request: HttpRequest, about: About, create: Option<&SubmitContext>) -> Result<HttpResponse, ProviderError> {
         let request =
             request.header("User-Agent", crate::USER_AGENT).secret_header("x-goog-api-key", self.key.expose()).max_response_bytes(self.limits.response_bytes);
-        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, paid))?;
+        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, about))?;
         if let Some(context) = create
             && reply.body.len() <= self.limits.response_bytes
             && crate::gemini_error::refused_create(&reply)
         {
             context.refused();
         }
-        response::check(&reply, self.limits, paid, &self.key)?;
+        response::check(&reply, self.limits, about, &self.key)?;
         Ok(reply)
     }
     async fn create(&self, job: &ProviderJob, context: Option<&SubmitContext>) -> Result<Submission, ProviderError> {
@@ -119,7 +120,7 @@ impl GeminiVideo {
         if let Some(context) = context {
             context.paid();
         }
-        let reply = self.send(create, true, context).await?;
+        let reply = self.send(create, About::Create, context).await?;
         match response::created(&reply.body, self.limits, &self.key)? {
             response::Created::Inline(bytes, usage) => Ok(Submission::Finished(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage })),
             response::Created::File(id, usage) => Ok(Submission::Queued(JobHandle { remote_id: id, data: handle_data(usage) })),
@@ -129,7 +130,7 @@ impl GeminiVideo {
         file_id(&handle.remote_id, &self.key)?;
         let usage = handle_usage(&handle.data)?;
         let request = HttpRequest::get(format!("{API}/files/{}", handle.remote_id)).timeout_ms(30_000);
-        let reply = self.send(request, false, None).await?;
+        let reply = self.send(request, About::Status, None).await?;
         match response::file_state(&reply.body)? {
             response::FileState::Active => {
                 drop(reply);
@@ -154,7 +155,7 @@ impl GeminiVideo {
             .timeout_ms(300_000);
         let reply = self.http.send(request).await.map_err(|e| match e.kind {
             ErrorKind::Malformed => malformed("the Gemini video download was refused (over the size limit or a bad redirect); it was billed"),
-            _ => transport(e, false),
+            _ => transport(e, About::Status),
         })?;
         if !reply.is_success() {
             // Otherwise retryable: the file stays for two days, so a billed video is never given
@@ -164,7 +165,7 @@ impl GeminiVideo {
             let mut error = crate::common::undelivered(&reply, format!("the Gemini video download failed (HTTP {status}); the video was billed"));
             if matches!(status, 401 | 403) {
                 error.kind = ErrorKind::Auth;
-                error.message = format!("the Gemini video download failed (HTTP {status}); the key was refused");
+                error.message = format!("the Gemini video download failed (HTTP {status}); the key was refused, but the video was billed");
             }
             return Err(error);
         }

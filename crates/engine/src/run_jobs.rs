@@ -76,7 +76,8 @@ pub struct JobView {
     /// The provider refused to stop the job, or didn't confirm it did: it may still run and be
     /// billed, so it is followed to its end.
     pub cancel_refused: bool,
-    /// The provider itself reported the job (submitted, queued or running), so it was sent.
+    /// The provider itself reported the job (submitted, queued or running), or answered it with
+    /// blocked content it may have made first, so it was sent and may be billed.
     pub(crate) reported_sent: bool,
     /// The text answer so far, while it streams (#504), at most
     /// [`nodecraft_providers::MAX_STREAMED_TEXT`] bytes. View state: only the finished answer is
@@ -242,18 +243,21 @@ impl JobView {
     /// provider and then ended for a reason that doesn't prove the provider refused it (a
     /// timeout, a lost connection, a provider-side failure, an unreadable reply, a cancel after
     /// it was sent). Running its row again sends new keys, so a bulk "retry failed" leaves such a
-    /// row for the person to decide (#163). A refusal (blocked content, unsupported input, busy,
-    /// rate limited, budget, API key) was not run, so it isn't.
+    /// row for the person to decide (#163). A create refused outright (blocked content,
+    /// unsupported input, busy, rate limited, budget, API key) was not run, so it isn't. The same
+    /// causes prove nothing about a job the provider took: a safety filter may withhold a result
+    /// that was made and billed, and a refused status check says nothing about the job.
     pub fn may_have_been_charged(&self) -> bool {
         match &self.state {
-            JobState::Failed { cause, .. } => self.sent && (self.unrefused_attempt || !refusal(*cause)),
+            JobState::Failed { cause, .. } => self.sent && (self.unrefused_attempt || self.reported_sent || !refusal(*cause)),
             JobState::Cancelled => self.sent,
             _ => false,
         }
     }
 }
 
-/// A cause that means the provider refused the job before running it, so it wasn't charged.
+/// A cause that, as the answer to a create, means the provider refused the job before running it,
+/// so it wasn't charged. It says nothing about a job the provider already took.
 fn refusal(cause: Option<Cause>) -> bool {
     matches!(cause, Some(Cause::BlockedContent | Cause::UnsupportedInput | Cause::Busy | Cause::RateLimited | Cause::Budget | Cause::Auth))
 }
@@ -364,7 +368,7 @@ impl Reports {
     pub(crate) fn note(&mut self, job: JobId, attempt: u32, update: &RunUpdate) {
         let report = self.0.entry(job).or_default();
         match update {
-            RunUpdate::Submitted(_) => report.sent = true,
+            RunUpdate::Submitted(_) | RunUpdate::Withheld => report.sent = true,
             RunUpdate::Progress(JobProgress::Queued { position }) => {
                 report.sent = true;
                 report.latest = Some(Latest::Waiting(*position));
@@ -660,6 +664,12 @@ mod tests {
         }
         for cause in [Cause::BlockedContent, Cause::UnsupportedInput, Cause::Busy, Cause::RateLimited, Cause::Budget, Cause::Auth] {
             assert!(!failed(Some(cause), true), "a refusal: {cause:?}");
+        }
+        // Once the provider took the job, the same causes don't say it wasn't run.
+        for cause in Cause::ALL {
+            let mut taken = view(JobState::Failed { reason: "x".into(), cause: Some(cause) });
+            (taken.sent, taken.reported_sent) = (true, true);
+            assert!(taken.may_have_been_charged(), "taken, then: {cause:?}");
         }
         let mut cancelled = view(JobState::Cancelled);
         assert!(!cancelled.may_have_been_charged());

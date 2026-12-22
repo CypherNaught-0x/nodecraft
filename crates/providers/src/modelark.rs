@@ -8,7 +8,7 @@ pub(crate) fn error(body: &[u8], key: &Secret) -> (String, String) {
     let parsed = crate::reason::json(body);
     let error = parsed.as_ref().and_then(|v| v.get("error"));
     let text = |name: &str| error.and_then(|e| e.get(name)).and_then(Value::as_str).unwrap_or_default();
-    let leaks = |text: &str| text.contains(key.expose());
+    let leaks = |text: &str| crate::reason::repeats(text, key.expose());
     let code = text("code");
     // A code is a dotted name; anything else is not shown as one.
     let plain = code.len() <= 96 && !leaks(code) && code.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
@@ -29,7 +29,7 @@ pub(crate) fn kind(code: &str, status: u16) -> ErrorKind {
     }
 }
 /// Whether a create was refused before anything ran: a code from ModelArk's error table at the
-/// status it documents for it. A 5xx, a lost reply, an unreadable body or a code the table
+/// status it documents for it. A withheld result, a 5xx, a lost reply, an unreadable body or a code the table
 /// doesn't list may still hide work that was billed.
 pub(crate) fn refused_create(r: &HttpResponse) -> bool {
     let reply = crate::reason::json(&r.body);
@@ -37,7 +37,9 @@ pub(crate) fn refused_create(r: &HttpResponse) -> bool {
     let starts = |prefixes: &[&str]| prefixes.iter().any(|p| code.starts_with(p));
     match r.status {
         400 => {
-            code.contains("SensitiveContentDetected")
+            // `Input…SensitiveContentDetected` refuses the prompt or a reference. The `Output…` codes
+            // are the filter's verdict on something the model already made.
+            (code.contains("SensitiveContentDetected") && !code.starts_with("Output"))
                 || starts(&["InvalidParameter", "MissingParameter", "InvalidArgumentError", "InvalidImageURL", "InvalidPayload", "InvalidEndpoint."])
         }
         401 => matches!(code, "AuthenticationError" | "InvalidAccountStatus" | "MissingHeader"),
@@ -51,5 +53,26 @@ pub(crate) fn refused_create(r: &HttpResponse) -> bool {
                 || matches!(code, "QuotaExceeded" | "SetLimitExceeded" | "ServerOverloaded" | "RequestBurstTooFast" | "InflightBatchsizeExceeded")
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_blocked_input_was_refused_before_the_model_ran() {
+        for (code, refused) in [
+            ("InputTextSensitiveContentDetected", true),
+            ("InputImageSensitiveContentDetected.PrivacyInformation", true),
+            ("SensitiveContentDetected", true),
+            ("OutputImageSensitiveContentDetected", false),
+            ("OutputVideoSensitiveContentDetected.PolicyViolation", false),
+            ("OutputTextSensitiveContentDetected", false),
+        ] {
+            let body = serde_json::json!({"error": {"code": code, "message": "blocked"}}).to_string().into_bytes();
+            assert_eq!(refused_create(&HttpResponse { status: 400, headers: vec![], body }), refused, "{code}");
+            assert_eq!(kind(code, 400), ErrorKind::BlockedContent, "{code}");
+        }
     }
 }

@@ -1,13 +1,14 @@
 # Model selection
 
 The production `generation.image` card opens a provider-grouped model picker. Search matches
-catalog IDs, labels and providers. Disabled options remain visible, with a reason and the
-model's mode/input-role details. Quality and typical latency are catalog hints. Free, usage-based
+catalog IDs, labels and providers. **Selectable only**, on by default, hides options that can't be
+chosen and says how many; turned off, they are listed disabled, with a reason and the model's
+mode/input-role details. Quality and typical latency are catalog hints. Free, usage-based
 and per-call/unit rates remain distinct; these are model rates, not a computed run quote.
 Choosing or applying a model never launches a provider or grants paid-run consent.
 
 The controller retains an immutable generation/catalog snapshot. It builds compatibility once
-when opened or explicitly refreshed, reuses query results, and virtualizes rows. Closed pickers
+when opened or explicitly refreshed, reuses query results, and lays out only the rows in view. Closed pickers
 do not scan the catalog. Compatibility uses the kind's actual connected roles and collections:
 several ordered text wires may form one provider prompt. It does not silently delete references
 to make a model fit. Required wired roles must fit; missing executable parameter settings remain

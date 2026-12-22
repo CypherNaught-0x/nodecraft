@@ -203,6 +203,7 @@ fn a_documented_refusal_of_the_create_proves_no_task_but_other_failures_may_have
         let (error, refused) = create(status(at, json!({"code": code, "message": "no"})));
         assert_eq!(error.kind, kind, "code {code}");
         assert!(refused, "code {code}: Tripo created no task");
+        assert!(!error.message.contains("billed"), "code {code}: {}", error.message);
     }
     // A 5xx, a lost reply, an unparsed body, a code at another status, or one the table doesn't
     // say creates no task may each hide a billed task.
@@ -218,8 +219,9 @@ fn a_documented_refusal_of_the_create_proves_no_task_but_other_failures_may_have
     .into_iter()
     .enumerate()
     {
-        let (_, refused) = create(reply);
+        let (error, refused) = create(reply);
         assert!(!refused, "case {n}: the task may exist");
+        assert!(error.message.contains("billed") || error.kind == ErrorKind::Malformed, "case {n}: {}", error.message);
     }
     // A refusal too large to read is unread.
     let small = Tripo::with_limits(

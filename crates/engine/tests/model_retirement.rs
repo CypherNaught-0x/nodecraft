@@ -9,7 +9,7 @@ use nodecraft_engine::{
     generation_catalog::GenerationCatalog,
     jobs::JobBudget,
     provider_routing::ProviderRouting,
-    run_host::RunHost,
+    run_host::{RunHost, RunNotice},
 };
 use nodecraft_exec::{
     driver::{Runtime, TaskFuture},
@@ -73,7 +73,7 @@ impl Runtime for Idle {
 }
 
 /// A project saved with the old speech model, opened on `day`.
-fn session(day: &str) -> (Session, Arc<Counting>) {
+fn session(day: &str) -> (Session, Arc<Counting>, RunHost) {
     let snapshot = GenerationCatalog::builtin().unwrap();
     let kinds = snapshot.registry().unwrap();
     let params = [
@@ -95,6 +95,7 @@ fn session(day: &str) -> (Session, Arc<Counting>) {
     let host = RunHost::new(Arc::new(Idle), budget).with_retry(RetryPolicy { max_attempts: 3, base_delay_ms: 1, max_delay_ms: 2 });
     let mut services = Services::default();
     host.register(&mut services).unwrap();
+    host.register_estimates(&mut services).unwrap();
     let transport = Arc::new(Counting::default());
     let mut routing = ProviderRouting::new();
     let adapter = OpenAiAudio::new(Secret::new("fixture-not-real").unwrap(), transport.clone()).with_sockets(transport.clone());
@@ -104,7 +105,7 @@ fn session(day: &str) -> (Session, Arc<Counting>) {
     session.set_provider_routing(routing).unwrap();
     host.install(&mut session);
     show(&mut session, day);
-    (session, transport)
+    (session, transport, host)
 }
 fn show(session: &mut Session, day: &str) {
     session.swap_resource(Some(Calendar::fixed(day.parse().unwrap())));
@@ -115,7 +116,7 @@ fn request() -> serde_json::Value {
 
 #[test]
 fn a_model_runs_until_its_last_day_and_is_refused_after_it_before_anything_is_sent() {
-    let (mut session, sent) = session("2027-01-05");
+    let (mut session, sent, mut host) = session("2027-01-05");
     let quote = session.dispatch("run.quote", &request()).unwrap();
     assert_eq!(quote["allowed"], true, "{quote}");
     let before = session.retiring(OLD).unwrap();
@@ -127,9 +128,13 @@ fn a_model_runs_until_its_last_day_and_is_refused_after_it_before_anything_is_se
     show(&mut session, "2027-01-07");
     let mut start = request();
     start["accept"] = json!({"token": quote["token"], "amounts": {}, "partial": true, "unpriced_jobs": 1});
-    for (command, request) in [("run.start", &start), ("run.quote", &request()), ("run.estimate", &request())] {
+    for (command, request) in [("run.start", &start), ("run.quote", &request())] {
         assert_eq!(session.dispatch(command, request).unwrap_err().message, OVER, "{command}");
     }
+    // An estimate is answered by the host, so its refusal comes as the notice.
+    let asked = session.dispatch("run.estimate", &request()).unwrap()["request"].as_u64().unwrap();
+    let notices = host.pump(&mut session);
+    assert!(notices.contains(&RunNotice::NotEstimated { request: asked, reason: OVER.into() }), "{notices:?}");
     assert_eq!(sent.0.load(Ordering::SeqCst), 0, "nothing reached the provider");
     assert!(session.retiring(OLD).unwrap().over);
     assert_eq!(session.retiring(NEW), None);
@@ -141,7 +146,7 @@ fn a_model_runs_until_its_last_day_and_is_refused_after_it_before_anything_is_se
 
 #[test]
 fn a_saved_card_moves_to_the_replacement_with_its_settings() {
-    let (mut session, _) = session("2027-01-07");
+    let (mut session, ..) = session("2027-01-07");
     let node = |session: &Session| session.document().canvases().get(&C).unwrap().nodes().get(&CARD).unwrap().clone();
     assert_eq!(node(&session).params.get("model"), Some(&Value::Text(OLD.into())), "the project opens with what it was saved with");
     let to = session.retiring(OLD).unwrap().replacement.unwrap();
@@ -165,7 +170,7 @@ fn a_saved_card_moves_to_the_replacement_with_its_settings() {
 
 #[test]
 fn a_voice_the_replacement_lacks_is_dropped_and_said_so() {
-    let (mut session, _) = session("2027-01-07");
+    let (mut session, ..) = session("2027-01-07");
     session.dispatch("node.param_set", &json!({"canvas": C, "id": CARD, "name": "voice", "value": {"type": "text", "value": "nova"}})).unwrap();
     let preview = session.dispatch("node.model_preview", &json!({"canvas": C, "nodes": [CARD], "model": NEW})).unwrap();
     assert_eq!(preview["targets"][0]["dropped"], json!([{"param": "voice", "reason": "invalid_in_target"}]), "{preview}");
