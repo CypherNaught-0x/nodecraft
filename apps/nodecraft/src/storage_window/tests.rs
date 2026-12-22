@@ -7,7 +7,7 @@ use std::{
 #[test]
 fn storage968_owner_channel_focuses_and_refuses_document_commands() {
     let dir = tempfile::tempdir().unwrap();
-    let setup = nodecraft_ui_egui::app::storage::StorageSetup { recovery: dir.path().join("journal"), open: None };
+    let setup = nodecraft_ui_egui::app::storage::StorageSetup { recovery: dir.path().join("journal"), locks: None, open: None };
     // Exercise the same native constructor as the desktop, including real journal ownership.
     let ctx = egui::Context::default();
     let store = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Memory).0;
@@ -51,7 +51,7 @@ fn storage968_owner_channel_focuses_and_refuses_document_commands() {
 fn storage968_missing_owner_request_fails_without_freezing_or_changing_the_document() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
-    let setup = nodecraft_ui_egui::app::storage::StorageSetup { recovery: dir.path().join("journal"), open: None };
+    let setup = nodecraft_ui_egui::app::storage::StorageSetup { recovery: dir.path().join("journal"), locks: None, open: None };
     let make_store = || nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Memory).0;
     let owner = NodeCraftApp::with_settings_and_storage(&ctx, make_store(), Some(setup.clone())).unwrap();
     let mut guest = NodeCraftApp::with_settings_and_storage(&ctx, make_store(), Some(setup.clone())).unwrap();

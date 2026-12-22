@@ -181,6 +181,29 @@ fn physical_damage_returns_exact_validated_prefix_and_does_not_replay_later_fram
         assert_eq!(recovered.damage.unwrap(), nodecraft_format::journal::RecoveryDamage { offset: prefix.len() as u64, reason });
     }
 }
+/// An append writes its body before the hash over it, so a crash can leave a frame with a zero
+/// hash, whole or cut off anywhere. It is torn, and the edits before it stand.
+#[test]
+fn a_frame_cut_off_before_its_hash_is_a_torn_tail() {
+    let (mut bytes, identity) = checkpoint();
+    bytes.extend(frame(identity, 1, title("Kept"), &[]));
+    let start = bytes.len();
+    let mut last = frame(identity, 2, title("Cut off"), &[]);
+    last[8..40].fill(0);
+    for (written, reason) in [
+        (20, RecoveryDamageReason::IncompleteHeader),
+        (40, RecoveryDamageReason::IncompletePayload),
+        (last.len() - 1, RecoveryDamageReason::IncompletePayload),
+        (last.len(), RecoveryDamageReason::ChecksumMismatch),
+    ] {
+        let mut torn = bytes.clone();
+        torn.extend_from_slice(&last[..written]);
+        let recovered = recover(&torn).unwrap();
+        assert_eq!((recovered.applied, recovered.snapshot.project.title()), (1, "Kept"));
+        let damage = recovered.damage.unwrap();
+        assert_eq!((damage.offset, damage.reason), (start as u64, reason), "{written} bytes written");
+    }
+}
 #[test]
 fn valid_outer_semantics_are_hard_errors_but_bad_outer_wins_over_bad_inner() {
     let (checkpoint, id) = checkpoint();

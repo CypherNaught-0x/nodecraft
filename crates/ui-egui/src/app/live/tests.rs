@@ -642,7 +642,7 @@ impl nodecraft_engine::save_runner::SaveRunner for Gate367 {
 #[test]
 fn a_live_result_waits_for_a_background_save_and_frames_go_on() {
     let dir = tempfile::tempdir().unwrap();
-    let setup = crate::app::storage::StorageSetup { recovery: dir.path().join("session.journal"), open: None };
+    let setup = crate::app::storage::StorageSetup { recovery: dir.path().join("session.journal"), locks: None, open: None };
     let (session, canvas, _, _) = NodeCraftApp::storage_session(setup).unwrap();
     let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
     let source = *app.session.document().canvases().get(&canvas).unwrap().nodes().keys().next().unwrap();

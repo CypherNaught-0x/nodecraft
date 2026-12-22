@@ -399,6 +399,7 @@ mod metrics;
 mod models;
 mod navigation;
 mod notices;
+mod project_storage;
 use notices::NoticeKind;
 mod option_fetch;
 mod order;
@@ -423,6 +424,8 @@ mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 mod recovery;
 mod result_save967;
+#[cfg(not(target_arch = "wasm32"))]
+mod reveal;
 mod reverse_wiring;
 mod runs;
 mod search;
@@ -462,6 +465,9 @@ pub(crate) use export::card_unavailable as card_export_unavailable;
 pub(crate) use web_files::pick_package;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod web_journal;
+/// Local dates for questions that compare two versions of the person's work.
+#[cfg(not(target_arch = "wasm32"))]
+mod when;
 
 pub struct NodeCraftApp {
     pub theme: ThemeKind,
@@ -555,9 +561,9 @@ pub struct NodeCraftApp {
     /// This session's recovery journal, beside which the open project file is recorded.
     #[cfg(not(target_arch = "wasm32"))]
     recovery_journal: Option<std::path::PathBuf>,
-    /// The project file last recorded there (`None` until the first record).
+    /// What was last recorded there about the open project file.
     #[cfg(not(target_arch = "wasm32"))]
-    recorded_location: Option<Option<std::path::PathBuf>>,
+    recorded_origin: recovery::origin::Recording,
     /// The window title last sent, so it is only sent when it changes.
     title: String,
     /// Image previews on cards (#386).
@@ -638,6 +644,7 @@ pub struct NodeCraftApp {
     pub guidance: bool,
     /// The Budgets panel, and the caps runs are checked against (from settings, #201).
     pub budgets: crate::budgets::BudgetsPanel,
+    project_storage: project_storage::ProjectStoragePanel,
     /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
     pub automation: automation::AutomationPanel,
     budget_caps: nodecraft_engine::settings::BudgetSettings,
@@ -793,7 +800,7 @@ impl NodeCraftApp {
                 None
             }
         };
-        let sharing = Self::register_sharing(&mut services, Box::new(sharing::open_window));
+        let sharing = Self::register_sharing(&mut services, Box::new(sharing::open_window), std::sync::Arc::new(nodecraft_engine::secrets::KeyringStore));
         // Preserve the existing plugin/trust location. All package I/O, including opening
         // its index, runs on the worker; requests expose retained results through commands.
         let mut plugin_problem = None;
@@ -1009,7 +1016,7 @@ impl NodeCraftApp {
             .ok();
         let recovery = web_journal::WebRecovery::new(Box::<web_journal::IndexedDb>::default(), web_journal::fresh_slot());
         // Live sharing through a relay over the page's WebSocket (#699).
-        let sharing = Self::register_sharing(&mut services, Box::new(sharing::open_window));
+        let sharing = Self::register_sharing(&mut services, Box::new(sharing::open_window), std::sync::Arc::clone(&store) as std::sync::Arc<dyn SecretStore>);
         let mut app = Self::with_web_files(services, web_files::WebFiles::browser(), Some(recovery))?;
         app.sharing = sharing;
         app.plugin_panel.picked_files = picked;
@@ -1304,7 +1311,7 @@ impl NodeCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             recovery_journal: None,
             #[cfg(not(target_arch = "wasm32"))]
-            recorded_location: None,
+            recorded_origin: Default::default(),
             title: String::new(),
             previews: crate::preview::Previews::default(),
             videos: crate::video::Videos::default(),
@@ -1352,6 +1359,7 @@ impl NodeCraftApp {
             key_accounts: nodecraft_engine::settings::KeySettings::default(),
             guidance: false,
             budgets: crate::budgets::BudgetsPanel::default(),
+            project_storage: Default::default(),
             automation: automation::AutomationPanel::default(),
             budget_caps: nodecraft_engine::settings::BudgetSettings::default(),
             browser_providers: None,
@@ -1453,7 +1461,7 @@ impl NodeCraftApp {
             self.poll_save(ui.ctx());
             let t = *self.theme.tokens();
             self.recovery_dialog(ui.ctx(), &t);
-            self.track_recovery();
+            self.track_recovery(ui.ctx());
             // Not while the startup question is open: its answer may replace the document.
             if !self.recovery_deciding() {
                 self.live_recompute(ui.ctx());
@@ -2916,6 +2924,11 @@ impl NodeCraftApp {
                     }
                     Err(error) => self.notice = self.notices.error(error.message),
                 },
+                // A panel shows the numbers; the command itself is for other callers.
+                palette::Outcome::Chosen(palette::Target::Command("project.storage")) => {
+                    self.project_storage.open();
+                    palette::remember(ui.ctx(), &palette::Target::Command("project.storage"));
+                }
                 palette::Outcome::Chosen(palette::Target::Command(id)) => {
                     // A file command runs once its file is picked; choosing it opens the picker.
                     let ran = if matches!(id, "file.open" | "file.save" | "file.save_as") {
@@ -2958,6 +2971,7 @@ impl NodeCraftApp {
         self.comfy_server_panel(ui.ctx(), t);
         self.comfy_mapping_window(ui.ctx(), t);
         self.budgets_panel(ui.ctx(), t);
+        self.project_storage_panel(ui.ctx(), t);
         self.automation_panel(ui.ctx(), t);
         self.queue_panel(ui.ctx(), t);
         self.batch_review_window(ui.ctx(), t);

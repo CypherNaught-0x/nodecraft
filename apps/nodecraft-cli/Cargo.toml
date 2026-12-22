@@ -51,6 +51,10 @@ native-tls = "0.2.18"
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 rustls = { version = "0.23.46", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
 
+# The tests run the relay's rustls half on every platform. ring needs nothing more to build there.
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+
 [dev-dependencies]
 nodecraft-catalog = { workspace = true }
 nodecraft-provider-testkit = { workspace = true }

@@ -319,7 +319,7 @@ impl SharedJournal {
             .compare_exchange(PENDING, IN_FLIGHT, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| io_error("checkpoint publication plan is already used, failed or in flight"))?;
         let mut claim = PublicationClaim { publication, rollback: FAILED };
-        match workspace.publish_file(&stage, &self.recovery, publication.bytes, true, &publication.generation.file, write) {
+        match workspace.publish_file(&stage, &self.recovery, publication.bytes, true, &publication.generation.file, &mut |_| Ok(()), write) {
             Ok(()) => {
                 // Every field and handle already exists. Poison cannot turn an actual
                 // rename into an error; later fallible operations still refuse poison.
@@ -352,9 +352,9 @@ impl SharedJournal {
         self.append_with(bytes.len() as u64, None, |file| file.write_all(bytes).map_err(|_| io_error("cannot append legacy recovery frame")))
     }
     pub(super) fn append_plan(&self, plan: &crate::FramePlan, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<(), Error> {
-        self.append_with(plan.byte_len(), Some(plan), |file| plan.write_to(file, cancel, metrics))
+        self.append_with(plan.byte_len(), Some(plan), |file| plan.append_to(file, cancel, metrics))
     }
-    fn append_with(&self, bytes: u64, plan: Option<&crate::FramePlan>, write: impl FnOnce(&mut dyn Write) -> Result<(), Error>) -> Result<(), Error> {
+    fn append_with(&self, bytes: u64, plan: Option<&crate::FramePlan>, write: impl FnOnce(&mut AppendWriter<'_>) -> Result<(), Error>) -> Result<(), Error> {
         let _operation = self.operation()?;
         self.check_association()?;
         let (current, sequence, before, next_recorded) = {
@@ -388,10 +388,12 @@ impl SharedJournal {
         let end = before.checked_add(bytes).ok_or_else(|| invalid("recovery extent overflow"))?;
         current.grow(end)?; // High water remains charged even after a partial/failed write.
         let written = current.file.with_file(|file| {
-            file.seek(SeekFrom::End(0)).map_err(|_| io_error("cannot seek recovery append boundary"))?;
-            let mut bounded = AppendWriter { file, left: bytes };
+            if file.seek(SeekFrom::End(0)).map_err(|_| io_error("cannot seek recovery append boundary"))? != before {
+                return Err(io_error("recovery extent changed; preserve evidence and checkpoint"));
+            }
+            let mut bounded = AppendWriter { file, start: before, at: before, end, high: before };
             write(&mut bounded)?;
-            if bounded.left != 0 {
+            if bounded.high != end {
                 return Err(io_error("recovery frame did not fill its admitted extent"));
             }
             Ok(())
@@ -529,21 +531,40 @@ impl SharedJournal {
         Ok(())
     }
 }
+/// The admitted extent of one frame: nothing before `start` or past `end` can be written.
 struct AppendWriter<'a> {
     file: &'a mut File,
-    left: u64,
+    start: u64,
+    at: u64,
+    end: u64,
+    /// The furthest byte written.
+    high: u64,
 }
 impl Write for AppendWriter<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() as u64 > self.left {
+        if bytes.len() as u64 > self.end.saturating_sub(self.at) {
             return Err(std::io::Error::other("recovery output exceeds its admitted extent"));
         }
         let n = self.file.write(bytes)?;
-        self.left = self.left.checked_sub(n as u64).ok_or_else(|| std::io::Error::other("recovery extent overflow"))?;
+        self.at = self.at.checked_add(n as u64).ok_or_else(|| std::io::Error::other("recovery extent overflow"))?;
+        self.high = self.high.max(self.at);
         Ok(n)
     }
     fn flush(&mut self) -> std::io::Result<()> {
         self.file.flush()
+    }
+}
+impl Seek for AppendWriter<'_> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::Current(by) => self.at.checked_add_signed(by),
+            SeekFrom::End(by) => self.end.checked_add_signed(by),
+        }
+        .filter(|at| (self.start..=self.high).contains(at))
+        .ok_or_else(|| std::io::Error::other("recovery output left its admitted extent"))?;
+        self.at = self.file.seek(SeekFrom::Start(at))?;
+        Ok(self.at)
     }
 }
 

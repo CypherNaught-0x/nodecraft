@@ -4,6 +4,7 @@
 //! without a file is saved with an explicit `file.save_as` location.
 use super::NodeCraftApp;
 use nodecraft_engine::Session;
+pub use nodecraft_format::project_locks::AppDataSweep;
 use nodecraft_format::{AssetStore, NativeStorage, Snapshot};
 use nodecraft_types::{Error, ErrorKind};
 use serde_json::json;
@@ -38,7 +39,24 @@ pub struct StorageSetup {
     /// The recovery journal file (in the settings folder); its `.lock` sibling keeps a second
     /// window from writing the same journal.
     pub recovery: PathBuf,
+    /// The folder of project locks shared with this person's other windows; `None` keeps them
+    /// beside the journal, where only windows with the same settings folder look.
+    pub locks: Option<PathBuf>,
     pub open: Option<PathBuf>,
+}
+impl StorageSetup {
+    pub fn lock_folder(&self) -> PathBuf {
+        self.locks.clone().unwrap_or_else(|| nodecraft_format::project_locks::beside(&self.recovery))
+    }
+    /// Starts removing unused lock files, and cut-off writes in the folder `settings`, in the
+    /// background. The host stops it when it quits.
+    pub fn sweep(&self, settings: Option<PathBuf>) -> Result<AppDataSweep, Error> {
+        AppDataSweep::start(self.lock_folder(), settings)
+    }
+    /// The storage over [`Self::recovery`], which takes the journal's lock.
+    fn storage(&self) -> Result<NativeStorage, Error> {
+        NativeStorage::with_locks(self.recovery.clone(), self.lock_folder())
+    }
 }
 
 /// How [`NodeCraftApp::start_storage`] began.
@@ -203,7 +221,7 @@ impl NodeCraftApp {
             std::fs::create_dir_all(folder).map_err(|_| Error::new(ErrorKind::Unsupported, "the recovery folder can't be created"))?;
         }
         // The lock comes first: once held, no other window is using this journal.
-        let storage = NativeStorage::new(setup.recovery.clone())?;
+        let storage = setup.storage()?;
         if super::keep_aside::nothing_to_keep(&setup.recovery) {
             let snapshot = Snapshot { project: document, assets: AssetStore::default(), epoch: 0 };
             let mut session = Session::with_sendable_storage(snapshot, Box::new(storage))?;
@@ -236,7 +254,7 @@ impl NodeCraftApp {
             std::fs::create_dir_all(folder).map_err(|_| Error::new(ErrorKind::Unsupported, "the recovery folder can't be created"))?;
         }
         // The lock comes first: once held, no other window is using this journal.
-        let storage = NativeStorage::new(setup.recovery.clone())?;
+        let storage = setup.storage()?;
         // A journal left by a session that didn't close cleanly holds unsaved work. Starting a
         // session checkpoints over it, so keep a copy first (recovery offers it, #408).
         let progress = super::keep_aside::Progress::default();
@@ -264,6 +282,9 @@ impl NodeCraftApp {
     pub(super) fn close_storage(&mut self) {
         // A keep-aside still running is stopped first (#1053); the journal stays as it was.
         self.stop_keep_aside();
+        // Nothing else reaches the session any more: closing its journal is this window's to do,
+        // and the copy a question was about stays to be offered next time.
+        self.session.hold_for_recovery(false);
         // Quitting waits for a save still writing; until it publishes, the project is unsaved.
         // An open or a recovery is cancelled instead (#367): waiting would hold the closing
         // window for the whole read with no way to stop it, the open project stays as it was,
@@ -298,7 +319,8 @@ impl NodeCraftApp {
             }
         }
         let status = self.session.file_status();
-        let untouched = status.location.is_none() && !self.session.can_undo() && !self.session.can_redo();
+        // Shared work that arrived from others leaves no undo step, and is work all the same.
+        let untouched = status.location.is_none() && self.session.untouched();
         if status.available
             && (!status.dirty || untouched)
             && let Err(error) = self.session.close_recovery(untouched)
@@ -307,7 +329,8 @@ impl NodeCraftApp {
         }
     }
 
-    /// The window title: the project's file name (or "Untitled"), a dot while unsaved.
+    /// The window title: the project's file name (or "Untitled"), a dot while unsaved,
+    /// and how full the project's storage is once that is nearly full.
     pub(super) fn window_title(&self) -> String {
         let status = self.session.file_status();
         let name = match &status.location {
@@ -321,7 +344,8 @@ impl NodeCraftApp {
             Some(nodecraft_engine::file_cmds::FileOperationKind::Recover) => " (recovering…)",
             None => "",
         };
-        format!("{name}{dirty}{busy} — NodeCraft")
+        let full = self.storage_nearly_full().map(|percent| format!(" (storage {percent}% full)")).unwrap_or_default();
+        format!("{name}{dirty}{busy}{full} — NodeCraft")
     }
 
     /// Picks up a background save's outcome (#461): a failure becomes the notice, and while
