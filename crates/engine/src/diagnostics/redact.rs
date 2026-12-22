@@ -264,7 +264,8 @@ fn after_name<'a>(text: &'a str, name: &str) -> Option<&'a str> {
         return None;
     }
     let mut rest = text.chars();
-    name.chars().all(|want| rest.next().is_some_and(|c| c == want || c.to_lowercase().eq(want.to_lowercase()))).then(|| rest.as_str())
+    let found = name.chars().all(|want| rest.next().is_some_and(|c| c == want || c.to_lowercase().eq(want.to_lowercase())));
+    found.then_some(rest.as_str())
 }
 
 /// Whether `rest`, what follows NodeCraft's folder in a path, names something of [`APP_FILES`], or
