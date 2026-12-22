@@ -400,11 +400,8 @@ fn downloads_respect_redirect_rules_and_caps() {
         assert_eq!(error.kind, kind, "{code}");
         assert!(!error.is_transient(), "{code}: {error:?}");
     }
-    // Too many files, an oversized file, text pages and latents-only jobs fail clearly.
-    let many: Vec<Value> = (0..3).map(|_| json!({"name": "a.png", "type": "image", "id": OUT})).collect();
-    let limited = |http| provider(http).with_limits(Limits { output_files: 2, output_bytes: 64, ..Limits::HARD }).unwrap();
-    let http = Transport::new(vec![job_reply("succeeded", json!({"outputs": many}))]);
-    assert_eq!(block_on(limited(http).poll(&handle())).unwrap_err().kind, ErrorKind::UnsupportedInput);
+    // An oversized file, text pages and latents-only jobs fail clearly.
+    let limited = |http| provider(http).with_limits(Limits { output_bytes: 64, ..Limits::HARD }).unwrap();
     let http = Transport::new(vec![job_reply("succeeded", one(OUT)), file(&[0u8; 65])]);
     assert_eq!(block_on(limited(http).poll(&handle())).unwrap_err().kind, ErrorKind::TooLarge);
     // A file Comfy says is too large isn't downloaded at all.
@@ -443,6 +440,22 @@ fn a_file_too_large_to_fetch_does_not_cost_the_paid_files_that_fit() {
     let notice = done.notice.unwrap();
     assert!(notice.starts_with("2 files were too large to fetch: announced.mp4, sneaky.mp4."), "{notice}");
     assert!(notice.ends_with("They are still in your Comfy Cloud account"), "{notice}");
+}
+
+/// The job is billed however many files it saves.
+#[test]
+fn more_files_than_are_fetched_do_not_cost_the_paid_ones_before_them() {
+    let image = |name: &str| json!({"name": name, "type": "image", "id": OUT});
+    let latent = json!({"name": "l.latent", "type": "latent", "id": OUT});
+    let outputs = json!({"outputs": [latent, image("a.png"), image("b.png"), image("c.png"), image("d.png")]});
+    let http = Transport::new(vec![job_reply("succeeded", outputs), file(&png()), file(&png())]);
+    let limited = provider(http.clone()).with_limits(Limits { output_files: 2, ..Limits::HARD }).unwrap();
+    let JobProgress::Done(done) = block_on(limited.poll(&handle())).unwrap() else { panic!("not done") };
+    assert_eq!((done.outputs.len(), http.requests().len()), (2, 3), "the rest aren't asked for");
+    assert_eq!(
+        done.notice.unwrap(),
+        "2 files were too many to fetch: c.png, d.png. One run fetches at most 2 files. They are still in your Comfy Cloud account"
+    );
 }
 
 #[test]

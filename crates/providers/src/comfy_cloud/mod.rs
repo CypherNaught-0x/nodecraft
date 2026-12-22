@@ -221,16 +221,15 @@ impl ComfyCloud {
     }
 
     /// Downloads a finished job's files within the caps. Files NodeCraft can't show (latents) are
-    /// skipped, and one that doesn't fit is left at Comfy Cloud, which the result's notice says: the
-    /// job was paid for, so what fits is kept. A job with nothing usable fails.
+    /// skipped, and what is too large or past the number of files is left at Comfy Cloud, which the
+    /// result's notice says: the job was paid for, so what fits is kept. A job with nothing usable
+    /// fails.
     async fn download(&self, outputs: &[response::JobOutput]) -> Result<Completed, ProviderError> {
-        if outputs.len() > self.limits.output_files {
-            return Err(invalid(format!("the job saved {} files; at most {} are fetched", outputs.len(), self.limits.output_files)));
-        }
         let mut results = Vec::new();
         let mut skipped = Vec::new();
-        let mut left = LeftBehind::new(self.limits.output_bytes.min(self.limits.total_output_bytes), "your Comfy Cloud account");
+        let mut left = LeftBehind::new(self.limits.output_bytes.min(self.limits.total_output_bytes), self.limits.output_files, "your Comfy Cloud account");
         let mut total = 0usize;
+        let mut fetched = 0usize;
         for output in outputs {
             if output.kind == "latent" {
                 skipped.push(output.name.clone());
@@ -241,6 +240,11 @@ impl ComfyCloud {
                 left.add(&output.name);
                 continue;
             }
+            if fetched >= self.limits.output_files {
+                left.add_extra(&output.name);
+                continue;
+            }
+            fetched = fetched.saturating_add(1);
             let bytes = match self.content(&output.id, cap).await {
                 Err(error) if error.kind == ErrorKind::TooLarge => {
                     left.add(&output.name);

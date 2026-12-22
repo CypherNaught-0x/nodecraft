@@ -51,7 +51,7 @@ use crate::{ErrorKind, ProviderError};
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 /// Cap on all output files of one prompt together.
 pub const DEFAULT_MAX_TOTAL_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
-/// Cap on output files of one prompt.
+/// Most output files of one prompt that are fetched; the rest stay on the server.
 pub const MAX_OUTPUT_FILES: usize = 512;
 /// How long a fetched `/object_info` is reused before fetching it again.
 const CATALOG_TTL_MS: u64 = 5 * 60 * 1000;
@@ -364,19 +364,18 @@ impl ComfyProvider {
     }
 
     /// Downloads a finished prompt's output files with the server's auth, within the caps. A file
-    /// that doesn't fit is left on the server, and the result's notice says so.
+    /// that is too large, or past [`MAX_OUTPUT_FILES`], is left on the server, and the result's
+    /// notice says so.
     async fn download(&self, files: &[FileRef]) -> Result<Completed, ProviderError> {
-        if files.len() > MAX_OUTPUT_FILES {
-            return Err(ProviderError::new(
-                ErrorKind::UnsupportedInput,
-                format!("the prompt saved {} files; at most {MAX_OUTPUT_FILES} are fetched", files.len()),
-            ));
-        }
         let mut outputs = Vec::new();
         let mut skipped = Vec::new();
-        let mut left = LeftBehind::new(self.max_output_bytes.min(self.max_total_output_bytes), "the ComfyUI server's output folder");
+        let mut left = LeftBehind::new(self.max_output_bytes.min(self.max_total_output_bytes), MAX_OUTPUT_FILES, "the ComfyUI server's output folder");
         let mut total = 0usize;
-        for file in files {
+        for (index, file) in files.iter().enumerate() {
+            if index >= MAX_OUTPUT_FILES {
+                left.add_extra(&file.filename);
+                continue;
+            }
             let remaining = self.max_total_output_bytes.saturating_sub(total);
             let cap = self.max_output_bytes.min(remaining);
             let response = match self.send(self.server.view(file).map_err(comfy_error)?, cap, Some(DOWNLOAD_TIMEOUT_MS)).await {
@@ -1298,9 +1297,6 @@ mod tests {
         *server.view.lock().unwrap() = b"<html>Please sign in</html>".to_vec();
         let png = [FileRef { filename: "x.png".into(), subfolder: String::new(), kind: "output".into() }];
         assert_eq!(block_on(p.download(&png)).unwrap_err().kind, ErrorKind::Malformed);
-        let many: Vec<FileRef> =
-            (0..=MAX_OUTPUT_FILES).map(|i| FileRef { filename: format!("{i}.png"), subfolder: String::new(), kind: "output".into() }).collect();
-        assert!(block_on(p.download(&many)).is_err());
         let seen = server.seen.lock().unwrap();
         let view = seen.iter().find(|r| r.url.contains("/view")).unwrap();
         assert_eq!((view.max_response_bytes, view.timeout_ms), (20, DOWNLOAD_TIMEOUT_MS), "capped by the remaining total");
@@ -1385,6 +1381,24 @@ mod tests {
         assert!(!error.is_transient() && error.message.contains("a.png") && error.message.contains("still in the ComfyUI server's output folder"), "{error}");
         let Ok(JobProgress::Done(done)) = poll(vec![("a.png", PNG_BYTES.to_vec())], 1000) else { panic!("not done") };
         assert_eq!(done.notice, None);
+    }
+
+    #[test]
+    fn more_files_than_are_fetched_do_not_cost_the_first_ones() {
+        let server = FakeServer::new();
+        let p = provider(server.clone());
+        *server.view.lock().unwrap() = PNG_BYTES.to_vec();
+        let many: Vec<FileRef> =
+            (0..MAX_OUTPUT_FILES + 2).map(|i| FileRef { filename: format!("f{i}.png"), subfolder: String::new(), kind: "output".into() }).collect();
+        let done = block_on(p.download(&many)).unwrap();
+        assert_eq!(done.outputs.len(), MAX_OUTPUT_FILES);
+        let views = server.seen.lock().unwrap().iter().filter(|r| r.url.contains("/view")).count();
+        assert_eq!(views, MAX_OUTPUT_FILES, "the rest aren't asked for");
+        assert_eq!(
+            done.notice.unwrap(),
+            "2 files were too many to fetch: f512.png, f513.png. One run fetches at most 512 files. They are still in the ComfyUI server's output folder"
+        );
+        assert_eq!(block_on(p.download(&many[..MAX_OUTPUT_FILES])).unwrap().notice, None);
     }
 
     /// The same boundary on the way in: an HDR input is refused before `/upload/image`, exactly as
