@@ -80,11 +80,11 @@ fn a_split_leaves_the_frame_at_once_and_can_be_cancelled() {
     // Its tiles never come, however fast this computer is, so there is time to cancel.
     let (_waiting, never) = std::sync::mpsc::channel();
     h.state_mut().splitting.as_mut().expect("the tiles are cut elsewhere").result = never;
-    h.step();
+    // The panel takes its place, and the menu closes.
+    h.run_steps(3);
     assert_eq!(h.state().session.document(), &before);
     assert!(h.query_by_label("Splitting the image into 4…").is_some());
     if let Some(root) = std::env::var_os("NODECRAFT_SCREENSHOT_DIR") {
-        h.step();
         h.render().unwrap().save(std::path::PathBuf::from(root).join("split-into-grid-working.png")).unwrap();
     }
     h.get_by_label("Cancel split").click();
