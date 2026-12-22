@@ -360,7 +360,7 @@ person's choice. The standalone CLI and the browser build report the check unava
 **Diagnostics:** `app.diagnostics` returns what a bug report needs (rec-6): `text` for people, and the
 same as fields: version, system, graphics card, FFmpeg, the latest warnings and how the session
 before ended (of several, one that crashed). Keys, prompts, links and file paths are left out of the log it reads before anything
-is written. The headless CLI keeps no log, so its report has no warnings. `app.open_log_folder`
+is written. The headless CLI collects no warnings, so its report says that and `warnings` is null. `app.open_log_folder`
 opens the system's file manager, so it is human-only. The in-canvas agent asks before it reads the
 report in Assist mode, since it goes to the model's provider.
 

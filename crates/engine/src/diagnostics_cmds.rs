@@ -62,7 +62,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: schema,
-            params_doc: "{} -> {text, version, system, graphics, ffmpeg, log: {written, problem}, warnings: [{time, severity, source, message, times}], earlier: {closed_normally, last_line, warnings} | null}; what a bug report about NodeCraft needs. `text` is the whole report for people; `warnings` are the latest of this session and `earlier` is how the one before ended, or of several the one that crashed. Keys, prompts, links and file paths are left out. Copies and sends nothing. Read-only.",
+            params_doc: "{} -> {text, version, system, graphics, ffmpeg, log: {written, problem}, warnings: [{time, severity, source, message, times}] | null, earlier: {closed_normally, last_line, warnings} | null}; what a bug report about NodeCraft needs. `text` is the whole report for people; `warnings` are the latest of this session (null outside the desktop app, where none are collected) and `earlier` is how the one before ended, or of several the one that crashed. Keys, prompts, links and file paths are left out. Copies and sends nothing. Read-only.",
             enabled: |c, v| report(c, v).map(|_| ()),
             run: report,
         },
@@ -95,7 +95,7 @@ mod tests {
         let mut session = session();
         let report = session.dispatch(REPORT, &json!({})).unwrap();
         assert!(report["text"].as_str().unwrap().starts_with(&format!("NodeCraft {}", crate::build_info::VERSION)));
-        assert_eq!((report["warnings"].clone(), report["earlier"].clone()), (json!([]), Value::Null));
+        assert_eq!((report["warnings"].clone(), report["earlier"].clone()), (Value::Null, Value::Null));
         assert_eq!(session.enabled(OPEN_FOLDER, &json!({})).unwrap_err().kind, ErrorKind::Unsupported);
         for bad in [json!({"path": "/etc"}), json!(3), json!("x")] {
             for id in [REPORT, OPEN_FOLDER] {

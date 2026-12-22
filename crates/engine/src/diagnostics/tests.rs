@@ -118,6 +118,22 @@ fn a_crash_is_reported_though_another_window_closed_since_it_started() {
 }
 
 #[test]
+fn a_log_nothing_writes_to_doesn_t_claim_there_were_no_warnings() {
+    let log = Diagnostics::default();
+    let report = log.report(None);
+    let text = report["text"].as_str().unwrap();
+    assert!(text.ends_with("\nLog: only the desktop app keeps one\n\nWarnings aren't collected here.\n"), "{text}");
+    assert_eq!((report["warnings"].clone(), report["log"].clone()), (Value::Null, json!({"written": false, "problem": null})));
+    // Once something does, an empty list means that nothing went wrong.
+    log.keep_files(None);
+    let report = log.report(None);
+    assert!(report["text"].as_str().unwrap().contains("No warnings since NodeCraft started."));
+    assert_eq!(report["warnings"], json!([]));
+    log.set_unused();
+    assert_eq!(log.report(None)["warnings"], Value::Null);
+}
+
+#[test]
 fn a_panic_s_file_is_named_without_the_builder_s_folders() {
     for (file, want) in [
         ("crates/engine/src/session.rs", "crates/engine/src/session.rs"),

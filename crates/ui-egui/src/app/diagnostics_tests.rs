@@ -146,7 +146,8 @@ fn the_palette_shows_the_text_too() {
     h.key_press(egui::Key::Enter);
     h.run();
     assert!(h.state().palette.is_none());
-    assert!(h.state().diagnostics.text.as_deref().is_some_and(|text| text.starts_with("NodeCraft ")));
+    let text = h.state().diagnostics.text.as_deref().unwrap();
+    assert!(text.starts_with("NodeCraft ") && text.contains("Warnings aren't collected here."), "no log is behind this window: {text}");
 }
 
 #[test]

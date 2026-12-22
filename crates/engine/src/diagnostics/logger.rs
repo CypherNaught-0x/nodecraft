@@ -20,8 +20,12 @@ pub fn install(settings: Option<&std::path::Path>) -> Diagnostics {
         diagnostics.keep_files(settings);
         Logger(diagnostics)
     });
-    if first && log::set_logger(logger).is_ok() {
-        log::set_max_level(log::LevelFilter::Info);
+    if first {
+        if log::set_logger(logger).is_ok() {
+            log::set_max_level(log::LevelFilter::Info);
+        } else {
+            logger.0.set_unused();
+        }
         note_panics(logger.0.clone());
     }
     logger.0.clone()

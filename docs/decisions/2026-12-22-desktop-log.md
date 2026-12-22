@@ -28,6 +28,8 @@ A warning went to a terminal most people never see, and a crash left nothing beh
   at most once a second.
 - **`app.diagnostics` reads, a person copies.** Nothing is sent. Agents get the same report over MCP. The
   in-canvas agent asks first in Assist mode, since what it reads goes to a model's provider.
+- **No claim without a log.** In the browser and the CLI nothing collects warnings. The report says
+  so there, and `warnings` is null, instead of telling that there were none.
 - **NodeCraft's own folder** stays readable in messages only for the files NodeCraft makes there and names in
   them. `NODECRAFT_CONFIG_DIR` may name a folder that holds a person's projects too.
 - On Windows the report names the system without its version: finding it out needs a new

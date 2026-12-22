@@ -100,6 +100,8 @@ struct State {
     earlier: Option<Earlier>,
     /// Why no file is written, when there is a reason to tell.
     problem: Option<String>,
+    /// Someone passes what goes wrong on to this log. Without that, an empty list says nothing.
+    collecting: bool,
     #[cfg(not(target_arch = "wasm32"))]
     files: Option<files::LogFiles>,
 }
@@ -132,6 +134,7 @@ impl Diagnostics {
         let mut state = self.state();
         state.redactor = redactor;
         state.problem = None;
+        state.collecting = true;
         // An earlier session of this process ends first.
         state.files = None;
         let Some(settings) = settings else { return };
@@ -146,6 +149,12 @@ impl Diagnostics {
             }
             Err(e) => state.problem = Some(trouble(&e)),
         }
+    }
+
+    /// Notes that nothing reaches this log after all: the process has another logger.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn set_unused(&self) {
+        self.state().collecting = false;
     }
 
     /// Notes where this computer's FFmpeg is; `None` when it wasn't found.
@@ -238,7 +247,10 @@ impl Diagnostics {
         let kept = state.files.is_some();
         #[cfg(target_arch = "wasm32")]
         let kept = false;
+        // A warning on the list came from somewhere, whoever passed it on.
+        let collected = state.collecting || !state.recent.is_empty();
         let log = match (&state.problem, kept) {
+            _ if !state.collecting && !kept => "only the desktop app keeps one".to_owned(),
             (Some(problem), true) => format!("may miss lines: {problem}"),
             (Some(problem), false) => format!("not written: {problem}"),
             (None, true) => "written to the logs folder in NodeCraft's settings folder".to_owned(),
@@ -250,7 +262,9 @@ impl Diagnostics {
             "NodeCraft {version}\nSystem: {system}\nGraphics: {}\nFFmpeg: {ffmpeg}\nLog: {log}\n",
             graphics.as_ref().map_or("not known", Redacted::as_str)
         );
-        if warnings.is_empty() {
+        if !collected {
+            text.push_str(NOT_COLLECTED);
+        } else if warnings.is_empty() {
             text.push_str("\nNo warnings since NodeCraft started.\n");
         } else {
             text.push_str("\nWarnings since NodeCraft started (times are UTC):\n");
@@ -281,9 +295,9 @@ impl Diagnostics {
             "graphics": graphics.as_ref().map(Redacted::as_str),
             "ffmpeg": ffmpeg,
             "log": {"written": kept, "problem": state.problem},
-            "warnings": warnings.iter().map(|entry| json!({
+            "warnings": collected.then(|| warnings.iter().map(|entry| json!({
                 "time": stamp(entry.at), "severity": entry.severity.name(), "source": entry.source, "message": entry.message.as_str(), "times": entry.times,
-            })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>()),
             "earlier": state.earlier.as_ref().map(|earlier| json!({
                 "closed_normally": earlier.closed, "last_line": earlier.last_line, "warnings": earlier.lines.iter().map(Redacted::as_str).collect::<Vec<_>>(),
             })),
@@ -294,6 +308,11 @@ impl Diagnostics {
 /// Where the log's own lines come from.
 const SOURCE: &str = "nodecraft";
 const NO_FOLDER: &str = "NodeCraft has no settings folder here";
+/// What a report says in place of warnings where nothing passes them on.
+#[cfg(not(target_arch = "wasm32"))]
+const NOT_COLLECTED: &str = "\nWarnings aren't collected here.\n";
+#[cfg(target_arch = "wasm32")]
+const NOT_COLLECTED: &str = "\nWarnings aren't collected in the browser. Its developer console may show them.\n";
 
 impl State {
     fn record(&mut self, at: u64, severity: Severity, source: &str, message: &str) {

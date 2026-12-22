@@ -206,7 +206,8 @@ kept in memory (`NODECRAFT_CONFIG_DIR` empty) no log is written.
 For a bug report, choose **File › Copy diagnostics…**. It shows NodeCraft's version, your system
 and graphics card, whether FFmpeg was found, the latest warnings, and how the session before ended.
 If several windows ran, it tells about one that crashed rather than one that closed normally. Read
-it, choose **Copy**, and paste it into the report.
+it, choose **Copy**, and paste it into the report. The browser version collects no warnings, and the
+text says so; the browser's developer console may show them.
 
 Keys, tokens, prompts, quoted text, the paths and queries of links, file paths and your account
 name are left out before a line is written. This works by the shape of the text and leaves out too
