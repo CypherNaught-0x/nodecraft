@@ -348,17 +348,12 @@ pub(super) fn download_status(reply: &crate::HttpResponse, l: Limits, cap: usize
         return Err(malformed("Replicate output download exceeds remaining capacity"));
     }
     status(reply, l).map_err(|mut error| {
-        if matches!(reply.status, 401 | 403) {
-            error.kind = ErrorKind::NotFound;
-        }
+        error.kind = ErrorKind::Server;
         error.message = match reply.status {
-            300..=399 => "Replicate output redirect refused",
-            401 | 403 => "Replicate output link is inaccessible or expired",
-            404 | 410 => "Replicate output file is unavailable or expired",
-            408 | 504 => "Replicate output download timed out; the accepted prediction may have been billed",
-            _ => "Replicate output download failed",
-        }
-        .into();
+            300..=399 => "Replicate redirected the output download; the prediction may have been billed".into(),
+            status @ (401 | 403 | 404 | 410) => format!("the Replicate output link didn't work (HTTP {status}); the prediction may have been billed"),
+            status => format!("the Replicate output download failed (HTTP {status}); the prediction may have been billed"),
+        };
         error
     })
 }

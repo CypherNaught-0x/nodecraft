@@ -150,6 +150,43 @@ fn download_errors_are_sanitized_and_polling_is_two_seconds() {
         assert!(!e.to_string().contains("API key"));
         assert!(!e.message.contains("private"));
         assert_eq!(e.retry_after_ms, Some(2000));
+        assert_eq!(e.kind, ErrorKind::Server, "HTTP {status}: always worth another fetch");
+    }
+}
+
+struct Clock(std::sync::atomic::AtomicU64);
+impl crate::Clock for Clock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn sleep(&self, _: u64) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+}
+struct Never;
+impl crate::CancelSignal for Never {
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+    fn cancelled(&self) -> BoxFuture<'_, ()> {
+        Box::pin(futures::future::pending())
+    }
+}
+/// A link that doesn't work yet costs another poll, not the billed prediction.
+#[test]
+fn a_failed_file_fetch_is_tried_again_and_the_paid_result_kept() {
+    for refused in [401, 403, 404, 410] {
+        let links = serde_json::json!(["https://replicate.delivery/a"]);
+        let (p, m) = fixture(vec![
+            prediction(SDXL, "starting", serde_json::Value::Null),
+            prediction(SDXL, "succeeded", links.clone()),
+            HttpResponse { status: refused, headers: vec![], body: vec![] },
+            prediction(SDXL, "succeeded", links),
+            bytes(png(1, 1)),
+        ]);
+        let done = block_on(crate::run_to_completion(&p, &job(SDXL), &Never, &Clock(Default::default()), crate::RunLimits::default(), |_| {})).unwrap();
+        assert_eq!(done.outputs.len(), 1);
+        assert_eq!(m.seen.lock().unwrap().iter().filter(|r| r.method == HttpMethod::Post).count(), 1, "never bought twice");
     }
 }
 

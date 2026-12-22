@@ -155,14 +155,17 @@ fn status(r: &HttpResponse, cap: usize) -> Result<(), ProviderError> {
         return Ok(());
     }
     let kind = crate::ProviderError::from_status(r.status, b"").kind;
-    let mut error = ProviderError::new(kind, "fal request failed; processing or billing may remain uncertain");
-    error.retry_after_ms = r
-        .header("retry-after")
+    let mut error = ProviderError::new(kind, format!("the fal request failed (HTTP {}); it may have been billed", r.status));
+    error.retry_after_ms = retry_after(r);
+    Err(error)
+}
+/// The wait fal asked for, in milliseconds, when it is a plain number of seconds up to an hour.
+fn retry_after(r: &HttpResponse) -> Option<u64> {
+    r.header("retry-after")
         .filter(|value| value.len() <= 16)
         .and_then(|value| value.trim().parse::<u64>().ok())
         .and_then(|seconds| seconds.checked_mul(1000))
-        .filter(|millis| *millis <= 3_600_000);
-    Err(error)
+        .filter(|millis| *millis <= 3_600_000)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Model {
@@ -710,10 +713,16 @@ impl Fal {
             if reply.body.len() > cap {
                 return Err(malformed("fal output exceeds remaining byte capacity"));
             }
-            status(&reply, limits.output_bytes).map_err(|mut error| {
-                error.message = "fal output download failed; the accepted request may have been billed".into();
-                error
-            })?;
+            // Always retryable: the request is billed and its result can be read again with fresh
+            // links, so one failed fetch never gives it up.
+            if !reply.is_success() {
+                response_bounds(&reply, limits.output_bytes)?;
+                let mut error =
+                    ProviderError::new(ErrorKind::Server, format!("the fal result download failed (HTTP {}); the request was billed", reply.status));
+                error.retry_after_ms = retry_after(&reply);
+                return Err(error);
+            }
+            status(&reply, limits.output_bytes)?;
             if reply.body.is_empty() || f.size.is_some_and(|n| usize::try_from(n).ok() != Some(reply.body.len())) {
                 return Err(malformed("fal output size disagrees with body"));
             }

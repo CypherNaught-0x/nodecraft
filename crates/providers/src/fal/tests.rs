@@ -400,6 +400,11 @@ fn shared_task_retains_accepted_handle_on_every_local_failure() {
                 if stage != 2 {
                     replies.push(if stage == 3 { bytes(b"corrupt".to_vec()) } else { HttpResponse { status: 403, headers: vec![], body: b } });
                 }
+                if stage == 4 {
+                    // The result is asked for again, with fresh links, until the job gives up.
+                    let round = replies.split_off(1);
+                    (0..6).for_each(|_| replies.extend(round.iter().cloned()));
+                }
             }
         };
         let t = Transport::new(replies);
@@ -805,4 +810,35 @@ fn a_declared_clip_type_that_isnt_mp4_or_generic_is_refused() {
     let r = Record { model: Model::Audio, requested: 1, width: 0, height: 0, duration_ms: 0 };
     let o = json!({"audio":{"url":"https://v3.fal.media/files/fixture","content_type":"application/octet-stream","file_size":null}});
     assert!(response::outputs(&serde_json::to_vec(&o).unwrap(), r, Limits::HARD, &key()).is_err());
+}
+
+/// The file host answers 404 or 403 for a moment after a job finishes; the billed result is
+/// fetched on the next poll instead of being given up.
+#[test]
+fn a_failed_file_fetch_is_tried_again_and_the_paid_result_kept() {
+    for refused in [403, 404, 410, 500] {
+        let (o, b, _) = output(FLUX);
+        let t = Transport::new(vec![
+            reply(receipt(FLUX)),
+            reply(json!({"status":"COMPLETED"})),
+            reply(o.clone()),
+            HttpResponse { status: refused, headers: vec![], body: b"private file host text".to_vec() },
+            reply(json!({"status":"COMPLETED"})),
+            reply(o),
+            bytes(b),
+        ]);
+        let f = Fal::new(key(), t.clone());
+        let mut retried = vec![];
+        let done = block_on(crate::run_to_completion(&f, &job(FLUX), &Never, &Clock(Default::default()), crate::RunLimits::default(), |update| {
+            if let crate::RunUpdate::PollRetry(error) = update {
+                retried.push(error);
+            }
+        }))
+        .unwrap();
+        assert_eq!(done.outputs.len(), 1);
+        let [error] = retried.as_slice() else { panic!("one retry, got {retried:?}") };
+        assert!(error.message.contains(&format!("HTTP {refused}")) && !error.message.contains("private"), "{error}");
+        let sent = t.requests.lock().unwrap();
+        assert_eq!(sent.iter().filter(|r| r.method == HttpMethod::Post).count(), 1, "never bought twice");
+    }
 }
