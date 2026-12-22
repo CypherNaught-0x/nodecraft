@@ -313,15 +313,25 @@ impl Resumes {
                     ended.push(Ended::Settled);
                 }
                 (Outcome::Cancelled, None) => {
+                    let left = left(runner.as_deref(), id, false);
                     forget();
                     // Stopped before the runner took its charge over: it may still be billed.
                     super::settle_unresolved(budget, &entry);
                     self.jobs.end(id, JobState::Cancelled);
                     notices.push(RunNotice::Cancelled { canvas, node });
                     // Sent before the restart, maybe, and stopped before the provider said it has
-                    // it: its card asks for it under its old key.
-                    let unanswered = entry.priced && entry.handle.remote_id.is_empty() && entry.staged.is_some();
-                    ended.push(if unanswered { Ended::Kept(Box::new(entry)) } else { Ended::Settled });
+                    // it: its card asks for it under its old key. One the provider has, and didn't
+                    // confirm stopping, may still be finished and billed: its card follows it.
+                    let unanswered = entry.handle.remote_id.is_empty() && entry.staged.is_some();
+                    let unstopped = match left {
+                        Left::There { answered } => {
+                            entry.answered = entry.answered.saturating_add(u32::from(answered));
+                            entry.answered < MAX_ANSWERS
+                        }
+                        Left::Nothing => false,
+                    };
+                    let kept = entry.priced && (unanswered || unstopped);
+                    ended.push(if kept { Ended::Kept(Box::new(entry)) } else { Ended::Settled });
                 }
                 (Outcome::Done, None) => {
                     forget();
@@ -338,7 +348,7 @@ impl Resumes {
     }
 }
 
-/// What is left at the provider of a restored job that failed here.
+/// What is left at the provider of a restored job that ended here without a result.
 enum Left {
     /// It may still be finished there; whether the provider answered when last asked.
     There { answered: bool },
@@ -346,7 +356,8 @@ enum Left {
     Nothing,
 }
 
-/// What is left of job `id`, whose last attempt failed. Call before the runner forgets it.
+/// What is left of job `id`, which ended without a result, for a passing reason if `transient`.
+/// Call before the runner forgets it.
 fn left(runner: Option<&ProviderRunner>, id: JobId, transient: bool) -> Left {
     match runner.and_then(|runner| runner.take_billed(id)) {
         Some(left) if transient || (left.handle.is_some() && !left.unusable) => Left::There { answered: left.answered },
