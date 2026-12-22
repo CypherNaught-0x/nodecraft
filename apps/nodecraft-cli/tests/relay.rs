@@ -329,6 +329,90 @@ fn a_relay_started_with_an_access_token_file_asks_for_the_token() {
     }
 }
 
+/// Joins `room` at `url` as someone who opened it before, and reads what it is asked first.
+fn in_room(url: &str) -> Socket {
+    let (mut socket, _) = tungstenite::connect(url).unwrap();
+    if let MaybeTlsStream::Plain(tcp) = socket.get_ref() {
+        tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    }
+    socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None }.encode().unwrap())).unwrap();
+    assert!(matches!(frame(&mut socket), Frame::Step1(_)));
+    socket
+}
+
+fn frame(socket: &mut Socket) -> Frame {
+    loop {
+        if let Message::Binary(bytes) = socket.read().unwrap() {
+            return Frame::decode(&bytes).unwrap();
+        }
+    }
+}
+
+/// With `--room-max-mib` a room keeps no more media than that: the rest still comes, from
+/// whoever has it.
+#[test]
+fn a_relay_started_with_a_room_limit_keeps_no_more_media_than_that() {
+    let relay = relay_with(&["--room-max-mib", "1"]);
+    let [first, second] = [1u8, 2].map(|n| {
+        let bytes = vec![n; 700 << 10];
+        Frame::AssetPut { hash: *blake3::hash(&bytes).as_bytes(), bytes }
+    });
+    let hash = |asset: &Frame| if let Frame::AssetPut { hash, .. } = asset { *hash } else { panic!("an asset") };
+    let mut owner = in_room(&relay.url);
+    for asset in [&first, &second] {
+        owner.send(Message::binary(asset.encode().unwrap())).unwrap();
+    }
+    // The room has taken in both once it answers for the first.
+    owner.send(Message::binary(Frame::AssetGet(vec![hash(&first)]).encode().unwrap())).unwrap();
+    assert!(frame(&mut owner) == first);
+
+    let mut guest = in_room(&relay.url);
+    guest.send(Message::binary(Frame::AssetGet(vec![hash(&first), hash(&second)]).encode().unwrap())).unwrap();
+    assert!(frame(&mut guest) == first, "the room keeps the first");
+    assert_eq!(frame(&mut owner), Frame::AssetGet(vec![hash(&second)]), "and asks for what it has no room for");
+    owner.send(Message::binary(second.encode().unwrap())).unwrap();
+    assert!(frame(&mut guest) == second);
+}
+
+/// An address of this machine that the relay counts, as it doesn't its loopback ones, for it to
+/// listen on: the one this machine would reach others from. Asking which sends nothing.
+#[cfg(target_os = "linux")]
+fn counted_address() -> Option<String> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let at = socket.local_addr().ok()?;
+    (!at.ip().is_loopback() && !at.ip().is_unspecified()).then(|| std::net::SocketAddr::new(at.ip(), 0).to_string())
+}
+
+/// `--per-address-connections` reaches the relay: past it, one more from the address is closed.
+/// Only on Linux: the firewalls of macOS and Windows may ask the person at the machine about a
+/// program that listens on such an address. There `relay::tests` starts one from the same words.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_relay_started_with_a_connection_limit_takes_no_more_from_one_address() {
+    let Some(at) = counted_address().filter(|at| std::net::TcpListener::bind(at.as_str()).is_ok()) else {
+        eprintln!("skipped: this machine has no address of its own but loopback ones");
+        return;
+    };
+    // The later of two addresses to listen on counts.
+    let relay = relay_with(&["--listen", &at, "--per-address-connections", "2"]);
+    let addr: std::net::SocketAddr = relay.url.trim_start_matches("ws://").trim_end_matches('/').parse().unwrap();
+    let connect = || {
+        let tcp = TcpStream::connect(addr).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        tungstenite::client("ws://relay/", tcp).ok()
+    };
+    let (first, second) = (connect().unwrap(), connect().unwrap());
+    assert!(connect().is_none(), "a third is one too many");
+    // Leaving gives the place back.
+    drop((first, second));
+    let until = Instant::now() + Duration::from_secs(20);
+    while connect().is_none() {
+        assert!(Instant::now() < until, "a place never came free");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// `used` in the kept room's links file, once the relay has written one.
 fn kept_used(store: &std::path::Path) -> Option<u64> {
     let room = std::fs::read_dir(store).ok()?.flatten().find(|entry| entry.path().is_dir())?;

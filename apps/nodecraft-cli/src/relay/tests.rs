@@ -332,6 +332,31 @@ fn one_address_has_only_so_many_connections_and_rooms() {
     }
 }
 
+/// What the relay is started with on the command line is what it keeps to. That these limits do
+/// something is tested here too; only that this machine counts is the test's own doing.
+#[test]
+fn the_limits_on_the_command_line_are_the_ones_the_relay_keeps_to() {
+    let args = |line: &str| crate::relay_args(&line.split(' ').map(str::to_owned).collect::<Vec<_>>()).map(|args| args.limits);
+    let limits = args("--per-address-connections 2 --per-address-rooms 1 --room-max-mib 3 --status-minutes 0").unwrap();
+    assert_eq!((limits.per_address_connections, limits.per_address_rooms), (2, 1));
+    assert_eq!((limits.room_bytes, limits.status, limits.behind_proxy), (Some(3 << 20), None, false));
+    assert!(args("--behind-proxy --per-address-connections 256").unwrap().behind_proxy);
+    for wrong in ["--per-address-connections 0", "--per-address-connections 257", "--per-address-connections", "--room-max-mib 0", "--room-max-mib 513"] {
+        assert!(args(wrong).is_err(), "{wrong}");
+    }
+
+    let url = relay(Limits { count_loopback: true, ..limits });
+    let (first, second) = (connect(&url), connect(&url));
+    assert!(tungstenite::connect(&url).is_err(), "a third is one too many");
+    // Leaving gives the place back.
+    drop((first, second));
+    let until = Instant::now() + Duration::from_secs(20);
+    while tungstenite::connect(&url).is_err() {
+        assert!(Instant::now() < until, "a place never came free");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn an_ipv6_network_counts_as_one_address_and_this_machine_or_a_proxy_as_none() {
     let limits = Limits::default();
