@@ -49,6 +49,11 @@ pub(super) fn storage(s: &str) -> Result<(), ProviderError> {
     }
     Ok(())
 }
+/// Which images fal's safety checker withheld, from `has_nsfw_concepts`: one flag per image in the
+/// FLUX models' results. Empty when it is missing or isn't a short list of flags.
+fn flagged(root: &json::Object<'_>) -> Vec<bool> {
+    root.get("has_nsfw_concepts").filter(|raw| raw.get().len() <= 256).and_then(|raw| serde_json::from_str(raw.get()).ok()).unwrap_or_default()
+}
 pub(super) fn outputs(b: &[u8], r: Record, l: Limits, key: &Secret) -> Result<Vec<File>, ProviderError> {
     let root = json::parse(b, l)?;
     if root.get("error").is_some_and(|v| v.get() != "null") {
@@ -120,12 +125,25 @@ pub(super) fn outputs(b: &[u8], r: Record, l: Limits, key: &Secret) -> Result<Ve
         }
     }
     let raw = root.get(name).ok_or_else(|| malformed("fal required output missing"))?;
+    let flagged = if matches!(r.model, Model::Image | Model::Styled) { flagged(&root) } else { Vec::new() };
     let mut records = Vec::new();
     reserve(&mut records, 4)?;
     if r.model.images() {
         records = json::files(raw)?;
         if records.len() > usize::from(r.requested) {
             return Err(malformed("fal image count exceeds requested count"));
+        }
+        // fal returns a black picture for each image its safety checker withheld. A list of any
+        // other length says nothing about these images, so a paid one is never lost over it.
+        if flagged.len() == records.len() {
+            let mut kept = flagged.iter().map(|withheld| !withheld);
+            records.retain(|_| kept.next().unwrap_or(true));
+            if records.is_empty() {
+                return Err(ProviderError::new(
+                    ErrorKind::BlockedContent,
+                    "fal's safety checker withheld the image; change the prompt and run again. It may have been billed",
+                ));
+            }
         }
     } else {
         records.push(raw);

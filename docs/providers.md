@@ -1165,7 +1165,11 @@ No partial Completed is published after a later output fails validation.
 API and CDN requests use the explicit no-redirect transport operation. Queue origin alone gets
 auth; output requests carry none. CDN URLs must be HTTPS fal.media or DNS-label subdomains,
 without credentials/explicit ports/fragments; bounded signed queries stay opaque and out of
-errors. Other storage hosts refuse safely. Builtin browser transport refuses no-redirect
+errors. A finished FLUX job lists which pictures fal's safety filter blacked out
+(`has_nsfw_concepts`): those are dropped, and when none is left the job ends as blocked content
+instead of handing over black pictures. A list that is missing or doesn't match the pictures is
+ignored, so a paid picture is never lost over it. A download that fails is retried on the next poll,
+which costs nothing. Other storage hosts refuse safely. Builtin browser transport refuses no-redirect
 before fetch; successful wasm compilation does not imply browser fal networking support.
 
 Operation limits are lower-only: one PNG/JPEG/WebP input at most 1 MiB / 1024²; aggregate text and

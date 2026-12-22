@@ -672,7 +672,11 @@ impl Fal {
                 }
                 drop(o);
                 drop(r);
-                self.download(record, &urls.result, trigger).await.map(JobProgress::Done)
+                match self.download(record, &urls.result, trigger).await {
+                    // The content filter's verdict is the job's end, not a poll worth repeating.
+                    Err(error) if error.kind == ErrorKind::BlockedContent => Ok(JobProgress::Failed(error)),
+                    result => result.map(JobProgress::Done),
+                }
             }
             _ => Err(malformed("fal unknown queue status")),
         }

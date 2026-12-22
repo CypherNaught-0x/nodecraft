@@ -842,3 +842,30 @@ fn a_failed_file_fetch_is_tried_again_and_the_paid_result_kept() {
         assert_eq!(sent.iter().filter(|r| r.method == HttpMethod::Post).count(), 1, "never bought twice");
     }
 }
+
+/// fal's FLUX endpoints answer a withheld image with a black picture and a flag.
+#[test]
+fn a_picture_the_safety_checker_withheld_is_blocked_content_not_a_result() {
+    let poll = |requested: u32, flags: serde_json::Value| {
+        let mut root = json!({"images": vec![json!({"url":"https://fal.media/fixture","width":2,"height":2}); requested as usize]});
+        root["has_nsfw_concepts"] = flags;
+        let mut replies = vec![reply(json!({"status":"COMPLETED"})), reply(root)];
+        replies.extend((0..requested).map(|_| bytes(png(2, 2))));
+        let t = Transport::new(replies);
+        let mut h = handle(FLUX);
+        h.data["requested"] = json!(requested);
+        let progress = block_on(Fal::new(key(), t.clone()).poll(&h)).unwrap();
+        (progress, t.requests.lock().unwrap().len())
+    };
+    let (progress, requests) = poll(1, json!([true]));
+    let JobProgress::Failed(error) = progress else { panic!("{progress:?}") };
+    assert_eq!(error.kind, ErrorKind::BlockedContent);
+    assert!(error.message.contains("safety checker") && error.message.contains("may have been billed"), "{}", error.message);
+    assert_eq!(requests, 2, "the black picture isn't fetched");
+    for flags in [json!([false]), json!(null), json!([]), json!([true, false]), json!("yes"), json!([1])] {
+        assert!(matches!(poll(1, flags.clone()).0, JobProgress::Done(done) if done.outputs.len() == 1), "{flags}: a paid picture is never lost over the flags");
+    }
+    let (progress, requests) = poll(3, json!([false, true, false]));
+    assert!(matches!(progress, JobProgress::Done(done) if done.outputs.len() == 2), "the pictures that passed are kept");
+    assert_eq!(requests, 4);
+}
