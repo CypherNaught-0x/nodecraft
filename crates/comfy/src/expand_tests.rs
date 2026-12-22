@@ -303,6 +303,24 @@ fn a_group_of_many_nodes_with_one_name_is_read_quickly() {
     assert_eq!((sent["10:8001"].get("image"), sent["10:8000"].get("image")), (Some(&json!(["1", 0])), None));
 }
 
+/// Hundreds of thousands of values, each naming an input of a subgraph with as many, are matched
+/// without searching the inputs for each.
+#[test]
+fn many_values_shown_for_many_inputs_are_read_quickly() {
+    let (pairs, inputs) = (200_000, 800_000);
+    let mut subgraph = repeating("s", "Paint", 1);
+    subgraph["inputs"] = vec![json!({}); inputs].into();
+    let outer = json!({
+        "id": 1, "type": "s", "widgets_values": vec![1; pairs],
+        "properties": {"proxyWidgets": vec![json!(["-1", "missing"]); pairs]}
+    });
+    let workflow = json!({"nodes": [outer], "links": [], "definitions": {"subgraphs": [subgraph]}});
+    let started = std::time::Instant::now();
+    let conversion = convert(&workflow).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+    assert!(conversion.warnings.iter().any(|w| w.contains("don't match its inputs")), "{:?}", conversion.warnings);
+}
+
 /// Replaces parts of each file with hostile values: reading it never panics or hangs.
 #[test]
 fn mutated_subgraphs_never_panic() {

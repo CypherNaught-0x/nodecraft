@@ -733,11 +733,15 @@ impl<'a> Flattener<'a> {
 /// input, by position in a list of `[inner node, widget]` pairs.
 fn shown(definition: &Definition<'_>, node: &UiNode, raw: &Value) -> (Shown, bool) {
     let mut shown = Shown::default();
+    // A file can list hundreds of thousands of inputs and as many values, so none is searched for.
+    let mut numbered: HashMap<&str, usize> = HashMap::new();
+    for (n, name) in definition.inputs.iter().enumerate() {
+        numbered.entry(name).or_insert(n);
+    }
     let by_name = |values: &mut dyn Iterator<Item = (&str, &Value)>| {
         let mut inputs = HashMap::new();
-        let places: HashMap<&str, usize> = definition.inputs.iter().enumerate().map(|(n, name)| (*name, n)).collect();
         for (name, value) in values {
-            if let Some(n) = places.get(name) {
+            if let Some(n) = numbered.get(name) {
                 inputs.insert(*n, value.clone());
             }
         }
@@ -766,7 +770,7 @@ fn shown(definition: &Definition<'_>, node: &UiNode, raw: &Value) -> (Shown, boo
     let pairs = raw.get("properties").map(|p| items(p, "proxyWidgets")).unwrap_or_default();
     let paired = pairs.iter().map(|pair| match (pair.get(0).and_then(id_text), pair.get(1).and_then(Value::as_str)) {
         // `-1` is the outer node itself.
-        (Some(id), Some(name)) if id == "-1" => definition.inputs.iter().position(|input| *input == name).map_or(Place::Unknown, Place::Input),
+        (Some(id), Some(name)) if id == "-1" => numbered.get(name).copied().map_or(Place::Unknown, Place::Input),
         (Some(id), Some(name)) => Place::Widget(id, name),
         _ => Place::Unknown,
     });
