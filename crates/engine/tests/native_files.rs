@@ -254,3 +254,25 @@ fn saving_recovered_work_compares_the_file_with_what_the_earlier_session_saw() {
     session.dispatch("file.save", &json!({"overwrite": true})).unwrap();
     session.dispatch("file.save", &json!({})).unwrap();
 }
+
+/// The project was opened through a link that another tool has since pointed at a newer version.
+#[cfg(unix)]
+#[test]
+fn a_save_never_follows_a_moved_link_onto_another_version() {
+    use nodecraft_format::is_changed_on_disk;
+    let dir = tempfile::tempdir().unwrap();
+    let (v1, v2, current) = (dir.path().join("v1.ncraft"), dir.path().join("v2.ncraft"), dir.path().join("current.ncraft"));
+    let newer = external("Newer");
+    std::fs::write(&v1, external("Older")).unwrap();
+    std::fs::write(&v2, &newer).unwrap();
+    std::os::unix::fs::symlink(&v1, &current).unwrap();
+    let mut session = native(dir.path(), "recovery");
+    session.dispatch("file.open", &params(&current)).unwrap();
+    rename(&mut session, "Mine");
+    std::fs::remove_file(&current).unwrap();
+    std::os::unix::fs::symlink(&v2, &current).unwrap();
+    assert!(is_changed_on_disk(&session.dispatch("file.save", &json!({})).unwrap_err()));
+    assert_eq!(std::fs::read(&v2).unwrap(), newer);
+    session.dispatch("file.save", &json!({"overwrite": true})).unwrap();
+    assert_ne!(std::fs::read(&v2).unwrap(), newer);
+}

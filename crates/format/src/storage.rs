@@ -237,8 +237,39 @@ pub(crate) mod native {
         /// Replaces the platform's free-space report ([`Self::set_space_probe`]).
         space: Option<SpaceReport>,
         /// The state of a file the recovered document descends from ([`ProjectStorage::expect_baseline`]).
-        expected: Option<(PathBuf, FileBaseline)>,
+        expected: Option<Expected>,
         overwrite: bool,
+    }
+    /// The file recovered work belongs to, though this storage never read it.
+    struct Expected {
+        named: PathBuf,
+        path: PathBuf,
+        baseline: FileBaseline,
+    }
+    /// A file that a save may replace: what it was last known to hold, and its metadata when that
+    /// was last confirmed.
+    struct Checked {
+        baseline: Option<FileBaseline>,
+        seen: FileBaseline,
+    }
+    impl Checked {
+        /// Confirms that the file still holds what it did, reading it only when its metadata has
+        /// moved, and again if that moves while it is read.
+        fn confirm(&mut self, path: &Path, cancel: &TransferCancel) -> Result<(), Error> {
+            const ATTEMPTS: usize = 3;
+            for _ in 0..ATTEMPTS {
+                if self.seen.check_metadata(path) != FileChange::Changed {
+                    return Ok(());
+                }
+                // Taken first, so a change during the check differs from it.
+                self.seen = FileBaseline::of_metadata(path);
+                let held = self.baseline.as_ref().map_or(Ok(FileChange::Changed), |baseline| baseline.check(path, cancel))?;
+                if held == FileChange::Changed {
+                    return Err(changed_on_disk());
+                }
+            }
+            Err(changed_on_disk())
+        }
     }
     /// A host's own free-space report for a location (#367).
     pub type SpaceReport = Arc<dyn Fn(&StorageLocation) -> crate::space::SpaceProbe + Send + Sync>;
@@ -335,25 +366,31 @@ pub(crate) mod native {
         }
         /// Refuses to replace a project file that something else changed since this window last read
         /// or wrote it. Only the document's own file has a baseline to compare with: a Save As over
-        /// another file was the person's choice of that file.
-        fn unchanged(&self, path: &Path, cancel: &TransferCancel) -> Result<Option<FileBaseline>, Error> {
+        /// another file was the person's choice of that file. The own file is also the one its
+        /// location leads to now, when a link in that has been pointed elsewhere: nobody chose the
+        /// file it leads to, so it may be replaced only if it holds what the last one did.
+        fn unchanged(&self, candidate: &destinations::Destination, cancel: &TransferCancel) -> Result<Option<Checked>, Error> {
             if self.overwrite {
                 return Ok(None);
             }
-            let expected = self.expected.as_ref().filter(|(expected, _)| expected == path).map(|(_, baseline)| baseline);
-            let Some(baseline) = expected.or_else(|| self.destinations.baseline_at(path)) else { return Ok(None) };
-            // Taken first, so a change during the check differs from it before the rename.
-            let before = FileBaseline::of_metadata(path);
-            match baseline.check(path, cancel)? {
-                FileChange::Changed => Err(changed_on_disk()),
-                FileChange::Missing => Ok(Some(FileBaseline::default())),
-                FileChange::Unchanged => Ok(Some(before)),
+            let expected = self.expected.as_ref().filter(|expected| candidate.is(&expected.named, &expected.path));
+            let (baseline, moved) = match (expected, self.destinations.own(candidate)) {
+                (Some(expected), _) => (Some(expected.baseline.clone()), expected.path != candidate.path),
+                (None, Some((baseline, path))) => (baseline.cloned(), path != candidate.path),
+                (None, None) => return Ok(None),
+            };
+            if baseline.is_none() && !moved {
+                return Ok(None);
             }
+            // As if last seen absent: whatever is there now is compared with the baseline.
+            let mut checked = Checked { baseline, seen: FileBaseline::default() };
+            checked.confirm(&candidate.path, cancel)?;
+            Ok(Some(checked))
         }
         /// The last look before the rename, after the archive is written: a large save takes long
         /// enough for a sync client to deliver a newer file. What is left is the rename itself.
-        fn still_unchanged(checked: Option<&FileBaseline>, path: &Path) -> Result<(), Error> {
-            if checked.is_some_and(|checked| checked.check_metadata(path) == FileChange::Changed) { Err(changed_on_disk()) } else { Ok(()) }
+        fn still_unchanged(checked: Option<&mut Checked>, path: &Path, cancel: &TransferCancel) -> Result<(), Error> {
+            checked.map_or(Ok(()), |checked| checked.confirm(path, cancel))
         }
         /// The file just published through `ready`, holding `digest`.
         fn wrote(ready: &crate::native_atomic::AtomicFile, digest: Blake3) -> Option<FileBaseline> {
@@ -441,11 +478,11 @@ pub(crate) mod native {
             let ready = crate::native_atomic::AtomicFile::prepare(workspace.quota())?;
             self.destinations.cancel();
             let candidate = self.destinations.save_candidate(location, &self.recovery, &self.lock)?;
-            let checked = self.unchanged(&candidate.path, cancel)?;
+            let mut checked = self.unchanged(&candidate, cancel)?;
             workspace
                 .publish_file(&operation, &candidate.path, plan.byte_len(), false, &ready, |writer| {
                     plan.write_to(writer, cancel, metrics)?;
-                    Self::still_unchanged(checked.as_ref(), &candidate.path)
+                    Self::still_unchanged(checked.as_mut(), &candidate.path, cancel)
                 })
                 .map_err(|failure| failure.error)?;
             let mut candidate = self.destinations.published(candidate);
@@ -492,14 +529,15 @@ pub(crate) mod native {
             self.destinations.cancel();
         }
         fn baseline(&self) -> Option<FileBaseline> {
-            self.expected.as_ref().map(|(_, baseline)| baseline).or_else(|| self.destinations.baseline()).cloned()
+            self.expected.as_ref().map(|expected| &expected.baseline).or_else(|| self.destinations.baseline()).cloned()
         }
         fn expect_baseline(&mut self, location: &StorageLocation, baseline: Option<FileBaseline>) {
             self.expected = match location {
                 StorageLocation::Path(path) => {
+                    let named = path.clone();
                     let path = resolved(path).unwrap_or_else(|_| path.clone());
                     let baseline = baseline.unwrap_or_else(|| FileBaseline::of_metadata(&path));
-                    Some((path, baseline))
+                    Some(Expected { named, path, baseline })
                 }
                 StorageLocation::Key(_) => None,
             };
@@ -519,11 +557,12 @@ pub(crate) mod native {
             let workspace = self.context.0.workspace.as_ref().ok_or_else(|| io_error("native asset workspace is unavailable"))?;
             let operation = workspace.quota().stage_operation()?;
             let ready = crate::native_atomic::AtomicFile::prepare(workspace.quota())?;
-            let checked = self.unchanged(&candidate.path, &TransferCancel::default())?;
+            let cancel = TransferCancel::default();
+            let mut checked = self.unchanged(&candidate, &cancel)?;
             workspace
                 .publish_file(&operation, &candidate.path, archive.len() as u64, false, &ready, |file| {
                     file.write_all(archive).map_err(|_| io_error("cannot save project; check permissions and free space"))?;
-                    Self::still_unchanged(checked.as_ref(), &candidate.path)
+                    Self::still_unchanged(checked.as_mut(), &candidate.path, &cancel)
                 })
                 .map_err(|failure| failure.error)?;
             let mut candidate = self.destinations.published(candidate);
@@ -673,6 +712,32 @@ pub(crate) mod native {
             drop(permits);
             assert_eq!(std::fs::read(&path).unwrap(), b"existing");
             assert!(NativeStorage::new(path).is_ok());
+        }
+        /// What a sync client does while a large save is written: only other content stops it.
+        #[test]
+        fn a_file_touched_during_a_save_is_still_the_same_file_until_its_content_changes() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("a.ncraft");
+            let cancel = TransferCancel::default();
+            let touch = |seconds| File::options().write(true).open(&path).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+            std::fs::write(&path, b"one").unwrap();
+            let baseline = FileBaseline::new(&std::fs::metadata(&path).unwrap(), crate::hash(b"one"));
+            let mut checked = Checked { baseline: Some(baseline), seen: FileBaseline::default() };
+            checked.confirm(&path, &cancel).unwrap();
+            touch(1);
+            checked.confirm(&path, &cancel).unwrap();
+            // Reading it again is under the save's cancel.
+            touch(2);
+            let cancelled = TransferCancel::default();
+            cancelled.cancel();
+            assert!(TransferCancel::is_cancellation(&checked.confirm(&path, &cancelled).unwrap_err()));
+            std::fs::write(&path, b"two").unwrap();
+            assert!(crate::is_changed_on_disk(&checked.confirm(&path, &cancel).unwrap_err()));
+            // Gone, it replaces nothing; back with other content, it is someone's.
+            std::fs::remove_file(&path).unwrap();
+            checked.confirm(&path, &cancel).unwrap();
+            std::fs::write(&path, b"new").unwrap();
+            assert!(crate::is_changed_on_disk(&checked.confirm(&path, &cancel).unwrap_err()));
         }
         #[test]
         fn many_appends_share_one_explicit_durability_boundary() {

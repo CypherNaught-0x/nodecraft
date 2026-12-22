@@ -459,3 +459,55 @@ fn a_save_of_recovered_work_compares_with_the_recorded_file() {
     std::fs::write(&path, valid("Appeared")).unwrap();
     assert!(is_changed_on_disk(&storage.save(&location, &valid("Recovered")).unwrap_err()));
 }
+
+/// A link in the project's location that now leads to another file is a changed file too: nobody
+/// chose the one it leads to.
+#[cfg(unix)]
+#[test]
+fn a_save_refuses_the_other_file_its_own_location_now_leads_to() {
+    use nodecraft_format::is_changed_on_disk;
+    use std::os::unix::fs::symlink;
+    for recovered in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (v1, v2) = (dir.path().join("v1"), dir.path().join("v2"));
+        for folder in [&v1, &v2] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let (old, newer, mine) = (valid("Old"), valid("Newer"), valid("Mine"));
+        std::fs::write(v1.join("a.ncraft"), &old).unwrap();
+        std::fs::write(v2.join("a.ncraft"), &newer).unwrap();
+        let current = dir.path().join("current");
+        let point_at = |folder: &std::path::Path| {
+            let _ = std::fs::remove_file(&current);
+            symlink(folder, &current).unwrap();
+        };
+        point_at(&v1);
+        let location = StorageLocation::Path(current.join("a.ncraft"));
+        let mut storage = NativeStorage::new(dir.path().join("recovery")).unwrap();
+        if recovered {
+            storage.expect_baseline(&location, None);
+        } else {
+            storage.load(&location).unwrap();
+        }
+        point_at(&v2);
+        assert!(is_changed_on_disk(&storage.save(&location, &mine).unwrap_err()), "recovered: {recovered}");
+        assert_eq!(std::fs::read(v2.join("a.ncraft")).unwrap(), newer);
+        // Naming that file is choosing it, and so is saying to overwrite it.
+        let mut chosen = NativeStorage::new(dir.path().join("chosen")).unwrap();
+        chosen.save(&StorageLocation::Path(v2.join("a.ncraft")), &newer).unwrap();
+        drop(chosen);
+        storage.allow_overwrite(true);
+        storage.save(&location, &mine).unwrap();
+        storage.allow_overwrite(false);
+        assert_eq!(std::fs::read(v2.join("a.ncraft")).unwrap(), mine);
+        assert_eq!(std::fs::read(v1.join("a.ncraft")).unwrap(), old);
+        // Led to a copy that holds the same, or to a folder without one, there is nothing to lose.
+        std::fs::write(v1.join("a.ncraft"), &mine).unwrap();
+        point_at(&v1);
+        storage.save(&location, &old).unwrap();
+        std::fs::remove_file(v2.join("a.ncraft")).unwrap();
+        point_at(&v2);
+        storage.save(&location, &mine).unwrap();
+        assert_eq!(std::fs::read(v2.join("a.ncraft")).unwrap(), mine);
+    }
+}
