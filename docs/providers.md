@@ -1981,8 +1981,8 @@ needs the account's API key. To run them on a server of yours from the desktop a
   found" page (HTTP 404 or 410), as a tunnel shows while its server is away, counts as not being
   reached: only the server's own queue and history can say that it doesn't have the prompt. A
   result file that isn't found is tried a few times, and the card's next run fetches it. After
-  an hour without an answer the run fails, but the prompt is kept: the card's next run, or the next
-  launch, asks for it.
+  about three hours without an answer (three tries of an hour each) the run fails, but the prompt is
+  kept: the card's next run, or the next launch, asks for it.
 - **When you run the card again** after such a loss, NodeCraft looks for the old prompt first and
   sends a new one only if the server doesn't have it. A server forgets its prompts when it is
   restarted, so the card says that this may cost a second time. A run that was stopped before
