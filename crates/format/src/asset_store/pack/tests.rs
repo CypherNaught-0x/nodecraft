@@ -106,9 +106,9 @@ fn a_stopped_or_failed_pack_beside_a_session_changes_nothing() {
     workspace.fail_next_write_after(1).unwrap();
     assert!(store.context().compact_aside(&TransferCancel::default(), &StreamMetrics::default()).is_err());
     assert_eq!((workspace.quota().usage().unwrap(), workspace.quota().backing_count().unwrap()), (usage, 25));
-    assert!(store.context().compact_aside(&TransferCancel::default(), &StreamMetrics::default()).unwrap());
+    assert_eq!(store.context().compact_aside(&TransferCancel::default(), &StreamMetrics::default()).unwrap(), Compacted::Packed);
     assert_eq!(workspace.quota().backing_count().unwrap(), 1);
-    assert!(!store.context().compact_aside(&TransferCancel::default(), &StreamMetrics::default()).unwrap());
+    assert_eq!(store.context().compact_aside(&TransferCancel::default(), &StreamMetrics::default()).unwrap(), Compacted::Nothing);
 }
 #[test]
 fn content_at_hand_is_read_while_a_long_copy_holds_the_store() {

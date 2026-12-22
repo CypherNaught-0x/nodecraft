@@ -152,7 +152,8 @@ retain their old ranges and charges. Old plus new disk/backing capacity is reser
 slot exhaustion refuses safely rather than temporarily exceeding limits. A background thread
 packs from 24 backings on, once two seconds have passed without a new one: a few of similar size at a
 time, without the operation lock or the staging gate, so the session's edits, imports and saves go on
-meanwhile. An import that finds 30 in use packs first.
+meanwhile. It waits while the disk has less room than the copy and 1 GiB more. An import that finds
+30 in use packs first.
 Internal compaction and
 metadata probes add reads beyond caller bytes; metrics and the physical harness report them.
 

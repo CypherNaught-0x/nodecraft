@@ -23,7 +23,7 @@ mod pack;
 #[cfg(not(target_arch = "wasm32"))]
 use pack::COMPACT_BEFORE_IMPORT;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use pack::COMPACT_BEFORE_OUTPUT;
+pub(crate) use pack::{COMPACT_BEFORE_OUTPUT, Compacted};
 
 struct Entry {
     identity: Arc<AssetIdentity>,

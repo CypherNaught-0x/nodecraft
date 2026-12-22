@@ -11,9 +11,22 @@ use super::*;
 pub(crate) const COMPACT_BEFORE_OUTPUT: u64 = 24;
 /// The count at which an import can't go on without packing.
 pub(super) const COMPACT_BEFORE_IMPORT: u64 = 30;
+/// What a pack beside the session leaves free on the disk, for the recovery journal and a save:
+/// an edit that finds the disk full breaks the journal.
+const SPARE: u64 = 1 << 30;
 /// A pack brings the count to this, however large the files are.
 const TARGET: u64 = 16;
 
+/// What came of a pack beside the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Compacted {
+    /// It brought the number of files down.
+    Packed,
+    /// There was nothing to gain.
+    Nothing,
+    /// It needs this many bytes free on the disk, which has fewer. Nothing was written.
+    NoSpace(u64),
+}
 /// The cached assets sharing one backing file.
 pub(super) struct Group<T> {
     pub bytes: u64,
@@ -94,18 +107,18 @@ impl AssetContext {
     }
     /// Packs in the background once [`COMPACT_BEFORE_OUTPUT`] files are open, so that imports and
     /// saves find it done. It takes neither the operation gate nor the staging pool: both stay
-    /// free for the session. Whether it packed anything.
-    pub(crate) fn compact_aside(&self, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<bool, Error> {
+    /// free for the session.
+    pub(crate) fn compact_aside(&self, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<Compacted, Error> {
         let workspace = self.0.workspace.as_ref().ok_or_else(unavailable)?;
-        let Ok(_packing) = self.0.packing.try_lock() else { return Ok(false) };
+        let Ok(_packing) = self.0.packing.try_lock() else { return Ok(Compacted::Nothing) };
         self.compact_locked(workspace, COMPACT_BEFORE_OUTPUT, cancel, metrics)
     }
     /// [`Self::compact_aside`] for one more file, once there is no room for it without packing.
     /// Until then a pack that is running, which may copy gigabytes, isn't waited for.
-    pub(super) fn compact_for_one_more(&self, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<bool, Error> {
+    pub(super) fn compact_for_one_more(&self, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<Compacted, Error> {
         let workspace = self.0.workspace.as_ref().ok_or_else(unavailable)?;
         if workspace.quota().backing_count()? < COMPACT_BEFORE_IMPORT {
-            return Ok(false);
+            return Ok(Compacted::Nothing);
         }
         let _packing = wait_for(&self.0.packing, cancel)?;
         self.compact_locked(workspace, COMPACT_BEFORE_IMPORT, cancel, metrics)
@@ -116,20 +129,25 @@ impl AssetContext {
         threshold: u64,
         cancel: &TransferCancel,
         metrics: &StreamMetrics,
-    ) -> Result<bool, Error> {
+    ) -> Result<Compacted, Error> {
         let count = workspace.quota().backing_count()?;
         if count < threshold {
-            return Ok(false);
+            return Ok(Compacted::Nothing);
         }
         let chosen = choose(count, self.groups()?);
         // A pack that closes no more files than it opens gains nothing.
         if chosen.iter().filter(|group| group.reclaimable).count() < 2 {
-            return Ok(false);
+            return Ok(Compacted::Nothing);
         }
-        let Some(plan) = Plan::of(chosen)? else { return Ok(false) };
+        // The copy is written before the files it replaces go.
+        let needed = chosen.iter().fold(SPARE, |sum, group| sum.saturating_add(group.bytes));
+        if workspace.free_space().is_some_and(|free| free < needed) {
+            return Ok(Compacted::NoSpace(needed));
+        }
+        let Some(plan) = Plan::of(chosen)? else { return Ok(Compacted::Nothing) };
         let sealed = workspace.seal_pack_aside(&plan.ranges(), cancel, metrics)?;
         self.bind(plan, sealed, cancel, metrics)?;
-        Ok(true)
+        Ok(Compacted::Packed)
     }
     /// The bytes output's own pack would write first, once assets of the sizes `copies` are verified
     /// into a file each. `None` when there are too few files to pack.

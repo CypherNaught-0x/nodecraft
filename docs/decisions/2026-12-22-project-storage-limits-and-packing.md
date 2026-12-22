@@ -11,7 +11,9 @@ backing files are in use and two seconds have passed without a new one, a thread
 them. Only files of similar size are joined, and a large pack is left alone until
 what would join it is about as large, so each byte is rewritten a few times over a session and not at
 every pack. It holds neither the operation lock nor the staging gate while it copies. Only an import
-that finds 30 files in use still packs by itself, first.
+that finds 30 files in use still packs by itself, first. A pack writes its copy before the files it
+replaces go, so the thread leaves it until the disk has room for the copy and 1 GiB more: an edit
+that finds the disk full breaks the recovery journal until the next save.
 
 **Results are sealed on threads of their own.** `AssetStore::seal_aside` copies, hashes and
 syncs a result without the operation lock or the staging gate, so nothing else is told that storage is

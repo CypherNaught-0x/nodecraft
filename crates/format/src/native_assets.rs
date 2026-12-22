@@ -36,6 +36,8 @@ struct Workspace {
     atomic_fault: Mutex<Option<u64>>,
     #[cfg(test)]
     atomic_written: AtomicU64,
+    #[cfg(test)]
+    free: Mutex<Option<u64>>,
 }
 impl Drop for Workspace {
     fn drop(&mut self) {
@@ -71,6 +73,8 @@ impl NativeAssetWorkspace {
             atomic_fault: Mutex::new(None),
             #[cfg(test)]
             atomic_written: AtomicU64::new(0),
+            #[cfg(test)]
+            free: Mutex::new(None),
         })))
     }
     /// Startup maintenance is bounded; this report never implies all parent entries were scanned.
@@ -79,6 +83,19 @@ impl NativeAssetWorkspace {
     }
     pub fn quota(&self) -> &DiskQuota {
         &self.0.quota
+    }
+    /// The bytes free on this workspace's volume, where the recovery journal is too; `None` when
+    /// the system doesn't say.
+    pub(crate) fn free_space(&self) -> Option<u64> {
+        #[cfg(test)]
+        if let Some(free) = *self.0.free.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) {
+            return Some(free);
+        }
+        fs4::available_space(&self.0.root).ok()
+    }
+    #[cfg(test)]
+    pub(crate) fn set_free_space(&self, free: Option<u64>) {
+        *self.0.free.lock().unwrap() = free;
     }
     /// A managed sibling is visible to the same bounded startup orphan maintenance. It
     /// shares quota accounting but never holds the live transfer gate during export I/O.
