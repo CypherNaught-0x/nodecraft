@@ -38,6 +38,8 @@ pub fn edit_min_zoom(t: &Tokens) -> f32 {
 }
 /// What a speech card with no sound yet shows where its sound will play (#875).
 pub const NO_SOUND: &str = "No sound yet";
+/// What a generation card with no model says where its model goes.
+pub const NO_MODEL: &str = "No model chosen";
 pub const MIN_TEXT_PX: f32 = 5.0;
 
 #[derive(Default)]
@@ -650,14 +652,18 @@ pub fn show(
                             let value = node.params.get(&spec.name).or(spec.default.as_ref());
                             let editable = enabled.is_none_or(|names| names.contains(&spec.name));
                             if nodecraft_engine::generation_catalog::GenerationCatalog::is_model_selector(&node.kind, &spec.name) {
+                                // A card whose saved model is known gets that model's schema, whose
+                                // model parameter names it as the default; the plain one doesn't.
                                 let current = match value {
-                                    Some(Value::Text(id)) => id.as_str(),
-                                    _ => "Unavailable saved model",
+                                    None => NO_MODEL.to_owned(),
+                                    Some(Value::Text(id)) if spec.default.is_some() => id.clone(),
+                                    Some(Value::Text(id)) => format!("Unavailable: {id}"),
+                                    Some(_) => "Unavailable saved model".to_owned(),
                                 };
                                 let preview: String = current.chars().take(t.preview_chars).collect();
                                 ui.add_sized([ui.available_width(), t.body_size + t.control_gap], egui::Label::new(&preview).truncate());
                                 if ui
-                                    .add_enabled(editable, egui::Button::new("Change model…"))
+                                    .add_enabled(editable, egui::Button::new(if value.is_none() { "Choose model…" } else { "Change model…" }))
                                     .labelled_by(label.id)
                                     .on_hover_text(&preview)
                                     .on_disabled_hover_text(format!("{preview}\n\nThe model can't be changed here right now"))

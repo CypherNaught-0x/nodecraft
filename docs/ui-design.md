@@ -202,7 +202,9 @@ width stays fixed and long rows truncate. Use default clears the stored override
 same undoable parameter edit, including when the old value is no longer listed. Unknown lists
 keep the editable text control and Refresh guidance. Reset is disabled without a stored override.
 
-The model picker (**Change model…**) groups catalog models by provider. After the catalog's
+A generation card with no model yet says **No model chosen** and offers **Choose model…**; only a
+saved model the catalog no longer has is called unavailable. The model picker (**Choose model…**,
+or **Change model…** once there is one) groups catalog models by provider. After the catalog's
 ComfyUI cards it shows a section headed **From ComfyUI server "name"** (#970). That section
 lists what the default server's last read reports, by type: checkpoints, LoRAs, VAEs, text
 encoders, diffusion models and upscalers. Only Generate image cards show it. The heading says the list comes
@@ -880,7 +882,7 @@ and no crossing controls inside their `Dialog` node.
 | Workflow fields | a ComfyUI workflow card's menu, Edit workflow fields… | floating panel | `comfy_mapping::tests` (with the layout check; at 640 × 400 with Escape) |
 | File menu | top bar, File (first entry) | menu | `file_dialogs::tests` (`panel_check::check_menu` at 1000 × 700 and 1600 × 900; Open recent, Remove, Clear; disabled with reasons), `small_windows1115_tests` (640 × 400: below File, Open recent lists entries, Escape), `ui_scale_tests` (150 % and 200 %, with Open recent) |
 | Tags panel | top bar, Tag filter | pinned chrome | `small_windows1115_tests` (opens below the row, closes, the count badge) |
-| Choose a model | a card's Change model… | floating panel | `models::comfy970_tests` (with the layout check, while searching), `models::tests` (640 × 400, Escape; a failed choice shows at its top) |
+| Choose a model | a card's Choose model… or Change model… | floating panel | `models::comfy970_tests` (with the layout check, while searching), `models::tests` (640 × 400, Escape; a failed choice shows at its top) |
 | Shared parameters | selecting two or more cards | pinned panel | `small_windows1115_tests` (on screen at 640 × 400, goes when Escape clears the selection) |
 | Rename field | a field's menu, Rename field… | question | `fields_tests` (with the question check; at 640 × 400, Enter saves, Escape cancels) |
 | Review model change, Model preview changed | the model picker, after a choice | question | `models::tests` (with the question check; at 640 × 400, Enter applies or refreshes, Escape cancels) |

@@ -369,3 +369,62 @@ fn dialogs1116_enter_on_a_focused_cancel_cancels() {
     assert!(h.state().model_choice.is_none());
     assert_eq!(h.state().session.document(), &before, "Enter on Cancel cancels");
 }
+
+/// A canvas with one image generation card whose `model` is `model`, or none at all.
+fn card_with(model: Option<&str>) -> Harness<'static, NodeCraftApp> {
+    let catalog = GenerationCatalog::builtin().unwrap();
+    let kinds = catalog.registry().unwrap();
+    let mut node = kinds.get("generation.image").unwrap().instantiate_instance(A, Default::default(), &Default::default()).unwrap();
+    assert!(!node.params.contains_key("model"), "a new card has no model");
+    if let Some(id) = model {
+        node.params.insert("model".into(), Value::Text(id.into()));
+    }
+    let mut project = Project::new(ProjectId::from_bytes([158; 16]), "Public model choice").unwrap();
+    Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
+    Change::AddNode { canvas: C, node }.apply(&mut project).unwrap();
+    let mut session = Session::with_registries(project, nodecraft_engine::commands::Registry::builtins().unwrap(), kinds).unwrap();
+    session.swap_resource(Some(catalog.run_catalog()));
+    session.swap_resource(Some(catalog));
+    session.swap_resource(Some(nodecraft_engine::run_cmds::BudgetState {
+        budgets: nodecraft_exec::cost::Budgets::default(),
+        spent: nodecraft_exec::cost::Spent::default(),
+    }));
+    let app = NodeCraftApp::from_session(session, C).unwrap();
+    Harness::builder().with_size(Vec2::new(1200.0, 900.0)).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app)
+}
+
+/// What the card's quote says stops it from running.
+fn quote_blocked(h: &mut Harness<'static, NodeCraftApp>) -> String {
+    let quote = h.state_mut().session.dispatch("run.quote", &json!({"canvas": C, "mode": "selected", "nodes": [A]})).unwrap();
+    assert_eq!(quote["allowed"], false);
+    quote["blocked"].to_string()
+}
+
+#[test]
+fn a_new_card_says_no_model_is_chosen_and_offers_to_choose_one() {
+    let mut h = card_with(None);
+    h.run();
+    assert!(h.query_by_label("No model chosen").is_some());
+    assert!(h.query_by_label_contains("navailable").is_none(), "nothing is unavailable: nobody chose a model yet");
+    let said = quote_blocked(&mut h);
+    assert!(said.contains("no image model is chosen"), "{said}");
+    assert!(!said.contains("unavailable"), "{said}");
+    h.get_by_label("Choose model…").click();
+    h.run();
+    assert!(h.state().model_choice.is_some(), "the button opens the picker");
+    choose(&mut h);
+    h.get_by_label("Apply model change").click();
+    h.run();
+    assert!(h.query_by_label("Choose model…").is_none());
+    assert!(h.query_by_label("Change model…").is_some(), "with a model chosen the button changes it");
+}
+
+#[test]
+fn a_card_whose_model_left_the_catalog_still_says_it_is_unavailable() {
+    let mut h = card_with(Some("gone.model-of-last-year"));
+    h.run();
+    assert!(h.query_by_label("Unavailable: gone.model-of-last-year").is_some());
+    assert!(h.query_by_label("Change model…").is_some());
+    let said = quote_blocked(&mut h);
+    assert!(said.contains("model") && said.contains("unavailable") && !said.contains("chosen"), "{said}");
+}

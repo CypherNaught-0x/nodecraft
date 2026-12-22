@@ -64,7 +64,8 @@ fn harness(model: &str, checkpoint: Option<&str>) -> Harness<'static, NodeCraftA
 
 /// Opens the picker on the card with the pointer and types `query` into its search.
 fn search(h: &mut Harness<'static, NodeCraftApp>, query: &str) {
-    h.get_by_label("Change model…").click();
+    // A card with no model yet offers to choose one instead.
+    h.query_by_label("Change model…").or_else(|| h.query_by_label("Choose model…")).unwrap().click();
     h.run();
     assert!(h.state().model_choice.is_some());
     h.event(egui::Event::Text(query.into()));
