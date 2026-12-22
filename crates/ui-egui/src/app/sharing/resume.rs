@@ -135,7 +135,7 @@ impl Disk {
     }
 
     /// Runs `write` away from the window, after what was asked to be written before it.
-    fn write(&mut self, write: impl FnOnce() -> Result<(), Error> + Send + 'static) {
+    pub(super) fn write(&mut self, write: impl FnOnce() -> Result<(), Error> + Send + 'static) {
         let before = self.writing.take();
         let spawned = std::thread::Builder::new().name("nodecraft-share-keep".into()).spawn(move || {
             if let Some(before) = before {

@@ -1308,6 +1308,46 @@ fn a_project_changed_and_saved_while_not_shared_is_resumed() {
     assert_eq!(link(&owner), shared);
 }
 
+/// Going back right after a save waits until what is kept names that save. Read before, it named
+/// the one before, and going back was refused as from another copy.
+#[test]
+fn going_back_right_after_a_save_waits_until_it_is_kept() {
+    let relay = relay();
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryStore::default());
+    let file = dir.path().join("shared.ncraft");
+    let [card, added] = [0xea, 0xeb].map(|n| NodeId::from_bytes([n; 16]));
+    let (mut owner, mut joiner, held) = owner_and_joiner(dir.path(), &keys, &relay, card);
+    let shared = link(&owner);
+    owner.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap(), "background": true})).unwrap();
+    held.write();
+    owner.session.finish_file().unwrap().unwrap();
+    until(&mut [&mut owner], |apps| goes_on(apps[0], dir.path()));
+    drop(owner);
+
+    let ctx = egui::Context::default();
+    let mut owner = stored(dir.path(), "second", &keys, Some(&file));
+    owner.tick_sharing(&ctx);
+    // A slow disk: what is written next waits.
+    let (on, slow) = std::sync::mpsc::channel::<()>();
+    owner.sharing.as_mut().unwrap().disk.write(move || {
+        let _ = slow.recv();
+        Ok(())
+    });
+    text_note(&mut owner, added);
+    owner.session.dispatch("file.save", &json!({})).unwrap();
+    owner.tick_sharing(&ctx);
+    owner.session.dispatch("share.resume", &json!({})).unwrap();
+    for _ in 0..20 {
+        owner.tick_sharing(&ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(chip(&owner), "Connecting…");
+    drop(on);
+    until(&mut [&mut owner, &mut joiner], |apps| chip(apps[0]) == "Live" && holds(apps[1], added));
+    assert_eq!(link(&owner), shared);
+}
+
 /// Quitting waits for a save still writing; the room is kept with the file that makes.
 #[test]
 fn a_save_that_ends_as_the_app_quits_is_kept_with_its_room() {
