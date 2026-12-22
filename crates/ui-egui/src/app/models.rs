@@ -1,6 +1,6 @@
 //! One model-choice controller for card and bulk intents. The engine owns migration/commit.
 use super::*;
-use crate::model_picker::{ModelPicker, Outcome, ServerEntry, ServerGroup, ServerSection, ServerWorkflow};
+use crate::model_picker::{Carried, ModelPicker, Outcome, ServerEntry, ServerGroup, ServerSection, ServerWorkflow};
 use nodecraft_engine::{
     comfy_models,
     generation_catalog::{GenerationCatalog, GenerationCatalogStamp, GenerationWiring},
@@ -24,6 +24,8 @@ pub(super) struct ModelChoice {
     error: Option<String>,
     /// The ComfyUI server entry under review, applied with `comfy.models.use` (#970).
     server_model: Option<(String, String)>,
+    /// The picker's "Selectable only", kept through a review and a rebuild.
+    selectable_only: bool,
     /// Which read of the default ComfyUI server the picker's server section shows.
     server_read: ServerRead,
 }
@@ -142,10 +144,11 @@ impl NodeCraftApp {
             canvas,
             nodes: exact_ids,
             revision: expected_revision,
-            step: Step::Picking(Box::new(picker)),
             stale: false,
             error: None,
             server_model: None,
+            selectable_only: picker.selectable_only(),
+            step: Step::Picking(Box::new(picker)),
             server_read: self.server_read(),
         });
         self.model_frame_owned = true;
@@ -206,10 +209,9 @@ impl NodeCraftApp {
         let dirty = self.model_targets_dirty(&choice.nodes);
         let mut close = false;
         let mut refresh = matches!(choice.step, Step::Picking(_)) && !choice.stale && choice.server_read != self.server_read();
-        let query = match &choice.step {
-            Step::Picking(picker) => picker.query().to_owned(),
-            Step::Review(_) => String::new(),
-        };
+        if let Step::Picking(picker) = &choice.step {
+            choice.selectable_only = picker.selectable_only();
+        }
         let mut back = false;
         let mut apply = false;
         if choice.stale {
@@ -382,12 +384,15 @@ impl NodeCraftApp {
         if (refresh || back) && !close {
             // The rebuilt picker first paints on the next frame.
             ui.ctx().request_repaint();
+            // Back from a review the search starts afresh; the toggle stays.
+            let carried = match &choice.step {
+                Step::Picking(picker) => picker.carried(),
+                Step::Review(_) => Carried { query: String::new(), selectable_only: choice.selectable_only, highlighted: None },
+            };
             match self.open_model_picker(choice.canvas, choice.nodes.clone(), self.session.revision()) {
                 Ok(()) => {
-                    if let Some(ModelChoice { step: Step::Picking(picker), .. }) = &mut self.model_choice
-                        && !back
-                    {
-                        let _ = picker.set_query(&query);
+                    if let Some(ModelChoice { step: Step::Picking(picker), snapshot, .. }) = &mut self.model_choice {
+                        picker.restore(carried, snapshot.run_catalog().catalog());
                     }
                 }
                 Err(error) => {

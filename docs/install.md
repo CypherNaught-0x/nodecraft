@@ -15,8 +15,7 @@ PowerShell, `sha256sum <file>` on Linux).
 macOS builds are for Apple Silicon Macs (M1 and later) running macOS 11 or newer. Intel Macs are
 no longer supported: they keep the last universal release, which still runs on them, but newer
 releases don't ship an Intel build. If you installed a universal release on an Apple Silicon Mac,
-download the `macos-arm64` release once by hand; after that, updates install from inside the app
-again.
+download the `macos-arm64` release by hand.
 
 1. Download `nodecraft-<version>-macos-arm64.dmg`, open it, and drag **NodeCraft** onto
    **Applications**.
@@ -120,15 +119,22 @@ See [`development.md`](development.md): `cargo run --release -p nodecraft`.
 
 ## Updates
 
-NodeCraft checks GitHub for a newer release at startup. Turn that off with **Don't check at
-startup** on the banner, or **Check for updates at startup: off** in the command palette (`[updates]
-check = false` in the settings file); **Check for updates at startup: on** turns it on again.
+NodeCraft checks GitHub for a newer release at startup and links its release notes. Turn that off
+with **Don't check at startup** on the banner, or **Check for updates at startup: off** in the
+command palette (`[updates] check = false` in the settings file); **Check for updates at startup:
+on** turns it on again.
 
-When the macOS app in Applications, the AppImage or the Windows MSI install finds a newer release, **Install update** downloads it in the background and checks its
-signature; **Restart to update** then replaces this copy and reopens your project (unsaved changes
-come back through crash recovery). Restarting waits while a generation runs. Other installs (the
-deb, rpm, Flatpak, the portable zip) say where to get the new version instead. On Windows the
-installer asks for permission as it does when you first install.
+> [!NOTE]
+> Released builds **can't install updates yet**: download the new version and install it over the
+> old one. Settings and projects stay where they are.
+
+In a build that carries an update key (see [`releasing.md`](releasing.md#owner-checklist)), the
+macOS app in Applications, the AppImage and the Windows MSI install can replace themselves.
+**Install update** downloads it in the background and checks its signature; **Restart to update**
+then replaces this copy and reopens your project (unsaved changes come back through crash recovery).
+Restarting waits while a generation runs. Other installs (the deb, rpm, Flatpak, the portable zip)
+say where to get the new version instead. On Windows the installer asks for permission as it does
+when you first install.
 
 ## Settings
 

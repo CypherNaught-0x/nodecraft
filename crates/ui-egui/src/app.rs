@@ -723,6 +723,8 @@ impl NodeCraftApp {
         let mut app = Self::headless()?;
         #[cfg(target_arch = "wasm32")]
         let (mut app, accounts) = Self::browser()?;
+        #[cfg(target_arch = "wasm32")]
+        crate::web_fonts::install(ctx);
         app.apply_settings(ctx, &NodeCraftSettings::default());
         // The browser keeps the interface size for this origin (#1107).
         #[cfg(target_arch = "wasm32")]

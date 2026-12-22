@@ -21,6 +21,10 @@ const END: &str = "# --- end of slow tests ---";
 // Not `packaging/`: engine builds in `packaging/update-key.pub`.
 const NOT_BUILT: &[&str] = &["docs/", ".github/", "scripts/", "plan/", "log/", "dev_assets/"];
 
+/// Files outside every package that one package's tests read: a change there tests that package.
+/// `scripts/ci/rust-scope.sh` makes the same exception, and its tests find the files to list.
+const TEST_INPUTS: &[(&str, &str)] = &[("docs/model-comparison.md", "nodecraft-catalog")];
+
 pub fn nextest_available(root: &Path) -> bool {
     cargo_task(root, "nextest", &["--version"]).output().is_ok_and(|out| out.status.success())
 }
@@ -109,6 +113,8 @@ pub fn classify(changed: &[String], packages: &[(String, String)]) -> Affected {
             .max_by_key(|(_, dir)| dir.len());
         if let Some((name, _)) = owner {
             out.insert(name.clone());
+        } else if let Some((_, package)) = TEST_INPUTS.iter().find(|(input, _)| input == path) {
+            out.insert((*package).to_owned());
         } else if !(NOT_BUILT.iter().any(|prefix| path.starts_with(prefix)) || (!path.contains('/') && path.ends_with(".md"))) {
             return Affected::All(format!("{path} is outside every package"));
         }
@@ -267,6 +273,8 @@ mod tests {
     fn prose_and_tooling_need_no_tests() {
         assert_eq!(classify_paths(&["docs/development.md", "AGENTS.md", ".github/workflows/ci.yml", "scripts/claim/claim.js"]), some(&[]));
         assert_eq!(classify_paths(&[]), some(&[]));
+        // The one page that is compiled into a test.
+        assert_eq!(classify_paths(&["docs/model-comparison.md", "docs/development.md"]), some(&["nodecraft-catalog"]));
     }
 
     #[test]
