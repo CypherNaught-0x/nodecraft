@@ -247,8 +247,26 @@ fn peak_growth(root: &Path, work: impl FnOnce()) -> u64 {
 /// Modest streaming calibration (#367): a 52 MiB v4 project opened in a new session (its media
 /// stay indexed, not copied) and saved again, which copies all of them first. The estimates are
 /// the ones production computes, in the order it checks them.
+///
+/// A sample can miss a short peak but never sees more than was there, so an estimate below one is
+/// wrong at once, while one that looks too large is measured again first.
 #[test]
 fn a_streaming_project_calibrates_the_copies_term() {
+    let mut peaks = [0u64; 2];
+    for attempt in 1..=4 {
+        let measured = streaming_estimates_and_peaks();
+        for ((needed, seen), peak) in measured.into_iter().zip(&mut peaks) {
+            assert!(needed >= seen, "the estimate {needed} understates the measured peak {seen}");
+            *peak = seen.max(*peak);
+        }
+        let too_large = measured.into_iter().zip(peaks).find(|((needed, _), peak)| *needed > peak.saturating_mul(2));
+        let Some(((needed, _), peak)) = too_large else { return };
+        assert!(attempt < 4, "the estimate {needed} more than doubles the largest peak {peak} of {attempt} measurements");
+    }
+}
+/// What an open and a save of the streaming project were estimated to need, and the largest
+/// growth sampled during each.
+fn streaming_estimates_and_peaks() -> [(u64, u64); 2] {
     let dir = tempfile::tempdir().unwrap();
     let path = streaming_file(dir.path());
     let file_bytes = std::fs::metadata(&path).unwrap().len();
@@ -276,8 +294,5 @@ fn a_streaming_project_calibrates_the_copies_term() {
     );
     assert_eq!(output.verified_copies, 4 * 13 * 1024 * 1024, "a streaming open leaves every asset to copy before a save");
     assert!(archive >= written && archive - written <= 16);
-    for (needed, measured) in [(open_needed, open_measured), (save_needed, save_measured)] {
-        assert!(needed >= measured, "the estimate {needed} understates the measured peak {measured}");
-        assert!(needed <= measured.saturating_mul(2), "the estimate {needed} more than doubles the measured peak {measured}");
-    }
+    [(open_needed, open_measured), (save_needed, save_measured)]
 }

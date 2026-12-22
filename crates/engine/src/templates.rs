@@ -7,14 +7,36 @@ use serde_json::{Value, json};
 pub mod catalog;
 pub mod disk;
 pub mod fetch;
+#[cfg(any(target_arch = "wasm32", test))]
+mod packed;
 pub mod update;
 mod validation;
 pub use validation::{Entry, MAX_BYTES, MAX_HISTORY_BYTES, MAX_HISTORY_ENTRIES, MAX_INDEX_BYTES, parse_history, parse_index, validate_archive, validate_nodes};
 
+/// The offline snapshot as the desktop carries it. The browser's is `packed`.
+#[cfg(not(target_arch = "wasm32"))]
+mod plain {
+    use nodecraft_template_data::{FILES, INDEX};
+
+    pub(super) fn index() -> &'static [u8] {
+        INDEX.as_bytes()
+    }
+    pub(super) fn count() -> usize {
+        FILES.len()
+    }
+    pub(super) fn file(wanted: &str) -> Option<&'static [u8]> {
+        FILES.iter().find(|(name, _)| *name == wanted).map(|(_, bytes)| *bytes)
+    }
+}
+#[cfg(target_arch = "wasm32")]
+use packed as bundled;
+#[cfg(not(target_arch = "wasm32"))]
+use plain as bundled;
+
 /// The immutable offline snapshot compiled into both native and browser builds.
 pub fn entries() -> Result<Vec<Entry>, Error> {
-    let entries = parse_index(nodecraft_template_data::INDEX.as_bytes())?;
-    if entries.len() != nodecraft_template_data::FILES.len() {
+    let entries = parse_index(bundled::index())?;
+    if entries.len() != bundled::count() {
         return Err(invalid());
     }
     Ok(entries)
@@ -24,7 +46,7 @@ fn invalid() -> Error {
 }
 pub fn load(id: &str) -> Result<Snapshot, Error> {
     let entry = entries()?.into_iter().find(|entry| entry.id == id).ok_or_else(|| Error::new(ErrorKind::NotFound, "No bundled template has that id"))?;
-    let bytes = nodecraft_template_data::FILES.iter().find(|(name, _)| *name == entry.file).map(|(_, bytes)| *bytes).ok_or_else(invalid)?;
+    let bytes = bundled::file(&entry.file).ok_or_else(invalid)?;
     validate_archive(&entry, bytes)
 }
 #[derive(Deserialize)]

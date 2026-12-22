@@ -9,6 +9,8 @@
 
 pub mod date;
 pub mod model;
+#[cfg(any(target_arch = "wasm32", test))]
+mod packed;
 pub mod pricing;
 pub mod select;
 
@@ -106,6 +108,13 @@ impl Catalog {
         Ok(catalog)
     }
     /// The catalog shipped with this build.
+    #[cfg(target_arch = "wasm32")]
+    pub fn builtin() -> Result<Self, Error> {
+        packed::builtin()
+    }
+
+    /// The catalog shipped with this build.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn builtin() -> Result<Self, Error> {
         let mut catalog = Self::default();
         for (name, text) in BUILTIN {

@@ -1102,7 +1102,9 @@ impl RunHost {
         let actions = Arc::new(LocalActions::new(session.assets().clone()).with_video_tools(self.video_tools.clone()));
         let plugins = (!session.plugins().is_empty()).then(|| Arc::clone(session.plugins()));
         let routed = crate::plugin_runtime::Routed { local: actions.clone(), plugins: plugins.clone() };
-        let sources = SourceRunner::default().with_actions(Arc::new(routed));
+        let said = Arc::clone(&mailbox);
+        let sources =
+            SourceRunner::default().with_actions(Arc::new(routed)).with_reports(Arc::new(move |job, report| lock(&said).reports.note_local(job, report)));
         let runner = Arc::new(Either { provider: Arc::new(provider), sources, local: Mutex::default() });
         let (driver, handle) = driver(Scheduler::sharing(lane_limits, &self.lanes));
         let mut active = Active {
@@ -1365,6 +1367,7 @@ fn prepare(session: &Session, active: &mut Active, spec: &nodecraft_exec::schedu
         unrefused_attempt: false,
         preview: None,
         made: None,
+        detail: None,
         timing: Default::default(),
     };
     match work {
