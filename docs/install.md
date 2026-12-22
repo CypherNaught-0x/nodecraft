@@ -99,10 +99,14 @@ Encrypt) and it serves `wss://` too, on the next port or `--tls-listen`:
 nodecraft-cli relay --listen 0.0.0.0:7342 --tls-cert fullchain.pem --tls-key privkey.pem
 ```
 
-Browsers then use `wss://<host>:7343/`, and desktop peers keep `ws://<host>:7342/`, which the
-desktop client uses; both reach the same rooms. A link shared from the desktop app names its
-`ws://` address: for a browser on an HTTPS page, change its start to `wss://<host>:7343/` and keep
-the `#room=` or `#link=` part. A TLS proxy in front of the relay works as well.
+Browsers and the desktop app then use `wss://<host>:7343/`; `ws://<host>:7342/` reaches the same
+rooms without encryption. A link names the address it was shared through: for a browser on an
+HTTPS page, change a `ws://` link's start to `wss://<host>:7343/` and keep the `#room=` or `#link=`
+part. A TLS proxy in front of the relay works as well.
+
+The desktop app takes an address without its start as `wss://`, or as `ws://` when it is this
+machine or the local network, and warns when a project goes over `ws://` anywhere else. The
+relay's certificate must be one the computer trusts.
 
 A relay keeps its rooms only in memory unless you start it with a store folder:
 `nodecraft-cli relay --store <folder>` keeps each room, its share links and its media there, so
@@ -111,7 +115,21 @@ a restart loses nothing and a share link works while its owner is away. A room n
 takes the place of those used longest ago, but only of rooms nobody used for seven days. If that
 wouldn't make enough space, none of them goes, and the store keeps the growing room as it last had
 it, with its current share links. Folders are named by a hash of the room id; the id is never
-written.
+written. A relay from NodeCraft 0.6.0 or older doesn't read all that a newer one keeps there: keep a
+copy of the folder before you go back.
+
+### Sharing again, and keeping a copy
+
+After you stop sharing or restart the desktop app, **Share › Resume sharing** goes back into the same
+room, with the same links. It continues from the project as last saved, so it is offered for that
+file only: not for work recovered after a crash, nor for an older or another copy, which could undo
+what others did. Open the file you last saved to go back. This needs a relay that still has the
+room, or takes the project from you again. **New room** gives the project a new link; the old one no
+longer leads to you.
+
+A window that joined someone else's project holds it in memory. When the sharing ends or the window
+closes, NodeCraft asks whether to keep a copy, if the link lets you edit. **File › Save a copy…**
+does it at any time.
 
 ### Running a relay others can reach
 
@@ -131,7 +149,7 @@ nodecraft-cli relay --listen 0.0.0.0:7342 --access-token-file relay-token
 
 They enter it once under **Share › Access token**; NodeCraft keeps it in the keychain, for that
 relay. People who join a project need no token. Over plain `ws://` the token travels unencrypted,
-as the project itself does. NodeCraft 0.6.0 and older can join projects on such a relay but can't
+as the project itself does: give people the `wss://` address. NodeCraft 0.6.0 and older can join projects on such a relay but can't
 share one.
 
 `--room-max-mib <n>` bounds how large one project's document, and its media, may each grow (at
@@ -193,6 +211,28 @@ scroll = "pan"        # "zoom": the mouse wheel zooms, horizontal scroll still p
 zoom_speed = 1.0      # 0.25 to 4
 ```
 
+## The log and bug reports
+
+The desktop app keeps a log in the `logs` folder of its settings folder (above): warnings, errors,
+what it says about starting, saving and recovering, and where it panicked. It stays on your
+computer; nothing is sent. **File › Open log folder** shows it.
+
+Every start writes its own file, `nodecraft-<start in UTC>-<process id>.log`. Files are at most
+512 KB; a long session keeps its first and its last two. The ten newest sessions are kept, and older
+files are removed when NodeCraft starts. Only NodeCraft's own log files are touched. With settings
+kept in memory (`NODECRAFT_CONFIG_DIR` empty) no log is written.
+
+For a bug report, choose **File › Copy diagnostics…**. It shows NodeCraft's version, your system
+and graphics card, whether FFmpeg was found, the latest warnings, and how the session before ended.
+If several windows ran, it tells about one that crashed rather than one that closed normally. Read
+it, choose **Copy**, and paste it into the report. The browser version collects no warnings, and the
+text says so; the browser's developer console may show them.
+
+Keys, tokens, prompts, quoted text, the paths and queries of links, file paths and your account
+name are left out before a line is written. This works by the shape of the text and leaves out too
+much rather than too little, but no rule finds everything: read the text before you share it.
+Of paths in NodeCraft's settings folder, those of its own files stay readable, as
+`<app-folder>/recovery/…`; anything else in that folder is left out like any other path.
 
 NodeCraft tidies these folders itself, in the background. Lock files for projects that aren't open go
 after a day, as do temporary files from a write that a crash cut off. Copies of unsaved work

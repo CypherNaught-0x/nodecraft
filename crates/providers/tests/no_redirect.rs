@@ -115,7 +115,7 @@ async fn no_redirect_success_and_both_response_length_paths_obey_the_cap() {
         let (url, worker) = serve(vec![b'x'; 4096], length);
         let e = ReqwestHttp::new().unwrap().send_no_redirect(HttpRequest::get(url).max_response_bytes(4)).await.unwrap_err();
         worker.join().unwrap();
-        assert_eq!(e.kind, ErrorKind::Malformed);
+        assert_eq!(e.kind, ErrorKind::TooLarge);
     }
 }
 struct Legacy(Arc<AtomicUsize>);

@@ -21,8 +21,9 @@ use serde_json::{Value, json};
 
 /// Most archives one update downloads; the rest are reported as skipped for the next one.
 pub const MAX_PER_UPDATE: usize = 16;
-/// What an index signature signs, before the index bytes.
-pub const SIGNATURE_CONTEXT: &[u8] = b"NodeCraft templates index v1\n";
+/// What an index signature signs, before the serial and the index bytes. Must match
+/// `cargo xtask template-sign`.
+pub const SIGNATURE_CONTEXT: &[u8] = b"NodeCraft templates index v2\n";
 /// Largest identity list a host request carries (bundled + indexed + cached, with room).
 const MAX_IDENTITIES: usize = 512;
 
@@ -126,19 +127,23 @@ pub(super) async fn verify_signature(http: &dyn Http, source: &Source, index: &[
         return Ok(None);
     }
     let signature = source.get(http, "index.json.sig", 128).await?;
-    if !signature_valid(source.keys(), index, &signature) {
+    if signed_serial(source.keys(), index, &signature).is_none() {
         return Err(Error::new(ErrorKind::InvalidInput, "The template index signature doesn't verify; keeping the previous templates"));
     }
     Ok(Some(signature))
 }
-/// Whether `signature` (64 raw bytes) signs [`SIGNATURE_CONTEXT`] + `index` with one of `keys`.
-pub(super) fn signature_valid(keys: &[ed25519_dalek::VerifyingKey], index: &[u8], signature: &[u8]) -> bool {
-    let Ok(signature) = <[u8; 64]>::try_from(signature) else { return false };
-    let signature = ed25519_dalek::Signature::from_bytes(&signature);
-    let mut message = Vec::with_capacity(SIGNATURE_CONTEXT.len().saturating_add(index.len()));
-    message.extend_from_slice(SIGNATURE_CONTEXT);
-    message.extend_from_slice(index);
-    keys.iter().any(|key| key.verify_strict(&message, &signature).is_ok())
+/// The serial `signature` gives `index`, when one of `keys` made it. A signature file is the
+/// serial (8 bytes, big-endian), which grows with every index published, then 64 bytes signing
+/// [`SIGNATURE_CONTEXT`], the serial and the index.
+pub(super) fn signed_serial(keys: &[ed25519_dalek::VerifyingKey], index: &[u8], signature: &[u8]) -> Option<u64> {
+    let (serial, signature) = signature.split_first_chunk::<8>()?;
+    let signature = ed25519_dalek::Signature::from_bytes(&<[u8; 64]>::try_from(signature).ok()?);
+    let message = [SIGNATURE_CONTEXT, serial, index].concat();
+    keys.iter().any(|key| key.verify_strict(&message, &signature).is_ok()).then(|| u64::from_be_bytes(*serial))
+}
+/// The serial in a signature that has been verified.
+pub(super) fn serial(signature: &[u8]) -> Option<u64> {
+    signature.first_chunk::<8>().map(|serial| u64::from_be_bytes(*serial))
 }
 
 /// The network half of an update. Fails as a whole only when the index can't be read or trusted;

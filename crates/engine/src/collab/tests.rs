@@ -602,6 +602,59 @@ fn a_restarted_relay_learns_the_owners_links_and_revokes_again() {
     assert!(net.ended.contains_key(&4), "{:?}", net.ended);
 }
 
+fn titled(session: &mut Session, n: u8, title: &str) {
+    session.dispatch("node.title", &json!({"canvas": canvas(), "id": nid(n), "title": title})).unwrap();
+}
+
+fn title(session: &Session, n: u8) -> String {
+    session.document().canvases()[&canvas()].nodes()[&nid(n)].title.clone()
+}
+
+/// The owner closes the app and shares the project again in the same room: what was made here
+/// meanwhile goes in, what the others did comes in, and nothing they changed is put back to how
+/// the owner's file has it. A relay that forgot the room gets it back from whoever comes first.
+#[test]
+fn a_project_shared_again_in_its_room_merges_what_both_sides_did_meanwhile() {
+    for forgot in [false, true] {
+        let (session, _) = sharer();
+        let mut net = Net::new();
+        net.enter(Person { id: 1, collab: Collab::share(&session, room_id()).unwrap(), session: Some(session) });
+        net.enter(Person { id: 2, collab: Collab::join(room_id()), session: None });
+        add(net.session(1), 5);
+        add(net.session(1), 6);
+        titled(net.session(1), 5, "First");
+        net.settle();
+        // The owner saves and closes; the other goes on.
+        let agreed = net.collab(1).agreed().unwrap().unwrap();
+        let saved = net.session(1).document().clone();
+        net.drop_out(1);
+        titled(net.session(2), 5, "Theirs");
+        net.session(2).dispatch("node.remove", &json!({"canvas": canvas(), "id": nid(6)})).unwrap();
+        net.settle();
+        let other = forgot.then(|| {
+            let other = net.drop_out(2);
+            net.room = Room::new();
+            other
+        });
+        // Opened again, changed, and shared again.
+        let mut session = Session::new(saved).unwrap();
+        add(&mut session, 7);
+        let mut collab = Collab::resume(room_id(), &agreed).unwrap();
+        // A turn before the relay is reached loses nothing: the hello catches up.
+        assert!(!collab.publish(&session).unwrap().is_empty());
+        net.enter(Person { id: 3, collab, session: Some(session) });
+        if let Some(other) = other {
+            net.enter(other);
+        }
+        assert_eq!(title(net.session(3), 5), "Theirs", "forgot: {forgot}");
+        let theirs = net.session(2).document().clone();
+        assert_eq!(net.session(3).document(), &theirs, "forgot: {forgot}");
+        let cards = theirs.canvases()[&canvas()].nodes();
+        assert!(cards.contains_key(&nid(7)) && !cards.contains_key(&nid(6)), "forgot: {forgot}");
+        assert_eq!(net.collab(3).role(), Some(Role::Owner));
+    }
+}
+
 #[test]
 fn a_commenters_unanswered_thread_goes_again_on_reconnect_and_keeps_what_came_since() {
     let (mut net, _) = with_link("comment");
@@ -1372,3 +1425,94 @@ fn only_so_many_people_are_kept_and_one_who_goes_makes_room() {
 }
 
 mod busy855;
+
+/// Changes the shared document as a newer NodeCraft would: `edit` writes its entries.
+fn written_by_newer(net: &mut Net, from: Peer, edit: impl FnOnce(&mut yrs::TransactionMut<'_>)) {
+    use yrs::updates::decoder::Decode;
+    use yrs::{ReadTxn, Transact};
+    let doc = yrs::Doc::new();
+    doc.transact_mut().apply_update(yrs::Update::decode_v1(&net.room.document().unwrap()).unwrap()).unwrap();
+    let before = doc.transact().state_vector();
+    edit(&mut doc.transact_mut());
+    let update = doc.transact().encode_diff_v1(&before);
+    let outs = net.room.handle(from, Frame::Update(update.clone()));
+    net.queue.extend(outs);
+    // The relay sends nobody their own; here that one has it from the newer version beside it.
+    net.queue.push(Out::Send(from, Frame::Update(update)));
+    net.settle();
+}
+
+/// Beside someone with a newer version: what this one can't read is said and kept; a format it
+/// would damage makes the session read only, the owner's too, until the sharing stops.
+#[test]
+fn a_newer_version_in_the_room_is_said_and_a_newer_format_is_only_read() {
+    use yrs::{Map, WriteTxn};
+    let (session, _) = sharer();
+    let mut net = Net::new();
+    let collab = Collab::share(&session, room_id()).unwrap();
+    net.enter(Person { id: 1, collab, session: Some(session) });
+    net.enter(Person { id: 2, collab: Collab::join(room_id()), session: None });
+    assert_eq!(net.collab(1).needs_newer(), NeedsNewer::default());
+    let key = format!("{}/{}", canvas(), nid(9));
+    written_by_newer(&mut net, 2, |txn| {
+        txn.get_or_insert_map("nodes").insert(txn, key.clone(), json!({"id": nid(9), "kind": ["text", 2]}).to_string());
+    });
+    assert_eq!(net.collab(1).needs_newer(), NeedsNewer { parts: 1, read_only: false });
+    let said = net.collab(1).take_needs_newer().unwrap();
+    assert!(said.starts_with("1 part of this project was made with a newer NodeCraft"), "{said}");
+    assert_eq!(net.collab(1).take_needs_newer(), None, "said once");
+    // Both go on editing, and what they can't read stays.
+    add(net.session(1), 5);
+    net.settle();
+    assert!(net.session(2).document().canvases()[&canvas()].nodes().contains_key(&nid(5)));
+    assert_eq!(net.collab(2).needs_newer().parts, 1);
+
+    written_by_newer(&mut net, 2, |txn| {
+        txn.get_or_insert_map("meta").insert(txn, "schema", (nodecraft_sync::SCHEMA + 1).to_string());
+    });
+    assert!(net.collab(1).needs_newer().read_only);
+    assert!(net.collab(1).take_needs_newer().unwrap().contains("You can only look at the project"));
+    assert_eq!(net.collab(1).role(), Some(Role::Owner), "the room's owner still, links and all");
+    let add_card = json!({"canvas": canvas(), "node": Node::new(nid(6), "text")});
+    for id in [1, 2] {
+        let refused = net.session(id).dispatch("node.add", &add_card).unwrap_err();
+        assert!(refused.kind == ErrorKind::Forbidden && refused.message.contains("update NodeCraft"), "{id} would damage it: {refused:?}");
+        assert!(net.session(id).access().copies().is_ok(), "{id} may still keep a copy");
+    }
+    net.settle();
+    let theirs = net.session(2).document().clone();
+    assert_eq!(net.session(1).document(), &theirs);
+}
+
+/// What was changed here and not sent when a newer format comes in can't go out any more. It isn't
+/// undone to match the room either: the sharing ends and the session keeps it. A version that may
+/// write the format sends it when it goes back into the room.
+#[test]
+fn a_newer_format_doesnt_undo_what_wasnt_sent() {
+    use yrs::{Map, WriteTxn};
+    for role in ["edit", "comment"] {
+        let (mut net, _) = with_link(role);
+        let theirs = net.session(2).document().clone();
+        // Made just as the newer version's update is on its way.
+        let mut late = net.drop_out(2);
+        let session = late.session.as_mut().unwrap();
+        if role == "edit" {
+            add(session, 9);
+        } else {
+            session.dispatch("comment.create", &note(10, "Lovely light")).unwrap();
+        }
+        let mine = session.document().clone();
+        assert_ne!(mine, theirs);
+        written_by_newer(&mut net, 1, |txn| {
+            txn.get_or_insert_map("meta").insert(txn, "schema", (nodecraft_sync::SCHEMA + 1).to_string());
+        });
+        late.collab.receive(Frame::Update(net.room.document().unwrap())).unwrap();
+        let session = late.session.as_mut().unwrap();
+        let ended = late.collab.settle(session).unwrap_err();
+        assert!(ended.kind == ErrorKind::Unsupported && ended.message.contains("newer NodeCraft"), "{ended:?}");
+        assert_eq!(session.document(), &mine, "{role}: what was made here stays");
+        // What a version that can write it would start from: the change still counts as made here.
+        let agreed = late.collab.agreed().unwrap().unwrap();
+        assert!(nodecraft_sync::Mirror::resume(&agreed).unwrap().differs(&mine).unwrap(), "{role}");
+    }
+}

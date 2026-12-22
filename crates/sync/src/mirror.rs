@@ -3,6 +3,11 @@
 //! two changing one part end with the same one of them everywhere. A card is split further,
 //! into its position, each of its parameters and the rest, so one person can move a card while
 //! another edits its prompt.
+//!
+//! People in one room may run different versions. What a newer one adds is kept by an older one:
+//! a field it doesn't know stays in an entry it rewrites, and an entry it can't read stays as it
+//! is, with everything that depends on it, and is counted ([`Materialized::newer`]). A change an
+//! older version would damage raises [`SCHEMA`] instead, and the older one then only reads.
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -27,7 +32,15 @@ const TAGS: &str = "tags";
 const COMMENTS: &str = "comments";
 const SKILLS: &str = "skills";
 const ID: &str = "id";
+/// The [`SCHEMA`] of the newest version that wrote the document; none in one from before it was
+/// said, which is 1.
+const WRITTEN_AS: &str = "schema";
 const TITLE: &str = "title";
+
+/// The version of the entries this build writes. Raise it when a build before the change would
+/// damage a document that holds it, by what it writes or repairs; a new field, or a part an older
+/// build can't read, needs no raise.
+pub const SCHEMA: u32 = 1;
 
 /// A canvas's own entry: an editable canvas's header, or a technique canvas whole.
 #[derive(Serialize, Deserialize)]
@@ -49,6 +62,9 @@ pub struct Materialized {
     /// update goes to the other peers.
     pub repairs: Option<Vec<u8>>,
     pub dropped: usize,
+    /// Parts a newer version wrote that this one can't read. The project is without them; the
+    /// document keeps them.
+    pub newer: usize,
 }
 
 /// One discussion a commenter changed: as it was, and as they made it.
@@ -58,6 +74,24 @@ pub struct CommentChange {
     pub id: CommentId,
     pub base: Option<Comment>,
     pub made: Option<Comment>,
+}
+
+/// A [`Mirror`] put away: what it holds, and the project it last agreed with. A session that
+/// comes back to its room later, or after a restart, goes on from it ([`Mirror::resume`]), so
+/// only what was changed here since goes out, and not an older copy of what others changed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Agreed {
+    /// The shared document, as one update.
+    pub document: Vec<u8>,
+    /// The project, as an update that makes a document of its own.
+    pub project: Vec<u8>,
+}
+
+/// It holds a whole project, so it isn't printed.
+impl std::fmt::Debug for Agreed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Agreed({} + {} bytes)", self.document.len(), self.project.len())
+    }
 }
 
 /// One peer's copy of the shared document, and the project it last agreed with.
@@ -74,6 +108,7 @@ impl Mirror {
         let update = mirror.write(|txn| {
             let meta = txn.get_or_insert_map(META);
             meta.insert(txn, ID, Any::from(project.id().to_string()));
+            meta.insert(txn, WRITTEN_AS, Any::from(SCHEMA.to_string()));
             let writes = changed(&empty(project.id())?, project)?;
             apply(txn, writes);
             Ok(())
@@ -87,12 +122,41 @@ impl Mirror {
         Self { doc: Doc::new(), shadow: None, damaged: false }
     }
 
+    /// This copy put away for [`Self::resume`]; `None` before it holds a project.
+    pub fn agreed(&self) -> Result<Option<Agreed>, Error> {
+        let Some(shadow) = &self.shadow else { return Ok(None) };
+        let document = self.update_for(&StateVector::default().encode_v1())?;
+        Ok(Some(Agreed { document, project: Self::share(shadow)?.1 }))
+    }
+
+    /// The copy that was put away as `agreed`: the next publish compares with the project it
+    /// agreed with then.
+    pub fn resume(agreed: &Agreed) -> Result<Self, Error> {
+        let mut base = Self::join();
+        base.receive(&agreed.project)?;
+        let base = base.materialize()?.ok_or_else(|| invalid("what was kept of the shared project isn't whole"))?;
+        let mut mirror = Self::join();
+        mirror.receive(&agreed.document)?;
+        if mirror.project_id()? != Some(base.project.id()) {
+            return Err(invalid("what was kept of the shared project doesn't fit together"));
+        }
+        mirror.shadow = Some(base.project);
+        Ok(mirror)
+    }
+
     /// The shared project's id, once the update that names it has arrived.
     pub fn project_id(&self) -> Result<Option<ProjectId>, Error> {
         self.check()?;
         let txn = self.read()?;
         let mut bad = Vec::new();
         Ok(entries(&txn, META, &mut bad).into_iter().find(|(key, _)| key == ID).and_then(|(_, id)| id.parse().ok()))
+    }
+
+    /// Whether a newer version wrote the document in a way this one would damage: it may be read,
+    /// not written.
+    pub fn needs_newer(&self) -> Result<bool, Error> {
+        self.check()?;
+        Ok(needs_newer(&self.read()?))
     }
 
     /// What this copy holds, for the other side to send only what it lacks.
@@ -127,9 +191,12 @@ impl Mirror {
     }
 
     /// Writes what changed in `project` since the last publish or adoption, and returns it as
-    /// an update for the other peers (`None` when nothing did).
+    /// an update for the other peers (`None` when nothing did). Refused for a document that
+    /// [needs a newer version](Self::needs_newer).
     pub fn publish(&mut self, project: &Project) -> Result<Option<Vec<u8>>, Error> {
-        self.check()?;
+        if self.needs_newer()? {
+            return Err(Error::new(ErrorKind::Unsupported, "this shared project needs a newer NodeCraft to change"));
+        }
         let shadow = self.shadow.as_ref().ok_or_else(|| Error::new(ErrorKind::Conflict, "the shared document hasn't arrived yet"))?;
         if shadow.id() != project.id() {
             return Err(Error::new(ErrorKind::Conflict, "this is a different project from the one shared"));
@@ -139,11 +206,22 @@ impl Mirror {
             return Ok(None);
         }
         let update = self.write(|txn| {
+            let meta = txn.get_or_insert_map(META);
+            let written: Option<u32> = meta.get(txn, WRITTEN_AS).and_then(|as_of| text_of(&as_of).and_then(|as_of| as_of.parse().ok()));
+            if written.unwrap_or(1) < SCHEMA {
+                meta.insert(txn, WRITTEN_AS, Any::from(SCHEMA.to_string()));
+            }
             apply(txn, writes);
             Ok(())
         })?;
         self.shadow = Some(project.clone());
         Ok(Some(update))
+    }
+
+    /// Whether `project` holds changes made since the last publish or adoption, which
+    /// [`Self::publish`] would write.
+    pub fn differs(&self, project: &Project) -> Result<bool, Error> {
+        self.shadow.as_ref().map_or(Ok(false), |shadow| Ok(!changed(shadow, project)?.is_empty()))
     }
 
     /// The discussions that changed in `project` since the last publish or adoption, for a
@@ -186,8 +264,13 @@ impl Mirror {
             }
             read(&txn)?
         };
-        let Some(Read { id, parts, bad }) = read else { return Ok(None) };
-        let Assembled { project, dropped, repaired } = assemble::assemble(id, parts)?;
+        let Some(Read { id, parts, bad, newer }) = read else { return Ok(None) };
+        // A part that doesn't fit only because this version can't read what it belongs to is left
+        // as it is, for those that can.
+        let kept = newer.dependents(&parts);
+        let Assembled { project, mut dropped, mut repaired } = assemble::assemble(id, parts)?;
+        dropped.retain(|part| !kept.contains(part));
+        repaired.retain(|part| !kept.contains(part));
         let mut writes: BTreeMap<Key, Option<String>> = bad.into_iter().map(|key| (key, None)).collect();
         let params = if dropped.iter().any(|part| matches!(part, Part::Node(..))) { params_by_card(&self.doc)? } else { BTreeMap::new() };
         for part in &dropped {
@@ -199,7 +282,7 @@ impl Mirror {
             writes.extend(part_entries(&project, part)?);
         }
         let writes = effective(&self.doc, writes)?;
-        let repairs = if writes.is_empty() {
+        let repairs = if writes.is_empty() || self.needs_newer()? {
             None
         } else {
             Some(self.write(|txn| {
@@ -207,7 +290,7 @@ impl Mirror {
                 Ok(())
             })?)
         };
-        Ok(Some(Materialized { project, repairs, dropped: dropped.len() }))
+        Ok(Some(Materialized { project, repairs, dropped: dropped.len(), newer: newer.count }))
     }
 
     fn check(&self) -> Result<(), Error> {
@@ -258,6 +341,7 @@ fn apply(txn: &mut TransactionMut<'_>, writes: BTreeMap<Key, Option<String>>) {
         let map = maps.entry(name).or_insert_with(|| txn.get_or_insert_map(name)).clone();
         match value {
             Some(value) => {
+                let value = with_unknown(txn, name, &key, value);
                 map.insert(txn, key, Any::String(Arc::from(value)));
             }
             None => {
@@ -265,6 +349,118 @@ fn apply(txn: &mut TransactionMut<'_>, writes: BTreeMap<Key, Option<String>>) {
             }
         }
     }
+}
+
+fn text_of(value: &Out) -> Option<&str> {
+    match value {
+        Out::Any(Any::String(text)) => Some(text),
+        _ => None,
+    }
+}
+
+/// See [`Mirror::needs_newer`]. A version that isn't a number is one this build doesn't know.
+pub(crate) fn needs_newer<T: ReadTxn>(txn: &T) -> bool {
+    let Some(written) = txn.get_map(META).and_then(|meta| meta.get(txn, WRITTEN_AS)) else { return false };
+    text_of(&written).is_some_and(|written| written.parse::<u32>().map_or(true, |written| written > SCHEMA))
+}
+
+/// `value`, about to be written under `key`, with what the entry there holds that this version
+/// doesn't know: fields it never read, and the field, tag or card the part belongs to when it
+/// can't read that.
+fn with_unknown<T: ReadTxn>(txn: &T, name: &'static str, key: &str, value: String) -> String {
+    let there = txn.get_map(name).and_then(|map| map.get(txn, key));
+    let Some(there) = there.as_ref().and_then(text_of).filter(|there| *there != value) else { return value };
+    let Some(known) = reread(name, there) else { return value };
+    let (Ok(there), Ok(mut new)) = (serde_json::from_str::<Json>(there), serde_json::from_str::<Json>(&value)) else { return value };
+    let mut changed = carry(&there, &known, &mut new);
+    let belongs: &[(&str, &'static str)] = match name {
+        NODES => &[("field", FIELDS), ("tag", TAGS)],
+        COMMENTS => &[("node", NODES)],
+        _ => &[],
+    };
+    for (to, map) in belongs {
+        if new.get(to).is_none_or(Json::is_null)
+            && let (Some(id), Some((canvas, _))) = (there.get(to).and_then(Json::as_str), key.split_once('/'))
+            && unreadable(txn, map, &format!("{canvas}/{id}"))
+            && let Some(new) = new.as_object_mut()
+        {
+            new.insert((*to).to_owned(), Json::from(id));
+            changed = true;
+        }
+    }
+    if changed { serde_json::to_string(&new).unwrap_or(value) } else { value }
+}
+
+/// `text` as this version reads and writes it again; `None` for an entry with nothing in it to
+/// lose, or that it can't read.
+fn reread(name: &str, text: &str) -> Option<Json> {
+    fn again<P: Serialize + serde::de::DeserializeOwned>(text: &str) -> Option<Json> {
+        serde_json::to_value(serde_json::from_str::<P>(text).ok()?).ok()
+    }
+    match name {
+        CANVASES => again::<CanvasEntry>(text),
+        NODES => again::<Node>(text),
+        EDGES => again::<Edge>(text),
+        FIELDS => again::<Field>(text),
+        TAGS => again::<Tag>(text),
+        COMMENTS => again::<Comment>(text),
+        SKILLS => again::<Skill>(text),
+        _ => None,
+    }
+}
+
+/// Whether the entry is one a newer version wrote that this one can't read.
+fn unreadable<T: ReadTxn>(txn: &T, name: &str, key: &str) -> bool {
+    let there = txn.get_map(name).and_then(|map| map.get(txn, key));
+    there.as_ref().and_then(text_of).is_some_and(|text| reread(name, text).is_none() && from_newer(name, key, text))
+}
+
+/// Whether `text`, which this version can't read, may be a part as a newer one writes it, rather
+/// than garbage: a JSON object naming the part its key names.
+fn from_newer(name: &str, key: &str, text: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<Json>(text) else { return false };
+    let id = key.rsplit('/').next();
+    match name {
+        PARAMS => true,
+        POSITIONS | CANVASES => value.is_object(),
+        _ => value.get(ID).and_then(Json::as_str).is_some_and(|named| Some(named) == id),
+    }
+}
+
+/// Puts into `new` what `there` holds and `known`, the same as this version knows it, doesn't.
+/// Parts of a list are told apart by their ids. Whether it put in any.
+fn carry(there: &Json, known: &Json, new: &mut Json) -> bool {
+    let mut changed = false;
+    match (there, known, new) {
+        (Json::Object(there), Json::Object(known), Json::Object(new)) => {
+            for (key, value) in there {
+                match (known.get(key), new.get_mut(key)) {
+                    (None, None) => {
+                        new.insert(key.clone(), value.clone());
+                        changed = true;
+                    }
+                    (Some(known), Some(new)) => changed |= carry(value, known, new),
+                    _ => {}
+                }
+            }
+        }
+        (Json::Array(there), Json::Array(known), Json::Array(new)) if there.len() == known.len() => {
+            let id = |value: &Json| value.get(ID).and_then(Json::as_str).map(str::to_owned);
+            let by_id: BTreeMap<String, (&Json, &Json)> = there.iter().zip(known).filter_map(|(there, known)| Some((id(known)?, (there, known)))).collect();
+            let same = |at: usize, new: &Json| there.get(at).zip(known.get(at)).filter(|(_, known)| *known == new);
+            for (at, new) in new.iter_mut().enumerate() {
+                let was = match id(new) {
+                    Some(id) => by_id.get(&id).copied(),
+                    None => same(at, new),
+                };
+                if let Some((there, known)) = was {
+                    changed |= carry(there, known, new);
+                }
+            }
+        }
+        _ => {}
+    }
+    changed
 }
 
 /// One discussion as a shared document holds it, for the relay to check a commenter's change.
@@ -283,6 +479,12 @@ pub(crate) fn open_canvas_in<T: ReadTxn>(txn: &T, canvas: CanvasId) -> bool {
         map.get(txn, &canvas.to_string()),
         Some(Out::Any(Any::String(text))) if matches!(serde_json::from_str::<CanvasEntry>(&text), Ok(CanvasEntry::Header { .. }))
     )
+}
+
+/// Whether this version may write a discussion under that id: not into a document that
+/// [needs a newer one](needs_newer), nor over a discussion it can't read.
+pub(crate) fn may_write_comment<T: ReadTxn>(txn: &T, canvas: CanvasId, id: CommentId) -> bool {
+    !needs_newer(txn) && !unreadable(txn, COMMENTS, &in_canvas(canvas, id))
 }
 
 /// Writes one discussion into a shared document (`None` removes it).
@@ -407,11 +609,76 @@ fn changed(old: &Project, new: &Project) -> Result<BTreeMap<Key, Option<String>>
     Ok(writes)
 }
 
-/// What a document read gave: the project's parts, and entries nothing can read.
+/// What a document read gave: the project's parts, those a newer version wrote, and entries
+/// nothing can read.
 struct Read {
     id: ProjectId,
     parts: Parts,
     bad: Vec<Key>,
+    newer: Newer,
+}
+
+/// The parts this version can't read, by their keys.
+#[derive(Default)]
+struct Newer {
+    canvases: BTreeSet<CanvasId>,
+    nodes: BTreeSet<String>,
+    /// Fields and tags.
+    groups: BTreeSet<String>,
+    count: usize,
+}
+
+impl Newer {
+    /// Files an entry this version can't read: kept if a newer one may have written it, else
+    /// `bad`.
+    fn file(&mut self, name: &'static str, key: String, text: &str, bad: &mut Vec<Key>) {
+        if !from_newer(name, &key, text) {
+            bad.push((name, key));
+            return;
+        }
+        self.count = self.count.saturating_add(1);
+        match name {
+            CANVASES => {
+                self.canvases.extend(key.parse::<CanvasId>().ok());
+            }
+            NODES => {
+                self.nodes.insert(key);
+            }
+            FIELDS | TAGS => {
+                self.groups.insert(key);
+            }
+            _ => {}
+        }
+    }
+
+    /// The readable `parts` that belong to one of these, so may not fit without it.
+    fn dependents(&self, parts: &Parts) -> BTreeSet<Part> {
+        let mut out = BTreeSet::new();
+        if self.canvases.is_empty() && self.nodes.is_empty() && self.groups.is_empty() {
+            return out;
+        }
+        let lost = |canvas: &CanvasId| self.canvases.contains(canvas);
+        let card = |canvas: &CanvasId, id: &nodecraft_types::NodeId| self.nodes.contains(&in_canvas(*canvas, id));
+        let group = |canvas: &CanvasId, id: Option<String>| id.is_some_and(|id| self.groups.contains(&in_canvas(*canvas, id)));
+        for (canvas, node) in &parts.nodes {
+            if lost(canvas) || group(canvas, node.field.map(|id| id.to_string())) || group(canvas, node.tag.map(|id| id.to_string())) {
+                out.insert(Part::Node(*canvas, node.id));
+            }
+        }
+        for (canvas, edge) in &parts.edges {
+            if lost(canvas) || card(canvas, &edge.from.node) || card(canvas, &edge.to.node) {
+                out.insert(Part::Edge(*canvas, edge.id));
+            }
+        }
+        for (canvas, comment) in &parts.comments {
+            if lost(canvas) || comment.node.is_some_and(|node| card(canvas, &node)) {
+                out.insert(Part::Comment(*canvas, comment.id));
+            }
+        }
+        out.extend(parts.fields.iter().filter(|(canvas, _)| lost(canvas)).map(|(canvas, field)| Part::Field(*canvas, field.id)));
+        out.extend(parts.tags.iter().filter(|(canvas, _)| lost(canvas)).map(|(canvas, tag)| Part::Tag(*canvas, tag.id)));
+        out
+    }
 }
 
 /// The string entries of one map.
@@ -437,6 +704,7 @@ fn split<I: std::str::FromStr + std::fmt::Display>(key: &str) -> Option<(CanvasI
 
 fn read<T: ReadTxn>(txn: &T) -> Result<Option<Read>, Error> {
     let mut bad = Vec::new();
+    let mut newer = Newer::default();
     let meta: BTreeMap<String, String> = entries(txn, META, &mut bad).into_iter().collect();
     let Some(id) = meta.get(ID).and_then(|id| id.parse::<ProjectId>().ok()) else { return Ok(None) };
     let mut parts = Parts { title: meta.get(TITLE).and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default(), ..Parts::default() };
@@ -448,67 +716,81 @@ fn read<T: ReadTxn>(txn: &T) -> Result<Option<Read>, Error> {
         match serde_json::from_str::<CanvasEntry>(&value) {
             Ok(CanvasEntry::Header { title, kind }) => parts.canvases.push(CanvasPart::Header { id: canvas, title, kind }),
             Ok(CanvasEntry::Frozen(frozen)) if frozen.id() == canvas => parts.canvases.push(CanvasPart::Frozen(frozen)),
-            _ => bad.push((CANVASES, key)),
+            Ok(CanvasEntry::Frozen(_)) => bad.push((CANVASES, key)),
+            Err(_) => newer.file(CANVASES, key, &value, &mut bad),
         }
     }
+    // A position or parameter written while someone removed its card belongs to nothing: which
+    // those are shows once the cards are read.
+    let mut placed = Vec::new();
+    let mut unread = Vec::new();
     let mut positions: BTreeMap<String, Position> = BTreeMap::new();
     for (key, value) in entries(txn, POSITIONS, &mut bad) {
         match serde_json::from_str(&value) {
             Ok(pos) => {
-                positions.insert(key, pos);
+                positions.insert(key.clone(), pos);
             }
-            Err(_) => bad.push((POSITIONS, key)),
+            Err(_) => unread.push((POSITIONS, key.clone(), key.clone(), value)),
         }
+        placed.push((key.clone(), POSITIONS, key));
     }
     let mut params: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
-    let mut params_keys = Vec::new();
-    let mut cards = BTreeSet::new();
     for (key, value) in entries(txn, PARAMS, &mut bad) {
         let mut pieces = key.splitn(3, '/');
         let (Some(canvas), Some(node), Some(name)) = (pieces.next(), pieces.next(), pieces.next()) else {
             bad.push((PARAMS, key));
             continue;
         };
+        let card = format!("{canvas}/{node}");
         match serde_json::from_str::<Value>(&value) {
             Ok(value) => {
-                let card = format!("{canvas}/{node}");
                 params.entry(card.clone()).or_default().insert(name.to_owned(), value);
-                params_keys.push((card, key));
             }
-            Err(_) => bad.push((PARAMS, key)),
+            Err(_) => unread.push((PARAMS, card.clone(), key.clone(), value)),
         }
+        placed.push((card, PARAMS, key));
     }
+    let mut cards = BTreeSet::new();
     for (key, value) in entries(txn, NODES, &mut bad) {
-        let node = split::<nodecraft_types::NodeId>(&key).and_then(|(canvas, id)| {
+        let Some((canvas, id)) = split::<nodecraft_types::NodeId>(&key) else {
+            bad.push((NODES, key));
+            continue;
+        };
+        let node = || {
             let mut core: Json = serde_json::from_str(&value).ok()?;
             let fields = core.as_object_mut()?;
             fields.insert("pos".into(), serde_json::to_value(positions.get(&key).copied().unwrap_or_default()).ok()?);
             fields.insert("params".into(), serde_json::to_value(params.get(&key).cloned().unwrap_or_default()).ok()?);
-            let node: Node = serde_json::from_value(core).ok()?;
-            (node.id == id).then_some((canvas, node))
-        });
-        match node {
-            Some(node) => {
+            serde_json::from_value::<Node>(core).ok()
+        };
+        match node() {
+            Some(node) if node.id == id => {
                 cards.insert(key);
-                parts.nodes.push(node);
+                parts.nodes.push((canvas, node));
             }
-            None => bad.push((NODES, key)),
+            Some(_) => bad.push((NODES, key)),
+            None => newer.file(NODES, key, &value, &mut bad),
         }
     }
-    // A position or parameter written while someone removed its card belongs to nothing.
-    bad.extend(positions.keys().filter(|key| !cards.contains(*key)).map(|key| (POSITIONS, key.clone())));
-    bad.extend(params_keys.into_iter().filter(|(card, _)| !cards.contains(card)).map(|(_, key)| (PARAMS, key)));
-    simple(txn, EDGES, &mut bad, &mut parts.edges, |e: &Edge| e.id)?;
-    simple(txn, FIELDS, &mut bad, &mut parts.fields, |f: &Field| f.id)?;
-    simple(txn, TAGS, &mut bad, &mut parts.tags, |t: &Tag| t.id)?;
-    simple(txn, COMMENTS, &mut bad, &mut parts.comments, |c: &Comment| c.id)?;
+    let belongs = |card: &String, newer: &Newer| cards.contains(card) || newer.nodes.contains(card);
+    bad.extend(placed.into_iter().filter(|(card, _, _)| !belongs(card, &newer)).map(|(_, map, key)| (map, key)));
+    for (map, card, key, value) in unread {
+        if belongs(&card, &newer) {
+            newer.file(map, key, &value, &mut bad);
+        }
+    }
+    simple(txn, EDGES, &mut bad, &mut newer, &mut parts.edges, |e: &Edge| e.id)?;
+    simple(txn, FIELDS, &mut bad, &mut newer, &mut parts.fields, |f: &Field| f.id)?;
+    simple(txn, TAGS, &mut bad, &mut newer, &mut parts.tags, |t: &Tag| t.id)?;
+    simple(txn, COMMENTS, &mut bad, &mut newer, &mut parts.comments, |c: &Comment| c.id)?;
     for (key, value) in entries(txn, SKILLS, &mut bad) {
         match serde_json::from_str::<Skill>(&value) {
             Ok(skill) if skill.id.to_string() == key => parts.skills.push(skill),
-            _ => bad.push((SKILLS, key)),
+            Ok(_) => bad.push((SKILLS, key)),
+            Err(_) => newer.file(SKILLS, key, &value, &mut bad),
         }
     }
-    Ok(Some(Read { id, parts, bad }))
+    Ok(Some(Read { id, parts, bad, newer }))
 }
 
 /// Reads one map of `canvas/id` entries whose value is the part itself.
@@ -516,17 +798,19 @@ fn simple<T: ReadTxn, P: serde::de::DeserializeOwned, I: std::str::FromStr + std
     txn: &T,
     name: &'static str,
     bad: &mut Vec<Key>,
+    newer: &mut Newer,
     into: &mut Vec<(CanvasId, P)>,
     id: impl Fn(&P) -> I,
 ) -> Result<(), Error> {
     for (key, value) in entries(txn, name, bad) {
-        let part = split::<I>(&key).and_then(|(canvas, at)| {
-            let part: P = serde_json::from_str(&value).ok()?;
-            (id(&part) == at).then_some((canvas, part))
-        });
-        match part {
-            Some(part) => into.push(part),
-            None => bad.push((name, key)),
+        let Some((canvas, at)) = split::<I>(&key) else {
+            bad.push((name, key));
+            continue;
+        };
+        match serde_json::from_str::<P>(&value) {
+            Ok(part) if id(&part) == at => into.push((canvas, part)),
+            Ok(_) => bad.push((name, key)),
+            Err(_) => newer.file(name, key, &value, bad),
         }
     }
     Ok(())

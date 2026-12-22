@@ -421,7 +421,7 @@ pub(super) fn parse(reply: HttpResponse, n: usize, format: &str, background: &st
         outputs.push(Output::Bytes { mime: meta.mime.to_owned(), bytes: Arc::from(bytes) });
     }
     observe(2);
-    Ok(Completed { outputs, usage, cut_short: None })
+    Ok(Completed { outputs, usage, notice: None, cut_short: None })
 }
 
 #[cfg(test)]

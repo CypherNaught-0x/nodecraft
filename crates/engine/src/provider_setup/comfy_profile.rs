@@ -39,6 +39,9 @@ impl Provider for CloudProfile {
     fn retry_ambiguous_submit(&self) -> bool {
         false
     }
+    fn job_deadline_ms(&self, host_limit_ms: u64) -> Option<u64> {
+        self.0.job_deadline_ms(host_limit_ms)
+    }
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
         self.0.submit(job)
     }

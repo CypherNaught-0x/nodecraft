@@ -106,6 +106,7 @@ impl Resumes {
 
     /// Starts following `entry` on `binding`, its provider, for as long as the host's `limits`
     /// have a run's own jobs followed.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         &mut self,
         entry: Submitted,
@@ -150,6 +151,7 @@ impl Resumes {
             sent: true,
             cancel_requested: false,
             cancel_refused: false,
+            note: None,
             reported_sent: true,
             partial: None,
             partial_attempt: 0,
@@ -335,6 +337,7 @@ impl Resumes {
             }
         }
         self.jobs.absorb_reports(&mut reports);
+        notices.extend(self.jobs.notes.drain(..).map(|(canvas, node, reason)| RunNotice::Partial { canvas, node, reason }));
         (ended, handled)
     }
 }

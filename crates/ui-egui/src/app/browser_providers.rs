@@ -10,6 +10,8 @@ pub(super) struct BrowserProviders {
     pub open: bool,
     was_open: bool,
     comfyui: String,
+    /// Send ComfyUI's token over plain HTTP to a server that isn't local.
+    comfyui_insecure: bool,
     litellm: String,
     /// Custom base URLs being edited, by provider (#960); one field per
     /// [`nodecraft_engine::custom_endpoints::PROVIDERS`] entry.
@@ -27,6 +29,7 @@ impl BrowserProviders {
             open: false,
             was_open: false,
             comfyui: nodecraft_engine::browser_providers::comfyui_url(&settings).unwrap_or_default(),
+            comfyui_insecure: settings.default_comfy().is_some_and(|server| server.allow_insecure_token),
             litellm: settings.litellm_url.clone().unwrap_or_default(),
             base_urls: base_urls(|provider| settings.base_urls.get(provider).and_then(|entry| entry.text()).map(str::to_owned)),
             applied: settings,
@@ -48,6 +51,7 @@ impl BrowserProviders {
             match session.dispatch("providers.settings_get", &serde_json::json!({})) {
                 Ok(settings) => {
                     self.comfyui = settings.get("comfyui_url").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+                    self.comfyui_insecure = settings.get("comfyui_allow_insecure_token").and_then(serde_json::Value::as_bool).unwrap_or_default();
                     self.litellm = settings.get("litellm_url").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
                     let saved = settings.get("base_urls");
                     self.base_urls = base_urls(|provider| saved.and_then(|urls| urls.get(provider)).and_then(serde_json::Value::as_str).map(str::to_owned));
@@ -64,7 +68,9 @@ impl BrowserProviders {
             ui.label("Server addresses are kept in this browser for this site. Put tokens and virtual keys in API keys.");
             ui.label("Calls go directly from this page to the server. Allow this page's origin in ComfyUI and LiteLLM's CORS settings. HTTPS pages may block HTTP servers.");
             let label = ui.label("ComfyUI server");
-            ui.add(egui::TextEdit::singleline(&mut self.comfyui).id(egui::Id::new("browser_comfyui_url")).char_limit(2048).hint_text("http://127.0.0.1:8188")).labelled_by(label.id);
+            let address = ui.add(egui::TextEdit::singleline(&mut self.comfyui).id(egui::Id::new("browser_comfyui_url")).char_limit(2048).hint_text("http://127.0.0.1:8188")).labelled_by(label.id);
+            self.comfyui_insecure &= !address.changed();
+            super::server_token::insecure_token(ui, t, self.comfyui.trim(), &mut self.comfyui_insecure);
             let label = ui.label("LiteLLM server");
             ui.add(egui::TextEdit::singleline(&mut self.litellm).id(egui::Id::new("browser_litellm_url")).char_limit(2048).hint_text("http://127.0.0.1:4000")).labelled_by(label.id);
             ui.label("Use the LiteLLM proxy's root address, without /v1. Its optional virtual key uses the litellm account in API keys.");
@@ -85,7 +91,13 @@ impl BrowserProviders {
             if ui.button("Save servers").clicked() {
                 let base_urls: serde_json::Map<String, serde_json::Value> =
                     self.base_urls.iter().map(|(provider, url)| ((*provider).to_owned(), serde_json::Value::from(url.as_str()))).collect();
-                match session.dispatch("providers.settings_set", &serde_json::json!({"comfyui_url": self.comfyui, "litellm_url": self.litellm, "base_urls": base_urls})) {
+                let servers = serde_json::json!({
+                    "comfyui_url": self.comfyui,
+                    "comfyui_allow_insecure_token": self.comfyui_insecure,
+                    "litellm_url": self.litellm,
+                    "base_urls": base_urls,
+                });
+                match session.dispatch("providers.settings_set", &servers) {
                     Ok(_) => self.notice = Some("Provider servers saved for this site.".into()),
                     Err(error) => self.notice = Some(error.message),
                 }

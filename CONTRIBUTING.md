@@ -106,6 +106,10 @@ its own file.
 - `cargo fmt` (160-column lines) and `cargo clippy --workspace --all-targets -- -D warnings`.
 - Match the surrounding code. Comments explain *why*, not *what*.
 - UI colours, radii and spacing come from the theme tokens, never hard-coded values.
+- **Log messages** (`log::warn!` and the like) end up in the desktop app's log file and in bug
+  reports, after `engine::diagnostics::redact` has left out keys, links, file paths and quoted text.
+  Quote anything a person wrote or a file or provider said with `{:?}`, and never log a key or a
+  prompt. Say what failed in plain words: that is what remains.
 - Commits are small and focused, with a clear subject line. One feature per PR.
 
 ## Tests

@@ -139,7 +139,7 @@ impl Runway {
                 let failed = |_| "Runway video download failed; resume the task to fetch a fresh link".to_owned();
                 let reply = crate::common::download(self.http.as_ref(), request, transport, failed).await?;
                 let bytes = response::video(reply.body, self.limits)?;
-                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: "video/mp4".into(), bytes }], usage, cut_short: None }))
+                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: "video/mp4".into(), bytes }], usage, notice: None, cut_short: None }))
             }
         }
     }

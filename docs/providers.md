@@ -113,7 +113,23 @@ to do, and a node routed to it is refused before planning, so no request is sent
 | `google-gemini-images` | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project |
 | `google-gemini-llm` (chat) | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project; optional `[providers] google_cloud_location` (`global` when unset, and recommended; or a region that serves the model, such as `northamerica-northeast1`) |
 | `comfy-cloud` | `comfy-cloud` | — |
-| `comfyui` | `comfyui:<host>:<port>`, or `comfyui:<host>` when the address names no port (optional bearer token) | `[[providers.comfyui]]` entries with `name`, `url` (such as `"http://127.0.0.1:8188"`) and optional `max_jobs` (1–16; unset, 4), and `[providers] comfyui_default` naming one (or the desktop toolbar's ComfyUI panel), and the per-install `install_salt`; an older `comfyui_url` is read as one server |
+| `comfyui` | `comfyui:<host>:<port>`, or `comfyui:<host>` when the address names no port (optional bearer token) | `[[providers.comfyui]]` entries with `name`, `url` (such as `"http://127.0.0.1:8188"`), optional `max_jobs` (1–16; unset, 4) and optional `allow_insecure_token` ([below](#server-addresses-and-tokens)), and `[providers] comfyui_default` naming one (or the desktop toolbar's ComfyUI panel), and the per-install `install_salt`; an older `comfyui_url` is read as one server |
+
+### Server addresses and tokens
+
+Every server address a person sets passes the same check (`base_url::ServerUrl`), on the desktop,
+in the CLI and in the browser: `http` or `https`, a host, and no user name, password, query or
+fragment. A key or token goes out over HTTPS, or over plain HTTP only to this machine or a private
+IP address (`127.0.0.1`, `192.168.1.5`, `localhost`). Any other host name counts as remote, even
+one on your own network, because its address can change.
+
+- **ComfyUI** works without a token, so any `http://` address may be used without one. With a
+  token stored for it, such a server isn't used until the address is `https://`, the token is
+  removed, or sending it is allowed for that server: **Send the token anyway** in the ComfyUI
+  panel (desktop) or the Providers panel (browser), or `allow_insecure_token = true` in its
+  `[[providers.comfyui]]` entry. Changing the address in a panel takes the permission back.
+- **LiteLLM** is held to the same rule for its virtual key, with no permission to give.
+- **Custom endpoints** always get a key, so a remote `http://` address is refused.
 
 ### Custom endpoints (base URLs)
 
@@ -365,10 +381,13 @@ error; replies are never quoted. The answer comes from the HTTP status alone:
 - `{result: "verified", masked}`: the provider answered a request that needs a valid key. Checked
   this way: `openai` (model list), `anthropic` (model list), `gemini` (model list), `replicate`
   (account), `elevenlabs` (voice list), `tripo` (balance), `meshy` (balance), `higgsfield` (Soul ID
-  list), `openrouter` (the key's own details).
+  list), `openrouter` (the key's own details), and `comfyui:*` (`/system_stats` on the server in
+  settings with that address, when it refuses the same request without the token).
 - `{result: "unverifiable", reason, masked}`: `ollama` and `lmstudio` take no key; every other
-  account (`fal`, `seedream`, `kling`, `google-cloud`, `comfy-cloud`, `comfyui:*`) has no known free
-  check, so nothing is sent.
+  account (`fal`, `seedream`, `kling`, `google-cloud`, `comfy-cloud`) has no known free
+  check, so nothing is sent. A `comfyui:*` token is unverifiable when its server answers without
+  a token too, when no server in settings has its address, or when the token may not go to that
+  address (see [Server addresses and tokens](#server-addresses-and-tokens)).
 - **Rejected:** a 401 (or Google's `API_KEY_INVALID`) is an `Authentication` error whose message
   starts with `rejected:`. A 403 is one too, starting `rejected or not allowed:`, since a valid key
   can be refused for its region, a disabled API or scoped permissions. Rate limiting is `Busy`;
@@ -534,6 +553,24 @@ refused by the provider, and while two runs share a provider the one with fewer 
 first. Jobs picked up again after a restart are not counted. See the
 [decision](decisions/2026-12-22-provider-limits-over-every-run.md).
 
+## How long a job may take
+
+A job that a provider queues has two limits (`task::RunLimits`). It may run for one hour, counted
+from when the provider first says it is running; before that it may wait in the provider's queue
+for six hours. A provider that never says a job is running is held to the longer of the two.
+Past a limit NodeCraft asks the provider to cancel, and the step fails as expired; it may already
+have been charged. A provider can set its own running limit (`Provider::job_deadline_ms`). A local
+ComfyUI server has none: a long video may render for as long as it takes, and **Cancel** stops it.
+
+## Results too large to fetch
+
+A ComfyUI or Comfy Cloud run can save more than NodeCraft fetches: 256 MiB per file and per run, and
+512 files from a ComfyUI server or 256 from Comfy Cloud. What fits is recorded on the card. The
+rest stays on the server, and a warning names those files and where they are; `run.jobs` gives the
+same text as the job's `note`. A result that has to be held says it in its reason, also after a restart.
+When nothing fits, the step fails with that explanation; for Comfy Cloud it says first that the job
+may have been billed.
+
 ## Provider quotes
 
 A catalog model priced `by_usage` has no price before it runs. When its provider can say what a job
@@ -566,6 +603,8 @@ NODECRAFT_LIVE_DEEPSEEK=1 DEEPSEEK_API_KEY=… cargo test -p nodecraft-providers
 NODECRAFT_LIVE_COHERE=1 COHERE_API_KEY=… cargo test -p nodecraft-providers --test live_llm     # likewise TOGETHER, MOONSHOT, ZAI, MINIMAX, PERPLEXITY, HYPERBOLIC, MIRA
 NODECRAFT_LIVE_VERTEX=1 GOOGLE_CLOUD_KEY_FILE=… cargo test -p nodecraft-providers --features google-gemini-llm --test live_llm live_vertex1151
 NODECRAFT_LIVE_COMFYUI=1 cargo test -p nodecraft-providers --test live_comfyui   # reads /object_info only
+NODECRAFT_LIVE_COMFYUI=1 cargo test -p nodecraft-engine --test it comfy_examples  # runs examples/comfyui, no model files
+NODECRAFT_LIVE_COMFYUI=1 cargo test -p nodecraft-cli live_comfyui                 # the same through the command line's import and run
 ```
 
 ## OpenAI Images
@@ -977,8 +1016,8 @@ Replicate asks for a 2-second queued/running poll interval, subject to the host'
 interval and retry/backoff policy. Creation sends `Cancel-After` using the host's
 `RunLimits::deadline_ms` duration, rounded upward to whole seconds. Durations outside 5 seconds
 to 24 hours are rejected before sending a prediction. Direct `Provider::submit` uses the usual
-one-hour default. This is a server lifetime measured from prediction creation, whereas the local
-deadline begins when polling starts; they are separate clocks. Neither is proof of nonbilling.
+one-hour default. This is a server lifetime measured from prediction creation, queue included, whereas
+the local deadline begins when the prediction starts running; they are separate clocks. Neither is proof of nonbilling.
 Polling, restored handles, output downloads and cancellation never reset the server lifetime.
 The local deadline still requests best-effort cancellation when a handle exists.
 
@@ -1842,8 +1881,29 @@ current values survive hiding, and renamed ports keep their wires. The editor as
 before disconnecting wires or clearing history after a change of result media types. Finish or
 cancel a card's run before editing its fields.
 
+**Dynamic inputs.** Newer ComfyUI nodes have inputs that depend on other inputs: a resize node
+shows `width` or `multiplier` by its mode, and a batch node grows one more image each time one is
+connected. NodeCraft reads these from the server's node list and treats each as an input of its
+own, named as ComfyUI names it in the API format: `resize_type.width`, `images.image0`,
+`loras.0.strength`. They can be exposed, checked and sent like any other, in both file formats. A
+card using one, or a seed mode, writes workflow config version 3, which older NodeCraft builds
+refuse as unsupported.
+
+**Seeds.** An exposed seed has a mode beside it, starting as the workflow saved it: **Fixed**,
+**Randomise** (each run draws its own), **Add 1** or **Subtract 1** (count from the seed on the
+card, going on from the last one it sent, whichever result is showing). The seed on the card stays
+the number you set. The result's settings record the seed that was sent, with the mode Fixed, so
+using them again makes the same result.
+
+- Numbers stay within what the server says the input takes, and start over at the other end.
+- A whole number ComfyUI offers the same modes for, such as the **Int** node's, has a mode too, so
+  a seed wired from it changes as it did in ComfyUI. Randomise never draws a negative number.
+- After a restart, counting goes on from the card's saved results. A Technique keeps only its own
+  result, so inside one Add 1 and Subtract 1 begin again at the seed on the card when NodeCraft is
+  restarted, and in every `nodecraft-cli` run. Use Randomise there to never repeat a seed.
+
 New imports expose image/video/audio upload inputs, prompts (including single-line prompt
-widgets), seeds, steps, CFG and dimensions. Other scalar widgets, such as reference data,
+widgets), seeds, steps, CFG, dimensions and numbers ComfyUI changed after each run. Other scalar widgets, such as reference data,
 model choices and custom settings, can be exposed in the editor. Internally linked inputs stay
 inside the workflow. Compatible core `PreviewImage` nodes become `SaveImage` nodes in the
 imported copy so PBR previews are retained as results; the source workflow file is untouched.

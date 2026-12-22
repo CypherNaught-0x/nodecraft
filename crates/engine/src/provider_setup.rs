@@ -199,6 +199,10 @@ pub fn comfyui_named(env: &HostEnv<'_>, name: &str) -> Result<nodecraft_provider
     comfyui_server(env, server)
 }
 
+/// Why a ComfyUI server with a token isn't used over plain HTTP outside the local network.
+pub const INSECURE_TOKEN: &str = "its address starts with http://, so its token would cross the network unencrypted. Use an https:// address, \
+     remove the token in API keys, or allow it for this server (ComfyUI servers panel, or allow_insecure_token = true in config.toml)";
+
 fn comfyui_server(env: &HostEnv<'_>, server: &crate::settings::ComfyServer) -> Result<nodecraft_providers::comfyui::ComfyProvider, Readiness> {
     if server.is_cloud() {
         return Err(Readiness::NotSetUp("this profile uses the Comfy Cloud API; use its hosted workflow route".into()));
@@ -217,12 +221,17 @@ fn comfyui_server(env: &HostEnv<'_>, server: &crate::settings::ComfyServer) -> R
     // A key stored for the server is its bearer token. It's optional (a local server needs
     // none), so a keychain that can't be opened or was refused means no token, not no
     // ComfyUI.
+    let parsed =
+        nodecraft_providers::base_url::ServerUrl::parse(url).map_err(|error| Readiness::NotSetUp(format!("its address can't be used: {}", error.message)))?;
     let account = Account::server("comfyui", url).map_err(|_| Readiness::NotSetUp("the ComfyUI address isn't a server URL".into()))?;
     let stored = match env.keys.get(&account) {
         Ok(key) => key,
         Err(SecretError::Unavailable(_) | SecretError::Denied(_)) => None,
         Err(error) => return Err(read_key_error(error)),
     };
+    if stored.is_some() && !server.allow_insecure_token && !parsed.may_send_key() {
+        return Err(Readiness::NotSetUp(INSECURE_TOKEN.into()));
+    }
     let auth = stored.map(|key| ("Authorization".to_owned(), format!("Bearer {}", key.expose())));
     let provider =
         nodecraft_providers::comfyui::ComfyProvider::new(url, auth, &env.settings.install_salt, env.http.clone(), env.now_ms.clone()).map_err(adapter_error)?;
@@ -381,6 +390,12 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
                 Err(SecretError::Unavailable(_) | SecretError::Denied(_)) => None,
                 Err(error) => return Err(read_key_error(error)),
             };
+            // The same rule as a custom base URL, which always gets a key.
+            if key.is_some() && nodecraft_providers::base_url::BaseUrl::parse(&url).is_err() {
+                let why =
+                    "its address starts with http://, so its virtual key would cross the network unencrypted; use an https:// address or a private IP address";
+                return Err(Readiness::NotSetUp(why.into()));
+            }
             Arc::new(llm(Endpoint::litellm(&url, key.as_ref().map(ApiKey::from)), env))
         }
         "openai-images" => {

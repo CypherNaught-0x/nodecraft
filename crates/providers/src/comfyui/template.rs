@@ -11,7 +11,7 @@
 
 use serde_json::{Map, Value, json};
 
-use nodecraft_comfy::{InputKind, NodeCatalog};
+use nodecraft_comfy::NodeCatalog;
 
 use crate::provider::{JobInput, ProviderJob};
 use crate::{ErrorKind, ProviderError};
@@ -221,16 +221,8 @@ fn fill_defaults(nodes: &mut Map<String, Value>, catalog: &NodeCatalog) {
             if !spec.required || inputs.contains_key(&spec.name) {
                 continue;
             }
-            let default = match &spec.kind {
-                InputKind::Int { default: Some(d), .. } => i64::try_from(*d).ok().map(Value::from),
-                InputKind::Float { default: Some(d), .. } => serde_json::Number::from_f64(*d).map(Value::Number),
-                InputKind::String { default: Some(d), .. } => Some(Value::String(d.clone())),
-                InputKind::Boolean { default: Some(d) } => Some(Value::Bool(*d)),
-                InputKind::Combo { default, options, .. } => default.clone().or_else(|| options.first().cloned()).map(Value::String),
-                _ => None,
-            };
-            if let Some(default) = default {
-                inputs.insert(spec.name.clone(), default);
+            if let Some(defaults) = spec.defaults() {
+                inputs.extend(defaults);
             }
         }
     }

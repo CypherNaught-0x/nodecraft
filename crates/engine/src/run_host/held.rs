@@ -48,6 +48,10 @@ const PLACE_OFFSET: (f32, f32) = (360.0, 220.0);
 /// Why a spare is held at the next launch.
 pub(super) const INTERRUPTED: &str = "NodeCraft stopped before the rest of its step finished";
 
+/// Bytes of notices after which a held step doesn't add those of its other jobs: it may have
+/// thousands.
+const MAX_JOINED_NOTICES: usize = 1000;
+
 /// What a held result is waiting to have done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldAction {
@@ -116,6 +120,11 @@ impl HeldResult {
         self.recipe = None;
         self.completed.usage = nodecraft_providers::Usage::default();
         self.completed.outputs.extend(other.completed.outputs);
+        // What one job left at the provider is as missing as what another did.
+        self.completed.notice = match (self.completed.notice.take(), other.completed.notice) {
+            (Some(said), Some(more)) if said.len() < MAX_JOINED_NOTICES && !said.contains(&more) => Some(format!("{said}. {more}")),
+            (said, more) => said.or(more),
+        };
         self.sent.extend(other.sent);
     }
 
@@ -445,8 +454,9 @@ struct Request {
 
 /// Holds `result` in `held`, saving it when there is a store and room. Never refuses: the bound is
 /// kept by refusing new jobs instead. The record is encoded and written outside the lock, so a
-/// large one doesn't stall the runner. A result its provider cut short says so in its reason,
-/// whatever else it is held for: the reason is all that is shown, and all that is saved of it.
+/// large one doesn't stall the runner. A result its provider cut short, or some of whose files
+/// stayed with the provider, says so in its reason, whatever else it is held for: the reason is all
+/// that is shown, and all that is saved of it.
 pub(super) fn hold(held: &Mutex<Held>, result: HeldResult) -> u64 {
     hold_spared(held, result, Vec::new())
 }
@@ -454,8 +464,8 @@ pub(super) fn hold(held: &Mutex<Held>, result: HeldResult) -> u64 {
 /// [`hold`]s a result put together from the jobs of `spares`, whose records go once it has its
 /// own: whatever happens in between, the result is on disk once at least.
 pub(super) fn hold_spared(held: &Mutex<Held>, mut result: HeldResult, spares: Vec<SpareKey>) -> u64 {
-    if let Some(why) = result.completed.cut_short.take() {
-        result.reason = format!("{}; {why}", result.reason);
+    for missing in [result.completed.cut_short.take(), result.completed.notice.take()].into_iter().flatten() {
+        result.reason = format!("{}; {missing}", result.reason);
     }
     if result
         .completed

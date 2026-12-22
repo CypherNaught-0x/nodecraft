@@ -66,6 +66,15 @@ impl Drop for Timer {
     }
 }
 
+/// Steps whose results lack something are still recorded; each says what is missing from it.
+fn tell_partial(steps: &mut [Value], partial: &[(NodeId, String)]) {
+    for (node, reason) in partial {
+        for step in steps.iter_mut().filter(|step| step["node"] == json!(node) && step["status"] == "recorded") {
+            step["reason"] = json!(reason);
+        }
+    }
+}
+
 /// What the person running the CLI agreed to spend.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Consent {
@@ -328,6 +337,7 @@ impl Runner {
         // Nodes given a result already made for the same inputs (#91) don't run.
         let mut steps: Vec<Value> =
             started.get("reused").and_then(Value::as_array).into_iter().flatten().map(|node| json!({"node": node, "status": "reused"})).collect();
+        let mut partial: Vec<(NodeId, String)> = Vec::new();
         let mut finished = false;
         let mut cancelled: Option<Instant> = None;
         let mut told: BTreeMap<JobKey, (usize, Instant)> = BTreeMap::new();
@@ -341,19 +351,20 @@ impl Runner {
                     | RunNotice::Estimated { .. }
                     | RunNotice::NotEstimated { .. } => {}
                     RunNotice::Recorded { node, .. } => steps.push(json!({"node": node, "status": "recorded"})),
+                    RunNotice::Partial { node, reason, .. } => partial.push((node, reason)),
                     RunNotice::Failed { node, reason, .. } => steps.push(json!({"node": node, "status": "failed", "reason": reason})),
                     RunNotice::CutShort { node, reason, .. } => steps.push(json!({"node": node, "status": "cut_short", "reason": reason})),
                     RunNotice::Cancelled { node, .. } => steps.push(json!({"node": node, "status": "cancelled"})),
                     RunNotice::Unaccounted { node, reason, .. } => steps.push(json!({"node": node, "status": "unaccounted", "reason": reason})),
                     // Cancelling at the deadline refuses a run still waiting to start.
-                    RunNotice::Refused { .. } if cancelled.is_some() => return Ok(self.ended(steps, true)),
+                    RunNotice::Refused { .. } if cancelled.is_some() => return Ok(self.ended(steps, &partial, true)),
                     RunNotice::Refused { reason } => return Err(Error::new(ErrorKind::Conflict, format!("the run didn't start: {reason}"))),
                     // The rest of this batch is still read, so no outcome is lost.
                     RunNotice::Finished { canvas: done } => finished |= done == canvas,
                 }
             }
             if finished || !self.host.is_busy() {
-                let mut ran = self.ended(steps, false);
+                let mut ran = self.ended(steps, &partial, false);
                 // Everything may have finished all the same, cancelled too late.
                 ran.timed_out = cancelled.is_some() && (ran.steps.is_empty() || !ran.all_recorded());
                 return Ok(ran);
@@ -368,7 +379,7 @@ impl Runner {
                 (_, Some(at)) if now.saturating_duration_since(at) >= self.grace => {
                     let reason = "it didn't stop in time; the provider may still finish it and charge for it";
                     steps.extend(self.host.stop_following().into_iter().map(|(_, node)| json!({"node": node, "status": "unfinished", "reason": reason})));
-                    return Ok(self.ended(steps, true));
+                    return Ok(self.ended(steps, &partial, true));
                 }
                 _ => {}
             }
@@ -380,7 +391,8 @@ impl Runner {
 impl Runner {
     /// What the run did, with the paid results it couldn't put on their cards: the host lets go of
     /// them, so they never stop a later run.
-    fn ended(&mut self, steps: Vec<Value>, timed_out: bool) -> Ran {
+    fn ended(&mut self, mut steps: Vec<Value>, partial: &[(NodeId, String)], timed_out: bool) -> Ran {
+        tell_partial(&mut steps, partial);
         let held = self.host.held_outputs();
         for result in &held {
             self.host.let_go_held(result.id);

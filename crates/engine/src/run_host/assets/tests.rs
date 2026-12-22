@@ -135,6 +135,10 @@ fn small_png() -> Arc<[u8]> {
 }
 struct Answer {
     png: Mutex<Arc<[u8]>>,
+    /// Smaller images the job made as well.
+    more: Mutex<Vec<Arc<[u8]>>>,
+    /// What it says about files it made and didn't deliver.
+    notice: Mutex<Option<String>>,
     wait: AtomicBool,
     cut_short: AtomicBool,
     creates: AtomicUsize,
@@ -152,8 +156,11 @@ impl Provider for Answer {
             Ok(if self.wait.load(Ordering::SeqCst) {
                 JobProgress::Running { fraction: None, message: None, partial: None }
             } else {
-                let made = Completed::new(vec![Output::Bytes { mime: "image/png".into(), bytes: self.png.lock().unwrap().clone() }]);
-                JobProgress::Done(Completed { cut_short: self.cut_short.load(Ordering::SeqCst).then(|| "it stops before the end".into()), ..made })
+                let mut images = vec![self.png.lock().unwrap().clone()];
+                images.extend(self.more.lock().unwrap().iter().cloned());
+                let made = Completed::new(images.into_iter().map(|bytes| Output::Bytes { mime: "image/png".into(), bytes }).collect());
+                let cut_short = self.cut_short.load(Ordering::SeqCst).then(|| "it stops before the end".into());
+                JobProgress::Done(Completed { cut_short, notice: self.notice.lock().unwrap().clone(), ..made })
             })
         })
     }
@@ -216,8 +223,14 @@ fn fixture_on(on: Arc<dyn Runtime>, runtime: Arc<Threads>) -> Fixture {
     let mut services = Services::default();
     host.register(&mut services).unwrap();
     session = session.with_services(services);
-    let answer =
-        Arc::new(Answer { png: Mutex::new(large_png()), wait: AtomicBool::new(false), cut_short: AtomicBool::new(false), creates: AtomicUsize::new(0) });
+    let answer = Arc::new(Answer {
+        png: Mutex::new(large_png()),
+        more: Mutex::default(),
+        notice: Mutex::default(),
+        wait: AtomicBool::new(false),
+        cut_short: AtomicBool::new(false),
+        creates: AtomicUsize::new(0),
+    });
     let mut routing = ProviderRouting::new();
     let binding = routing.bind_default(answer.clone()).unwrap();
     routing.select(N, "fal", binding.target()).unwrap();
@@ -324,6 +337,30 @@ fn a_cut_short_result_sealed_by_its_worker_is_held_and_can_be_kept() {
     f.session.dispatch("run.held_retry", &json!({"id": held[0].id})).unwrap();
     f.until(|f| f.host.held_results().is_empty());
     f.exact();
+    f.runtime.idle();
+}
+
+/// A ComfyUI run may save more files than a project keeps open at once, and leave others on the
+/// server. The files are copied to disk by the worker, all of them are recorded, and what stayed
+/// behind is told once and stays on the finished job.
+#[test]
+fn a_result_of_many_files_is_sealed_by_its_worker_and_says_what_stayed_behind() {
+    const LEFT: &str = "1 file was too large to fetch: long.mp4";
+    let mut f = fixture();
+    *f.answer.png.lock().unwrap() = small_png();
+    *f.answer.more.lock().unwrap() =
+        (0..40).map(|n: u8| nodecraft_media::encode_png(4, 4, &[n, 140, 60, 255].repeat(16), &Default::default()).unwrap().into()).collect();
+    *f.answer.notice.lock().unwrap() = Some(LEFT.into());
+    f.start();
+    f.done();
+    assert!(f.host.held_results().is_empty(), "{:?}", f.host.held_results());
+    let node = &f.session.document().canvases()[&C].nodes()[&N];
+    let [Value::List(items)] = node.history.last().unwrap().outputs.as_slice() else { panic!("image list") };
+    assert_eq!(items.len(), 41);
+    let told: Vec<_> = f.notices.iter().filter_map(|n| if let RunNotice::Partial { node: N, reason, .. } = n { Some(reason.as_str()) } else { None }).collect();
+    assert_eq!(told, [LEFT]);
+    let jobs = f.host.jobs();
+    assert_eq!(jobs.iter().map(|job| (job.note.as_deref(), job.may_have_been_charged())).collect::<Vec<_>>(), [(Some(LEFT), false)]);
     f.runtime.idle();
 }
 
@@ -648,4 +685,24 @@ fn a_cut_short_result_held_for_another_reason_still_says_it_is_incomplete() {
         let reasons: Vec<_> = super::super::lock(&held).views().iter().map(|result| result.reason.clone()).collect();
         assert_eq!(reasons, [expected]);
     }
+}
+
+/// So does one whose other files stayed with the provider: placing or keeping it later, the person
+/// still learns what is missing and where it is.
+#[test]
+fn a_held_result_says_which_files_stayed_behind() {
+    let store = crate::held_store::MemoryHeld::default();
+    let mut f = fixture();
+    f.host.open_held(Box::new(store.clone())).unwrap();
+    *f.answer.png.lock().unwrap() = small_png();
+    *f.answer.notice.lock().unwrap() = Some("1 file was too large to fetch: long.mp4".into());
+    f.answer.cut_short.store(true, Ordering::SeqCst);
+    f.start();
+    f.done();
+    let expected = "it stops before the end; 1 file was too large to fetch: long.mp4";
+    assert_eq!(f.host.held_results()[0].reason, expected);
+    let reopened = crate::run_host::held::new(Arc::new(DroppedWorker));
+    super::super::lock(&reopened).open(Box::new(store)).unwrap();
+    assert_eq!(super::super::lock(&reopened).views()[0].reason, expected, "after a restart too");
+    f.runtime.idle();
 }

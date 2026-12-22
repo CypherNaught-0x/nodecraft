@@ -121,3 +121,48 @@ fn cli97_comfy_url_display_never_echoes_credentials_or_invalid_url_text() {
         assert_eq!(shown_url(raw), None);
     }
 }
+
+/// The example workflows imported and run as `comfy import` and `run` do, against a real server
+/// (built-in nodes only, nothing billed). Opt-in: `NODECRAFT_LIVE_COMFYUI=1`, with its address in
+/// `NODECRAFT_COMFYUI_URL` unless it is ComfyUI's own. Keys come from an empty store, never from
+/// the keychain.
+#[test]
+fn live_comfyui_imports_and_runs_the_examples() {
+    if std::env::var("NODECRAFT_LIVE_COMFYUI").as_deref() != Ok("1") {
+        return;
+    }
+    let url = std::env::var("NODECRAFT_COMFYUI_URL").unwrap_or_else(|_| "http://127.0.0.1:8188".into());
+    let settings =
+        ProviderSettings { comfyui: vec![nodecraft_engine::settings::ComfyServer::new("GPU", &url)], install_salt: "cli-live".into(), ..Default::default() };
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/comfyui");
+    let dir = tempfile::tempdir().unwrap();
+    // The photo workflow needs a picture wired in, so it is only imported here.
+    for (name, files) in [("resize-photo.api", &[][..]), ("three-images.api", &["png"; 3]), ("noise-variations.ui", &["png"]), ("noise-clip.ui", &["mp4"])] {
+        let args = ImportArgs { workflow: examples.join(format!("{name}.json")), out: dir.path().join(format!("{name}.ncraft")), ..arguments(dir.path()) };
+        let fetch = fetcher_with(nodecraft_engine::secrets::MemoryStore::default(), settings.clone(), "GPU").unwrap();
+        let imported = import(&args, &settings, fetch).unwrap();
+        assert_eq!(imported["import"]["warnings"], json!([]), "{name}: {imported}");
+        if files.is_empty() {
+            continue;
+        }
+        let mut services = nodecraft_engine::commands::Services::default();
+        let mut runner = crate::run::Runner::new(&mut services, "cli-live".into()).unwrap();
+        let mut session = crate::project::open_with_assets(&args.out).unwrap().with_services(services);
+        let canvas = crate::quote::canvas_of(&session, None).unwrap();
+        let targets = crate::quote::targets(&session, canvas, &[]).unwrap();
+        let mut maker = crate::providers::maker_with(nodecraft_engine::secrets::MemoryStore::default(), settings.clone()).unwrap();
+        // As `quote::prepare`, from this test's settings instead of the ones saved on this computer.
+        crate::quote::Routing::new(settings.clone()).prepare(&mut session, canvas, &targets, &mut maker, true).unwrap();
+        session.swap_resource(Some(nodecraft_engine::run_cmds::BudgetState { budgets: Default::default(), spent: Default::default() }));
+        runner.install(&mut session);
+        let quoted = crate::quote::quote(&mut session, canvas, &targets).unwrap();
+        // Your own server is free, so no consent is needed.
+        let steps = runner.run(&mut session, canvas, &targets, &quoted, crate::run::Consent::default()).unwrap();
+        assert_eq!(steps, [json!({"node": imported["node"], "status": "recorded"})], "{name}");
+        let out = dir.path().join(name);
+        std::fs::create_dir(&out).unwrap();
+        let written = crate::run::export(&mut session, canvas, &targets, &out).unwrap();
+        let kinds: Vec<_> = written.iter().map(|r| Path::new(r["path"].as_str().unwrap()).extension().unwrap().to_str().unwrap().to_owned()).collect();
+        assert_eq!(kinds, files, "{name}: {written:?}");
+    }
+}

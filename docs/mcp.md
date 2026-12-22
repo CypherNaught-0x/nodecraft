@@ -207,8 +207,8 @@ read the saved addresses without keys or the installation salt. `file.open`, `fi
 `file.save_as` and `file.cancel` are agent commands, admitted only inside allowed folders (see
 the bridge section above, #423). `history.export` writes a result to a file anywhere on the
 machine, so it is human-only for the same reason (#557), as are `timeline.export_interchange` and
-`deck.export` (#692) with `deck.export_images`. `history.copy` puts a result on the person's clipboard, where their next paste
-takes it from, so it is human-only too (#831). `run.record` writes results the host ran, and
+`deck.export` (#692) with `deck.export_images`, and `file.save_copy`, which writes a copy of the whole project.
+`history.copy` puts a result on the person's clipboard, where their next paste takes it from, so it is human-only too (#831). `run.record` writes results the host ran, and
 `usage.reconcile_ownership` records a person's judgement about historical charges against their
 own provider records (#325), as does `usage.resolve_charge` for what a reconciled charge was billed
 (#332), and `usage.resolve_unresolved` for what an ordinary unresolved charge was billed (#298);
@@ -222,7 +222,8 @@ when it is the most the job can cost, not what it will cost), `may_be_billed` (i
 provider and wasn't proven refused, finished or not: count these when tallying spend) and
 `may_have_been_charged` (it ended without a kept result, failed or cancelled, and may still be
 billed). A failed local job, such as a video render, may also give `detail`: what the tool it ran
-said, in a few lines without paths. Neither command spends money. A job not yet sent is cancelled as asked; one already sent is
+said, in a few lines without paths. A finished job may give `note`: the files it made that were too
+large or too many to fetch, and where they still are. Neither command spends money. A job not yet sent is cancelled as asked; one already sent is
 cancelled only with `accept_loss: true`, since a cancel is no refund: its result may be billed and
 lost, and getting it again means paying again. A provider that can't stop it is followed to its end.
 Standalone `nodecraft-cli mcp` runs no jobs; connect to the app with `--bridge`. The
@@ -241,9 +242,10 @@ imported from a file the person picked, and none of them can be granted or run.
 a person runs them; agents can list links with `share.links` and take one back with
 `share.link_revoke` (#121). `canvas.set_private` is human only too: a canvas made shared again
 reaches everyone in the room, and undo can't take it back. So is `project.remove_unused_media`,
-which shortens undo for good; agents can read how full a project is with `project.storage`. Sharing a project live (`share.start`)
-and opening someone else's (`share.join`) are the person's call too; agents can read how it is
-going with `share.status`, which also lists who else is in the room and where (#120), and end it
+which shortens undo for good; agents can read how full a project is with `project.storage`.
+Sharing a project live (`share.start`, or `share.resume` in its last room) and opening someone
+else's (`share.join`) are the person's call too; agents can read how it is going with
+`share.status`, which also lists who else is in the room and where (#120), and end it
 with `share.stop` (#698). A new
 command stays hidden until it is added to one of the
 lists, and a test fails until then.
@@ -312,7 +314,8 @@ bridge to the desktop app it works, while the standalone CLI reports it unavaila
 
 **ComfyUI workflows:** `comfy.workflow.import` places a ComfyUI workflow file (API or UI
 format, passed as text) as one card: its file inputs become ports, its prompts, seeds, steps, CFG and dimensions (or the
-`node.input` names in `params`) become parameters, and its save nodes become results (#9). It
+`node.input` names in `params`, such as `3.resize_type.width`) become parameters, each seed with a mode parameter
+(`fixed`, `randomize`, `increment`, `decrement`), and its save nodes become results (#9). It
 reads the workflow against the ComfyUI server's node list, so call `comfy.nodes.refresh` first
 (`{pending: id}`) and check `comfy.nodes.status`, whose `last.server` also gives the server's
 ComfyUI version, first device with free VRAM, and queue lengths. With several servers set up
@@ -359,6 +362,13 @@ newer release is on the update channel in settings (#123), and under `install` w
 the person started stands (#540). Agents can't download or install updates: `app.install_update`
 and `app.restart_to_update` are not MCP tools, so replacing the app and restarting it stays the
 person's choice. The standalone CLI and the browser build report the check unavailable.
+
+**Diagnostics:** `app.diagnostics` returns what a bug report needs (rec-6): `text` for people, and the
+same as fields: version, system, graphics card, FFmpeg, the latest warnings and how the session
+before ended (of several, one that crashed). Keys, prompts, links and file paths are left out of the log it reads before anything
+is written. The headless CLI collects no warnings, so its report says that and `warnings` is null. `app.open_log_folder`
+opens the system's file manager, so it is human-only. The in-canvas agent asks before it reads the
+report in Assist mode, since it goes to the model's provider.
 
 **Limits:** messages are at most 4 MiB. The engine accepts at most 1 MiB of decoded command parameters, and clients may escape non-ASCII text.
 A longer line is skipped with an error reply instead of being buffered. Messages must be UTF-8

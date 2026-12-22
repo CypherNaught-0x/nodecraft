@@ -1,0 +1,33 @@
+{
+  "1": {
+    "class_type": "EmptyAudio",
+    "inputs": {
+      "duration": 1.0,
+      "sample_rate": 44100,
+      "channels": 1
+    }
+  },
+  "2": {
+    "class_type": "StringFormat",
+    "inputs": {
+      "f_string": "NodeCraft/{a}-{b}",
+      "values.a": "tone",
+      "values.b": 3
+    }
+  },
+  "3": {
+    "class_type": "SaveAudioAdvanced",
+    "inputs": {
+      "audio": [
+        "1",
+        0
+      ],
+      "filename_prefix": [
+        "2",
+        0
+      ],
+      "format": "mp3",
+      "format.quality": "128k"
+    }
+  }
+}
