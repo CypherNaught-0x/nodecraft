@@ -38,6 +38,12 @@ struct Mailbox {
     submitted: Vec<(JobId, nodecraft_providers::JobHandle)>,
 }
 
+impl assets::Deliveries for Mailbox {
+    fn deliveries(&mut self) -> &mut BTreeMap<JobId, assets::Delivery> {
+        &mut self.deliveries
+    }
+}
+
 /// Restored jobs being followed.
 pub(super) struct Resumes {
     runner: Option<Arc<ProviderRunner>>,
@@ -82,15 +88,8 @@ impl Resumes {
                 Arc::clone(runtime),
                 nodecraft_providers::RunLimits::default(),
                 Arc::new(move |job, delivery| {
-                    let (delivery, work) = assets::Delivery::new(delivery);
+                    let delivery = assets::Delivery::new(delivery, job, &prepare);
                     lock(&deliveries).deliveries.insert(job, delivery);
-                    if let Some(completed) = work {
-                        let prepared = prepare.prepare(job, &completed);
-                        if let Some(delivery) = lock(&deliveries).deliveries.get_mut(&job) {
-                            delivery.prepared = Some(prepared);
-                            delivery.preparing = false;
-                        }
-                    }
                 }),
                 Arc::new(move |job, sent: Sent<'_>, update: RunUpdate| {
                     let mut mailbox = lock(&reports);
@@ -163,6 +162,7 @@ impl Resumes {
         self.live.insert(id, (entry, cancel.clone()));
         let mailbox = Arc::clone(&self.mailbox);
         let clock = Arc::clone(runtime);
+        let preparation = self.preparation.worker();
         runtime.spawn(Box::pin(async move {
             let mut start = start;
             let mut wait = BACKOFF_MS;
@@ -179,6 +179,7 @@ impl Resumes {
                     outcome => break outcome,
                 }
             };
+            assets::prepare_delivery(Arc::clone(&mailbox), id, preparation).await;
             lock(&mailbox).outcomes.push((id, outcome));
         }));
         Ok(())

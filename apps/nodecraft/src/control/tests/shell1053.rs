@@ -15,7 +15,7 @@ fn a_control_request_during_the_keep_aside_is_refused_and_the_focus_endpoint_sta
     {
         let ctx = egui::Context::default();
         let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(base.path().join("settings")));
-        let setup = StorageSetup { recovery: journal.clone(), open: None };
+        let setup = StorageSetup { recovery: journal.clone(), locks: None, open: None };
         let mut crashed = NodeCraftApp::with_settings_and_storage(&ctx, store, Some(setup)).unwrap();
         let canvas = crashed.canvas;
         let marker = nodecraft_types::NodeId::from_bytes([63; 16]);
@@ -37,7 +37,7 @@ fn a_control_request_during_the_keep_aside_is_refused_and_the_focus_endpoint_sta
     let recovery = journal.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1000.0, 700.0)).build_eframe(|cc| {
         let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(base.path().join("settings")));
-        let setup = StorageSetup { recovery: recovery.clone(), open: None };
+        let setup = StorageSetup { recovery: recovery.clone(), locks: None, open: None };
         let app = NodeCraftApp::with_settings_and_storage(&cc.egui_ctx, store, Some(setup)).unwrap();
         assert!(app.keeping_aside(), "the earlier journal is being kept aside");
         let (calls, canvas_tx) = pending.take().unwrap();
@@ -46,7 +46,7 @@ fn a_control_request_during_the_keep_aside_is_refused_and_the_focus_endpoint_sta
         let listener = control::Listener { addr: std::net::SocketAddr::from(([127, 0, 0, 1], 0)), calls };
         let channel = Channel { listener, pump: CallPump::new(FileRoots::default()), token_file: None };
         let agent = crate::agent_panel::AgentPanel::new(Err("no agent in this test".into()), Default::default());
-        Shell { app, agent, channel: Some(channel), storage_window: None, storage_window_pending: Some(recovery.clone()), mcp: None }
+        Shell { app, agent, channel: Some(channel), storage_window: None, storage_window_pending: Some(recovery.clone()), mcp: None, sweep: None }
     });
     // The first frame pumped the request while the keep-aside ran.
     let error = reply.join().unwrap().unwrap_err();

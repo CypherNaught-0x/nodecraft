@@ -117,3 +117,43 @@ fn small_frame_retains_exact_legacy_bytes() {
         .unwrap();
     assert_eq!(plan.small_bytes().unwrap(), old);
 }
+/// Appending an edit's new asset reads it once, from end to end (documents-6).
+#[test]
+fn an_appended_asset_is_read_once_and_an_edit_without_one_reads_nothing() {
+    use nodecraft_format::{ArchivePlan, CheckpointPlan, NativeStorage, ProjectStorage, Snapshot};
+    const LENGTH: usize = 32 * 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let mut storage = NativeStorage::new(dir.path().join("recovery")).unwrap();
+    let mut assets = AssetStore::with_context(storage.asset_context().unwrap());
+    let cancel = TransferCancel::default();
+    let metrics = StreamMetrics::default();
+    let project = nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([9; 16]), "Append").unwrap();
+    let snapshot = Snapshot { project, assets: assets.clone(), epoch: 0 };
+    let checkpoint = CheckpointPlan::new(ArchivePlan::prepare(&snapshot, StorageCapability::StreamingV2, &cancel, &metrics).unwrap()).unwrap();
+    let identity = checkpoint.identity();
+    storage.checkpoint_plan(&checkpoint, &cancel, &metrics).unwrap();
+    let body: std::sync::Arc<[u8]> = std::sync::Arc::from(vec![b'x'; LENGTH]);
+    let source =
+        nodecraft_format::asset_source::AssetRange::new(std::sync::Arc::new(nodecraft_format::asset_source::MemorySource::new(body)), 0, LENGTH as u64)
+            .unwrap();
+    let asset = assets.import_stream(&source, &cancel, &metrics).unwrap();
+    let read = |metrics: &StreamMetrics| metrics.stats().source_bytes;
+    let append = StreamMetrics::default();
+    let (plan, recorded) = AdmittedReplay::new(changes(asset), &assets)
+        .unwrap()
+        .into_plan(identity, 1, &RecordedAssets::default(), StorageCapability::StreamingV2, &cancel, &append)
+        .unwrap();
+    storage.append_plan(&plan, &cancel, &append).unwrap();
+    let journal = std::fs::read(dir.path().join("recovery")).unwrap();
+    let mut exact = Vec::new();
+    plan.write_to(&mut exact, &cancel, &metrics).unwrap();
+    assert!(journal.ends_with(&exact), "the bytes on disk are the frame as it has always been");
+    if cfg!(feature = "validation-metrics") {
+        assert_eq!(read(&append), LENGTH as u64);
+    }
+    let edit = StreamMetrics::default();
+    let (plan, _) =
+        AdmittedReplay::new(changes(asset), &assets).unwrap().into_plan(identity, 2, &recorded, StorageCapability::StreamingV2, &cancel, &edit).unwrap();
+    storage.append_plan(&plan, &cancel, &edit).unwrap();
+    assert_eq!(read(&edit), 0);
+}

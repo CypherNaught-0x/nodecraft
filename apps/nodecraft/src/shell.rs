@@ -13,6 +13,8 @@ pub struct Shell {
     pub storage_window_pending: Option<std::path::PathBuf>,
     /// Settings › Automation's MCP server (#116), and the pump answering its requests.
     pub mcp: Option<(std::rc::Rc<std::cell::RefCell<crate::mcp_server::Server>>, crate::control::CallPump)>,
+    /// Removes unused lock files and cut-off writes from the app-data folders meanwhile.
+    pub sweep: Option<nodecraft_ui_egui::app::storage::AppDataSweep>,
 }
 
 impl Shell {
@@ -74,6 +76,10 @@ impl eframe::App for Shell {
     }
 
     fn on_exit(&mut self) {
+        if let Some(mut sweep) = self.sweep.take() {
+            sweep.stop();
+            log::debug!("app-data sweep: {:?}", sweep.report());
+        }
         self.app.on_exit();
         if let Some(channel) = &self.channel {
             channel.close();

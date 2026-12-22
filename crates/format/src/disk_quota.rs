@@ -3,7 +3,7 @@ use nodecraft_types::{Error, ErrorKind};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 const GIB: u64 = 1024 * 1024 * 1024;
 const MAX_RESERVATIONS: u64 = 4096;
-const MAX_BACKINGS: u64 = 32;
+pub(crate) const MAX_BACKINGS: u64 = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiskPool {
     Verified,
