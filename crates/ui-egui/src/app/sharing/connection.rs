@@ -446,8 +446,16 @@ mod tests {
                 let _ = socket.read();
                 std::thread::sleep(Duration::from_millis(100));
             }
-            // Until the client is done with it.
-            while !matches!(socket.read(), Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::Protocol(_)) | Ok(Message::Close(_))) {}
+            // Until the client is done with it. It may leave a pong unread, and then Windows resets
+            // the connection: every read after that fails, and none of them says it is closed.
+            loop {
+                match socket.read() {
+                    Ok(Message::Close(_)) => break,
+                    Ok(_) => {}
+                    Err(tungstenite::Error::Io(e)) if matches!(e.kind(), IoKind::WouldBlock | IoKind::TimedOut) => {}
+                    Err(_) => break,
+                }
+            }
         });
         let keepalive = Keepalive { ping: Duration::from_millis(200), silent: Duration::from_secs(5) };
         let connection = Connection::open_with(relay, || {}, keepalive).unwrap();
