@@ -11,6 +11,8 @@ was taken out of the app to get back under it:
 | pixel crates back at `"s"`: their small generic functions shrink only once inlined | 26,871,398 |
 | fonts compressed in the module, one `skrifa` copy less, egui at `"z"` too | 25,583,436 |
 
+The packaged site's module is 25,593,835 bytes, 97 % of the cap.
+
 - **egui's fonts and Lato are packed by a build script** (`crates/ui-egui/build.rs`,
   `crates/actions/build.rs`) for wasm only and unpacked at startup or on first use. Hosts cap the
   file as stored, not as transferred, so compressing 2 MB inside it counts. Native builds embed them
