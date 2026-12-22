@@ -829,10 +829,11 @@ fn aligned(g: &mut String, k: usize, stream: u32, media_us: u64) -> Result<()> {
 /// bounded in itself: `apad` without an end now and then outran the `atrim` after it, and FFmpeg
 /// then encoded silence until it was stopped. A sound with nothing in it, such as a cut from before
 /// its first sample, gets its silence without timestamps, and `concat` fails on those: so the
-/// samples, which follow each other without a gap here, are counted from 0.
+/// samples, which follow each other without a gap here, are counted from 0. `concat` also hands
+/// sound back in microseconds, so the count is given its unit first.
 fn lasting(us: u64) -> String {
     let t = seconds(us);
-    format!("apad=whole_dur={t},asetpts=N,atrim=duration={t}")
+    format!("apad=whole_dur={t},asettb=1/48000,asetpts=N,atrim=duration={t}")
 }
 /// Input `k`'s sound from `stream`, resampled, at its speed, cut to the clip's frames and faded, unlabelled.
 fn sound(g: &mut String, k: usize, stream: u32, span: &Span, frame: Frame) -> Result<()> {

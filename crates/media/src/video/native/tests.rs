@@ -1198,6 +1198,7 @@ fn actual_a_cut_without_sound_joins_cuts_with_sound() {
     let (silent, heard) = (cut(0, 1500), cut(2500, 3500));
     let faded = |clip: &ComposeClip| clip.clone().with_transition(500_000).unwrap();
     let slow = silent.clone().with_speed(500).unwrap();
+    let muted = heard.clone().with_volume(1000, true).unwrap();
     let on = |clip: &ComposeClip, at: u64| vec![(clip.clone(), at)];
     let cases = [
         ("silent first", vec![silent.clone(), heard.clone()], vec![], [(0.0, 1.4, false), (1.6, 2.4, true)].as_slice()),
@@ -1207,6 +1208,12 @@ fn actual_a_cut_without_sound_joins_cuts_with_sound() {
         ("silent and slowed", vec![slow, heard.clone()], vec![], &[(0.0, 2.9, false), (3.1, 3.9, true)]),
         ("silent into a dissolve", vec![faded(&silent), heard.clone()], vec![], &[(0.0, 0.9, false), (1.6, 1.9, true)]),
         ("silent on a layer", vec![heard.clone(), heard.clone()], on(&silent, 500_000), &[(0.1, 0.9, true), (1.1, 1.9, true)]),
+        (
+            "under a muted layer",
+            vec![heard.clone(), silent.clone(), heard.clone()],
+            on(&muted, 500_000),
+            &[(0.1, 0.9, true), (1.1, 2.4, false), (2.6, 3.4, true)],
+        ),
         ("silent under a layer", vec![silent.clone(), silent.clone()], on(&heard, 1_500_000), &[(0.0, 1.4, false), (1.6, 2.4, true), (2.6, 2.9, false)]),
     ];
     for (name, clips, layers, levels) in cases {
@@ -1266,6 +1273,22 @@ fn actual_sound_after_a_long_pause_is_heard_where_it_was() {
         }
         for second in [6, 62, 130, 200, 330, 368].into_iter().filter(|s| s + 2 < length) {
             assert!(level(&sound, second) < 100, "from {in_s} s: silent at {second} s");
+        }
+    }
+    // Joined to another cut, at its own speed and faster, each sound still lasts as long as its picture.
+    for (speed, tones, quiet) in [(1000, [372, 391], [130, 368]), (2000, [187, 196], [62, 180])] {
+        let long = ComposeClip::new(video.clone(), 10_000_000, 400_000_000).unwrap().with_speed(speed).unwrap();
+        let next = ComposeClip::new(video.clone(), 0, 4_000_000).unwrap();
+        let spec = ComposeSpec::new(64, 48, (2, 1), [0, 0, 0], vec![long, next]).unwrap().with_quality(Quality::Draft);
+        let length = spec.duration_us();
+        let render = finished(&mut service.compose(spec).unwrap()).unwrap();
+        let sound = finished(&mut service.import_soundtrack(all_bytes(&service, &render)).ok().unwrap()).unwrap();
+        assert!(sound.metadata.duration_us.abs_diff(length) < 600_000, "at {speed}: {} of {length} µs", sound.metadata.duration_us);
+        for second in tones {
+            assert!(level(&sound, second) > 5000, "at {speed}: heard at {second} s");
+        }
+        for second in quiet {
+            assert!(level(&sound, second) < 100, "at {speed}: silent at {second} s");
         }
     }
     drop((video, card));
