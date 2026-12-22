@@ -442,11 +442,16 @@ pub(super) fn lay_out<'f>(setting: &Setting<'_>, fonts: &Fonts<'f>) -> Result<La
             let gap = if joined(stretch.script) { 0.0 } else { gap };
             let infos = shaped.glyph_infos();
             for (n, (info, pos)) in infos.iter().zip(shaped.glyph_positions()).enumerate() {
-                glyphs.push(Glyph { face: stretch.face, id: info.glyph_id, x: pen + f64::from(pos.x_offset) * px, y: f64::from(pos.y_offset) * px });
+                // Every character that needs a glyph has one by now. What is left without is an
+                // invisible mark the shaper doesn't know as one (U+180F): no box, and no room.
+                let drawn = info.glyph_id != 0;
+                if drawn {
+                    glyphs.push(Glyph { face: stretch.face, id: info.glyph_id, x: pen + f64::from(pos.x_offset) * px, y: f64::from(pos.y_offset) * px });
+                }
                 // Tracking adds space between characters, not between the parts of one.
                 let ends = infos.get(n.saturating_add(1)).is_none_or(|next| next.cluster != info.cluster);
                 trailing = if ends { gap } else { 0.0 };
-                pen += f64::from(pos.x_advance) * px + trailing;
+                pen += if drawn { f64::from(pos.x_advance) * px } else { 0.0 } + trailing;
             }
         }
         // Nor after the last one.

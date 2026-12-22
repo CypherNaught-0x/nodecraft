@@ -143,6 +143,14 @@ fn tracking_goes_between_characters_and_never_breaks_joined_letters() {
     assert!((width("x\u{301}x", 0.5) - width("x\u{301}x", 0.0) - 20.0).abs() < 1e-9);
 }
 
+#[test]
+fn an_invisible_mark_the_shaper_does_not_know_takes_no_room() {
+    let laid = |text: &str| lay_out(&set(text, 0.0), &Fonts::default()).unwrap();
+    let (plain, marked) = (laid("xx"), laid("x\u{180f}x"));
+    assert_eq!((marked.lines[0].width, marked.lines[0].glyphs.len()), (plain.lines[0].width, 2));
+    assert_eq!((laid("\u{180f}").lines[0].width, laid("\u{180f}").lines[0].glyphs.len()), (0.0, 0));
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig { cases: 256, ..Default::default() })]
     /// Any text is laid out, in numbers that can be drawn, with a space for what no font has.
