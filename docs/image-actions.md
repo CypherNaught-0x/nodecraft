@@ -165,7 +165,11 @@ returns an image within the requested box, not padding; cover crops to the box u
 stretch changes ratio. Anchor is present/validated in the exact-size record; only cover uses it.
 Nearest copies original bytes. Bilinear and area use premultiplied linear RGBA. Area integrates
 pixel coverage on reduced axes and uses bilinear weights on enlarged axes, independently for
-mixed-axis resize; it does not round intermediate samples to bytes. Overlay uses the same rules.
+mixed-axis resize; it does not round intermediate samples to bytes. Overlay uses the same rules,
+and is charged for resampling only the pixels it covers. The Overlay card always asks for `area`:
+a logo or picture placed much smaller than it is keeps the light of all its pixels, and one
+placed larger looks the same as with `bilinear`. The layer editor averages a picture down in the
+same way before drawing it, when a side is drawn at less than half its size.
 Watermark means overlaying a second image; no text/font rendering or file naming heuristic.
 
 ### Complete blur inventory

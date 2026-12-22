@@ -162,7 +162,7 @@ fn image_request(action: &str, p: &ParamValues) -> Result<ImageRequest, String> 
         }
         "image.overlay" => json!({"options": {
             "anchor": {"kind": word(p, "anchor")?}, "offset_x": 0, "offset_y": 0,
-            "size": {"kind": "relative_width", "fraction": number(p, "size")?}, "opacity": number(p, "opacity")?, "resampling": "bilinear"}}),
+            "size": {"kind": "relative_width", "fraction": number(p, "size")?}, "opacity": number(p, "opacity")?, "resampling": "area"}}),
         "image.duplicate" => json!({"count": whole(p, "count")?}),
         "image.resize" => json!({"options": {"size": {"kind": "scale", "factor": number(p, "factor")?}, "resampling": word(p, "resampling")?}}),
         _ => return Err(format!("{action} isn't an image action this host runs")),

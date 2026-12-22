@@ -20,6 +20,12 @@ pub(super) struct Plan {
     sy: f64,
 }
 impl Plan {
+    /// How many pixels of the base an overlay is drawn on: only those are resampled.
+    pub fn covered(self) -> u64 {
+        let Some(r) = self.overlay else { return 0 };
+        let span = |start: f64, extent: f64, edge: u32| ((start + extent).min(edge.into()) - start.max(0.)).max(0.) as u64;
+        span(r.x, r.width, self.width) * span(r.y, r.height, self.height)
+    }
     pub fn resample_cost(self, r: Resampling) -> u64 {
         match r {
             Resampling::Nearest => 1,

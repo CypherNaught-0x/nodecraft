@@ -375,6 +375,35 @@ fn native_imported_image_runs_local_actions_without_resident_materialization() {
     let storage = NativeStorage::new(dir.path().join("recovery")).unwrap();
     let mut assets = AssetStore::with_context(storage.asset_context().unwrap());
     let bytes = png(40, 20);
+/// A picture placed much smaller than it is keeps the light of all its pixels: taking the nearest
+/// few of a fine pattern would show stripes or a flat black or white.
+#[test]
+fn an_overlay_much_smaller_than_its_picture_averages_it() {
+    let kinds = Registry::builtins().unwrap();
+    let limits = nodecraft_media::Limits::default();
+    let checks: Vec<u8> = (0..64u32 * 64).flat_map(|i| if (i % 64 + i / 64) % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] }).collect();
+    let mut assets = AssetStore::default();
+    let mark = assets.insert(&nodecraft_media::encode_png(64, 64, &checks, &limits).unwrap()).unwrap();
+    let base = assets.insert(&nodecraft_media::encode_png(32, 32, &[200u8, 0, 0, 255].repeat(32 * 32), &limits).unwrap()).unwrap();
+    let media = |hash| Value::Media(AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta::default() });
+    let actions = LocalActions::new(assets);
+    let mut params = defaults(&kinds, "image.overlay");
+    params.insert("size".into(), Value::Number(nodecraft_types::Number::new(0.25).unwrap()));
+    params.insert("opacity".into(), Value::Number(nodecraft_types::Number::new(1.0).unwrap()));
+    params.insert("anchor".into(), Value::Text("center".into()));
+    let Value::Media(out) = actions.execute("image.overlay", &params, &[media(base), media(mark)]).unwrap() else { panic!("an image") };
+    let staged = actions.take_staged();
+    let (_, decoded) = nodecraft_media::decode_image(staged.get(&out.hash).unwrap(), &limits).unwrap();
+    for (x, y, pixel) in decoded.to_rgba8().enumerate_pixels() {
+        if (12..20).contains(&x) && (12..20).contains(&y) {
+            // Half the light, as sRGB.
+            assert!(pixel.0[..3].iter().all(|c| c.abs_diff(188) <= 1), "{x},{y}: {pixel:?}");
+        } else {
+            assert_eq!(pixel.0, [200, 0, 0, 255], "{x},{y}");
+        }
+    }
+}
+
     let range = AssetRange::new(Arc::new(MemorySource::new(Arc::from(bytes.as_slice()))), 0, bytes.len() as u64).unwrap();
     let hash = assets.import_stream(&range, &Default::default(), &Default::default()).unwrap();
     assert!(assets.get(&hash).is_none());

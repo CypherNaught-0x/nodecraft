@@ -410,22 +410,22 @@ fn area_extra_work(p: &PreparedImageOperation<'_>) -> Result<u64, GpuImageError>
     let inputs = p.inputs();
     let scale = match p.request() {
         ImageRequest::Resize { options: Resize { resampling: Resampling::Area, .. } } => {
-            Some((l.source_rect[2] / f64::from(l.width), l.source_rect[3] / f64::from(l.height)))
+            Some((l.source_rect[2] / f64::from(l.width), l.source_rect[3] / f64::from(l.height), mul(l.width.into(), l.height.into())?))
         }
         ImageRequest::Overlay { options: Overlay { resampling: Resampling::Area, .. } } => {
             let over = inputs.overlay.ok_or(GpuImageError::Resource)?;
             let r = l.overlay_rect.ok_or(GpuImageError::Resource)?;
-            Some((f64::from(over.width()) / r[2], f64::from(over.height()) / r[3]))
+            Some((f64::from(over.width()) / r[2], f64::from(over.height()) / r[3], l.covered))
         }
         _ => None,
     };
-    let Some((sx, sy)) = scale else { return Ok(0) };
+    let Some((sx, sy, pixels)) = scale else { return Ok(0) };
     let axis = |s: f64| if s > 1. { s.ceil() as u64 + 1 } else { 2 };
     let nx = axis(sx);
     let ny = axis(sy);
     let row_folds = mul(ny, add(nx / 32, 1)?)?;
     let final_folds = add(ny / 32, 2)?;
-    mul(mul(u64::from(l.width), u64::from(l.height))?, add(add(row_folds, ny)?, final_folds)?)
+    mul(pixels, add(add(row_folds, ny)?, final_folds)?)
 }
 /// Joint bounded search: no pixel/plane/parameter allocation before a whole candidate fits.
 pub(super) fn select(p: &PreparedImageOperation<'_>, device: &wgpu::Limits, max_block: u32) -> Result<Requirements, GpuImageError> {

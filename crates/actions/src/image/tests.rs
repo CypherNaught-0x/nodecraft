@@ -583,6 +583,30 @@ fn rgba_at(image: &Raster, x: u32, y: u32) -> &[u8] {
     let offset = ((y * image.width() + x) * 4) as usize;
     image.pixels().get(offset..offset + 4).unwrap()
 }
+/// Only the pixels under an overlay are resampled, so a small one over a large image costs little
+/// more than the image, however large its own picture is.
+#[test]
+fn an_area_averaged_overlay_is_charged_for_the_pixels_it_covers() {
+    let source = flat(4000, 4000, [1, 2, 3, 255]);
+    let overlay = flat(4000, 1000, [9, 9, 9, 255]);
+    let request = |anchor, fraction| ImageRequest::Overlay {
+        options: Overlay { anchor, size: OverlaySize::RelativeWidth { fraction }, resampling: Resampling::Area, ..Overlay::default() },
+    };
+    let work = |request: ImageRequest| request.prepare(ImageInputs { source: &source, overlay: Some(&overlay) }, l()).unwrap().reference_work().unwrap();
+    // 40 x 10 pixels, each from 101 x 101 at most.
+    assert_eq!(work(request(Anchor::Center {}, 0.01)), 16_000_000 + 400 * 101 * 101);
+    // Half of it hangs over the edge.
+    let corner = ImageRequest::Overlay {
+        options: Overlay {
+            anchor: Anchor::TopLeft {},
+            offset_x: -20,
+            size: OverlaySize::RelativeWidth { fraction: 0.01 },
+            resampling: Resampling::Area,
+            ..Overlay::default()
+        },
+    };
+    assert_eq!(work(corner), 16_000_000 + 200 * 101 * 101);
+}
 #[test]
 fn motion_has_the_declared_horizontal_and_vertical_sample_support() {
     let mut pixels = vec![[0, 0, 0, 255]; 9];

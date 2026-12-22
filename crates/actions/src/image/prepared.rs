@@ -12,6 +12,8 @@ pub struct PreparedLayout {
     pub height: u32,
     pub source_rect: [f64; 4],
     pub overlay_rect: Option<[f64; 4]>,
+    /// How many pixels an overlay is drawn on.
+    pub covered: u64,
 }
 /// Borrow-bound proof: request, raster roles and layout cannot be replaced after admission.
 pub struct PreparedImageOperation<'a> {
@@ -63,7 +65,7 @@ impl PreparedImageOperation<'_> {
     pub fn layout(&self) -> PreparedLayout {
         let p = self.plan;
         let rect = |r: super::geometry::Rect| [r.x, r.y, r.width, r.height];
-        PreparedLayout { width: p.width, height: p.height, source_rect: rect(p.rect), overlay_rect: p.overlay.map(rect) }
+        PreparedLayout { width: p.width, height: p.height, source_rect: rect(p.rect), overlay_rect: p.overlay.map(rect), covered: p.covered() }
     }
     pub fn identity(&self) -> bool {
         if super::geometry::identity(self.request, self.inputs.source, &self.plan) {
