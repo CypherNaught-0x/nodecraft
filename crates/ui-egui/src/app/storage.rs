@@ -298,7 +298,8 @@ impl NodeCraftApp {
             }
         }
         let status = self.session.file_status();
-        let untouched = status.location.is_none() && !self.session.can_undo() && !self.session.can_redo();
+        // Shared work that arrived from others leaves no undo step, and is work all the same.
+        let untouched = status.location.is_none() && self.session.untouched();
         if status.available
             && (!status.dirty || untouched)
             && let Err(error) = self.session.close_recovery(untouched)

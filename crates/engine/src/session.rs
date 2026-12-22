@@ -218,6 +218,8 @@ pub struct Session {
     /// Set by the host while it makes storage safe to take over (#1053): every change is
     /// refused as `Busy` until [`Self::attach_storage`] or the host lifts it.
     storage_hold: bool,
+    /// The revision the current document was adopted at ([`Self::untouched`]).
+    adopted_revision: u64,
     /// The outcome of a background save that an edit waited for, until the host polls it.
     settled: Option<Result<Value, Error>>,
     status_revision: u64,
@@ -280,6 +282,7 @@ impl Session {
             pending: None,
             never_wait: false,
             storage_hold: false,
+            adopted_revision: 0,
             settled: None,
             status_revision: 0,
             admission_identity: identity,
@@ -654,6 +657,7 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = pending.revision;
+        self.adopted_revision = pending.revision;
         // Adoption, not dispatch, replaces the lineage: a background open may still fail.
         self.file_lifecycle.replaced(Arc::clone(&pending.identity));
         self.publish(pending.revision, "file.open", pending.next, pending.identity);
@@ -725,6 +729,12 @@ impl Session {
             self.status_revision = self.status_revision.saturating_add(1);
         }
     }
+    /// Whether nobody has changed this document since it was opened, recovered or started: no
+    /// edit here, and none that arrived from someone sharing it, which leaves no undo step. An
+    /// edit that was undone still counts, since it can be redone.
+    pub fn untouched(&self) -> bool {
+        self.revision == self.adopted_revision && !self.can_undo() && !self.can_redo()
+    }
     /// What this project's file held when it was last read or written, for the host to keep
     /// beside the recovery journal ([`Self::recover_from`]). `None` while untitled, and where the
     /// storage can't tell.
@@ -792,7 +802,7 @@ impl Session {
         background: bool,
     ) -> Result<crate::persistence::Started<()>, Error> {
         self.settle_for_edit()?;
-        if self.can_undo() || self.can_redo() {
+        if !self.untouched() {
             return Err(Error::new(ErrorKind::Conflict, "recovering would discard this session's changes"));
         }
         if !self.file_status().available {
@@ -832,6 +842,7 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = pending.revision;
+        self.adopted_revision = pending.revision;
         self.file_lifecycle.replaced(Arc::clone(&pending.identity));
         self.publish(pending.revision, "file.recover", pending.next, pending.identity);
         serde_json::json!({"recovered":true,"read_only":false})
@@ -842,10 +853,12 @@ impl Session {
     /// open (`share.adopt`, a synthetic lifecycle event id, not a registered command). Refused once this session has edits of its own: they'd be lost.
     pub fn adopt_joined(&mut self, project: Project) -> Result<(), Error> {
         self.settle_for_edit()?;
-        if self.can_undo() || self.can_redo() {
+        if !self.untouched() {
             return Err(Error::new(ErrorKind::Conflict, "joining would discard this session's changes"));
         }
-        self.replace_untouched(Snapshot { project, assets: AssetStore::default(), epoch: 0 })
+        self.replace_untouched(Snapshot { project, assets: AssetStore::default(), epoch: 0 })?;
+        self.adopted_revision = self.revision;
+        Ok(())
     }
     /// Host boundary for a joiner's first catch-up (#714): replaces the empty start
     /// [`Self::adopt_joined`] opened with `project`, the shared project, in one step rather than

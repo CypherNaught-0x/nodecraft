@@ -359,7 +359,7 @@ impl NodeCraftApp {
     /// after [`progress::SHOW_AFTER`], since the open is all this window is doing.
     pub fn begin_startup_open(&mut self) {
         let Some(path) = self.files.startup.take() else { return };
-        if self.session.can_undo() || self.session.can_redo() {
+        if !self.session.untouched() {
             self.notice = self.notices.warning(format!(
                 "{} wasn't opened at startup because this window's project already has changes. Save them, then use File > Open.",
                 file_name(&path)

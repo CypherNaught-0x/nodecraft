@@ -351,3 +351,23 @@ fn dialogs1116_unsaved_changes_is_a_question_escape_keeps_enter_does_nothing() {
     assert!(!app.web_files.busy());
     assert_eq!(app.session.document(), &edited, "Escape keeps the edits");
 }
+
+/// Work that others put into a shared project leaves no undo step here, and is lost all the same
+/// if the page goes.
+#[test]
+fn work_that_arrived_from_others_is_unsaved_work() {
+    let ctx = egui::Context::default();
+    let (mut app, _) = app();
+    let project = app.session.document().clone();
+    app.session.adopt_joined(project).unwrap();
+    assert!(!app.web_unsaved(), "nobody has added anything yet");
+    let node = nodecraft_graph::Node::new(nodecraft_types::NodeId::from_bytes([50; 16]), "source.text");
+    let change = nodecraft_graph::Change::AddNode { canvas: app.canvas, node };
+    app.session.apply_remote(nodecraft_graph::Changeset::new(vec![change])).unwrap();
+    assert!(!app.session.can_undo(), "it isn't this person's to undo");
+    assert!(app.web_unsaved());
+    frame(&mut app, &ctx, |app, ctx| {
+        app.web_files_frame(ctx);
+    });
+    assert!(app.web_files.unsaved.get(), "so leaving the page asks");
+}

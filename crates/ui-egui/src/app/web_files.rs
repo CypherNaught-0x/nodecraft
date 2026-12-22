@@ -350,11 +350,12 @@ impl NodeCraftApp {
         asking
     }
 
-    /// Whether leaving or opening another project would lose work: edits since the last save
-    /// (not the untouched starter project), a write under way, or a save the browser didn't write.
+    /// Whether leaving or opening another project would lose work: edits since the last save (not
+    /// the untouched starter project; what others changed in a shared one counts), a write under
+    /// way, or a save the browser didn't write.
     pub(super) fn web_unsaved(&self) -> bool {
         let status = self.session.file_status();
-        let edited = status.dirty && (status.location.is_some() || self.session.can_undo());
+        let edited = status.dirty && (status.location.is_some() || !self.session.untouched());
         edited || self.web_recovered_unsaved() || self.web_files.unwritten || matches!(self.web_files.phase, Some(Phase::Writing { .. }))
     }
 
