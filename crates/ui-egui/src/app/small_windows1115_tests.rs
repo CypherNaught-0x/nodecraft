@@ -73,6 +73,33 @@ fn the_row_fits_and_overflows_from_its_right_at_every_size() {
     }
 }
 
+/// The row keeps the canvas's margin on both sides at every width, with a count on an entry and
+/// with a panel open, and says what each of them needs exactly.
+#[test]
+fn the_row_keeps_its_margins_at_every_width() {
+    for (counted, open) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut h = harness(Vec2::new(640.0, 700.0), crate::theme::ThemeKind::Dark);
+        let t = h.state().theme.tokens();
+        if counted {
+            let ctx = h.ctx.clone();
+            h.state_mut().dispatch_tag_filter(&ctx, "canvas.tag_filter_set", &json!({"tags":[],"untagged":true})).unwrap();
+        }
+        h.state_mut().budgets.open = open;
+        for width in (640..=1440).step_by(16).map(|width| width as f32) {
+            h.set_size(Vec2::new(width, 700.0));
+            h.run_steps(3);
+            let (bar, viewport) = (h.state().topbar_rect(), h.state().viewport);
+            let what = format!("{width} wide, counted {counted}, open {open}: {bar:?}");
+            assert!((bar.right() - (viewport.right() - t.navigation_margin)).abs() < 0.6, "{what}");
+            assert!((bar.left() - viewport.left() - t.navigation_margin).abs() < 0.6, "{what}");
+            let buttons = row_buttons(&h);
+            assert!(!open || buttons.iter().any(|(label, _)| *label == "Budgets"), "{what}");
+            let last = buttons.iter().find(|(label, _)| *label == "Comments").unwrap().1;
+            assert!((bar.right() - last.right() - t.navigation_gap - t.stroke_hairline).abs() < 0.6, "{what}: Comments ends at {last:?}");
+        }
+    }
+}
+
 #[test]
 fn the_more_menu_holds_only_what_the_row_has_no_room_for() {
     let mut h = harness(Vec2::new(800.0, 520.0), crate::theme::ThemeKind::Dark);

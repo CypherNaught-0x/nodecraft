@@ -242,10 +242,11 @@ impl Control {
     fn width(&self, ui: &egui::Ui, t: &Tokens) -> f32 {
         let text_width = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), egui::TextStyle::Button.resolve(ui.style()), t.text).size().x;
         text_width(self.entry.label())
-            + t.icon_size.min(egui::TextStyle::Button.resolve(ui.style()).size)
+            + t.icon_size
             + t.control_gap
             + t.navigation_gap * 2.0
-            + self.badge.as_ref().map_or(0.0, |badge| text_width(badge) + t.control_gap)
+            // egui pushes a badge right with a stretch before it, which has a gap of its own.
+            + self.badge.as_ref().map_or(0.0, |badge| text_width(badge) + t.control_gap * 2.0)
     }
 
     fn show(&self, ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
@@ -439,9 +440,11 @@ impl NodeCraftApp {
         let ranks: Vec<u8> = controls.iter().map(|control| control.entry.rank(control.active)).collect();
         let more_width = {
             let font = egui::TextStyle::Button.resolve(ui.style());
-            ui.painter().layout_no_wrap("More".to_owned(), font.clone(), t.text).size().x + t.icon_size.min(font.size) + t.control_gap + t.navigation_gap * 2.0
+            ui.painter().layout_no_wrap("More".to_owned(), font, t.text).size().x + t.icon_size + t.control_gap + t.navigation_gap * 2.0
         };
-        let shown = fit(&widths, &groups, &ranks, more_width, available - t.navigation_gap * 2.0, t.navigation_gap);
+        // Inside the bar's padding and outline.
+        let room = (available - (t.navigation_gap + t.stroke_hairline) * 2.0).max(1.0);
+        let shown = fit(&widths, &groups, &ranks, more_width, room, t.navigation_gap);
         let collapsed = shown.iter().any(|show| !show);
         if !collapsed {
             egui::Popup::close_id(ui.ctx(), popup_id());
@@ -480,7 +483,7 @@ impl NodeCraftApp {
                     // With only More and the tail left the row stays compact at the right.
                     let full = shown.iter().zip(&groups).any(|(show, group)| *show && *group != TAIL);
                     if full {
-                        ui.set_width((available - t.navigation_gap * 2.0).max(1.0));
+                        ui.set_width(room);
                     }
                     ui.horizontal(|ui| {
                         let mut group = None;
