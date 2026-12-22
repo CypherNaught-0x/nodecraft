@@ -112,12 +112,18 @@ fn a_failed_step_is_reported_not_raised() {
 #[test]
 fn a_recorded_step_says_what_is_missing_from_it() {
     let other = NodeId::from_bytes([94; 16]);
-    let mut steps =
-        vec![json!({"node": N, "status": "recorded"}), json!({"node": other, "status": "recorded"}), json!({"node": N, "status": "failed", "reason": "no"})];
-    tell_partial(&mut steps, &[(N, "one file was too large".into())]);
+    let unaccounted = NodeId::from_bytes([95; 16]);
+    let mut steps = vec![
+        json!({"node": N, "status": "recorded"}),
+        json!({"node": other, "status": "recorded"}),
+        json!({"node": N, "status": "failed", "reason": "no"}),
+        json!({"node": unaccounted, "status": "unaccounted", "reason": "the charge couldn't be recorded"}),
+    ];
+    tell_partial(&mut steps, &[(N, "one file was too large".into()), (unaccounted, "one file was too large".into())]);
     assert_eq!(steps[0], json!({"node": N, "status": "recorded", "reason": "one file was too large"}));
     assert_eq!(steps[1], json!({"node": other, "status": "recorded"}));
     assert_eq!(steps[2]["reason"], "no", "a failure keeps its own reason");
+    assert_eq!(steps[3]["reason"], "the charge couldn't be recorded; one file was too large");
     let text = report_text(&json!({"quote": {}, "steps": steps, "results": []}));
     assert!(text.contains("recorded: one file was too large"), "{text}");
 }
@@ -352,6 +358,19 @@ fn a_job_that_wont_stop_is_reported_unfinished_and_its_charge_kept() {
     let log = spend.log.lock().unwrap();
     let charges: Vec<_> = log.entries().map(|entry| (entry.status, entry.cost.micros)).collect();
     assert_eq!(charges, [(nodecraft_exec::cost::Charge::Unresolved, 40_000)], "budgets still count it");
+}
+
+/// A result cut short that can't go on its card either: what is held never passes for a whole one.
+#[test]
+fn a_held_result_that_was_cut_short_still_says_so() {
+    let cut = MockModel { cut_short: Some("the mock stopped before the end"), ..MockModel::new(MockOutput::Video) };
+    let (mut session, mut runner, _, ids) = cards(&[cut], &Spend::default());
+    let quote = crate::quote::quote(&mut session, C, &ids).unwrap();
+    let ran = runner.run_within(&mut session, C, &ids, &quote, Consent { spend: true }, None).unwrap();
+    let held = keep(&session, C, &ran.held, None);
+    let [result] = held.as_slice() else { panic!("{held:?}") };
+    let reason = result["reason"].as_str().unwrap();
+    assert!(reason.contains("the mock stopped before the end"), "{reason}");
 }
 
 #[test]

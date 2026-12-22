@@ -66,11 +66,15 @@ impl Drop for Timer {
     }
 }
 
-/// Steps whose results lack something are still recorded; each says what is missing from it.
+/// Steps whose results lack something are still recorded; each says what is missing from it, after
+/// why its charge couldn't be recorded, if that failed.
 fn tell_partial(steps: &mut [Value], partial: &[(NodeId, String)]) {
     for (node, reason) in partial {
-        for step in steps.iter_mut().filter(|step| step["node"] == json!(node) && step["status"] == "recorded") {
-            step["reason"] = json!(reason);
+        for step in steps.iter_mut().filter(|step| step["node"] == json!(node) && matches!(step["status"].as_str(), Some("recorded" | "unaccounted"))) {
+            step["reason"] = match step["reason"].as_str() {
+                Some(said) => json!(format!("{said}; {reason}")),
+                None => json!(reason),
+            };
         }
     }
 }
