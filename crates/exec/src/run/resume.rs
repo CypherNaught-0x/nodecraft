@@ -58,6 +58,7 @@ impl Run {
             item: None,
             billable_units: None,
             execution_ms: None,
+            cut_short: false,
         };
         // A variation (#81) made by one job alone is a result of its own, like a single-job step.
         let (variant, count) = match self.steps.get(&node) {
@@ -80,6 +81,13 @@ impl Run {
 }
 
 impl ResumeRecipe {
+    /// Notes that the provider cut the job's result short, wherever it is recorded later.
+    pub fn cut_short(&mut self) {
+        if let Some(settings) = &mut self.settings {
+            settings.cut_short = true;
+        }
+    }
+
     /// The generation to record from the job's `outputs` (`(output port, value)`), like the run
     /// assembles a single-job step, with provider-reported units and execution time (#339).
     pub fn assemble(&self, outputs: Vec<(String, Value)>, billable_units: Option<BillableUnits>, execution_ms: Option<u64>) -> Result<Generation, String> {

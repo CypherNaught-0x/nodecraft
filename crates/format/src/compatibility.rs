@@ -344,6 +344,7 @@ mod tests {
             item: None,
             billable_units: None,
             execution_ms: None,
+            cut_short: false,
         });
         set.history.push(job);
         nodes.push(set);

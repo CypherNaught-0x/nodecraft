@@ -141,6 +141,10 @@ pub fn build(card: &str, generation: &Generation, fan: Option<usize>, catalog: O
     if jobs.is_empty() {
         return Err("no settings were recorded with this result".into());
     }
+    // Its settings ask for the whole: a recipe would say that this is what they make.
+    if jobs.iter().any(|job| job.cut_short) {
+        return Err("the provider stopped before this result was finished".into());
+    }
     let mut left_out = LeftOut::default();
     let mut kept = Vec::new();
     for job in jobs.iter().take(MAX_JOBS) {

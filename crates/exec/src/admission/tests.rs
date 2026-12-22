@@ -164,7 +164,8 @@ fn a_result_records_the_settings_its_job_was_submitted_with() {
             inputs,
             item: None,
             billable_units: None,
-            execution_ms: None
+            execution_ms: None,
+            cut_short: false,
         }]
     );
     assert_eq!(params.get("count"), Some(&Value::Unsigned(Unsigned(2))));

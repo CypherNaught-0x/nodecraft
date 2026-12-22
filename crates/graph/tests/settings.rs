@@ -25,6 +25,7 @@ fn job(item: Option<u32>) -> JobSettings {
         item,
         billable_units: None,
         execution_ms: Some(1234),
+        cut_short: false,
     }
 }
 
@@ -39,6 +40,11 @@ fn settings_round_trip_and_results_without_them_keep_their_shape() {
     assert_eq!(back, project);
     let node = back.canvases().get(&C).unwrap().nodes().get(&N).unwrap();
     assert_eq!(node.history.first().unwrap().settings, vec![job(None)]);
+
+    // Said of a result cut short only: a whole one is written as before.
+    assert!(serde_json::to_value(job(None)).unwrap().get("cut_short").is_none());
+    let short = JobSettings { cut_short: true, ..job(None) };
+    assert_eq!(serde_json::from_value::<JobSettings>(serde_json::to_value(&short).unwrap()).unwrap(), short);
 
     // No settings, no field: files written before them stay byte-identical.
     let plain = serde_json::to_value(Generation::new(GenerationId::from_bytes([4; 16]), vec![])).unwrap();

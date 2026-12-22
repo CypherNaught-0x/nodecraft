@@ -157,6 +157,8 @@ struct JobState {
     billable_units: Option<BillableUnits>,
     /// Provider-reported execution duration in milliseconds; never a monetary charge.
     execution_ms: Option<u64>,
+    /// Its provider cut its result short, recorded with its settings.
+    cut_short: bool,
     /// The key it may have been billed under without finishing (#517), kept with its item when
     /// the item fails.
     billed_key: Option<String>,
@@ -538,6 +540,14 @@ impl Run {
         }
     }
 
+    /// Notes that `job`'s provider cut its result short, so its settings aren't taken for those
+    /// of a whole one. Call before [`Run::job_done`].
+    pub fn job_cut_short(&mut self, job: JobId) {
+        if let Some(state) = self.jobs.get_mut(&job).filter(|state| !state.done) {
+            state.cut_short = true;
+        }
+    }
+
     /// `job` is about to fail although the provider may have billed it, under `key` (#517): a
     /// reply lost on submit, or a job it accepted whose outputs failed here. A fanned step keeps
     /// the key with the item, so running the item again sends the job under it rather than
@@ -859,6 +869,7 @@ impl Run {
                     output_bytes: 0,
                     billable_units: None,
                     execution_ms: None,
+                    cut_short: false,
                     billed_key: None,
                     key,
                 },
@@ -1290,8 +1301,14 @@ impl Run {
                 let item = items.as_ref().map(|_| u32::try_from(cell).map_err(|_| "a job's item is out of range")).transpose()?;
                 source_versions.append(cell, nodecraft_nodes::timeline::provenance::source_versions(params, inputs, item));
             }
-            if let Some(JobState { work: JobSpec::Generate { provider, instance, model, params, inputs, .. }, catalog, billable_units, execution_ms, .. }) =
-                self.jobs.get(&job)
+            if let Some(JobState {
+                work: JobSpec::Generate { provider, instance, model, params, inputs, .. },
+                catalog,
+                billable_units,
+                execution_ms,
+                cut_short,
+                ..
+            }) = self.jobs.get(&job)
             {
                 let item = if items.is_some() { Some(u32::try_from(cell).map_err(|_| "a job's item is out of range")?) } else { None };
                 let inputs = inputs.iter().map(|input| JobInput { role: input.role.clone(), value: input.value.clone() }).collect();
@@ -1306,6 +1323,7 @@ impl Run {
                     item,
                     billable_units: *billable_units,
                     execution_ms: *execution_ms,
+                    cut_short: *cut_short,
                 });
             }
             let outputs = self.jobs.get_mut(&job).map(|j| release(&mut self.held_bytes, j)).unwrap_or_default();

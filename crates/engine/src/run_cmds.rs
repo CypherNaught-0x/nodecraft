@@ -1191,6 +1191,10 @@ impl AuthorizedRun {
     pub fn job_execution_ms(&mut self, job: nodecraft_exec::scheduler::JobId, milliseconds: u64) {
         self.run.job_execution_ms(job, milliseconds)
     }
+    /// `job`'s provider cut its result short; call before `job_done`.
+    pub fn job_cut_short(&mut self, job: nodecraft_exec::scheduler::JobId) {
+        self.run.job_cut_short(job)
+    }
     /// `job` may have been billed under `key` although it didn't finish (#517); call before
     /// [`Self::job_failed`].
     pub fn job_may_be_billed(&mut self, job: nodecraft_exec::scheduler::JobId, key: &str) {

@@ -67,6 +67,11 @@ are read, so for the others the preview says that it didn't check.
 A deck's slides and the tiles of **Split into grid** are new pictures drawn from others: how their
 source was made isn't how they were, so they carry no recipe, and none of the text the source held.
 
+**A result cut short has no recipe.** Its settings ask for the whole, so they don't say how this
+part was made. A provider that stops early says so, and the result keeps that with its settings
+(`cut_short`), also when it was held first and recorded later. The image is exported, and the
+notice and the preview say why there is no recipe.
+
 **Busy storage is waited for.** A large import can hold the project's storage for a while. Reading
 or exporting an image then waits as every export does, and says to try again after that. The
 preview says `busy`, with **Check again**, and never that the file couldn't be read.

@@ -115,6 +115,7 @@ fn job(prompt: &str) -> JobSettings {
         item: None,
         billable_units: None,
         execution_ms: None,
+        cut_short: false,
     }
 }
 fn result(output: Value, settings: Vec<JobSettings>) -> Generation {
@@ -728,6 +729,29 @@ fn a_drop_of_many_recipes_says_which_it_does_not_offer() {
     let imported = import::import_files(&mut s, C, Position { x: 0.0, y: 0.0 }, 300.0, &files, &ids).unwrap();
     assert_eq!((imported.nodes.len(), imported.offers.len(), imported.unoffered), (pictures.len(), import::MAX_OFFERS, 2));
     assert!(matches!(imported.skipped.as_slice(), [(name, why)] if name == "last.recipe.json" && why.contains("at most 8 recipes")), "{:?}", imported.skipped);
+}
+
+/// A result its provider cut short is exported as it is, without settings that ask for all of it.
+#[test]
+fn a_result_cut_short_gets_no_recipe() {
+    let (image, other) = (png(5), png(6));
+    let short = JobSettings { cut_short: true, ..job("a red fox") };
+    let mut s = session(result(Value::Media(asset(&image, "image/png")), vec![short.clone()]), &[&image], catalog(50));
+    let shown = preview(&mut s);
+    assert_eq!((&shown["recipe"], &shown["reason"]), (&Json::Null, &json!("the provider stopped before this result was finished")));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fox.png");
+    assert_eq!(save(&mut s, &path, json!({})).unwrap()["recipe"]["state"], "not_recorded");
+    assert_eq!(std::fs::read(&path).unwrap(), image);
+
+    // Of several items, only the one that was cut short.
+    let mut fanned = result(
+        Value::List(vec![Value::Media(asset(&image, "image/png")), Value::Media(asset(&other, "image/png"))]),
+        vec![JobSettings { item: Some(0), ..short }, JobSettings { item: Some(1), ..job("second") }],
+    );
+    fanned.items = (1..=2).map(|i| vec![ItemKey { batch: CARD, item: ItemId::from_bytes([i; 16]) }]).collect();
+    assert!(build("generation.image", &fanned, Some(0), Some(&catalog(50))).is_err());
+    assert!(build("generation.image", &fanned, Some(1), Some(&catalog(50))).is_ok());
 }
 
 /// The project of `s` as an opened file has it, its images not checked against their hashes yet.

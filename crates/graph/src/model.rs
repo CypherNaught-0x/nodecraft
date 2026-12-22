@@ -176,6 +176,10 @@ pub struct JobSettings {
     /// Never interpreted as money; absent for old results or when the provider does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_ms: Option<u64>,
+    /// The provider said it stopped before the end, so these settings made only part of what
+    /// they ask for. Absent for a whole result, and for one recorded before this was kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_short: bool,
 }
 
 /// Which catalog entry a job's model came from.
