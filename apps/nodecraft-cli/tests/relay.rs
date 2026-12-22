@@ -14,6 +14,10 @@ use serde_json::json;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
+#[cfg(not(windows))]
+#[path = "support/certificate.rs"]
+mod certificate;
+
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
 struct Relay {
@@ -484,78 +488,15 @@ fn a_hello_alone_leaves_nothing_in_the_store() {
 }
 
 /// Given a certificate and its key, the relay serves `wss://` itself (#1067): a TLS client that
-/// trusts the certificate gets in and is answered, and a plain `ws://` client isn't. The
-/// certificate is made for the test, so no key is kept in the repository; without `openssl`
-/// the test says so and passes.
-#[cfg(not(any(windows, target_os = "macos")))]
+/// trusts the certificate gets in and is answered, and a plain `ws://` client isn't. Without
+/// `openssl` to make a certificate the test says so and passes. Not on Windows, whose TLS takes
+/// its key in another form.
+#[cfg(not(windows))]
 #[test]
 fn a_relay_with_a_certificate_serves_wss() {
-    use rustls::pki_types::CertificateDer;
-    use rustls::pki_types::pem::PemObject;
     let dir = tempfile::tempdir().unwrap();
-    let (cert, key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
-    // A test CA and a certificate for localhost signed by it, as an operator's would be.
-    let (ca, ca_key, request, extensions) = (dir.path().join("ca.pem"), dir.path().join("ca.key"), dir.path().join("leaf.csr"), dir.path().join("leaf.ext"));
-    std::fs::write(&extensions, "basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n").unwrap();
-    let openssl = |args: &[&std::ffi::OsStr]| Command::new("openssl").args(args).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    let os = |text: &'static str| std::ffi::OsStr::new(text);
-    let steps: [Vec<&std::ffi::OsStr>; 3] = [
-        vec![
-            os("req"),
-            os("-x509"),
-            os("-newkey"),
-            os("ec"),
-            os("-pkeyopt"),
-            os("ec_paramgen_curve:prime256v1"),
-            os("-nodes"),
-            os("-keyout"),
-            ca_key.as_os_str(),
-            os("-out"),
-            ca.as_os_str(),
-            os("-days"),
-            os("1"),
-            os("-subj"),
-            os("/CN=NodeCraft test CA"),
-        ],
-        vec![
-            os("req"),
-            os("-newkey"),
-            os("ec"),
-            os("-pkeyopt"),
-            os("ec_paramgen_curve:prime256v1"),
-            os("-nodes"),
-            os("-keyout"),
-            key.as_os_str(),
-            os("-out"),
-            request.as_os_str(),
-            os("-subj"),
-            os("/CN=localhost"),
-        ],
-        vec![
-            os("x509"),
-            os("-req"),
-            os("-in"),
-            request.as_os_str(),
-            os("-CA"),
-            ca.as_os_str(),
-            os("-CAkey"),
-            ca_key.as_os_str(),
-            os("-CAcreateserial"),
-            os("-out"),
-            cert.as_os_str(),
-            os("-days"),
-            os("1"),
-            os("-extfile"),
-            extensions.as_os_str(),
-        ],
-    ];
-    for step in &steps {
-        let Ok(made) = openssl(step) else {
-            eprintln!("skipped: no openssl to make a test certificate");
-            return;
-        };
-        assert!(made.success(), "{step:?}");
-    }
+    let Some(certificate) = certificate::Certificate::make(dir.path()) else { return };
+    let (cert, key) = (&certificate.cert, &certificate.key);
     let mut child = Command::new(env!("CARGO_BIN_EXE_nodecraft-cli"))
         .args(["relay", "--listen", "127.0.0.1:0", "--tls-listen", "127.0.0.1:0", "--tls-cert", cert.to_str().unwrap(), "--tls-key", key.to_str().unwrap()])
         .stdout(Stdio::null())
@@ -578,17 +519,9 @@ fn a_relay_with_a_certificate_serves_wss() {
     let addr = words.iter().find(|w| w.starts_with("wss://")).unwrap().trim_end_matches('.').trim_end_matches('/').trim_start_matches("wss://").to_owned();
     let port = addr.rsplit(':').next().unwrap().to_owned();
 
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(CertificateDer::from_pem_file(&ca).unwrap()).unwrap();
-    let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
     let tcp = TcpStream::connect(&addr).unwrap();
     tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let connection = rustls::ClientConnection::new(std::sync::Arc::new(config), "localhost".try_into().unwrap()).unwrap();
-    let tls = rustls::StreamOwned::new(connection, tcp);
+    let tls = certificate.connect(tcp);
     let (mut socket, _) = tungstenite::client(format!("wss://localhost:{port}/"), tls).unwrap();
     socket.send(Message::binary(Frame::Hello { protocol: nodecraft_sync::PROTOCOL, room: room(), token: None }.encode().unwrap())).unwrap();
     let answer = loop {

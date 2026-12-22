@@ -17,6 +17,11 @@ and relays of 0.6.0 work with these.
   next pass, so once in a room the socket is written to without waiting. A short write timeout
   won't do: Windows doesn't say what a write that timed out had sent, and asks for the connection
   to be closed.
+- **The relay drives rustls itself**, a step at a time, instead of through its ready-made stream.
+  That one reads inside a write, and when something came and nothing could go out it says it took
+  nothing, which reads as a closed connection. Here a write never reads, and one that can take
+  nothing says it would wait. The relay ships with rustls everywhere but on macOS and Windows; the
+  tests build that half there too, with ring in place of aws-lc, so it is checked on every platform.
 - **Clients ask for a few assets at a time**: four, and up to 64 while they are small. When
   nothing has come for about twenty seconds, those asked for stop holding up the rest, as nobody
   in the room may have them. This keeps a client within what a relay of 0.6.0 lets wait.

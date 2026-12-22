@@ -3,6 +3,11 @@ use super::*;
 use nodecraft_sync::{Mirror, RoomId};
 use tungstenite::stream::MaybeTlsStream;
 
+#[path = "../../tests/support/certificate.rs"]
+mod certificate;
+
+use certificate::Certificate;
+
 type Client = WebSocket<MaybeTlsStream<TcpStream>>;
 
 fn relay(limits: Limits) -> String {
@@ -377,7 +382,8 @@ fn noise(n: u8, len: usize) -> Vec<u8> {
     bytes
 }
 
-/// A connection that takes a little at a time, some 8 MiB a second.
+/// A connection that takes a little at a time, some 8 MiB a second. While it pauses it says that
+/// nothing has come, so whoever reads it gets to say something.
 struct Slow<S> {
     stream: S,
     /// Bytes taken since it last paused.
@@ -389,6 +395,7 @@ impl<S: std::io::Read> std::io::Read for Slow<S> {
         if self.taken >= 32 << 10 {
             self.taken = 0;
             thread::sleep(Duration::from_millis(4));
+            return Err(std::io::ErrorKind::WouldBlock.into());
         }
         let most = buf.len().min(32 << 10);
         let n = self.stream.read(&mut buf[..most])?;
@@ -408,7 +415,13 @@ impl<S: std::io::Write> std::io::Write for Slow<S> {
 
 /// Sends two large frames to a peer that reads slowly, over `serve`'s and `connect`'s ends of a
 /// connection, and checks that every byte comes, though it takes longer than a peer may be silent.
-fn a_slow_reader_gets_it_all<S: std::io::Read + std::io::Write>(serve: impl FnOnce(Socket) -> Stream + Send + 'static, connect: impl FnOnce(TcpStream) -> S) {
+/// With `talks`, the peer says something every 20 ms meanwhile, as someone moving about does, and
+/// the relay hears all of it.
+fn a_slow_reader_gets_it_all<S: std::io::Read + std::io::Write>(
+    talks: bool,
+    serve: impl FnOnce(Socket) -> Stream + Send + 'static,
+    connect: impl FnOnce(TcpStream) -> S,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let frames: Vec<([u8; 32], Vec<u8>)> = (0..2)
@@ -421,22 +434,44 @@ fn a_slow_reader_gets_it_all<S: std::io::Read + std::io::Write>(serve: impl FnOn
     for (hash, bytes) in &frames {
         queue.push_asset(*hash, Arc::new(Frame::AssetPut { hash: *hash, bytes: bytes.clone() }));
     }
+    let (heard, hears) = channel();
     let relay = thread::spawn(move || {
         let (tcp, _) = listener.accept().unwrap();
         let socket = tungstenite::accept(Watched::new(serve(Socket::new(tcp)), Meter::default())).unwrap();
         let mut line = Line::new(socket, queue, Duration::from_secs(2));
-        while !matches!(line.pass(), Heard::Ended) {}
+        loop {
+            match line.pass() {
+                Heard::Frame(bytes) => _ = heard.send(bytes.to_vec()),
+                Heard::Nothing => {}
+                Heard::Ended => return,
+            }
+        }
     });
     let tcp = TcpStream::connect(addr).unwrap();
     tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let (mut client, _) = tungstenite::client(format!("ws://{addr}/"), Slow { stream: connect(tcp), taken: 0 }).unwrap();
+    let started = Instant::now();
+    let mut said = Vec::new();
     for (hash, bytes) in frames {
         let got = loop {
-            if let Message::Binary(got) = client.read().unwrap() {
-                break Frame::decode(&got).unwrap();
+            assert!(started.elapsed() < Duration::from_secs(120), "never came");
+            if talks && started.elapsed() >= Duration::from_millis(20) * u32::try_from(said.len()).unwrap() {
+                let words = noise(u8::try_from(said.len() % 251).unwrap(), 60);
+                client.send(Message::binary(words.clone())).unwrap();
+                said.push(words);
+            }
+            match client.read() {
+                Ok(Message::Binary(got)) => break Frame::decode(&got).unwrap(),
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => panic!("{error}, after {} messages", said.len()),
             }
         };
         assert!(matches!(got, Frame::AssetPut { hash: h, bytes: b } if h == hash && b == bytes), "what came isn't what was sent");
+    }
+    assert_eq!(talks, said.len() > 20, "{} messages", said.len());
+    for words in said {
+        assert!(hears.recv_timeout(Duration::from_secs(20)).unwrap() == words, "the relay heard something else");
     }
     drop(client);
     relay.join().unwrap();
@@ -444,47 +479,159 @@ fn a_slow_reader_gets_it_all<S: std::io::Read + std::io::Write>(serve: impl FnOn
 
 #[test]
 fn a_peer_that_reads_slowly_gets_large_frames_byte_for_byte() {
-    a_slow_reader_gets_it_all(Stream::Plain, |tcp| tcp);
+    a_slow_reader_gets_it_all(false, Stream::Plain, |tcp| tcp);
 }
 
-/// The same over TLS, whose records are cut across what the socket takes. The certificate is
-/// made for the test; without `openssl` the test says so and passes. Not on Windows, which
-/// takes another kind of key.
+#[test]
+fn a_peer_that_talks_while_it_reads_slowly_gets_them_too() {
+    a_slow_reader_gets_it_all(true, Stream::Plain, |tcp| tcp);
+}
+
+/// The same over TLS, whose records are cut across what the socket takes: `load` says which.
+/// Without `openssl` to make a certificate the test says so and passes.
+fn a_slow_reader_over_tls_gets_it_all(talks: bool, load: fn(&std::path::Path, &std::path::Path) -> Result<Tls, String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(certificate) = Certificate::make(dir.path()) else { return };
+    let tls = load(&certificate.cert, &certificate.key).unwrap();
+    a_slow_reader_gets_it_all(talks, move |socket| tls.accept(socket).unwrap(), |tcp| certificate.connect(tcp));
+}
+
+/// Over the TLS the relay ships with on this platform. Not on Windows, which takes its key in
+/// another form.
 #[cfg(not(windows))]
 #[test]
 fn a_peer_that_reads_slowly_gets_large_frames_byte_for_byte_over_tls() {
+    a_slow_reader_over_tls_gets_it_all(false, Tls::load);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_peer_that_talks_while_it_reads_slowly_gets_them_too_over_tls() {
+    a_slow_reader_over_tls_gets_it_all(true, Tls::load);
+}
+
+/// Over rustls, which the relay ships with on Linux, on every platform.
+#[test]
+fn a_peer_that_reads_slowly_gets_large_frames_byte_for_byte_over_rustls() {
+    a_slow_reader_over_tls_gets_it_all(false, Tls::load_rustls);
+}
+
+#[test]
+fn a_peer_that_talks_while_it_reads_slowly_gets_them_too_over_rustls() {
+    a_slow_reader_over_tls_gets_it_all(true, Tls::load_rustls);
+}
+
+/// Over rustls, a write to a peer that takes nothing says so, whatever the peer sent meanwhile,
+/// and leaves that to be read. What it said it took is what comes.
+#[test]
+fn a_write_over_rustls_never_reads_and_never_says_it_took_nothing() {
+    use std::io::{ErrorKind, Read, Write};
     let dir = tempfile::tempdir().unwrap();
-    let (cert, key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
-    let made = std::process::Command::new("openssl")
-        .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-keyout"])
-        .arg(&key)
-        .arg("-out")
-        .arg(&cert)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-    let Ok(made) = made else {
-        eprintln!("skipped: no openssl to make a test certificate");
-        return;
-    };
-    assert!(made.success());
-    let tls = Tls::load(&cert, &key).unwrap();
-    #[cfg(target_os = "macos")]
-    let connect = |tcp| native_tls::TlsConnector::builder().danger_accept_invalid_certs(true).build().unwrap().connect("localhost", tcp).unwrap();
-    #[cfg(not(target_os = "macos"))]
-    let connect = |tcp| {
-        use rustls::pki_types::pem::PemObject;
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(rustls::pki_types::CertificateDer::from_pem_file(&cert).unwrap()).unwrap();
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let connection = rustls::ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap()).unwrap();
-        rustls::StreamOwned::new(connection, tcp)
-    };
-    a_slow_reader_gets_it_all(move |socket| tls.accept(socket).unwrap(), connect);
+    let Some(certificate) = Certificate::make(dir.path()) else { return };
+    let tls = Tls::load_rustls(&certificate.cert, &certificate.key).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let relay = thread::spawn(move || tls.accept(Socket::new(listener.accept().unwrap().0)).unwrap());
+    let mut client = certificate.connect(TcpStream::connect(addr).unwrap());
+    client.write_all(b"hello").unwrap();
+    let mut stream = relay.join().unwrap();
+    let mut words = [0; 5];
+    stream.read_exact(&mut words).unwrap();
+    assert_eq!(&words, b"hello");
+
+    stream.socket().write_at_once(true);
+    stream.socket().tcp().set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    let sent = noise(9, 64 << 20);
+    let mut at = 0;
+    let mut full = 0;
+    while full < 50 {
+        match stream.write(&sent[at..(at + (64 << 10)).min(sent.len())]) {
+            Ok(0) => panic!("a write took nothing and didn't say it would wait"),
+            Ok(n) => at += n,
+            Err(error) => {
+                assert_eq!(error.kind(), ErrorKind::WouldBlock);
+                full += 1;
+                // Something from the peer lies there for a write to stumble over.
+                client.sock.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+                client.write_all(b"still here").unwrap();
+            }
+        }
+        assert!(at < sent.len(), "the peer took 64 MiB without reading");
+    }
+    // All of it is there to be read, though nothing can go out.
+    let mut words = vec![0; 50 * b"still here".len()];
+    stream.read_exact(&mut words).unwrap();
+    assert!(words.chunks(10).all(|words| words == b"still here"));
+
+    let draining = thread::spawn(move || {
+        client.sock.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut came = vec![0; at];
+        client.read_exact(&mut came).unwrap();
+        came
+    });
+    stream.socket().write_at_once(false);
+    stream.flush().unwrap();
+    assert!(draining.join().unwrap() == sent[..at]);
+}
+
+/// The whole relay over rustls: someone who talks all the while takes an image slowly from a
+/// room, on one connection, and the others hear them.
+#[test]
+fn a_guest_over_rustls_talks_while_it_takes_the_rooms_images_slowly() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(certificate) = Certificate::make(dir.path()) else { return };
+    let tls = Tls::load_rustls(&certificate.cert, &certificate.key).unwrap();
+    let any = SocketAddr::from(([127, 0, 0, 1], 0));
+    let relay = start(any, None, Some((tls, any)), Limits { silent: Duration::from_secs(2), ..Limits::default() }).unwrap();
+    let mut owner = hello(&format!("ws://{}/", relay.addr), 1);
+    let bytes = noise(1, 16 << 20);
+    let hash = *blake3::hash(&bytes).as_bytes();
+    say(&mut owner, &Frame::AssetPut { hash, bytes: bytes.clone() });
+    say(&mut owner, &Frame::AssetGet(vec![hash]));
+    wait_for(&mut owner, "the image in the room", |frame| matches!(frame, Frame::AssetPut { .. }));
+    // The owner goes on listening, as its app does.
+    let listening = thread::spawn(move || {
+        let mut moves = 0;
+        while let Ok(Some(frame)) = next(&mut owner, Duration::from_secs(20)) {
+            match frame {
+                Frame::Person(_) => moves += 1,
+                Frame::Gone(_) => break,
+                _ => {}
+            }
+        }
+        moves
+    });
+
+    let tcp = TcpStream::connect(relay.secure.unwrap()).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let (mut guest, _) = tungstenite::client("wss://localhost/", Slow { stream: certificate.connect(tcp), taken: 0 }).unwrap();
+    let tell = |guest: &mut WebSocket<Slow<certificate::Client>>, frame: Frame| guest.send(Message::binary(frame.encode().unwrap())).unwrap();
+    tell(&mut guest, Frame::Hello { protocol: PROTOCOL, room: room(1), token: None });
+    tell(&mut guest, Frame::AssetGet(vec![hash]));
+    let started = Instant::now();
+    let mut moved = 0u16;
+    let canvas = nodecraft_types::CanvasId::from_bytes([2; 16]);
+    loop {
+        assert!(started.elapsed() < Duration::from_secs(60), "never came");
+        if started.elapsed() >= Duration::from_millis(30) * u32::from(moved) {
+            moved += 1;
+            let presence = nodecraft_sync::Presence { canvas: Some(canvas), cursor: Some([f32::from(moved), 0.0]), ..Default::default() };
+            tell(&mut guest, Frame::Presence(presence));
+        }
+        match guest.read() {
+            Ok(Message::Binary(got)) => {
+                if let Frame::AssetPut { bytes: got, .. } = Frame::decode(&got).unwrap() {
+                    assert!(got == bytes, "what came isn't what was sent");
+                    break;
+                }
+            }
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => panic!("{error}, after {moved} moves"),
+        }
+    }
+    drop(guest);
+    assert!(listening.join().unwrap() > 10, "the owner sees them move");
 }
 
 /// The handshake may take long; a pass may not, not even the first.
