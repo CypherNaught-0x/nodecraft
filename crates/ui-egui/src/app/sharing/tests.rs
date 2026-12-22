@@ -646,7 +646,7 @@ fn a_peers_edit_waits_for_a_background_save_and_ticks_go_on() {
             Ok(())
         });
         let sharing = NodeCraftApp::register_sharing(&mut services, open).unwrap();
-        let setup = crate::app::storage::StorageSetup { recovery: dir.path().join("session.journal"), open: None };
+        let setup = crate::app::storage::StorageSetup { recovery: dir.path().join("session.journal"), locks: None, open: None };
         let (mut app, _, stored) = NodeCraftApp::from_storage_setup(services, Some(setup), "").unwrap();
         assert!(stored);
         app.sharing = Some(sharing);

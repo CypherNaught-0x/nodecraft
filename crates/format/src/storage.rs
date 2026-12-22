@@ -284,8 +284,18 @@ pub(crate) mod native {
         pub fn workspace_maintenance_report(&self) -> Option<crate::native_workspace::SweepReport> {
             self.context.0.workspace.as_ref().map(crate::NativeAssetWorkspace::maintenance_report)
         }
+        /// Storage over the journal at `recovery`, with project locks beside it: enough for one
+        /// window, a test or a tool. Windows that may open the same projects share a lock folder,
+        /// see [`Self::with_locks`].
         pub fn new(recovery: PathBuf) -> Result<Self, Error> {
             Self::with_interval(recovery, GROUP_SYNC_INTERVAL)
+        }
+        /// [`Self::new`] with its project locks in `folder`, normally
+        /// [`crate::project_locks::shared_folder`].
+        pub fn with_locks(recovery: PathBuf, folder: PathBuf) -> Result<Self, Error> {
+            let mut storage = Self::new(recovery)?;
+            storage.destinations = destinations::Destinations::new(Some(folder));
+            Ok(storage)
         }
         fn with_interval(recovery: PathBuf, interval: Duration) -> Result<Self, Error> {
             Self::with_interval_quota(recovery, interval, crate::disk_quota::DiskQuota::default())
@@ -295,6 +305,8 @@ pub(crate) mod native {
             name.push(".lock");
             let lock = PathBuf::from(name);
             let file = lock_file(&lock, "recovery location is already in use")?;
+            // Held from here on, so nothing is writing this journal.
+            crate::leftovers::remove_beside(&recovery);
             let parent = recovery.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
             let workspace = crate::NativeAssetWorkspace::new(parent, quota)?;
             let context = AssetContext::native(workspace.clone());
@@ -303,9 +315,9 @@ pub(crate) mod native {
             let worker = Self::start_worker(&journal, interval)?;
             worker.thread().unpark();
             Ok(Self {
+                destinations: destinations::Destinations::new(Some(crate::project_locks::beside(&recovery))),
                 recovery,
                 lock,
-                destinations: destinations::Destinations::new(),
                 journal,
                 worker: Some(worker),
                 context,
@@ -334,7 +346,8 @@ pub(crate) mod native {
                 })
                 .map_err(|_| io_error("cannot start recovery durability worker"))
         }
-        /// Reuse the actual retained owner and charge without stealing a live context.
+        /// Reuse the actual retained owner and charge without stealing a live context. Project locks
+        /// are beside the journal, as with [`Self::new`].
         pub fn reopen(context: AssetContext) -> Result<Self, Error> {
             Self::reopen_with_worker(context, |journal| Self::start_worker(journal, GROUP_SYNC_INTERVAL))
         }
@@ -353,9 +366,9 @@ pub(crate) mod native {
             claim.commit();
             worker.thread().unpark();
             Ok(Self {
+                destinations: destinations::Destinations::new(Some(crate::project_locks::beside(&recovery))),
                 recovery,
                 lock,
-                destinations: destinations::Destinations::new(),
                 journal,
                 worker: Some(worker),
                 context,

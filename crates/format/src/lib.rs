@@ -33,7 +33,11 @@ pub mod native_workspace;
 mod reader_import;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_assets::NativeAssetWorkspace;
+#[cfg(not(target_arch = "wasm32"))]
+mod leftovers;
 mod legacy;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod project_locks;
 /// Disk-space inventory and advisory preflight for saves and opens (#367).
 pub mod space;
 pub mod storage;
