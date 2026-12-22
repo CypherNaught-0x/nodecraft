@@ -39,6 +39,8 @@ pub(super) enum Left {
     Accepted,
     /// The same, and it was already asked for again without success. Its charge can be decided.
     Again,
+    /// The provider accepted it, and may have finished it, but what it answers can't be used here.
+    Unusable,
     /// It may have been accepted; its reply was lost.
     Lost,
     /// It isn't asked for any more.
@@ -52,11 +54,13 @@ impl Left {
             Self::Accepted | Self::Again if headless => {
                 "the provider may still finish it and charge for it; look for it in your account there before running it again"
             }
+            Self::Unusable if headless => "it may have been charged; look for its result in your account at the provider before running it again",
             Self::Lost if headless => "it may have been charged; look for it in your account at the provider before running it again",
             Self::Accepted => "the provider may still finish it. Run this card again, unchanged, to get the result without paying twice",
             Self::Again => {
                 "the provider may still finish it. Run this card again, unchanged, to try for the result once more, or settle its charge under \"Charges that may have been billed\" and then run the card to buy a new one"
             }
+            Self::Unusable => "it may have been charged. Run this card again, unchanged, to ask for its result once more without paying twice",
             Self::Lost => "it may have been charged. Run this card again, unchanged, to get its result without paying twice",
             Self::GivenUp => GIVEN_UP,
         }
@@ -219,6 +223,7 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
     let staged = shared.staging.get(&(active.seq, job)).and_then(|entry| entry.staged.clone()).filter(|_| billed.handle.is_none());
     let left = match &billed.handle {
         // Its charge can be decided only if there is one.
+        Some(_) if billed.unusable => Left::Unusable,
         Some(_) if recalled.is_some() && template.estimate.is_some() => Left::Again,
         Some(_) => Left::Accepted,
         None => Left::Lost,

@@ -135,6 +135,8 @@ enum Mode {
     SpoilFirstPoll,
     /// Queues it; every poll fails with a reply that can't be read.
     SpoilAlways,
+    /// Queues it; what it made is too large to fetch, however often it is asked for.
+    Oversized,
     /// Queues it and reports it failed.
     Fail,
     /// Queues it and never finishes.
@@ -305,6 +307,7 @@ impl Provider for Keeper {
                 Mode::Mute
                 | Mode::SpoilFirstPoll
                 | Mode::SpoilAlways
+                | Mode::Oversized
                 | Mode::Hang
                 | Mode::LockedOut
                 | Mode::Outage
@@ -343,6 +346,7 @@ impl Provider for Keeper {
                         }
                         Some(Mode::SpoilFirstPoll) if held.polls == 1 => Err(ProviderError::new(ErrorKind::Malformed, "the reply can't be read")),
                         Some(Mode::SpoilAlways) => Err(ProviderError::new(ErrorKind::Malformed, "the reply can't be read")),
+                        Some(Mode::Oversized) => Err(ProviderError::new(ErrorKind::TooLarge, "1 file was left in your account")),
                         _ => Ok(JobProgress::Done(Completed::new(vec![image()]))),
                     }
                 }
@@ -970,6 +974,22 @@ fn a_result_that_never_comes_is_asked_for_a_few_times_then_bought_again() {
     run(&mut f);
     assert_eq!((made(&f), keeper.sent().len()), (1, 2));
     assert_eq!(statuses(&f), [Charge::Unresolved, Charge::Actual]);
+}
+
+#[test]
+fn a_result_too_large_to_fetch_is_asked_for_once_more_then_bought_again() {
+    let keeper = Keeper::default();
+    let mut f = fixture_on(&keeper, "a fox");
+    keeper.set("a fox", Mode::Oversized);
+    let first = failure(&run(&mut f));
+    assert!(first.contains("left in your account") && first.contains("once more without paying twice"), "{first}");
+    assert!(!first.contains("may still finish"), "it has finished: {first}");
+    let last = failure(&run(&mut f));
+    assert!(last.contains("stopped asking") && last.contains("buys a new one"), "{last}");
+    assert_eq!((keeper.sent().len(), statuses(&f)), (1, vec![Charge::Unresolved]), "its charge stays for a person to decide");
+    keeper.set("a fox", Mode::Answer);
+    run(&mut f);
+    assert_eq!((made(&f), keeper.sent().len()), (1, 2));
 }
 
 /// A launch after a quit or a crash, on what `journal` saved, following what it can.

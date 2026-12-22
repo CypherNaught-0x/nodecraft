@@ -287,7 +287,8 @@ pub struct Billed {
     /// Whether the job may be sent again under `key`: its provider's policy says it answers with
     /// the job it already has rather than running, and billing, it again.
     pub resend: bool,
-    /// The provider answered, and its answer can't be used: asking again usually brings the same.
+    /// The provider answered, and its answer can't be used, or is too large to fetch: asking again
+    /// usually brings the same.
     pub unusable: bool,
     /// The provider answered about the job or the account: a refused key, a result it no longer
     /// has, a fault of its own. False when it was out of reach, or put the request off (a rate
@@ -1273,7 +1274,7 @@ impl JobRunner for ProviderRunner {
                             } else if resend || left.is_some() || refused {
                                 let unusable = matches!(
                                     failure.error.kind,
-                                    ErrorKind::Malformed | ErrorKind::UnsupportedInput | ErrorKind::BlockedContent | ErrorKind::JobFailed
+                                    ErrorKind::Malformed | ErrorKind::TooLarge | ErrorKind::UnsupportedInput | ErrorKind::BlockedContent | ErrorKind::JobFailed
                                 );
                                 s.billed.insert(job_id, Billed { key: key.clone(), handle: left, resend, unusable, answered: failure.answered, refused });
                                 s.over.remove(&job_id);
