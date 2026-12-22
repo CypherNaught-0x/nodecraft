@@ -439,7 +439,11 @@ fixtures through the same checks:
 - a rate limit keeps the wait the provider asked for
 - a finished file that can't be fetched yet is fetched again after the wait its host asked for, with
   no second job and without the key
-- cancelling a job that has finished keeps its result
+- cancelling a job that has finished, or finishes all the same, keeps its result. The runner sees to
+  that for every adapter: after a cancel the provider took, it asks how the job is doing
+  ([decision](decisions/2026-12-22-a-cancel-never-drops-a-result.md)). An adapter only has to leave
+  the result there: where a job is stopped by deleting it, it reads the job first and refuses once it
+  has finished
 - the key and signed links are never shown
 
 A new adapter adds a row there.
@@ -559,7 +563,7 @@ A job that a provider queues has two limits (`task::RunLimits`). It may run for 
 from when the provider first says it is running; before that it may wait in the provider's queue
 for six hours. A provider that never says a job is running is held to the longer of the two.
 Past a limit NodeCraft asks the provider to cancel, and the step fails as expired; it may already
-have been charged. A provider can set its own running limit (`Provider::job_deadline_ms`). A local
+have been charged. A job that finishes just then keeps its result. A provider can set its own running limit (`Provider::job_deadline_ms`). A local
 ComfyUI server has none: a long video may render for as long as it takes, and **Cancel** stops it.
 
 ## Results too large to fetch
@@ -969,7 +973,7 @@ finished prediction first publishes this handle. Polling and best-effort cancell
 validated prediction ID. Lost poll/download replies can resume that prediction; ambiguous submission
 without a handle is never automatically replayed. Explicit manual submission or a cold restart without
 a retained handle can still incur a second charge. Cancellation is not proof that execution or billing
-stopped. Partial nonempty success up to the requested count is accepted; expired outputs are reported
+stopped: the prediction is read afterwards, and one that succeeded keeps its output. Partial nonempty success up to the requested count is accepted; expired outputs are reported
 without automatic paid regeneration.
 
 If a successful create reply fails full prediction admission, a separate complete bounded JSON
@@ -1272,7 +1276,8 @@ but these headers and local idempotency keys do not establish remote billing ded
 NodeCraft treats only the matching HTTP/body pairs 200/OK (removed while queued), 202/CANCELLATION_REQUESTED,
 400/ALREADY_COMPLETED and 404/NOT_FOUND as successful best-effort cancel dispositions. Malformed,
 contradictory, authentication and server replies remain errors. This is an explicit NodeCraft
-policy: fal's SDK documents raising on 400/404. No disposition establishes nonbilling proof. Local poll/result/download/validation failures retain an accepted handle and unfinished
+policy: fal's SDK documents raising on 400/404. None of them says how the job ended, so its status is
+read afterwards, and a result that is there is kept. No disposition establishes nonbilling proof. Local poll/result/download/validation failures retain an accepted handle and unfinished
 run ownership; only validated remote terminal failure ends that generation. A retained handle
 cannot guarantee remote CDN retention: expired outputs can remain lost without paid replay.
 No partial Completed is published after a later output fails validation.
@@ -1958,7 +1963,8 @@ same template expansion as local servers and still require their models to exist
   file and in total (256 MiB, all NodeCraft keeps of one run) and in count (256), sniffed, and latents are skipped; an
   expired signed link is a retryable failure so the next poll fetches fresh ones, while Comfy's own
   refusal of a download (a revoked key, an expired asset, blocked content) is reported as such.
-- **Cancel** posts to `/api/v2/jobs/{id}/cancel`.
+- **Cancel** posts to `/api/v2/jobs/{id}/cancel`, which also answers for a job that has finished. The
+  job is read afterwards, and a result that is there is kept.
 - **Not sent:** the key in `extra_data`. Partner (API) nodes bill extra credits that no NodeCraft
   quote covers, so a workflow using one (`api_node` in the cloud's node list) is refused before
   anything is uploaded or run.

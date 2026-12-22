@@ -14,7 +14,8 @@ use std::sync::Arc;
 pub const DEFAULT_JOB_DEADLINE_MS: u64 = 60 * 60 * 1000;
 /// How long a job may wait in the provider's queue before it counts as expired.
 pub const DEFAULT_QUEUE_DEADLINE_MS: u64 = 6 * 60 * 60 * 1000;
-/// How long asking the provider to cancel may take before we stop waiting for it.
+/// How long asking the provider to cancel may take before we stop waiting for it, and how long a job
+/// it agreed to stop may take to end before the job counts as still running.
 const CANCEL_TIMEOUT_MS: u64 = 15_000;
 
 /// Limits for [`run_to_completion`].
@@ -71,8 +72,9 @@ pub enum RunUpdate {
     Progress(JobProgress),
     /// A poll failed and will be retried (shown as "connection lost, retrying").
     PollRetry(ProviderError),
-    /// The job was cancelled, but the provider refused to stop it or didn't confirm it did (the
-    /// reason). It may still run and be billed, so it is followed to the end like any other job.
+    /// The job was cancelled, but the provider refused to stop it, didn't answer, or agreed and the
+    /// job didn't end (the reason). It may still run and be billed, so it is followed to the end like
+    /// any other job.
     CancelRefused(String),
     /// The submit was answered with blocked content and no job, and nothing proves the provider
     /// refused it first: a filter may have withheld what the model already made, so it may be billed.
@@ -100,8 +102,8 @@ pub struct RunFailure {
     /// `false` alone does not mean unbilled: a returned `handle` independently proves acceptance
     /// and possible billing, even when submission itself is no longer uncertain.
     pub uncertain: bool,
-    /// The provider confirmed it stopped the job (cancelled, or past the deadline): there is no
-    /// result left to fetch.
+    /// The job ended without a result after its provider was asked to stop it (cancelled, or past the
+    /// deadline): there is nothing left to fetch.
     pub stopped: bool,
     /// The provider answered the last time it was asked, so its answer is about the job or the
     /// account. False when it couldn't be reached or put the request off (a rate limit, an
@@ -144,8 +146,9 @@ impl std::error::Error for RunFailure {}
 
 /// Submits `job` and, for queue-style providers, polls until it finishes, fails, is cancelled or
 /// runs past the deadline. Cancellation interrupts waiting and polling alike; the provider is then
-/// asked to stop (time-limited). If it refuses or doesn't confirm, the job may still run and be
-/// billed, so it is reported ([`RunUpdate::CancelRefused`]) and polled to its end as usual.
+/// asked to stop (time-limited), and then what became of the job. One that finished first, or all the
+/// same, is paid for: its result is returned as usual. While it may still run and be billed, it is
+/// reported ([`RunUpdate::CancelRefused`]) and polled to its end.
 pub async fn run_to_completion(
     provider: &dyn Provider,
     job: &ProviderJob,
@@ -235,10 +238,7 @@ async fn send(
             return Err(RunFailure::submit_failed(e, proven));
         }
         Some(Ok(Submission::Finished(done))) => {
-            if let Some(notice) = &done.notice {
-                on_update(RunUpdate::Note(notice.clone()));
-            }
-            return Ok(done);
+            return Ok(finished(done, &mut on_update));
         }
         Some(Ok(Submission::Queued(handle))) => handle,
     };
@@ -273,7 +273,10 @@ pub async fn resume(
     // When the provider first said the job runs: time in its queue isn't time the job took.
     let mut running_since: Option<u64> = None;
     let mut poll_errors: u32 = 0;
+    // It was cancelled and is still followed; whether the provider agreed to stop it.
     let mut refused = false;
+    let mut agreed = false;
+    let cancelled = |answered: bool| RunFailure { stopped: true, ..fail(ProviderError::new(ErrorKind::Cancelled, "cancelled"), answered) };
     let mut answered = false;
     // When the provider last said something about the job.
     let mut heard = started;
@@ -287,11 +290,14 @@ pub async fn resume(
             (Some(limit), None) => limits.queue_deadline_ms.max(limit).saturating_sub(now.saturating_sub(started)),
         };
         if left == 0 {
-            let note = stop(provider, handle, clock).await;
             let what = if running_since.is_some() { "no result after running for" } else { "it hadn't started after" };
             let seconds = now.saturating_sub(running_since.unwrap_or(started)) / 1000;
-            let expired = ProviderError::new(ErrorKind::Expired, format!("{what} {seconds} s{note}"));
-            return Err(RunFailure { stopped: note.is_empty(), ..fail(expired, answered) });
+            let expired = |note: &str| fail(ProviderError::new(ErrorKind::Expired, format!("{what} {seconds} s{note}")), answered);
+            return match stop(provider, handle, clock, max_interval).await {
+                Stop::Ended => Err(RunFailure { stopped: true, ..expired("") }),
+                Stop::Finished(done) => Ok(finished(done, &mut on_update)),
+                Stop::Open { why, .. } => Err(expired(&format!("; {why}"))),
+            };
         }
         // Wait for the next poll, then poll; cancellation interrupts either.
         let wait = interval.min(left).max(1);
@@ -299,25 +305,25 @@ pub async fn resume(
             clock.sleep(wait).await;
             provider.poll(handle).await
         };
-        // Once the provider refused to stop it, the cancel has done all it can.
+        // Once the provider was asked to stop it, the cancel has done all it can.
         let polled = if refused { Some(next.await) } else { race(next, cancel).await };
         let Some(polled) = polled else {
-            let note = stop(provider, handle, clock).await;
-            if note.is_empty() {
-                return Err(RunFailure { stopped: true, ..fail(ProviderError::new(ErrorKind::Cancelled, "cancelled"), answered) });
+            match stop(provider, handle, clock, max_interval).await {
+                Stop::Ended => return Err(cancelled(answered)),
+                Stop::Finished(done) => return Ok(finished(done, &mut on_update)),
+                // It may still run and be billed: keep polling, so a result it is billed for arrives.
+                Stop::Open { why, agreed: took } => {
+                    (refused, agreed) = (true, took);
+                    on_update(RunUpdate::CancelRefused(why));
+                }
             }
-            // It may still run and be billed: keep polling, so a result it is billed for arrives.
-            refused = true;
-            on_update(RunUpdate::CancelRefused(note.trim_start_matches("; ").to_owned()));
             continue;
         };
         match polled {
-            Ok(JobProgress::Done(done)) => {
-                if let Some(notice) = &done.notice {
-                    on_update(RunUpdate::Note(notice.clone()));
-                }
-                return Ok(done);
-            }
+            Ok(JobProgress::Done(done)) => return Ok(finished(done, &mut on_update)),
+            // It took the provider a while to stop it.
+            Ok(JobProgress::Failed(_)) if agreed => return Err(cancelled(true)),
+            Err(e) if agreed && e.kind == ErrorKind::NotFound => return Err(cancelled(true)),
             Ok(JobProgress::Failed(e)) => return Err(RunFailure { finished: true, ..fail(e, true) }),
             Ok(progress) => {
                 answered = true;
@@ -373,21 +379,58 @@ async fn race<T>(work: impl std::future::Future<Output = T>, cancel: &dyn Cancel
     }
 }
 
-/// Asks the provider to stop the job, for at most [`CANCEL_TIMEOUT_MS`]. Returns a note for the
-/// error message when it couldn't confirm.
-async fn stop(provider: &dyn Provider, handle: &JobHandle, clock: &dyn Clock) -> String {
-    let mut cancel = provider.cancel(handle).fuse();
-    let mut timeout: futures::future::Fuse<BoxFuture<'static, ()>> = clock.sleep(CANCEL_TIMEOUT_MS).fuse();
-    // Biased: an answer that is ready counts, even if the timeout is ready too.
-    let result = futures::select_biased! {
-        r = cancel => Some(r),
-        () = timeout => None,
+/// What came of asking a provider to stop a job.
+enum Stop {
+    /// It ended without a result.
+    Ended,
+    /// It had finished, or finished all the same: its result is paid for.
+    Finished(Completed),
+    /// It may still run and be billed, and why; whether the provider agreed to stop it.
+    Open { why: String, agreed: bool },
+}
+
+/// Asks the provider to stop the job, and then what became of it. That a provider took a cancel says
+/// nothing about the job: it may have finished just before, or finish all the same, and either is
+/// billed. So the job's own state decides, for every provider, and a result is never dropped on the
+/// strength of a cancel. Waits at most [`CANCEL_TIMEOUT_MS`] for the answer, and again for the end.
+async fn stop(provider: &dyn Provider, handle: &JobHandle, clock: &dyn Clock, max_interval: u64) -> Stop {
+    let asked = {
+        let mut cancel = provider.cancel(handle).fuse();
+        let mut timeout: futures::future::Fuse<BoxFuture<'static, ()>> = clock.sleep(CANCEL_TIMEOUT_MS).fuse();
+        // Biased: an answer that is ready counts, even if the timeout is ready too.
+        futures::select_biased! {
+            r = cancel => Some(r),
+            () = timeout => None,
+        }
     };
-    match result {
-        Some(Ok(())) => String::new(),
-        Some(Err(e)) => format!("; the provider could not be asked to stop the job ({e}), so it may still run and be billed"),
-        None => "; the provider didn't confirm stopping the job, so it may still run and be billed".into(),
+    let open = |why: String, agreed: bool| Stop::Open { why: format!("{why}, so it may still run and be billed"), agreed };
+    match asked {
+        Some(Ok(())) => {}
+        Some(Err(e)) => return open(format!("the provider could not be asked to stop the job ({e})"), false),
+        None => return open("the provider didn't confirm stopping the job".into(), false),
     }
+    let mut left = CANCEL_TIMEOUT_MS;
+    loop {
+        let polled = clock.now_ms();
+        let wait = match provider.poll(handle).await {
+            Ok(JobProgress::Done(done)) => return Stop::Finished(done),
+            Ok(JobProgress::Failed(_)) => return Stop::Ended,
+            Err(e) if e.kind == ErrorKind::NotFound => return Stop::Ended,
+            Err(e) => return open(format!("the provider was asked to stop the job, but didn't say whether it ended ({e})"), true),
+            Ok(_) if left == 0 => return open("the provider was asked to stop the job, but it hasn't ended".into(), true),
+            Ok(progress) => provider.poll_interval_ms(&progress).clamp(1, max_interval).min(left),
+        };
+        clock.sleep(wait).await;
+        left = left.saturating_sub(clock.now_ms().saturating_sub(polled).max(wait));
+    }
+}
+
+/// `done`, with what it has to say reported.
+fn finished(done: Completed, on_update: &mut impl FnMut(RunUpdate)) -> Completed {
+    if let Some(notice) = &done.notice {
+        on_update(RunUpdate::Note(notice.clone()));
+    }
+    done
 }
 
 /// A downloaded output.
@@ -484,7 +527,10 @@ mod tests {
         }
         fn poll<'a>(&'a self, _h: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
             self.clock.0.fetch_add(self.poll_ms, Ordering::SeqCst);
-            let next = self.polls.lock().unwrap().pop().unwrap_or(Ok(JobProgress::Queued { position: None }));
+            // Past its script, a job it agreed to stop has ended.
+            let stopped = self.cancelled.load(Ordering::SeqCst) && self.cancel_result.is_ok();
+            let after = if stopped { JobProgress::Failed(ProviderError::new(ErrorKind::Cancelled, "stopped")) } else { JobProgress::Queued { position: None } };
+            let next = self.polls.lock().unwrap().pop().unwrap_or(Ok(after));
             Box::pin(async move { next })
         }
         fn cancel<'a>(&'a self, _h: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
@@ -843,6 +889,62 @@ mod tests {
         assert!(refused[0].contains("may still run and be billed"), "{}", refused[0]);
     }
 
+    /// Cancels as soon as the job is with the provider, which then plays `after`.
+    fn cancel_at_once(after: Vec<Result<JobProgress, ProviderError>>) -> (Result<Completed, RunFailure>, Vec<RunUpdate>, u64) {
+        let p = Scripted::new(after);
+        let handle = JobHandle { remote_id: "x".into(), data: serde_json::Value::Null };
+        let flag = Flag(AtomicBool::new(true));
+        let mut updates = Vec::new();
+        let result = block_on(resume(&p, &handle, &flag, &p.clock, RunLimits::default(), |update| updates.push(update)));
+        assert!(p.cancelled.load(Ordering::SeqCst), "the provider is asked to cancel");
+        (result, updates, p.clock.now_ms())
+    }
+
+    #[test]
+    fn an_agreed_cancel_never_drops_a_result_the_job_has() {
+        // It had finished already, or finishes before the provider gets to it.
+        for before in [0, 3] {
+            let (result, updates, _) = cancel_at_once((0..before).map(|_| running(0.5)).chain([done()]).collect());
+            assert_eq!(result.unwrap().outputs, vec![Output::Text("made".into())], "after {before} polls");
+            assert!(updates.is_empty(), "{updates:?}");
+        }
+        // It runs on for long: said once, and followed to the end.
+        let (result, updates, waited) = cancel_at_once((0..200).map(|_| running(0.5)).chain([done()]).collect());
+        assert!(result.is_ok() && waited > CANCEL_TIMEOUT_MS, "{result:?} after {waited} ms");
+        let said: Vec<_> = updates.iter().filter_map(|u| if let RunUpdate::CancelRefused(why) = u { Some(why.as_str()) } else { None }).collect();
+        assert_eq!(said, ["the provider was asked to stop the job, but it hasn't ended, so it may still run and be billed"]);
+        // One that has stopped by then was cancelled, whatever its provider calls that.
+        let stopped = Ok(JobProgress::Failed(ProviderError::new(ErrorKind::Server, "killed")));
+        let gone = Err(ProviderError::new(ErrorKind::NotFound, "no such job"));
+        for end in [stopped, gone] {
+            for polls in [0, 3, 200] {
+                let (result, ..) = cancel_at_once((0..polls).map(|_| running(0.5)).chain([end.clone()]).collect());
+                let failure = result.unwrap_err();
+                assert_eq!(failure.error.kind, ErrorKind::Cancelled, "after {polls} polls");
+                assert!(failure.stopped && failure.unfinished().is_none() && !failure.is_transient(), "{failure:?}");
+            }
+        }
+        // Nobody can say what became of it: its handle is kept.
+        let offline = || Err(ProviderError::new(ErrorKind::Network, "offline"));
+        let (result, ..) = cancel_at_once((0..20).map(|_| offline()).collect());
+        assert!(result.unwrap_err().unfinished().is_some());
+        let (result, ..) = cancel_at_once(vec![offline(), done()]);
+        assert!(result.is_ok(), "asked again: {result:?}");
+    }
+
+    #[test]
+    fn a_job_that_finishes_right_at_its_deadline_keeps_its_result() {
+        let limits = RunLimits { deadline_ms: 10_000, queue_deadline_ms: 10_000, max_poll_interval_ms: 1_000, ..RunLimits::default() };
+        let p = Scripted { poll_ms: 4_000, ..Scripted::new(vec![running(0.5), running(0.9), running(0.9), running(0.9), done()]) };
+        assert!(run(&p, &Flag::default(), limits, &mut Vec::new()).is_ok());
+        assert!(p.cancelled.load(Ordering::SeqCst), "past the deadline it was asked to stop");
+        // One that goes on past the deadline and the wait after it is left with its handle.
+        let p = Scripted { poll_ms: 4_000, ..Scripted::new((0..200).map(|_| running(0.5)).collect()) };
+        let f = run(&p, &Flag::default(), limits, &mut Vec::new()).unwrap_err();
+        assert!(f.error.kind == ErrorKind::Expired && f.unfinished().is_some(), "{f:?}");
+        assert!(f.error.message.contains("may still run and be billed"), "{f}");
+    }
+
     #[test]
     fn the_deadline_counts_real_time_and_is_not_retried() {
         // Each poll takes 4 s of clock time: wall time, not the sum of sleeps, ends the run.
@@ -873,7 +975,8 @@ mod tests {
         assert!(p.clock.now_ms() > 40_000);
         // Once it runs, the deadline counts; going back to the queue doesn't reset it.
         let polls = (0..5).map(|_| queued()).chain((0..20).flat_map(|_| [running(0.5), queued()])).collect();
-        let p = Scripted { poll_ms: 4_000, ..Scripted::new(polls) };
+        let no = Err(ProviderError::new(ErrorKind::UnsupportedInput, "it can't be stopped"));
+        let p = Scripted { poll_ms: 4_000, cancel_result: no, ..Scripted::new(polls) };
         let f = run(&p, &Flag::default(), limits, &mut Vec::new()).unwrap_err();
         assert_eq!(f.error.kind, ErrorKind::Expired);
         assert!(f.error.message.contains("running for"), "{f}");

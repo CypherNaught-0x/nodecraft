@@ -7,7 +7,7 @@
 //! - **Never sent:** cancelled before it started. Nothing was charged.
 //! - **Sent:** cancelled after it started, when a request may already be with the provider. It
 //!   may still be billed, so the cost stays unresolved. It is never shown as refunded or free.
-//! - **Refused:** the provider refused to stop it, or didn't confirm. It may still run and be
+//! - **Refused:** the provider refused to stop it, didn't confirm, or the job goes on. It may still be
 //!   billed, so it is followed to its end and its result kept ([`JobView::cancel_refused`]).
 //! - **Skipped:** the card never got a job, because it or a card it waits on was stopped. It has a
 //!   view of its own that says so ([`JobView::skipped`]).
@@ -80,8 +80,8 @@ pub struct JobView {
     pub sent: bool,
     /// A cancel was asked for and has not yet been answered by the job's end.
     pub cancel_requested: bool,
-    /// The provider refused to stop the job, or didn't confirm it did: it may still run and be
-    /// billed, so it is followed to its end.
+    /// The provider refused to stop the job, didn't confirm it did, or agreed and the job goes on: it
+    /// may still be billed, so it is followed to its end.
     pub cancel_refused: bool,
     /// No job at all: a card that was never sent because it, or a card it waits on, was stopped.
     /// It ended as [`JobState::Cancelled`].
