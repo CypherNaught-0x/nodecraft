@@ -1523,6 +1523,50 @@ fn edits_that_arrive_while_a_changed_file_is_asked_about_keep_the_question() {
     assert!([61, 70, 71].iter().all(|n| nodes.contains(&NodeId::from_bytes([*n; 16]))), "{:?}", h.state().notice);
     assert!(!h.state().session.file_status().dirty);
 }
+/// Save a copy while colleagues keep editing: the copy holds what they added while its place was
+/// being picked. Another project opened meanwhile isn't saved there.
+#[test]
+fn a_copy_is_saved_though_edits_arrive_while_its_place_is_picked() {
+    for replaced in [false, true] {
+        let dir = Scratch::new("changed-picking");
+        let target = saved(&dir, "target.ncraft", 62);
+        let copy = dir.file("copy.ncraft");
+        let (mut h, file, theirs) = changed_on_disk(&dir, Vec::new());
+        let ready = Rc::new(Cell::new(false));
+        let (gate, path) = (ready.clone(), copy.clone());
+        h.state_mut().files.picker = Box::new(move |_| {
+            let (gate, path) = (gate.clone(), path.clone());
+            Ok(Box::pin(std::future::poll_fn(move |_| if gate.get() { Poll::Ready(Ok(Some(path.clone()))) } else { Poll::Pending })))
+        });
+        h.get_by_label("Save a copy…").click();
+        settle(&mut h);
+        assert!(h.state().files.pending.as_ref().is_some_and(|pending| matches!(pending.phase, Phase::Picking { .. })));
+        if replaced {
+            h.state_mut().session.dispatch("file.open", &json!({"location": target.to_str().unwrap(), "discard_dirty": true})).unwrap();
+        } else {
+            for n in [70, 71] {
+                let node = nodecraft_graph::Node::new(NodeId::from_bytes([n; 16]), "source.text");
+                let canvas = h.state().canvas;
+                h.state_mut().session.apply_remote(nodecraft_graph::Changeset::new(vec![nodecraft_graph::Change::AddNode { canvas, node }])).unwrap();
+                h.step();
+            }
+        }
+        ready.set(true);
+        settle(&mut h);
+        settle(&mut h);
+        assert_eq!(copy.is_file(), !replaced, "{:?}", h.state().notice);
+        assert_eq!(std::fs::read(&file).unwrap(), theirs);
+        if replaced {
+            assert!(h.state().notice.as_deref().unwrap().contains("nothing was saved"), "{:?}", h.state().notice);
+        } else {
+            let written = nodecraft_format::decode(&std::fs::read(&copy).unwrap()).unwrap().project;
+            let nodes = written.canvases().values().flat_map(|canvas| canvas.nodes().keys()).copied().collect::<Vec<_>>();
+            assert!([61, 70, 71].iter().all(|n| nodes.contains(&NodeId::from_bytes([*n; 16]))));
+            assert!(!h.state().session.file_status().dirty);
+            assert_eq!(h.state().session.file_status().location, Some(nodecraft_format::StorageLocation::Path(copy)));
+        }
+    }
+}
 /// Another project opened from elsewhere meanwhile isn't the one that was asked about.
 #[test]
 fn a_changed_file_question_goes_with_its_project() {

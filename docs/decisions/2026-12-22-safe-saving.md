@@ -23,7 +23,8 @@ then failed to write left nothing to recover.
 - The project's own file is the one its location leads to. When a link in that location now leads to
   another file, saving is a conflict unless that file holds the same bytes: nobody chose it.
 - The question is about the project as it is when answered, so an edit that arrives from someone
-  sharing it doesn't take the question away. Opening another project does.
+  sharing it doesn't take the question away. Opening another project does. The same goes for the file
+  picker of any save: the file gets the project as it is once a place is chosen.
 - A deleted file isn't a conflict: saving writes it again. Save As to a *different* existing file is
   unchanged; the picker asks there, and a programmatic caller named that path.
 
