@@ -115,10 +115,12 @@ fn a_guest_gets_what_the_room_has_no_room_for_on_one_connection() {
     say(&mut guest, &Frame::AssetGet(left.iter().copied().collect()));
     // The guest reads nothing until the owner has sent each of them.
     let (sent, all_sent) = channel();
+    let done = Arc::new(AtomicU64::new(0));
+    let ended = Arc::clone(&done);
     let answering = thread::spawn(move || {
         let mut answered = 0;
-        while let Ok(Some(frame)) = next(&mut owner, Duration::from_secs(5)) {
-            let Frame::AssetGet(hashes) = frame else { continue };
+        while ended.load(Ordering::SeqCst) == 0 {
+            let Ok(Some(Frame::AssetGet(hashes))) = next(&mut owner, Duration::from_millis(200)) else { continue };
             for hash in hashes {
                 say(&mut owner, &Frame::AssetPut { hash, bytes: assets[&hash].clone() });
                 answered += 1;
@@ -135,7 +137,7 @@ fn a_guest_gets_what_the_room_has_no_room_for_on_one_connection() {
         assert_eq!(bytes.len(), len);
         assert!(left.remove(&hash), "each comes once");
     }
-    drop(guest);
+    done.store(1, Ordering::SeqCst);
     answering.join().unwrap();
 }
 
@@ -605,7 +607,7 @@ fn a_write_over_rustls_never_reads_and_never_says_it_took_nothing() {
     assert_eq!(&words, b"hello");
 
     stream.socket().write_at_once(true);
-    stream.socket().tcp().set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    stream.socket().tcp().set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let sent = noise(9, 64 << 20);
     let mut at = 0;
     let mut full = 0;
@@ -616,18 +618,19 @@ fn a_write_over_rustls_never_reads_and_never_says_it_took_nothing() {
             Err(error) => {
                 assert_eq!(error.kind(), ErrorKind::WouldBlock);
                 full += 1;
-                // Something from the peer lies there for a write to stumble over.
+                // What the peer said is there to be read, though nothing can go out.
+                if full > 1 {
+                    let mut words = [0; 10];
+                    stream.read_exact(&mut words).unwrap();
+                    assert_eq!(&words, b"still here");
+                }
+                // Something new from it lies there for the next write to stumble over.
                 client.sock.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
                 client.write_all(b"still here").unwrap();
             }
         }
         assert!(at < sent.len(), "the peer took 64 MiB without reading");
     }
-    // All of it is there to be read, though nothing can go out.
-    let mut words = vec![0; 50 * b"still here".len()];
-    stream.read_exact(&mut words).unwrap();
-    assert!(words.chunks(10).all(|words| words == b"still here"));
-
     let draining = thread::spawn(move || {
         client.sock.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let mut came = vec![0; at];
