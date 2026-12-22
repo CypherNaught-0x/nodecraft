@@ -162,8 +162,17 @@ impl Keeper {
     fn polls(&self) -> usize {
         self.jobs.lock().unwrap().values().map(|held| held.polls).sum()
     }
-    fn forget_polls(&self) {
-        self.jobs.lock().unwrap().values_mut().for_each(|held| held.polls = 0);
+    /// The same provider as a later launch meets it. The session that quit keeps polling the old
+    /// one here, where its process never ends, so it can't use up this one's outage.
+    fn after_a_quit(&self) -> Self {
+        let mut jobs = self.jobs.lock().unwrap().clone();
+        jobs.values_mut().for_each(|held| held.polls = 0);
+        Self {
+            modes: Arc::new(Mutex::new(self.modes.lock().unwrap().clone())),
+            jobs: Arc::new(Mutex::new(jobs)),
+            sent: Arc::new(Mutex::new(self.sent())),
+            ignores_keys: Arc::clone(&self.ignores_keys),
+        }
     }
     fn sent(&self) -> Vec<String> {
         self.sent.lock().unwrap().clone()
@@ -708,23 +717,24 @@ fn relaunched(keeper: &Keeper, journal: &nodecraft_engine::run_journal::MemoryJo
     f
 }
 
-/// A session that ended with the fox's job at the provider, as `mode` treats it.
-fn left_behind(keeper: &Keeper, mode: Mode, pricing: &str) -> nodecraft_engine::run_journal::MemoryJournal {
+/// What a session that quit with the fox's job unfinished left: the provider that holds the job,
+/// and the saved journal.
+fn left_behind(pricing: &str) -> (Keeper, nodecraft_engine::run_journal::MemoryJournal) {
+    let keeper = Keeper::default();
     let journal = nodecraft_engine::run_journal::MemoryJournal::default();
-    let mut f = fixture_priced(keeper, "a fox", pricing);
+    let mut f = fixture_priced(&keeper, "a fox", pricing);
     f.host.open_journal(Box::new(journal.clone())).unwrap();
-    keeper.set("a fox", mode);
+    keeper.set("a fox", Mode::Hang);
     start(&mut f);
     pump_until(&mut f, "the job's handle was never saved", |_| journal.saved().is_some_and(|saved| saved.submitted.len() == 1));
     f.host.shut_down();
-    journal
+    (keeper.after_a_quit(), journal)
 }
 
 #[test]
 fn launches_count_towards_giving_up_on_a_result_that_never_comes() {
     use nodecraft_engine::run_journal::MAX_ANSWERS;
-    let keeper = Keeper::default();
-    let journal = left_behind(&keeper, Mode::Hang, PER_CALL);
+    let (keeper, journal) = left_behind(PER_CALL);
     keeper.set("a fox", Mode::Gone);
     for n in 1..=MAX_ANSWERS {
         let mut f = relaunched(&keeper, &journal, PER_CALL);
@@ -743,10 +753,8 @@ fn launches_count_towards_giving_up_on_a_result_that_never_comes() {
 
 #[test]
 fn a_job_from_the_last_session_is_followed_through_an_outage() {
-    let keeper = Keeper::default();
-    let journal = left_behind(&keeper, Mode::Hang, PER_CALL);
+    let (keeper, journal) = left_behind(PER_CALL);
     // Offline for far longer than the polls a job is given up on after.
-    keeper.forget_polls();
     keeper.set("a fox", Mode::Outage);
     let mut f = relaunched(&keeper, &journal, PER_CALL);
     let notices = drive(&mut f);
@@ -759,8 +767,7 @@ fn a_job_from_the_last_session_is_followed_through_an_outage() {
 #[test]
 fn a_restored_job_without_a_known_price_is_fetched_by_running_its_card() {
     let unpriced = r#"type = "by_usage", currency = "USD""#;
-    let keeper = Keeper::default();
-    let journal = left_behind(&keeper, Mode::Hang, unpriced);
+    let (keeper, journal) = left_behind(unpriced);
     keeper.set("a fox", Mode::Gone);
     let mut f = relaunched(&keeper, &journal, unpriced);
     let reason = failure(&drive(&mut f));
@@ -772,8 +779,7 @@ fn a_restored_job_without_a_known_price_is_fetched_by_running_its_card() {
 
 #[test]
 fn a_card_isnt_run_while_its_job_from_the_last_session_is_followed() {
-    let keeper = Keeper::default();
-    let journal = left_behind(&keeper, Mode::Hang, PER_CALL);
+    let (keeper, journal) = left_behind(PER_CALL);
     let mut f = relaunched(&keeper, &journal, PER_CALL);
     start(&mut f);
     let notices = f.host.pump(&mut f.session);
