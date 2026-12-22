@@ -529,7 +529,7 @@ impl NodeCraftApp {
         let mut actions = Vec::new();
         let selected: Vec<NodeId> = rows.rows.iter().map(|row| row.id).filter(|id| self.selection.contains(*id)).collect();
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-            ui.add_enabled_ui(!blocked, |ui| {
+            crate::stock::live_ui(ui, !blocked, |ui| {
                 let mut renamed_unchanged = false;
                 ui.horizontal(|ui| {
                     match self.sheet.renaming.as_mut() {

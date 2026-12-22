@@ -486,12 +486,7 @@ pub fn show(
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("card-body").max_rect(ui.max_rect()));
         let other_drag = ui.ctx().dragged_id().or_else(|| ui.ctx().drag_stopped_id()).is_some_and(|id| id != response.id);
         if view.zoom < edit_min_zoom(t) && !other_drag {
-            // `disable` fades by the alpha it finds now; restoring it keeps controls that are
-            // disabled for their own reasons dimmed as usual.
-            let alpha = ui.visuals().disabled_alpha;
-            ui.style_mut().visuals.disabled_alpha = 1.0;
-            ui.disable();
-            ui.style_mut().visuals.disabled_alpha = alpha;
+            crate::stock::inert(&mut ui);
         }
         let mut inner = rect.shrink(t.card_padding);
         let metrics = layout::Metrics::with_roles(node, descriptor, roles, t);

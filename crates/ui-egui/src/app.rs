@@ -2140,8 +2140,12 @@ impl NodeCraftApp {
                 // Cards use their parent's max_rect origin as the canvas origin. A layout
                 // scope would advance that origin between cards; an independent disabled
                 // child keeps the original viewport and leaves ordinary rendering untouched.
-                let mut disabled_ui =
-                    (file_owns_input || file_menu_owns_input).then(|| ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).disabled()));
+                // It isn't faded: a menu or a question over the canvas says enough by being there.
+                let mut disabled_ui = (file_owns_input || file_menu_owns_input).then(|| {
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
+                    crate::stock::inert(&mut child);
+                    child
+                });
                 let card_ui = match &mut disabled_ui {
                     Some(child) => child,
                     None => &mut *ui,

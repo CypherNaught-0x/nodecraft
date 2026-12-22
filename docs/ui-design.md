@@ -86,6 +86,10 @@ are equally wide, so a price or a time doesn't jump as it counts. Text a stock e
 itself (`ui.button("…")`) has the size and the plain weight. The fonts and why:
 [decision](decisions/2026-12-22-geist-for-the-interface.md).
 
+**Waiting is not disabled.** A menu, a question, a drag or typing elsewhere can stop the canvas and its
+bars from taking input for a moment. They keep their full strength then: `stock::inert` and
+`stock::waiting` turn input off without egui's fade. Only what is off for a reason of its own is dimmed.
+
 **Motion.** `motion_press` (90 ms) for hover and press colours, `motion_open` (160 ms) for menus and
 panels, `motion_settle` (260 ms) for a new result, `current_speed` (160 points a second) for the light
 along a wire. Nothing moves in a window at rest: `an_idle_window_asks_for_no_repaint` proves that a

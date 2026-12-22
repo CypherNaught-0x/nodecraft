@@ -169,6 +169,8 @@ const LEAD: u8 = 4;
 pub(super) struct Control {
     pub(super) entry: Entry,
     pub(super) enabled: bool,
+    /// It is off only while something else has the input, so it isn't dimmed.
+    waits: bool,
     active: bool,
     badge: Option<String>,
     hint: String,
@@ -262,7 +264,7 @@ impl Control {
             let color = if self.entry == Entry::File { t.stale } else { color };
             button = button.right_text(egui::RichText::new(badge).color(color));
         }
-        let response = ui.add_enabled(self.enabled, button);
+        let response = crate::stock::waiting(ui, self.waits, |ui| ui.add_enabled(self.enabled, button));
         // Keep the run count in the established accessible name as well as the visible badge.
         let label = if self.entry == Entry::Search {
             crate::shortcut::with_shortcut(ui.ctx(), "Search", "Command+F")
@@ -403,7 +405,24 @@ impl NodeCraftApp {
             ),
             (Comments, !sheet && !comments.blocked, self.comments.open, None, "Discussions pinned to this canvas".to_owned()),
         ]);
-        entries.into_iter().map(|(entry, enabled, active, badge, hint)| Control { entry, enabled: enabled && shell_enabled, active, badge, hint }).collect()
+        let busy = |entry: Entry| match entry {
+            File => !file_enabled,
+            Tags => !sheet && tags.viewport_available && tags.blocked,
+            Search => !sheet && search.viewport_available && search.blocked,
+            Comments => !sheet && comments.blocked,
+            _ => false,
+        };
+        entries
+            .into_iter()
+            .map(|(entry, enabled, active, badge, hint)| Control {
+                entry,
+                enabled: enabled && shell_enabled,
+                waits: busy(entry) || (enabled && !shell_enabled),
+                active,
+                badge,
+                hint,
+            })
+            .collect()
     }
 
     /// Returns foreground pointer ownership, including the overflow menu's opening frame.
@@ -550,8 +569,8 @@ impl NodeCraftApp {
     /// Returns the button's rect and the open menu's.
     fn topbar_more(&self, ui: &mut egui::Ui, controls: &[Control], shown: &[bool], enabled: bool, action: &mut Option<Entry>) -> (Option<Rect>, Option<Rect>) {
         let t = self.theme.tokens();
-        let response = ui
-            .add_enabled(enabled, Icon::More.button(ui, "More", t).gap(t.control_gap).min_size(Vec2::new(0.0, t.navigation_toolbar_height)))
+        let button = Icon::More.button(ui, "More", t).gap(t.control_gap).min_size(Vec2::new(0.0, t.navigation_toolbar_height));
+        let response = crate::stock::waiting(ui, true, |ui| ui.add_enabled(enabled, button))
             .on_hover_text("The menu entries without room in this row; finish any active editor or gesture before opening")
             .on_disabled_hover_text("Finish the active editor or gesture first");
         let menu = crate::stock::menu_popup(egui::Popup::menu(&response).id(popup_id())).show(|ui| {

@@ -55,7 +55,7 @@ impl NodeCraftApp {
         let identity = self.session.view_identity();
         let mut intent = None;
         egui::Area::new(egui::Id::new(("result_save_toolbar", id))).fixed_pos(position).movable(false).order(egui::Order::Middle).show(ui.ctx(), |ui| {
-            ui.add_enabled_ui(interactive, |ui| {
+            crate::stock::live_ui(ui, interactive, |ui| {
                 crate::theme::panel_frame(t).inner_margin(t.control_gap).show(ui, |ui| {
                     crate::stock::compact(ui, t);
                     let menu = ui.menu("Save result", |ui| {

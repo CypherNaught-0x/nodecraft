@@ -454,7 +454,15 @@ impl Navigation {
                 let labels: Vec<f32> =
                     buttons.iter().map(|(label, _, _)| ui.painter().layout_no_wrap(label.clone(), font.clone(), t.text).size().x + padding).collect();
                 for ((label, id, enabled), rect) in buttons.into_iter().zip(toolbar_cells(layout.toolbar, &labels)) {
-                    let response = ui.add_enabled_ui(enabled, |ui| ui.put(rect, egui::Button::new(label).frame(false))).inner;
+                    // Without a gesture, a menu or typing in the way, would it do anything?
+                    let useful = match id {
+                        "canvas.fit_all" => node_bounds.is_some(),
+                        "canvas.fit_selection" => !selection.is_empty(),
+                        _ => true,
+                    };
+                    let response = crate::stock::waiting(ui, useful && !toggle_enabled, |ui| {
+                        ui.add_enabled_ui(enabled, |ui| ui.put(rect, egui::Button::new(label).frame(false))).inner
+                    });
                     if response.clicked() {
                         actions.push((id, json!({})));
                     }

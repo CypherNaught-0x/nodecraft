@@ -174,6 +174,36 @@ pub(crate) fn compact(ui: &mut Ui, t: &Tokens) {
     spacing.item_spacing = egui::Vec2::splat(t.space_xs);
 }
 
+/// Stops `ui` taking input without fading it: what is behind a menu or a question still shows its
+/// true colours. A control in it that is switched off for its own reasons is dimmed as usual.
+pub(crate) fn inert(ui: &mut Ui) {
+    waiting(ui, true, Ui::disable);
+}
+
+/// Adds a control that, when `waits`, is off only until a menu, a gesture or typing elsewhere is
+/// over: it isn't dimmed for that, or a whole bar would flicker with every one of them.
+pub(crate) fn waiting<R>(ui: &mut Ui, waits: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    // `disable` fades by the alpha it finds now.
+    let alpha = ui.visuals().disabled_alpha;
+    if waits {
+        ui.visuals_mut().disabled_alpha = 1.0;
+    }
+    let added = add(ui);
+    ui.visuals_mut().disabled_alpha = alpha;
+    added
+}
+
+/// `ui.add_enabled_ui` for a whole surface that waits while something else has the input: [`inert`]
+/// rather than faded when it isn't `live`.
+pub(crate) fn live_ui<R>(ui: &mut Ui, live: bool, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+    ui.scope(|ui| {
+        if !live {
+            inert(ui);
+        }
+        add(ui)
+    })
+}
+
 fn menu_config() -> MenuConfig {
     MenuConfig::new().style(menu_rows)
 }

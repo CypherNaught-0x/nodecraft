@@ -641,23 +641,16 @@ impl NodeCraftApp {
                     .constrain(false)
                     .fixed_pos(screen)
                     .show(&ctx, |ui| {
-                        let response = ui
-                            .add_enabled_ui(available, |ui| {
-                                crate::comments::pin_bubble(
-                                    ui,
-                                    t,
-                                    root.resolved,
-                                    self.comments.open && self.comments.active == Some(*id),
-                                    root.replies.len() + 1,
-                                )
-                            })
-                            .inner
-                            .on_hover_text(format!(
-                                "{} — {} messages{}",
-                                crate::comments::preview(&root.text),
-                                root.replies.len() + 1,
-                                if root.resolved { " (resolved; reopen in Comments)" } else { " (open discussion)" }
-                            ));
+                        let response = crate::stock::live_ui(ui, available, |ui| {
+                            crate::comments::pin_bubble(ui, t, root.resolved, self.comments.open && self.comments.active == Some(*id), root.replies.len() + 1)
+                        })
+                        .inner
+                        .on_hover_text(format!(
+                            "{} — {} messages{}",
+                            crate::comments::preview(&root.text),
+                            root.replies.len() + 1,
+                            if root.resolved { " (resolved; reopen in Comments)" } else { " (open discussion)" }
+                        ));
                         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Discussion pin {id}")));
                         response
                     });
@@ -721,7 +714,7 @@ impl NodeCraftApp {
                 .constrain(false)
                 .show(&ctx, |ui| {
                     if !available {
-                        ui.disable();
+                        crate::stock::inert(ui);
                     }
                     crate::theme::panel_frame(t).show(ui, |ui| {
                         ui.set_width((width - 2.0 * t.card_padding).max(1.0));
@@ -731,7 +724,7 @@ impl NodeCraftApp {
                             if ui.button("Close comments").clicked() {
                                 action = Some(Action::Close);
                             }
-                            ui.add_enabled_ui(available, |ui| {
+                            crate::stock::live_ui(ui, available, |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     if ui.button("Pin on canvas").clicked() {
                                         action = Some(Action::Compose(None));
