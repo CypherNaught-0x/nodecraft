@@ -181,3 +181,17 @@ fn sounds_and_pictures_play_on_their_own_tracks() {
     let error = actions.execute(nodecraft_nodes::timeline::ID, &alone, &[missing]).unwrap_err();
     assert!(error.contains("a connected picture"), "{error}");
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_input_that_cannot_be_taken_in_is_not_blamed_on_the_output() {
+    use super::native::{input_message, message};
+    use nodecraft_media::video::VideoError;
+    assert!(input_message(VideoError::Limit).contains("use fewer or smaller ones"));
+    for error in [VideoError::Limit, VideoError::Timeout, VideoError::Process] {
+        let said = input_message(error);
+        assert!(!said.contains("render") && !said.contains("output"), "{said}");
+        assert_ne!(said, message(error));
+    }
+    assert_eq!(input_message(VideoError::Cancelled), message(VideoError::Cancelled));
+}

@@ -175,19 +175,29 @@ impl NodeCraftApp {
             JobState::Done | JobState::Cancelled => t.text_muted,
             _ => t.accent_text,
         };
-        let status = if matches!(view.state, JobState::Failed { .. }) {
-            // The error icon beside the danger colour: colour is never the only cue (#1110).
-            ui.horizontal(|ui| {
-                ui.add(crate::icons::Icon::Error.image(ui.ctx(), t.icon_size, t).tint(color));
-                ui.label(egui::RichText::new(view.status()).color(color))
-            })
-            .inner
-        } else {
-            ui.label(egui::RichText::new(view.status()).color(color))
-        };
         if let JobState::Failed { reason, cause } = &view.state {
             let hint = cause.or_else(|| cause_of(reason)).map(|cause| failure_hint(cause, reason));
-            status.on_hover_text(hint.map_or_else(|| reason.clone(), |hint| format!("{reason}\n\n{hint}")));
+            ui.vertical(|ui| {
+                let id = details_id(view.key);
+                let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+                ui.horizontal(|ui| {
+                    // The error icon beside the danger colour: colour is never the only cue (#1110).
+                    ui.add(crate::icons::Icon::Error.image(ui.ctx(), t.icon_size, t).tint(color));
+                    ui.label(egui::RichText::new(view.status()).color(color))
+                        .on_hover_text(hint.map_or_else(|| reason.clone(), |hint| format!("{reason}\n\n{hint}")));
+                    // A selectable link is read out as plain text.
+                    ui.style_mut().interaction.selectable_labels = false;
+                    if ui.link(if open { HIDE_DETAILS } else { SHOW_DETAILS }).clicked() {
+                        open = !open;
+                        ui.data_mut(|data| data.insert_temp(id, open));
+                    }
+                });
+                if open {
+                    details(ui, view, reason, hint, t);
+                }
+            });
+        } else {
+            ui.label(egui::RichText::new(view.status()).color(color));
         }
         ui.label(price(view));
         if !view.state.is_final() {
@@ -211,6 +221,38 @@ impl NodeCraftApp {
             }
         } else {
             ui.label("");
+        }
+    }
+}
+
+/// The link beside a failure that says more about it, and what it says once it does.
+pub(super) const SHOW_DETAILS: &str = "Show details";
+const HIDE_DETAILS: &str = "Hide details";
+
+/// Where the panel remembers that a failed job's details are shown.
+fn details_id(key: nodecraft_engine::run_jobs::JobKey) -> egui::Id {
+    egui::Id::new(("queue_details", key.run, key.job.0))
+}
+
+/// Why a job failed, what to do about it and what the tool it ran said, to read and copy.
+fn details(ui: &mut egui::Ui, view: &JobView, reason: &str, hint: Option<&str>, t: &Tokens) {
+    ui.set_max_width(t.minimap_height * 2.0);
+    ui.add(egui::Label::new(reason).wrap());
+    if let Some(hint) = hint {
+        ui.add(egui::Label::new(hint).wrap());
+    }
+    if let Some(detail) = &view.detail {
+        ui.label(egui::RichText::new("The video tool said:").color(t.text_muted));
+        ui.add(egui::Label::new(egui::RichText::new(detail).monospace()).wrap());
+    }
+}
+
+impl NodeCraftApp {
+    /// Opens the queue at card `node`'s failed job, with its details shown.
+    pub(super) fn show_failure(&mut self, ctx: &egui::Context, node: NodeId) {
+        if let Some(key) = self.runs.as_ref().and_then(|runs| runs.failed_job(self.canvas, node)) {
+            ctx.data_mut(|data| data.insert_temp(details_id(key), true));
+            self.queue_open = true;
         }
     }
 }

@@ -150,6 +150,7 @@ fn view(v: &JobView) -> Value {
         "position": position,
         "fraction": fraction,
         "reason": reason,
+        "detail": v.detail,
         "status": v.status(),
         "sent": v.sent,
         "cancel_requested": v.cancel_requested,
@@ -226,6 +227,7 @@ mod tests {
             unrefused_attempt: false,
             preview: None,
             made: None,
+            detail: None,
         }
     }
 

@@ -113,6 +113,7 @@ fn job(canvas: CanvasId, node: NodeId, n: u64, state: JobState, sent: bool) -> J
         unrefused_attempt: false,
         preview: None,
         made: None,
+        detail: None,
     }
 }
 

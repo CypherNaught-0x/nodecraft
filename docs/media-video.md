@@ -178,6 +178,18 @@ Every kind has a Quality choice (Draft, Standard, High). Settings are checked be
 imported, so a bad trim or too many stitched videos costs no import. Without `[media]` tools the
 actions say so; in a browser they say they need the desktop app.
 
+### Progress and failures
+
+A render says how far it is on its card and in the queue ("Rendering 40%, about 2 min left"), from
+what FFmpeg reports as it encodes, and says when it is waiting for another video. The words are the
+running job's `message` ([`run_jobs`](../crates/engine/src/run_jobs.rs)); nothing about them is
+saved. The time left is an estimate from the pace so far and is left out until there is one.
+
+A failure says which step failed: a connected video, sound or picture that couldn't be taken in
+is not reported as a failure of the output. **Show details**, on the card and in the queue, adds the last
+lines the tool itself wrote (`run.jobs` gives them as `detail`): at most three, with file paths
+and addresses taken out. They are view state, gone when the queue drops the job.
+
 ### Rendered output staging
 
 One run retains at most **1 GiB of rendered video and extracted sound**, including space

@@ -60,7 +60,7 @@ pub(super) fn seconds(us: u64) -> String {
 
 #[cfg(target_arch = "wasm32")]
 impl LocalActions {
-    pub(super) fn timeline(&self, params: &ParamValues, _: &[Value], _: &dyn Fn() -> bool) -> Result<Value, String> {
+    pub(super) fn timeline(&self, params: &ParamValues, _: &[Value], _: nodecraft_exec::run::Watch<'_>) -> Result<Value, String> {
         frame(params)?;
         clips(params)?;
         Err("rendering a timeline needs the desktop app".into())
@@ -69,7 +69,9 @@ impl LocalActions {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod native {
+    use super::super::video_progress::Meter;
     use super::{LocalActions, MAX_INPUT_BYTES, MAX_RENDER_BYTES, clips, frame, seconds, wires};
+    use nodecraft_exec::run::{Report, Watch};
     use nodecraft_format::asset_source::TransferCancel;
     use nodecraft_media::video::{
         ColorPolicy, ComposeCaption, ComposeClip, ComposeSpec, MAX_CLIPS, Placement, Quality, RenderedVideo, ServiceConfig, Source, ToolPaths, VideoChunk,
@@ -116,13 +118,26 @@ pub(super) mod native {
             }
             VideoError::InvalidMetadata => "a connected video's or sound's format isn't supported",
             VideoError::Limit => "the videos or the render are too large; make the output shorter or smaller",
-            VideoError::Timeout => "the render took too long",
+            VideoError::Timeout => "the render stopped getting anywhere, or took far too long; make the output shorter or smaller, or use a lower quality",
             VideoError::Cancelled => "the render was cancelled",
             VideoError::Busy => "another video is rendering; try again when it's done",
             VideoError::Invalid => "the video can't be rendered as set",
             _ => "the render failed",
         }
         .to_owned()
+    }
+
+    /// [`message`] for a video, sound or picture that couldn't be taken in: no render had begun,
+    /// so making the output shorter or smaller wouldn't help.
+    pub(in crate::action_exec) fn input_message(error: VideoError) -> String {
+        match error {
+            VideoError::Limit => "the connected videos, sounds and pictures are too large together; use fewer or smaller ones".to_owned(),
+            VideoError::Timeout => "reading a connected video, sound or picture took too long; try again when the computer is less busy".to_owned(),
+            VideoError::Process => "a connected video or sound can't be read; it may be damaged or incomplete".to_owned(),
+            VideoError::Io => "there's no room to work on the connected videos, sounds and pictures; free some disk space".to_owned(),
+            VideoError::Busy => "too many videos are being worked on; try again when some are done".to_owned(),
+            other => message(other),
+        }
     }
 
     /// The shared service for `tools`, opened on first use (or when the tools change).
@@ -185,15 +200,66 @@ pub(super) mod native {
         }
     }
 
-    fn compose(service: &VideoService, spec: ComposeSpec, cancelled: &dyn Fn() -> bool) -> Result<RenderedVideo, String> {
+    /// The result of `job`, a render, saying on the way how far it is and, if it fails, why.
+    pub(in crate::action_exec) fn follow<T>(mut job: VideoJob<T>, meter: &mut Meter<'_>) -> Result<T, VideoError> {
+        loop {
+            match job.try_result() {
+                Ok(Some(value)) => return Ok(value),
+                Ok(None) => {}
+                Err(error) => {
+                    explain(&job, meter.watch());
+                    return Err(closed(error));
+                }
+            }
+            if meter.cancelled() {
+                job.cancel();
+                return Err(VideoError::Cancelled);
+            }
+            meter.tick(job.progress());
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Passes on what the video tool said about the failure of `job`.
+    pub(in crate::action_exec) fn explain<T>(job: &VideoJob<T>, watch: Watch<'_>) {
+        if let Some(detail) = job.detail() {
+            (watch.report)(Report::Detail(detail));
+        }
+    }
+
+    /// The result of a job that takes in one of the action's inputs.
+    pub(in crate::action_exec) fn staged<T>(job: Result<VideoJob<T>, VideoError>, watch: Watch<'_>) -> Result<T, String> {
+        let mut job = job.map_err(|error| input_message(closed(error)))?;
+        loop {
+            match job.try_result() {
+                Ok(Some(value)) => return Ok(value),
+                Ok(None) => {}
+                Err(error) => {
+                    explain(&job, watch);
+                    return Err(input_message(closed(error)));
+                }
+            }
+            if (watch.cancelled)() {
+                job.cancel();
+                return Err(message(VideoError::Cancelled));
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    fn compose(service: &VideoService, spec: ComposeSpec, watch: Watch<'_>) -> Result<RenderedVideo, String> {
         let started = Instant::now();
+        let mut meter = Meter::new(watch);
         let job = loop {
             match service.compose(spec.clone()) {
-                Err(VideoError::Busy) if started.elapsed() < BUSY_WAIT && !cancelled() => std::thread::sleep(POLL.saturating_mul(10)),
+                Err(VideoError::Busy) if started.elapsed() < BUSY_WAIT && !meter.cancelled() => {
+                    meter.queued();
+                    std::thread::sleep(POLL.saturating_mul(10));
+                }
                 other => break other.map_err(|error| message(closed(error)))?,
             }
         };
-        wait(job, cancelled).map_err(message)
+        follow(job, &mut meter).map_err(message)
     }
 
     fn video_value(hash: Blake3, size: (u32, u32), duration_us: u64, sound: bool) -> Result<Value, String> {
@@ -235,19 +301,15 @@ pub(super) mod native {
         }
 
         /// `value` staged in the video service as the port `input` says.
-        fn import(&self, service: &VideoService, input: Input, value: Option<&Value>, cancelled: &dyn Fn() -> bool) -> Result<Source, String> {
+        fn import(&self, service: &VideoService, input: Input, value: Option<&Value>, watch: Watch<'_>) -> Result<Source, String> {
             Ok(match input {
                 Input::Clips => {
-                    let job = service
-                        .import(self.video_bytes(value, false, "connect a video to the timeline's clips input first")?, ColorPolicy::default())
-                        .map_err(|(error, _)| message(closed(error)))?;
-                    Source::Video(wait(job, cancelled).map_err(message)?)
+                    let bytes = self.video_bytes(value, false, "connect a video to the timeline's clips input first")?;
+                    Source::Video(staged(service.import(bytes, ColorPolicy::default()).map_err(|(error, _)| error), watch)?)
                 }
                 Input::Audio => {
-                    let job = service
-                        .import_audio(self.video_bytes(value, true, "connect a sound to the timeline's audio input first")?)
-                        .map_err(|(error, _)| message(closed(error)))?;
-                    Source::Audio(wait(job, cancelled).map_err(message)?)
+                    let bytes = self.video_bytes(value, true, "connect a sound to the timeline's audio input first")?;
+                    Source::Audio(staged(service.import_audio(bytes).map_err(|(error, _)| error), watch)?)
                 }
                 Input::Stills => {
                     let picture = self.raster(value).map_err(|e| {
@@ -255,11 +317,11 @@ pub(super) mod native {
                             .replace("the input image", "a connected picture")
                             .replace("the image", "a connected picture")
                     })?;
-                    let job = service.stage_still(Arc::from(picture.pixels()), picture.width(), picture.height()).map_err(|(error, _)| match error {
-                        VideoError::Invalid => "a connected picture is larger than 8192 pixels a side".to_owned(),
-                        other => message(closed(other)),
-                    })?;
-                    Source::Still(wait(job, cancelled).map_err(message)?)
+                    let job = service.stage_still(Arc::from(picture.pixels()), picture.width(), picture.height()).map_err(|(error, _)| error);
+                    if matches!(job, Err(VideoError::Invalid)) {
+                        return Err("a connected picture is larger than 8192 pixels a side".to_owned());
+                    }
+                    Source::Still(staged(job, watch)?)
                 }
             })
         }
@@ -271,7 +333,7 @@ pub(super) mod native {
             timeline: &Timeline,
             frame: super::Frame,
             duration_us: u64,
-            cancelled: &dyn Fn() -> bool,
+            watch: Watch<'_>,
         ) -> Result<Vec<ComposeCaption>, String> {
             use nodecraft_actions::layers::{Align, caption as draw, parse_color};
             let mut out = Vec::new();
@@ -298,16 +360,14 @@ pub(super) mod native {
                 let placed = draw::caption(&style, frame.width, frame.height, nodecraft_actions::image::ImageLimits::default())
                     .map_err(|e| format!("caption {number} can't be drawn: {e}"))?;
                 let Some(placed) = placed else { continue };
-                let job = service
-                    .stage_still(Arc::from(placed.raster.pixels()), placed.raster.width(), placed.raster.height())
-                    .map_err(|(error, _)| message(closed(error)))?;
-                let still = wait(job, cancelled).map_err(message)?;
+                let job = service.stage_still(Arc::from(placed.raster.pixels()), placed.raster.width(), placed.raster.height()).map_err(|(error, _)| error);
+                let still = staged(job, watch)?;
                 out.push(ComposeCaption::new(still, placed.x, placed.y, c.start_us, c.end_us).map_err(|_| format!("caption {number} can't be placed"))?);
             }
             Ok(out)
         }
 
-        pub(in crate::action_exec) fn timeline(&self, params: &ParamValues, inputs: &[Value], cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
+        pub(in crate::action_exec) fn timeline(&self, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
             let frame = frame(params)?;
             let quality = quality(params)?;
             let wires = wires(params, inputs.len());
@@ -331,14 +391,14 @@ pub(super) mod native {
                 return Err(format!("the timeline has {} enabled clips; it renders at most {MAX_CLIPS}: disable or remove some", resolved.len()));
             }
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to render timelines")?;
-            let service = service(tools, cancelled)?;
+            let service = service(tools, watch.cancelled)?;
             // One input at a time: its bytes are dropped once the service holds its own copy.
             let mut imported: Vec<Option<Source>> = vec![None; inputs.len()];
             for (input, _) in &resolved {
                 let port = wires.get(*input).map(|w| w.input);
                 let (Some(slot), Some(port)) = (imported.get_mut(*input), port) else { return Err("a clip names an input that isn't connected".into()) };
                 if slot.is_none() {
-                    *slot = Some(self.import(&service, port, inputs.get(*input), cancelled)?);
+                    *slot = Some(self.import(&service, port, inputs.get(*input), watch)?);
                 }
             }
             let (mut main, mut layers) = (Vec::new(), Vec::new());
@@ -392,23 +452,17 @@ pub(super) mod native {
                 .map_err(|_| "the timeline is longer than an hour".to_owned())?
                 .with_quality(quality);
             let duration_us = spec.duration_us();
-            let captions = self.captions(&service, &timeline, frame, duration_us, cancelled)?;
+            let captions = self.captions(&service, &timeline, frame, duration_us, watch)?;
             let spec = spec.with_captions(captions).map_err(|_| "the captions can't be drawn over the picture".to_owned())?;
-            self.render(&service, spec, (frame.width, frame.height), cancelled)
+            self.render(&service, spec, (frame.width, frame.height), watch)
         }
 
         /// `spec` rendered on `service` (waiting for its one render slot), read back and staged
         /// as a `size` WebM: what the Timeline and every video action output.
-        pub(in crate::action_exec) fn render(
-            &self,
-            service: &VideoService,
-            spec: ComposeSpec,
-            size: (u32, u32),
-            cancelled: &dyn Fn() -> bool,
-        ) -> Result<Value, String> {
+        pub(in crate::action_exec) fn render(&self, service: &VideoService, spec: ComposeSpec, size: (u32, u32), watch: Watch<'_>) -> Result<Value, String> {
             let duration_us = spec.duration_us();
-            let rendered = compose(service, spec, cancelled)?;
-            self.keep(service, &rendered, size, duration_us, true, cancelled)
+            let rendered = compose(service, spec, watch)?;
+            self.keep(service, &rendered, size, duration_us, true, watch.cancelled)
         }
 
         /// A Split part stays unpublished until the whole split succeeds. The receipt is
@@ -418,10 +472,11 @@ pub(super) mod native {
             service: &VideoService,
             spec: ComposeSpec,
             size: (u32, u32),
-            cancelled: &dyn Fn() -> bool,
+            watch: Watch<'_>,
         ) -> Result<(Value, crate::action_exec::video_staging::Provisional<'_>), String> {
             let duration_us = spec.duration_us();
-            let rendered = compose(service, spec, cancelled)?;
+            let rendered = compose(service, spec, watch)?;
+            let cancelled = watch.cancelled;
             let held = self.retain_video_pending(
                 rendered.bytes(),
                 |offset, length| {

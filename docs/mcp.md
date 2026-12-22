@@ -215,7 +215,8 @@ Agents follow the host's jobs with `run.jobs` and stop one with `run.cancel` (#1
 gives state, queue position and progress where the provider says, `may_be_billed` (it reached the
 provider and wasn't proven refused, finished or not: count these when tallying spend) and
 `may_have_been_charged` (it ended without a kept result, failed or cancelled, and may still be
-billed). Neither command spends money. A job not yet sent is cancelled as asked; one already sent is
+billed). A failed local job, such as a video render, may also give `detail`: what the tool it ran
+said, in a few lines without paths. Neither command spends money. A job not yet sent is cancelled as asked; one already sent is
 cancelled only with `accept_loss: true`, since a cancel is no refund: its result may be billed and
 lost, and getting it again means paying again. A provider that can't stop it is followed to its end.
 Standalone `nodecraft-cli mcp` runs no jobs; connect to the app with `--bridge`. The

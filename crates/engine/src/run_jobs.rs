@@ -20,6 +20,8 @@ use std::sync::Arc;
 pub const MAX_RECENT: usize = 64;
 /// Longest progress message or failure reason kept, in characters.
 const MAX_TEXT: usize = 240;
+/// Most lines of [`JobView::detail`] kept.
+const MAX_DETAIL_LINES: usize = 4;
 /// Largest preview of a sound kept (#875): as much as the largest speech reply read. A bigger
 /// one is dropped, and the job shows the one before.
 pub const MAX_PREVIEW_BYTES: usize = 32 * 1024 * 1024;
@@ -94,6 +96,9 @@ pub struct JobView {
     pub preview: Option<AudioPreview>,
     /// What a finished job made (#875), so a card knows the sound it shows is this job's take.
     pub made: Option<Made>,
+    /// More about why a local job failed than its reason says, such as what the video tool it ran
+    /// said: a few short lines without paths. View state: it isn't recorded with the project.
+    pub detail: Option<String>,
 }
 
 /// One attempt of one job (#875): a retry is another take, whose sound starts afresh.
@@ -172,6 +177,8 @@ impl JobView {
             JobState::Running { reconnecting: true, .. } => "Connection lost, retrying".into(),
             JobState::Running { waiting: true, position: Some(position), .. } => format!("Waiting at the provider (#{position})"),
             JobState::Running { waiting: true, .. } => "Waiting at the provider".into(),
+            // A local job says what it is doing in its own words, how far it is included.
+            JobState::Running { message: Some(message), .. } if self.provider.is_none() => message.clone(),
             JobState::Running { fraction: Some(fraction), .. } => format!("Generating {}%", percent(*fraction)),
             JobState::Running { message: Some(message), .. } => message.clone(),
             JobState::Running { .. } => "Generating".into(),
@@ -294,6 +301,8 @@ pub(crate) struct Report {
     text_attempt: u32,
     /// The latest preview since the last pump, and the attempt it came from.
     preview: Option<(u32, Preview)>,
+    /// What a local job said about why it is failing.
+    detail: Option<String>,
 }
 
 enum Latest {
@@ -309,6 +318,20 @@ impl Reports {
         report.sent = true;
         if report.preview.as_ref().is_none_or(|(had, _)| attempt >= *had) {
             report.preview = Some((attempt, preview));
+        }
+    }
+
+    /// Notes what local job `job` says about itself. It says nothing about being sent: a local
+    /// job costs nothing.
+    pub(crate) fn note_local(&mut self, job: JobId, said: nodecraft_exec::run::Report) {
+        use nodecraft_exec::run::Report as Said;
+        let report = self.0.entry(job).or_default();
+        match said {
+            Said::Progress { fraction, message } => {
+                let fraction = fraction.filter(|f| f.is_finite()).map(|f| f.clamp(0.0, 1.0));
+                report.latest = Some(Latest::Running { fraction, message: Some(bounded(&message)) });
+            }
+            Said::Detail(detail) => report.detail = Some(bounded_detail(&detail)),
         }
     }
 
@@ -366,6 +389,9 @@ impl RunJobs {
             view.sent |= report.sent;
             view.reported_sent |= report.sent;
             view.cancel_refused |= report.cancel_refused;
+            if let Some(detail) = report.detail.take() {
+                view.detail = Some(detail);
+            }
             if !report.text.is_empty() {
                 let text = std::mem::take(&mut report.text);
                 // The scheduler's retry events may come in the same pump as the new attempt's
@@ -477,6 +503,9 @@ impl RunJobs {
         if view.state != JobState::Done {
             view.made = None;
         }
+        if !matches!(view.state, JobState::Failed { .. }) {
+            view.detail = None;
+        }
         self.ended.push(view);
     }
 }
@@ -503,6 +532,11 @@ fn append(text: &mut String, piece: &str) {
         end = end.saturating_sub(1);
     }
     text.push_str(piece.get(..end).unwrap_or_default());
+}
+
+/// The first few lines of `text`, each cut to [`MAX_TEXT`] characters.
+fn bounded_detail(text: &str) -> String {
+    text.lines().take(MAX_DETAIL_LINES).map(bounded).collect::<Vec<_>>().join("\n")
 }
 
 /// `text` cut to [`MAX_TEXT`] characters.
@@ -537,6 +571,7 @@ mod tests {
             unrefused_attempt: false,
             preview: None,
             made: None,
+            detail: None,
         }
     }
 
@@ -617,6 +652,35 @@ mod tests {
         assert_eq!(message.as_ref().unwrap().chars().count(), MAX_TEXT + 1);
         assert_eq!(jobs.live[&JobId(2)].status(), "Generating 100%");
         assert!(jobs.live[&JobId(1)].sent);
+    }
+
+    #[test]
+    fn a_local_job_says_how_it_is_doing_and_why_it_failed_and_is_never_billed() {
+        use nodecraft_exec::run::Report as Said;
+        let local = || {
+            let mut v = view(JobState::Running { attempt: 1, waiting: false, position: None, fraction: None, message: None, reconnecting: false });
+            (v.provider, v.model) = (None, None);
+            v
+        };
+        let mut jobs = RunJobs::default();
+        jobs.live.insert(JobId(1), local());
+        jobs.live.insert(JobId(2), local());
+        let mut reports = Reports::default();
+        reports.note_local(JobId(1), Said::Progress { fraction: Some(0.4), message: "Rendering 40%, about 2 min left".into() });
+        reports.note_local(JobId(2), Said::Progress { fraction: Some(f32::NAN), message: "é".repeat(10_000) });
+        jobs.absorb_reports(&mut reports);
+        let first = &jobs.live[&JobId(1)];
+        assert_eq!(first.status(), "Rendering 40%, about 2 min left");
+        assert!(matches!(first.state, JobState::Running { fraction: Some(f), .. } if (f - 0.4).abs() < 1e-6));
+        assert!(jobs.live[&JobId(2)].status().chars().count() <= MAX_TEXT + 1);
+        reports.note_local(JobId(1), Said::Detail("moov atom not found\nb\nc\nd\ne".into()));
+        reports.note_local(JobId(2), Said::Detail("said on the way".into()));
+        jobs.absorb_reports(&mut reports);
+        jobs.end(JobId(1), JobState::Failed { reason: "a connected video can't be read".into(), cause: None });
+        jobs.end(JobId(2), JobState::Done);
+        assert_eq!(jobs.ended[0].detail.as_deref(), Some("moov atom not found\nb\nc\nd"));
+        assert_eq!(jobs.ended[1].detail, None, "a finished job has nothing to explain");
+        assert!(jobs.ended.iter().all(|v| !v.sent && !v.reported_sent && !v.may_have_been_charged()));
     }
 
     #[test]
