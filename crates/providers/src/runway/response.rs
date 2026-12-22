@@ -30,7 +30,10 @@ fn rejected(body: &serde_json::Value) -> Option<String> {
         .and_then(|issue| crate::reason::field_error(&serde_json::json!({"loc": issue.get("path"), "msg": issue.get("message")})));
     issue.or_else(|| crate::reason::text(body, &["error"]).map(str::to_owned))
 }
-pub(super) fn check(reply: &HttpResponse, limits: Limits, key: &Secret) -> Result<(), ProviderError> {
+/// An API reply's error with Runway's own reason, when its body gives one. `create` is whether the
+/// reply answers the paid request: a task already accepted may still run and be billed whatever a
+/// later status check or cancel is told.
+pub(super) fn check(reply: &HttpResponse, limits: Limits, key: &Secret, create: bool) -> Result<(), ProviderError> {
     if reply.body.len() > limits.response_bytes {
         return Err(malformed("Runway reply exceeds its size limit"));
     }
@@ -38,11 +41,11 @@ pub(super) fn check(reply: &HttpResponse, limits: Limits, key: &Secret) -> Resul
         return Ok(());
     }
     let mut error = ProviderError::from_status(reply.status, b"");
-    error.message = format!("Runway request failed (HTTP {}); an accepted task may still run and be billed", reply.status);
-    if refused_create(reply, limits)
-        && let Some(body) = crate::reason::json(&reply.body)
-    {
-        let why = crate::reason::said(&rejected(&body).unwrap_or_default(), |text| text.contains(key.expose()));
+    let body = crate::reason::json(&reply.body).unwrap_or_default();
+    let why = crate::reason::said(&rejected(&body).unwrap_or_default(), |text| text.contains(key.expose()));
+    let failed = crate::reason::because(&format!("Runway request failed (HTTP {})", reply.status), &why);
+    error.message = format!("{failed}; an accepted task may still run and be billed");
+    if create && refused_create(reply, limits) {
         let code = body.get("reason").and_then(serde_json::Value::as_str).unwrap_or_default();
         let what = match reply.status {
             401 => "Runway doesn't know this key",

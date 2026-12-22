@@ -113,7 +113,7 @@ impl Runway {
         {
             context.refused();
         }
-        response::check(&reply, self.limits, &self.key)?;
+        response::check(&reply, self.limits, &self.key, true)?;
         let id = response::created(&reply.body, &self.key)?;
         Ok(Submission::Queued(JobHandle { remote_id: id, data: serde_json::json!({"v":1,"model":job.model,"duration":duration}) }))
     }
@@ -131,7 +131,7 @@ impl Runway {
     async fn task(&self, handle: &JobHandle) -> Result<response::Status, ProviderError> {
         self.handle(handle)?;
         let reply = self.send(HttpRequest::get(format!("{API}/tasks/{}", handle.remote_id)).timeout_ms(30_000)).await?;
-        response::check(&reply, self.limits, &self.key)?;
+        response::check(&reply, self.limits, &self.key, false)?;
         response::status(&reply.body, &handle.remote_id, &self.key)
     }
     async fn progress(&self, handle: &JobHandle) -> Result<JobProgress, ProviderError> {
@@ -166,7 +166,7 @@ impl Runway {
         if reply.body.len() <= self.limits.response_bytes && matches!(reply.status, 204 | 404) {
             return Ok(());
         }
-        response::check(&reply, self.limits, &self.key)?;
+        response::check(&reply, self.limits, &self.key, false)?;
         Err(malformed("Runway did not confirm cancellation"))
     }
 }
