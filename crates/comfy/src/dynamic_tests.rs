@@ -266,3 +266,22 @@ fn hostile_dynamic_descriptions_and_values_are_bounded() {
     assert_eq!(c.get("N").unwrap().active(&values).len(), 19);
     assert_eq!(c.get("N").unwrap().lookup(&BTreeMap::new(), &name.replace(".d", ".x")), Lookup::Unknown);
 }
+
+/// Rows in rows multiply: each level is within its own limit, but not all of them together.
+#[test]
+fn nested_rows_are_bounded_as_a_whole() {
+    let nested = |levels: usize, leaf: &str| {
+        let mut inputs = leaf.to_owned();
+        for _ in 0..levels {
+            inputs = format!(r#"{{"required": {{"rows": ["COMFY_DYNAMICGROUP_V3", {{"min": 1024, "template": {inputs}}}]}}}}"#);
+        }
+        let (catalog, _) = NodeCatalog::parse(format!(r#"{{"N": {{"input": {inputs}, "output": []}}}}"#).as_bytes()).unwrap();
+        catalog
+    };
+    let two = nested(2, r#"{"required": {"x": ["INT", {}]}}"#);
+    assert!(two.get("N").unwrap().active(&BTreeMap::new()).len() <= MAX_ACTIVE);
+    // Rows without an input of their own count too.
+    assert!(nested(6, "{}").get("N").unwrap().active(&BTreeMap::new()).is_empty());
+    let wf = api(json!({"1": {"class_type": "N", "inputs": {}}}));
+    let _ = wf.check(&nested(6, r#"{"required": {"x": ["INT", {}]}}"#));
+}

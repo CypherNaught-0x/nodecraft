@@ -13,6 +13,9 @@ type Inputs = BTreeMap<String, InputValue>;
 
 /// Most items or rows one dynamic input is asked for, whatever count the server declares.
 pub(crate) const MAX_GROWN: usize = 1024;
+/// Most inputs one node is expanded to. Rows nest, so [`MAX_GROWN`] alone would let a server's
+/// description multiply without end; the server checks what lies past this.
+const MAX_ACTIVE: usize = 64 * 1024;
 
 /// An input a node takes with its current values.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,7 +41,8 @@ impl NodeInfo {
     /// The chosen option's inputs follow their choice; a growing input is listed as its items.
     pub fn active<'a>(&'a self, inputs: &Inputs) -> Vec<ActiveInput<'a>> {
         let mut out = Vec::new();
-        active(&self.inputs, "", true, inputs, &mut out);
+        let mut left = MAX_ACTIVE;
+        active(&self.inputs, "", true, inputs, &mut out, &mut left);
         out
     }
 
@@ -153,20 +157,24 @@ fn children(inputs: &Inputs, prefix: &str) -> BTreeSet<String> {
     under(inputs, prefix).iter().filter_map(|name| name.strip_prefix(prefix)?.split('.').next().map(str::to_owned)).collect()
 }
 
-/// Recursion follows the parsed catalog's nesting, which the JSON parser's depth limit bounds.
-fn active<'a>(specs: &'a [InputSpec], prefix: &str, required: bool, inputs: &Inputs, out: &mut Vec<ActiveInput<'a>>) {
+/// Recursion follows the parsed catalog's nesting, which the JSON parser's depth limit bounds;
+/// `left` bounds how many inputs, items and rows it visits in all.
+fn active<'a>(specs: &'a [InputSpec], prefix: &str, required: bool, inputs: &Inputs, out: &mut Vec<ActiveInput<'a>>, left: &mut usize) {
     for spec in specs {
+        if !spend(left) {
+            return;
+        }
         let name = format!("{prefix}{}", spec.name);
         let required = required && spec.required;
         match &spec.kind {
             InputKind::Autogrow(grow) => {
                 let present = children(inputs, &format!("{name}."));
-                let needed: Vec<String> = (0..grow.min.min(MAX_GROWN)).map_while(|n| grow.name(n)).collect();
+                let needed: Vec<String> = (0..grow.min.min(MAX_GROWN)).take_while(|_| spend(left)).map_while(|n| grow.name(n)).collect();
                 let known: BTreeSet<&String> = needed.iter().collect();
                 let extra = present.iter().filter(|item| !known.contains(item) && grow.has(item)).collect::<Vec<_>>();
                 let item = |item: &String, required| ActiveInput { name: format!("{name}.{item}"), required, spec: &grow.item };
                 out.extend(needed.iter().map(|n| item(n, required && grow.item.required)));
-                out.extend(extra.into_iter().map(|n| item(n, false)));
+                out.extend(extra.into_iter().take_while(|_| spend(left)).map(|n| item(n, false)));
             }
             InputKind::DynamicGroup { row, min, .. } => {
                 let present = children(inputs, &format!("{name}."));
@@ -175,7 +183,10 @@ fn active<'a>(specs: &'a [InputSpec], prefix: &str, required: bool, inputs: &Inp
                     rows.extend(0..(*min).min(MAX_GROWN));
                 }
                 for n in rows {
-                    active(row, &format!("{name}.{n}."), required, inputs, out);
+                    if !spend(left) {
+                        return;
+                    }
+                    active(row, &format!("{name}.{n}."), required, inputs, out, left);
                 }
             }
             kind => {
@@ -183,11 +194,18 @@ fn active<'a>(specs: &'a [InputSpec], prefix: &str, required: bool, inputs: &Inp
                 if let InputKind::DynamicCombo { options } = kind
                     && let Some(chosen) = option(options, literal(inputs, &name))
                 {
-                    active(&chosen.inputs, &format!("{name}."), true, inputs, out);
+                    active(&chosen.inputs, &format!("{name}."), true, inputs, out, left);
                 }
             }
         }
     }
+}
+
+/// Takes one from `left`; false when nothing was left.
+fn spend(left: &mut usize) -> bool {
+    let some = *left > 0;
+    *left = left.saturating_sub(1);
+    some
 }
 
 /// A row's number, as ComfyUI writes it (no sign, no leading zeros).
