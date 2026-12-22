@@ -73,7 +73,12 @@ impl Bfl {
             context.paid();
         }
         let reply = self.http.send_no_redirect(request).await.map_err(transport)?;
-        response::check(&reply)?;
+        if response::refused_create(&reply)
+            && let Some(context) = context
+        {
+            context.refused();
+        }
+        response::check(&reply, &self.key, true)?;
         let receipt: response::Receipt = serde_json::from_slice(&reply.body).map_err(|_| malformed("Black Forest Labs returned an invalid task receipt"))?;
         response::task_id(&receipt.id, &self.key)?;
         response::poll_url(&receipt.polling_url, &receipt.id, &self.key)?;
@@ -102,7 +107,7 @@ impl Bfl {
         };
         response::poll_url(url, &handle.remote_id, &self.key)?;
         let reply = self.http.send_no_redirect(self.auth(HttpRequest::get(url))?).await.map_err(transport)?;
-        response::check(&reply)?;
+        response::check(&reply, &self.key, false)?;
         match response::status(&reply.body, &handle.remote_id, &self.key)? {
             response::Status::Progress(progress) => Ok(progress),
             response::Status::Ready(url) => {

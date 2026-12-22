@@ -3,13 +3,9 @@
 use super::*;
 use serde_json::Value;
 
-/// Kling's own message, cleaned and shortened, unless it echoes the key or a signed token (whose
-/// header always encodes to `eyJ`).
+/// Kling's own message, safe to show.
 fn said(message: &str, key: &auth::Key) -> String {
-    if key.appears_in(message) || message.contains("eyJ") {
-        return "(message withheld)".into();
-    }
-    message.chars().filter(|c| !c.is_control()).take(300).collect()
+    crate::reason::said(message, |text| key.appears_in(text))
 }
 /// What a Kling business code means. Codes Kling doesn't document fall back to the HTTP status.
 fn kind(code: u64, status: u16) -> ErrorKind {
@@ -22,7 +18,8 @@ fn kind(code: u64, status: u16) -> ErrorKind {
         1300 | 1301 => ErrorKind::BlockedContent,
         1302 => ErrorKind::RateLimited,
         1303 => ErrorKind::Busy,
-        1304 => ErrorKind::Auth,
+        // The caller's address isn't on the account's allowlist.
+        1304 | 1305 => ErrorKind::Auth,
         5000 => ErrorKind::Server,
         5001 => ErrorKind::Busy,
         5002 => ErrorKind::Timeout,
@@ -42,7 +39,7 @@ pub(super) fn refused_create(r: &HttpResponse, l: Limits) -> bool {
     if ["external", "exist", "duplicate", "repeat"].iter().any(|word| message.contains(word)) {
         return false;
     }
-    matches!(reply.get("code").and_then(Value::as_u64), Some(1000..=1004 | 1100..=1103 | 1200..=1202 | 1300..=1304))
+    matches!(reply.get("code").and_then(Value::as_u64), Some(1000..=1004 | 1100..=1103 | 1200..=1202 | 1300..=1305))
 }
 /// A reply that fits the limit and says it succeeded; anything else becomes the error a person
 /// can act on.

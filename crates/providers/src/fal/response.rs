@@ -54,6 +54,48 @@ pub(super) fn storage(s: &str) -> Result<(), ProviderError> {
 fn flagged(root: &json::Object<'_>) -> Vec<bool> {
     root.get("has_nsfw_concepts").filter(|raw| raw.get().len() <= 256).and_then(|raw| serde_json::from_str(raw.get()).ok()).unwrap_or_default()
 }
+/// Why fal refused or failed a request, safe to show, and the kind it means when the HTTP status
+/// alone would mislead.
+pub(super) struct Reason {
+    pub kind: Option<ErrorKind>,
+    pub text: String,
+}
+/// fal's `detail`: a message, or a list of errors in a model's input (`{loc, msg, type}`), whose
+/// `input` repeats what was sent and is never read out.
+pub(super) fn reason(r: &HttpResponse, key: &Secret) -> Option<Reason> {
+    use serde_json::Value;
+    let body: Value = serde_json::from_slice(&r.body).ok()?;
+    let said = |text: &str| crate::reason::said(text, |t| t.contains(key.expose()));
+    if let Some(entries) = body.get("detail").and_then(Value::as_array) {
+        // The content filter's verdict matters more than any other entry.
+        let policy = |entry: &&Value| entry.get("type").and_then(Value::as_str) == Some(POLICY);
+        if let Some(entry) = entries.iter().take(32).find(policy) {
+            return Some(Reason { kind: Some(ErrorKind::BlockedContent), text: said(&crate::reason::field_error(entry).unwrap_or_default()) });
+        }
+    }
+    let text = crate::reason::detail(&body)?;
+    let lower = text.to_ascii_lowercase();
+    // An account without credit is locked: a 403, which otherwise means the key.
+    let kind = (r.status == 403 && (lower.contains("balance") || lower.contains("user is locked"))).then_some(ErrorKind::Budget);
+    Some(Reason { kind, text: said(&text) })
+}
+/// fal's error type for a prompt or input its content filter refused.
+const POLICY: &str = "content_policy_violation";
+/// Whether the queue turned a request away without taking it: a wrong or locked key, an unknown
+/// model, or too many requests, with fal's `{"detail": "…"}`. A request the queue takes always
+/// gets a request id, so one of these replies names no job. A 422 is not one: fal may charge for
+/// input a model refuses. Nor is a 5xx, a redirect or any other body.
+pub(super) fn refused_create(r: &HttpResponse) -> bool {
+    matches!(r.status, 401 | 403 | 404 | 429)
+        && crate::reason::json(&r.body).is_some_and(|body| crate::reason::text(&body, &["detail"]).is_some() && body.get("request_id").is_none())
+}
+/// A finished job's failure, from the status reply's `error` and `error_type`.
+pub(super) fn failed(error: &str, kind: &str, key: &Secret) -> ProviderError {
+    let said = crate::reason::said(if error.trim().is_empty() { kind } else { error }, |text| text.contains(key.expose()));
+    let (kind, what) =
+        if kind == POLICY { (ErrorKind::BlockedContent, "fal refused the prompt or an input") } else { (ErrorKind::JobFailed, "fal couldn't make the result") };
+    ProviderError::new(kind, format!("{}; it may have been billed", crate::reason::because(what, &said)))
+}
 pub(super) fn outputs(b: &[u8], r: Record, l: Limits, key: &Secret) -> Result<Vec<File>, ProviderError> {
     let root = json::parse(b, l)?;
     if root.get("error").is_some_and(|v| v.get() != "null") {

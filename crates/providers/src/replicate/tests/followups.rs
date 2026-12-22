@@ -280,3 +280,28 @@ fn escaped_receipt_unsafe_ambiguous_or_secret_ids_never_create_cleanup_urls() {
     assert!(!e.message.contains("private") && !e.message.contains("public-fixture-key"));
     assert_eq!(m.seen.lock().unwrap().len(), 2);
 }
+
+#[test]
+fn a_failed_prediction_says_why() {
+    for (error, kind, said) in [
+        (serde_json::json!("CUDA out of memory"), ErrorKind::JobFailed, "CUDA out of memory"),
+        (
+            serde_json::json!("NSFW content detected. Try running it again."),
+            ErrorKind::BlockedContent,
+            "safety checker withheld the result: NSFW content detected",
+        ),
+        (serde_json::json!("can't fetch https://example.test/x?token=private"), ErrorKind::JobFailed, "withheld"),
+        (serde_json::json!({"odd": "private"}), ErrorKind::JobFailed, "couldn't make the result; check"),
+        (serde_json::Value::Null, ErrorKind::JobFailed, "couldn't make the result; check"),
+    ] {
+        let mut reply = prediction(SDXL, "failed", serde_json::Value::Null);
+        let mut v: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        v["error"] = error;
+        reply.body = serde_json::to_vec(&v).unwrap();
+        let (p, _) = fixture(vec![prediction(SDXL, "starting", serde_json::Value::Null), reply]);
+        let h = handle(&p, &job(SDXL));
+        let JobProgress::Failed(e) = block_on(p.poll(&h)).unwrap() else { panic!("failed") };
+        assert_eq!(e.kind, kind, "{}", e.message);
+        assert!(e.message.contains(said) && !e.message.contains("private"), "{}", e.message);
+    }
+}

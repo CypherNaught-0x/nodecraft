@@ -552,6 +552,22 @@ impl Fal {
     fn auth(&self, r: HttpRequest) -> HttpRequest {
         r.secret_header("Authorization", format!("Key {}", self.key.expose()))
     }
+    /// [`status`] with fal's own reason, when its error body gives one. `create` is whether the
+    /// reply answers the paid request.
+    fn check(&self, r: &HttpResponse, create: bool) -> Result<(), ProviderError> {
+        let Err(mut error) = status(r, self.limits.response_bytes) else { return Ok(()) };
+        if r.is_success() || r.body.len() > self.limits.response_bytes {
+            return Err(error);
+        }
+        if let Some(reason) = response::reason(r, &self.key) {
+            error.kind = reason.kind.unwrap_or(error.kind);
+            error.message = crate::reason::because(&format!("fal refused the request (HTTP {})", r.status), &reason.text);
+        }
+        if !(create && response::refused_create(r)) && !error.message.ends_with("billed") {
+            error.message.push_str("; it may have been billed");
+        }
+        Err(error)
+    }
     async fn cancel_route(&self, url: &str) -> Result<CancelDisposition, ProviderError> {
         let r = self
             .http
@@ -592,10 +608,15 @@ impl Fal {
         // All local preparation is complete. The transport constructor itself may have
         // effects, so uncertainty must precede invocation, not merely future polling.
         if let Some(context) = context {
-            context.unknown();
+            context.paid();
         }
         let r = self.http.send_no_redirect(request).await.map_err(transport)?;
-        status(&r, self.limits.response_bytes)?;
+        if response::refused_create(&r)
+            && let Some(context) = context
+        {
+            context.refused();
+        }
+        self.check(&r, true)?;
         // A second bounded receipt pass can recover cleanup authority after a LOWER application
         // metadata cap fails. It still validates complete JSON and the same hard representation cap.
         let receipt = json::parse(&r.body, Limits { metadata_bytes: Limits::HARD.metadata_bytes, ..self.limits }).and_then(|o| {
@@ -624,6 +645,10 @@ impl Fal {
         match (receipt, admitted) {
             (Ok(i), Ok(urls)) => Ok(Submission::Queued(record.handle(&i, &urls, trigger))),
             (Ok(i), Err(mut e)) => {
+                // fal took the request, and the cleanup below is another one this scope sends.
+                if let Some(context) = context {
+                    context.unknown();
+                }
                 let cancel = format!("{ORIGIN}/{}/requests/{i}/cancel", record.model.root());
                 let outcome = match self.cancel_route(&cancel).await {
                     Ok(disposition) => disposition.label(),
@@ -648,7 +673,7 @@ impl Fal {
             .send_no_redirect(self.auth(HttpRequest::get(urls.status.as_ref()).max_response_bytes(self.limits.response_bytes)))
             .await
             .map_err(transport)?;
-        status(&r, self.limits.response_bytes)?;
+        self.check(&r, false)?;
         let o = json::parse(&r.body, self.limits)?;
         if o.optional_text("request_id")?.is_some_and(|s| s != h.remote_id) {
             return Err(malformed("fal status identity mismatch"));
@@ -665,10 +690,7 @@ impl Fal {
                 let error = o.optional_text("error")?;
                 let kind = o.optional_text("error_type")?;
                 if error.as_ref().is_some_and(|s| !s.is_empty()) || kind.as_ref().is_some_and(|s| !s.is_empty()) {
-                    return Ok(JobProgress::Failed(ProviderError::new(
-                        ErrorKind::JobFailed,
-                        "fal reported terminal generation failure; prior billing remains uncertain",
-                    )));
+                    return Ok(JobProgress::Failed(response::failed(error.as_deref().unwrap_or_default(), kind.as_deref().unwrap_or_default(), &self.key)));
                 }
                 drop(o);
                 drop(r);
@@ -685,7 +707,7 @@ impl Fal {
         // Derive from the admitted handle too, so resuming a paid Ray task has the same cap.
         let limits = self.limits.for_model(record.model);
         let r = self.http.send_no_redirect(self.auth(HttpRequest::get(url).max_response_bytes(self.limits.response_bytes))).await.map_err(transport)?;
-        status(&r, self.limits.response_bytes)?;
+        self.check(&r, false)?;
         let files = response::outputs(&r.body, record, limits, &self.key)?;
         let billable_units = response::billable_units(&r);
         drop(r);

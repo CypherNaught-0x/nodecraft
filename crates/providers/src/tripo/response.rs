@@ -14,14 +14,9 @@ struct Envelope {
 fn envelope(body: &[u8]) -> Result<Envelope, ProviderError> {
     serde_json::from_slice(body).map_err(|_| malformed("Tripo reply isn't the expected JSON"))
 }
-/// Tripo's own message, cleaned and shortened, unless it echoes the key.
+/// Tripo's own message, safe to show.
 fn said(message: Option<&str>, key: &Secret) -> String {
-    let text = message.unwrap_or_default();
-    if text.contains(key.expose()) {
-        return "(message withheld)".into();
-    }
-    let clean: String = text.chars().filter(|c| !c.is_control()).take(300).collect();
-    clean
+    crate::reason::said(message.unwrap_or_default(), |text| text.contains(key.expose()))
 }
 fn kind(code: i64, status: u16) -> ErrorKind {
     match code {

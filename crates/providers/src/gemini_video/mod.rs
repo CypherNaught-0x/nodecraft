@@ -97,11 +97,17 @@ impl GeminiVideo {
     pub fn with_limits(key: Secret, http: Arc<dyn Http>, limits: Limits) -> Result<Self, ProviderError> {
         Ok(Self { key, http, limits: limits.validate()? })
     }
-    async fn send(&self, request: HttpRequest, paid: bool) -> Result<HttpResponse, ProviderError> {
+    /// `create` is the paid request's scope: a documented refusal of it proves no video was made.
+    async fn send(&self, request: HttpRequest, paid: bool, create: Option<&SubmitContext>) -> Result<HttpResponse, ProviderError> {
         let request =
             request.header("User-Agent", crate::USER_AGENT).secret_header("x-goog-api-key", self.key.expose()).max_response_bytes(self.limits.response_bytes);
         let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, paid))?;
-        response::check(&reply, self.limits, paid)?;
+        if let Some(context) = create
+            && response::refused_create(&reply, self.limits)
+        {
+            context.refused();
+        }
+        response::check(&reply, self.limits, paid, &self.key)?;
         Ok(reply)
     }
     async fn create(&self, job: &ProviderJob, context: Option<&SubmitContext>) -> Result<Submission, ProviderError> {
@@ -109,10 +115,11 @@ impl GeminiVideo {
         let create = HttpRequest::post_json(format!("{API}/interactions"), &body)?.timeout_ms(self.limits.request_timeout_ms);
         drop(body);
         // Everything local is done; from here a lost reply may hide a generated, billed video.
+        // The create is this scope's only request, so a documented refusal can clear the mark.
         if let Some(context) = context {
-            context.unknown();
+            context.paid();
         }
-        let reply = self.send(create, true).await?;
+        let reply = self.send(create, true, context).await?;
         match response::created(&reply.body, self.limits, &self.key)? {
             response::Created::Inline(bytes, usage) => Ok(Submission::Finished(Completed { outputs: vec![Output::Bytes { mime: MP4.into(), bytes }], usage })),
             response::Created::File(id, usage) => Ok(Submission::Queued(JobHandle { remote_id: id, data: handle_data(usage) })),
@@ -122,7 +129,7 @@ impl GeminiVideo {
         file_id(&handle.remote_id, &self.key)?;
         let usage = handle_usage(&handle.data)?;
         let request = HttpRequest::get(format!("{API}/files/{}", handle.remote_id)).timeout_ms(30_000);
-        let reply = self.send(request, false).await?;
+        let reply = self.send(request, false, None).await?;
         match response::file_state(&reply.body)? {
             response::FileState::Active => {
                 drop(reply);

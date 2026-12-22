@@ -21,11 +21,12 @@ const IMAGE_BYTES: usize = 16 * MIB;
 const AUDIO_BYTES: usize = 128 * MIB;
 const MESH_BYTES: usize = 64 * MIB;
 
-fn invalid() -> ProviderError {
-    ProviderError::new(ErrorKind::UnsupportedInput, "Stability AI model, inputs or parameters are unsupported or exceed limits")
+fn invalid(message: impl Into<String>) -> ProviderError {
+    ProviderError::new(ErrorKind::UnsupportedInput, message)
 }
-fn malformed() -> ProviderError {
-    ProviderError::new(ErrorKind::Malformed, "Stability AI returned invalid, mismatched or oversized media or metadata")
+/// A reply that can't be used. The request reached Stability AI, so it may have been billed.
+fn malformed(what: &str) -> ProviderError {
+    ProviderError::new(ErrorKind::Malformed, format!("{what}; the request may have been billed"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +41,7 @@ impl Model {
             CORE => Ok(Self::Core),
             AUDIO => Ok(Self::Audio),
             FAST_3D => Ok(Self::Mesh),
-            _ => Err(invalid()),
+            _ => Err(invalid("NodeCraft doesn't know this Stability AI model")),
         }
     }
     fn cap(self) -> usize {
@@ -65,13 +66,14 @@ struct AudioHandle {
     v: u8,
     duration: u16,
 }
+const SAVED: &str = "the saved Stability AI job can't be read";
 fn handle(value: &JobHandle) -> Result<AudioHandle, ProviderError> {
     if !valid_id(&value.remote_id) {
-        return Err(invalid());
+        return Err(invalid(SAVED));
     }
-    let data = AudioHandle::deserialize(&value.data).map_err(|_| invalid())?;
+    let data = AudioHandle::deserialize(&value.data).map_err(|_| invalid(SAVED))?;
     if data.v != 1 || !(1..=380).contains(&data.duration) {
-        return Err(invalid());
+        return Err(invalid(SAVED));
     }
     Ok(data)
 }
@@ -104,20 +106,21 @@ impl Stability {
             context.refused();
         }
         if prepared.model == Model::Audio {
-            response::status(&reply, 202)?;
+            response::status(&reply, 202, &self.key)?;
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Accepted {
                 id: String,
             }
-            let accepted: Accepted = serde_json::from_slice(&reply.body).map_err(|_| malformed())?;
+            let accepted: Accepted = serde_json::from_slice(&reply.body).map_err(|_| malformed("Stability AI's reply names no job"))?;
             if !valid_id(&accepted.id) || accepted.id.contains(self.key.expose()) {
-                return Err(malformed());
+                return Err(malformed("Stability AI's reply names no usable job"));
             }
-            let data = serde_json::to_value(AudioHandle { v: 1, duration: prepared.duration }).map_err(|_| malformed())?;
+            let data =
+                serde_json::to_value(AudioHandle { v: 1, duration: prepared.duration }).map_err(|_| malformed("the Stability AI job couldn't be saved"))?;
             Ok(Submission::Queued(JobHandle { remote_id: accepted.id, data }))
         } else {
-            response::status(&reply, 200)?;
+            response::status(&reply, 200, &self.key)?;
             response::media(reply, prepared.model, None).map(Submission::Finished)
         }
     }
@@ -140,7 +143,7 @@ impl Provider for Stability {
         Box::pin(async move {
             let handle = handle(value)?;
             if value.remote_id.contains(self.key.expose()) {
-                return Err(invalid());
+                return Err(invalid(SAVED));
             }
             let req = self
                 .authorize(HttpRequest::get(format!("{API}/audio/results/{}", value.remote_id)).header("Accept", "audio/*").max_response_bytes(AUDIO_BYTES));
@@ -148,7 +151,7 @@ impl Provider for Stability {
             response::bounds(&reply, AUDIO_BYTES)?;
             if reply.status == 202 {
                 if reply.body.len() > METADATA {
-                    return Err(malformed());
+                    return Err(malformed("Stability AI's status reply is too large"));
                 }
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -156,13 +159,13 @@ impl Provider for Stability {
                     id: String,
                     status: String,
                 }
-                let pending: Pending = serde_json::from_slice(&reply.body).map_err(|_| malformed())?;
+                let pending: Pending = serde_json::from_slice(&reply.body).map_err(|_| malformed("Stability AI's status reply can't be read"))?;
                 if pending.id != value.remote_id || pending.status != "in-progress" {
-                    return Err(malformed());
+                    return Err(malformed("Stability AI's status reply is for another job"));
                 }
                 return Ok(JobProgress::Running { fraction: None, message: None, partial: None });
             }
-            response::status(&reply, 200)?;
+            response::status(&reply, 200, &self.key)?;
             response::media(reply, Model::Audio, Some(handle.duration)).map(JobProgress::Done)
         })
     }

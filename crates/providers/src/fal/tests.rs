@@ -417,11 +417,21 @@ fn shared_task_retains_accepted_handle_on_every_local_failure() {
 }
 #[test]
 fn reported_terminal_failure_and_best_effort_cancel_are_distinct() {
-    let t = Transport::new(vec![reply(json!({"status":"COMPLETED","error":"private provider text","error_type":"runtime_error"}))]);
+    let t = Transport::new(vec![reply(json!({"status":"COMPLETED","error":"The GPU ran out of memory","error_type":"runtime_error"}))]);
     let f = Fal::new(key(), t);
     let JobProgress::Failed(e) = block_on(f.poll(&handle(WAN))).unwrap() else { panic!() };
     assert_eq!(e.kind, ErrorKind::JobFailed);
-    assert!(!e.to_string().contains("private"));
+    assert_eq!(e.message, "fal couldn't make the result: The GPU ran out of memory; it may have been billed");
+    for (error, code, kind, said) in [
+        ("The prompt was flagged", "content_policy_violation", ErrorKind::BlockedContent, "refused the prompt or an input: The prompt was flagged"),
+        ("", "startup_timeout", ErrorKind::JobFailed, "startup_timeout"),
+        ("can't fetch https://v3.fal.media/x?sig=private", "runtime_error", ErrorKind::JobFailed, "withheld"),
+    ] {
+        let t = Transport::new(vec![reply(json!({"status":"COMPLETED","error":error,"error_type":code}))]);
+        let JobProgress::Failed(e) = block_on(Fal::new(key(), t).poll(&handle(WAN))).unwrap() else { panic!() };
+        assert_eq!(e.kind, kind);
+        assert!(e.message.contains(said) && !e.message.contains("private"), "{}", e.message);
+    }
     for (code, disposition) in [(200, "OK"), (202, "CANCELLATION_REQUESTED"), (400, "ALREADY_COMPLETED"), (404, "NOT_FOUND")] {
         let t = Transport::new(vec![HttpResponse { status: code, headers: vec![], body: serde_json::to_vec(&json!({"status":disposition})).unwrap() }]);
         let f = Fal::new(key(), t.clone());
@@ -868,4 +878,29 @@ fn a_picture_the_safety_checker_withheld_is_blocked_content_not_a_result() {
     let (progress, requests) = poll(3, json!([false, true, false]));
     assert!(matches!(progress, JobProgress::Done(done) if done.outputs.len() == 2), "the pictures that passed are kept");
     assert_eq!(requests, 4);
+}
+
+/// A model's own refusal of its input (a 422) may be charged, so it is explained but proves
+/// nothing.
+#[test]
+fn a_422_names_the_field_and_may_have_been_billed() {
+    for (body, kind, said) in [
+        (
+            json!({"detail":[{"loc":["body","num_images"],"msg":"must be at most 4","type":"less_than_equal","input":{"prompt":"private"}}]}),
+            ErrorKind::UnsupportedInput,
+            "num_images: must be at most 4",
+        ),
+        (
+            json!({"detail":[{"loc":["body","seed"],"msg":"odd","type":"int"},{"loc":["body","prompt"],"msg":"flagged by a content checker","type":"content_policy_violation"}]}),
+            ErrorKind::BlockedContent,
+            "prompt: flagged by a content checker",
+        ),
+    ] {
+        let t = Transport::new(vec![HttpResponse { status: 422, ..reply(body) }]);
+        let scope = crate::SubmitContext::new();
+        let e = block_on(Fal::new(key(), t).submit_with_delivery(&job(FLUX), &scope)).unwrap_err();
+        assert_eq!(e.kind, kind);
+        assert!(e.message.contains(said) && e.message.contains("may have been billed") && !e.message.contains("private"), "{}", e.message);
+        assert!(scope.finish_error().is_none());
+    }
 }

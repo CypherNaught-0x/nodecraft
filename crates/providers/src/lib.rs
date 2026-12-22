@@ -61,11 +61,33 @@ pub mod meshy;
 pub mod mock;
 #[cfg(any(feature = "tripo", feature = "meshy", feature = "higgsfield", feature = "seedance", feature = "kling"))]
 mod model_file;
+/// ModelArk's error table, shared by its image and video adapters.
+#[cfg(any(feature = "seedance", feature = "seedream"))]
+mod modelark;
 #[cfg(feature = "openai-audio")]
 pub mod openai_audio;
 #[cfg(feature = "openai-images")]
 pub mod openai_images;
 mod provider;
+// Each adapter uses the parts its provider's replies need.
+#[cfg(any(
+    feature = "bfl",
+    feature = "fal",
+    feature = "gemini-video",
+    feature = "google-cloud",
+    feature = "higgsfield",
+    feature = "kling",
+    feature = "magnific",
+    feature = "meshy",
+    feature = "replicate",
+    feature = "runway",
+    feature = "seedance",
+    feature = "seedream",
+    feature = "stability",
+    feature = "tripo",
+))]
+#[allow(dead_code)]
+mod reason;
 #[cfg(feature = "replicate")]
 pub mod replicate;
 #[cfg(feature = "llm")]
@@ -96,6 +118,21 @@ pub use task::{
     DEFAULT_JOB_DEADLINE_MS, Downloaded, RunFailure, RunLimits, RunUpdate, check_media, fetch_output, replay, resume, run_to_completion,
     run_to_completion_staged,
 };
+
+#[cfg(test)]
+#[cfg(all(
+    feature = "bfl",
+    feature = "fal",
+    feature = "gemini-video",
+    feature = "magnific",
+    feature = "meshy",
+    feature = "replicate",
+    feature = "runway",
+    feature = "seedream",
+    feature = "stability",
+    feature = "tripo",
+))]
+mod refusal_tests;
 
 #[cfg(test)]
 #[path = "mock/tests.rs"]

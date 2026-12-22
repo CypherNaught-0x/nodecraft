@@ -268,13 +268,13 @@ fn a_training_reports_its_queue_and_progress_then_keeps_its_style() {
 }
 
 #[test]
-fn a_training_fal_reports_failed_keeps_no_style_and_echoes_none_of_its_text() {
-    let t = Transport::new(vec![receipt(FLUX_LORA_TRAINER), json!({"status":"COMPLETED","error":"private provider text","error_type":"runtime_error"})]);
+fn a_training_fal_reports_failed_says_why_and_keeps_no_style() {
+    let t = Transport::new(vec![receipt(FLUX_LORA_TRAINER), json!({"status":"COMPLETED","error":"Too few usable images","error_type":"runtime_error"})]);
     let f = fal(&t);
     let Submission::Queued(h) = block_on(f.submit(&training(4))).unwrap() else { panic!() };
     let JobProgress::Failed(e) = block_on(f.poll(&h)).unwrap() else { panic!("failed") };
     assert_eq!(e.kind, ErrorKind::JobFailed);
-    assert!(!e.to_string().contains("private"));
+    assert!(e.message.contains("Too few usable images"), "{}", e.message);
     assert_eq!(t.requests.lock().unwrap().len(), 2, "no result or weights are fetched for a failed training");
 }
 

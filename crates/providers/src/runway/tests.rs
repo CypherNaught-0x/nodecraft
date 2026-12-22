@@ -182,7 +182,7 @@ fn runway_signed_credit_adjustments_preserve_successful_video_downloads() {
     }
 }
 #[test]
-fn runway_failures_do_not_echo_provider_text_or_claim_unproved_nonbilling() {
+fn runway_failures_withhold_secrets_and_only_documented_refusals_prove_nonbilling() {
     for (status, kind) in [
         (400, ErrorKind::UnsupportedInput),
         (401, ErrorKind::Auth),
@@ -202,7 +202,8 @@ fn runway_failures_do_not_echo_provider_text_or_claim_unproved_nonbilling() {
         assert_eq!(e.kind, kind);
         assert!(!e.message.contains(KEY));
         assert_eq!(e.retry_after_ms, Some(7000));
-        assert!(scope.finish_error().is_none());
+        // The three statuses Runway documents for a create, each with its `error` text.
+        assert_eq!(scope.finish_error().is_some(), matches!(status, 400 | 401 | 429), "{status}");
     }
     for (code, kind) in [
         ("SAFETY.INPUT.TEXT", ErrorKind::BlockedContent),

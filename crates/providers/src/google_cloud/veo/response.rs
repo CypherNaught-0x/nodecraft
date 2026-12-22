@@ -1,4 +1,5 @@
 //! Google Cloud's replies read into what the adapter acts on. Nothing here touches the network.
+use super::super::refusal::{refused, status};
 use super::*;
 use base64::Engine as _;
 use serde::Deserialize;
@@ -44,9 +45,9 @@ struct Fetched {
     response: Option<Generated>,
 }
 
-/// A reply that isn't a success becomes the error a person can act on. The reply isn't quoted:
-/// it may echo the request.
-pub(super) fn check(reply: &HttpResponse, l: Limits, paid: bool, project: &str) -> Result<(), ProviderError> {
+/// A reply that isn't a success becomes the error a person can act on. Only Google's explanation
+/// of a bad request is quoted, cleaned and without the token: it says what to change.
+pub(super) fn check(reply: &HttpResponse, l: Limits, paid: bool, project: &str, bearer: &str) -> Result<(), ProviderError> {
     if reply.body.len() > l.response_bytes {
         return Err(malformed("the Google Cloud reply exceeds its byte limit"));
     }
@@ -63,7 +64,13 @@ pub(super) fn check(reply: &HttpResponse, l: Limits, paid: bool, project: &str) 
         503 => ErrorKind::Busy,
         _ => ErrorKind::Server,
     };
+    let refused = refused(reply);
     let message = match (paid, reply.status) {
+        (true, 400) if refused => {
+            let (_, why) = status(&reply.body).unwrap_or_default();
+            crate::reason::because("Google Cloud refused the Veo request", &crate::reason::said(&why, |text| !bearer.is_empty() && text.contains(bearer)))
+        }
+        (_, 401) => "Google Cloud refused the service account's token".into(),
         (_, 403) => format!(
             "Google Cloud refused the service account: check that the Vertex AI API is enabled in project {project} and the account has the Vertex AI User role"
         ),

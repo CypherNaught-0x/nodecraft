@@ -183,6 +183,10 @@ impl Replicate {
         }
         Ok(())
     }
+    /// An API reply's error, with Replicate's own reason when its body gives one.
+    fn check(&self, reply: &crate::HttpResponse) -> Result<(), ProviderError> {
+        response::status(reply, self.limits).map_err(|error| response::explained(error, reply, &self.key))
+    }
     async fn reject_accepted(&self, id: &str, mut error: ProviderError) -> ProviderError {
         if self.check_id(id).is_err() {
             error.message.push_str("; accepted identifier redacted; cancellation could not safely be requested; billing remains uncertain");
@@ -220,9 +224,20 @@ impl Replicate {
                 .max_response_bytes(self.limits.response_bytes)
         });
         if let Some(context) = context {
-            context.unknown();
+            context.paid();
         }
         let reply = self.http.send_no_redirect(req).await.map_err(transport)?;
+        let refused = response::refused_create(&reply);
+        if refused && let Some(context) = context {
+            context.refused();
+        }
+        self.check(&reply).map_err(|mut error| {
+            if !refused && error.kind != ErrorKind::Timeout {
+                // A timeout says so already.
+                error.message.push_str("; it may have been billed");
+            }
+            error
+        })?;
         let receipt = reply.is_success().then(|| receipt::parse(&reply.body, self.limits.response_bytes)).flatten();
         let admitted = response::parse(&reply, record, self.limits).and_then(|parsed| {
             parsed.identity(None, record)?;
@@ -238,7 +253,13 @@ impl Replicate {
             Ok(parsed) => Ok(Submission::Queued(record.handle(&parsed.id))),
             Err(error) => match receipt {
                 Some(receipt) => match receipt.id() {
-                    Some(id) => Err(self.reject_accepted(id, error).await),
+                    Some(id) => {
+                        // Replicate took the job, and the cancel is another request this scope sends.
+                        if let Some(context) = context {
+                            context.unknown();
+                        }
+                        Err(self.reject_accepted(id, error).await)
+                    }
                     None => Err(error),
                 },
                 None => Err(error),
@@ -250,6 +271,7 @@ impl Replicate {
         self.check_id(&h.remote_id)?;
         let req = self.authenticate(HttpRequest::get(self.endpoint(&format!("predictions/{}", h.remote_id))).max_response_bytes(self.limits.response_bytes));
         let reply = self.http.send_no_redirect(req).await.map_err(transport)?;
+        self.check(&reply)?;
         let parsed = response::parse(&reply, record, self.limits)?;
         parsed.identity(Some(&h.remote_id), record)?;
         match parsed.status.as_ref() {
@@ -269,10 +291,7 @@ impl Replicate {
                 completed.usage.execution_ms = runtime::execution_ms(parsed.metrics);
                 Ok(JobProgress::Done(completed))
             }
-            "failed" => Ok(JobProgress::Failed(ProviderError::new(
-                ErrorKind::JobFailed,
-                "Replicate prediction failed; review its inputs or model settings before a new paid attempt",
-            ))),
+            "failed" => Ok(JobProgress::Failed(response::failed(parsed.error, &self.key))),
             "canceled" | "aborted" => {
                 Ok(JobProgress::Failed(ProviderError::new(ErrorKind::Cancelled, "Replicate prediction stopped; this does not establish a refund")))
             }
@@ -359,6 +378,7 @@ impl Provider for Replicate {
                 ..HttpRequest::get(self.endpoint(&format!("predictions/{}/cancel", h.remote_id))).max_response_bytes(self.limits.response_bytes)
             });
             let reply = self.http.send_no_redirect(req).await.map_err(transport)?;
+            self.check(&reply)?;
             let parsed = response::parse(&reply, record, self.limits)?;
             parsed.identity(Some(&h.remote_id), record)?;
             Ok(())

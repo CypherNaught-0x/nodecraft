@@ -88,7 +88,8 @@ impl Veo {
     }
     /// Sends `request` with an access token. A token the API refuses is dropped, so the next
     /// attempt asks for a fresh one.
-    async fn send(&self, request: HttpRequest, bearer: &str, paid: bool) -> Result<HttpResponse, ProviderError> {
+    /// `start` is the paid request's scope: a documented refusal of it proves no video was started.
+    async fn send(&self, request: HttpRequest, bearer: &str, paid: bool, start: Option<&SubmitContext>) -> Result<HttpResponse, ProviderError> {
         let request = request
             .header("User-Agent", crate::USER_AGENT)
             .secret_header("Authorization", format!("Bearer {bearer}"))
@@ -97,7 +98,13 @@ impl Veo {
         if reply.status == 401 {
             self.tokens.forget();
         }
-        response::check(&reply, self.limits, paid, self.tokens.account().project())?;
+        if let Some(context) = start
+            && reply.body.len() <= self.limits.response_bytes
+            && super::refusal::refused(&reply)
+        {
+            context.refused();
+        }
+        response::check(&reply, self.limits, paid, self.tokens.account().project(), bearer)?;
         Ok(reply)
     }
     async fn create(&self, job: &ProviderJob, context: Option<&SubmitContext>) -> Result<Submission, ProviderError> {
@@ -108,9 +115,10 @@ impl Veo {
         let bearer = self.tokens.bearer().await?;
         // Everything local is done; from here a lost reply may hide a started, billed video.
         if let Some(context) = context {
-            context.unknown();
+            // The start request is the only one after this, so a documented refusal can clear it.
+            context.paid();
         }
-        let reply = self.send(start, &bearer, true).await?;
+        let reply = self.send(start, &bearer, true, context).await?;
         let name = response::started(&reply.body, &job.model)?;
         Ok(Submission::Queued(JobHandle { remote_id: name, data: serde_json::json!({"v": 1}) }))
     }
@@ -122,7 +130,7 @@ impl Veo {
         let fetch =
             HttpRequest::post_json(self.url(model, "fetchPredictOperation"), &serde_json::json!({"operationName": handle.remote_id}))?.timeout_ms(300_000);
         let bearer = self.tokens.bearer().await?;
-        let reply = self.send(fetch, &bearer, false).await?;
+        let reply = self.send(fetch, &bearer, false, None).await?;
         Ok(match response::operation(&reply.body, self.limits)? {
             response::Operation::Running => JobProgress::Running { fraction: None, message: Some("Veo is generating the video".into()), partial: None },
             response::Operation::Done(bytes) => {

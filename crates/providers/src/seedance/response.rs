@@ -1,60 +1,12 @@
 //! ModelArk's replies: its `{error: {code, message}}` body, the task receipt and status, and the
 //! finished video.
 use super::*;
+pub(super) use crate::modelark::refused_create;
+use crate::modelark::{error, kind};
 use serde_json::Value;
 
 fn json(body: &[u8]) -> Result<Value, ProviderError> {
     serde_json::from_slice(body).map_err(|_| malformed("Seedance reply isn't the expected JSON"))
-}
-/// The error's code and BytePlus's own message, cleaned and shortened, unless it echoes the key.
-fn error(body: &[u8], key: &Secret) -> (String, String) {
-    let parsed = json(body).ok();
-    let error = parsed.as_ref().and_then(|v| v.get("error"));
-    let text = |name: &str| error.and_then(|e| e.get(name)).and_then(Value::as_str).unwrap_or_default();
-    let clean = |s: &str, n: usize| -> String { s.chars().filter(|c| !c.is_control()).take(n).collect() };
-    let (code, message) = (clean(text("code"), 96), clean(text("message"), 300));
-    if code.contains(key.expose()) || message.contains(key.expose()) {
-        return (String::new(), "(message withheld)".into());
-    }
-    (code, message)
-}
-fn kind(code: &str, status: u16) -> ErrorKind {
-    if code.contains("SensitiveContentDetected") {
-        return ErrorKind::BlockedContent;
-    }
-    match code {
-        "AuthenticationError" | "InvalidAccountStatus" | "AccessDenied" | "OperationDenied.PermissionDenied" => ErrorKind::Auth,
-        "AccountOverdueError" | "OperationDenied.ServiceOverdue" | "SetLimitExceeded" => ErrorKind::Budget,
-        "ModelNotOpen" | "OperationDenied.ServiceNotOpen" | "InvalidEndpointOrModel.NotFound" => ErrorKind::Auth,
-        "ServerOverloaded" => ErrorKind::Busy,
-        _ if status == 429 => ErrorKind::RateLimited,
-        _ if status == 400 => ErrorKind::UnsupportedInput,
-        _ => ProviderError::from_status(status, b"").kind,
-    }
-}
-/// Whether a task create was refused before any task existed: a code from ModelArk's error
-/// table at the status it documents for it. A 5xx, a lost reply, an unreadable body or a code the
-/// table doesn't list may still hide a created task.
-pub(super) fn refused_create(r: &HttpResponse) -> bool {
-    let Some(code) = json(&r.body).ok().and_then(|v| v.get("error")?.get("code")?.as_str().map(str::to_owned)) else { return false };
-    let starts = |prefixes: &[&str]| prefixes.iter().any(|p| code.starts_with(p));
-    match r.status {
-        400 => {
-            code.contains("SensitiveContentDetected")
-                || starts(&["InvalidParameter", "MissingParameter", "InvalidArgumentError", "InvalidImageURL", "InvalidPayload", "InvalidEndpoint."])
-        }
-        401 => matches!(code.as_str(), "AuthenticationError" | "InvalidAccountStatus" | "MissingHeader"),
-        403 => matches!(code.as_str(), "AccessDenied" | "AccountOverdueError") || code.starts_with("OperationDenied"),
-        404 => {
-            matches!(code.as_str(), "ModelNotOpen" | "UnsupportedModel" | "NotFound." | "PathNotFound" | "ResourceNotFound")
-                || code.starts_with("InvalidEndpointOrModel.")
-        }
-        429 => {
-            code.contains("RateLimitExceeded")
-                || matches!(code.as_str(), "QuotaExceeded" | "SetLimitExceeded" | "ServerOverloaded" | "RequestBurstTooFast" | "InflightBatchsizeExceeded")
-        }
-        _ => false,
-    }
 }
 /// A reply that fits the limit, with a failing status turned into an error.
 pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret, paid: bool) -> Result<(), ProviderError> {

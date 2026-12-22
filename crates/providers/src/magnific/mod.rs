@@ -116,7 +116,7 @@ impl Magnific {
         {
             context.refused();
         }
-        response::status(&reply, self.limits.response_bytes)?;
+        response::check(&reply, self.limits, &self.key, true)?;
         let id = response::receipt(&reply.body, &self.key)?;
         // Result metadata is validated on a canonical poll, never discarded with a paid UUID.
         Ok(Submission::Queued(contract.handle(&id)))
@@ -131,7 +131,7 @@ impl Magnific {
             .send_no_redirect(self.authenticated(HttpRequest::get(format!("{ROOT}/{}", handle.remote_id)).max_response_bytes(contract.limits.response_bytes)))
             .await
             .map_err(transport)?;
-        response::status(&reply, contract.limits.response_bytes)?;
+        response::check(&reply, contract.limits, &self.key, false)?;
         let task = response::task(&reply.body, &self.key)?;
         if task.id != handle.remote_id {
             return Err(malformed("Magnific polled task identity changed"));

@@ -448,15 +448,44 @@ constructing its no-redirect HTTP future; a native builder failure there remains
 Legacy Provider and Http implementations default to unknown before their future constructors
 are called, for **all** error kinds. Comfy remains conservative because submission may query
 history/queue/catalogs, upload inputs and dispatch a prompt. A generic Auth, RateLimited or
-UnsupportedInput error is not proof of nonbilling; provider-specific refusal attestations are
-not implemented. This intentionally keeps more legacy failures charged as unresolved.
+UnsupportedInput error is not proof of nonbilling.
+
+**Documented refusals (#631).** An adapter may prove that a create was refused, which releases the
+reservation and lets a rate limit be retried with back-off. It takes both of these, from the reply
+to the paid request itself: a status the provider documents for a request it doesn't take, and
+that provider's own error body, parsed. Anything else (a 5xx, a redirect, a lost or oversized
+reply, a proxy's error page, a body that also names a task) stays possibly billed, and the message
+says so. What counts, checked 2026-12-22:
+
+| Adapter | Statuses | Body |
+|---|---|---|
+| ModelArk (Seedance, Seedream) | 400, 401, 403, 404, 429 | an `error.code` its error table lists for that status |
+| Black Forest Labs | 400, 401, 402, 403, 422, 429 | `detail` or an error message |
+| Runway | 400, 401, 429 | `error` |
+| Meshy | 400, 401, 402, 403, 422, 429 | `message` |
+| fal | 401, 403, 404, 429 from the queue | `detail` as text, no `request_id` |
+| Replicate | 401, 402, 422, 429 | `detail`, no `id` |
+| Stability | the statuses its reference lists | `id`, `name` and `errors` |
+| Magnific | 400, 401 | `message`, or problem details |
+| Gemini Video | 400, 401, 402, 403, 404, 429 | a code its error table lists for that status |
+| Google Cloud (Veo, speech, images) | 400, 401, 403, 404, 429 | the canonical `error.status` for that status |
+| Tripo, Kling, Higgsfield | see their sections | their own error codes |
+
+fal's 422 is a model's own refusal of its input and may be charged, so it is explained but proves
+nothing.
+
+**Reasons.** A provider's own words are shown when they say what to change ("num_images: must be at
+most 4"). They come only from the documented message fields, are cut to a short line, and are left
+out whole if they hold the key, a link, or anything that looks like a token or encoded data
+(`crates/providers/src/reason.rs`). The request is never quoted back. Runway asks that a failed
+task's text not be shown, so a failed Runway task is described in NodeCraft's words.
 
 Scopes are invocation-local, monotonic and closed once finalized. Unknown or dropped child
 work cannot certify another request, and a later local failure cannot erase an earlier ambiguous
 reservation. There are no public positive proof constructors. These are audited adapter
 contracts, not a sandbox for unrelated side effects in arbitrary Rust code. Direct chat/HTTP
-Result APIs and the usage log format are unchanged. No message text, HTTP status or connection
-heuristic establishes nonbilling.
+Result APIs and the usage log format are unchanged. No message text, HTTP status alone or
+connection heuristic establishes nonbilling.
 
 ## Connections that stall
 
@@ -680,7 +709,8 @@ how NodeCraft reaches Veo. It signs in as a Google Cloud **service account**:
     128 MiB. A reply with only a Cloud Storage URI is refused, since no bucket is configured.
   - No redirects are followed.
   - A video removed by Google's safety filters is reported as blocked content with the filter
-    categories, and so is an error carrying Google's support codes.
+    categories, and so is an error carrying Google's support codes. Other failures carry Google's
+    own message (see "Submission certainty").
 - **Cost:** quoted before the run, at the list price per second of video with audio:
 
   | Model | 720p | 1080p | 4K |
@@ -901,7 +931,9 @@ GETs have no Authorization header. API and delivery requests both refuse redirec
 same-origin redirects. Inaccessible/expired links and refused output redirects have download-specific
 diagnostics rather than API-key or create-acceptance advice. Each file is capped at 16 MiB and its actual HTTP response cap is reduced by the remaining
 48 MiB aggregate allowance. PNG/JPEG/WebP bytes are decoded and validated before publishing the whole
-Completed result. No partial result escapes after a late corrupt file. The lifetime budget includes
+Completed result. No partial result escapes after a late corrupt file. A download that fails is retried on the next
+poll, at no cost. A failed prediction reports its own `error` text, and one SDXL's safety checker
+stopped is blocked content. The lifetime budget includes
 API bytes, retained output bytes, a bounded Vec-to-Arc copy and codec allowance; this is not an RSS bound.
 
 Pricing is `ByUsage` USD with no fabricated estimate or actual cost. A paid registration with an unknown
@@ -1023,7 +1055,7 @@ catalog models share it:
 - **Errors.** Kling's business codes map to what a person can do: 1000–1004, 1100, 1103 and
   1304 a key or account problem, 1101/1102 the account balance, 1200–1202 the request, 1203 a
   task Kling doesn't know, 1300/1301 content policy, 1302 rate limits, 1303 and 5001 busy, 5000 a
-  server error, 5002 a timeout. A message that echoes the key or a signed token is withheld. Such
+  server error, 5002 a timeout, 1305 an IP address the account doesn't allow. A message that echoes the key or a signed token is withheld. Such
   a refusal of the create proves no task was made, unless it names an existing task; a server
   error or lost reply after a create says the task may have been billed.
 - **Cost.** Kling bills prepaid resource units by model, mode and length, so the catalog lists
@@ -1239,7 +1271,8 @@ output geometry that cannot admit server-selected shapes refuses before sending.
 All references are probed before sequential full decoding, and decoded pixels are dropped before
 encoding. Local validation/encoding refusals carry affirmative nonacceptance and release budget
 reservations. Immediately before invoking transport, delivery becomes uncertain: lost replies,
-HTTP errors, cancellation/deadlines and malformed paid responses can still incur cost. There is
+server errors, cancellation/deadlines and malformed paid responses can still incur cost. Only a
+refusal from ModelArk's error table, with its error code, proves otherwise. There is
 no documented submit deduplication or resumable handle, so automatic paid replay is disabled.
 
 Response admission deliberately requires the exact dated model ID and exactly one complete JPEG
@@ -1474,7 +1507,7 @@ with the same checks as Tripo's (no IP literals, internal names, ports or creden
 glTF 2.0 binary of at most 256 MiB; a failed download retried on the next poll's fresh link).
 Error replies map HTTP statuses onto the shared kinds (400/422 input, 401/403 auth, 402 credit,
 404, 429 with `Retry-After`, 5xx server or busy) with Meshy's message cut short, and withheld if
-it echoes the key. A failed task reports Meshy's reason. Limits can only be lowered. Meshy is
+it echoes the key. A documented refusal of the task request releases the reservation. A failed task reports Meshy's reason. Limits can only be lowered. Meshy is
 native only for the same reason as Tripo.
 
 **Not verified live yet:** Meshy's data URI support for models is documented but untested here,
@@ -2024,7 +2057,8 @@ BFL's list price as checked (the invoice itself is in credits): 0.014 USD for th
 first (at most 0.017 USD at 1984 × 1984), through the catalog's `per_output_megapixel` pricing.
 A run needs that price accepted, and a budget counts it. The API's credit fields are not
 recorded as dollars. Once the paid request is sent, lost replies are never retried
-automatically: BFL documents no idempotency key. Cancellation stops local waiting but
+automatically: BFL documents no idempotency key. A documented refusal (bad input, no credits, too
+many active tasks) releases the reservation, with BFL's reason. Cancellation stops local waiting but
 cannot confirm a remote stop or prevent billing. A successful saved handle can be resumed
 without sending another create request.
 
@@ -2057,7 +2091,8 @@ Input safety refusals may be billed. No paid live verification was performed for
 
 One paid create returns a resumable UUID. The shared runner polls at five-second intervals.
 A lost reply may hide a billed task: Runway has no documented submission deduplication, so an
-uncertain create is not retried. A failed result download resumes the task and obtains a fresh
+uncertain create is not retried. A create it documents as refused (400, 401, 429) made no task: it
+releases the reservation and names the field Runway rejected. A failed result download resumes the task and obtains a fresh
 link. JSON replies are limited to 64 KiB; videos to 256 MiB. The downloaded MP4 must have readable
 headers, dimensions no greater than 4096 pixels and duration no greater than 60 seconds; this
 checks the container metadata, not every encoded frame. Only public CloudFront HTTPS result
@@ -2311,8 +2346,9 @@ budgets. Parsed documented validation, auth, credit, moderation and rate-limit r
 the reservation; unparsed replies, lost creates and server errors remain possibly billed and
 are not automatically submitted again. Transient audio poll failures retry the original id.
 Stability documents no cancellation endpoint or create idempotency guarantee, so cancellation
-cannot promise that a generation stops or is refunded. Keys and provider error bodies never
-enter the project or user-facing diagnostics.
+cannot promise that a generation stops or is refunded. An error shows Stability's own list of
+problems under the rules in "Submission certainty"; keys and whole error bodies never enter the
+project or a message.
 
 Offline contract and RunHost tests cover all three media families, cost consent, exact dated
 prices, refusal billing, lost replies and audio resume. The ignored `live_stability_one_chosen_family`
@@ -2460,7 +2496,8 @@ rates", which states none; the detailed credit page it links refused to load. Th
 figures disagree and aren't a source. Running requires explicit acceptance of one unpriced job; finite monetary
 budgets cannot establish that an unknown price fits. The adapter does not invent an invoice.
 
-Submission stores a task UUID for polling after restart. Lost or ambiguous paid replies are
+Submission stores a task UUID for polling after restart. A documented 400 or 401 releases the
+reservation, with Magnific's reason. Lost or ambiguous paid replies are
 never automatically replayed, and the API has no documented remote cancellation contract.
 Cancelling locally does not promise to stop the provider or avoid credit consumption. The
 [quickstart](https://docs.magnific.com/quickstart) says output links expire **30 minutes after

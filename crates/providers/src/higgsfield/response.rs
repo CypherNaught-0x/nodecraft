@@ -1,6 +1,7 @@
 //! Higgsfield's replies: `{detail}` errors, receipts, request status, upload grants, estimates,
 //! the restyle preset list and Soul IDs.
 use super::*;
+pub(super) use crate::reason::said;
 use serde_json::Value;
 
 fn json(body: &[u8]) -> Result<Value, ProviderError> {
@@ -14,16 +15,6 @@ pub(super) fn detail(body: &[u8]) -> Option<String> {
         Value::Array(items) => items.first().and_then(|i| i.get("msg")).and_then(Value::as_str).map(|s| format!("invalid request: {s}")),
         _ => None,
     }
-}
-/// Higgsfield's message, cleaned and shortened, unless it echoes a credential or URL.
-pub(super) fn said(text: &str, leaks: impl Fn(&str) -> bool) -> String {
-    // Provider detail, training failures and job status are untrusted. Withhold the entire
-    // message rather than attempt to trim query parameters (which may contain signed tokens).
-    let lower = text.to_ascii_lowercase();
-    if leaks(text) || lower.contains("http://") || lower.contains("https://") || lower.contains("www.") {
-        return "(message withheld)".into();
-    }
-    text.chars().filter(|c| !c.is_control()).take(300).collect()
 }
 /// A 422 that says the key was used before with another body: the earlier request may have
 /// been accepted and billed, and this one is not a new request.

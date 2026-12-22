@@ -184,6 +184,34 @@ fn http_refusals_say_what_to_fix_without_quoting_the_reply() {
     assert_eq!(requests[3].1.url, endpoint(FAST, "fetchPredictOperation"));
 }
 
+/// Google's canonical refusals prove no video was started, and a bad request says why without
+/// showing the token or a link.
+#[test]
+fn a_canonical_refusal_proves_nothing_started_and_a_bad_request_says_why() {
+    let submit = |status: u16, body: Value| {
+        let reply = HttpResponse { status, headers: vec![], body: body.to_string().into_bytes() };
+        let t = Transport::new(vec![granted(TOKEN), Ok(reply)]);
+        let scope = SubmitContext::new();
+        let error = block_on(provider(&t).submit_with_delivery(&job(GENERATE, vec![prompt("a")]), &scope)).unwrap_err();
+        (error, scope.finish_error().is_some())
+    };
+    let google = |status: &str, message: &str| json!({"error": {"code": 0, "status": status, "message": message}});
+    let (error, refused) = submit(400, google("INVALID_ARGUMENT", "durationSeconds must be 8 with reference images"));
+    assert!(refused && error.message.contains("durationSeconds must be 8"), "{}", error.message);
+    assert!(!error.message.contains("billed"), "{}", error.message);
+    for secret in [TOKEN, "https://example.test/file?sig=abc"] {
+        let (error, refused) = submit(400, google("INVALID_ARGUMENT", &format!("bad value {secret}")));
+        assert!(refused && !error.message.contains(secret), "{}", error.message);
+    }
+    for (status, code) in [(401, "UNAUTHENTICATED"), (403, "PERMISSION_DENIED"), (404, "NOT_FOUND"), (429, "RESOURCE_EXHAUSTED")] {
+        assert!(submit(status, google(code, "no")).1, "{status}");
+        assert!(!submit(status, google("INTERNAL", "no")).1, "{status}: not the status it documents");
+    }
+    for (status, body) in [(500, google("INTERNAL", "no")), (503, google("UNAVAILABLE", "no")), (400, json!([])), (400, json!({"error": "no"}))] {
+        assert!(!submit(status, body).1, "{status}");
+    }
+}
+
 #[test]
 fn operations_from_elsewhere_are_refused() {
     let t = Transport::new(vec![]);

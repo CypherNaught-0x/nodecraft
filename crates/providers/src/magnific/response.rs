@@ -194,6 +194,9 @@ pub(super) fn status(reply: &HttpResponse, cap: usize) -> Result<(), ProviderErr
 struct Message<'a> {
     #[serde(borrow)]
     message: Cow<'a, str>,
+    /// The request's own number, which names no task.
+    #[serde(default, rename = "request_id")]
+    _request_id: Option<serde::de::IgnoredAny>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -208,19 +211,47 @@ struct Problem<'a> {
     message: Cow<'a, str>,
     #[serde(borrow)]
     invalid_params: Bounded<InvalidParam<'a>, 32>,
+    #[serde(default, rename = "request_id")]
+    _request_id: Option<serde::de::IgnoredAny>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InvalidParam<'a> {
-    #[serde(borrow)]
-    name: Cow<'a, str>,
-    #[serde(borrow)]
-    field: Cow<'a, str>,
+    #[serde(borrow, default)]
+    name: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    field: Option<Cow<'a, str>>,
     #[serde(borrow)]
     reason: Cow<'a, str>,
 }
 fn text_ok(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= 4096
+}
+/// Magnific's reason in one of its documented error bodies: `{"message", "request_id"?}`, or the
+/// problem details of a 400, on their own or inside `problem`. Any other field, such as a task,
+/// makes the reply something else.
+fn documented(reply: &HttpResponse) -> Option<String> {
+    if let Ok(Message { message, _request_id: _ }) = serde_json::from_slice(&reply.body) {
+        return text_ok(&message).then(|| message.into_owned());
+    }
+    if reply.status != 400 {
+        return None;
+    }
+    let Problem { message, invalid_params, _request_id: _ } =
+        serde_json::from_slice::<ProblemEnvelope<'_>>(&reply.body).map(|envelope| envelope.problem).or_else(|_| serde_json::from_slice(&reply.body)).ok()?;
+    let named = |name: &Option<Cow<'_, str>>| name.as_deref().is_none_or(text_ok);
+    if !text_ok(&message) || !invalid_params.0.iter().all(|param| named(&param.name) && named(&param.field) && text_ok(&param.reason)) {
+        return None;
+    }
+    let mut text = message.into_owned();
+    if let Some(param) = invalid_params.0.first() {
+        let reason = match param.field.as_deref().or(param.name.as_deref()) {
+            Some(field) => format!("{field}: {}", param.reason),
+            None => param.reason.to_string(),
+        };
+        text = format!("{text} ({reason})");
+    }
+    Some(text)
 }
 pub(super) fn refusal(reply: &HttpResponse, limits: Limits) -> bool {
     if !matches!(reply.status, 400 | 401) || bounds(reply, limits.response_bytes).is_err() {
@@ -235,12 +266,16 @@ pub(super) fn refusal(reply: &HttpResponse, limits: Limits) -> bool {
             return false;
         }
     }
-    if let Ok(message) = serde_json::from_slice::<Message<'_>>(&reply.body) {
-        return text_ok(&message.message);
-    }
-    reply.status == 400
-        && serde_json::from_slice::<ProblemEnvelope<'_>>(&reply.body).is_ok_and(|envelope| {
-            text_ok(&envelope.problem.message)
-                && envelope.problem.invalid_params.0.iter().all(|param| text_ok(&param.name) && text_ok(&param.field) && text_ok(&param.reason))
-        })
+    documented(reply).is_some()
+}
+/// An API reply's error with Magnific's own reason, when its body gives one. `create` is whether
+/// the reply answers the paid request.
+pub(super) fn check(reply: &HttpResponse, limits: Limits, key: &Secret, create: bool) -> Result<(), ProviderError> {
+    status(reply, limits.response_bytes).map_err(|mut error| {
+        let documented = matches!(reply.status, 400..=499).then(|| documented(reply)).flatten().unwrap_or_default();
+        let why = crate::reason::said(&documented, |text| text.contains(key.expose()));
+        let billed = if create && refusal(reply, limits) { "" } else { "; the request may have been billed" };
+        error.message = format!("{}{billed}", crate::reason::because(&error.message, &why));
+        error
+    })
 }

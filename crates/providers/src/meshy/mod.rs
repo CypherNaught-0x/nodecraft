@@ -100,7 +100,7 @@ impl Meshy {
     }
     async fn send(&self, request: HttpRequest, paid: bool) -> Result<HttpResponse, ProviderError> {
         let reply = self.exchange(request, paid).await?;
-        response::check(&reply, self.limits, &self.key)?;
+        response::check(&reply, self.limits, &self.key, paid)?;
         Ok(reply)
     }
     /// The task named by a handle this adapter issued; a forged one never reaches a URL.
@@ -117,10 +117,17 @@ impl Meshy {
         let create = HttpRequest::post_json(endpoint(prepared.task), &prepared.body)?.timeout_ms(300_000);
         drop(prepared.body);
         // Everything local is done; from here a lost reply may hide a created, billed task.
+        // The create is this scope's only request, so a documented refusal can clear the mark.
         if let Some(context) = context {
-            context.unknown();
+            context.paid();
         }
-        let reply = self.send(create, true).await?;
+        let reply = self.exchange(create, true).await?;
+        if response::refused_create(&reply, self.limits)
+            && let Some(context) = context
+        {
+            context.refused();
+        }
+        response::check(&reply, self.limits, &self.key, true)?;
         let id = response::created(&reply.body, &self.key)?;
         Ok(Submission::Queued(JobHandle { remote_id: id, data: serde_json::json!({"v": 1, "type": prepared.task}) }))
     }
