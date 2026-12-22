@@ -440,3 +440,25 @@ impl Line {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream};
+
+    /// The handshake may take long; a pass may not, not even the first. Asked of the line's own
+    /// socket: on Windows a clone keeps the timeout it was cloned with.
+    #[test]
+    fn a_line_reads_briefly_from_its_first_pass() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || tungstenite::client(format!("ws://{addr}/"), TcpStream::connect(addr).unwrap()).unwrap());
+        let (tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let socket = tungstenite::accept(Watched::new(Stream::Plain(Socket::new(tcp)), Meter::default())).unwrap();
+        let mut line = Line::new(socket, Arc::new(Queue::default()), Duration::from_secs(60));
+        let timeout = line.socket.get_mut().socket().tcp().read_timeout().unwrap();
+        assert!(timeout.unwrap() < Duration::from_millis(100), "{timeout:?}");
+        drop(client.join().unwrap());
+    }
+}
