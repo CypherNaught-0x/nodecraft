@@ -4,35 +4,70 @@
 //! key, a signed link or the request. Every adapter passes them through [`said`].
 use serde_json::Value;
 
-/// Shown in place of a message that may hold a credential or a link.
+/// Shown in place of a message that may hold a credential.
 pub(crate) const WITHHELD: &str = "(message withheld)";
 /// Most characters of a provider's message that are shown.
 const MAX_CHARS: usize = 300;
-/// Longest run of characters without a space. Nothing a person reads is this long; an encoded
-/// file or a token is.
+/// Longest run of plain ASCII without a space. Nothing a person reads is this long; an encoded file
+/// or a token is. Scripts written without spaces, such as Chinese, aren't encoded data.
 const MAX_WORD: usize = 100;
 /// Most error-reply bytes read for a reason.
 const MAX_BODY: usize = 64 * 1024;
 
 /// `text` cleaned and shortened, or [`WITHHELD`] when it may hold a secret: `leaks` finds the
-/// adapter's own credentials in it, or it has a link (whose query may be a signature), a token or
-/// encoded data. The whole message is withheld, since cutting out part of it could miss some.
+/// adapter's own credentials in it, or it has a token, a signature or encoded data. The whole message
+/// is withheld then, since cutting out part of it could miss some. Any other link is replaced with
+/// `(link)`, so that a message pointing to a help page still says what is wrong.
 pub(crate) fn said(text: &str, leaks: impl Fn(&str) -> bool) -> String {
     let invisible = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
     let clean: String = text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control() && !invisible(*c)).collect();
     // The cleaned text is checked too: a control character inside a key must not hide it.
-    if leaks(text) || leaks(&clean) || holds_link_or_token(&clean) {
+    if leaks(text) || leaks(&clean) || holds_token(&clean) {
+        return WITHHELD.into();
+    }
+    let clean = without_links(&clean);
+    if clean.split(|c: char| !c.is_ascii_graphic()).any(|run| run.len() > MAX_WORD) {
         return WITHHELD.into();
     }
     clean.trim().chars().take(MAX_CHARS).collect()
 }
-fn holds_link_or_token(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    ["://", "www.", "base64,", "bearer ", "signature=", "token=", "key=", "x-amz-", "x-goog-"].iter().any(|mark| lower.contains(mark))
+fn holds_token(text: &str) -> bool {
+    // A link inside a link has its `=` escaped.
+    let lower = text.to_ascii_lowercase().replace("%3d", "=");
+    ["base64,", "bearer ", "signature=", "sig=", "token=", "key=", "x-amz-", "x-goog-"].iter().any(|mark| lower.contains(mark))
         // The start of every signed web token.
         || text.contains("eyJ")
-        // A link's query, even when the link leaves out its scheme.
-        || text.split(' ').any(|word| word.chars().nth(MAX_WORD).is_some() || word.split_once('?').is_some_and(|(_, query)| query.contains('=')))
+}
+/// `text` with `(link)` for every link in it.
+fn without_links(text: &str) -> String {
+    let ends = |c: char| c == ' ' || matches!(c, '\u{3001}' | '\u{3002}' | '\u{FF01}' | '\u{FF0C}' | '\u{FF1B}' | '\u{FF1F}');
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_inclusive(ends) {
+        let Some((before, link)) = link_start(word).and_then(|at| word.split_at_checked(at)) else {
+            out.push_str(word);
+            continue;
+        };
+        // The punctuation after a link belongs to the sentence.
+        let core = link.trim_end_matches(|c: char| ends(c) || matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '\''));
+        out.push_str(before);
+        out.push_str("(link)");
+        out.push_str(link.strip_prefix(core).unwrap_or_default());
+    }
+    out
+}
+/// Where the first link in `word` starts: at its scheme, at `www.`, or, for one with neither but
+/// with a query, at the first character that could belong to it.
+fn link_start(word: &str) -> Option<usize> {
+    let lower = word.to_ascii_lowercase();
+    // The start of the run of `inside` characters that ends at `end`.
+    let run = |end: usize, inside: fn(char) -> bool| {
+        lower.get(..end).unwrap_or_default().char_indices().rev().find(|(_, c)| !inside(*c)).map_or(0, |(at, c)| at.saturating_add(c.len_utf8()))
+    };
+    let scheme = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
+    let schemes = ["://", r":\/\/", "%3a%2f%2f"].into_iter().filter_map(|mark| lower.find(mark)).map(|at| (at, run(at, scheme)));
+    let query = lower.find('?').filter(|at| lower.get(*at..).is_some_and(|query| query.contains('=')));
+    let marks = schemes.chain(lower.find("www.").map(|at| (at, at))).chain(query.map(|at| (at, run(at, |c| c.is_ascii()))));
+    marks.min().map(|(_, start)| start)
 }
 /// `what`, then the reason when there is one.
 pub(crate) fn because(what: &str, why: &str) -> String {
@@ -98,8 +133,9 @@ mod tests {
             "bad key key-1234",
             "bad key key-\u{0}1234",
             "can't fetch https://cdn.example/x.png?X-Amz-Signature=abc",
-            "can't fetch HTTPS://cdn.example/x.png",
-            "see www.example.test",
+            "can't fetch https://cdn.example/x.png?sv=1&sig=abc",
+            "can't fetch https://cdn.example/x.png?Expires=1&\nSignature=abc",
+            "can't fetch https%3A%2F%2Fcdn.example%2Fx.png%3FSignature%3Dabc",
             "can't fetch cdn.example.test/x.png?sig=abc",
             "bad api_key=abc",
             "got data:image/png;base64,AAAA",
@@ -110,6 +146,33 @@ mod tests {
         ] {
             assert_eq!(said(text), WITHHELD, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_link_is_taken_out_and_the_rest_of_the_reason_kept() {
+        let said = |text: &str| super::said(text, |t| t.contains("key-1234"));
+        for (text, shown) in [
+            ("Voice is not supported. See https://docs.example.test/voices for the list.", "Voice is not supported. See (link) for the list."),
+            ("Out of credit (HTTPS://example.test/billing?plan=pro).", "Out of credit ((link))."),
+            ("see [the docs](https://docs.example.test/a), then retry", "see [the docs]((link)), then retry"),
+            ("see www.example.test/a.", "see (link)."),
+            ("can't fetch cdn.example.test/x.png?t=private", "can't fetch (link)"),
+            ("url=https:\\/\\/cdn.example.test\\/private", "url=(link)"),
+            ("a https://a.test/x b https://b.test/y", "a (link) b (link)"),
+            ("请参阅https://docs.example.test/声音?t=private。再试一次", "请参阅(link)。再试一次"),
+            (&format!("see https://docs.example.test/{} first", "a".repeat(200)), "see (link) first"),
+            ("What is 1 + 1? Nobody knows", "What is 1 + 1? Nobody knows"),
+        ] {
+            assert_eq!(said(text), shown, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_message_without_spaces_is_shown_when_it_is_not_encoded_data() {
+        let said = |text: &str| super::said(text, |_| false);
+        let text = "提示词过长请缩短后重试".repeat(15);
+        assert_eq!(said(&text), text);
+        assert_eq!(said(&format!("{text}{}", "A".repeat(101))), WITHHELD);
     }
 
     #[test]

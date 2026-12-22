@@ -476,9 +476,10 @@ nothing.
 
 **Reasons.** A provider's own words are shown when they say what to change ("num_images: must be at
 most 4"). They come only from the documented message fields, are cut to a short line, and are left
-out whole if they hold the key, a link, or anything that looks like a token or encoded data
-(`crates/providers/src/reason.rs`). The request is never quoted back. Runway asks that a failed
-task's text not be shown, so a failed Runway task is described in NodeCraft's words.
+out whole if they hold the key, a signature, or anything that looks like a token or encoded data
+(`crates/providers/src/reason.rs`). Any other link in them, such as one to a help page, is shown as
+"(link)". The request is never quoted back. Runway asks that a failed task's text not be shown, so a
+failed Runway task is described in NodeCraft's words.
 
 Scopes are invocation-local, monotonic and closed once finalized. Unknown or dropped child
 work cannot certify another request, and a later local failure cannot erase an earlier ambiguous
@@ -491,10 +492,10 @@ connection heuristic establishes nonbilling.
 
 The native client gives a server 10 seconds to accept a connection, and a reply that has begun 2
 minutes between two pieces of it (5 minutes for a chat, whose model may think in silence). Before
-that, only the request's own total timeout applies: a provider that answers synchronously may
-take minutes to send its first byte. A server that can't be reached is reported as such, by its
-host name only, and one that stops halfway as having stopped responding. Neither proves that a
-paid request was not billed. The browser build has the total timeout only.
+that, only the request's own total timeout applies: a provider that answers synchronously may take
+minutes to send its first byte. A server that can't be reached is reported as such, by its host name
+only, and one that stops halfway as having stopped responding. Neither proves that a paid request
+was not billed. The browser build has the total timeout only.
 
 ## Jobs at once
 
@@ -2092,11 +2093,13 @@ Input safety refusals may be billed. No paid live verification was performed for
 One paid create returns a resumable UUID. The shared runner polls at five-second intervals.
 A lost reply may hide a billed task: Runway has no documented submission deduplication, so an
 uncertain create is not retried. A create it documents as refused (400, 401, 429) made no task: it
-releases the reservation and names the field Runway rejected. A failed result download resumes the task and obtains a fresh
-link. JSON replies are limited to 64 KiB; videos to 256 MiB. The downloaded MP4 must have readable
-headers, dimensions no greater than 4096 pixels and duration no greater than 60 seconds; this
-checks the container metadata, not every encoded frame. Only public CloudFront HTTPS result
-links are admitted. API credentials never accompany downloads and redirects are refused.
+releases the reservation and names the field Runway rejected. The same reply to a later status check
+or cancel says nothing about the task, so its message still warns that it may be billed. A failed
+result download resumes the task and obtains a fresh link. JSON replies are limited to 64 KiB;
+videos to 256 MiB. The downloaded MP4 must have readable headers, dimensions no greater than 4096
+pixels and duration no greater than 60 seconds; this checks the container metadata, not every
+encoded frame. Only public CloudFront HTTPS result links are admitted. API credentials never
+accompany downloads and redirects are refused.
 The builtin browser transport cannot provide no-redirect requests, so it refuses this adapter;
 wasm compilation is supported for hosts with an audited transport.
 

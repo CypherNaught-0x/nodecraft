@@ -13,11 +13,12 @@
 - **fal's 422 is not a refusal.** It comes from the model, after the queue took the job, and fal
   says such a request may be charged.
 - **Reasons come through one filter.** `reason::said` cuts a provider's message short and drops it
-  whole if it holds the key, a link, or anything that looks like a token or encoded data. Dropping
-  part of a message could leave the other part misleading, so it is all or nothing. Adapters pass
-  it only documented message fields, never the body. This replaces "diagnostics never include
-  provider messages" in the Runway record for rejected requests. A failed Runway task keeps
-  NodeCraft's own wording: Runway asks that its text not be shown.
+  whole if it holds the key, a signature, or anything that looks like a token or encoded data, since
+  cutting out only the part that was recognised could leave the rest of a secret. Any other link
+  becomes "(link)": providers point to their help pages, and the words around the link are what the
+  person needs. Adapters pass it only documented message fields, never the body. This replaces
+  "diagnostics never include provider messages" in the Runway record for rejected requests. A failed
+  Runway task keeps NodeCraft's own wording: Runway asks that its text not be shown.
 - **Pictures fal's safety filter blacked out are dropped.** fal returns them as ordinary black
   images. Only an explicit `true` in a list as long as the pictures counts, so a change on fal's
   side can't lose a paid picture. A job whose every picture was filtered ends as blocked content;
