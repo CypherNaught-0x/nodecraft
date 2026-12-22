@@ -134,13 +134,13 @@ pub fn parse_keys(text: &str) -> Result<Vec<VerifyingKey>, Error> {
     let mut keys = Vec::new();
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
         let bytes: [u8; 32] =
-            hex(line).and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| Error::new(ErrorKind::InvalidInput, "an update key isn't 64 hex digits"))?;
-        let key = VerifyingKey::from_bytes(&bytes).map_err(|_| Error::new(ErrorKind::InvalidInput, "an update key isn't an Ed25519 public key"))?;
+            hex(line).and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| Error::new(ErrorKind::InvalidInput, "a signing key isn't 64 hex digits"))?;
+        let key = VerifyingKey::from_bytes(&bytes).map_err(|_| Error::new(ErrorKind::InvalidInput, "a signing key isn't an Ed25519 public key"))?;
         if key.is_weak() {
-            return Err(Error::new(ErrorKind::InvalidInput, "an update key is a weak Ed25519 key"));
+            return Err(Error::new(ErrorKind::InvalidInput, "a signing key is a weak Ed25519 key"));
         }
         if keys.len() == MAX_KEYS {
-            return Err(Error::new(ErrorKind::InvalidInput, format!("more than {MAX_KEYS} update keys")));
+            return Err(Error::new(ErrorKind::InvalidInput, format!("more than {MAX_KEYS} signing keys")));
         }
         keys.push(key);
     }

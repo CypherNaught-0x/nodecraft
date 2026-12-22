@@ -51,6 +51,7 @@ build: the app tells people about a new version and links its notes, and can't i
 4. **Turn on Dependabot alerts** (Settings › Code security) so that an advisory also reaches you as
    an alert. The *Dependencies* workflow checks every day regardless.
 5. **Certificates** (#100): the Apple and Windows secrets below.
+6. **Sign the template index**: [the steps below](#signing-the-template-index).
 
 ## Signing
 
@@ -72,6 +73,34 @@ on its step; without them the scripts print a warning and the release still buil
   update-key --check` runs the same check). To rotate, add the new key, ship a release carrying both
   public keys, then switch the secret; drop the old public key only once nobody runs a version that
   lacks the new one.
+
+### Signing the template index
+
+The app can require the templates repository's `index.json` to be signed
+([decision](decisions/2026-12-22-signed-template-index.md)). No key exists yet, so it doesn't. To turn
+it on, in this order:
+
+1. `cargo xtask template-key <file outside the repository>`. It writes the private key to that file
+   and adds the public key to `packaging/template-index-key.pub`. Don't commit that yet.
+2. In the templates repository, store the key
+   (`gh secret set NODECRAFT_TEMPLATES_SIGNING_KEY --repo CypherNaught-0x/nodecraft-templates < <file>`),
+   keep a copy somewhere safe offline, and delete the file.
+3. In that repository's publishing workflow, sign the index whenever it changes and commit
+   `index.json.sig` beside it. The workflow already checks out a pinned NodeCraft commit for its
+   validator; move the pin to one that has `template-sign`, and build before the key is in the
+   environment:
+
+   ```sh
+   cargo build -p xtask --locked --release
+   NODECRAFT_TEMPLATES_SIGNING_KEY="$KEY" target/release/xtask template-sign <templates checkout>/index.json
+   ```
+
+   Between a new index and its signature, apps keep the templates they have.
+4. Once `index.json.sig` is published, commit the public key here. The next release asks for the
+   signature.
+
+Every later change to `index.json` has to be signed, or updates are refused by apps with the key. To
+rotate, add the new public key, ship a release carrying both, then switch the secret.
 
 Unsigned builds show a first-launch warning; [`install.md`](install.md) explains how users get past
 it, and every release's notes link there. When signing lands (#100), drop the warning from
