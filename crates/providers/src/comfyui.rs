@@ -734,13 +734,13 @@ mod tests {
             *script.lock().unwrap() = answers.iter().map(|a| (*a).to_owned()).collect();
         }
         fn paths(&self) -> Vec<String> {
-            self.seen.lock().unwrap().iter().map(|r| r.url.split("8188").nth(1).unwrap_or_default().to_owned()).collect()
+            self.seen.lock().unwrap().iter().map(|r| r.url.split_once("8188").unwrap_or_default().1.to_owned()).collect()
         }
     }
 
     impl Http for FakeServer {
         fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
-            let path = request.url.split("8188").nth(1).unwrap_or_default().to_owned();
+            let path = request.url.split_once("8188").unwrap_or_default().1.to_owned();
             let body: Vec<u8> = match path.split('?').next().unwrap_or_default() {
                 "/object_info" => {
                     let earlier = self.object_info_calls.fetch_add(1, Ordering::SeqCst);
@@ -1308,7 +1308,7 @@ mod tests {
 
     impl Http for SavesPngAndExr {
         fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
-            let path = request.url.split("8188").nth(1).unwrap_or_default().to_owned();
+            let path = request.url.split_once("8188").unwrap_or_default().1.to_owned();
             let body: Vec<u8> = match path.split('?').next().unwrap_or_default() {
                 "/queue" => EMPTY_QUEUE.as_bytes().to_vec(),
                 "/view" if request.url.contains("filename=out.exr") => EXR_BYTES.to_vec(),
@@ -1339,7 +1339,7 @@ mod tests {
 
     impl Http for Capped {
         fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
-            let path = request.url.split("8188").nth(1).unwrap_or_default().to_owned();
+            let path = request.url.split_once("8188").unwrap_or_default().1.to_owned();
             let body: Vec<u8> = match path.split('?').next().unwrap_or_default() {
                 "/queue" => EMPTY_QUEUE.as_bytes().to_vec(),
                 "/view" => self.0.iter().find(|(name, _)| path.contains(&format!("filename={name}"))).unwrap().1.clone(),
