@@ -790,7 +790,7 @@ impl NodeCraftApp {
                 None
             }
         };
-        let sharing = Self::register_sharing(&mut services, Box::new(sharing::open_window));
+        let sharing = Self::register_sharing(&mut services, Box::new(sharing::open_window), std::sync::Arc::new(nodecraft_engine::secrets::KeyringStore));
         // Preserve the existing plugin/trust location. All package I/O, including opening
         // its index, runs on the worker; requests expose retained results through commands.
         let mut plugin_problem = None;
@@ -1006,7 +1006,7 @@ impl NodeCraftApp {
             .ok();
         let recovery = web_journal::WebRecovery::new(Box::<web_journal::IndexedDb>::default(), web_journal::fresh_slot());
         // Live sharing through a relay over the page's WebSocket (#699).
-        let sharing = Self::register_sharing(&mut services, Box::new(sharing::open_window));
+        let sharing = Self::register_sharing(&mut services, Box::new(sharing::open_window), std::sync::Arc::clone(&store) as std::sync::Arc<dyn SecretStore>);
         let mut app = Self::with_web_files(services, web_files::WebFiles::browser(), Some(recovery))?;
         app.sharing = sharing;
         app.plugin_panel.picked_files = picked;
