@@ -110,7 +110,9 @@ it, and every release's notes link there. When signing lands (#100), drop the wa
 
 The *Packaging lint* workflow runs on every change to `packaging/`: shellcheck, the scripts' own
 tests, and a comparison of the two Flatpak manifests. The nightly workflow builds the web package,
-so its size (below) shows up before a release needs it.
+so its size (below) shows up before a release needs it, and starts it in headless Chrome
+([`cargo xtask web-boot`](development.md#starting-the-packaged-browser-app)). The release does the
+same before it uploads the zip.
 
 No file of the web package may exceed 25 MiB, the per-file cap of common static hosts
 (`packaging/web/package.sh`, which warns from 90%). The `.wasm` is the one that comes near it. What

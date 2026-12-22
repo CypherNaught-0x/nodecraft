@@ -39,7 +39,7 @@ provider"). API keys live in the OS keychain (#80), never in project files or lo
 | **Hyperbolic** (Chat Completions) | `llm` | API key (`Authorization: Bearer`), keychain account `hyperbolic` | text → text, streaming; **no tools, images or PDFs** | rig's Hyperbolic dialect (#1152), at Hyperbolic's current base URL `https://api.hyperbolic.ai/inference/v1`. Tools, tool turns, images and PDFs are refused before sending. Catalog `assets/catalog/hyperbolic.toml`: `glm-5.3` and `deepseek-v4.1-flash`, quoted at the output rate on `max_tokens` (thinking counts against it, per its docs). |
 | **Mira** (inference service) | `llm` | API key (`Authorization: Bearer`), keychain account `mira` | text → text, streaming; **no tools, images or PDFs** | rig's Mira dialect (#1152), at `https://console.mira.network/inference/v1` (Mira's API reference; rig's default host isn't in its docs). The dialect flattens every message to a string and takes no tools, so tools, tool turns, images and PDFs are refused before sending. Catalog `assets/catalog/mira.toml`: `openai/gpt-4o-mini` and `anthropic/claude-sonnet-4-5` (the reference's examples) at an **unknown price** (no published rates); streamed replies report no usage. |
 | **Cohere** (native chat, `/v2/chat`) | `llm` | API key (`Authorization: Bearer`), keychain account `cohere` | text → text, tools, streaming | `Dialect::Cohere` on rig's Cohere chat wire (#1152), not Cohere's OpenAI Compatibility API: only the native reply states `usage.billed_units`, what Cohere charges, and replies settle on it (the `tokens` count includes Cohere's own template). Strict tools map to Cohere's single `strict_tools` flag, sent only when every tool asks for it. Tool plans and thinking aren't kept. Images and PDFs are refused for now. Catalog `assets/catalog/cohere.toml`: `command-a-plus-05-2026` (unknown price: Cohere's pricing page states no per-token API rate for it, so runs need an unpriced-jobs allowance) and `command-r-08-2024` (quoted at the output rate on `max_tokens`). |
-| **ComfyUI** | `comfyui` | none locally; optional auth header for servers behind a proxy | whatever the workflow does (image, video, audio, 3D) | The catalog's FLUX.1 [dev] and SDXL cards run a built-in workflow of core nodes (text-to-image at the card's aspect ratio, or image-to-image from an image scaled to about one megapixel, keeping its shape) with the checkpoint chosen on the card; a checkpoint the server doesn't list is named before anything is uploaded. After the server is read, the model picker's ComfyUI group also lists the server's own models by type (`comfy.models.list`, #970). Only Generate image cards get them. A listed checkpoint runs through the FLUX graph when a word in its name starts with `flux`, and through the SDXL graph otherwise. SD 1.x/2.x names and names whose architecture isn't recognised carry a warning that they may fail. Names that hint at video, audio, SD3, inpainting, refiners, FLUX tool models or other model families are shown as unavailable. LoRAs, VAEs, text encoders, diffusion models and upscalers are listed as unavailable, each with its reason, because no built-in workflow loads them on their own. The picker hides unavailable entries, with their count, until **Selectable only** is turned off. Imported workflow cards are listed by title, and choosing one places a copy. A name the server doesn't list is refused, never replaced (docs/decisions/2026-11-03-comfy-server-models-in-picker.md). A ComfyUI workflow card (#9, model `comfyui.workflow`, free) carries the workflow imported onto it as a `comfy.workflow` text input and its parameter values as a `comfy.values` text input (a JSON object of `<node>.<input>` to a string, number or boolean); a `comfy.outputs` text input names the output nodes it keeps, and the workflow's other output nodes are dropped before queueing; all three are bounded at 1 MiB and checked, with the workflow, before anything is uploaded. `comfy.workflow.import` places a workflow file (API or UI format) as such a card, read against the server's node list that `comfy.nodes.refresh` (palette: Read ComfyUI server nodes) fetches; dropping the file or pasting its JSON on the canvas does the same. Pasted workflow text is titled Pasted workflow because the text clipboard supplies no filename; a file drop keeps its filename. Several servers can be set up at once (#864): each has a name, an address and an optional cap on how many of a run's jobs it takes at once, and one is the default. A ComfyUI card runs on the default unless `comfy.server.use` (the card menu's **ComfyUI server**) names another; a card naming a removed server follows the default. Each server is its own provider instance with its own scheduler lane, so two cards on one canvas run on two machines, and a job restored after a restart goes back to the server it was sent to. In the desktop app the toolbar's **ComfyUI** panel adds, edits, removes and checks servers and picks the default: a check (`comfy.nodes.refresh {server}`) reads a server's nodes and reports its ComfyUI version, first device with free VRAM, and queue (`/system_stats`, `/queue`). Only the default's node list is kept for importing workflows. Changing or removing a server drops only that server's adapter and what was read from it. Other jobs carry an API workflow, `<node>.<input>` value overrides and media inputs (uploaded under content-hash names with the extension the loader lists, e.g. `.mov`, `.mkv`, `.mp3`; a file a loader can't read, such as a sound for `LoadImage`, is refused before anything is uploaded). Video and audio loaders and savers map to Video and Audio, including the video helper suite's `VHS_LoadVideo`, whose upload `/object_info` doesn't flag (#110). Missing custom nodes and models are reported before queueing. Prompt ids are salted per install; retries never queue twice. Only `output` files are results (previews aren't kept), up to 256 MiB per run, the most a run keeps. The returned bytes are sniffed, so an animated WebP lands on an image port. Polling reports queue position and completion; on the desktop and CLI the server's WebSocket (plain `ws://`, opened before each prompt is queued and reopened if lost) adds how far a running prompt is and which node runs. An `https://` server, the browser, or a proxy that refuses upgrades falls back to polling, and a run resumed after a restart shows no fraction until it ends. Servers too old for prompt-scoped `/interrupt` stop whatever runs when you cancel. |
+| **ComfyUI** | `comfyui` | none locally; optional auth header for servers behind a proxy | whatever the workflow does (image, video, audio, 3D) | The catalog's FLUX.1 [dev] and SDXL cards run a built-in workflow of core nodes (text-to-image at the card's aspect ratio, or image-to-image from an image scaled to about one megapixel, keeping its shape) with the checkpoint chosen on the card; a checkpoint the server doesn't list is named before anything is uploaded. After the server is read, the model picker's ComfyUI group also lists the server's own models by type (`comfy.models.list`, #970). Only Generate image cards get them. A listed checkpoint runs through the FLUX graph when a word in its name starts with `flux`, and through the SDXL graph otherwise. SD 1.x/2.x names and names whose architecture isn't recognised carry a warning that they may fail. Names that hint at video, audio, SD3, inpainting, refiners, FLUX tool models or other model families are shown as unavailable. LoRAs, VAEs, text encoders, diffusion models and upscalers are listed as unavailable, each with its reason, because no built-in workflow loads them on their own. The picker hides unavailable entries, with their count, until **Selectable only** is turned off. Imported workflow cards are listed by title, and choosing one places a copy. A name the server doesn't list is refused, never replaced (docs/decisions/2026-11-03-comfy-server-models-in-picker.md). A ComfyUI workflow card (#9, model `comfyui.workflow`, free) carries the workflow imported onto it as a `comfy.workflow` text input and its parameter values as a `comfy.values` text input (a JSON object of `<node>.<input>` to a string, number or boolean); a `comfy.outputs` text input names the output nodes it keeps, and the workflow's other output nodes are dropped before queueing; all three are bounded at 1 MiB and checked, with the workflow, before anything is uploaded. `comfy.workflow.import` places a workflow file (API or UI format) as such a card, read against the server's node list that `comfy.nodes.refresh` (palette: Read ComfyUI server nodes) fetches; dropping the file or pasting its JSON on the canvas does the same. Pasted workflow text is titled Pasted workflow because the text clipboard supplies no filename; a file drop keeps its filename. Several servers can be set up at once (#864): each has a name, an address and an optional cap on how many jobs it takes at once, and one is the default. A ComfyUI card runs on the default unless `comfy.server.use` (the card menu's **ComfyUI server**) names another; a card naming a removed server follows the default. Each server is its own provider instance with its own scheduler lane, so two cards on one canvas run on two machines, and a job restored after a restart goes back to the server it was sent to. In the desktop app the toolbar's **ComfyUI** panel adds, edits, removes and checks servers and picks the default: a check (`comfy.nodes.refresh {server}`) reads a server's nodes and reports its ComfyUI version, first device with free VRAM, and queue (`/system_stats`, `/queue`). Only the default's node list is kept for importing workflows. Changing or removing a server drops only that server's adapter and what was read from it. Other jobs carry an API workflow, `<node>.<input>` value overrides and media inputs (uploaded under content-hash names with the extension the loader lists, e.g. `.mov`, `.mkv`, `.mp3`; a file a loader can't read, such as a sound for `LoadImage`, is refused before anything is uploaded). Video and audio loaders and savers map to Video and Audio, including the video helper suite's `VHS_LoadVideo`, whose upload `/object_info` doesn't flag (#110). Missing custom nodes and models are reported before queueing. Prompt ids are salted per install; retries never queue twice. Only `output` files are results (previews aren't kept), up to 256 MiB per run, the most a run keeps. The returned bytes are sniffed, so an animated WebP lands on an image port. Polling reports queue position and completion; on the desktop and CLI the server's WebSocket (plain `ws://`, opened before each prompt is queued and reopened if lost) adds how far a running prompt is and which node runs. An `https://` server, the browser, or a proxy that refuses upgrades falls back to polling, and a run resumed after a restart shows no fraction until it ends. Servers too old for prompt-scoped `/interrupt` stop whatever runs when you cancel. |
 | **fal.ai** | `fal` | host-supplied key (`Authorization: Key`) | FLUX image/styles, Ideogram image, Wan, Luma Ray and LTX video, Luma Photon image, Kokoro audio, Trellis 3D, ESRGAN upscale, Bria background removal | Explicit live aliases; queue polling/resume, bounded whole-output downloads and best-effort cancellation. Dated estimates for Ideogram, Trellis, style training, image-only Bria and Ray; other quotes are by usage. |
 | **Magnific** | `magnific` | separate `magnific` key (`x-magnific-api-key`) | one image → Precision V2 photo enhancement, 2× or 4× | Native streamed project storage required. Credit-based monetary cost stays unknown and requires consent. Saved task polling, no ambiguous submit replay or remote cancellation; delivery links expire after 30 minutes. See below. |
 | **HeyGen through fal** | `fal` | the existing fal key | supplied speech and one photo → Photo Avatar4, or MP4 → Speed/Precision lip sync | Native streamed storage required. Unknown monetary price with explicit consent; supplied PCM WAV, no TTS/stock voices. See below. |
@@ -448,15 +448,73 @@ constructing its no-redirect HTTP future; a native builder failure there remains
 Legacy Provider and Http implementations default to unknown before their future constructors
 are called, for **all** error kinds. Comfy remains conservative because submission may query
 history/queue/catalogs, upload inputs and dispatch a prompt. A generic Auth, RateLimited or
-UnsupportedInput error is not proof of nonbilling; provider-specific refusal attestations are
-not implemented. This intentionally keeps more legacy failures charged as unresolved.
+UnsupportedInput error is not proof of nonbilling.
+
+**Documented refusals (#631).** An adapter may prove that a create was refused, which releases the
+reservation and lets a rate limit be retried with back-off. It takes both of these, from the reply
+to the paid request itself: a status the provider documents for a request it doesn't take, and
+that provider's own error body, parsed. Anything else (a 5xx, a redirect, a lost or oversized
+reply, a proxy's error page, a body that also names a task) stays possibly billed, and the message
+says so. What counts, checked 2026-12-22:
+
+| Adapter | Statuses | Body |
+|---|---|---|
+| ModelArk (Seedance, Seedream) | 400, 401, 403, 404, 429 | an `error.code` its error table lists for that status, except `Output…SensitiveContentDetected`: that content was already made |
+| Black Forest Labs | 400, 401, 402, 403, 422, 429 | `detail` or an error message |
+| Runway | 400, 401, 429 | `error` |
+| Meshy | 400, 401, 402, 403, 422, 429 | `message` |
+| fal | 401, 403, 404, 429 from the queue | `detail` as text, no `request_id` |
+| Replicate | 401, 402, 422, 429 | `detail`, no `id` |
+| Stability | the statuses its reference lists | `id`, `name` and `errors` |
+| Magnific | 400, 401 | `message`, or problem details |
+| Gemini Video | 400, 401, 402, 403, 404, 429 | a code its error table lists for that status |
+| Google Cloud (Veo, speech, images) | 400, 401, 403, 404, 429 | the canonical `error.status` for that status |
+| Tripo, Kling, Higgsfield | see their sections | their own error codes |
+
+fal's 422 is a model's own refusal of its input and may be charged, so it is explained but proves
+nothing.
+
+These replies prove a refusal only as the answer to the create. The same status and body from a
+later status check or cancel is about that request: the provider already has the job. Its message
+says so ("the Meshy status check failed (HTTP 402): …; a submitted generation may still run and be
+billed") and never asks a person to run it again (`reason::About`).
+
+**Reasons.** A provider's own words are shown when they say what to change ("num_images: must be at
+most 4"). They come only from the documented message fields, are cut to a short line, and are left
+out whole if they hold the key or a piece of it (`sk-ab***wxyz`), a signature, or anything that
+looks like a token or encoded data, broken into lines or not (`crates/providers/src/reason.rs`). Any
+other link in them, such as one to a help page, is shown as "(link)", with or without its
+`https://`. The request is never quoted back. Runway asks that a failed task's text not be shown, so
+a failed Runway task is described in NodeCraft's words.
 
 Scopes are invocation-local, monotonic and closed once finalized. Unknown or dropped child
 work cannot certify another request, and a later local failure cannot erase an earlier ambiguous
 reservation. There are no public positive proof constructors. These are audited adapter
 contracts, not a sandbox for unrelated side effects in arbitrary Rust code. Direct chat/HTTP
-Result APIs and the usage log format are unchanged. No message text, HTTP status or connection
-heuristic establishes nonbilling.
+Result APIs and the usage log format are unchanged. No message text, HTTP status alone or
+connection heuristic establishes nonbilling.
+
+## Connections that stall
+
+The native client gives a server 10 seconds to accept a connection, and a reply that has begun 2
+minutes between two pieces of it (10 minutes for a chat, streamed or not, whose model may answer at
+once and then think in silence). Before that, only the request's own total timeout applies: a
+provider that answers synchronously may take minutes to send its first byte. A server that can't be
+reached is reported as such, by its host name only, and one that stops halfway as having stopped
+responding. Adapters keep those words and add that a paid request may still be billed; any other
+transport error could quote a link, so it is shown only as failed. Neither proves that a paid
+request was not billed. The browser build has the total timeout only.
+
+## Jobs at once
+
+A run sends each provider at most 4 jobs at once. A provider with a lower or higher documented
+limit sets its own, `Provider::max_jobs_at_once`: Black Forest Labs 6 (Kontext max's limit), Meshy
+10 (its Pro plan's) and Tripo 5 (its P1 pool's). A ComfyUI server's "jobs at once" and a provider
+package's `concurrency` work the same way. Such a limit is one number for the account or server,
+so it is counted over every run of the app: a job over it waits in the queue instead of being
+refused by the provider, and while two runs share a provider the one with fewer jobs there goes
+first. Jobs picked up again after a restart are not counted. See the
+[decision](decisions/2026-12-22-provider-limits-over-every-run.md).
 
 ## Provider quotes
 
@@ -660,7 +718,8 @@ how NodeCraft reaches Veo. It signs in as a Google Cloud **service account**:
     128 MiB. A reply with only a Cloud Storage URI is refused, since no bucket is configured.
   - No redirects are followed.
   - A video removed by Google's safety filters is reported as blocked content with the filter
-    categories, and so is an error carrying Google's support codes.
+    categories, and so is an error carrying Google's support codes. Other failures carry Google's
+    own message (see "Submission certainty").
 - **Cost:** quoted before the run, at the list price per second of video with audio:
 
   | Model | 720p | 1080p | 4K |
@@ -881,7 +940,9 @@ GETs have no Authorization header. API and delivery requests both refuse redirec
 same-origin redirects. Inaccessible/expired links and refused output redirects have download-specific
 diagnostics rather than API-key or create-acceptance advice. Each file is capped at 16 MiB and its actual HTTP response cap is reduced by the remaining
 48 MiB aggregate allowance. PNG/JPEG/WebP bytes are decoded and validated before publishing the whole
-Completed result. No partial result escapes after a late corrupt file. The lifetime budget includes
+Completed result. No partial result escapes after a late corrupt file. A download that fails is retried on the next
+poll, at no cost. A failed prediction reports its own `error` text, and one SDXL's safety checker
+stopped is blocked content. The lifetime budget includes
 API bytes, retained output bytes, a bounded Vec-to-Arc copy and codec allowance; this is not an RSS bound.
 
 Pricing is `ByUsage` USD with no fabricated estimate or actual cost. A paid registration with an unknown
@@ -993,15 +1054,17 @@ catalog models share it:
   frame sets the clip's shape, so the aspect ratio isn't sent with one.
 - **Flow.** One `POST /v1/videos/text2video`, `/v1/videos/image2video`,
   `/v1/videos/multi-image2video` or `/v1/images/generations` creates the task: the paid step,
-  never replayed. Video creates carry `external_task_id`, a BLAKE3 hash of the job's idempotency key,
-  so Kling refuses a second task for the same job. The task is polled every 5 s at the same path
+  never replayed. Every create carries `external_task_id`, a BLAKE3 hash of the job's idempotency
+  key. Kling documents it as unique within an account, but not what it does with a repeated one,
+  so it is a reference for tracing a task, not a promise that a second create is free. The task is
+  polled every 5 s at the same path
   plus its id; the result link is downloaded at once without the key (no redirects), must sniff as
   MP4 (video) or PNG, JPEG or WebP (image) and stay under 512 MiB. A failed download is retried on
   the next poll.
 - **Errors.** Kling's business codes map to what a person can do: 1000–1004, 1100, 1103 and
   1304 a key or account problem, 1101/1102 the account balance, 1200–1202 the request, 1203 a
   task Kling doesn't know, 1300/1301 content policy, 1302 rate limits, 1303 and 5001 busy, 5000 a
-  server error, 5002 a timeout. A message that echoes the key or a signed token is withheld. Such
+  server error, 5002 a timeout, 1305 an IP address the account doesn't allow. A message that echoes the key or a signed token is withheld. Such
   a refusal of the create proves no task was made, unless it names an existing task; a server
   error or lost reply after a create says the task may have been billed.
 - **Cost.** Kling bills prepaid resource units by model, mode and length, so the catalog lists
@@ -1143,7 +1206,11 @@ No partial Completed is published after a later output fails validation.
 API and CDN requests use the explicit no-redirect transport operation. Queue origin alone gets
 auth; output requests carry none. CDN URLs must be HTTPS fal.media or DNS-label subdomains,
 without credentials/explicit ports/fragments; bounded signed queries stay opaque and out of
-errors. Other storage hosts refuse safely. Builtin browser transport refuses no-redirect
+errors. A finished FLUX job lists which pictures fal's safety filter blacked out
+(`has_nsfw_concepts`): those are dropped, and when none is left the job ends as blocked content
+instead of handing over black pictures. A list that is missing or doesn't match the pictures is
+ignored, so a paid picture is never lost over it. A download that fails is retried on the next poll,
+which costs nothing. Other storage hosts refuse safely. Builtin browser transport refuses no-redirect
 before fetch; successful wasm compilation does not imply browser fal networking support.
 
 Operation limits are lower-only: one PNG/JPEG/WebP input at most 1 MiB / 1024²; aggregate text and
@@ -1213,7 +1280,8 @@ output geometry that cannot admit server-selected shapes refuses before sending.
 All references are probed before sequential full decoding, and decoded pixels are dropped before
 encoding. Local validation/encoding refusals carry affirmative nonacceptance and release budget
 reservations. Immediately before invoking transport, delivery becomes uncertain: lost replies,
-HTTP errors, cancellation/deadlines and malformed paid responses can still incur cost. There is
+server errors, cancellation/deadlines and malformed paid responses can still incur cost. Only a
+refusal from ModelArk's error table, with its error code, proves otherwise. There is
 no documented submit deduplication or resumable handle, so automatic paid replay is disabled.
 
 Response admission deliberately requires the exact dated model ID and exactly one complete JPEG
@@ -1448,7 +1516,7 @@ with the same checks as Tripo's (no IP literals, internal names, ports or creden
 glTF 2.0 binary of at most 256 MiB; a failed download retried on the next poll's fresh link).
 Error replies map HTTP statuses onto the shared kinds (400/422 input, 401/403 auth, 402 credit,
 404, 429 with `Retry-After`, 5xx server or busy) with Meshy's message cut short, and withheld if
-it echoes the key. A failed task reports Meshy's reason. Limits can only be lowered. Meshy is
+it echoes the key. A documented refusal of the task request releases the reservation. A failed task reports Meshy's reason. Limits can only be lowered. Meshy is
 native only for the same reason as Tripo.
 
 **Not verified live yet:** Meshy's data URI support for models is documented but untested here,
@@ -1998,7 +2066,8 @@ BFL's list price as checked (the invoice itself is in credits): 0.014 USD for th
 first (at most 0.017 USD at 1984 × 1984), through the catalog's `per_output_megapixel` pricing.
 A run needs that price accepted, and a budget counts it. The API's credit fields are not
 recorded as dollars. Once the paid request is sent, lost replies are never retried
-automatically: BFL documents no idempotency key. Cancellation stops local waiting but
+automatically: BFL documents no idempotency key. A documented refusal (bad input, no credits, too
+many active tasks) releases the reservation, with BFL's reason. Cancellation stops local waiting but
 cannot confirm a remote stop or prevent billing. A successful saved handle can be resumed
 without sending another create request.
 
@@ -2031,11 +2100,14 @@ Input safety refusals may be billed. No paid live verification was performed for
 
 One paid create returns a resumable UUID. The shared runner polls at five-second intervals.
 A lost reply may hide a billed task: Runway has no documented submission deduplication, so an
-uncertain create is not retried. A failed result download resumes the task and obtains a fresh
-link. JSON replies are limited to 64 KiB; videos to 256 MiB. The downloaded MP4 must have readable
-headers, dimensions no greater than 4096 pixels and duration no greater than 60 seconds; this
-checks the container metadata, not every encoded frame. Only public CloudFront HTTPS result
-links are admitted. API credentials never accompany downloads and redirects are refused.
+uncertain create is not retried. A create it documents as refused (400, 401, 429) made no task: it
+releases the reservation and names the field Runway rejected. The same reply to a later status check
+or cancel says nothing about the task, so its message still warns that it may be billed. A failed
+result download resumes the task and obtains a fresh link. JSON replies are limited to 64 KiB;
+videos to 256 MiB. The downloaded MP4 must have readable headers, dimensions no greater than 4096
+pixels and duration no greater than 60 seconds; this checks the container metadata, not every
+encoded frame. Only public CloudFront HTTPS result links are admitted. API credentials never
+accompany downloads and redirects are refused.
 The builtin browser transport cannot provide no-redirect requests, so it refuses this adapter;
 wasm compilation is supported for hosts with an audited transport.
 
@@ -2285,8 +2357,9 @@ budgets. Parsed documented validation, auth, credit, moderation and rate-limit r
 the reservation; unparsed replies, lost creates and server errors remain possibly billed and
 are not automatically submitted again. Transient audio poll failures retry the original id.
 Stability documents no cancellation endpoint or create idempotency guarantee, so cancellation
-cannot promise that a generation stops or is refunded. Keys and provider error bodies never
-enter the project or user-facing diagnostics.
+cannot promise that a generation stops or is refunded. An error shows Stability's own list of
+problems under the rules in "Submission certainty"; keys and whole error bodies never enter the
+project or a message.
 
 Offline contract and RunHost tests cover all three media families, cost consent, exact dated
 prices, refusal billing, lost replies and audio resume. The ignored `live_stability_one_chosen_family`
@@ -2434,7 +2507,8 @@ rates", which states none; the detailed credit page it links refused to load. Th
 figures disagree and aren't a source. Running requires explicit acceptance of one unpriced job; finite monetary
 budgets cannot establish that an unknown price fits. The adapter does not invent an invoice.
 
-Submission stores a task UUID for polling after restart. Lost or ambiguous paid replies are
+Submission stores a task UUID for polling after restart. A documented 400 or 401 releases the
+reservation, with Magnific's reason. Lost or ambiguous paid replies are
 never automatically replayed, and the API has no documented remote cancellation contract.
 Cancelling locally does not promise to stop the provider or avoid credit consumption. The
 [quickstart](https://docs.magnific.com/quickstart) says output links expire **30 minutes after

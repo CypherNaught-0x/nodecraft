@@ -208,6 +208,9 @@ pub(crate) fn frame_admitted(
 
 pub struct Recovered {
     pub snapshot: Snapshot,
+    /// The identity of the checkpoint every replayed frame names: what tells this journal from
+    /// one that was, or will be, at the same path.
+    pub checkpoint: Blake3,
     pub applied: u64,
     /// Physical frame damage stopped replay. Retained for existing hosts; `damage` gives detail.
     /// The caller must preserve the original bytes and checkpoint before continuing.
@@ -335,7 +338,7 @@ pub fn recover(bytes: &[u8]) -> Result<Recovered, Error> {
         snapshot.assets.validate_changed_assets(&snapshot.project, &record.changes)?;
         applied = sequence;
     }
-    Ok(Recovered { snapshot, applied, truncated_tail: damage.is_some(), damage, legacy })
+    Ok(Recovered { snapshot, checkpoint: identity, applied, truncated_tail: damage.is_some(), damage, legacy })
 }
 
 fn take<'a>(bytes: &mut &'a [u8], len: usize) -> Result<&'a [u8], Error> {

@@ -65,6 +65,8 @@ mod tests {
             unrefused_attempt: false,
             preview: None,
             made: None,
+            detail: None,
+            timing: Default::default(),
         }
     }
 

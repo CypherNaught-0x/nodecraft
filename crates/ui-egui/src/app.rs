@@ -425,6 +425,8 @@ mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 mod recovery;
 mod result_save967;
+#[cfg(not(target_arch = "wasm32"))]
+mod reveal;
 mod reverse_wiring;
 mod runs;
 mod search;
@@ -463,6 +465,9 @@ pub(crate) use export::card_unavailable as card_export_unavailable;
 pub(crate) use web_files::pick_package;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod web_journal;
+/// Local dates for questions that compare two versions of the person's work.
+#[cfg(not(target_arch = "wasm32"))]
+mod when;
 
 pub struct NodeCraftApp {
     pub theme: ThemeKind,
@@ -556,9 +561,9 @@ pub struct NodeCraftApp {
     /// This session's recovery journal, beside which the open project file is recorded.
     #[cfg(not(target_arch = "wasm32"))]
     recovery_journal: Option<std::path::PathBuf>,
-    /// The project file last recorded there (`None` until the first record).
+    /// What was last recorded there about the open project file.
     #[cfg(not(target_arch = "wasm32"))]
-    recorded_location: Option<Option<std::path::PathBuf>>,
+    recorded_origin: recovery::origin::Recording,
     /// The window title last sent, so it is only sent when it changes.
     title: String,
     /// Image previews on cards (#386).
@@ -1311,7 +1316,7 @@ impl NodeCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             recovery_journal: None,
             #[cfg(not(target_arch = "wasm32"))]
-            recorded_location: None,
+            recorded_origin: Default::default(),
             title: String::new(),
             previews: crate::preview::Previews::default(),
             videos: crate::video::Videos::default(),
@@ -1462,7 +1467,7 @@ impl NodeCraftApp {
             self.poll_save(ui.ctx());
             let t = *self.theme.tokens();
             self.recovery_dialog(ui.ctx(), &t);
-            self.track_recovery();
+            self.track_recovery(ui.ctx());
             // Not while the startup question is open: its answer may replace the document.
             if !self.recovery_deciding() {
                 self.live_recompute(ui.ctx());
@@ -1877,6 +1882,8 @@ impl NodeCraftApp {
         let mut query = None;
         let mut split_request = None;
         let mut mask_request = None;
+        // The failed card whose "Show details" was clicked.
+        let mut explain = None;
         let mut layers_request = None;
         let mut present_request = None;
         let mut reader_request = None;
@@ -1897,6 +1904,7 @@ impl NodeCraftApp {
         let mut comment_target = None;
         let mut split_after = None;
         let mut mask_after = None;
+        let mut explain_after = None;
         let mut layers_after = None;
         let mut present_after = None;
         let mut reader_after = None;
@@ -2189,6 +2197,21 @@ impl NodeCraftApp {
                         hover.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
                         if let Some(why) = why {
                             hover.on_hover_text(why);
+                            if runs.failed_job(self.canvas, node.id).is_some() {
+                                let at = text.right_top() + Vec2::new(t.control_gap * 2.0, 0.0);
+                                let link = tag_painter.text(
+                                    at,
+                                    egui::Align2::LEFT_TOP,
+                                    queue_panel::SHOW_DETAILS,
+                                    egui::FontId::proportional(t.label_size),
+                                    t.accent_text,
+                                );
+                                let link = ui.interact(self.view.rect_to_screen(viewport.min, link), ui.id().with(("run_details", node.id)), Sense::click());
+                                link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, queue_panel::SHOW_DETAILS));
+                                if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !canvas_blocks {
+                                    explain = Some(node.id);
+                                }
+                            }
                         }
                     }
                     // A card being refreshed keeps its stale result until the run records, but
@@ -2625,6 +2648,7 @@ impl NodeCraftApp {
             }
             split_after = split_request;
             mask_after = mask_request;
+            explain_after = explain;
             layers_after = layers_request;
             present_after = present_request;
             reader_after = reader_request;
@@ -2725,6 +2749,9 @@ impl NodeCraftApp {
         }
         if let Some(node) = timeline_after {
             self.open_timeline_editor(node);
+        }
+        if let Some(node) = explain_after {
+            self.show_failure(ui.ctx(), node);
         }
         if let Some(node) = mask_after {
             self.mask_editor = Some(mask_editor::MaskEditor::new(self.canvas, node));

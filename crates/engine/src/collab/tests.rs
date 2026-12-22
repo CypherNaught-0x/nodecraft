@@ -940,6 +940,18 @@ fn a_joiner_takes_the_shared_project_whole_and_only_into_its_empty_start() {
     assert_eq!(empty.document(), &joining(session.document().id()).unwrap());
 }
 
+/// A guest who has only taken the project in has made no work; what arrives after that is work.
+#[test]
+fn taking_a_shared_project_in_leaves_a_joiner_untouched() {
+    let project = empty();
+    let mut joined = Session::new(joining(project.id()).unwrap()).unwrap();
+    joined.adopt_shared(SharedProject::new(project).unwrap()).unwrap();
+    assert!(joined.revision() > 0 && joined.untouched());
+    let card = Change::AddNode { canvas: canvas(), node: Node::new(nid(3), "text") };
+    joined.apply_remote(Changeset::new(vec![card])).unwrap();
+    assert!(!joined.untouched());
+}
+
 /// Bytes that don't repeat, so a part out of place changes the hash.
 fn noise(len: usize) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(len);

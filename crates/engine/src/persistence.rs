@@ -5,7 +5,7 @@ use crate::{
     session::guard,
 };
 use nodecraft_format::{
-    ArchivePlan, AssetStore, CheckpointPlan, ProjectAccess, ProjectStorage, RecordedAssets, Snapshot, StorageCapability, StorageLocation,
+    ArchivePlan, AssetStore, CheckpointPlan, FileBaseline, ProjectAccess, ProjectStorage, RecordedAssets, Snapshot, StorageCapability, StorageLocation,
     asset_source::{StreamMetrics, TransferCancel},
     space::SpaceInventory,
 };
@@ -51,6 +51,11 @@ pub(crate) struct Opening {
     epoch: u64,
     adopted: CheckpointState,
     metrics: StreamMetrics,
+}
+/// Where a save goes, and whether it may replace that file though something else changed it.
+pub(crate) struct SaveTarget {
+    pub location: Option<StorageLocation>,
+    pub overwrite: bool,
 }
 /// What a save published: the destination's access, and the new checkpoint unless writing it
 /// failed after the destination was already replaced.
@@ -266,6 +271,9 @@ pub(crate) struct Persistence {
     recovery_required: bool,
     closed: bool,
     read_only: bool,
+    /// What the project's file held when it was last read or written, for the host to keep beside
+    /// the recovery journal.
+    baseline: Option<FileBaseline>,
     metrics: StreamMetrics,
     /// How the last file operation ended, for `file.status` (#367).
     last: Option<crate::file_cmds::FileOutcome>,
@@ -319,6 +327,7 @@ impl Persistence {
             recovery_required: true,
             closed: false,
             read_only: false,
+            baseline: None,
             metrics,
             last: None,
         };
@@ -359,6 +368,13 @@ impl Persistence {
                 cancel_requested: pending.control.cancelled(),
             }),
         }
+    }
+    pub(crate) fn baseline(&self) -> Option<&FileBaseline> {
+        self.baseline.as_ref()
+    }
+    /// The identity of the checkpoint the recovery journal continues from.
+    pub(crate) fn checkpoint(&self) -> Blake3 {
+        self.checkpoint
     }
     /// How the last save, open or recovery that ran in this session ended (#367).
     pub(crate) fn last(&self) -> Option<crate::file_cmds::FileOutcome> {
@@ -405,9 +421,10 @@ impl Persistence {
         assets: &AssetStore,
         retained: &BTreeSet<Blake3>,
         state: u64,
-        location: Option<StorageLocation>,
+        target: SaveTarget,
         runner: Option<&dyn SaveRunner>,
     ) -> Result<Started<bool>, Error> {
+        let SaveTarget { location, overwrite } = target;
         self.idle()?;
         if self.read_only && location.as_ref().is_none_or(|location| Some(location) == self.location.as_ref()) {
             return Err(Error::new(ErrorKind::Conflict, "source is read-only; use Save As to a writable destination"));
@@ -423,7 +440,12 @@ impl Persistence {
         let work = {
             let control = control.clone();
             move |storage: &mut dyn ProjectStorage| {
-                let result = guard(|| write(storage, &snapshot, &retained, capability, &location, &control, &metrics));
+                let result = guard(|| {
+                    storage.allow_overwrite(overwrite);
+                    let written = write(storage, &snapshot, &retained, capability, &location, &control, &metrics);
+                    storage.allow_overwrite(false);
+                    written
+                });
                 Outcome::Saved { location, epoch, state, result }
             }
         };
@@ -602,6 +624,9 @@ impl Persistence {
             Outcome::Recovered { .. } => FileOperationKind::Recover,
         };
         let result = self.finish_outcome(outcome, control);
+        if result.is_ok() {
+            self.read_baseline();
+        }
         self.last = Some(crate::file_cmds::FileOutcome { kind, error: result.as_ref().err().cloned() });
         result
     }
@@ -634,6 +659,12 @@ impl Persistence {
                 Err(error) => Err(error),
             },
         }
+    }
+    /// Unknown, not wrong, when the storage can't say.
+    fn read_baseline(&mut self) {
+        let store = &mut self.store;
+        let baseline = guard(|| Ok(store.get()?.baseline())).ok().flatten();
+        self.baseline = self.location.as_ref().and(baseline);
     }
     fn recovered(&mut self, location: Option<StorageLocation>, restored: Restored) -> OpenedDocument {
         self.adopt(restored.adopted);
@@ -681,14 +712,16 @@ impl Persistence {
     /// `runner` and a `Send` storage the work runs there and this returns [`Started::Started`];
     /// [`Self::settle`] finishes it. Otherwise it runs inline. Either way nothing is adopted
     /// until the checkpoint is published, so a failure or a cancel before that keeps the
-    /// current project and its journal.
+    /// current project and its journal. The file's baseline is what the earlier session last saw
+    /// of it, so a save of the recovered work can tell that the file has changed since.
     pub fn recover(
         &mut self,
         snapshot: Snapshot,
-        location: Option<StorageLocation>,
+        origin: Option<(StorageLocation, Option<FileBaseline>)>,
         context: nodecraft_format::AssetContext,
         runner: Option<&dyn SaveRunner>,
     ) -> Result<Started<OpenedDocument>, Error> {
+        let (location, baseline) = origin.map_or((None, None), |(location, baseline)| (Some(location), baseline));
         self.idle()?;
         self.preflight_recover(&snapshot, &context)?;
         let control = Control::new(FilePhase::Preparing);
@@ -696,7 +729,13 @@ impl Persistence {
         let work = {
             let control = control.clone();
             move |storage: &mut dyn ProjectStorage| {
-                let result = guard(|| restore(storage, snapshot, location.as_ref(), context, capability, &control, &metrics));
+                let result = guard(|| {
+                    let restored = restore(storage, snapshot, location.as_ref(), context, capability, &control, &metrics)?;
+                    if let Some(location) = &location {
+                        storage.expect_baseline(location, baseline);
+                    }
+                    Ok(restored)
+                });
                 Outcome::Recovered { location, result }
             }
         };
@@ -736,6 +775,7 @@ impl Persistence {
         self.saved_state = None;
         self.file = None;
         self.epoch = snapshot.epoch;
+        self.read_baseline();
         Ok(())
     }
     pub fn close(&mut self, state: u64, discard_dirty: bool) -> Result<(), Error> {

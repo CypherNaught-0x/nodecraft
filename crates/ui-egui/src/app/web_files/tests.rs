@@ -3,17 +3,17 @@ use std::collections::VecDeque;
 
 /// What the fake browser answers, and what it was asked to write.
 #[derive(Default)]
-struct Script {
+pub(in crate::app) struct Script {
     opens: VecDeque<Result<Option<Picked>, String>>,
-    names: VecDeque<Result<Option<Named>, String>>,
-    writes: VecDeque<Result<(), String>>,
-    written: Vec<(Option<u64>, String, Vec<u8>)>,
+    pub names: VecDeque<Result<Option<Named>, String>>,
+    pub writes: VecDeque<Result<(), String>>,
+    pub written: Vec<(Option<u64>, String, Vec<u8>)>,
     asked: Vec<String>,
     /// The next open never answers, as a file field that doesn't report a cancel.
     hang: bool,
 }
 
-struct Fake(Rc<RefCell<Script>>);
+pub(in crate::app) struct Fake(pub Rc<RefCell<Script>>);
 
 impl Port for Fake {
     fn open(&mut self, _max: u64) -> PickFuture<Option<Picked>> {
@@ -225,7 +225,9 @@ fn host_storage_only_hands_over_what_was_picked() {
     let big = vec![0; MAX_ARCHIVE_BYTES + 1];
     assert!(storage.save(&key, &big).is_err());
     storage.save(&key, b"saved").unwrap();
-    assert_eq!(storage.0.borrow().written, Some(("1/forest.ncraft".into(), b"saved".to_vec())));
+    let staged = storage.0.borrow();
+    let written = staged.written.as_ref().map(|saved| (saved.location.as_str(), saved.bytes.as_slice()));
+    assert_eq!(written, Some(("1/forest.ncraft", b"saved".as_slice())));
 }
 
 #[test]
@@ -350,4 +352,24 @@ fn dialogs1116_unsaved_changes_is_a_question_escape_keeps_enter_does_nothing() {
     assert!(!small_frame(&mut app, &ctx, &[egui::Key::Escape]), "Escape is the question's");
     assert!(!app.web_files.busy());
     assert_eq!(app.session.document(), &edited, "Escape keeps the edits");
+}
+
+/// Work that others put into a shared project leaves no undo step here, and is lost all the same
+/// if the page goes.
+#[test]
+fn work_that_arrived_from_others_is_unsaved_work() {
+    let ctx = egui::Context::default();
+    let (mut app, _) = app();
+    let project = app.session.document().clone();
+    app.session.adopt_joined(project).unwrap();
+    assert!(!app.web_unsaved(), "nobody has added anything yet");
+    let node = nodecraft_graph::Node::new(nodecraft_types::NodeId::from_bytes([50; 16]), "source.text");
+    let change = nodecraft_graph::Change::AddNode { canvas: app.canvas, node };
+    app.session.apply_remote(nodecraft_graph::Changeset::new(vec![change])).unwrap();
+    assert!(!app.session.can_undo(), "it isn't this person's to undo");
+    assert!(app.web_unsaved());
+    frame(&mut app, &ctx, |app, ctx| {
+        app.web_files_frame(ctx);
+    });
+    assert!(app.web_files.unsaved.get(), "so leaving the page asks");
 }

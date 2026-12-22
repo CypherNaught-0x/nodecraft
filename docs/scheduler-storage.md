@@ -95,6 +95,8 @@ Provider lanes use canonical target encodings (`p:<adapter-hex>:d` for the defau
 `p:<adapter-hex>:i:<instance-hex>` for a named endpoint). The literal adapter name `local` is
 separate from the real local Source/Action lane. Configure endpoint concurrency through
 `Limits::set_target_limit(&target, limit)` rather than a bare adapter-name lane string.
+A scheduler built with `Scheduler::sharing` counts such lanes together with every other scheduler
+that shares them (the run host's all do); a plain one counts its own jobs only.
 Scoped usage CSV adds `provider_instance`: an empty value is the legacy/default endpoint,
 while a named value identifies its endpoint UUID. This column does not imply old records
 contained a named instance or that a lane string is restoration authority.

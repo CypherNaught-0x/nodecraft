@@ -3,13 +3,9 @@
 use super::*;
 use serde_json::Value;
 
-/// Kling's own message, cleaned and shortened, unless it echoes the key or a signed token (whose
-/// header always encodes to `eyJ`).
+/// Kling's own message, safe to show.
 fn said(message: &str, key: &auth::Key) -> String {
-    if key.appears_in(message) || message.contains("eyJ") {
-        return "(message withheld)".into();
-    }
-    message.chars().filter(|c| !c.is_control()).take(300).collect()
+    crate::reason::said(message, |text| key.appears_in(text))
 }
 /// What a Kling business code means. Codes Kling doesn't document fall back to the HTTP status.
 fn kind(code: u64, status: u16) -> ErrorKind {
@@ -22,7 +18,8 @@ fn kind(code: u64, status: u16) -> ErrorKind {
         1300 | 1301 => ErrorKind::BlockedContent,
         1302 => ErrorKind::RateLimited,
         1303 => ErrorKind::Busy,
-        1304 => ErrorKind::Auth,
+        // The caller's address isn't on the account's allowlist.
+        1304 | 1305 => ErrorKind::Auth,
         5000 => ErrorKind::Server,
         5001 => ErrorKind::Busy,
         5002 => ErrorKind::Timeout,
@@ -31,10 +28,10 @@ fn kind(code: u64, status: u16) -> ErrorKind {
 }
 /// Whether a reply to the create is one of Kling's documented refusals, made before any task
 /// exists: a key, balance, request, policy or rate problem in a parsed envelope. A server error,
-/// an unreadable body, or a refusal naming an existing task (a repeated `external_task_id`, whose
+/// a redirect, an unreadable body, or a refusal naming an existing task (a repeated `external_task_id`, whose
 /// first create may have been billed) stays possibly billed.
 pub(super) fn refused_create(r: &HttpResponse, l: Limits) -> bool {
-    if r.body.len() > l.response_bytes || r.status >= 500 {
+    if r.body.len() > l.response_bytes || !matches!(r.status, 200..=299 | 400..=499) {
         return false;
     }
     let Some(reply) = serde_json::from_slice::<Value>(&r.body).ok() else { return false };
@@ -42,11 +39,11 @@ pub(super) fn refused_create(r: &HttpResponse, l: Limits) -> bool {
     if ["external", "exist", "duplicate", "repeat"].iter().any(|word| message.contains(word)) {
         return false;
     }
-    matches!(reply.get("code").and_then(Value::as_u64), Some(1000..=1004 | 1100..=1103 | 1200..=1202 | 1300..=1304))
+    matches!(reply.get("code").and_then(Value::as_u64), Some(1000..=1004 | 1100..=1103 | 1200..=1202 | 1300..=1305))
 }
 /// A reply that fits the limit and says it succeeded; anything else becomes the error a person
-/// can act on.
-pub(super) fn check(r: &HttpResponse, l: Limits, key: &auth::Key, paid: bool) -> Result<(), ProviderError> {
+/// can act on. `about` is the request the reply answers.
+pub(super) fn check(r: &HttpResponse, l: Limits, key: &auth::Key, about: About) -> Result<(), ProviderError> {
     if r.body.len() > l.response_bytes {
         return Err(malformed("Kling reply exceeds the size limit"));
     }
@@ -61,12 +58,13 @@ pub(super) fn check(r: &HttpResponse, l: Limits, key: &auth::Key, paid: bool) ->
     let message = parsed.as_ref().and_then(|v| v.get("message")).and_then(Value::as_str).unwrap_or_default();
     let code = code.unwrap_or_default();
     let kind = kind(code, if r.is_success() { 500 } else { r.status });
-    let billed = if paid && !matches!(kind, ErrorKind::Auth | ErrorKind::Budget | ErrorKind::UnsupportedInput | ErrorKind::BlockedContent) {
-        "; the task may have been created"
-    } else {
-        ""
-    };
-    let mut error = ProviderError::new(kind, format!("Kling refused the request (HTTP {}, code {code}): {}{billed}", r.status, said(message, key)));
+    let why = said(message, key);
+    let coded = if code == 0 { why.clone() } else { crate::reason::because(&format!("code {code}"), &why) };
+    let text = about.refused("Kling", r.status, &coded).unwrap_or_else(|| {
+        let billed = if refused_create(r, l) { "" } else { "; the task may have been created and billed" };
+        format!("Kling refused the request (HTTP {}, code {code}): {why}{billed}", r.status)
+    });
+    let mut error = ProviderError::new(kind, text);
     error.retry_after_ms = r
         .header("retry-after")
         .filter(|v| v.len() <= 16)

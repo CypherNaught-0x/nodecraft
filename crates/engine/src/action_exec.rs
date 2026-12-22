@@ -14,7 +14,7 @@
 //! budget for this run. A refusal tells the person to render fewer nodes or lower the quality.
 use nodecraft_actions::image::{CpuExecutor, ImageLimits, ImageRequest, ImageResult, Raster};
 use nodecraft_actions::text::{self, ConcatOptions, MatchMode, ReplaceOptions, SplitMode, TextRequest, TextResult};
-use nodecraft_exec::run::ActionExecutor;
+use nodecraft_exec::run::{ActionExecutor, Watch};
 use nodecraft_format::AssetStore;
 use nodecraft_types::{AssetRef, Blake3, MediaMeta, ParamValues, Value};
 use serde_json::{Map, Value as Json, json};
@@ -422,6 +422,8 @@ pub(crate) mod timeline;
 mod video;
 mod video_frames;
 mod video_look;
+#[cfg(not(target_arch = "wasm32"))]
+mod video_progress;
 mod video_split;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod video_staging;
@@ -482,30 +484,35 @@ impl ActionExecutor for LocalActions {
     }
 
     fn execute_cancellable(&self, action: &str, params: &ParamValues, inputs: &[Value], cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
+        self.execute_watched(action, params, inputs, Watch::quiet(cancelled))
+    }
+
+    fn execute_watched(&self, action: &str, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
+        let cancelled = watch.cancelled;
         self.check_work()?;
         if cancelled() {
             return Err(self.control_error("action was cancelled".into()));
         }
         if action == nodecraft_nodes::mesh::TURNTABLE {
-            return self.turntable(params, inputs, &|| cancelled() || self.capture_cancel.load(Ordering::Acquire));
+            return self.turntable(params, inputs, Watch { cancelled: &|| cancelled() || self.capture_cancel.load(Ordering::Acquire), ..watch });
         }
         if action == nodecraft_nodes::mesh::PHOTO || action == nodecraft_nodes::mesh::VIEWS {
             return self.capture_mesh(action, params, inputs, &|| cancelled() || self.capture_cancel.load(Ordering::Acquire));
         }
         if action == nodecraft_nodes::timeline::ID {
-            return self.timeline(params, inputs, cancelled);
+            return self.timeline(params, inputs, watch);
         }
         if nodecraft_nodes::video_edit::IDS.contains(&action) {
-            return self.video_edit(action, params, inputs, cancelled);
+            return self.video_edit(action, params, inputs, watch);
         }
         if nodecraft_nodes::video_frames::IDS.contains(&action) {
-            return self.video_frames(action, params, inputs, cancelled);
+            return self.video_frames(action, params, inputs, watch);
         }
         if nodecraft_nodes::video_look::IDS.contains(&action) {
-            return self.video_look(action, params, inputs, cancelled);
+            return self.video_look(action, params, inputs, watch);
         }
         if nodecraft_nodes::video_split::IDS.contains(&action) {
-            return self.video_split(action, params, inputs, cancelled);
+            return self.video_split(action, params, inputs, watch);
         }
         self.execute(action, params, inputs)
     }
@@ -513,19 +520,19 @@ impl ActionExecutor for LocalActions {
     fn execute(&self, action: &str, params: &ParamValues, inputs: &[Value]) -> Result<Value, String> {
         self.check_work()?;
         if action == nodecraft_nodes::timeline::ID {
-            return self.timeline(params, inputs, &|| false);
+            return self.timeline(params, inputs, Watch::quiet(&|| false));
         }
         if nodecraft_nodes::video_edit::IDS.contains(&action) {
-            return self.video_edit(action, params, inputs, &|| false);
+            return self.video_edit(action, params, inputs, Watch::quiet(&|| false));
         }
         if nodecraft_nodes::video_frames::IDS.contains(&action) {
-            return self.video_frames(action, params, inputs, &|| false);
+            return self.video_frames(action, params, inputs, Watch::quiet(&|| false));
         }
         if nodecraft_nodes::video_look::IDS.contains(&action) || action == nodecraft_nodes::video_look::DUPLICATE {
-            return self.video_look(action, params, inputs, &|| false);
+            return self.video_look(action, params, inputs, Watch::quiet(&|| false));
         }
         if nodecraft_nodes::video_split::IDS.contains(&action) {
-            return self.video_split(action, params, inputs, &|| false);
+            return self.video_split(action, params, inputs, Watch::quiet(&|| false));
         }
         if action == nodecraft_nodes::shader::ID {
             return self.shader(params, inputs);
@@ -537,7 +544,7 @@ impl ActionExecutor for LocalActions {
             return self.convert_mesh(params, inputs);
         }
         if action == nodecraft_nodes::mesh::TURNTABLE {
-            return self.turntable(params, inputs, &|| self.capture_cancel.load(Ordering::Acquire));
+            return self.turntable(params, inputs, Watch::quiet(&|| self.capture_cancel.load(Ordering::Acquire)));
         }
         if action == nodecraft_nodes::mesh::PHOTO || action == nodecraft_nodes::mesh::VIEWS {
             return self.capture_mesh(action, params, inputs, &|| self.capture_cancel.load(Ordering::Acquire));

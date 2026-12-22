@@ -133,7 +133,11 @@ runs in the background whatever `background` says: it replies `{saving:true}` or
 at once. While any save or open is still running (the agent's or the person's), another file
 command or a command that would change the project is refused as `busy`, naming `file.cancel`,
 rather than held until the disk finishes. `file.status` (read-only, no path) tells when it has
-finished and, if it failed, why; retry once it is done (see `docs/control.md`). Opening checks that the project's folder is writable for recovery, which briefly creates
+finished and, if it failed, why; retry once it is done (see `docs/control.md`). A save is refused as
+`conflict`, with nothing written, when something else changed the project's file since NodeCraft last
+read or wrote it: save a copy with `file.save_as`, or pass `overwrite: true` to replace the other
+version. While the window asks whether to recover unsaved work, everything but reads is refused as
+`busy` until the person has answered. Opening checks that the project's folder is writable for recovery, which briefly creates
 a file there, even in a `--read-root` folder. A save or open that the disk plainly can't hold is
 refused with `busy` before anything is written; the message gives the sizes needed and free.
 
@@ -212,10 +216,12 @@ agents can still review those charges with `usage.ownership`, `usage.unsettled` 
 `usage.unresolved`. `run.held_discard` lets a held paid result go for good (#369); agents can list held
 results with `run.held` and retry or place them with `run.held_retry` and `run.held_place`.
 Agents follow the host's jobs with `run.jobs` and stop one with `run.cancel` (#167). `run.jobs`
-gives state, queue position and progress where the provider says, `may_be_billed` (it reached the
+gives state, queue position and progress where the provider says, `elapsed_ms` and `typical_ms` (how
+long the job has been working and how long its model usually takes, when known), `may_be_billed` (it reached the
 provider and wasn't proven refused, finished or not: count these when tallying spend) and
 `may_have_been_charged` (it ended without a kept result, failed or cancelled, and may still be
-billed). Neither command spends money. A job not yet sent is cancelled as asked; one already sent is
+billed). A failed local job, such as a video render, may also give `detail`: what the tool it ran
+said, in a few lines without paths. Neither command spends money. A job not yet sent is cancelled as asked; one already sent is
 cancelled only with `accept_loss: true`, since a cancel is no refund: its result may be billed and
 lost, and getting it again means paying again. A provider that can't stop it is followed to its end.
 Standalone `nodecraft-cli mcp` runs no jobs; connect to the app with `--bridge`. The

@@ -181,3 +181,133 @@ fn sounds_and_pictures_play_on_their_own_tracks() {
     let error = actions.execute(nodecraft_nodes::timeline::ID, &alone, &[missing]).unwrap_err();
     assert!(error.contains("a connected picture"), "{error}");
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_picture_is_staged_no_larger_than_its_clips_show_it() {
+    use super::native::staged_size;
+    use nodecraft_media::video::Placement;
+    let photo = (4032, 3024);
+    let full_hd = (1920, 1080);
+    let one = |placement| staged_size(photo, [placement].into_iter(), full_hd);
+    let whole = Placement::IDENTITY;
+    assert_eq!(one(whole), (1440, 1080), "fitted to the frame");
+    assert_eq!(one(Placement { scale: 500, ..whole }), (720, 540));
+    assert_eq!(one(Placement { scale: 2000, ..whole }), (2880, 2160), "shown at twice the size");
+    assert_eq!(one(Placement { crop: [250, 250, 250, 250], ..whole }), (2880, 2160), "half of it fills the frame");
+    assert_eq!(one(Placement { crop: [0, 700, 0, 200], ..whole }), (1920, 1440), "a strip is fitted by its width");
+    // The clip that shows it largest decides, and it is never made larger than it is.
+    let small = Placement { scale: 100, ..whole };
+    assert_eq!(staged_size(photo, [small, whole, small].into_iter(), full_hd), (1440, 1080));
+    assert_eq!(one(Placement { scale: u16::MAX, ..whole }), photo);
+    assert_eq!(staged_size((8, 6), [whole].into_iter(), full_hd), (8, 6));
+    assert_eq!(staged_size((8192, 1), [whole].into_iter(), (16, 16)), (16, 1));
+    assert_eq!(staged_size((u32::MAX, 0), [Placement { crop: [u16::MAX; 4], ..whole }].into_iter(), (0, 0)), (1, 1));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_input_that_cannot_be_taken_in_is_not_blamed_on_the_output() {
+    use super::native::{input_message, message, read_back_message};
+    use nodecraft_media::video::VideoError;
+    assert!(input_message(VideoError::Limit).contains("use fewer or smaller ones"));
+    for error in [VideoError::Limit, VideoError::Timeout, VideoError::Process] {
+        let said = input_message(error);
+        assert!(!said.contains("render") && !said.contains("output"), "{said}");
+        assert_ne!(said, message(error));
+    }
+    assert_eq!(input_message(VideoError::Cancelled), message(VideoError::Cancelled));
+    // Nor is a frame, or a finished render, that took too long to read.
+    let frame = crate::action_exec::video_frames::native::frame_message(VideoError::Timeout, 2_500_000);
+    assert_eq!(frame, "reading the frame at 2.5 s took too long; try again when the computer is less busy");
+    assert!(read_back_message(VideoError::Timeout).starts_with("the result was made, but reading it back took too long"));
+    assert_eq!(read_back_message(VideoError::Cancelled), message(VideoError::Cancelled));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_render_waits_for_its_turn_until_it_comes_or_is_cancelled() {
+    use super::native::{begin, message};
+    use crate::action_exec::video_progress::Meter;
+    use nodecraft_exec::run::{Report, Watch};
+    use nodecraft_media::video::VideoError;
+    use std::cell::{Cell, RefCell};
+    let heard = RefCell::new(Vec::new());
+    let report = |r| heard.borrow_mut().push(r);
+    let stop = Cell::new(false);
+    let cancelled = || stop.get();
+    let mut meter = Meter::new(Watch { cancelled: &cancelled, report: &report });
+    let mut tries = 0;
+    let mut start = |until: u32| {
+        tries += 1;
+        if tries < until { Err(VideoError::Busy) } else { Ok(tries) }
+    };
+    assert_eq!(begin(|| start(4), &mut meter), Ok(4));
+    let waiting = Report::Waiting("Waiting for another video to finish rendering".into());
+    assert_eq!(*heard.borrow(), vec![waiting]);
+    let refused = begin(|| Err::<(), _>(VideoError::Unsupported), &mut meter);
+    assert_eq!(refused, Err(message(VideoError::Unsupported)));
+    let ended = begin(
+        || {
+            stop.set(true);
+            Err::<(), _>(VideoError::Busy)
+        },
+        &mut meter,
+    );
+    assert_eq!(ended, Err(message(VideoError::Cancelled)), "not a failure to wait long enough");
+}
+
+/// Opt in with NODECRAFT_VIDEO_TEST_FFMPEG and NODECRAFT_VIDEO_TEST_FFPROBE (absolute paths).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "runs a real ffmpeg"]
+fn a_slideshow_of_phone_photos_fits_and_says_how_far_it_is() {
+    use nodecraft_exec::run::{Report, Watch};
+    use nodecraft_nodes::timeline::STILLS_INPUT;
+    const PHOTOS: usize = 18;
+    let ffmpeg = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let ffprobe = std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(&ffmpeg)
+        .args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=s=4032x3024:r=1", "-frames:v", &PHOTOS.to_string()])
+        .arg(dir.path().join("%02d.jpg"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut assets = AssetStore::default();
+    let photos: Vec<Value> = (1..=PHOTOS)
+        .map(|n| {
+            let hash = assets.insert(&std::fs::read(dir.path().join(format!("{n:02}.jpg"))).unwrap()).unwrap();
+            Value::Media(AssetRef { hash, mime: "image/jpeg".parse().unwrap(), meta: MediaMeta::default() })
+        })
+        .collect();
+    let actions = LocalActions::new(assets).with_video_tools(Some((ffmpeg, ffprobe)));
+    let names: Vec<String> = (0..PHOTOS).map(|n| format!("n{n}")).collect();
+    let wires: Vec<(&str, &str)> = names.iter().map(|n| (STILLS_INPUT, n.as_str())).collect();
+    let mut params = planned_on(nodecraft_nodes::timeline::EMPTY, &wires);
+    params.insert("width".into(), Value::Unsigned(Unsigned(1920)));
+    params.insert("height".into(), Value::Unsigned(Unsigned(1080)));
+    let said = std::sync::Mutex::new(Vec::new());
+    let watch = Watch { cancelled: &|| false, report: &|report| said.lock().unwrap().push(report) };
+    let out = actions.execute_watched(nodecraft_nodes::timeline::ID, &params, &photos, watch).unwrap();
+    let Value::Media(asset) = out else { panic!("{out:?}") };
+    assert_eq!(asset.meta.duration_ms, Some(3000 * PHOTOS as u64));
+    let said = said.into_inner().unwrap();
+    assert!(said.iter().any(|r| matches!(r, Report::Progress { fraction: Some(f), message } if *f > 0.0 && message.contains("left"))), "{said:?}");
+
+    // A damaged video says what the tool said, without a path.
+    let mut assets = AssetStore::default();
+    let mut broken = clip(&std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()), 1);
+    broken.truncate(broken.len() / 2);
+    let hash = assets.insert(&broken).unwrap();
+    let tools = ["NODECRAFT_VIDEO_TEST_FFMPEG", "NODECRAFT_VIDEO_TEST_FFPROBE"].map(|name| std::path::PathBuf::from(std::env::var_os(name).unwrap()));
+    let [ffmpeg, ffprobe] = tools;
+    let actions = LocalActions::new(assets).with_video_tools(Some((ffmpeg, ffprobe)));
+    let video = Value::Media(AssetRef { hash, mime: "video/mp4".parse().unwrap(), meta: MediaMeta::default() });
+    let said = std::sync::Mutex::new(Vec::new());
+    let watch = Watch { cancelled: &|| false, report: &|report| said.lock().unwrap().push(report) };
+    let error = actions.execute_watched(nodecraft_nodes::timeline::ID, &planned(nodecraft_nodes::timeline::EMPTY, &["n1"]), &[video], watch).unwrap_err();
+    assert!(error.contains("damaged or incomplete"), "{error}");
+    let said = said.into_inner().unwrap();
+    assert!(said.iter().any(|r| matches!(r, Report::Detail(d) if d.contains("moov atom not found") && !d.contains('/'))), "{said:?}");
+}

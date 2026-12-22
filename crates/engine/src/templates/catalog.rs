@@ -145,10 +145,7 @@ impl Catalog {
         self.cached.len()
     }
     fn bytes(&self, entry: &Entry) -> Option<&[u8]> {
-        nodecraft_template_data::FILES
-            .iter()
-            .find(|(file, _)| *file == entry.file)
-            .map(|(_, bytes)| *bytes)
+        super::bundled::file(&entry.file)
             .or_else(|| self.cached.iter().find(|(old, _)| Identity::from(old) == Identity::from(entry)).map(|(_, bytes)| bytes.as_ref()))
     }
     pub fn resolve(&self, id: &str, version: Option<u32>, digest: Option<&str>) -> Result<PreparedTemplate, Error> {

@@ -18,6 +18,18 @@ fn oversized_admission_reply_is_not_a_screenshot() {
     assert!(result.is_err(), "hello incorrectly used the screenshot-sized reply allowance");
 }
 
+/// The app may take its whole answer timeout for a request, however little of the hello's
+/// deadline was left. (Before, on Windows, answers slower than that were given up on.)
+#[test]
+fn answers_get_their_own_timeout_once_admitted() {
+    let listener = listen(token(), Arc::new(|| {})).unwrap();
+    let client = crate::control::Client::connect(listener.addr, &token().to_hex()).unwrap();
+    let reads = client.reader.get_ref().read_timeout().unwrap();
+    assert!(reads.is_some_and(|wait| wait > ANSWER_TIMEOUT), "{reads:?}");
+    let writes = client.writer.write_timeout().unwrap();
+    assert!(writes.is_some_and(|wait| wait >= WRITE_TIMEOUT), "{writes:?}");
+}
+
 fn drip_peer(replacement: bool) -> (std::net::SocketAddr, std::thread::JoinHandle<usize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
