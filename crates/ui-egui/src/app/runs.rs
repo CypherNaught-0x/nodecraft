@@ -964,6 +964,18 @@ impl Runs {
     pub(super) fn failure(&self, canvas: CanvasId, node: NodeId) -> Option<&str> {
         self.failed.get(&(canvas, node)).map(String::as_str)
     }
+
+    /// The job behind a card's [`Runs::failure`], while the queue still lists it.
+    pub(super) fn failed_job(&self, canvas: CanvasId, node: NodeId) -> Option<JobKey> {
+        self.failure(canvas, node)?;
+        let view = self.jobs.iter().rev().find(|view| view.canvas == canvas && view.node == node)?;
+        matches!(view.state, JobState::Failed { .. }).then_some(view.key)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_edit_jobs(&mut self, edit: impl FnOnce(&mut Vec<JobView>)) {
+        edit(&mut self.jobs);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
