@@ -36,10 +36,12 @@ only leaving something out does.
 
 - **Every copy of the font stack is linked**: three of `skrifa`, four of `read-fonts`, two each of
   `harfrust` and `vello_cpu`. The extra ones are 1.5 MB before wasm-opt. None can go from here:
-  - 0.7 MB is craft-libs': its krilla is on `skrifa` 0.42 and its hayro on `vello_cpu` 0.0.8, still so
-    on 14 December. `subsetter` 0.2.6, which krilla uses, asks for `skrifa` 0.42 too. Moving all
-    three to the workspace's versions is one change there and a pin bump here.
-  - 0.7 MB is epaint 0.36's `skrifa` 0.44 and `harfrust` 0.12. They go with egui.
+  - 0.7 MB is craft-libs': its krilla is on `skrifa` 0.42 and its hayro on `vello_cpu` 0.0.8. Its
+    `main` was still on both on 22 December, so a newer pin alone doesn't help. `subsetter` 0.2.6,
+    the latest, which krilla uses, asks for `skrifa` 0.42 too. Moving all three to the workspace's
+    versions is one change there and a pin bump here.
+  - 0.7 MB is epaint 0.36's `skrifa` 0.44 and `harfrust` 0.12. They go with an egui update: epaint
+    0.38 is on `skrifa` 0.49, so the copies meet only if craft-libs moves to that version as well.
   - `harfrust` went from `read-fonts` 0.43 to 0.45, so no release shares `skrifa` 0.47's 0.44. The
     fourth copy is 40 kB.
 - **PDF stays in the browser.** With its own copies of the font stack it is 2.3 MB of code, a tenth. It
