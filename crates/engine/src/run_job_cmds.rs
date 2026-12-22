@@ -128,7 +128,7 @@ pub(crate) struct Board {
 }
 
 /// The runs accepted since the host's last frame, which have no jobs yet.
-pub(crate) trait Accepted: Send + Sync {
+pub(crate) trait Accepted {
     /// Whether one of them is on `canvas`.
     fn on_canvas(&self, canvas: CanvasId) -> bool;
     /// Drops them all, unsent; returns how many.
