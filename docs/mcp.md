@@ -217,7 +217,8 @@ long the job has been working and how long its model usually takes, when known),
 provider and wasn't proven refused, finished or not: count these when tallying spend) and
 `may_have_been_charged` (it ended without a kept result, failed or cancelled, and may still be
 billed). A failed local job, such as a video render, may also give `detail`: what the tool it ran
-said, in a few lines without paths. Neither command spends money. A job not yet sent is cancelled as asked; one already sent is
+said, in a few lines without paths. A finished job may give `note`: the files it made that were too
+large or too many to fetch, and where they still are. Neither command spends money. A job not yet sent is cancelled as asked; one already sent is
 cancelled only with `accept_loss: true`, since a cancel is no refund: its result may be billed and
 lost, and getting it again means paying again. A provider that can't stop it is followed to its end.
 Standalone `nodecraft-cli mcp` runs no jobs; connect to the app with `--bridge`. The
