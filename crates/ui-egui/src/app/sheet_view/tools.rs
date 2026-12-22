@@ -155,31 +155,14 @@ impl NodeCraftApp {
         crate::app::generate::misfit(&self.session, sheet, &contract, row, Some(port))
     }
 
-    /// Asks every queued or running job of `rows` on the open sheet to stop.
-    pub(super) fn cancel_rows(&mut self, rows: &[NodeId]) -> Result<(), Error> {
+    /// Stops `rows` on the open sheet for the rest of their runs: their queued and running jobs are
+    /// asked to stop, and nothing more of them is sent.
+    pub(in crate::app) fn cancel_rows(&mut self, rows: &[NodeId]) -> Result<(), Error> {
         let canvas = self.canvas;
         let Some(runs) = self.runs.as_mut() else { return Err(Error::new(ErrorKind::Unsupported, "nothing is running")) };
         let rows: BTreeSet<NodeId> = rows.iter().copied().collect();
-        let keys: Vec<_> = runs
-            .jobs()
-            .iter()
-            .filter(|job| job.canvas == canvas && rows.contains(&job.node) && !job.state.is_final() && !job.cancel_requested)
-            .map(|job| job.key)
-            .collect();
-        if keys.is_empty() {
-            return Err(Error::new(ErrorKind::NotFound, "those rows have nothing queued or running"));
-        }
-        let mut first = None;
-        for key in keys {
-            // A job that ended meanwhile has nothing to cancel; the rest still are.
-            if let Err(error) = runs.cancel(key) {
-                first.get_or_insert(error);
-            }
-        }
-        match first {
-            Some(error) if runs.jobs().iter().all(|job| !(job.canvas == canvas && rows.contains(&job.node) && job.cancel_requested)) => Err(error),
-            _ => Ok(()),
-        }
+        // A row that ended meanwhile has nothing to stop; the rest still are.
+        if runs.stop_cards(canvas, &rows) { Ok(()) } else { Err(Error::new(ErrorKind::NotFound, "those rows have nothing queued or running")) }
     }
 
     /// The row settings panel for the selected rows, while it is open: the canvas's bulk

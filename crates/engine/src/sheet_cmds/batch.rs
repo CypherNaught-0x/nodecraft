@@ -54,7 +54,8 @@ impl RetryHolds {
     pub fn of(canvas: CanvasId, jobs: &[JobView], held: &[HeldView], charged: &BTreeSet<(CanvasId, NodeId)>) -> Self {
         let mut holds = Self::default();
         let mut latest: BTreeMap<NodeId, &JobView> = BTreeMap::new();
-        for job in jobs.iter().filter(|job| job.canvas == canvas) {
+        // A stop before anything was sent says nothing about what an earlier job may have cost.
+        for job in jobs.iter().filter(|job| job.canvas == canvas && !job.skipped) {
             if !job.state.is_final() {
                 holds.running.insert(job.node);
             }

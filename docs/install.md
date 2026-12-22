@@ -169,8 +169,10 @@ See [`development.md`](development.md): `cargo run --release -p nodecraft`.
 
 ## Updates
 
-NodeCraft checks GitHub for a newer release at startup (turn it off with **Don't check at
-startup**, or `[updates] check = false`) and links its release notes.
+NodeCraft checks GitHub for a newer release at startup and links its release notes. Turn that off
+with **Don't check at startup** on the banner (there while the check is on), or **Check for updates at startup: off** in the
+command palette (`[updates] check = false` in the settings file); **Check for updates at startup:
+on** turns it on again.
 
 > [!NOTE]
 > Released builds **can't install updates yet**: download the new version and install it over the

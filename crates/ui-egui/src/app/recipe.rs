@@ -399,7 +399,7 @@ impl NodeCraftApp {
                 let placed: Vec<NodeId> = result["placed"].as_array().into_iter().flatten().filter_map(|card| card["id"].as_str()?.parse().ok()).collect();
                 let cards = if placed.is_empty() { vec![id] } else { placed.clone() };
                 self.selection.replace(cards.iter().copied().collect());
-                self.bring_into_view(canvas, &cards);
+                self.show_rebuilt(canvas, &cards);
                 self.notices.retract(NODES_NEEDED, &mut self.notice);
                 self.tell_rebuilt(&result, placed.len().max(1));
             }
@@ -411,18 +411,18 @@ impl NodeCraftApp {
     }
 
     /// Moves the view to `cards` when they aren't all on screen, zooming out if they need it.
-    fn bring_into_view(&mut self, canvas: CanvasId, cards: &[NodeId]) {
+    fn show_rebuilt(&mut self, canvas: CanvasId, cards: &[NodeId]) {
         let t = self.theme.tokens();
         let nodes = self.session.document().canvases().get(&canvas).map(|canvas| canvas.nodes());
         let rects = cards.iter().filter_map(|id| nodes?.get(id)).map(|node| super::payload_rect(&self.session, node, t));
         let Some(bounds) = rects.reduce(|a, b| a.union(b)) else { return };
-        let viewport = self.navigation.usable(self.viewport, t);
+        let viewport = self.usable_canvas(t);
         if viewport.contains_rect(self.view.rect_to_screen(self.viewport.min, bounds)) {
             return;
         }
         let zoom = self.view.zoom;
         let mut view = self.view;
-        if view.fit(viewport, bounds, t.fit_padding + t.title_min_screen_px + t.handle_min_screen_radius).is_none() {
+        if view.fit(self.viewport.min, viewport, bounds, t.fit_padding + t.title_min_screen_px + t.handle_min_screen_radius).is_none() {
             return;
         }
         if view.zoom > zoom {
@@ -430,6 +430,7 @@ impl NodeCraftApp {
             if !view.center_on(viewport, f64::from(bounds.center().x), f64::from(bounds.center().y)) {
                 return;
             }
+            view.pan_by(viewport.min - self.viewport.min);
         }
         self.view = view;
     }

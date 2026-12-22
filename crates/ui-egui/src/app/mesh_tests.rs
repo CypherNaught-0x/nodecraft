@@ -468,6 +468,9 @@ fn click_until(
 fn mesh569_real_format_control_selects_stl_and_undoes_in_both_themes() {
     for theme in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Light] {
         let mut h = harness();
+        // Tall enough that Fit all, which keeps clear of the application row, shows the controls.
+        h.set_size(Vec2::new(1000.0, 1000.0));
+        h.run_steps(2);
         h.state_mut().theme = theme;
         crate::theme::apply(&h.ctx, theme);
         let source = add_cube(&mut h);

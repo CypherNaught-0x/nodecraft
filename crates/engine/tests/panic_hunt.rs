@@ -16,6 +16,8 @@ fn panic_hunt() {
     plugins::register(&mut session);
     // The window's interface size (#1107), so its commands reach their real checks.
     nodecraft_engine::ui_scale_cmds::install(&mut session, Default::default()).unwrap();
+    // Likewise whether the app checks for updates at startup.
+    nodecraft_engine::update_checks::install(&mut session, nodecraft_engine::update_checks::UpdateChecks::new(true)).unwrap();
     // The generic corpus also reaches actual result-service parameter/identity checks.
     let mut result_services = nodecraft_engine::commands::Services::default();
     let worker = nodecraft_engine::plugin_cmds::PluginWorker::spawn(
@@ -111,7 +113,7 @@ fn panic_hunt() {
     for id in ids {
         let session = if matches!(id, "plugins.result" | "plugins.forget") {
             &mut results
-        } else if matches!(id, "run.jobs" | "run.cancel") {
+        } else if matches!(id, "run.jobs" | "run.cancel" | "run.cancel_all") {
             &mut runs_session
         } else {
             &mut session
@@ -573,6 +575,10 @@ fn template(id: &str) -> (Session, Value) {
     if id.starts_with("view.ui_scale.") {
         nodecraft_engine::ui_scale_cmds::install(&mut session, Default::default()).unwrap();
     }
+    if id.starts_with("app.update_checks_") {
+        let on = id == "app.update_checks_off";
+        nodecraft_engine::update_checks::install(&mut session, nodecraft_engine::update_checks::UpdateChecks::new(on)).unwrap();
+    }
     let movement = json!({"canvas":canvas(),"id":node_id(1),"pos":{"x":12,"y":0}});
     let params = match id {
         "tag.put" => json!({"canvas":canvas(),"tag":{"id":nodecraft_types::TagId::from_bytes([9;16]),"title":"After","color":"blue"}}),
@@ -713,8 +719,12 @@ fn template(id: &str) -> (Session, Value) {
             json!({"comfyui_url":"http://127.0.0.1:8188","comfyui_allow_insecure_token":true,"litellm_url":"https://proxy.example","base_urls":{"openai":"http://127.0.0.1:4000/v1"}})
         }
         // The updates service isn't registered here: the check must be refused cleanly.
+        "app.check_updates" | "app.update_checks_on" | "app.update_checks_off" | "app.update_status" | "app.install_update" | "app.restart_to_update" => {
+            json!({})
+        }
+        // Nor is there a window: opening the palette or the shortcuts must be refused cleanly.
+        "view.palette" | "view.shortcuts" => json!({}),
         "app.diagnostics" | "app.open_log_folder" => json!({}),
-        "app.check_updates" | "app.update_status" | "app.install_update" | "app.restart_to_update" => json!({}),
         // No MCP server host here either (#116): refused cleanly, never started.
         "automation.mcp_server_set" => json!({"enabled": true}),
         "automation.mcp_server_status" => json!({}),
@@ -807,6 +817,7 @@ fn template(id: &str) -> (Session, Value) {
         "export.cancel" => json!({"id":1}),
         "run.jobs" => json!({}),
         "run.cancel" => json!({"run":1,"job":1}),
+        "run.cancel_all" => json!({"accept_loss":false}),
         "node.create" => json!({"canvas":canvas(),"id":node_id(7),"kind":"source.text","pos":{"x":1,"y":2}}),
         "node.create_connected" => json!({"canvas":canvas(),"id":node_id(7),"kind":"structure.router","pos":{"x":1,"y":2},
             "from":{"node":node_id(1),"port":"out"},"edge":nodecraft_types::EdgeId::from_bytes([0x77; 16])}),
@@ -1088,11 +1099,15 @@ fn typed_template_panic_hunt() {
                             | "comfy.models.list"
                             | "comfy.models.preview"
                             | "app.check_updates"
+                            | "app.update_checks_on"
+                            | "app.update_checks_off"
                             | "app.diagnostics"
                             | "app.open_log_folder"
                             | "app.update_status"
                             | "app.install_update"
                             | "app.restart_to_update"
+                            | "view.palette"
+                            | "view.shortcuts"
                             | "node.model_preview"
                             | "canvas.search_open"
                             | "canvas.search_query"

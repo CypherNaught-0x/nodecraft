@@ -137,15 +137,16 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t
         return None;
     }
     let mut intent = None;
+    let no_folder = crate::app::folder_saving_unavailable();
     if let [target] = targets {
         if ui.add(Icon::Save.button(ui, "Save as…", t)).clicked() {
             intent = Some(target.file());
         }
-        let response = ui.add_enabled(cfg!(all(unix, not(target_arch = "wasm32"))), Icon::Open.button(ui, "Save to folder…", t));
+        let response = ui.add_enabled(no_folder.is_none(), Icon::Open.button(ui, "Save to folder…", t));
         if response.clicked() {
             intent = Some(target.folder());
         }
-        response.on_disabled_hover_text("Saving to a folder needs the desktop app on macOS or Linux.");
+        response.on_disabled_hover_text(no_folder.unwrap_or_default());
     } else {
         // A submenu takes no ellipsis; its items open the dialog (#1118).
         ui.menu_button("Save as", |ui| {
@@ -158,7 +159,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t
                 ui.close();
             }
         });
-        ui.add_enabled_ui(cfg!(all(unix, not(target_arch = "wasm32"))), |ui| {
+        ui.add_enabled_ui(no_folder.is_none(), |ui| {
             ui.menu_button("Save to folder", |ui| {
                 for target in targets {
                     if ui.add(Icon::Open.button(ui, &target.label, t)).clicked() {
@@ -171,7 +172,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t
             });
         })
         .response
-        .on_disabled_hover_text("Saving to a folder needs the desktop app on macOS or Linux.");
+        .on_disabled_hover_text(no_folder.unwrap_or_default());
     }
     if intent.is_none() && !cfg!(target_arch = "wasm32") {
         intent = recipe_items(ui, targets, include_recipe);

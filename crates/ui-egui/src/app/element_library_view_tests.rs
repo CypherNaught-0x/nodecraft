@@ -73,7 +73,7 @@ fn an_element_is_saved_from_its_menu_and_placed_from_the_panel() {
     assert!(h.query_by_label_contains("#element · general · 1 image").is_some());
     assert_eq!(crate::a11y_check::unnamed_controls(&h), Vec::<String>::new(), "#1118: no glyph-only control");
     let before = h.state().session.document().clone();
-    let expected = h.state().view.to_world(h.state().viewport.min, h.state().navigation.usable(h.state().viewport, h.state().theme.tokens()).center());
+    let expected = h.state().view.to_world(h.state().viewport.min, h.state().usable_canvas(h.state().theme.tokens()).center());
     h.get_by_label("Place").click();
     h.run();
     let placed: Vec<Node> = elements(&h).into_iter().filter(|n| n.id != id).collect();
@@ -85,15 +85,7 @@ fn an_element_is_saved_from_its_menu_and_placed_from_the_panel() {
     let mut created = placed[0].clone();
     created.history.clear();
     created.active = None;
-    let rect = payload_rect(&h.state().session, &created, h.state().theme.tokens());
-    assert!(
-        (rect.center() - expected).length() < 0.01,
-        "resolved library card geometry must center in view: actual {:?}, expected {:?}, viewport {:?}, view {:?}",
-        rect.center(),
-        expected,
-        h.state().viewport,
-        h.state().view
-    );
+    super::free_spot::assert_placed(h.state(), &created, expected);
     h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
     assert_eq!(h.state().session.document(), &before, "placing is one undo step");
 

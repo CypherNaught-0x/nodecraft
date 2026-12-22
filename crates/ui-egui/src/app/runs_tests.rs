@@ -470,8 +470,465 @@ fn a_failed_run_is_shown_on_its_card_with_the_reason() {
     accept(&mut h);
     frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
     h.get_by_label("Run failed: input not supported");
-    assert!(h.state().notice.as_deref().is_some_and(|n| n.starts_with("A run failed")), "{:?}", h.state().notice);
+    let title = crate::card::title(node(h.state()), None);
+    assert!(h.state().notice.as_deref().is_some_and(|n| n.starts_with(&format!("“{title}” failed: "))), "{:?}", h.state().notice);
     assert!(node(h.state()).history.is_empty());
+    // The notice leads back to the card, wherever the canvas has gone meanwhile.
+    h.state_mut().view.pan = Vec2::splat(-9_000.0);
+    h.state_mut().view.zoom = 0.3;
+    h.run();
+    click(&mut h, "Show card");
+    h.run();
+    let app = h.state();
+    assert_eq!(app.selection.nodes(), &[N].into_iter().collect());
+    let at = app.view.rect_to_screen(app.viewport.min, *app.painted.get(&N).unwrap());
+    assert!((at.center() - app.viewport.center()).length() < 1.0, "{at:?}");
+    assert!(app.view.zoom >= crate::card::edit_min_zoom(app.theme.tokens()), "close enough to read");
+}
+
+/// A card that fails stops the ones after it: the queue runs them all again as one quote.
+#[test]
+fn retry_and_continue_quotes_the_failed_card_with_what_was_waiting_for_it() {
+    const LAYERS: NodeId = NodeId::from_bytes([97; 16]);
+    const FLIP: NodeId = NodeId::from_bytes([98; 16]);
+    const APART: NodeId = NodeId::from_bytes([99; 16]);
+    let mut refusing = MockModel::new(MockOutput::Image);
+    refusing.fail = Some(MockFailure::Submit(nodecraft_providers::ErrorKind::Auth));
+    let mock = image(refusing);
+    let mut h = scene(making(mock.clone()));
+    let session = &mut h.state_mut().session;
+    // An image run can make several, which the Layer Editor takes.
+    let (layers, port) = (nodecraft_nodes::layers::ID, nodecraft_nodes::layers::INPUT);
+    for (id, kind, from, y) in
+        [(LAYERS, layers, Some((N, port)), 120.0), (FLIP, "image.flip", Some((LAYERS, "image")), 500.0), (APART, "image.flip", None, 900.0)]
+    {
+        session.dispatch("node.create", &json!({"canvas": C, "id": id, "kind": kind, "pos": {"x": 600.0, "y": y}})).unwrap();
+        if let Some((from, input)) = from {
+            let port = session.document().canvases()[&C].nodes()[&from].outputs[0].name.clone();
+            let mut bytes = *id.as_bytes();
+            bytes[0] ^= 1;
+            let edge = json!({"id": EdgeId::from_bytes(bytes), "from": {"node": from, "port": port}, "to": {"node": id, "port": input}, "order": 0});
+            session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+        }
+    }
+    h.run();
+    h.state_mut().request_runs(vec![N, LAYERS, FLIP], super::generate::RunKind::Generate).unwrap();
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, FLIP).is_some()));
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.contains("” failed: ") && !notice.contains("skipped")), "{:?}", h.state().notice);
+    open_queue(&mut h);
+    click(&mut h, super::generate::CONTINUE);
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    assert_eq!(h.state().run_confirm.as_ref().unwrap().nodes(), [N, LAYERS, FLIP], "exactly the cards that failed or waited");
+    assert_eq!(mock.requests().len(), 1, "nothing is sent until the price is accepted");
+}
+
+#[test]
+fn the_queue_cancels_every_job_and_says_what_may_still_be_billed() {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    let mock = image(slow);
+    let mut h = scene(making(mock.clone()));
+    press(&mut h, Role::Button, "More variations");
+    press(&mut h, Role::Button, "More variations");
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().filter(|view| view.sent).count() == 3));
+    open_queue(&mut h);
+    h.get_by_label("3 are already running and may still be billed");
+    shoot(&mut h, "queue-cancel-all.png");
+    click(&mut h, "Cancel all 3 jobs");
+    frames_until(&mut h, idle);
+    assert_eq!(mock.cancelled().len(), 3, "each was asked to stop at the provider");
+    assert_eq!(h.query_all_by_label("Cancelled after it was sent (cost unresolved)").count(), 3);
+}
+
+/// A job already asked to stop may still be billed: leaving it out of the count read as if nothing
+/// could be.
+#[test]
+fn the_queue_still_counts_a_sent_job_that_is_already_stopping() {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    slow.fail = Some(MockFailure::Cancel(nodecraft_providers::ErrorKind::UnsupportedInput));
+    let mut h = scene(making(image(slow)));
+    press(&mut h, Role::Button, "More variations");
+    press(&mut h, Role::Button, "More variations");
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().filter(|view| view.sent).count() == 3));
+    let first = h.state().runs.as_ref().unwrap().jobs()[0].key;
+    h.state_mut().runs.as_mut().unwrap().cancel(first).unwrap();
+    open_queue(&mut h);
+    h.get_by_label("Cancel all 2 jobs");
+    h.get_by_label("2 are already running and may still be billed. 1 more is already stopping and may still be billed");
+    shoot(&mut h, "queue-one-stopping.png");
+
+    // The others not sent yet: what is said is about them, and the one stopping is still named.
+    let mut jobs = h.state().runs.as_ref().unwrap().jobs().to_vec();
+    for view in jobs.iter_mut().filter(|view| view.key != first) {
+        view.state = nodecraft_engine::run_jobs::JobState::Queued;
+        view.sent = false;
+    }
+    let (text, billed) = super::queue_panel::may_be_billed(&jobs);
+    assert_eq!(text, "None of these has been sent yet. 1 more is already stopping and may still be billed");
+    assert!(billed);
+    // One that ended was charged or not; only its row says so.
+    for view in jobs.iter_mut().filter(|view| view.key == first) {
+        view.state = nodecraft_engine::run_jobs::JobState::Done;
+    }
+    assert_eq!(super::queue_panel::may_be_billed(&jobs), ("None of these has been sent yet".to_owned(), false));
+    // Nothing left to ask: "none" would read as if nothing could be billed.
+    jobs.retain(|view| view.key == first);
+    jobs.iter_mut().for_each(|view| view.state = nodecraft_engine::run_jobs::JobState::Queued);
+    assert_eq!(super::queue_panel::may_be_billed(&jobs), ("1 is already stopping and may still be billed".to_owned(), true));
+}
+
+/// A provider that refuses every cancel and keeps its jobs running until it is let go.
+#[derive(Clone)]
+struct Stubborn {
+    mock: MockProvider,
+    go: Arc<std::sync::atomic::AtomicBool>,
+    /// Refuses whatever is sent from now on.
+    fails: Arc<std::sync::atomic::AtomicBool>,
+    asked: Arc<AtomicUsize>,
+}
+impl nodecraft_providers::Provider for Stubborn {
+    fn id(&self) -> &str {
+        "mock"
+    }
+    fn submit<'a>(
+        &'a self,
+        job: &'a nodecraft_providers::ProviderJob,
+    ) -> nodecraft_providers::BoxFuture<'a, Result<nodecraft_providers::Submission, nodecraft_providers::ProviderError>> {
+        if self.fails.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(nodecraft_providers::ProviderError::new(nodecraft_providers::ErrorKind::UnsupportedInput, "not this one")) });
+        }
+        self.mock.submit(job)
+    }
+    fn poll<'a>(
+        &'a self,
+        handle: &'a nodecraft_providers::JobHandle,
+    ) -> nodecraft_providers::BoxFuture<'a, Result<nodecraft_providers::JobProgress, nodecraft_providers::ProviderError>> {
+        if self.go.load(Ordering::SeqCst) {
+            return self.mock.poll(handle);
+        }
+        Box::pin(async { Ok(nodecraft_providers::JobProgress::Running { fraction: None, message: None, partial: None }) })
+    }
+    fn cancel<'a>(&'a self, _: &'a nodecraft_providers::JobHandle) -> nodecraft_providers::BoxFuture<'a, Result<(), nodecraft_providers::ProviderError>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(nodecraft_providers::ProviderError::new(nodecraft_providers::ErrorKind::UnsupportedInput, "it can't be stopped")) })
+    }
+    fn poll_interval_ms(&self, _: &nodecraft_providers::JobProgress) -> u64 {
+        2
+    }
+}
+
+/// The paid card that takes N's image.
+const EDITED: NodeId = NodeId::from_bytes([96; 16]);
+
+/// N running at the provider `make` builds, with the paid card EDITED waiting for its image.
+fn chain_running(make: Make) -> Harness<'static, NodeCraftApp> {
+    let catalog = format!(
+        "{MOCK_IMAGE}{}",
+        r#"
+[[model]]
+id = "mock-edit"
+provider = "mock"
+provider_model = "mock-image"
+label = "Mock edit"
+description = "Public deterministic test fixture"
+quality = 1
+latency_s = 0
+pricing = { type = "per_call", price = "0.04 USD" }
+[[model.modes]]
+id = "image-to-image"
+output = "image"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }, { role = "image", modality = "image", min = 1, max = 1 }]
+"#
+    );
+    let mut h = scene_in(&catalog, "mock-square", make, |project, kinds| {
+        let values = [("model".into(), Value::Text("mock-edit".into())), ("prompt".into(), Value::Text("Make it blue".into()))].into();
+        let mut node = kinds.get(nodecraft_nodes::generation::KIND).unwrap().instantiate_instance(EDITED, Default::default(), &values).unwrap();
+        node.pos = nodecraft_graph::Position { x: 620.0, y: 120.0 };
+        let image = |port: &&nodecraft_graph::Port| port.port_type.modality == nodecraft_types::Modality::Image;
+        let to = node.inputs.iter().find(image).unwrap().name.clone();
+        let from = project.canvases()[&C].nodes()[&N].outputs[0].name.clone();
+        Change::AddNode { canvas: C, node }.apply(project).unwrap();
+        let edge = nodecraft_graph::Edge {
+            id: EdgeId::from_bytes([95; 16]),
+            from: nodecraft_graph::Endpoint { node: N, port: from },
+            to: nodecraft_graph::Endpoint { node: EDITED, port: to },
+            order: 0,
+        };
+        Change::Connect { canvas: C, edge }.apply(project).unwrap();
+    });
+    h.state_mut().request_runs(vec![N, EDITED], super::generate::RunKind::Generate).unwrap();
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    // The second card's price is certain only once it has the first one's image.
+    h.get_by_role_and_label(Role::CheckBox, "Accept the unknown part of the price").click();
+    h.run();
+    accept(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|view| view.sent)));
+    h
+}
+
+fn stubborn() -> Stubborn {
+    let mut model = MockModel::new(MockOutput::Image);
+    // Not done as soon as it is sent.
+    model.polls = 1;
+    Stubborn { mock: image(model), go: Arc::default(), fails: Arc::default(), asked: Arc::default() }
+}
+
+/// Only one job is live, but a paid card waits behind it: Cancel all is there, also once the job's
+/// own cancel was refused, and keeps the waiting card from being sent.
+#[test]
+fn cancel_all_is_offered_while_a_paid_card_waits_behind_one_job() {
+    let provider = stubborn();
+    let made = provider.clone();
+    let mut h = chain_running(Box::new(move |_, _| Ok(Arc::new(made.clone()))));
+    open_queue(&mut h);
+    shoot(&mut h, "queue-one-live-one-waiting.png");
+    h.get_by_label("1 is already running and may still be billed. 1 waiting card won't be sent");
+    click(&mut h, "Cancel all");
+    frames_until(&mut h, |app| {
+        provider.asked.load(Ordering::SeqCst) == 1 && app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|view| view.cancel_refused))
+    });
+    assert!(h.query_by_label("Cancel all").is_none(), "nothing is left to stop");
+    provider.go.store(true, Ordering::SeqCst);
+    frames_until(&mut h, idle);
+    assert_eq!(provider.mock.requests().len(), 1, "the waiting card was never sent");
+    assert_eq!(node(h.state()).history.len(), 1, "the result that couldn't be stopped is kept");
+    // The queue and the card say what became of the other one, and nothing calls it a failure.
+    h.get_by_label("Stopped before it was sent");
+    h.get_by_label("Not charged");
+    assert!(h.query_by_label_contains("ailed").is_none() && h.query_by_label("Local").is_none());
+    h.get_by_label("Stopped");
+    // Running it again works, and the card stops saying so.
+    h.state_mut().queue_open = false;
+    h.state_mut().request_runs(vec![EDITED], super::generate::RunKind::Generate).unwrap();
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| idle(app) && !app.session.document().canvases()[&C].nodes()[&EDITED].history.is_empty());
+    h.run();
+    assert_eq!(provider.mock.requests().len(), 2);
+    assert!(h.query_by_label("Stopped").is_none());
+}
+
+/// Stopping the first card stops the one behind it; the queue offers both again as one run.
+#[test]
+fn a_stopped_card_can_be_continued_with_what_waited_for_it() {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    let mock = image(slow);
+    let mut h = chain_running(making(mock.clone()));
+    press(&mut h, Role::Button, super::queue_panel::STOP);
+    frames_until(&mut h, idle);
+    assert_eq!((mock.requests().len(), mock.cancelled().len()), (1, 1));
+    assert_eq!(h.query_all_by_label("Stopped").count(), 2, "both cards say so");
+    assert!(h.state().notice.is_none(), "a stop is no failure: {:?}", h.state().notice);
+    open_queue(&mut h);
+    shoot(&mut h, "queue-stopped-cards.png");
+    // The longest row, in the smallest window: the panel stays in it and its rows scroll sideways.
+    h.set_size(Vec2::new(640.0, 400.0));
+    h.run();
+    h.run();
+    super::panel_check::check_open_panels(&h, "the queue with a stopped card at 640x400");
+    shoot(&mut h, "queue-stopped-cards-640x400.png");
+    let row = h.get_by_label("Stopped before it was sent").rect().center();
+    h.hover_at(row);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(-600.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run();
+    let last = h.get_by_role_and_label(Role::Button, super::generate::CONTINUE).rect();
+    assert!(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 400.0)).contains_rect(last), "the last button can be reached: {last:?}");
+    // The scroll bar floats under the rows, not over the last one's button.
+    let retry = h.get_all_by_role_and_label(Role::Button, "Retry").map(|button| button.rect().bottom()).fold(0.0, f32::max);
+    let clear = h.get_by_role_and_label(Role::Button, "Clear finished").rect().top();
+    assert!(clear - retry >= h.ctx.global_style().spacing.scroll.bar_width, "no room for the scroll bar: {retry} {clear}");
+    shoot(&mut h, "queue-stopped-cards-640x400-scrolled.png");
+    click(&mut h, super::generate::CONTINUE);
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    assert_eq!(h.state().run_confirm.as_ref().unwrap().nodes(), [N, EDITED]);
+}
+
+/// A result its provider cut short is paid for and held. Going on with the cards behind it must not
+/// quietly pay for it again: not while it waits for a decision, nor once it was kept.
+#[test]
+fn a_held_result_is_not_paid_for_again_to_continue() {
+    let short = || MockModel { cut_short: Some("the mock stopped before the end"), ..MockModel::new(MockOutput::Image) };
+    let failed = |app: &NodeCraftApp| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, EDITED).is_some() && runs.held().len() == 1);
+    let decide = |h: &mut Harness<'static, NodeCraftApp>, command: &str| {
+        let id = h.state().runs.as_ref().unwrap().held()[0].id;
+        h.state_mut().session.dispatch(command, &json!({"id": id})).unwrap();
+        frames_until(h, |app| app.runs.as_ref().is_some_and(|runs| runs.held().is_empty()));
+        h.run();
+    };
+    for (command, offered) in [("run.held_retry", false), ("run.held_discard", true)] {
+        let mock = image(short());
+        let mut h = chain_running(making(mock.clone()));
+        frames_until(&mut h, failed);
+        open_queue(&mut h);
+        h.get_by_label("1 paid result isn't on its card");
+        assert!(h.query_by_label(super::generate::CONTINUE).is_none(), "it waits for a decision");
+        shoot(&mut h, "queue-held-cut-short.png");
+        decide(&mut h, command);
+        assert_eq!(node(h.state()).history.len(), usize::from(!offered), "{command}");
+        assert_eq!(h.query_by_label(super::generate::CONTINUE).is_some(), offered, "{command}");
+        assert_eq!(mock.requests().len(), 1, "nothing was sent again");
+    }
+}
+
+/// Two paid cards failed and a third waits for both. One was refused, the other was taken and may
+/// have been charged: that one is only sent again from its own row.
+#[test]
+fn continuing_never_sends_another_card_that_may_have_been_charged() {
+    const OTHER: NodeId = NodeId::from_bytes([97; 16]);
+    const LAYERS: NodeId = NodeId::from_bytes([98; 16]);
+    let model = |fail| MockModel { polls: 1, fail: Some(fail), ..MockModel::new(MockOutput::Image) };
+    let mock = MockProvider::new(
+        "mock",
+        [
+            ("mock-image".to_owned(), model(MockFailure::Job(nodecraft_providers::ErrorKind::JobFailed))),
+            ("mock-other".to_owned(), model(MockFailure::Submit(nodecraft_providers::ErrorKind::Auth))),
+        ],
+    );
+    let first = MOCK_IMAGE.trim_start().split("\n[[model]]").next().unwrap();
+    let catalog = format!("{MOCK_IMAGE}\n{}", first.replace("mock-image", "mock-other").replace("mock-square", "mock-other"));
+    let mut h = scene_in(&catalog, "mock-square", making(mock.clone()), |project, kinds| {
+        let values = [("model".into(), Value::Text("mock-other".into())), ("prompt".into(), Value::Text("An owl".into()))].into();
+        let mut other = kinds.get(nodecraft_nodes::generation::KIND).unwrap().instantiate_instance(OTHER, Default::default(), &values).unwrap();
+        other.pos = nodecraft_graph::Position { x: 120.0, y: 900.0 };
+        Change::AddNode { canvas: C, node: other }.apply(project).unwrap();
+        let mut layers = kinds.get(nodecraft_nodes::layers::ID).unwrap().instantiate_instance(LAYERS, Default::default(), &Default::default()).unwrap();
+        layers.pos = nodecraft_graph::Position { x: 620.0, y: 120.0 };
+        Change::AddNode { canvas: C, node: layers }.apply(project).unwrap();
+        for (order, from) in [N, OTHER].into_iter().enumerate() {
+            let port = project.canvases()[&C].nodes()[&from].outputs[0].name.clone();
+            let edge = nodecraft_graph::Edge {
+                id: EdgeId::from_bytes([80 + order as u8; 16]),
+                from: nodecraft_graph::Endpoint { node: from, port },
+                to: nodecraft_graph::Endpoint { node: LAYERS, port: nodecraft_nodes::layers::INPUT.into() },
+                order: order as u32,
+            };
+            Change::Connect { canvas: C, edge }.apply(project).unwrap();
+        }
+    });
+    h.state_mut().request_runs(vec![N, OTHER, LAYERS], super::generate::RunKind::Generate).unwrap();
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    let failed = |app: &NodeCraftApp, node| app.runs.as_ref().is_some_and(|runs| runs.failure(C, node).is_some());
+    frames_until(&mut h, |app| idle(app) && [N, OTHER, LAYERS].into_iter().all(|node| failed(app, node)));
+    let runs = h.state().runs.as_ref().unwrap();
+    assert!(runs.card(C, N).maybe_charged && !runs.card(C, OTHER).maybe_charged);
+    open_queue(&mut h);
+    assert_eq!(h.query_all_by_label(super::generate::CONTINUE).count(), 1, "from the charged card's own row only");
+    click(&mut h, super::generate::CONTINUE);
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    assert_eq!(h.state().run_confirm.as_ref().unwrap().nodes(), [N, OTHER, LAYERS]);
+    assert_eq!(mock.requests().len(), 2, "nothing is sent until the price is accepted");
+}
+
+/// Three jobs, one already stopping, in the smallest window the desktop app has: the panel and all
+/// it says fit, whatever has to wrap or scroll.
+#[test]
+fn the_queue_fits_the_smallest_window() {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    slow.fail = Some(MockFailure::Cancel(nodecraft_providers::ErrorKind::UnsupportedInput));
+    let mut h = scene(making(image(slow)));
+    press(&mut h, Role::Button, "More variations");
+    press(&mut h, Role::Button, "More variations");
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().filter(|view| view.sent).count() == 3));
+    let first = h.state().runs.as_ref().unwrap().jobs()[0].key;
+    h.state_mut().runs.as_mut().unwrap().cancel(first).unwrap();
+    let screen = Vec2::new(640.0, 400.0);
+    h.set_size(screen);
+    h.state_mut().queue_open = true;
+    for _ in 0..4 {
+        h.step();
+    }
+    super::panel_check::check_open_panels(&h, "the queue at 640x400");
+    let window = Rect::from_min_size(Pos2::ZERO, screen);
+    let billed = h.get_by_label("2 are already running and may still be billed. 1 more is already stopping and may still be billed").rect();
+    let cancel = h.get_by_label("Cancel all 2 jobs").rect();
+    let close = h.get_by_label("Close window").rect();
+    for (what, rect) in [("the billing line", billed), ("Cancel all", cancel), ("the close button", close)] {
+        assert!(window.contains_rect(rect), "{what} leaves the window: {rect:?}");
+    }
+    shoot(&mut h, "queue-640x400.png");
+}
+
+/// Saves what is drawn, for a person to look at, when `NODECRAFT_RUNS_TEST_SHOTS` names a folder.
+fn shoot(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
+    if let Some(dir) = std::env::var_os("NODECRAFT_RUNS_TEST_SHOTS").map(std::path::PathBuf::from) {
+        h.render().unwrap().save(dir.join(name)).unwrap();
+    }
+}
+
+/// Zoomed out, the reason a card failed ends before the badge in its other corner, whichever form
+/// the badge takes.
+#[test]
+fn a_failure_ends_before_the_badge_beside_it() {
+    let provider = stubborn();
+    provider.go.store(true, Ordering::SeqCst);
+    let made = provider.clone();
+    let mut h = scene(Box::new(move |_, _| Ok(Arc::new(made.clone()))));
+    generated(&mut h);
+    h.state_mut().session.dispatch("node.param_set", &json!({"canvas": C, "id": N, "name": "prompt", "value": Value::Text("A blue square".into())})).unwrap();
+    provider.fails.store(true, Ordering::SeqCst);
+    h.state_mut().request_runs(vec![N], super::generate::RunKind::Generate).unwrap();
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
+    for forms in [["Stale ↻", "↻"], ["Can't check", "?"]] {
+        for zoom in [0.3, 0.35, 0.4, 0.45, 0.5, 0.54] {
+            h.state_mut().view.zoom = zoom;
+            h.run();
+            if forms[0] == "Can't check" {
+                let badges = h.state_mut().stale_badges.as_mut().unwrap();
+                badges.nodes.clear();
+                badges.unchecked = Some((N, "It can't be checked".into()));
+                h.run();
+            }
+            let texts = super::overview_tests::texts(&h);
+            let badge =
+                texts.iter().find(|(text, _)| forms.contains(&text.as_str())).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("no badge at {zoom}: {texts:?}"));
+            // The status is the other text on the badge's line.
+            let status = texts.iter().find(|(text, rect)| text.starts_with('R') && rect.y_range().intersects(badge.y_range())).map(|(_, rect)| *rect);
+            let status = status.unwrap_or_else(|| panic!("no status at {zoom}: {texts:?}"));
+            assert!(status.right() <= badge.left(), "the reason runs under {forms:?} at {zoom}: {status:?} {badge:?}");
+        }
+    }
+    shoot(&mut h, "failed-and-stale-zoomed-out.png");
+}
+
+#[test]
+fn a_running_card_has_a_button_that_stops_it() {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    let mock = image(slow);
+    let mut h = scene(making(mock.clone()));
+    assert!(h.query_by_label(super::queue_panel::STOP).is_none(), "nothing runs yet");
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.card_status(C, N).is_some_and(|s| s.starts_with("Generating "))));
+    press(&mut h, Role::Button, super::queue_panel::STOP);
+    frames_until(&mut h, idle);
+    assert_eq!(mock.cancelled().len(), 1);
+    assert!(h.query_by_label(super::queue_panel::STOP).is_none());
+    h.get_by_label("Stopped");
+    assert!(h.query_by_label_contains("failed").is_none());
 }
 
 #[test]
@@ -511,6 +968,29 @@ fn a_provider_without_its_key_says_what_to_do_and_asks_again_next_time() {
     press(&mut h, Role::Button, "Generate");
     frames_until(&mut h, |app| app.notice.as_deref() != Some(super::runs::SETTING_UP));
     assert_eq!(*asked.lock().unwrap(), 2);
+    // The notice opens the panel on the account that needs the key.
+    click(&mut h, "Open API keys");
+    assert!(h.state().keys.open);
+    assert_eq!(h.state().keys.typed_account(), "mock");
+}
+
+#[test]
+fn a_comfyui_card_without_a_server_leads_to_where_servers_are_set_up() {
+    let mut h = scene(Box::new(|_, _| Err(Readiness::NotSetUp("add a server".into()))));
+    // As the ComfyUI adapter's own readiness: only it leads to the ComfyUI panel.
+    h.state_mut().providers_not_ready(&[("comfyui".into(), Readiness::NotSetUp("add a server".into()))]);
+    h.run();
+    // By the name people know, not the adapter's id.
+    assert_eq!(h.state().notice.as_deref(), Some("ComfyUI isn't set up: add a server"));
+    click(&mut h, "Open ComfyUI");
+    assert!(h.state().comfy_server.open);
+    h.state_mut().providers_not_ready(&[("mock".into(), Readiness::Failed("the keychain is locked".into()))]);
+    h.run();
+    assert!(h.query_by_label("Open API keys").is_none() && h.query_by_label("Open ComfyUI").is_none(), "nowhere useful to go");
+    // Once for a key two adapters share.
+    let key = || Readiness::NeedsKey { account: "openai".into() };
+    h.state_mut().providers_not_ready(&[("openai".into(), key()), ("openai-images".into(), key())]);
+    assert_eq!(h.state().notice.as_deref(), Some("OpenAI needs an API key: add one for “openai” in API keys."));
 }
 
 /// A maker that answers once per message on the returned gate, counting what it built.
@@ -1111,6 +1591,7 @@ fn the_queue_lists_a_running_job_and_cancelling_it_leaves_its_cost_unresolved() 
     h.get_by_label("Queue (1)");
     open_queue(&mut h);
     h.get_by_label("mock · mock-image");
+    assert!(h.query_by_label("Cancel all").is_none(), "one job with nothing behind it: its own row stops it");
     h.get_by_label("0.04 USD est.");
     press(&mut h, Role::Button, "Cancel");
     frames_until(&mut h, idle);
@@ -1219,6 +1700,42 @@ fn a_failed_card_shows_its_details_in_the_queue() {
     assert!(h.query_by_label(said).is_none());
     let in_queue = h.query_all_by_role_and_label(Role::Link, "Show details").count();
     assert_eq!(in_queue, 2, "one on the card, one in the queue");
+}
+
+/// The link follows the rules of the status it belongs to: readable, clear of the badge in the
+/// card's other corner, and gone where the card's other controls are.
+#[test]
+fn a_failed_cards_link_stays_readable_and_clear_of_the_badge() {
+    let mut h = failed_render();
+    let badges = |h: &mut Harness<'static, NodeCraftApp>| {
+        let badges = h.state_mut().stale_badges.as_mut().unwrap();
+        badges.nodes.clear();
+        badges.unchecked = Some((N, "It can't be checked".into()));
+        h.run();
+    };
+    for zoom in [1.0, 0.8, 0.7, 0.6, super::card::BODY_MIN_ZOOM] {
+        h.state_mut().view.zoom = zoom;
+        h.run();
+        badges(&mut h);
+        let texts = super::overview_tests::texts(&h);
+        let find = |what: &str, is: &dyn Fn(&str) -> bool| {
+            texts.iter().find(|(text, _)| is(text)).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("no {what} at {zoom}: {texts:?}"))
+        };
+        let status = find("status", &|text| text.starts_with("Run f"));
+        let link = find("link", &|text| text == super::queue_panel::SHOW_DETAILS);
+        let badge = find("badge", &|text| text == "Can't check" || text == "?");
+        assert!(!link.intersects(badge), "the link runs under the badge at {zoom}: {link:?} {badge:?}");
+        assert!(!link.intersects(status), "the link runs over the status at {zoom}: {link:?} {status:?}");
+        // 59 points wide at 100%, in 11-point letters; card text is never under 9.
+        assert!(link.width() >= 59.0 * 9.0 / 11.0 - 1.0, "the link is too small to read at {zoom}: {link:?}");
+        shoot(&mut h, &format!("failed-link-{}.png", (zoom * 100.0).round()));
+    }
+    for zoom in [0.54, 0.4, 0.3] {
+        h.state_mut().view.zoom = zoom;
+        h.run();
+        assert!(h.query_by_role_and_label(Role::Link, "Show details").is_none(), "nothing to hit at {zoom}");
+    }
+    shoot(&mut h, "failed-link-zoomed-out.png");
 }
 
 #[test]

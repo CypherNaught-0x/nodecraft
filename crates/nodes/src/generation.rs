@@ -231,6 +231,9 @@ impl GenerationKind {
     fn unavailable(&self) -> Error {
         said(ErrorKind::Unsupported, self.output, "selected {noun} model is unavailable; choose a supported catalog model")
     }
+    fn unchosen(&self) -> Error {
+        said(ErrorKind::InvalidInput, self.output, "no {noun} model is chosen; choose one on the card")
+    }
     fn making(output: Modality, models: Vec<GenerationModel>, snapshot: [u8; 32]) -> Result<Self, Error> {
         let id = kind_for(output).ok_or_else(|| Error::new(ErrorKind::Unsupported, "generation of this modality is not supported"))?;
         if models.len() > 4096 {
@@ -416,8 +419,11 @@ impl GenerationKind {
         self.definitions.get(id).map(|d| &d.contract)
     }
     fn definition(&self, node: &Node) -> Result<&Definition, Error> {
-        let Some(Value::Text(id)) = node.params.get(MODEL) else {
-            return Err(self.unavailable());
+        let id = match node.params.get(MODEL) {
+            Some(Value::Text(id)) => id,
+            // Nobody chose one yet, unlike a saved choice the catalog no longer has.
+            None => return Err(self.unchosen()),
+            Some(_) => return Err(self.unavailable()),
         };
         self.definitions.get(id).ok_or_else(|| self.unavailable())
     }

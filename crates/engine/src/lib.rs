@@ -96,6 +96,7 @@ pub mod plugin_text;
 pub mod plugin_try;
 pub mod private_cmds;
 pub mod project_storage;
+pub mod provider_names;
 pub mod provider_quotes;
 pub mod recipe;
 pub mod resolve_cmds;
@@ -143,6 +144,7 @@ pub mod timeline_fonts;
 pub mod turn_into_cmds;
 pub mod ui_scale_cmds;
 pub mod update_check;
+pub mod update_checks;
 pub mod update_install;
 pub mod url_import;
 
@@ -150,6 +152,7 @@ pub use session::{DocChanged, PreparedImports, PreparedStorage, Session};
 
 pub mod provider_routing;
 pub mod provider_setup;
+pub mod shell_view_cmds;
 pub mod variation_cmds;
 
 /// Shipped versioned starter projects and commands (#952).

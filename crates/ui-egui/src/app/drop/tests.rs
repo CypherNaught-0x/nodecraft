@@ -427,6 +427,10 @@ fn a_dropped_picture_offers_to_rebuild_its_cards() {
     assert_eq!((card.params.get("prompt"), card.params.get("quality")), (Some(&text("A red fox in the snow")), Some(&text("high"))));
     assert!(card.pos.x > picture.pos.x && (card.pos.y - picture.pos.y).abs() < 2000.0, "beside its picture");
     assert!(h.state().selection.contains(card.id));
+    let app = h.state();
+    let t = app.theme.tokens();
+    let shown = app.view.rect_to_screen(app.viewport.min, crate::app::payload_rect(&app.session, &card, t));
+    assert!(app.usable_canvas(t).contains_rect(shown), "clear of the bars: {shown:?} in {:?}", app.usable_canvas(t));
     let told = h.state().notice.clone().unwrap_or_default();
     assert!(told.starts_with("Added the card. Run it when you\u{2019}re ready.\nThe setting") && told.contains("gone"), "{told}");
     evidence(&mut h, "10-rebuilt");

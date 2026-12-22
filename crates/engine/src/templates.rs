@@ -41,6 +41,17 @@ pub fn entries() -> Result<Vec<Entry>, Error> {
     }
     Ok(entries)
 }
+/// The title a person reads for a published template title. Version 1 of the 3D capture templates
+/// was published under its node kind's id, and a published version never changes, so those three are
+/// named here; every other title is shown as published.
+pub fn shown_title(title: &str) -> &str {
+    match title {
+        nodecraft_nodes::mesh::PHOTO => "Photograph a 3D model",
+        nodecraft_nodes::mesh::VIEWS => "Lay out views of a 3D model",
+        nodecraft_nodes::mesh::TURNTABLE => "Film a 3D model turning",
+        title => title,
+    }
+}
 fn invalid() -> Error {
     Error::new(ErrorKind::InvalidInput, "The template index or graph is damaged or unsupported")
 }
@@ -62,7 +73,11 @@ fn list(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     if !value.is_null() && !value.as_object().is_some_and(serde_json::Map::is_empty) {
         return Err(Error::new(ErrorKind::InvalidInput, "template.list takes no parameters"));
     }
-    Ok(Effect::None { result: serde_json::to_value(catalog::listing(c.resources)?).map_err(|_| invalid())? })
+    let mut listing = catalog::listing(c.resources)?;
+    for entry in &mut listing.templates {
+        entry.title = shown_title(&entry.title).to_owned();
+    }
+    Ok(Effect::None { result: serde_json::to_value(listing).map_err(|_| invalid())? })
 }
 /// An admitted immutable selection carried into the existing atomic import boundary.
 pub struct PreparedTemplate {

@@ -67,23 +67,38 @@ pub(crate) fn kind_for(event: &nodecraft_engine::run_host::RunNotice) -> Option<
     use nodecraft_engine::run_host::RunNotice;
     match event {
         RunNotice::Failed { .. } | RunNotice::Unaccounted { .. } | RunNotice::Refused { .. } | RunNotice::Unsaved { .. } => Some(NoticeKind::Error),
-        RunNotice::Partial { .. } => Some(NoticeKind::Warning),
-        RunNotice::CutShort { .. } => Some(NoticeKind::Warning),
+        RunNotice::Partial { .. } | RunNotice::CutShort { .. } => Some(NoticeKind::Warning),
         RunNotice::Placed { .. } => Some(NoticeKind::Success),
         RunNotice::Started { .. }
         | RunNotice::Recorded { .. }
         | RunNotice::Cancelled { .. }
+        | RunNotice::Stopped { .. }
         | RunNotice::Finished { .. }
         | RunNotice::Estimated { .. }
         | RunNotice::NotEstimated { .. } => None,
     }
 }
 
-/// A button on a notice that runs a command by its id, as the palette would.
+/// What a notice's button does, carried out in `notice_actions`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// Runs a command by its id, as the palette would.
+    Command(&'static str),
+    /// Shows this card.
+    Card(nodecraft_types::CanvasId, nodecraft_types::NodeId),
+    /// Shows this custom shader card with its editor open.
+    Shader(nodecraft_types::CanvasId, nodecraft_types::NodeId),
+    /// Opens API keys to add a key for this account.
+    Keys(String),
+    /// Opens where ComfyUI servers are set up.
+    Comfy,
+}
+
+/// A button on a notice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NoticeAction {
     pub label: &'static str,
-    pub command: &'static str,
+    pub target: Target,
 }
 
 #[derive(Clone, Debug)]
@@ -110,7 +125,7 @@ impl Notice {
 #[derive(Default)]
 pub(crate) struct Shown {
     pub dismissed: Vec<u64>,
-    pub action: Option<(u64, &'static str)>,
+    pub action: Option<(u64, Target)>,
 }
 
 #[derive(Default)]
@@ -146,7 +161,11 @@ impl Notices {
     }
     /// Queue `text` with a button that runs `command`.
     pub(crate) fn with_action(&mut self, kind: NoticeKind, text: impl Into<String>, label: &'static str, command: &'static str) -> Option<String> {
-        self.push(kind, text.into(), Some(NoticeAction { label, command }))
+        self.with_target(kind, text, label, Target::Command(command))
+    }
+    /// Queue `text` with a button that goes to `target`.
+    pub(crate) fn with_target(&mut self, kind: NoticeKind, text: impl Into<String>, label: &'static str, target: Target) -> Option<String> {
+        self.push(kind, text.into(), Some(NoticeAction { label, target }))
     }
 
     fn push(&mut self, kind: NoticeKind, text: String, action: Option<NoticeAction>) -> Option<String> {
@@ -310,7 +329,7 @@ impl Notices {
                             ui.set_max_width(text_width);
                             ui.vertical(|ui| {
                                 let label = ui.add(egui::Label::new(notice.text.as_str()).wrap());
-                                let action = notice.action.as_ref().map(|action| (action.command, ui.small_button(action.label)));
+                                let action = notice.action.as_ref().map(|action| (&action.target, ui.small_button(action.label)));
                                 (label, action)
                             })
                             .inner
@@ -339,10 +358,10 @@ impl Notices {
             if close.clicked() {
                 shown.dismissed.push(notice.id);
             }
-            if let Some((command, button)) = action
+            if let Some((target, button)) = action
                 && button.clicked()
             {
-                shown.action = Some((notice.id, command));
+                shown.action = Some((notice.id, target.clone()));
             }
         }
         self.focused = focused;

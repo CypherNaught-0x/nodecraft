@@ -169,7 +169,7 @@ impl Impact {
                 let mut said = Gather::default();
                 said.mark(&template.entry.blake3);
                 let cards = template.snapshot.project.canvases().values().map(|canvas| canvas.nodes().len()).fold(0, usize::saturating_add);
-                said.line(format!("Adds the template {} ({})", quoted(&template.entry.title), count(cards, "card")), false);
+                said.line(format!("Adds the template {} ({})", quoted(crate::templates::shown_title(&template.entry.title)), count(cards, "card")), false);
                 Self::Edit(said.done())
             }
             Effect::DocumentExtract { .. } => {

@@ -22,12 +22,13 @@ pub(in crate::app) struct Grants {
     hosts: BTreeMap<(CanvasId, NodeId), ExportHost>,
 }
 
-/// Why this build cannot write a card's files into a folder, if it cannot.
+/// Why this build can't write results into a folder the person chooses, if it can't. Every
+/// control that would is disabled with this, so none offers what a click then refuses.
 pub(crate) fn unavailable() -> Option<&'static str> {
     if cfg!(target_arch = "wasm32") {
-        Some("Exporting to a folder needs the desktop app.")
+        Some("Saving to a folder needs the desktop app; save results one at a time with Save as here.")
     } else if !cfg!(unix) {
-        Some("Exporting to a folder is available on macOS and Linux; save results one at a time with Save as here.")
+        Some("Saving to a folder works on macOS and Linux for now; save results one at a time with Save as here.")
     } else {
         None
     }

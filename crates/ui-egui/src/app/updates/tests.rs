@@ -144,8 +144,26 @@ fn the_banner_buttons_keep_their_choice_in_settings() {
     assert_eq!(banner(&h), None);
     assert!(h.state().notice.as_deref().is_some_and(|notice| notice.contains("won't check for updates at startup")));
     assert!(!h.state().store.as_ref().unwrap().get().updates.check);
+    // The way back is on the notice, and in the palette whenever it is off.
+    let offers = |h: &Harness<'static, NodeCraftApp>, id: &'static str| {
+        h.state().palette_entries().iter().any(|entry| entry.available() && entry.target == palette::Target::Command(id))
+    };
+    assert!(offers(&h, "app.update_checks_on") && !offers(&h, "app.update_checks_off"));
+    h.get_by_label("Undo").click();
+    h.run();
+    let ctx = h.ctx.clone();
+    h.state_mut().tick_updates(&ctx);
+    assert!(h.state().store.as_ref().unwrap().get().updates.check, "Undo turned it back on");
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice == "NodeCraft checks for updates at startup."));
+    assert!(offers(&h, "app.update_checks_off") && !offers(&h, "app.update_checks_on"));
+    // A change made in the settings themselves is followed, not undone.
+    h.state_mut().store.as_mut().unwrap().update(|settings| settings.updates.check = false);
+    h.state_mut().tick_updates(&ctx);
+    assert!(!h.state().store.as_ref().unwrap().get().updates.check);
+    assert!(offers(&h, "app.update_checks_on"));
 
     offered(&mut h);
+    assert!(h.query_by_label("Don't check at startup").is_none(), "off already: turning it off again only fails");
     h.get_by_label("Dismiss").click();
     h.run();
     assert_eq!(banner(&h), None);

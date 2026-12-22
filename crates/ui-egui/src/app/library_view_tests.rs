@@ -43,13 +43,13 @@ fn placed(h: &Harness<'static, NodeCraftApp>) -> Vec<Node> {
 }
 
 #[test]
-fn a_project_version_is_placed_in_the_middle_of_the_view_and_selected() {
+fn a_project_version_is_placed_in_free_space_in_the_view_and_selected() {
     let mut h = publishing(&MemoryLibrary::default());
     open_panel(&mut h);
     assert!(h.query_by_label("Echo · v1").is_some());
     assert!(h.query_by_label_contains("The library is empty").is_some());
     let before = h.state().session.document().clone();
-    let expected = h.state().view.to_world(h.state().viewport.min, h.state().navigation.usable(h.state().viewport, h.state().theme.tokens()).center());
+    let expected = h.state().view.to_world(h.state().viewport.min, h.state().usable_canvas(h.state().theme.tokens()).center());
     h.get_by_label("Place").click();
     h.run();
     let nodes = placed(&h);
@@ -60,15 +60,7 @@ fn a_project_version_is_placed_in_the_middle_of_the_view_and_selected() {
     let mut created = nodes[0].clone();
     created.history.clear();
     created.active = None;
-    let rect = payload_rect(&h.state().session, &created, h.state().theme.tokens());
-    assert!(
-        (rect.center() - expected).length() < 0.01,
-        "resolved library card geometry must center in view: actual {:?}, expected {:?}, viewport {:?}, view {:?}",
-        rect.center(),
-        expected,
-        h.state().viewport,
-        h.state().view
-    );
+    super::free_spot::assert_placed(h.state(), &created, expected);
     assert_eq!(nodecraft_nodes::technique::interface(&nodes[0]).unwrap().canvas, V1);
     let app = h.state_mut();
     app.session.dispatch("edit.undo", &json!({})).unwrap();

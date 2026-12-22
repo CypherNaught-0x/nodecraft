@@ -366,6 +366,7 @@ mod file_dialogs;
 mod floating_bounds;
 #[cfg(not(target_arch = "wasm32"))]
 mod folder_import;
+mod free_spot;
 mod generate;
 mod host;
 mod image_tools;
@@ -401,6 +402,7 @@ mod mesh_saved;
 mod metrics;
 mod models;
 mod navigation;
+mod notice_actions;
 mod notices;
 mod project_storage;
 mod recipe;
@@ -438,6 +440,7 @@ mod server_token;
 mod shader_editor;
 mod sharing;
 mod sheet_view;
+mod shortcuts;
 #[cfg(test)]
 mod small_windows1115_tests;
 mod split;
@@ -465,7 +468,7 @@ mod wire_body;
 mod wire_rules;
 #[cfg(test)]
 mod wiring951_tests;
-pub(crate) use export::card_unavailable as card_export_unavailable;
+pub(crate) use export::card_unavailable as folder_saving_unavailable;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web_files::pick_package;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -616,6 +619,11 @@ pub struct NodeCraftApp {
     mask_editor: Option<mask_editor::MaskEditor>,
     layer_editor: Option<layer_editor::LayerEditor>,
     shader_editor: Option<shader_editor::ShaderEditor>,
+    /// Shaders edited but not applied, while their editor is closed.
+    shader_drafts: shader_editor::ShaderDrafts,
+    /// The palette or the shortcuts list, when a command asked for it this frame.
+    asked_views: nodecraft_engine::shell_view_cmds::Opened,
+    shortcuts_open: bool,
     presenter: Option<deck_presenter::Presenter>,
     deck_editor: Option<deck_editor::DeckEditor>,
     deck_thumbnails: deck_thumbnails::Cache,
@@ -641,6 +649,8 @@ pub struct NodeCraftApp {
     cache_clock: u64,
     next_gesture: u64,
     centred: bool,
+    /// Where the "+ Add node" button was last drawn, while it is.
+    add_node_rect: Option<Rect>,
     /// Media cards draw their prompt overlays (#321). `H` hides them for a clean board. View
     /// state only: it is never a document edit, a changeset or a saved setting, so a hidden
     /// overlay leaves `session.revision()` and undo/redo exactly as they were.
@@ -1232,6 +1242,8 @@ impl NodeCraftApp {
             *slot = Some(request.clone());
             Ok(json!({"accepted":true}))
         })?;
+        let asked_views = nodecraft_engine::shell_view_cmds::Opened::default();
+        nodecraft_engine::shell_view_cmds::install(&mut session, asked_views.clone())?;
         let search_mailbox = Rc::new(RefCell::new(None));
         let mailbox = Rc::clone(&search_mailbox);
         session.register_host_service(nodecraft_engine::search_cmds::SERVICE, move |request| {
@@ -1363,6 +1375,9 @@ impl NodeCraftApp {
             mask_editor: None,
             layer_editor: None,
             shader_editor: None,
+            shader_drafts: Default::default(),
+            asked_views,
+            shortcuts_open: false,
             presenter: None,
             deck_editor: None,
             deck_thumbnails: Default::default(),
@@ -1381,6 +1396,7 @@ impl NodeCraftApp {
             cache_clock: 0,
             next_gesture: 0,
             centred: false,
+            add_node_rect: None,
             prompt_overlays: true,
             keys: crate::keys::KeysPanel::default(),
             plugin_panel: crate::plugins::PluginsPanel::default(),
@@ -1445,7 +1461,7 @@ impl NodeCraftApp {
     }
     pub fn home(&mut self) -> Pos2 {
         self.navigation.geometry.refresh(&mut self.session, self.canvas, self.theme);
-        self.navigation.geometry.rects.values().copied().reduce(|a, b| a.union(b)).map_or(Pos2::ZERO, |r| r.center())
+        self.navigation.geometry.rects.values().copied().reduce(|a, b| a.union(b)).map_or(Pos2::ZERO, |cards| self.home_clear_of_row(cards))
     }
     /// One frame of the canvas, timed for performance capture when it's running (#151).
     pub fn show(&mut self, ui: &mut egui::Ui) {
@@ -1739,6 +1755,7 @@ impl NodeCraftApp {
                 if let Some(id) = whole {
                     self.run_whole_command(id);
                 }
+                self.palette_key(ui);
             }
             // `H` hides prompt overlays on media cards (#321). It is a plan §2.1 canvas letter, so
             // it yields to exactly what the quick-add letters yield to — a focused text field, the
@@ -1950,6 +1967,7 @@ impl NodeCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         let mut comfy_server_request = None;
         let mut refresh = None;
+        let mut stop = None;
         self.refresh_stale_badges();
         self.refresh_mask_badges();
         let tag_menu_allowed = !self.text_focused
@@ -2018,8 +2036,10 @@ impl NodeCraftApp {
                     }
                     continue;
                 }
-                // Only cards on screen at a readable zoom ask for their image (#386).
-                let images = if self.view.zoom >= card::BODY_MIN_ZOOM {
+                // Only cards on screen ask for their image (#386): all of a gallery at a readable
+                // zoom, and below it the one small thumbnail the overview shows.
+                let overview = self.view.zoom < card::BODY_MIN_ZOOM;
+                let images = {
                     // A slider dragging shows its preview's images, from the preview's own store (#88).
                     let preview = self.live.preview(&self.session, self.canvas, node.id);
                     let (rows, count) = match (node.params.get("asset"), preview) {
@@ -2030,6 +2050,14 @@ impl NodeCraftApp {
                     };
                     // A tile's edge: the card's width shared by the widest row (#519).
                     let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1) as f32;
+                    let mut rows = rows;
+                    if overview {
+                        rows.truncate(1);
+                        if let Some(row) = rows.first_mut() {
+                            row.truncate(1);
+                        }
+                    }
+                    let columns = if overview { 1.0 } else { columns };
                     let edge = t.card_width / columns * self.view.zoom * ui.ctx().pixels_per_point();
                     let assets = preview.map_or(self.session.assets(), |(_, staged)| staged);
                     let previews = &mut self.previews;
@@ -2040,10 +2068,8 @@ impl NodeCraftApp {
                     // Each step of a drag makes new images: the last ones stay until these decode.
                     let rows = if preview.is_some() { self.live.steady(node.id, rows) } else { rows };
                     (rows, count)
-                } else {
-                    (Vec::new(), 0)
                 };
-                // Videos likewise; the player is view state, kept per card (#105).
+                // Videos at a readable zoom only; the player is view state, kept per card (#105).
                 let video =
                     (self.view.zoom >= card::BODY_MIN_ZOOM).then(|| crate::video::video_of(node)).flatten().filter(|_| images.0.is_empty()).map(|asset| {
                         let edge = t.card_width * self.view.zoom * ui.ctx().pixels_per_point();
@@ -2210,56 +2236,90 @@ impl NodeCraftApp {
                         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &name));
                         response.on_hover_text(name);
                     }
+                    // A card being refreshed keeps its stale result until the run records, but
+                    // offers no second refresh meanwhile.
+                    let running = self.runs.as_ref().is_some_and(|runs| runs.is_running(self.canvas, node.id));
+                    // A mask whose image drifted shows that instead of the stale badge: refreshing
+                    // it would paint the old strokes onto the new image.
+                    let drift = self.mask_badges.as_ref().and_then(|badges| badges.masks.get(&node.id).copied());
+                    let unchecked = self.stale_badges.as_ref().and_then(|badges| badges.unchecked.as_ref()).filter(|(id, _)| *id == node.id);
+                    let stale = !running && self.stale_badges.as_ref().is_some_and(|badges| badges.nodes.contains(&node.id));
                     if let Some(runs) = &self.runs
-                        && let Some((label, color, why)) = queue_panel::card_status(runs, self.canvas, node.id, t)
+                        && let Some(status) = queue_panel::card_status(runs, self.canvas, node.id, t)
                     {
+                        let queue_panel::CardStatus { text: label, color, why, failed, live } = status;
                         let mut pos = r.rect.left_bottom() + Vec2::new(0.0, t.control_gap);
-                        // A failure (the only status with a reason) leads with the error icon,
-                        // so colour isn't its only cue (#1110).
-                        let icon = why.is_some().then(|| Rect::from_min_size(pos, Vec2::splat(t.label_size)));
+                        // A failure leads with the error icon, so colour isn't its only cue (#1110).
+                        let size = card::overview::text_size(t.label_size, self.view.zoom, t);
+                        let icon = failed.then(|| Rect::from_min_size(pos, Vec2::splat(size)));
                         if let Some(icon) = icon {
                             crate::icons::Icon::Error.paint(ui.ctx(), &tag_painter, icon, color, t);
                             pos.x += icon.width() + t.control_gap;
                         }
-                        let text = tag_painter.text(pos, egui::Align2::LEFT_TOP, &label, egui::FontId::proportional(t.label_size), color);
+                        // Kept readable zoomed out, it no longer fits beside its neighbours: it
+                        // stays under its own card, clear of the badge in the other corner.
+                        let badge = match drift {
+                            Some(drift) => mask_badges::width(&tag_painter, drift, t) + t.control_gap,
+                            None if unchecked.is_some() || stale => {
+                                stale_badges::width(&tag_painter, &self.view, r.rect, unchecked.is_some(), t) + t.control_gap
+                            }
+                            None => 0.0,
+                        };
+                        let room = r.rect.right() - pos.x - badge;
+                        let room = if size > t.label_size { room } else { f32::INFINITY };
+                        let galley = card::overview::one_line(&tag_painter, &label, size, room, color);
+                        let text = Rect::from_min_size(pos, galley.size());
+                        tag_painter.galley(pos, galley, color);
                         let text = icon.map_or(text, |icon| text.union(icon));
                         let hover = ui.interact(self.view.rect_to_screen(viewport.min, text), ui.id().with(("run_status", node.id)), Sense::hover());
                         hover.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
                         if let Some(why) = why {
                             hover.on_hover_text(why);
-                            if runs.failed_job(self.canvas, node.id).is_some() {
-                                let at = text.right_top() + Vec2::new(t.control_gap * 2.0, 0.0);
-                                let link = tag_painter.text(
-                                    at,
-                                    egui::Align2::LEFT_TOP,
-                                    queue_panel::SHOW_DETAILS,
-                                    egui::FontId::proportional(t.label_size),
-                                    t.accent_text,
-                                );
-                                let link = ui.interact(self.view.rect_to_screen(viewport.min, link), ui.id().with(("run_details", node.id)), Sense::click());
+                            // Too small to read or hit below the zoom where a card's controls go.
+                            if self.view.zoom >= card::BODY_MIN_ZOOM && runs.failed_job(self.canvas, node.id).is_some() {
+                                let link = card::overview::one_line(&tag_painter, queue_panel::SHOW_DETAILS, size, f32::INFINITY, t.accent_text);
+                                // Beside the status, or under it where that would reach the badge
+                                // in the other corner or the next card.
+                                let beside = text.right_top() + Vec2::new(t.control_gap * 2.0, 0.0);
+                                let at = if beside.x + link.size().x <= r.rect.right() - badge {
+                                    beside
+                                } else {
+                                    text.left_bottom() + Vec2::new(0.0, t.control_gap)
+                                };
+                                let area = Rect::from_min_size(at, link.size());
+                                tag_painter.galley(at, link, t.accent_text);
+                                let link = ui.interact(self.view.rect_to_screen(viewport.min, area), ui.id().with(("run_details", node.id)), Sense::click());
                                 link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, queue_panel::SHOW_DETAILS));
                                 if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !canvas_blocks {
                                     explain = Some(node.id);
                                 }
                             }
                         }
+                        if live
+                            && self.view.zoom >= card::BODY_MIN_ZOOM
+                            && runs.stoppable(self.canvas, node.id)
+                            && queue_panel::stop_button(
+                                ui,
+                                &tag_painter,
+                                &self.view,
+                                viewport,
+                                r.rect,
+                                text.right_top() + Vec2::new(t.control_gap, 0.0),
+                                node.id,
+                                t,
+                            )
+                            && !canvas_blocks
+                        {
+                            stop = Some(node.id);
+                        }
                     }
-                    // A card being refreshed keeps its stale result until the run records, but
-                    // offers no second refresh meanwhile.
-                    let running = self.runs.as_ref().is_some_and(|runs| runs.is_running(self.canvas, node.id));
-                    // A mask whose image drifted shows that instead: refreshing it would paint the
-                    // old strokes onto the new image.
-                    if let Some(drift) = self.mask_badges.as_ref().and_then(|badges| badges.masks.get(&node.id).copied()) {
+                    if let Some(drift) = drift {
                         if mask_badges::badge(ui, &tag_painter, &self.view, viewport, r.rect, node.id, drift, t) && !canvas_blocks {
                             mask_request = Some(node.id);
                         }
-                    } else if let Some((_, hover)) = self.stale_badges.as_ref().and_then(|badges| badges.unchecked.as_ref()).filter(|(id, _)| *id == node.id) {
+                    } else if let Some((_, hover)) = unchecked {
                         stale_badges::unchecked_badge(ui, &tag_painter, &self.view, viewport, r.rect, node.id, hover, t);
-                    } else if !running
-                        && self.stale_badges.as_ref().is_some_and(|badges| badges.nodes.contains(&node.id))
-                        && stale_badges::badge(ui, &tag_painter, &self.view, viewport, r.rect, node.id, t)
-                        && !canvas_blocks
-                    {
+                    } else if stale && stale_badges::badge(ui, &tag_painter, &self.view, viewport, r.rect, node.id, t) && !canvas_blocks {
                         refresh = Some(node.id);
                     }
                     if self.tag_filter.active() {
@@ -2930,6 +2990,12 @@ impl NodeCraftApp {
         {
             self.notice = self.notices.error(error.message);
         }
+        // The button says what stopping a job already sent may cost, so clicking it accepts that.
+        if let Some(id) = stop
+            && let Err(error) = self.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": self.canvas, "node": id}))
+        {
+            self.notice = self.notices.error(error.message);
+        }
         if !ui.input(|i| i.pointer.primary_down())
             && let Some(drag) = self.drag.take()
             && let Err(error) = self.session.dispatch("node.move", &json!({"canvas":self.canvas,"id":drag.id,"pos":drag.pos,"gesture":drag.gesture}))
@@ -2963,7 +3029,7 @@ impl NodeCraftApp {
                 // Recent remembers a choice only once it has run (#1121).
                 palette::Outcome::Chosen(palette::Target::Kind(kind)) => {
                     let revision = self.session.revision();
-                    self.create_node(&kind, open.world);
+                    self.create_node(&kind, open.world, open.anywhere);
                     if self.session.revision() != revision {
                         palette::remember(ui.ctx(), &palette::Target::Kind(kind));
                     }
@@ -3017,24 +3083,9 @@ impl NodeCraftApp {
         self.text_focused = canvas::text_input_focused(ui.ctx());
         self.last_text_focus = self.text_focused.then(|| ui.ctx().memory(|m| m.focused())).flatten();
         self.publish_floating_bounds(ui.ctx());
-        self.keys_panel(ui.ctx(), t);
-        self.plugin_panel.show(ui.ctx(), &mut self.session, t);
-        self.browser_providers_panel(ui.ctx(), t);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.comfy_server_panel(ui.ctx(), t);
+        self.shared_panels(ui.ctx(), t);
         self.comfy_mapping_window(ui.ctx(), t);
-        self.budgets_panel(ui.ctx(), t);
-        self.project_storage_panel(ui.ctx(), t);
-        self.automation_panel(ui.ctx(), t);
-        self.diagnostics_panel(ui.ctx(), t);
-        self.queue_panel(ui.ctx(), t);
         self.batch_review_window(ui.ctx(), t);
-        self.share_panel(ui.ctx(), t);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.ownership_panel(ui.ctx(), t);
-        self.sheets_panel(ui.ctx(), t);
-        self.techniques_panel(ui.ctx(), t);
-        self.elements_panel(ui.ctx(), t);
         self.shader_editor_window(ui.ctx(), t);
         // Floating UI must lay out before final quick-add admission, including a Window's first
         // sizing pass. Keep Keys rendering/polling exactly once, in its existing place.
@@ -3049,6 +3100,28 @@ impl NodeCraftApp {
             self.quick_add(ui, viewport, minimap_press.unwrap_or_default(), model_blocks, bulk_blocks);
         }
         ui.ctx().options_mut(|o| o.input_options.surrender_focus_on = surrender_focus_on);
+    }
+
+    /// Every panel the top bar opens, on a canvas and on a sheet alike. Only the windows that
+    /// edit a card of the open canvas are drawn elsewhere.
+    fn shared_panels(&mut self, ctx: &egui::Context, t: &Tokens) {
+        self.keys_panel(ctx, t);
+        self.plugin_panel.show(ctx, &mut self.session, t);
+        self.browser_providers_panel(ctx, t);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.comfy_server_panel(ctx, t);
+        self.budgets_panel(ctx, t);
+        self.project_storage_panel(ctx, t);
+        self.automation_panel(ctx, t);
+        self.diagnostics_panel(ctx, t);
+        self.queue_panel(ctx, t);
+        self.share_panel(ctx, t);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.ownership_panel(ctx, t);
+        self.sheets_panel(ctx, t);
+        self.techniques_panel(ctx, t);
+        self.elements_panel(ctx, t);
+        self.shortcuts_panel(ctx, t);
     }
 
     /// Hosts embedding floating Windows must lay them out before this app's final admission.
@@ -3089,13 +3162,16 @@ impl NodeCraftApp {
         })
     }
 
-    /// Which open tool panel this frame's Escape closes: the frontmost of Workflow fields and
-    /// Batch items, when nothing else owns the key. Every other Escape owner comes first: a
+    /// Which open tool panel this frame's Escape closes: the frontmost of Workflow fields,
+    /// Batch items and Keyboard shortcuts, when nothing else owns the key. Every other Escape owner comes first: a
     /// question, a popup, the quick-add palette or Turn into, a text field (Escape leaves it
     /// first), the keyboard connect flow, Search (unless something blocks it), Discussions, the
     /// Tag filter while it has the focus, any drag or gesture (card, box, wire, reorder, field,
     /// comment pin, minimap, a slider) and a browser file read. The key is consumed, so the
     /// canvas doesn't also act on it.
+    ///
+    /// On a sheet only the shared panels are drawn, so there Escape closes Keyboard shortcuts
+    /// alone, once a field, a menu and a drag have had it ([`Self::take_sheet_escape`]).
     fn take_tool_escape(&mut self, ctx: &egui::Context, blocked: bool) -> Option<ToolEscape> {
         #[cfg(any(test, target_arch = "wasm32"))]
         let reading = self.web_drop.is_some();
@@ -3132,6 +3208,7 @@ impl NodeCraftApp {
         let open = [
             self.comfy_mapping.as_ref().map(|editor| (ToolEscape::Mapping, editor.panel_id())),
             self.batch_review.as_ref().map(|_| (ToolEscape::Batch, egui::Id::new(batch_review::BATCH_REVIEW_ID))),
+            self.shortcuts_open.then(|| (ToolEscape::Shortcuts, egui::Id::new(shortcuts::PANEL_ID))),
         ];
         let front = ctx.memory(|m| {
             let order: Vec<egui::LayerId> = m.layer_ids().collect();
@@ -3139,6 +3216,16 @@ impl NodeCraftApp {
         });
         let (tool, _) = front?;
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)).then_some(tool)
+    }
+
+    /// [`Self::take_tool_escape`] on a sheet: the canvas's search, comments and gestures aren't
+    /// there to own the key, and its other tool panels aren't drawn.
+    fn take_sheet_escape(&mut self, ctx: &egui::Context, blocked: bool) -> Option<ToolEscape> {
+        let owned = blocked || self.text_focused || canvas::text_input_focused(ctx) || egui::Popup::is_any_open(ctx) || ctx.dragged_id().is_some();
+        if owned || !self.shortcuts_open {
+            return None;
+        }
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)).then_some(ToolEscape::Shortcuts)
     }
 
     /// What every plan §2.1 canvas letter yields to, so that quick-add (#267) and the prompt
@@ -3220,7 +3307,7 @@ impl NodeCraftApp {
         let kind = kind.to_owned();
         ui.input_mut(|i| i.events.retain(|event| !matches!(event, egui::Event::Key { key: k, modifiers: m, .. } if *k == key && *m == modifiers)));
         let at = ui.input(|i| i.pointer.hover_pos()).filter(|p| viewport.contains(*p)).unwrap_or(viewport.center());
-        self.create_node(&kind, self.view.to_world(viewport.min, at));
+        self.create_node(&kind, self.view.to_world(viewport.min, at), false);
         ui.ctx().request_repaint();
     }
 
@@ -3348,7 +3435,7 @@ impl NodeCraftApp {
         clipboard::checked_payload(&self.session, self.canvas, &self.selection)
     }
     fn paste_target(&self, ui: &egui::Ui, t: &Tokens) -> Option<Pos2> {
-        let usable = self.navigation.usable(self.viewport, t);
+        let usable = self.usable_canvas(t);
         if !canvas::valid_rect(usable) {
             return None;
         }
@@ -3560,8 +3647,9 @@ impl NodeCraftApp {
         Ok((size, anchor))
     }
 
-    /// Create a node of `kind` centred on `world`, select it, and report failures as a notice.
-    fn create_node(&mut self, kind: &str, world: Pos2) {
+    /// Create a node of `kind` centred on `world`, or with `anywhere` at the free spot nearest to
+    /// it, select it, and report failures as a notice.
+    fn create_node(&mut self, kind: &str, world: Pos2, anywhere: bool) {
         let t = self.theme.tokens();
         let pos = nodecraft_graph::Position { x: world.x - t.card_width * 0.5, y: world.y - t.card_min_height * 0.5 };
         let seed = (kind, self.session.revision(), pos.x.to_bits(), pos.y.to_bits());
@@ -3577,11 +3665,15 @@ impl NodeCraftApp {
                 return;
             }
         };
+        let world = if anywhere { self.free_spot(world, size) } else { world };
         let pos = nodecraft_graph::Position { x: world.x - size.x * 0.5, y: world.y - size.y * 0.5 };
         match self.session.dispatch("node.create", &json!({"canvas": self.canvas, "id": id, "kind": kind, "pos": pos})) {
             Ok(_) => {
                 self.notice = None;
                 self.selection.only(id);
+                if anywhere {
+                    self.bring_into_view(&[id]);
+                }
             }
             Err(error) => self.notice = self.notices.error(error.message),
         }
@@ -3664,7 +3756,7 @@ impl NodeCraftApp {
         let mut entries: Vec<palette::Entry> = self.session.kinds().descriptors().map(palette::Entry::kind).collect();
         for spec in self.session.registry().specs() {
             // Live view commands are admitted separately with fresh shell context.
-            if Self::is_navigation_command(spec.id) {
+            if Self::is_navigation_command(spec.id) || spec.id == nodecraft_engine::shell_view_cmds::PALETTE {
                 continue;
             }
             // They pick their file when chosen.
@@ -3826,6 +3918,7 @@ fn consume_shortcut_with_policy(input: &mut egui::InputState, shortcut: &str, na
             "S" => key = Some(egui::Key::S),
             "O" => key = Some(egui::Key::O),
             "C" => key = Some(egui::Key::C),
+            "K" => key = Some(egui::Key::K),
             "Enter" => key = Some(egui::Key::Enter),
             "Escape" => key = Some(egui::Key::Escape),
             _ => return false,
@@ -3883,6 +3976,7 @@ impl NodeCraftApp {
 enum ToolEscape {
     Mapping,
     Batch,
+    Shortcuts,
 }
 
 impl eframe::App for NodeCraftApp {
@@ -4027,6 +4121,8 @@ mod minimax27_tests;
 #[cfg(test)]
 mod order_tests;
 #[cfg(test)]
+mod overview_tests;
+#[cfg(test)]
 mod perf;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod plugin_tests;
@@ -4085,6 +4181,8 @@ mod focus1108_tests;
 mod names1118_tests;
 #[cfg(test)]
 mod notices1110_tests;
+#[cfg(test)]
+mod shortcuts_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

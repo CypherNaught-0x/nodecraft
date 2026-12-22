@@ -6,11 +6,43 @@ use std::collections::BTreeSet;
 
 const FIT_CLAMP_NOTICE: &str = "Nodes are too spread out to fit at minimum zoom; the view is centered at 10%.";
 
+/// Screen space kept free around fitted cards: their titles and handles keep a least size.
+fn fit_padding(t: &Tokens) -> f32 {
+    t.fit_padding + t.title_min_screen_px + t.handle_min_screen_radius
+}
+
 impl NodeCraftApp {
     /// Whether a command uses the live canvas navigation bridge. This is routing metadata;
     /// automation must still apply its own human-only, paid and classification checks.
     pub fn is_navigation_command(id: &str) -> bool {
         matches!(id, "canvas.fit_all" | "canvas.fit_selection" | "canvas.minimap_toggle" | "canvas.prompt_overlays_toggle" | "canvas.pan_to")
+    }
+    /// The canvas no floating chrome covers: below the application row, and above the minimap and
+    /// the "+ Add node" button.
+    pub(super) fn usable_canvas(&self, t: &Tokens) -> Rect {
+        let mut usable = self.navigation.usable(self.viewport, t);
+        usable.min.y = usable.min.y.max(self.topbar_rect().bottom() + t.navigation_gap);
+        if let Some(button) = self.add_node_rect {
+            usable.max.y = usable.max.y.min(button.top() - t.navigation_gap);
+        }
+        usable
+    }
+    /// Where Fit all and Fit selected put the cards: the uncovered canvas, or in a window too
+    /// short for that, everything above the minimap, so fitting stays available there.
+    fn fit_area(&self, t: &Tokens) -> Rect {
+        let clear = self.usable_canvas(t);
+        if clear.height() > 2.0 * fit_padding(t) { clear } else { self.navigation.usable(self.viewport, t) }
+    }
+    /// The world point that 100% zoom puts in the middle of the canvas: the middle of the cards,
+    /// or a little above it when the topmost card would otherwise sit under the application row
+    /// and there is room below to move down into.
+    pub(super) fn home_clear_of_row(&self, cards: Rect) -> Pos2 {
+        let t = self.theme.tokens();
+        let shown = crate::navigation::decorated(Rect::from_center_size(self.viewport.center(), cards.size()), t);
+        let covered = self.usable_canvas(t).top() - shown.top();
+        let room = self.viewport.bottom() - shown.bottom();
+        let down = covered.min(room);
+        if down.is_finite() && down > 0.0 { cards.center() - Vec2::new(0.0, down) } else { cards.center() }
     }
     fn navigation_contexts(&mut self, ctx: &egui::Context) -> [NavigationContext; 4] {
         self.navigation_contexts_for_input(ctx, false)
@@ -18,8 +50,8 @@ impl NodeCraftApp {
     fn navigation_contexts_for_input(&mut self, ctx: &egui::Context, palette_query: bool) -> [NavigationContext; 4] {
         self.navigation.geometry.refresh(&mut self.session, self.canvas, self.theme);
         let t = self.theme.tokens();
-        let viewport = self.navigation.usable(self.viewport, t);
-        let padding = t.fit_padding + t.title_min_screen_px + t.handle_min_screen_radius;
+        let padding = fit_padding(t);
+        let viewport = self.fit_area(t);
         let fit_available = canvas::valid_rect(viewport) && viewport.width() > 2.0 * padding && viewport.height() > 2.0 * padding;
         let viewport_available = canvas::valid_rect(self.viewport) && self.viewport.width() > 0.0 && self.viewport.height() > 0.0;
         #[cfg(not(target_arch = "wasm32"))]
@@ -163,9 +195,12 @@ impl NodeCraftApp {
                     self.fit_all_bounds()
                 };
                 let bounds = bounds.ok_or_else(|| Error::new(ErrorKind::Conflict, "node geometry is unavailable"))?;
-                let viewport = self.navigation.usable(self.viewport, t);
-                let padding = t.fit_padding + t.title_min_screen_px + t.handle_min_screen_radius;
-                clamped = self.view.fit(viewport, bounds, padding).ok_or_else(|| Error::new(ErrorKind::Conflict, "canvas is too small to fit nodes"))?.clamped;
+                let area = self.fit_area(t);
+                clamped = self
+                    .view
+                    .fit(self.viewport.min, area, bounds, fit_padding(t))
+                    .ok_or_else(|| Error::new(ErrorKind::Conflict, "canvas is too small to fit nodes"))?
+                    .clamped;
             }
             Some("minimap_toggle") => self.navigation.visible = !self.navigation.visible,
             Some("prompt_overlays_toggle") => self.prompt_overlays = !self.prompt_overlays,
@@ -581,7 +616,68 @@ mod tests {
         assert_eq!(app.navigation.geometry.rects[&node.id], actual);
         assert_eq!(actual, card::world_rect(&node, None, app.theme.tokens()));
         let decorated = crate::navigation::decorated(actual, app.theme.tokens());
-        assert!(app.navigation.usable(app.viewport, app.theme.tokens()).contains_rect(app.view.rect_to_screen(app.viewport.min, decorated)));
+        assert!(app.usable_canvas(app.theme.tokens()).contains_rect(app.view.rect_to_screen(app.viewport.min, decorated)));
+    }
+    /// Every card, with its title and handles, is clear of the application row, the minimap and
+    /// the "+ Add node" button after Fit all and Fit selected.
+    #[test]
+    fn fitted_cards_stay_clear_of_the_floating_chrome() {
+        for (size, map) in [(Vec2::new(1440.0, 900.0), true), (Vec2::new(1440.0, 900.0), false), (Vec2::new(1000.0, 700.0), true)] {
+            let mut base = app();
+            base.guidance = true;
+            let mut h = Harness::builder().with_size(size).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), base);
+            h.run();
+            let ctx = h.ctx.clone();
+            if !map {
+                h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
+                h.run();
+            }
+            let all: BTreeSet<NodeId> = h.state().navigation.geometry.rects.keys().copied().collect();
+            h.state_mut().selection.replace(all);
+            for command in ["canvas.fit_all", "canvas.fit_selection"] {
+                h.state_mut().dispatch_navigation(&ctx, command, &json!({})).unwrap();
+                h.run();
+                let app = h.state();
+                let t = app.theme.tokens();
+                let overlay = crate::navigation::layout(app.viewport, map, t).overlay;
+                let button = app.add_node_rect.expect("the button is drawn");
+                let row = app.topbar_rect();
+                assert!(row.is_positive() && button.is_positive());
+                for (id, rect) in &app.navigation.geometry.rects {
+                    let card = app.view.rect_to_screen(app.viewport.min, crate::navigation::decorated(*rect, t));
+                    assert!(app.viewport.contains_rect(card), "{command} {id:?} {card:?}");
+                    assert!(card.top() > row.bottom(), "{command} at {size:?}: {card:?} is under the row {row:?}");
+                    assert!(!card.intersects(overlay) && !card.intersects(button), "{command} at {size:?}: {card:?} {overlay:?} {button:?}");
+                }
+            }
+        }
+    }
+    /// Opening a canvas centres its cards at 100%; one tall enough to reach under the application
+    /// row moves down into the free space below instead.
+    #[test]
+    fn an_opened_canvas_keeps_its_top_card_below_the_application_row() {
+        let mut h = Harness::builder().with_size(Vec2::new(1200.0, 700.0)).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app());
+        let id = NodeId::from_bytes([3; 16]);
+        let canvas = h.state().canvas;
+        let mut document = h.state().session.document().clone();
+        let ids: Vec<NodeId> = document.canvases()[&canvas].nodes().keys().copied().filter(|node| *node != id).collect();
+        for node in ids {
+            Change::RemoveNode { canvas, id: node }.apply(&mut document).unwrap();
+        }
+        let mut low = document.canvases()[&canvas].nodes()[&id].clone();
+        low.id = NodeId::from_bytes([4; 16]);
+        low.pos.y += 400.0;
+        Change::AddNode { canvas, node: low }.apply(&mut document).unwrap();
+        h.state_mut().replace_session(Session::new(document).unwrap(), canvas).unwrap();
+        h.run();
+        let app = h.state();
+        let t = app.theme.tokens();
+        assert_eq!(app.view.zoom, 1.0);
+        let shown = |rect: &Rect| app.view.rect_to_screen(app.viewport.min, crate::navigation::decorated(*rect, t));
+        let cards = app.navigation.geometry.rects.values().map(shown).reduce(|a, b| a.union(b)).unwrap();
+        assert!(cards.height() < app.viewport.bottom() - app.topbar_rect().bottom(), "the scene has room: {cards:?}");
+        assert!(cards.top() >= app.topbar_rect().bottom(), "{cards:?} {:?}", app.topbar_rect());
+        assert!(cards.bottom() <= app.viewport.bottom());
     }
     #[test]
     fn an_invalid_unselected_node_does_not_disable_fit_selected() {
@@ -603,7 +699,7 @@ mod tests {
         let app = h.state();
         let t = app.theme.tokens();
         let decorated = crate::navigation::decorated(app.navigation.geometry.rects[&selected], t);
-        assert!(app.navigation.usable(app.viewport, t).contains_rect(app.view.rect_to_screen(app.viewport.min, decorated)));
+        assert!(app.usable_canvas(t).contains_rect(app.view.rect_to_screen(app.viewport.min, decorated)));
         // A selected visible node without geometry refuses the fit rather than being left out.
         h.state_mut().selection.add(broken);
         assert!(h.state_mut().navigation_enabled(&ctx, "canvas.fit_selection", &json!({})).is_err());

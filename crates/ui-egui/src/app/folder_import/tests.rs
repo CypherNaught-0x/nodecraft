@@ -174,6 +174,23 @@ fn an_empty_folder_card_imports_from_its_button() {
     assert_eq!(folder::modality(&card).unwrap(), nodecraft_types::Modality::Text);
 }
 
+/// The File menu's Import folder… has no place of its own: two of them must not land on each other.
+#[test]
+fn folders_imported_from_the_menu_get_a_spot_of_their_own() {
+    let mut h = harness();
+    let scratch = shoot("middle");
+    for _ in 0..2 {
+        h.state_mut().read_folder_for(scratch.0.clone(), Target::Middle);
+        finish(&mut h);
+        h.run();
+    }
+    assert_eq!(folders(&h).len(), 2, "{:?}", h.state().notice);
+    let cards: Vec<egui::Rect> = h.state().painted.values().copied().collect();
+    for (n, card) in cards.iter().enumerate() {
+        assert!(cards.iter().skip(n + 1).all(|other| !card.intersects(*other)), "{cards:?}");
+    }
+}
+
 #[test]
 fn reading_can_be_cancelled_and_nothing_is_added() {
     let mut h = harness();

@@ -122,6 +122,9 @@ fn an_edit_says_in_words_which_cards_it_changes_and_how() {
     assert_eq!(said(&session, "edit.undo", json!({})), ["Takes the name off “Opening line”"]);
     session.dispatch("node.remove", &json!({"canvas": C, "id": WRITER})).unwrap();
     assert_eq!(said(&session, "edit.undo", json!({}))[0], "Adds 1 card: “Opening line”");
+    // A template goes by the title its list shows, not the node kind it was published under.
+    let template = said(&session, "template.add", json!({"id": "action-mesh-photo"}));
+    assert!(template[0].starts_with("Adds the template “Photograph a 3D model” ("), "{template:?}");
 }
 
 /// A card's name, which anyone in a shared project may have written, stays a name: it can't end

@@ -30,6 +30,8 @@ pub(crate) struct Snapshot {
     pub enabled: BTreeSet<String>,
     defaults_mixed: BTreeSet<String>,
     model_repair_only: bool,
+    /// A card's saved model is gone from the catalog, rather than none being chosen yet.
+    model_missing: bool,
 }
 impl Snapshot {
     pub fn matches(&self, session: &Session, canvas: CanvasId, ids: &BTreeSet<NodeId>) -> bool {
@@ -64,6 +66,7 @@ impl Snapshot {
         let mut resolutions = Vec::with_capacity(ids.len());
         let mut schema_bytes = 0usize;
         let mut model_repair_only = false;
+        let mut model_missing = false;
         for node in selected {
             let kind = session.kinds().get(&node.kind)?;
             if nodecraft_nodes::generation::is_generation(&node.kind) {
@@ -77,6 +80,7 @@ impl Snapshot {
                 match node.params.get(nodecraft_nodes::generation::MODEL) {
                     Some(value @ Value::Text(model)) if session.generation_catalog()?.model(&node.kind, model).is_none() => {
                         nodecraft_types::ParamControl::Model.validate_value(value)?;
+                        model_missing = true;
                         true
                     }
                     None => true,
@@ -142,6 +146,7 @@ impl Snapshot {
             enabled,
             defaults_mixed,
             model_repair_only,
+            model_missing,
         })
     }
 }
@@ -285,7 +290,11 @@ impl Panel {
                 if let Some(snapshot) = &self.snapshot {
                     ui.label(&snapshot.descriptor.label);
                     if snapshot.model_repair_only {
-                        ui.label("Some saved models are unavailable. Only shared model repair is offered.");
+                        ui.label(if snapshot.model_missing {
+                            "Some saved models are unavailable. Choose a model for all of them to edit their other settings."
+                        } else {
+                            "Some cards have no model yet. Choose a model for all of them to edit their other settings."
+                        });
                     }
                     if snapshot.fields.is_empty() { ui.label("No parameters are shared by this selection."); }
                     egui::ScrollArea::vertical().max_height((viewport.height() - t.minimap_height - t.navigation_toolbar_height - t.control_row_height * 4.0).max(t.control_row_height))
@@ -304,9 +313,9 @@ impl Panel {
                                                 match shared {
                                                     SharedValue::Mixed => { ui.label("Mixed models"); }
                                                     SharedValue::Uniform(Some(Value::Text(model))) => { ui.label(model); }
-                                                    _ => { ui.label("No model selected"); }
+                                                    _ => { ui.label(crate::card::NO_MODEL); }
                                                 }
-                                                if ui.button("Change model…").clicked() {
+                                                if ui.button(if matches!(shared, SharedValue::Uniform(None)) { "Choose model…" } else { "Change model…" }).clicked() {
                                                     request=Some(Intent::OpenModel { canvas:snapshot.canvas,exact_ids:snapshot.ids.iter().copied().collect(),revision:snapshot.revision });
                                                 }
                                             } else { ui.label("This model parameter has no shared migration picker."); }
