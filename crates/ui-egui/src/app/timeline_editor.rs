@@ -9,7 +9,7 @@
 //! Captions (#574) are listed, edited and previewed in `captions`.
 use super::NodeCraftApp;
 use super::layer_editor::{colour_field, number, param_json};
-use super::layer_fonts::{self, FontFiles, HeldFont};
+use super::layer_fonts::{FontFiles, HeldFont};
 use crate::theme::Tokens;
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
 use nodecraft_nodes::timeline::{self, Caption, Clip, Input, TrackKind};
@@ -50,7 +50,7 @@ pub(super) struct TimelineEditor {
     /// A font file to add, and the caption to set it on once it is read.
     add_font: Option<Option<String>>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) picking: Option<layer_fonts::Picking>,
+    pub(super) picking: Option<super::layer_fonts::Picking>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) picking_lineage: Option<nodecraft_engine::session::DocumentLineage>,
     /// The captions under the playhead, as drawn for the preview.
