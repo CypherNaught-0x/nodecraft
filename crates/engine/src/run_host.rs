@@ -1271,8 +1271,8 @@ impl RunHost {
         let mut id = [0u8; 16];
         getrandom::fill(&mut id).map_err(|_| Error::new(ErrorKind::Internal, "run identity entropy is unavailable"))?;
         let options = RunOptions { id, first_job: 1, limits: self.run_limits, retry: self.retry };
-        let media = prepared.media();
         prepared.count_seeds(&self.seed_counts, session.document());
+        let media = prepared.media();
         let (run, progress) = session.authorize_prepared_run(prepared, options)?;
         let canvas = run.canvas_id();
         let order = Arc::new(run.card_order());
@@ -2009,6 +2009,10 @@ fn hold_all(held: &Mutex<held::Held>, results: BTreeMap<NodeId, held::HeldResult
     any
 }
 
+/// Bytes of notices after which a held step doesn't add those of its other jobs: it may have
+/// thousands.
+const MAX_JOINED_NOTICES: usize = 1000;
+
 /// Takes the awaiting results that `matches`, one held result per step: one job's result as it
 /// came, or several jobs' outputs in job order (placed or discarded, never retried alone).
 fn take_by_step(awaiting: &mut BTreeMap<JobId, Awaiting>, matches: impl Fn(JobId, &Awaiting) -> bool) -> BTreeMap<NodeId, held::HeldResult> {
@@ -2025,6 +2029,11 @@ fn take_by_step(awaiting: &mut BTreeMap<JobId, Awaiting>, matches: impl Fn(JobId
                 merged.recipe = None;
                 merged.completed.usage = nodecraft_providers::Usage::default();
                 merged.completed.outputs.extend(result.completed.outputs);
+                // What one job left at the provider is as missing as what another did.
+                merged.completed.notice = match (merged.completed.notice.take(), result.completed.notice) {
+                    (Some(said), Some(more)) if said.len() < MAX_JOINED_NOTICES && !said.contains(&more) => Some(format!("{said}. {more}")),
+                    (said, more) => said.or(more),
+                };
             }
         }
     }

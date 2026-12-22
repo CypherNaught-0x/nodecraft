@@ -413,12 +413,12 @@ fn downloads_respect_redirect_rules_and_caps() {
     assert_eq!(error.kind, ErrorKind::TooLarge);
     assert!(error.message.contains("a.png") && error.message.contains("64 bytes") && error.message.contains("Comfy Cloud account"), "{error}");
     // Nothing was kept, but the job ran: its own error says it may have been billed.
-    assert!(error.message.ends_with("; the job has finished and may have been billed"), "{error}");
+    assert!(error.message.starts_with("the job has finished and may have been billed, but "), "{error}");
     assert_eq!(http.requests().len(), 1);
     let http = Transport::new(vec![job_reply("succeeded", one(OUT)), file(b"<html>login</html>")]);
     let error = block_on(provider(http).poll(&handle())).unwrap_err();
     assert_eq!(error.kind, ErrorKind::JobFailed);
-    assert!(error.message.ends_with("; the job has finished and may have been billed"), "{error}");
+    assert!(error.message.starts_with("the job has finished and may have been billed, but "), "{error}");
     let http = Transport::new(vec![job_reply("succeeded", json!({"outputs": [{"name": "l", "type": "latent", "id": OUT}]}))]);
     assert_eq!(block_on(provider(http).poll(&handle())).unwrap_err().kind, ErrorKind::JobFailed);
     let http = Transport::new(vec![job_reply("succeeded", json!({}))]);
@@ -445,8 +445,32 @@ fn a_file_too_large_to_fetch_does_not_cost_the_paid_files_that_fit() {
     let JobProgress::Done(done) = block_on(provider(http.clone()).with_limits(limits).unwrap().poll(&handle())).unwrap() else { panic!("not done") };
     assert_eq!(done.outputs.len(), 2, "what fits is kept, whatever its place");
     let notice = done.notice.unwrap();
-    assert!(notice.starts_with("2 files were too large to fetch: announced.mp4, sneaky.mp4."), "{notice}");
-    assert!(notice.ends_with("They are still in your Comfy Cloud account"), "{notice}");
+    assert!(notice.starts_with("2 files were left in your Comfy Cloud account. Too large to fetch "), "{notice}");
+    assert!(notice.ends_with(": announced.mp4, sneaky.mp4"), "{notice}");
+}
+
+/// The job list keeps the first 240 characters of a reason. However long the names of the files
+/// that couldn't be kept are, that it may have been billed is among them.
+#[test]
+fn that_a_job_may_have_been_billed_is_said_before_the_names_of_its_lost_files() {
+    let names: Vec<String> = (0..5).map(|n| format!("{n}{}.mp4", "long-name-".repeat(9))).collect();
+    let outputs = |kind: &str| json!({"outputs": names.iter().map(|name| json!({"name": name, "type": kind, "id": OUT})).collect::<Vec<_>>()});
+    let mut too_large = outputs("video");
+    for output in too_large["outputs"].as_array_mut().unwrap() {
+        output["size_bytes"] = json!(Limits::HARD.output_bytes + 1);
+    }
+    for (outputs, kind, why) in [
+        (too_large, ErrorKind::TooLarge, "5 files were left in your Comfy Cloud account. Too large to fetch"),
+        (outputs("latent"), ErrorKind::JobFailed, "saved no files NodeCraft can use"),
+    ] {
+        let http = Transport::new(vec![job_reply("succeeded", outputs)]);
+        let error = block_on(provider(http).poll(&handle())).unwrap_err();
+        assert_eq!(error.kind, kind);
+        let reason = error.to_string();
+        assert!(reason.chars().count() > 240, "{reason}");
+        let listed: String = reason.chars().take(240).collect();
+        assert!(listed.contains("may have been billed") && listed.contains(why), "{listed}");
+    }
 }
 
 /// The job is billed however many files it saves.
@@ -459,10 +483,7 @@ fn more_files_than_are_fetched_do_not_cost_the_paid_ones_before_them() {
     let limited = provider(http.clone()).with_limits(Limits { output_files: 2, ..Limits::HARD }).unwrap();
     let JobProgress::Done(done) = block_on(limited.poll(&handle())).unwrap() else { panic!("not done") };
     assert_eq!((done.outputs.len(), http.requests().len()), (2, 3), "the rest aren't asked for");
-    assert_eq!(
-        done.notice.unwrap(),
-        "2 files were too many to fetch: c.png, d.png. One run fetches at most 2 files. They are still in your Comfy Cloud account"
-    );
+    assert_eq!(done.notice.unwrap(), "2 files were left in your Comfy Cloud account. Too many to fetch (one run takes at most 2 files): c.png, d.png");
 }
 
 #[test]

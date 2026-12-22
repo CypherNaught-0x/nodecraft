@@ -268,7 +268,8 @@ impl ComfyCloud {
                 let names: Vec<String> = skipped.iter().take(5).cloned().collect();
                 ProviderError::new(ErrorKind::JobFailed, format!("the workflow saved no files NodeCraft can use (skipped: {})", names.join(", ")))
             });
-            error.message.push_str(FINISHED);
+            // First, not last: the names after it can be long, and the job list cuts a long reason.
+            error.message = format!("the job has finished and may have been billed, but {}", error.message);
             return Err(error);
         }
         Ok(Completed { notice: left.notice(), ..Completed::new(results) })

@@ -37,24 +37,19 @@ impl LeftBehind {
 
     /// What to tell the user beside the files that were kept; `None` when all were.
     pub(crate) fn notice(&self) -> Option<String> {
-        let mut said = Vec::new();
-        match self.names.len() {
-            0 => {}
-            1 => said.push(format!("1 file was too large to fetch: {}. One run keeps at most {} of results", listed(&self.names), size(self.limit))),
-            n => said.push(format!("{n} files were too large to fetch: {}. One run keeps at most {} of results", listed(&self.names), size(self.limit))),
-        }
-        match self.extra.len() {
-            0 => {}
-            1 => said.push(format!("1 file was one too many to fetch: {}. One run fetches at most {} files", listed(&self.extra), self.files)),
-            n => said.push(format!("{n} files were too many to fetch: {}. One run fetches at most {} files", listed(&self.extra), self.files)),
-        }
-        let them = match self.names.len().saturating_add(self.extra.len()) {
+        // The place comes before the names, which can be long: the job list cuts a long note.
+        let mut said = match self.names.len().saturating_add(self.extra.len()) {
             0 => return None,
-            1 => "It is",
-            _ => "They are",
+            1 => format!("1 file was left in {}", self.place),
+            n => format!("{n} files were left in {}", self.place),
         };
-        said.push(format!("{them} still in {}", self.place));
-        Some(said.join(". "))
+        if !self.names.is_empty() {
+            said.push_str(&format!(". Too large to fetch (one run keeps at most {}): {}", size(self.limit), listed(&self.names)));
+        }
+        if !self.extra.is_empty() {
+            said.push_str(&format!(". Too many to fetch (one run takes at most {} files): {}", self.files, listed(&self.extra)));
+        }
+        Some(said)
     }
 
     /// The failure when nothing else was usable.
@@ -91,28 +86,23 @@ mod tests {
         let mut left = LeftBehind::new(256 * 1024 * 1024, 512, "the output folder");
         assert!(left.notice().is_none() && left.error().is_none());
         left.add("long\nvideo.mp4");
-        assert_eq!(
-            left.notice().unwrap(),
-            "1 file was too large to fetch: longvideo.mp4. One run keeps at most 256 MiB of results. It is still in the output folder"
-        );
+        assert_eq!(left.notice().unwrap(), "1 file was left in the output folder. Too large to fetch (one run keeps at most 256 MiB): longvideo.mp4");
         for n in 0..6 {
             left.add(&format!("{n}.png"));
         }
-        assert!(left.notice().unwrap().contains("7 files were too large to fetch: longvideo.mp4, 0.png, 1.png, 2.png, 3.png and 2 more."));
+        assert_eq!(
+            left.notice().unwrap(),
+            "7 files were left in the output folder. Too large to fetch (one run keeps at most 256 MiB): longvideo.mp4, 0.png, 1.png, 2.png, 3.png and 2 more"
+        );
         assert_eq!(left.error().unwrap().kind, ErrorKind::TooLarge);
 
         left.add_extra("late\u{7}.png");
         let notice = left.notice().unwrap();
-        assert!(
-            notice.ends_with(". 1 file was one too many to fetch: late.png. One run fetches at most 512 files. They are still in the output folder"),
-            "{notice}"
-        );
+        assert!(notice.starts_with("8 files were left in the output folder. Too large to fetch (one run keeps at most 256 MiB): longvideo.mp4, "), "{notice}");
+        assert!(notice.ends_with(" and 2 more. Too many to fetch (one run takes at most 512 files): late.png"), "{notice}");
         let mut many = LeftBehind::new(1, 2, "the output folder");
         many.add_extra("c.png");
         many.add_extra("d.png");
-        assert_eq!(
-            many.notice().unwrap(),
-            "2 files were too many to fetch: c.png, d.png. One run fetches at most 2 files. They are still in the output folder"
-        );
+        assert_eq!(many.notice().unwrap(), "2 files were left in the output folder. Too many to fetch (one run takes at most 2 files): c.png, d.png");
     }
 }

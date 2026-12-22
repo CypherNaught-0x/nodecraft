@@ -1374,11 +1374,13 @@ mod tests {
         // Two files that each fit but not together: the first is kept, nothing says "0 bytes".
         let Ok(JobProgress::Done(done)) = poll(vec![("a.png", big(80)), ("b.png", big(80))], 100) else { panic!("not done") };
         assert_eq!(done.outputs.len(), 1);
-        assert!(done.notice.unwrap().contains("1 file was too large to fetch: b.png"));
+        assert!(
+            done.notice.unwrap().contains("1 file was left in the ComfyUI server's output folder. Too large to fetch (one run keeps at most 100 bytes): b.png")
+        );
 
         let error = poll(vec![("a.png", big(200))], 1000).unwrap_err();
         assert_eq!(error.kind, ErrorKind::TooLarge);
-        assert!(!error.is_transient() && error.message.contains("a.png") && error.message.contains("still in the ComfyUI server's output folder"), "{error}");
+        assert!(!error.is_transient() && error.message.contains("a.png") && error.message.contains("left in the ComfyUI server's output folder"), "{error}");
         let Ok(JobProgress::Done(done)) = poll(vec![("a.png", PNG_BYTES.to_vec())], 1000) else { panic!("not done") };
         assert_eq!(done.notice, None);
     }
@@ -1396,7 +1398,7 @@ mod tests {
         assert_eq!(views, MAX_OUTPUT_FILES, "the rest aren't asked for");
         assert_eq!(
             done.notice.unwrap(),
-            "2 files were too many to fetch: f512.png, f513.png. One run fetches at most 512 files. They are still in the ComfyUI server's output folder"
+            "2 files were left in the ComfyUI server's output folder. Too many to fetch (one run takes at most 512 files): f512.png, f513.png"
         );
         assert_eq!(block_on(p.download(&many[..MAX_OUTPUT_FILES])).unwrap().notice, None);
     }

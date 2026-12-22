@@ -85,6 +85,8 @@ struct Canned {
     gated: Arc<AtomicBool>,
     /// A prompt that stays running whatever the gate.
     stuck: Arc<Mutex<Option<String>>>,
+    /// Say of every result that a file named after its prompt stayed behind.
+    leaves_files: Arc<AtomicBool>,
 }
 
 impl Canned {
@@ -99,7 +101,8 @@ impl Canned {
     }
     fn result(&self, prompt: &str) -> Completed {
         let answers = self.answers.lock().unwrap();
-        Completed::new(answers.iter().find(|(p, _)| p == prompt).map(|(_, outputs)| outputs.clone()).unwrap_or_default())
+        let made = Completed::new(answers.iter().find(|(p, _)| p == prompt).map(|(_, outputs)| outputs.clone()).unwrap_or_default());
+        Completed { notice: self.leaves_files.load(Ordering::SeqCst).then(|| format!("{prompt}.mp4 was too large")), ..made }
     }
 }
 
@@ -318,6 +321,19 @@ fn unused_media_cant_be_removed_while_a_run_may_still_need_it() {
     let storage = f.session.dispatch("project.storage", &json!({})).unwrap();
     assert_eq!((&storage["unused"]["files"], &storage["runs_in_progress"]), (&json!(0), &json!(false)));
     assert_eq!(remove(&mut f).message, "there is no unused media to remove");
+}
+
+/// Held as one, the step's results say what each item left with the provider.
+#[test]
+fn a_held_fanned_result_says_which_files_each_item_left_behind() {
+    let mut f = fixture();
+    f.canned.answer("a fox", vec![image()]);
+    f.canned.answer("an owl", vec![image()]);
+    f.canned.leaves_files.store(true, Ordering::SeqCst);
+    run_then_remove_the_card(&mut f);
+    let held = f.host.held_results();
+    let [held] = held.as_slice() else { panic!("{held:?}") };
+    assert!(held.reason.ends_with("; a fox.mp4 was too large. an owl.mp4 was too large"), "{}", held.reason);
 }
 
 #[test]

@@ -242,11 +242,12 @@ struct Request {
 
 /// Holds `result` in `held`, saving it when there is a store and room. Never refuses: the bound is
 /// kept by refusing new jobs instead. The record is encoded and written outside the lock, so a
-/// large one doesn't stall the runner. A result its provider cut short says so in its reason,
-/// whatever else it is held for: the reason is all that is shown, and all that is saved of it.
+/// large one doesn't stall the runner. A result its provider cut short, or some of whose files
+/// stayed with the provider, says so in its reason, whatever else it is held for: the reason is all
+/// that is shown, and all that is saved of it.
 pub(super) fn hold(held: &Mutex<Held>, mut result: HeldResult) -> u64 {
-    if let Some(why) = result.completed.cut_short.take() {
-        result.reason = format!("{}; {why}", result.reason);
+    for missing in [result.completed.cut_short.take(), result.completed.notice.take()].into_iter().flatten() {
+        result.reason = format!("{}; {missing}", result.reason);
     }
     if result
         .completed
