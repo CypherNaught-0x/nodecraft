@@ -133,7 +133,11 @@ runs in the background whatever `background` says: it replies `{saving:true}` or
 at once. While any save or open is still running (the agent's or the person's), another file
 command or a command that would change the project is refused as `busy`, naming `file.cancel`,
 rather than held until the disk finishes. `file.status` (read-only, no path) tells when it has
-finished and, if it failed, why; retry once it is done (see `docs/control.md`). Opening checks that the project's folder is writable for recovery, which briefly creates
+finished and, if it failed, why; retry once it is done (see `docs/control.md`). A save is refused as
+`conflict`, with nothing written, when something else changed the project's file since NodeCraft last
+read or wrote it: save a copy with `file.save_as`, or pass `overwrite: true` to replace the other
+version. While the window asks whether to recover unsaved work, everything but reads is refused as
+`busy` until the person has answered. Opening checks that the project's folder is writable for recovery, which briefly creates
 a file there, even in a `--read-root` folder. A save or open that the disk plainly can't hold is
 refused with `busy` before anything is written; the message gives the sizes needed and free.
 
