@@ -175,6 +175,25 @@ fn run_asks_for_the_price_and_done_or_escape_closes() {
     assert!(h.state().app_mode.is_none());
 }
 
+/// egui drops a field's focus on Escape before the frame runs, so the form used to take the same
+/// key as its own and close, with what had been typed.
+#[test]
+fn escape_in_a_field_leaves_the_field_and_not_the_form() {
+    let mut h = with_app();
+    open(&mut h);
+    h.query_all_by_role_and_label(egui::accesskit::Role::TextInput, "Brief").last().unwrap().click();
+    h.run();
+    h.event(egui::Event::Text("a long brief".into()));
+    h.run();
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().app_mode.is_some(), "Escape only leaves the field");
+    assert!(!crate::canvas::text_input_focused(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().app_mode.is_none(), "a second Escape, with no field focused, closes the form");
+}
+
 #[test]
 fn the_technique_menu_opens_the_form_and_it_closes_when_the_node_goes() {
     let mut h = with_app();
