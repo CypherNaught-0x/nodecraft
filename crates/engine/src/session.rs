@@ -1081,7 +1081,8 @@ impl Session {
     pub fn impact(&self, id: &str, params: &Value) -> Result<crate::impact::Impact, Error> {
         let spec = *self.registry.get(id)?;
         let effect = Self::describe(&spec, &self.context(Phase::Dispatch), params)?;
-        let impact = crate::impact::Impact::of(&effect)?;
+        let names = crate::impact::Namer { document: &self.document, kinds: &self.kinds };
+        let impact = crate::impact::Impact::of(&effect, params, &names)?;
         // As dispatch: only pure reads go past an open.
         if let Some(refusal) = self.pending.as_ref().and_then(PendingFile::replacing)
             && !matches!(
@@ -1101,10 +1102,18 @@ impl Session {
         }
         match effect {
             Effect::Edit { .. } | Effect::Undo | Effect::Redo => {
-                guard(|| self.prepare(effect))?;
+                let prepared = guard(|| self.prepare(effect))?;
+                return Ok(crate::impact::Impact::Edit(names.between(&prepared.document)));
             }
             Effect::Place { media, changes, result, .. } if media.iter().all(|hash| self.assets.contains(hash)) => {
-                guard(|| self.prepare(Effect::Edit { changes, result, gesture: None }))?;
+                let prepared = guard(|| self.prepare(Effect::Edit { changes, result, gesture: None }))?;
+                return Ok(crate::impact::Impact::Edit(names.between(&prepared.document)));
+            }
+            // Its files come from a library first, so what it leaves is worked out without them.
+            Effect::Place { changes, .. } => {
+                let mut after = self.document.clone();
+                guard(|| changes.apply(&mut after).map(|_| ()))?;
+                return Ok(crate::impact::Impact::Edit(names.between(&after)));
             }
             _ => {}
         }

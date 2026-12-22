@@ -31,14 +31,18 @@ impl nodecraft_agent::Toolbox for LiveTools<'_> {
     }
 
     fn label(&self, name: &str, input: &Value) -> String {
-        label(name, input)
+        label(self.commands.app.session.registry(), name, input)
     }
 }
 
-/// A command run is labelled with its command; the other tools with what they do.
-pub fn label(name: &str, input: &Value) -> String {
+/// A command run is labelled as its menu entry is, or by its id when there is no such command;
+/// the other tools with what they do.
+pub fn label(commands: &nodecraft_engine::commands::Registry, name: &str, input: &Value) -> String {
     match name {
-        "command_run" => input.get("id").and_then(Value::as_str).map_or_else(|| "run a command".to_owned(), |id| id.chars().take(64).collect()),
+        "command_run" => input.get("id").and_then(Value::as_str).map_or_else(
+            || "run a command".to_owned(),
+            |id| commands.get(id).map_or_else(|_| id.chars().take(64).collect(), |spec| spec.label.to_owned()),
+        ),
         "command_list" => "list commands".to_owned(),
         "canvas_inspect" => "look at the canvas".to_owned(),
         "ids_new" => "make new ids".to_owned(),

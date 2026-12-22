@@ -6,7 +6,7 @@ use nodecraft_engine::{
     Session,
     commands::{Registry, Resources, Services},
     generation_catalog::GenerationCatalog,
-    impact::{Impact, RunImpact},
+    impact::{Effects, Impact, RunImpact},
     jobs::JobBudget,
     provider_routing::ProviderRouting,
     run_cmds::RunCatalog,
@@ -92,13 +92,71 @@ fn run() -> serde_json::Value {
     json!({"canvas": C, "mode": "selected", "nodes": [WRITER]})
 }
 
+fn text(effects: &Effects) -> Vec<&str> {
+    effects.lines.iter().map(|line| line.text.as_str()).collect()
+}
+
+fn edit(session: &Session, id: &str, params: serde_json::Value) -> Effects {
+    match session.impact(id, &params).unwrap() {
+        Impact::Edit(effects) => effects,
+        other => panic!("{id}: {other:?}"),
+    }
+}
+
+fn said(session: &Session, id: &str, params: serde_json::Value) -> Vec<String> {
+    edit(session, id, params).lines.into_iter().map(|line| line.text).collect()
+}
+
+/// What an approval agrees to: the cards by name, the values, and what is taken away marked.
+#[test]
+fn an_edit_says_in_words_which_cards_it_changes_and_how() {
+    let (mut session, _host) = session();
+    session.dispatch("node.title", &json!({"canvas": C, "id": WRITER, "title": "Opening line"})).unwrap();
+    let removes = edit(&session, "node.remove", json!({"canvas": C, "id": WRITER}));
+    assert_eq!(text(&removes), ["Removes 1 card: “Opening line”"]);
+    assert!(removes.lines[0].removes);
+    let sets = edit(&session, "node.param_set", json!({"canvas": C, "id": WRITER, "name": "prompt", "value": Value::Text("Describe a storm".into())}));
+    assert_eq!(text(&sets), ["Sets Prompt on “Opening line” from “Describe the sea” to “Describe a storm”"]);
+    assert!(!sets.lines[0].removes);
+    // An undo says what it takes back, not just that it is one.
+    assert_eq!(said(&session, "edit.undo", json!({})), ["Renames “Opening line” to “”"]);
+    session.dispatch("node.remove", &json!({"canvas": C, "id": WRITER})).unwrap();
+    assert_eq!(said(&session, "edit.undo", json!({}))[0], "Adds 1 card: “Opening line”");
+}
+
+/// Approving one change never covers another that reads alike: two values that
+/// differ past what a line shows are two changes.
+#[test]
+fn effects_that_read_alike_differ_when_they_would_do_something_else() {
+    let (session, _host) = session();
+    let long = |end: &str| json!({"canvas": C, "id": WRITER, "name": "prompt", "value": Value::Text(format!("{}{end}", "a".repeat(500)).into())});
+    let (one, same, other) = (edit(&session, "node.param_set", long("x")), edit(&session, "node.param_set", long("x")), edit(&session, "node.param_set", long("y")));
+    assert_eq!(text(&one), text(&other), "the difference is past what is shown");
+    assert_eq!(one, same, "worked out again it is the same");
+    assert_ne!(one, other);
+    // The id a new card gets is no difference a person could judge, and may be another when this
+    // is worked out again.
+    let add = |id: u8| json!({"canvas": C, "id": NodeId::from_bytes([id; 16]), "kind": TEXT_KIND, "pos": {"x": 0.0, "y": 0.0}});
+    assert_eq!(edit(&session, "node.create", add(60)), edit(&session, "node.create", add(61)));
+}
+
+#[test]
+fn a_host_request_names_the_file_and_what_it_replaces() {
+    let (session, _host) = session();
+    let at = if cfg!(windows) { "C:\\tmp\\sea.ncraft" } else { "/tmp/sea.ncraft" };
+    let Impact::Host(effects) = session.impact("file.open", &json!({"location": at, "discard_dirty": true})).unwrap() else { panic!() };
+    assert_eq!(text(&effects)[0], "Throws away changes that aren't saved", "what is lost comes first");
+    assert!(effects.lines[0].removes);
+    assert!(effects.lines[1].text.contains("sea.ncraft"), "{effects:?}");
+}
+
 #[test]
 fn reads_edits_and_runs_are_told_apart_and_nothing_is_applied() {
     let (mut session, host) = session();
     let revision = session.revision();
     assert_eq!(session.impact("node.describe", &json!({"canvas": C, "id": WRITER})).unwrap(), Impact::Read);
     assert_eq!(session.impact("run.quote", &run()).unwrap(), Impact::Read);
-    assert_eq!(session.impact("node.title", &json!({"canvas": C, "id": WRITER, "title": "Sea"})).unwrap(), Impact::Edit);
+    assert_eq!(said(&session, "node.title", json!({"canvas": C, "id": WRITER, "title": "Sea"})), ["Renames Text to “Sea”"]);
     assert_eq!(session.revision(), revision, "describing an edit doesn't apply it");
     assert!(session.document().canvases().get(&C).unwrap().nodes().get(&WRITER).unwrap().title != "Sea");
 
@@ -106,7 +164,9 @@ fn reads_edits_and_runs_are_told_apart_and_nothing_is_applied() {
     let mut start = run();
     start["accept"] = json!({"token": quote["token"], "amounts": {"USD": 10_000}});
     let impact = session.impact("run.start", &start).unwrap();
-    assert_eq!(impact, Impact::Run(RunImpact { ceiling: BTreeMap::from([(Currency::USD, 10_000)]), partial: false, unpriced_jobs: 0 }));
+    let Impact::Run(RunImpact { ceiling, partial: false, unpriced_jobs: 0, effects }) = impact else { panic!("{impact:?}") };
+    assert_eq!(ceiling, BTreeMap::from([(Currency::USD, 10_000)]));
+    assert_eq!(text(&effects), ["Runs 1 card: Text"]);
     assert!(!host.is_busy(), "describing a run doesn't start it");
     assert_eq!(session.revision(), revision);
 }

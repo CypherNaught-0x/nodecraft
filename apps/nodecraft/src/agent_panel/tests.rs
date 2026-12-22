@@ -241,7 +241,7 @@ fn costs_show_rounded_up_to_the_cent() {
     assert_eq!(usd(1), "$0.01");
     assert_eq!(usd(1_000_000), "$1.00");
     assert_eq!(usd(u64::MAX), format!("${}.{:02}", u64::MAX.div_ceil(10_000) / 100, u64::MAX.div_ceil(10_000) % 100));
-    let run = Impact::Run(nodecraft_agent::RunImpact { ceiling: BTreeMap::from([(Currency::USD, 20_000)]), partial: false, unpriced_jobs: 1 });
+    let run = Impact::Run(nodecraft_agent::RunImpact { ceiling: BTreeMap::from([(Currency::USD, 20_000)]), partial: false, unpriced_jobs: 1, effects: Effects::default() });
     assert_eq!(impact_text(&run), "runs, up to $0.02, part of the price unknown");
 }
 
@@ -419,6 +419,56 @@ fn a_card_under_the_sidebar_neither_shows_over_it_nor_takes_its_clicks() {
     let title = h.state().app.session.document().canvases().get(&canvas).unwrap().nodes().get(&node).unwrap().title.clone();
     assert_eq!(title, "Sea", "the click reached Approve, not the card");
     assert!(h.state().app.selection.is_empty(), "the card wasn't selected");
+}
+
+/// An approval is for something the person can see: which cards a step takes away, by name, and
+/// all of its parameters on request.
+#[test]
+fn a_waiting_removal_names_its_cards_before_it_is_approved() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let (panel, script) = panel(AgentSettings { mode: AgentMode::Assist, ..AgentSettings::default() });
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(frame, shell(panel));
+    h.run_steps(2);
+    let node = first_node(&h.state().app);
+    let canvas = h.state().app.canvas;
+    h.state_mut().app.session.dispatch("node.title", &json!({"canvas": canvas, "id": node, "title": "Harbour at dawn"})).unwrap();
+    h.state_mut().agent.input = "Tidy up".into();
+    let ctx = h.ctx.clone();
+    let shell = h.state_mut();
+    shell.agent.apply(vec![Intent::Ask], &mut shell.app, &ctx);
+    let steps = vec![
+        Part::ToolUse { id: "a".into(), name: "command_run".into(), input: json!({"id": "node.remove", "params": {"canvas": canvas, "id": node}}) },
+        Part::ToolUse {
+            id: "b".into(),
+            name: "command_run".into(),
+            input: json!({"id": "canvas.set_private", "params": {"canvas": canvas, "private": true}}),
+        },
+    ];
+    script.release.send(reply(steps)).unwrap();
+    let start = Instant::now();
+    while h.state().agent.agent().status() != Status::Waiting {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.run_steps(3);
+    h.get_by_label("Removes 1 card: “Harbour at dawn”");
+    h.get_by_label_contains("2 steps wait for your approval");
+    if let Some(dir) = std::env::var_os("NODECRAFT_SHOTS") {
+        h.render().unwrap().save(std::path::Path::new(&dir).join("agent-approval-removal.png")).unwrap();
+    }
+    // The details hold the parameters as they are.
+    let details = h.get_all_by_label("Details").next().unwrap();
+    details.click();
+    h.run_steps(20);
+    h.get_by_label_contains(&node.to_string());
+    let there = |h: &Harness<'_, crate::shell::Shell>| h.state().app.session.document().canvases().get(&canvas).unwrap().nodes().contains_key(&node);
+    assert!(there(&h), "nothing happens before the approval");
+    h.get_by_label("Approve next").click();
+    h.run_steps(3);
+    assert!(!there(&h));
+    assert_eq!(h.state().agent.agent().status(), Status::Waiting, "the other step still asks");
+    h.get_by_label("Approve");
 }
 
 /// While the person's save is still writing (#367), the agent's next step waits in the worker

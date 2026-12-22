@@ -3,25 +3,44 @@
 //! [`crate::Session::impact`] runs the command's handler exactly as dispatch would (same
 //! validation, same enabled check, same panic guard) and classifies the effect it describes;
 //! nothing is applied, and no service, file or run is started.
+//!
+//! What it would change comes with it in words ([`Effects`]): the cards by name, the values they
+//! would take, the files. The person agrees to that, so it is worked out from the document the
+//! command would leave, never from what the caller says it is for.
+use crate::asset_library::Request as AssetRequest;
 use crate::commands::Effect;
+use crate::element_library::Request as ElementRequest;
 use nodecraft_types::{Currency, Error};
 use std::collections::BTreeMap;
 
-/// The class of change a command would make.
+mod changes;
+pub(crate) use changes::Namer;
+
+/// The most lines [`Effects`] lists; what is left out is counted.
+pub const MAX_LINES: usize = 12;
+/// The most names one line lists.
+const MAX_NAMES: usize = 8;
+/// The most characters of one name, and of one value, in a line.
+const MAX_NAME_CHARS: usize = 40;
+const MAX_VALUE_CHARS: usize = 120;
+/// The most characters of a file path in a line; its end is what tells it apart.
+const MAX_PATH_CHARS: usize = 160;
+
+/// The class of change a command would make, and what it would change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Impact {
     /// Reads only: the document and the session stay as they are.
     Read,
     /// Changes the document in one undoable step (or undoes or redoes one).
-    Edit,
+    Edit(Effects),
     /// Starts a run that may spend up to its accepted amounts.
     Run(RunImpact),
     /// Asks the host for something outside the document: a network fetch, a file, the
     /// performance recorder.
-    Host,
+    Host(Effects),
 }
 
-/// What a run accepted: the most it may spend.
+/// What a run accepted: the most it may spend, and what it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunImpact {
     /// The ceiling per currency, in micro-units.
@@ -30,19 +49,150 @@ pub struct RunImpact {
     pub partial: bool,
     /// How many jobs of unknown price the run may admit.
     pub unpriced_jobs: u64,
+    /// The cards it runs.
+    pub effects: Effects,
+}
+
+/// What a command would do, in words for a person to agree to. Two are equal only if the commands
+/// would do the same, what the lines leave out included: agreeing to one never covers another
+/// that merely reads alike.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Effects {
+    /// What would be taken away comes first.
+    pub lines: Vec<Line>,
+    /// How many more lines there would be past [`MAX_LINES`].
+    pub more: usize,
+    /// Over everything the lines say, uncut, and which parts of the document they are about.
+    print: Option<[u8; 32]>,
+}
+
+/// One line of [`Effects`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub text: String,
+    /// It takes something away, or writes over it.
+    pub removes: bool,
+}
+
+impl std::fmt::Debug for Effects {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Effects").field("lines", &self.lines).field("more", &self.more).finish_non_exhaustive()
+    }
+}
+
+/// Gathers [`Effects`]: each line with everything it stands for.
+#[derive(Default)]
+struct Gather {
+    removes: Vec<Line>,
+    others: Vec<Line>,
+    left_out: usize,
+    whole: blake3::Hasher,
+}
+
+impl Gather {
+    /// Counts `part` towards what tells these effects from others.
+    fn mark(&mut self, part: impl AsRef<[u8]>) {
+        let part = part.as_ref();
+        self.whole.update(&(part.len() as u64).to_le_bytes());
+        self.whole.update(part);
+    }
+
+    fn line(&mut self, text: String, removes: bool) {
+        self.mark(&text);
+        let lines = if removes { &mut self.removes } else { &mut self.others };
+        if lines.len() < MAX_LINES {
+            lines.push(Line { text, removes });
+        } else {
+            self.left_out = self.left_out.saturating_add(1);
+        }
+    }
+
+    fn done(self) -> Effects {
+        let mut lines = self.removes;
+        lines.extend(self.others);
+        let more = self.left_out.saturating_add(lines.len().saturating_sub(MAX_LINES));
+        lines.truncate(MAX_LINES);
+        Effects { lines, more, print: Some(*self.whole.finalize().as_bytes()) }
+    }
+}
+
+/// Text from the canvas can't break a line, turn the reading direction around or hide in one.
+fn plain(c: char) -> char {
+    let hidden = matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    if c.is_control() || hidden { ' ' } else { c }
+}
+
+/// `text` on one line, at most `max` characters.
+fn clip(text: &str, max: usize) -> String {
+    let mut out: String = text.chars().take(max).map(plain).collect();
+    if text.chars().nth(max).is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// A path, its start left out when it is long.
+fn path(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    let count = text.chars().count();
+    let tail: String = text.chars().skip(count.saturating_sub(MAX_PATH_CHARS)).map(plain).collect();
+    if count > MAX_PATH_CHARS { format!("…{tail}") } else { tail }
+}
+
+fn quoted(name: &str) -> String {
+    format!("“{}”", clip(name, MAX_NAME_CHARS).replace(['“', '”'], "\""))
+}
+
+/// `1 card`, `3 cards`.
+fn count(n: usize, one: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+}
+
+/// The names, the first few of them.
+fn list(names: &[String]) -> String {
+    let shown = names.iter().take(MAX_NAMES).map(String::as_str).collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(MAX_NAMES) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
 }
 
 impl Impact {
-    pub(crate) fn of(effect: &Effect) -> Result<Self, Error> {
+    /// The effect's class, with what its request says it is for. An edit's changes, and the cards
+    /// a run is about, are the session's to say ([`crate::Session::impact`]).
+    pub(crate) fn of(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Result<Self, Error> {
         Ok(match effect {
-            Effect::None { .. }
-            | Effect::Elements { request: crate::element_library::Request::List }
-            | Effect::Assets { request: crate::asset_library::Request::List { .. } } => Self::Read,
-            Effect::TemplateAdd { .. } | Effect::Edit { .. } | Effect::DocumentExtract { .. } | Effect::Undo | Effect::Redo | Effect::Place { .. } => {
-                Self::Edit
+            Effect::None { .. } | Effect::Elements { request: ElementRequest::List } | Effect::Assets { request: AssetRequest::List { .. } } => Self::Read,
+            Effect::TemplateAdd { template } => {
+                let mut said = Gather::default();
+                said.mark(&template.entry.blake3);
+                let cards = template.snapshot.project.canvases().values().map(|canvas| canvas.nodes().len()).fold(0, usize::saturating_add);
+                said.line(format!("Adds the template {} ({})", quoted(&template.entry.title), count(cards, "card")), false);
+                Self::Edit(said.done())
             }
+            Effect::DocumentExtract { .. } => {
+                let mut said = Gather::default();
+                said.line("Copies part of a PDF into a new card".into(), false);
+                about(&mut said, params, names);
+                Self::Edit(said.done())
+            }
+            Effect::Edit { .. } | Effect::Undo | Effect::Redo | Effect::Place { .. } => Self::Edit(Effects::default()),
             Effect::PreparedRun { prepared } => {
-                Self::Run(RunImpact { ceiling: prepared.ceiling()?, partial: prepared.partial(), unpriced_jobs: prepared.unpriced_jobs() })
+                let mut said = Gather::default();
+                let steps: Vec<_> = prepared.quote().steps.iter().filter(|step| !step.runs_nothing()).map(|step| step.node).collect();
+                for node in &steps {
+                    said.mark(node.to_string());
+                }
+                let cards: Vec<String> = steps.iter().map(|node| names.card_in(prepared.canvas_id(), *node)).collect();
+                if !cards.is_empty() {
+                    said.line(format!("Runs {}: {}", count(cards.len(), "card"), list(&cards)), false);
+                }
+                Self::Run(RunImpact {
+                    ceiling: prepared.ceiling()?,
+                    partial: prepared.partial(),
+                    unpriced_jobs: prepared.unpriced_jobs(),
+                    effects: said.done(),
+                })
             }
             // A batch export is the same kind of host effect as `history.export`.
             Effect::Open { .. }
@@ -56,7 +206,83 @@ impl Impact {
             | Effect::ResultsExport { .. }
             | Effect::Perf { .. }
             | Effect::Elements { .. }
-            | Effect::Assets { .. } => Self::Host,
+            | Effect::Assets { .. } => Self::Host(asked(effect, params, names)),
         })
+    }
+}
+
+/// What the host is asked for, in words.
+fn asked(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Effects {
+    let mut said = Gather::default();
+    let place = |location: &nodecraft_format::StorageLocation| match location {
+        nodecraft_format::StorageLocation::Path(at) => path(at),
+        nodecraft_format::StorageLocation::Key(key) => clip(key, MAX_PATH_CHARS),
+    };
+    match effect {
+        Effect::Open { location, discard_dirty, .. } => {
+            said.line(format!("Opens {} in place of this project", place(location)), false);
+            if *discard_dirty {
+                said.line("Throws away changes that aren't saved".into(), true);
+            }
+        }
+        Effect::Save { location: Some(location), .. } => said.line(format!("Saves the project to {}", place(location)), false),
+        Effect::Save { location: None, .. } => said.line("Saves the project to its file".into(), false),
+        Effect::Export { path: at, overwrite, .. } => {
+            said.line(format!("Writes the file {}", path(at)), false);
+            if *overwrite {
+                said.line("Replaces a file already there".into(), true);
+            }
+            about(&mut said, params, names);
+        }
+        Effect::LocalExport { plan, .. } => {
+            said.line(format!("Writes {} into {}", count(plan.entries.len(), "file"), path(&plan.destination)), false);
+            if plan.collision == nodecraft_format::export::Collision::Overwrite {
+                said.line("Replaces files already there".into(), true);
+            }
+            about(&mut said, params, names);
+        }
+        Effect::Elements { request } => match request {
+            ElementRequest::Remove { name, .. } => said.line(format!("Removes {} from the Elements library", quoted(name)), true),
+            ElementRequest::Save { replace: true, .. } | ElementRequest::Import { replace: true, .. } => {
+                said.line("Replaces an Element of that name in the library".into(), true);
+            }
+            ElementRequest::Export { path: at, overwrite, .. } => {
+                said.line(format!("Writes the file {}", path(at)), false);
+                if *overwrite {
+                    said.line("Replaces a file already there".into(), true);
+                }
+            }
+            _ => {}
+        },
+        Effect::Assets { request: AssetRequest::Remove { hashes } } => said.line(format!("Removes {} from My library", count(hashes.len(), "file")), true),
+        _ => about(&mut said, params, names),
+    }
+    // Whatever the lines above leave out still tells one request from another.
+    said.mark(params.to_string());
+    said.done()
+}
+
+/// The cards `params` names, and its other plain values, for a request with no better words.
+fn about(said: &mut Gather, params: &serde_json::Value, names: &Namer<'_>) {
+    let Some(params) = params.as_object() else { return };
+    let canvas = params.get("canvas").and_then(|id| id.as_str()).and_then(|id| id.parse().ok());
+    for (key, value) in params {
+        let values: Vec<&serde_json::Value> = match value {
+            serde_json::Value::Array(values) => values.iter().collect(),
+            value => vec![value],
+        };
+        let cards: Vec<String> =
+            values.iter().filter_map(|value| value.as_str()).filter_map(|id| id.parse().ok()).filter_map(|id| names.known(canvas, id)).collect();
+        if !cards.is_empty() {
+            said.line(format!("For {}", list(&cards)), false);
+            continue;
+        }
+        let text = match value {
+            // An id says nothing to a person.
+            serde_json::Value::String(text) if text.parse::<nodecraft_types::NodeId>().is_err() => clip(text, MAX_VALUE_CHARS),
+            serde_json::Value::Bool(_) | serde_json::Value::Number(_) => value.to_string(),
+            _ => continue,
+        };
+        said.line(format!("{}: {text}", clip(&key.replace('_', " "), MAX_NAME_CHARS)), false);
     }
 }
