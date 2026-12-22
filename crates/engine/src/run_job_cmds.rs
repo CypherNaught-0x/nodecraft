@@ -149,6 +149,8 @@ fn view(v: &JobView) -> Value {
         "waiting_at_provider": waiting,
         "position": position,
         "fraction": fraction,
+        "elapsed_ms": v.timing.elapsed_ms,
+        "typical_ms": v.timing.typical_ms,
         "reason": reason,
         "status": v.status(),
         "sent": v.sent,
@@ -184,7 +186,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: list_schema,
-            params_doc: "{} -> {jobs: [{run, job, canvas, node, provider, model, estimate, state: queued|running|retrying|done|failed|cancelled, waiting_at_provider, position, fraction, reason, status, sent, cancel_requested, cancel_refused, may_be_billed, may_have_been_charged}], max}. The host's jobs as of its last frame, newest last, at most `max` (ended jobs are dropped first, so live ones stay listed); `position` and `fraction` only where the provider says. `sent` false proves nothing reached the provider. `may_be_billed`: it reached the provider and wasn't proven refused, finished or not; count these when tallying spend. `may_have_been_charged`: it ended without a kept result (failed or cancelled) and may still be billed. Read-only.",
+            params_doc: "{} -> {jobs: [{run, job, canvas, node, provider, model, estimate, state: queued|running|retrying|done|failed|cancelled, waiting_at_provider, position, fraction, elapsed_ms, typical_ms, reason, status, sent, cancel_requested, cancel_refused, may_be_billed, may_have_been_charged}], max}. The host's jobs as of its last frame, newest last, at most `max` (ended jobs are dropped first, so live ones stay listed); `position` and `fraction` only where the provider says. `elapsed_ms`: how long it has been working, without time in a queue (null while it isn't running, or was followed after a restart). `typical_ms`: how long this model usually takes, from past runs here or else the catalog's hint (null when unknown). `sent` false proves nothing reached the provider. `may_be_billed`: it reached the provider and wasn't proven refused, finished or not; count these when tallying spend. `may_have_been_charged`: it ended without a kept result (failed or cancelled) and may still be billed. Read-only.",
             enabled: enabled_list,
             run: run_list,
         },
@@ -226,6 +228,7 @@ mod tests {
             unrefused_attempt: false,
             preview: None,
             made: None,
+            timing: Default::default(),
         }
     }
 
