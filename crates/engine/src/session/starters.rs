@@ -9,7 +9,13 @@ use std::sync::Arc;
 impl Session {
     pub(super) fn add_template(&mut self, command: &'static str, template: crate::templates::PreparedTemplate) -> Result<Value, Error> {
         let crate::templates::PreparedTemplate { entry, snapshot } = template;
-        let changes = Changeset::new(snapshot.project.canvases().values().cloned().map(|canvas| Change::AddCanvas { canvas }).collect());
+        let canvases = snapshot.project.canvases();
+        // A canvas published under a node kind's id gets the title the list shows.
+        let retitled = canvases.values().filter_map(|canvas| {
+            let title = crate::templates::shown_title(canvas.title());
+            (title != canvas.title()).then(|| Change::SetCanvasTitle { canvas: canvas.id(), title: title.to_owned() })
+        });
+        let changes = Changeset::new(canvases.values().cloned().map(|canvas| Change::AddCanvas { canvas }).chain(retitled).collect());
         let edit = Effect::Edit { changes, result: json!({"canvas":entry.canvas,"template":entry.id,"version":entry.version}), gesture: None };
         let sources = snapshot
             .assets

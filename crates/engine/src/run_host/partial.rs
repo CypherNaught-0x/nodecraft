@@ -60,6 +60,7 @@ mod tests {
             sent: true,
             cancel_requested: false,
             cancel_refused: false,
+            skipped: false,
             note: None,
             reported_sent: true,
             partial: Some(Arc::new(text.to_owned())),

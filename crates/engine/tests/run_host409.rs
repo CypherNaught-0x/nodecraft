@@ -294,6 +294,62 @@ fn cancelling_a_run_mid_poll_ends_it_and_settles_the_job() {
     assert_eq!(q["allowed"], true, "{q}");
 }
 
+/// `run.cancel_all` stops every job, or one card's, and says first how many were already sent.
+#[test]
+fn the_cancel_all_command_stops_sent_jobs_only_once_their_loss_is_accepted() {
+    for scope in [json!({}), json!({"canvas": C, "node": WRITER})] {
+        let mut slow = MockModel::new(MockOutput::Text);
+        slow.polls = u32::MAX;
+        let mut f = fixture(MockProvider::new("mock", [("mock-text".to_owned(), slow)]));
+        start(&mut f);
+        pump_until(&mut f, "the job is at the provider", |f| {
+            f.host.running().into_iter().collect::<Vec<_>>() == [(C, WRITER)] && f.host.jobs().iter().any(|view| view.node == WRITER && view.sent)
+        });
+        f.host.pump(&mut f.session);
+        let ask = |accept: bool| {
+            let mut params = scope.clone();
+            params["accept_loss"] = json!(accept);
+            params
+        };
+        let refused = f.session.dispatch("run.cancel_all", &ask(false)).unwrap_err();
+        assert!(refused.message.contains("1 of these 1 jobs"), "{}", refused.message);
+        assert_eq!(f.session.dispatch("run.cancel_all", &ask(true)).unwrap(), json!({"cancelling": 1, "may_be_billed": 1, "waiting": 0, "not_started": 0}));
+        let notices = drive(&mut f);
+        assert!(notices.contains(&RunNotice::Cancelled { canvas: C, node: WRITER }), "{notices:?}");
+        assert_eq!(
+            f.session.dispatch("run.cancel_all", &ask(false)).unwrap(),
+            json!({"cancelling": 0, "may_be_billed": 0, "waiting": 0, "not_started": 0}),
+            "nothing is left to stop"
+        );
+    }
+}
+
+/// A run accepted since the last frame is dropped by a cancel of everything and counted; one card's
+/// cancel stops the card in it. A run accepted after the cancel is a new one.
+#[test]
+fn the_cancel_all_command_covers_a_run_accepted_in_the_same_frame() {
+    let mut f = fixture(MockProvider::standard());
+    let nothing_running = json!({"cancelling": 0, "may_be_billed": 0, "waiting": 0, "not_started": 1});
+    start(&mut f);
+    assert_eq!(f.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": C, "node": WRITER})).unwrap(), nothing_running);
+    let notices = drive(&mut f);
+    assert!(notices.contains(&RunNotice::Stopped { canvas: C, node: WRITER }), "{notices:?}");
+    assert_eq!(notices.last(), Some(&RunNotice::Finished { canvas: C }), "the run ends");
+    assert!(f.mock.requests().is_empty(), "nothing was sent");
+
+    start(&mut f);
+    assert_eq!(f.session.dispatch("run.cancel_all", &json!({"accept_loss": true})).unwrap(), nothing_running);
+    let notices = drive(&mut f);
+    assert!(matches!(notices.as_slice(), [RunNotice::Refused { reason }] if reason.contains("cancelled before it started")), "{notices:?}");
+    assert!(f.mock.requests().is_empty(), "nothing was sent");
+
+    f.session.dispatch("run.cancel_all", &json!({"accept_loss": true})).unwrap();
+    start(&mut f);
+    let notices = drive(&mut f);
+    assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: WRITER }), "{notices:?}");
+    assert_eq!(f.mock.requests().len(), 1);
+}
+
 fn png(width: u32, height: u32) -> Vec<u8> {
     let pixels: Vec<u8> = (0..width * height).flat_map(|i| [(i % 251) as u8, 80, 160, 255]).collect();
     nodecraft_media::encode_png(width, height, &pixels, &nodecraft_media::Limits::default()).unwrap()

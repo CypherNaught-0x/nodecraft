@@ -77,7 +77,7 @@ const USAGE_READ_COMMANDS: &[&str] = &["usage.export_csv", "usage.ownership", "u
 const NEEDS_LIVE_RUNS: &str =
     "needs the running app's runs: run `nodecraft --control` and connect with `nodecraft-cli mcp --bridge`; standalone `nodecraft-cli mcp` runs no jobs";
 /// The run host's job commands (#167), which only a host that runs jobs can answer.
-const RUN_JOB_COMMANDS: &[&str] = &["run.jobs", "run.cancel"];
+const RUN_JOB_COMMANDS: &[&str] = &["run.jobs", "run.cancel", "run.cancel_all"];
 
 /// `error`, made actionable when it says the host has no run jobs to show or cancel.
 fn no_runs(id: &str, error: Error) -> Error {
@@ -246,6 +246,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     // stop it. A cancel is no refund, and run.jobs says when a job may still be billed.
     "run.jobs",
     "run.cancel",
+    "run.cancel_all",
     "share.links",
     "share.link_revoke",
     "share.stop",
@@ -411,6 +412,12 @@ pub const HUMAN_ONLY: &[&str] = &[
     // Replacing the app and restarting it stays the person's choice (#540).
     "app.install_update",
     "app.restart_to_update",
+    // Whether this installation hears of fixes at all is a setting the person keeps.
+    "app.update_checks_on",
+    "app.update_checks_off",
+    // Opening something over the person's work is theirs to do.
+    "view.palette",
+    "view.shortcuts",
     "keys.set",
     "keys.remove",
     // Human-only like keys.set/remove (#237): in the app it answers {pending: id} and no command

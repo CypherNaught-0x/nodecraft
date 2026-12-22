@@ -256,7 +256,7 @@ impl NodeCraftApp {
     pub(super) fn batch_review_window(&mut self, ctx: &egui::Context, t: &Tokens) {
         let Some(mut open_review) = self.batch_review.take() else { return };
         // Escape closes it; the shell takes the key before the canvas reads it (`tool_escape`).
-        if std::mem::take(&mut self.tool_escape) == Some(super::ToolEscape::Batch) {
+        if self.tool_escape.take_if(|tool| *tool == super::ToolEscape::Batch).is_some() {
             return;
         }
         let Some(canvas) = self.session.document().canvases().get(&self.canvas) else { return };

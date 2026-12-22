@@ -296,6 +296,88 @@ fn on_sheet(prompts: &[&str]) -> Harness<'static, NodeCraftApp> {
 }
 
 #[test]
+fn escape_closes_keyboard_shortcuts_on_a_sheet_after_a_field() {
+    let mut h = scene(&["A red square"]);
+    h.state_mut().shortcuts_open = true;
+    h.run();
+    h.state_mut().open_canvas(S);
+    h.run();
+    assert!(h.state().shortcuts_open && h.state().on_sheet());
+    // A field being edited has Escape first.
+    let field = h.get_by_role(Role::MultilineTextInput).rect().center();
+    click(&mut h, field);
+    assert!(canvas::text_input_focused(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().shortcuts_open && !canvas::text_input_focused(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(!h.state().shortcuts_open, "{:?}", h.state().notice);
+}
+
+/// Rows whose run was accepted this frame have no job to cancel yet; stopping them still keeps
+/// them from being sent.
+#[test]
+fn rows_are_stopped_before_their_run_started() {
+    let mut h = on_sheet(&["a fox", "an owl"]);
+    let rows = rows_of(&h.state().session);
+    h.state_mut().request_runs(rows.clone(), super::generate::RunKind::Generate).unwrap();
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    let label = h.get_by_label_contains("Generate for").accesskit_node().label().unwrap_or_default();
+    press_only(&mut h, &label);
+    h.state_mut().cancel_rows(&rows).unwrap();
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| !runs.is_busy() && runs.card(S, rows[0]).cancelled));
+    assert!(rows.iter().all(|row| history_of(h.state(), *row).is_empty()));
+    assert!(h.state().runs.as_ref().unwrap().jobs().iter().all(|view| view.skipped && !view.sent));
+    assert!(h.state_mut().cancel_rows(&rows).is_err(), "nothing is left to stop");
+}
+
+/// Clicks a button without pumping the runs, as [`press`] does.
+fn press_only(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.run();
+}
+
+/// A sheet drew its own list of panels, and Automation was missing from it: the entry looked open
+/// and showed nothing until a canvas was open again.
+#[test]
+fn every_top_bar_panel_opens_on_a_sheet() {
+    use super::topbar::Entry;
+    let mut h = on_sheet(&["A red square"]);
+    super::automation::tests::install_fake(h.state_mut());
+    h.run();
+    let ctx = h.ctx.clone();
+    let mut opened = Vec::new();
+    let controls = h.state_mut().topbar_controls(&ctx);
+    for control in controls {
+        // These open a menu, a part of the canvas or the technique form, not a panel.
+        if !control.enabled || matches!(control.entry, Entry::File | Entry::Tags | Entry::OpenApp | Entry::Search | Entry::Comments) {
+            continue;
+        }
+        let label = control.entry.label();
+        let shown = |h: &Harness<'static, NodeCraftApp>| crate::floating::shown(&h.ctx).len();
+        let before = shown(&h);
+        super::topbar_tests::reveal(&mut h, label);
+        h.get_all_by_role_and_label(Role::Button, label).next().unwrap().click();
+        h.run();
+        assert_eq!(shown(&h), before + 1, "{label} opens its panel");
+        super::topbar_tests::reveal(&mut h, label);
+        h.get_all_by_role_and_label(Role::Button, label).next().unwrap().click();
+        h.run();
+        opened.push(label);
+    }
+    assert!(opened.contains(&"Automation") && opened.contains(&"Budgets") && opened.contains(&"API keys"), "{opened:?}");
+    // The File menu's own panels are among them.
+    let before = crate::floating::shown(&h.ctx).len();
+    h.state_mut().project_storage.open();
+    h.run();
+    assert_eq!(crate::floating::shown(&h.ctx).len(), before + 1, "Project storage opens");
+    h.state_mut().open_diagnostics();
+    h.run();
+    assert_eq!(crate::floating::shown(&h.ctx).len(), before + 2, "Copy diagnostics opens");
+}
+
+#[test]
 fn undoing_the_sheet_that_is_open_goes_back_to_the_canvas() {
     let mut h = scene(&[]);
     open_sheets(&mut h);
@@ -739,15 +821,18 @@ fn export_offers_the_selected_results_else_all_and_refuses_too_many() {
     let ids: Vec<NodeId> = (0..=MAX_EXPORT_ROWS)
         .map(|n| NodeId::from_bytes([u8::try_from(n % 250).unwrap(), u8::try_from(n / 250).unwrap(), 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]))
         .collect();
-    let all = export_choice(Vec::new(), ids[..3].to_vec());
+    let all = export_choice(Vec::new(), ids[..3].to_vec(), None);
     assert_eq!((all.label.as_str(), all.rows.len(), all.problem.is_none()), ("Export all", 3, true), "selected rows without results fall back to all");
-    let some = export_choice(vec![ids[1]], ids[..3].to_vec());
+    let some = export_choice(vec![ids[1]], ids[..3].to_vec(), None);
     assert_eq!((some.label.as_str(), some.rows.clone()), ("Export 1", vec![ids[1]]));
-    let none = export_choice(Vec::new(), Vec::new());
+    let none = export_choice(Vec::new(), Vec::new(), None);
     assert!(none.problem.is_some());
-    let many = export_choice(Vec::new(), ids.clone());
+    let many = export_choice(Vec::new(), ids.clone(), None);
     assert!(many.problem.unwrap().contains("at most 256 rows"), "the shared save takes at most 256 nodes");
-    assert!(export_choice(Vec::new(), ids[..MAX_EXPORT_ROWS].to_vec()).problem.is_none());
+    assert!(export_choice(Vec::new(), ids[..MAX_EXPORT_ROWS].to_vec(), None).problem.is_none());
+    // Where results can't go to a folder the button says so, rather than after the click.
+    let elsewhere = export_choice(Vec::new(), ids[..3].to_vec(), Some("Saving to a folder works on macOS and Linux for now"));
+    assert!(elsewhere.problem.is_some_and(|why| why.contains("macOS and Linux")));
 }
 
 #[test]

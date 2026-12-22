@@ -57,25 +57,36 @@ impl NodeCraftApp {
     }
 }
 
+fn galley(painter: &egui::Painter, drift: Drift, t: &Tokens) -> Arc<egui::Galley> {
+    let text = match drift {
+        Drift::Changed => "Image changed",
+        Drift::Reshaped => "Image reshaped",
+    };
+    painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.label_size), t.card_fill)
+}
+
+/// How wide the badge is, so that the run status beside it ends before it.
+pub(super) fn width(painter: &egui::Painter, drift: Drift, t: &Tokens) -> f32 {
+    galley(painter, drift, t).size().x + t.control_gap * 2.0
+}
+
 /// Paints the badge under a drifted mask's bottom-right corner, where a stale badge would be.
 /// Returns whether it was clicked.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn badge(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasView, viewport: Rect, card: Rect, id: NodeId, drift: Drift, t: &Tokens) -> bool {
-    let (text, fill, label, hover) = match drift {
+    let (fill, label, hover) = match drift {
         Drift::Changed => (
-            "Image changed",
             t.stale,
             "Mask image changed: check the strokes",
             "The image under this mask changed since it was painted. Click to check the strokes still cover the right area.",
         ),
         Drift::Reshaped => (
-            "Image reshaped",
             t.danger,
             "Mask image reshaped: keep or fit the strokes",
             "The image under this mask changed shape, so its strokes would stretch. Click to keep them or fit them onto the new image.",
         ),
     };
-    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.label_size), t.card_fill);
+    let galley = galley(painter, drift, t);
     let size = galley.size() + Vec2::new(t.control_gap * 2.0, t.control_gap);
     let rect = Rect::from_min_size(card.right_bottom() + Vec2::new(-size.x, t.control_gap), size);
     let response = ui.interact(

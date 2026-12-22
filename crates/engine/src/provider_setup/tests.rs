@@ -94,7 +94,7 @@ fn without_keys_or_a_server_every_paid_adapter_says_what_to_do_and_nothing_is_se
     assert!(matches!(setup.readiness("comfyui"), Some(Readiness::NotSetUp(why)) if why.contains("[[providers.comfyui]]")));
     let error = setup.routing([(NODE, "openai-images")]).err().unwrap();
     assert_eq!(error.kind, ErrorKind::Unsupported);
-    assert_eq!(error.message, "openai-images needs an API key: add one for “openai” in API keys.");
+    assert_eq!(error.message, "OpenAI needs an API key: add one for “openai” in API keys.");
     assert_eq!(setup.routing([(NODE, "nobody")]).err().unwrap().kind, ErrorKind::NotFound);
     assert_eq!(http.0.load(Ordering::SeqCst), 0, "zero requests");
 }

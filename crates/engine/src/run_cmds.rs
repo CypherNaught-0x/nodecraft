@@ -643,6 +643,10 @@ impl PreparedRun {
     pub fn canvas_id(&self) -> CanvasId {
         self.run.canvas
     }
+    /// Whether the run has a step for `node`.
+    pub(crate) fn runs(&self, node: NodeId) -> bool {
+        self.admitted.planned_nodes().any(|planned| planned == node)
+    }
     /// The accepted amounts per currency: the most the run may reserve.
     pub fn ceiling(&self) -> Result<BTreeMap<nodecraft_types::Currency, u64>, Error> {
         accepted_limits(&self.accept)
@@ -1207,6 +1211,22 @@ impl AuthorizedRun {
     }
     pub fn job_cancelled(&mut self, kinds: &nodecraft_nodes::Registry, job: nodecraft_exec::scheduler::JobId, reason: &str) -> nodecraft_exec::run::Progress {
         self.run.job_cancelled(kinds, job, reason)
+    }
+    /// Stops `card`, and every card waiting on it, for the rest of the run; see
+    /// [`nodecraft_exec::run::Run::stop_card`].
+    pub fn stop_card(&mut self, card: NodeId, reason: &str) -> nodecraft_exec::run::Progress {
+        self.run.stop_card(card, reason)
+    }
+    /// Stops every card for the rest of the run.
+    pub fn stop_all(&mut self, reason: &str) -> nodecraft_exec::run::Progress {
+        self.run.stop_all(reason)
+    }
+    /// Whether cancelling `job` ends its step; see [`nodecraft_exec::run::Run::ends_step`].
+    pub(crate) fn ends_step(&self, job: nodecraft_exec::scheduler::JobId) -> bool {
+        self.run.ends_step(job)
+    }
+    pub(crate) fn spare_job_id(&mut self) -> Option<nodecraft_exec::scheduler::JobId> {
+        self.run.spare_job_id()
     }
     /// What recording `job`'s result needs once this run is gone (#508); see
     /// [`nodecraft_exec::run::ResumeRecipe`].

@@ -893,7 +893,7 @@ fn shortcut_fixture() -> egui_kittest::Harness<'static, crate::app::NodeCraftApp
     let mut h = crate::app::tests::harness();
     let canvas = h.state().canvas;
     let id = *h.state().session.document().canvases()[&canvas].nodes().keys().next().unwrap();
-    h.state_mut().create_node("source.text", egui::pos2(400.0, 0.0));
+    h.state_mut().create_node("source.text", egui::pos2(400.0, 0.0), false);
     for title in ["First title", "Redo title"] {
         h.state_mut().session.dispatch("node.title", &serde_json::json!({"canvas":canvas,"id":id,"title":title})).unwrap();
     }
