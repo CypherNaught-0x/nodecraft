@@ -1566,6 +1566,30 @@ fn saving_over_a_file_changed_on_disk_asks_what_to_do() {
         }
     }
 }
+/// Both ways to save out of the question say, as any save does, that a shader's changes aren't in
+/// the file.
+#[test]
+fn saving_out_of_a_changed_file_question_mentions_unapplied_shader_changes() {
+    for choice in ["Save a copy…", "Save anyway"] {
+        let dir = Scratch::new("changed-shader");
+        let (mut h, _, _) = changed_on_disk(&dir, vec![Some(dir.file("copy.ncraft"))]);
+        let shader = NodeId::from_bytes([62; 16]);
+        let app = h.state_mut();
+        app.session
+            .dispatch("node.create", &json!({"canvas": app.canvas, "id": shader, "kind": nodecraft_nodes::shader::ID, "pos": {"x": 0, "y": 0}}))
+            .unwrap();
+        app.open_shader_editor(shader);
+        app.shader_editor.as_mut().unwrap().draft.source.push_str("oops");
+        app.put_shader_aside();
+        settle(&mut h);
+        h.get_by_label(choice).click();
+        settle(&mut h);
+        settle(&mut h);
+        assert!(!h.state().session.file_status().dirty, "{choice} saved: {:?}", h.state().notice);
+        assert!(h.state().notice.as_deref().is_some_and(|n| n.contains("aren't applied yet")), "{choice}: {:?}", h.state().notice);
+        assert_eq!(h.state().unapplied_shader().map(|(_, node)| node), Some(shader), "{choice} keeps what was typed");
+    }
+}
 /// Enter takes the answer that loses nothing; Escape saves nothing and keeps the edits.
 #[test]
 fn enter_saves_a_copy_and_escape_leaves_a_changed_file_question() {
