@@ -3393,6 +3393,7 @@ dependencies = [
 name = "nodecraft-catalog"
 version = "0.6.0"
 dependencies = [
+ "flate2",
  "nodecraft-graph",
  "nodecraft-types",
  "proptest",
@@ -3452,6 +3453,7 @@ dependencies = [
  "craft-atomic",
  "craft-settings",
  "ed25519-dalek",
+ "flate2",
  "futures",
  "getrandom 0.3.4",
  "keyring",
