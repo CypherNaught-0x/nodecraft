@@ -83,6 +83,8 @@ pub struct RecoveryOffer {
     /// The record of its file is another journal's (writing this one's failed), so which file the
     /// work belongs to isn't known.
     file_unknown: bool,
+    /// Its file was tried and didn't open, so going back to it may never work.
+    last_save_failed: bool,
     /// Older copies whose work this one holds.
     from: Vec<origin::KeptCopy>,
     /// The live document over which this question was attached.
@@ -123,7 +125,7 @@ impl RecoveryOffer {
         };
         let origin::Origin { file: location, baseline, from, .. } = origin;
         let saved = location.as_ref().map(|location| SavedFile::look(location, baseline, worked, earlier, cancel));
-        Self { kept, location, found, unreadable, worked, earlier, saved, file_unknown, from, offered_over: None }
+        Self { kept, location, found, unreadable, worked, earlier, saved, file_unknown, last_save_failed: false, from, offered_over: None }
     }
 
     /// The question about an earlier copy that still replays (work recovered and never saved),
@@ -176,6 +178,11 @@ impl RecoveryOffer {
         }
         let baseline = saved.baseline.clone().unwrap_or_else(|| saved.seen.clone());
         Some((StorageLocation::Path(location.clone()), Some(baseline)))
+    }
+
+    /// Whether there is a saved version to go back to.
+    fn has_last_save(&self) -> bool {
+        self.saved.as_ref().is_some_and(|saved| saved.change != FileChange::Missing)
     }
 
     fn file_name(&self) -> Option<String> {
@@ -236,6 +243,8 @@ pub(super) struct RecoveredWork {
 enum Choice {
     Recover,
     StartFromLastSave,
+    /// Drop the work without opening anything: there is no last save, or it doesn't open.
+    Discard,
     /// Close the notice about a journal that can't be replayed; the file stays.
     Keep,
     /// Delete a copy that can't be replayed.
@@ -299,10 +308,13 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
         }
     }
     ui.add_space(t.control_gap);
-    let last_save = file.is_some();
-    let explain = match (&file, change) {
+    let (last_save, discard) = (offer.has_last_save(), !offer.has_last_save() || offer.last_save_failed);
+    let mut explain = match (&file, change) {
         (Some(file), Some(FileChange::Changed)) => format!(
             "Recover opens the unsaved work as an untitled project, so saving it can't replace {file}. Start from last save opens {file} and discards the unsaved work."
+        ),
+        (Some(file), Some(FileChange::Missing)) => format!(
+            "Recover opens the unsaved work as {file}, unsaved, and saving it writes the file again. Discard these changes deletes them for good: there is no saved version to go back to."
         ),
         (Some(file), _) => {
             format!("Recover opens the unsaved work as {file}, unsaved. Start from last save opens {file} as last saved and discards the unsaved work.")
@@ -313,6 +325,9 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
                 .to_owned()
         }
     };
+    if last_save && discard {
+        explain.push_str(" Discard these changes deletes them for good and opens nothing.");
+    }
     ui.label(egui::RichText::new(explain).color(t.text_muted));
     ui.add_space(t.control_gap);
     let mut choice = None;
@@ -320,8 +335,11 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
         if ui.add(crate::floating::primary_button("Recover", t)).clicked() {
             choice = Some(Choice::Recover);
         }
-        if ui.button(if last_save { "Start from last save" } else { "Discard these changes" }).clicked() {
+        if last_save && ui.button("Start from last save").clicked() {
             choice = Some(Choice::StartFromLastSave);
+        }
+        if discard && ui.button("Discard these changes").clicked() {
+            choice = Some(Choice::Discard);
         }
     });
     choice
@@ -355,7 +373,13 @@ impl NodeCraftApp {
     }
 
     /// Asks again about `offer`, whose answer didn't work out.
-    fn ask_again(&mut self, offer: RecoveryOffer) {
+    fn ask_again(&mut self, mut offer: RecoveryOffer) {
+        // Its file may be what went away: then there is no last save to offer.
+        if let (Some(location), Some(saved)) = (&offer.location, &mut offer.saved)
+            && saved.seen.check_metadata(location) == FileChange::Missing
+        {
+            saved.change = FileChange::Missing;
+        }
         if self.recovery.is_none() {
             self.recovery = Some(offer);
             self.hold_while_asking();
@@ -457,8 +481,9 @@ impl NodeCraftApp {
             (Choice::StartFromLastSave, _) => match offer.location.clone() {
                 // The copy stays until the open has succeeded (`started_from_last_save`).
                 Some(file) => self.start_background_open(file, true, super::file_dialogs::AfterOpen::LastSave(Box::new(offer))),
-                None => self.started_from_last_save(&offer),
+                None => self.discarded(&offer),
             },
+            (Choice::Discard, _) => self.discarded(&offer),
             (Choice::Delete, _) => {
                 self.notice = match offer.remove_selected() {
                     Ok(()) => self.notices.success(format!("Deleted {name}.")),
@@ -516,13 +541,20 @@ impl NodeCraftApp {
         }
     }
 
-    /// "Start from last save" has replaced the document with that file, or there was no file:
-    /// only now is the selected copy discarded.
+    /// "Discard these changes": the selected copy goes, and nothing opens.
+    fn discarded(&mut self, offer: &RecoveryOffer) {
+        self.notice = match offer.remove_selected() {
+            Ok(()) => self.notices.success("The selected unsaved recovery copy was discarded."),
+            Err(error) => self.notices.warning(format!("The recovery copy couldn't be removed ({error}); it remains as {}.", offer.kept_name())),
+        };
+    }
+
+    /// "Start from last save" has replaced the document with that file: only now is the selected
+    /// copy discarded.
     pub(super) fn started_from_last_save(&mut self, offer: &RecoveryOffer) {
         let name = offer.kept_name();
         self.notice = match offer.remove_selected() {
-            Ok(()) if offer.location.is_some() => self.notices.success("Started from the last save; the selected unsaved recovery copy was discarded."),
-            Ok(()) => self.notices.success("The selected unsaved recovery copy was discarded."),
+            Ok(()) => self.notices.success("Started from the last save; the selected unsaved recovery copy was discarded."),
             Err(error) => {
                 self.notices.warning(format!("Started from the last save, but the recovery copy couldn't be removed ({error}); it remains as {name}."))
             }
@@ -531,9 +563,10 @@ impl NodeCraftApp {
 
     /// The last save didn't open (it failed, was cancelled, or the open ended without an
     /// outcome): the copy is untouched, and the question is asked again in this session.
-    pub(super) fn last_save_not_opened(&mut self, offer: RecoveryOffer, failed: &super::file_dialogs::OpenFailed, same_session: bool) {
+    pub(super) fn last_save_not_opened(&mut self, mut offer: RecoveryOffer, failed: &super::file_dialogs::OpenFailed, same_session: bool) {
         let name = offer.kept_name();
         log::warn!("recovery: the last save didn't open; kept {name}");
+        offer.last_save_failed |= !matches!(failed, super::file_dialogs::OpenFailed::Cancelled);
         let (kind, text) = match failed {
             super::file_dialogs::OpenFailed::Cancelled => {
                 (NoticeKind::Info, format!("Opening the last save was cancelled. Unsaved work was kept as {name} in the recovery folder."))

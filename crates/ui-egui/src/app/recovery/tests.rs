@@ -582,6 +582,59 @@ fn failed_last_save_open_keeps_the_exact_selected_copy() {
     assert_eq!(std::fs::read(copy).unwrap(), bytes);
     assert_eq!(h.state().session.document(), &doc);
     assert!(h.state().notice.as_ref().unwrap().contains("kept"));
+    // Asked again, it no longer offers a last save that isn't there.
+    assert!(asked(&h));
+    assert!(h.query_by_label("Start from last save").is_none());
+    h.get_by_label("Discard these changes");
+}
+
+/// The project's file was moved or deleted since: there is no last save, so the second answer
+/// discards, and says so.
+#[test]
+fn work_whose_file_is_gone_can_be_discarded() {
+    let dir = Scratch::new("file-gone");
+    crash(&dir, true);
+    std::fs::remove_file(dir.project()).unwrap();
+    let mut h = launch(&dir, None);
+    assert!(h.query_by_label("a.ncraft: no longer where it was saved").is_some());
+    assert!(h.query_by_label_contains("saving it writes the file again").is_some());
+    assert!(h.query_by_label("Start from last save").is_none(), "it could only fail");
+    let before = h.state().session.document().clone();
+    h.get_by_label("Discard these changes").click();
+    settle(&mut h);
+    assert!(!asked(&h));
+    assert_eq!(dir.kept_files(), 0);
+    assert_eq!(h.state().session.document(), &before);
+    assert_eq!(h.state().notice.as_deref(), Some("The selected unsaved recovery copy was discarded."));
+    assert!(!dir.project().exists());
+    drop(h);
+    // Or recovered, and its file written again.
+    crash(&dir, true);
+    std::fs::remove_file(dir.project()).unwrap();
+    let mut h = launch(&dir, None);
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    h.state_mut().session.dispatch("file.save", &json!({})).unwrap();
+    assert!(dir.project().exists());
+}
+
+/// A last save that is there but doesn't open must not leave Recover as the only way on.
+#[test]
+fn work_whose_last_save_does_not_open_can_be_discarded() {
+    let dir = Scratch::new("file-broken");
+    crash(&dir, true);
+    std::fs::write(dir.project(), b"not a NodeCraft project").unwrap();
+    let mut h = launch(&dir, None);
+    assert!(h.query_by_label("Discard these changes").is_none(), "not before it has been tried");
+    h.get_by_label("Start from last save").click();
+    settle(&mut h);
+    assert!(asked(&h));
+    h.get_by_label("Start from last save");
+    h.get_by_label("Discard these changes").click();
+    settle(&mut h);
+    assert!(!asked(&h));
+    assert_eq!(dir.kept_files(), 0);
+    assert_eq!(std::fs::read(dir.project()).unwrap(), b"not a NodeCraft project");
 }
 
 /// When what this session has open can't be recorded beside its journal, the earlier project's
@@ -1385,6 +1438,17 @@ fn render_recovery_question_evidence() {
     let dir = Scratch::new("question-evidence-untitled");
     crash(&dir, false);
     drop(render(&dir, "recovery-never-saved.png", dark));
+    let dir = Scratch::new("question-evidence-gone");
+    crash(&dir, true);
+    std::fs::remove_file(dir.project()).unwrap();
+    drop(render(&dir, "recovery-file-gone.png", dark));
+    let dir = Scratch::new("question-evidence-broken");
+    crash(&dir, true);
+    std::fs::write(dir.project(), b"not a NodeCraft project").unwrap();
+    let mut h = render(&dir, "recovery-file-broken.png", dark);
+    h.get_by_label("Start from last save").click();
+    settle(&mut h);
+    h.render().unwrap().save(output.join("recovery-last-save-failed.png")).unwrap();
     let dir = Scratch::new("question-evidence-unreadable");
     std::fs::write(dir.journal(), b"not a journal at all").unwrap();
     drop(render(&dir, "recovery-unreadable.png", dark));
