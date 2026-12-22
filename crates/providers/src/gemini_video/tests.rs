@@ -308,7 +308,7 @@ fn the_top_level_output_video_is_read_and_odd_usage_never_loses_the_video() {
 #[test]
 fn failed_downloads_say_why() {
     let handle = JobHandle { remote_id: FILE.into(), data: json!({"v": 1}) };
-    for (code, kind) in [(403, ErrorKind::Auth), (404, ErrorKind::NotFound), (500, ErrorKind::Server)] {
+    for (code, kind) in [(403, ErrorKind::Auth), (404, ErrorKind::Server), (500, ErrorKind::Server)] {
         let t = Transport::new(vec![ok(json!({"state": "ACTIVE"})), status(code)]);
         assert_eq!(block_on(provider(&t).poll(&handle)).unwrap_err().kind, kind, "{code}");
     }

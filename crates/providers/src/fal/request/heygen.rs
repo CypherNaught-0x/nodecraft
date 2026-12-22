@@ -115,8 +115,8 @@ pub(super) fn prepare(j: &ProviderJob, l: Limits, model: Model) -> Result<(Recor
     } else {
         media::heygen::input_video(bytes, l).map_err(|_| invalid("HeyGen requires a measured MP4 up to 1280×720 and ten seconds"))?;
     }
-    let visual = uri(mime, bytes, visual_len)?;
-    let audio = uri(audio_mime, audio, audio_len)?;
+    let visual = uri(mime, bytes)?;
+    let audio = uri(audio_mime, audio)?;
     let mut out = Vec::new();
     reserve(&mut out, length)?;
     serde_json::to_writer(&mut out, &body(&visual, &audio)).map_err(|_| invalid("HeyGen request encoding failed"))?;

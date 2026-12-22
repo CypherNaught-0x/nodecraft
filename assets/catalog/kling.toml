@@ -1,17 +1,22 @@
 # Kling task API (legacy v1 endpoints), checked 2026-10-23 against the Kling developer docs as
 # mirrored by the AI SDK Kling provider page and the kling-api README (the official pages refuse
-# scripted reads). Kling bills prepaid resource units by model, mode and duration, so there is no
-# USD price before the run: the cost shows on the Kling account after it.
+# scripted reads). Kling bills prepaid resource units by model, mode and duration.
+# Prices read 2026-12-22 on https://kling.ai/document-api/pricing/base/video and /image (the pay-as-
+# you-go balance; prepaid packs can be cheaper, so a quote is the most a run can cost). Kling 2.1
+# Master and Kling 1.6 are no longer on those pages: no price can be confirmed, so they stay by usage.
 
 [[model]]
 id = "kling.v2_5_turbo"
 provider = "kling"
 provider_model = "kling-v2-5-turbo"
 label = "Kling 2.5 Turbo"
-description = "Generate video from text or a first frame with Kling 2.5 Turbo. Billing follows mode and clip length."
+description = "Generate video from text or a first frame with Kling 2.5 Turbo. Priced per second by mode."
 latency_s = 120
 quality = 4
-pricing = { type = "by_usage", currency = "USD" }
+pricing = { type = "per_unit_by_choice", unit = "second", count = "duration", param = "mode", prices = { std = "0.042 USD", pro = "0.07 USD" } }
+price_source = "https://kling.ai/document-api/pricing/base/video"
+price_checked = "2026-12-22"
+up_to = true
 [[model.modes]]
 id = "text-to-video"
 output = "video"
@@ -115,10 +120,13 @@ id = "kling.image_v2_1"
 provider = "kling"
 provider_model = "kling-v2-1"
 label = "Kling Image 2.1"
-description = "Generate one image from a prompt with Kling Image 2.1. Usage pricing."
+description = "Generate one image from a prompt with Kling Image 2.1. Priced per image."
 latency_s = 30
 quality = 3
-pricing = { type = "by_usage", currency = "USD" }
+pricing = { type = "per_call", price = "0.014 USD" }
+price_source = "https://kling.ai/document-api/pricing/base/image"
+price_checked = "2026-12-22"
+up_to = true
 [[model.modes]]
 id = "text-to-image"
 output = "image"

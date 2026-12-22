@@ -342,7 +342,7 @@ fn drawing_stops_between_slides_once_cancelled() {
     use nodecraft_format::asset_source::TransferCancel;
     let s = session();
     let mut captured = None;
-    let p = params(std::path::Path::new("/tmp/unused.pdf"), json!({"format": "pdf"}));
+    let p = params(&std::env::temp_dir().join("unused.pdf"), json!({"format": "pdf"}));
     let context = s.context(crate::commands::Phase::Dispatch);
     if let crate::commands::Effect::Export { what: crate::export::Exported::Slides(what), .. } = super::export(&context, &p).unwrap() {
         captured = Some(what);
@@ -458,7 +458,7 @@ fn an_image_export_is_refused_or_cancelled_without_a_file() {
 /// The deck's slides, captured as `deck.export_images` does.
 fn captured(s: &Session) -> super::SlidesExport {
     let context = s.context(crate::commands::Phase::Dispatch);
-    let asked = images(std::path::Path::new("/tmp"), json!({}));
+    let asked = images(&std::env::temp_dir(), json!({}));
     let crate::commands::Effect::Export { what: crate::export::Exported::SlideImages { slides, .. }, .. } = super::export_images(&context, &asked).unwrap()
     else {
         panic!("slide images")
@@ -572,7 +572,7 @@ fn storage_that_stays_busy_fails_the_export_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let s = on_disk(dir.path());
     let context = s.context(crate::commands::Phase::Dispatch);
-    let p = params(std::path::Path::new("/tmp/unused.pdf"), json!({"format": "pdf"}));
+    let p = params(&std::env::temp_dir().join("unused.pdf"), json!({"format": "pdf"}));
     let crate::commands::Effect::Export { what: crate::export::Exported::Slides(what), .. } = super::export(&context, &p).unwrap() else { panic!() };
     let cancel = Default::default();
     let wait = Wait { cancel: &cancel, patience: Duration::from_millis(50) };

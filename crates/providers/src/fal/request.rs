@@ -1,5 +1,5 @@
 use super::*;
-use base64::Engine;
+use crate::common::NotAChoice;
 use serde::Serialize;
 mod alibaba;
 mod grok;
@@ -178,22 +178,15 @@ fn encoded_len(mime: &str, n: usize) -> Result<usize, ProviderError> {
         .and_then(|n| mime.len().checked_add(13).and_then(|prefix| n.checked_add(prefix)))
         .ok_or_else(|| invalid("fal encoded media overflow"))
 }
-fn uri(mime: &str, bytes: &[u8], len: usize) -> Result<String, ProviderError> {
-    let mut s = String::new();
-    s.try_reserve_exact(len).map_err(|_| invalid("fal encoding allocation refused"))?;
-    s.push_str("data:");
-    s.push_str(mime);
-    s.push_str(";base64,");
+fn uri(mime: &str, bytes: &[u8]) -> Result<String, ProviderError> {
     observe(1);
-    base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut s);
-    Ok(s)
+    crate::common::data_uri(mime, bytes).ok_or_else(|| invalid("fal encoding allocation refused"))
 }
 fn choice<'a>(j: &'a ProviderJob, k: &str, d: &'a str, allowed: &[&str]) -> Result<&'a str, ProviderError> {
-    let s = j.params.get(k).map(|v| v.as_str().ok_or_else(|| invalid("fal choice required"))).transpose()?.unwrap_or(d);
-    if !allowed.contains(&s) {
-        return Err(invalid("fal unsupported choice"));
-    }
-    Ok(s)
+    crate::common::choice_or(j.params.get(k), d, allowed).map_err(|why| match why {
+        NotAChoice::WrongType => invalid("fal choice required"),
+        NotAChoice::Unknown => invalid("fal unsupported choice"),
+    })
 }
 pub(super) fn prepare(j: &ProviderJob, l: Limits) -> Result<(Record, Vec<u8>), ProviderError> {
     let model = Model::read(&j.model)?;
@@ -576,9 +569,9 @@ pub(super) fn prepare(j: &ProviderJob, l: Limits) -> Result<(Record, Vec<u8>), P
         let decoded = nodecraft_media::decode_image(bytes, &l.image(true)).map_err(|_| invalid("fal input image codec refused"))?;
         drop(decoded);
     }
-    let image_uri = image.zip(image_len).map(|((mime, b), n)| uri(mime, b, n)).transpose()?;
-    let end_uri = end.zip(end_len).map(|((mime, b), n)| uri(mime, b, n)).transpose()?;
-    let audio_uri = audio.zip(audio_len).map(|((mime, b), n)| uri(mime, b, n)).transpose()?;
+    let image_uri = image.map(|(mime, b)| uri(mime, b)).transpose()?;
+    let end_uri = end.map(|(mime, b)| uri(mime, b)).transpose()?;
+    let audio_uri = audio.map(|(mime, b)| uri(mime, b)).transpose()?;
     body.image_url = image_uri.as_deref();
     body.end_image_url = end_uri.as_deref();
     body.audio_url = audio_uri.as_deref();
@@ -586,7 +579,7 @@ pub(super) fn prepare(j: &ProviderJob, l: Limits) -> Result<(Record, Vec<u8>), P
         let zip = dataset(&images, zipped)?;
         let n = encoded(ZIP, &zip)?;
         length = length.checked_add(n).filter(|n| *n <= l.training_request_bytes).ok_or_else(|| invalid("fal training images exceed limit"))?;
-        Some(uri(ZIP, &zip, n)?)
+        Some(uri(ZIP, &zip)?)
     } else {
         None
     };

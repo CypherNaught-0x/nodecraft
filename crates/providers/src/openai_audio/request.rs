@@ -8,10 +8,10 @@ pub(super) fn prepare(job: &ProviderJob) -> Result<HttpRequest, ProviderError> {
     match job.model.as_str() {
         SPEECH => speech(job),
         TRANSCRIBE => transcription(job),
-        _ => Err(invalid("OpenAI audio does not support that model; Realtime models cannot use the speech endpoint")),
+        _ => Err(invalid("OpenAI audio does not support that model")),
     }
 }
-fn text_param<'a>(job: &'a ProviderJob, name: &str, max: usize) -> Result<Option<&'a str>, ProviderError> {
+pub(super) fn text_param<'a>(job: &'a ProviderJob, name: &str, max: usize) -> Result<Option<&'a str>, ProviderError> {
     match job.params.get(name) {
         None => Ok(None),
         Some(Value::String(text)) if text.len() <= max => Ok(Some(text)),

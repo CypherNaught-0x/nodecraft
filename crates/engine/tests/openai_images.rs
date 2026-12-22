@@ -31,6 +31,8 @@ impl Runtime for Immediate {
 enum Script {
     Lost(ErrorKind),
     Response(u16, Vec<u8>),
+    /// These replies, one per request.
+    Replies(Mutex<Vec<(u16, Vec<u8>)>>),
     Pending,
 }
 struct Transport {
@@ -53,6 +55,10 @@ impl Http for Transport {
             Script::Response(status, body) => {
                 let r = HttpResponse { status: *status, headers: vec![], body: body.clone() };
                 Box::pin(async move { Ok(r) })
+            }
+            Script::Replies(replies) => {
+                let (status, body) = replies.lock().unwrap().remove(0);
+                Box::pin(async move { Ok(HttpResponse { status, headers: vec![], body }) })
             }
             Script::Pending => Box::pin(futures::future::pending()),
         }
@@ -119,7 +125,7 @@ fn real_image_adapter_never_automatically_replays_an_uncertain_submit() {
     let mut scripts = vec![Script::Lost(ErrorKind::Network), Script::Lost(ErrorKind::Timeout), Script::Lost(ErrorKind::Server)];
     scripts.extend(
         [
-            (429, br#"{"error":{"code":"slow_down","type":"rate_limit_error"}}"#.to_vec()),
+            (429, b"slow down".to_vec()),
             (503, br#"{"error":{"code":"server_is_overloaded"}}"#.to_vec()),
             (200, br#"{"data":[{"b64_json":"corrupt"}]}"#.to_vec()),
         ]
@@ -137,6 +143,23 @@ fn real_image_adapter_never_automatically_replays_an_uncertain_submit() {
         assert_eq!(outputs.load(Ordering::SeqCst), 0);
         assert_eq!(budget.log.lock().unwrap().entries().map(|e| (e.cost, e.status)).collect::<Vec<_>>(), [(money(100_000), Charge::Unresolved)]);
     }
+}
+/// OpenAI's documented refusal made no image: its charge is released, and the image is then made
+/// and charged once.
+#[test]
+fn a_documented_rate_limit_is_tried_again_and_charged_once() {
+    let slow = br#"{"error":{"code":"rate_limit_exceeded","type":"rate_limit_error","message":"slow down"}}"#.to_vec();
+    let script = Script::Replies(Mutex::new(vec![(429, slow), (200, success())]));
+    let transport = Arc::new(Transport { script, requests: AtomicUsize::new(0) });
+    let (runner, budget, outputs) = runner(Budgets::default());
+    runner.register(JobId(1), registration(transport.clone(), Some(Some(money(100_000)))));
+    let (scheduler, events) = drive(runner);
+    assert!(matches!(scheduler.state(JobId(1)), Some(JobState::Done)), "{events:?}");
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::Retrying { .. })).count(), 1);
+    assert_eq!((transport.requests.load(Ordering::SeqCst), outputs.load(Ordering::SeqCst)), (2, 1));
+    let log = budget.log.lock().unwrap();
+    assert_eq!(log.entries().map(|e| e.cost).collect::<Vec<_>>(), [money(100_000)]);
+    assert!(log.entries().all(|e| e.status != Charge::Unresolved));
 }
 #[test]
 fn unknown_paid_price_is_refused_for_every_finite_cap_including_zero() {

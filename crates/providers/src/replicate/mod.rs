@@ -228,13 +228,7 @@ impl Replicate {
         if refused && let Some(context) = context {
             context.refused();
         }
-        self.check(&reply, About::Create).map_err(|mut error| {
-            if !refused && error.kind != ErrorKind::Timeout {
-                // A timeout says so already.
-                error.message.push_str("; it may have been billed");
-            }
-            error
-        })?;
+        self.check(&reply, About::Create).map_err(|error| crate::common::uncertain(error, refused))?;
         let receipt = reply.is_success().then(|| receipt::parse(&reply.body, self.limits.response_bytes)).flatten();
         let admitted = response::parse(&reply, record, self.limits).and_then(|parsed| {
             parsed.identity(None, record)?;

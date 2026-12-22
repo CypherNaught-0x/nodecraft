@@ -1,6 +1,7 @@
 //! `cargo xtask catalog-check`: every file in `assets/catalog` parses, validates, merges without
-//! duplicate ids and is embedded in the build (`BUILTIN`), and nothing embedded is missing.
-use nodecraft_catalog::{BUILTIN, Catalog};
+//! duplicate ids and is embedded in the build (`BUILTIN`), and nothing embedded is missing. It
+//! also warns about prices nobody has compared with their source for a while.
+use nodecraft_catalog::{BUILTIN, Catalog, Date, PRICE_CHECK_DAYS};
 use std::path::Path;
 
 #[test]
@@ -24,5 +25,15 @@ fn catalog_files_are_valid_and_embedded() {
         assert!(files.iter().any(|path| path.file_name().and_then(|n| n.to_str()) == Some(built)), "`BUILTIN` lists {built}, which is not in assets/catalog");
     }
     assert_eq!(Catalog::builtin().unwrap().len(), all.len());
+    // A reminder, never a failure: a build must not start failing because a date has passed.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let old = all.unchecked_prices(Date::from_unix_ms(u64::try_from(now.as_millis()).unwrap_or(u64::MAX)));
+    for (model, days) in &old {
+        let source = model.price_source.as_deref().unwrap_or_default();
+        println!("warning: {}: price last checked {days} days ago; compare it with {source} and update `price_checked`", model.id);
+    }
+    if !old.is_empty() {
+        println!("warning: {} prices were last checked more than {PRICE_CHECK_DAYS} days ago", old.len());
+    }
     println!("catalog-check: ok ({} models in {} files)", all.len(), files.len());
 }

@@ -114,10 +114,9 @@ impl Bfl {
             response::Status::Ready(url) => {
                 drop(reply);
                 // The short-lived signed delivery URL is downloaded immediately, without x-key.
-                let reply = self.http.send_no_redirect(HttpRequest::get(url).max_response_bytes(OUTPUT_BYTES).timeout_ms(120_000)).await.map_err(transport)?;
-                if !reply.is_success() {
-                    return Err(ProviderError::new(ErrorKind::Server, "Black Forest Labs image download failed; polling again obtains a fresh delivery URL"));
-                }
+                let request = HttpRequest::get(url).max_response_bytes(OUTPUT_BYTES).timeout_ms(120_000);
+                let failed = |_| "Black Forest Labs image download failed; polling again obtains a fresh delivery URL".to_owned();
+                let reply = crate::common::download(self.http.as_ref(), request, transport, failed).await?;
                 if reply.body.len() > OUTPUT_BYTES {
                     return Err(malformed("Black Forest Labs image exceeds 32 MiB"));
                 }
