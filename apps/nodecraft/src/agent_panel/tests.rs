@@ -251,7 +251,15 @@ fn costs_show_rounded_up_to_the_cent() {
 }
 
 fn shell(panel: AgentPanel) -> crate::shell::Shell {
-    crate::shell::Shell { app: NodeCraftApp::headless().unwrap(), agent: panel, channel: None, storage_window: None, storage_window_pending: None, mcp: None }
+    crate::shell::Shell {
+        app: NodeCraftApp::headless().unwrap(),
+        agent: panel,
+        channel: None,
+        storage_window: None,
+        storage_window_pending: None,
+        mcp: None,
+        sweep: None,
+    }
 }
 
 /// A frame of the real window: the sidebar's logic before the app's, then `Shell::show`.
@@ -494,7 +502,7 @@ fn a_reply_waits_for_a_background_save_instead_of_spending_turns_on_busy() {
     let base = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(base.path().join("settings")));
-    let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), open: None };
+    let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), locks: None, open: None };
     let mut app = NodeCraftApp::with_settings_and_storage(&ctx, store, Some(storage)).unwrap();
     let node = first_node(&app);
     let (mut panel, script) = panel(AgentSettings::default());
@@ -542,7 +550,7 @@ fn approval_and_replies_wait_for_a_background_open() {
     let base = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(base.path().join("settings")));
-    let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), open: None };
+    let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), locks: None, open: None };
     let mut app = NodeCraftApp::with_settings_and_storage(&ctx, store, Some(storage)).unwrap();
     let node = first_node(&app);
     let file = base.path().join("agent-open.ncraft");
@@ -590,7 +598,7 @@ fn the_settings_screen_chooses_the_endpoint_and_model_and_refuses_what_wont_work
     let (panel, script) = panel(AgentSettings::default());
     let ctx = egui::Context::default();
     let app = NodeCraftApp::with_settings(&ctx, store).unwrap();
-    let shell = crate::shell::Shell { app, agent: panel, channel: None, storage_window: None, storage_window_pending: None, mcp: None };
+    let shell = crate::shell::Shell { app, agent: panel, channel: None, storage_window: None, storage_window_pending: None, mcp: None, sweep: None };
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(frame, shell);
     h.run_steps(2);
     let click = |h: &mut Harness<'_, crate::shell::Shell>, label: &str| {

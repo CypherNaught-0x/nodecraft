@@ -603,11 +603,18 @@ are separately measured operations; lazy Open is bounded in resident bytes, not 
 from both the live document and bounded undo/redo payloads; discarded redo assets can then be
 reclaimed. Hosts must call `Session::close_recovery` on a clean close (or explicit dirty discard)
 to flush and remove recovery; dropping a dirty session intentionally leaves recovery available.
-Native project destinations use persistent lock inodes in the per-user NodeCraft app-data
+Native project destinations use lock files in the per-user NodeCraft app-data
 `project-locks-v1` directory, named by a BLAKE3 hash of the canonical native path bytes. The directory
 is private (0700 on Unix); symlink/unsafe lock entries are refused, and project destinations cannot
-overwrite these private files. Lock files are never unlinked while participating in the protocol,
-avoiding inode-split races and project-folder sidecars. A storage session holds only its active and
+overwrite these private files. A profile with its own `NODECRAFT_CONFIG_DIR` keeps them in that
+folder, beside its recovery journal, as does any storage not given a lock folder (tests, tools): it
+doesn't see the windows of other profiles, and the changed-file check on save stands in for the lock.
+The app sweeps lock files unused for a day from a background thread. Whoever locks a file checks
+afterwards that it is still the one at its name, and the sweep moves a file only while holding its
+lock, first to `project-locks-v1-retired`, where older versions that don't check are still found; see
+the [decision](decisions/2026-12-22-sweeping-project-locks.md). The same thread removes temporary
+files that writes cut off by a crash left in the settings folder over a day ago; a recovery journal's
+own are removed when the journal is next opened. A storage session holds only its active and
 pending candidate guards, releasing the old guard after a successful Open/Save As and the candidate
 on failure. Historical destinations do not impose a64-location limit. Actual contention is Busy.
 A readable source in a read-only directory or with unavailable private lock infrastructure opens

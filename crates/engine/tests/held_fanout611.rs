@@ -21,7 +21,7 @@ use nodecraft_exec::{
 use nodecraft_graph::{Canvas, Change, Generation, Project};
 use nodecraft_nodes::generation::KIND;
 use nodecraft_providers::{BoxFuture, Completed, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission};
-use nodecraft_types::{CanvasId, EdgeId, NodeId, ProjectId, Value};
+use nodecraft_types::{CanvasId, EdgeId, ErrorKind, NodeId, ProjectId, Value};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -249,7 +249,12 @@ fn placed(f: &Fixture) -> Vec<String> {
 }
 
 fn image() -> Output {
-    let pixels: Vec<u8> = (0..4u32 * 4).flat_map(|i| [(i % 251) as u8, 80, 160, 255]).collect();
+    image_of(80)
+}
+
+/// Images of different shades are different files.
+fn image_of(shade: u8) -> Output {
+    let pixels: Vec<u8> = (0..4u32 * 4).flat_map(|i| [(i % 251) as u8, shade, 160, 255]).collect();
     let png = nodecraft_media::encode_png(4, 4, &pixels, &nodecraft_media::Limits::default()).unwrap();
     Output::Bytes { mime: "image/png".into(), bytes: Arc::from(png) }
 }
@@ -280,6 +285,39 @@ fn a_fanned_result_that_is_recorded_holds_nothing() {
     assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: PAINTER }), "{notices:?}");
     assert_eq!(history(&f)[0].items.len(), 2);
     assert!(f.host.held_results().is_empty(), "{:?}", f.host.held_results());
+}
+
+/// The first item's image is in the project before the step is recorded, on no card yet: removing
+/// unused media would take it, and the whole paid step with it.
+#[test]
+fn unused_media_cant_be_removed_while_a_run_may_still_need_it() {
+    let mut f = fixture();
+    f.canned.answer("a fox", vec![image_of(80)]);
+    f.canned.answer("an owl", vec![image_of(120)]);
+    *f.canned.stuck.lock().unwrap() = Some("an owl".into());
+    let remove = |f: &mut Fixture| f.session.dispatch("project.remove_unused_media", &json!({"confirm": true})).unwrap_err();
+    start(&mut f);
+    assert_eq!(remove(&mut f).kind, ErrorKind::Busy, "the run is about to start");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while f.session.assets().is_empty() {
+        f.host.pump(&mut f.session);
+        assert!(Instant::now() < deadline, "the first image never came");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let storage = f.session.dispatch("project.storage", &json!({})).unwrap();
+    assert_eq!((&storage["unused"]["files"], &storage["runs_in_progress"]), (&json!(1), &json!(true)));
+    let refused = remove(&mut f);
+    assert_eq!(refused.kind, ErrorKind::Busy);
+    assert!(refused.message.contains("wait for them to finish or cancel them"), "{}", refused.message);
+    assert!(f.session.enabled("project.remove_unused_media", &json!({"confirm": true})).is_err());
+
+    *f.canned.stuck.lock().unwrap() = None;
+    let notices = drive(&mut f);
+    assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: PAINTER }), "{notices:?}");
+    assert_eq!((history(&f)[0].items.len(), f.host.held_results().len()), (2, 0));
+    let storage = f.session.dispatch("project.storage", &json!({})).unwrap();
+    assert_eq!((&storage["unused"]["files"], &storage["runs_in_progress"]), (&json!(0), &json!(false)));
+    assert_eq!(remove(&mut f).message, "there is no unused media to remove");
 }
 
 #[test]

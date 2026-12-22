@@ -851,7 +851,7 @@ fn a_peers_edit_waits_for_a_background_save_and_ticks_go_on() {
             Ok(())
         });
         let sharing = NodeCraftApp::register_sharing(&mut services, open, Arc::new(MemoryStore::default())).unwrap();
-        let setup = crate::app::storage::StorageSetup { recovery: dir.path().join("session.journal"), open: None };
+        let setup = crate::app::storage::StorageSetup { recovery: dir.path().join("session.journal"), locks: None, open: None };
         let (mut app, _, stored) = NodeCraftApp::from_storage_setup(services, Some(setup), "").unwrap();
         assert!(stored);
         app.sharing = Some(sharing);
@@ -892,7 +892,7 @@ fn stored(dir: &std::path::Path, journal: &str, keys: &Arc<MemoryStore>, file: O
     let open: OpenWindow = Box::new(|_| Ok(()));
     let mut sharing = NodeCraftApp::register_sharing(&mut services, open, Arc::clone(keys) as Arc<dyn SecretStore>).unwrap();
     sharing.keep_rooms_in(dir.join("shared-rooms"));
-    let setup = crate::app::storage::StorageSetup { recovery: dir.join(journal), open: None };
+    let setup = crate::app::storage::StorageSetup { recovery: dir.join(journal), locks: None, open: None };
     let (mut app, _, stored) = NodeCraftApp::from_storage_setup(services, Some(setup), "").unwrap();
     assert!(stored);
     app.sharing = Some(sharing);

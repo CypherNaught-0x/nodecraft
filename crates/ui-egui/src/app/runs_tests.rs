@@ -1435,6 +1435,68 @@ fn a_run_a_budget_blocks_says_which_cap_and_opens_the_budgets_to_change_it() {
     assert_eq!(mock.requests().len(), 1, "the run went ahead under the raised cap");
 }
 
+/// A project with `files` pictures only undo keeps: no card shows them.
+fn full_project(make: Make, files: u32) -> Harness<'static, NodeCraftApp> {
+    let mut h = scene(make);
+    for value in 0..files {
+        h.state_mut().session.import_asset(&value.to_le_bytes()).unwrap();
+    }
+    h
+}
+
+/// A run whose media has no room says so and leads to the panel that makes some; budgets, which
+/// can't help, aren't offered.
+#[test]
+fn a_run_with_no_room_for_its_media_leads_to_the_project_storage() {
+    let mock = image(MockModel::new(MockOutput::Image));
+    let mut h = full_project(making(mock.clone()), 1024);
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    h.get_by_label("This run can't start:");
+    h.get_by_label_contains("This run makes 1 media file and this project has no room for more.");
+    assert!(h.query_by_label_contains("Generate for").is_none() && h.query_by_label("Change budgets…").is_none());
+    click(&mut h, "Project storage…");
+    assert!(h.state().run_confirm.is_none() && h.state().project_storage.open && !h.state().budgets.open);
+    h.get_by_label("1024 of 1024 files");
+    click(&mut h, "Remove unused media…");
+    click(&mut h, "Remove for good");
+    h.state_mut().project_storage.open = false;
+    h.run();
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| idle(app) && !node(app).history.is_empty());
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[test]
+fn a_run_that_a_budget_and_a_full_project_block_offers_both_ways_out() {
+    let mut h = full_project(making(image(MockModel::new(MockOutput::Image))), 1024);
+    h.state_mut().set_budget_caps(nodecraft_engine::settings::BudgetSettings { per_call_usd_cents: Some(1), ..Default::default() });
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    h.get_by_label_contains("no room for more");
+    h.get_by_label_contains("This would exceed the per-call budget");
+    h.get_by_label("Project storage…");
+    click(&mut h, "Change budgets…");
+    assert!(h.state().budgets.open && !h.state().project_storage.open);
+}
+
+#[test]
+#[ignore = "manual public-safe capture; PROJECT_STORAGE_RENDER_DIR"]
+fn no_room_visual() {
+    let dir = std::path::PathBuf::from(std::env::var_os("PROJECT_STORAGE_RENDER_DIR").unwrap());
+    for (theme, name) in [(crate::theme::ThemeKind::Dark, "dark"), (crate::theme::ThemeKind::Light, "light")] {
+        let mut h = drawn(full_project(making(image(MockModel::new(MockOutput::Image))), 1024));
+        h.state_mut().theme = theme;
+        crate::theme::apply(&h.ctx, theme);
+        h.run();
+        press(&mut h, Role::Button, "Generate");
+        frames_until(&mut h, |app| app.run_confirm.is_some());
+        h.render().unwrap().save(dir.join(format!("run-no-room-{name}.png"))).unwrap();
+    }
+}
+
 #[test]
 fn a_bad_amount_in_the_budgets_is_refused_and_nothing_changes() {
     let mut h = scene(making(image(MockModel::new(MockOutput::Image))));

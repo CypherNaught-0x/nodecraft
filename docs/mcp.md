@@ -239,9 +239,11 @@ imported from a file the person picked, and none of them can be granted or run.
 `share.link_create` and `share.link_update` decide who may come into a shared project, so only
 a person runs them; agents can list links with `share.links` and take one back with
 `share.link_revoke` (#121). `canvas.set_private` is human only too: a canvas made shared again
-reaches everyone in the room, and undo can't take it back. Sharing a project live (`share.start`,
-or `share.resume` in its last room) and opening someone else's (`share.join`) are the person's
-call too; agents can read how it is going with `share.status`, which also lists who else is in the room and where (#120), and end it
+reaches everyone in the room, and undo can't take it back. So is `project.remove_unused_media`,
+which shortens undo for good; agents can read how full a project is with `project.storage`.
+Sharing a project live (`share.start`, or `share.resume` in its last room) and opening someone
+else's (`share.join`) are the person's call too; agents can read how it is going with
+`share.status`, which also lists who else is in the room and where (#120), and end it
 with `share.stop` (#698). A new
 command stays hidden until it is added to one of the
 lists, and a test fails until then.

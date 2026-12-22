@@ -2,7 +2,11 @@
 //! wait in memory meanwhile, an ask the storage is too busy for is answered later, and a seal
 //! stops when asked to, or once no card uses its asset any more (#880).
 use super::*;
-use nodecraft_format::asset_source::{AssetRange, AssetSource, MemorySource};
+use nodecraft_format::{
+    ProjectStorage,
+    asset_source::{AssetRange, AssetSource, MemorySource},
+};
+use std::io::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -89,27 +93,74 @@ fn a_model_result_arriving_while_a_shared_asset_is_sealed_is_imported_at_once() 
     assert_eq!(held.byte_len(), 16);
 }
 
+/// An edit, and recording a paid result, only need media that was read before: refusing them for
+/// as long as a seal takes made moving a card fail, and sent paid results to the held list.
+#[test]
+fn edits_and_results_are_taken_while_a_shared_asset_is_sealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = on_disk(empty(), dir.path());
+    // Enough media files on disk for a pack to be due, which an edit must not wait for either.
+    for n in 0..25u8 {
+        let hash = session.import_asset(&[n; 100]).unwrap();
+        let mut card = Node::new(nid(n), "text");
+        card.params.insert("image".into(), Value::Media(AssetRef { hash, mime: "text/plain".parse().unwrap(), meta: MediaMeta::default() }));
+        session.dispatch("node.add", &json!({"canvas": canvas(), "node": card})).unwrap();
+    }
+    let (open, sealing) = seal_held(session.assets().clone(), 1 << 20, TransferCancel::default());
+
+    session.dispatch("node.title", &json!({"canvas": canvas(), "id": nid(1), "title": "Renamed"})).unwrap();
+    session.dispatch("node.remove", &json!({"canvas": canvas(), "id": nid(2)})).unwrap();
+    session.dispatch("edit.undo", &json!({})).unwrap();
+    // As the run host records a model's result: imported, then recorded.
+    let hash = session.import_asset(b"a paid result").unwrap();
+    let result = Value::Media(AssetRef { hash, mime: "text/plain".parse().unwrap(), meta: MediaMeta::default() });
+    let generation = json!({"id": "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b", "outputs": [result]});
+    session.dispatch("run.record", &json!({"canvas": canvas(), "results": [{"node": nid(1), "generation": generation}]})).unwrap();
+
+    open.store(true, Ordering::Release);
+    sealing.join().unwrap().unwrap();
+}
+
+/// What was read and checked before is sent whatever the storage is doing. The rest waits.
 #[test]
 fn an_ask_the_storage_is_too_busy_for_is_answered_later_in_the_session() {
     let dir = tempfile::tempdir().unwrap();
     let mut session = on_disk(empty(), &dir.path().join("sharer"));
     let bytes: Arc<[u8]> = noise(1 << 20).into();
-    let range = AssetRange::new(Arc::new(MemorySource::new(bytes)), 0, 1 << 20).unwrap();
+    let range = AssetRange::new(Arc::new(MemorySource::new(bytes.clone())), 0, 1 << 20).unwrap();
     let hash = session.import_asset_from(&range, &Default::default(), &Default::default()).unwrap();
     let mut card = Node::new(nid(1), "text");
     card.params.insert("image".into(), Value::Media(AssetRef { hash, mime: "application/octet-stream".parse().unwrap(), meta: MediaMeta::default() }));
     session.apply_remote(Changeset::new(vec![Change::AddNode { canvas: canvas(), node: card }])).unwrap();
+    // The same project as a file of its own, whose media is checked only once it is used.
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("project.json", stored).unwrap();
+    zip.write_all(&serde_json::to_vec(&json!({"version": 4, "epoch": 0, "project": session.document()})).unwrap()).unwrap();
+    zip.start_file(format!("assets/{hash}"), stored).unwrap();
+    zip.write_all(&bytes).unwrap();
+    let file: Arc<[u8]> = zip.finish().unwrap().into_inner().into();
     let mut net = Net::new();
     net.enter(Person { id: 1, collab: Collab::share(&session, room_id()).unwrap(), session: Some(session) });
     net.settle();
+    let answers = |frames: &[Frame]| frames.iter().filter(|frame| matches!(frame, Frame::AssetPut { .. } | Frame::AssetPart { .. })).count();
 
-    let store = net.session(1).assets().clone();
-    let (open, sealing) = seal_held(store, 1 << 20, TransferCancel::default());
+    let (open, sealing) = seal_held(net.session(1).assets().clone(), 1 << 20, TransferCancel::default());
     let Person { collab, session, .. } = net.people.iter_mut().find(|p| p.id == 1).unwrap();
     let session = session.as_ref().unwrap();
     collab.receive(Frame::AssetGet(vec![*hash.as_bytes()])).unwrap();
-    let answers = |frames: &[Frame]| frames.iter().filter(|frame| matches!(frame, Frame::AssetPut { .. } | Frame::AssetPart { .. })).count();
-    assert_eq!(answers(&collab.publish(session).unwrap()), 0, "the storage is busy");
+    assert_eq!(answers(&collab.publish(session).unwrap()), 1, "it was checked when it was imported");
+    open.store(true, Ordering::Release);
+    sealing.join().unwrap().unwrap();
+
+    // The same media, not read yet.
+    let archive = AssetRange::new(Arc::new(MemorySource::new(file.clone())), 0, file.len() as u64).unwrap();
+    let index = nodecraft_format::zip_index::ArchiveIndex::read(&archive, &TransferCancel::default(), &StreamMetrics::default()).unwrap();
+    let storage = nodecraft_format::NativeStorage::new(dir.path().join("unread")).unwrap();
+    let unread = nodecraft_format::decode_indexed(&index, storage.asset_context().unwrap()).unwrap().assets;
+    let (open, sealing) = seal_held(unread.clone(), 1 << 20, TransferCancel::default());
+    let ask = || vec![crate::collab::Out::Asset(hash, Stretch::Whole)];
+    assert_eq!(answers(&collab.frames(ask(), &unread)), 0, "the storage is busy");
     assert!(collab.puts_off(), "the ask waits rather than being dropped");
     assert!(!collab.owes_assets(), "and isn't tried turn after turn");
 

@@ -41,7 +41,7 @@ const ADDED: nodecraft_types::NodeId = nodecraft_types::NodeId::from_bytes([83; 
 
 /// A session that edits and "crashes" (no clean close): its journal holds the edit.
 fn crash(dir: &Scratch) -> Vec<u8> {
-    let mut app = NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.journal(), open: None }).unwrap();
+    let mut app = NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.journal(), locks: None, open: None }).unwrap();
     let canvas = app.canvas;
     let node = nodecraft_graph::Node::new(ADDED, "source.text");
     app.session.dispatch("node.add", &serde_json::json!({"canvas": canvas, "node": node})).unwrap();
@@ -73,7 +73,7 @@ impl Held {
 }
 
 fn launch(dir: &Scratch, spawn: &Spawn) -> Harness<'static, NodeCraftApp> {
-    let setup = StorageSetup { recovery: dir.journal(), open: None };
+    let setup = StorageSetup { recovery: dir.journal(), locks: None, open: None };
     let (app, kept, _) = NodeCraftApp::from_storage_setup_with(Default::default(), Some(setup), "unused", spawn).unwrap();
     assert!(kept.is_none(), "nothing is kept on the calling thread");
     Harness::builder().with_size(egui::Vec2::new(1000.0, 700.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app)
@@ -343,7 +343,7 @@ fn render_keep_aside1053_evidence() {
     let dir = Scratch::new("evidence");
     crash(&dir);
     let held = Held::default();
-    let setup = StorageSetup { recovery: dir.journal(), open: None };
+    let setup = StorageSetup { recovery: dir.journal(), locks: None, open: None };
     let (app, _, _) = NodeCraftApp::from_storage_setup_with(Default::default(), Some(setup), "unused", &held.spawn()).unwrap();
     let mut h = Harness::builder().wgpu().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     crate::theme::apply(&h.ctx, crate::theme::ThemeKind::Dark);
@@ -363,7 +363,7 @@ fn render_keep_aside1053_evidence() {
     h.render().unwrap().save(output.join("keep-aside-decided-later.png")).unwrap();
     drop(h);
     // The next launch keeps it aside and asks.
-    let setup = StorageSetup { recovery: dir.journal(), open: None };
+    let setup = StorageSetup { recovery: dir.journal(), locks: None, open: None };
     let (app, _, _) = NodeCraftApp::from_storage_setup_with(Default::default(), Some(setup), "unused", &thread_spawn()).unwrap();
     let mut h = Harness::builder().wgpu().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     crate::theme::apply(&h.ctx, crate::theme::ThemeKind::Dark);
@@ -373,7 +373,7 @@ fn render_keep_aside1053_evidence() {
 
 /// A crashed session with media: images imported and placed, saved to `file` first when given.
 fn crash_with_media(dir: &Scratch, file: Option<&Path>) -> Vec<nodecraft_types::Blake3> {
-    let mut app = NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.journal(), open: None }).unwrap();
+    let mut app = NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.journal(), locks: None, open: None }).unwrap();
     let canvas = app.canvas;
     let mut hashes = Vec::new();
     for n in 0..6u8 {

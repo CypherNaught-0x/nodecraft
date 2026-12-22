@@ -23,7 +23,7 @@ fn a_control_client_saves_and_opens_projects_inside_the_allowed_folders() {
     }
     let ctx = egui::Context::default();
     let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(base.path().join("settings")));
-    let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), open: None };
+    let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), locks: None, open: None };
     let mut app = NodeCraftApp::with_settings_and_storage(&ctx, store, Some(storage)).unwrap();
     draw(&mut app, &ctx);
     let roots = FileRoots::new(&[], std::slice::from_ref(&work)).unwrap();
@@ -160,7 +160,7 @@ fn an_mcp_bridge_saves_inside_the_allowed_folders_and_is_refused_outside() {
     });
     let ctx = egui::Context::default();
     let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(base.path().join("settings")));
-    let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), open: None };
+    let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), locks: None, open: None };
     let mut app = NodeCraftApp::with_settings_and_storage(&ctx, store, Some(storage)).unwrap();
     draw(&mut app, &ctx);
     let roots = FileRoots::new(&[], std::slice::from_ref(&work)).unwrap();
