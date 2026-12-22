@@ -463,6 +463,9 @@ pub(crate) use web_files::pick_package;
 mod web_journal;
 
 pub struct NodeCraftApp {
+/// Local dates for questions that compare two versions of the person's work.
+#[cfg(not(target_arch = "wasm32"))]
+mod when;
     pub theme: ThemeKind,
     pub view: CanvasView,
     pub session: Session,

@@ -1426,3 +1426,113 @@ fn a_refused_open_from_the_palette_is_not_remembered_as_recent() {
     choose_open(&mut h);
     assert_eq!(crate::palette::recent(&h.ctx), [crate::palette::Target::Command("file.open")]);
 }
+
+/// A saved project with an edit of its own, whose file something else has since replaced.
+fn changed_on_disk(dir: &Scratch, outcomes: Vec<Option<PathBuf>>) -> (Harness<'static, NodeCraftApp>, PathBuf, Vec<u8>) {
+    let theirs = std::fs::read(saved(dir, "theirs.ncraft", 60)).unwrap();
+    let file = dir.file("a.ncraft");
+    let mut app = dir.app("journal");
+    stub(&mut app, outcomes);
+    app.session.dispatch("file.save_as", &json!({"location":file.to_str().unwrap()})).unwrap();
+    add(&mut app, 61);
+    std::fs::write(&file, &theirs).unwrap();
+    let mut h = harness(app);
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    settle(&mut h);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "a.ncraft changed on disk");
+    assert_eq!(std::fs::read(&file).unwrap(), theirs, "nothing is written before the answer");
+    (h, file, theirs)
+}
+fn holds(app: &NodeCraftApp, n: u8) -> bool {
+    app.session.document().canvases().values().any(|c| c.nodes().contains_key(&NodeId::from_bytes([n; 16])))
+}
+/// documents-1: ⌘S over a file something else changed asks, and each answer does what it says.
+#[test]
+fn saving_over_a_file_changed_on_disk_asks_what_to_do() {
+    for choice in ["Save a copy…", "Save anyway", "Reload", "Cancel"] {
+        let dir = Scratch::new("changed");
+        let copy = dir.file("copy.ncraft");
+        let (mut h, file, theirs) = changed_on_disk(&dir, vec![Some(copy.clone())]);
+        assert!(h.query_by_label_contains("It was last written on").is_some(), "with the file's date");
+        h.get_by_label(choice).click();
+        settle(&mut h);
+        settle(&mut h);
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "a.ncraft changed on disk").is_none());
+        let location = h.state().session.file_status().location;
+        let dirty = h.state().session.file_status().dirty;
+        let expected = match choice {
+            "Save a copy…" => {
+                assert!(copy.is_file());
+                (true, false, copy)
+            }
+            "Save anyway" => {
+                assert_ne!(std::fs::read(&file).unwrap(), theirs);
+                (true, false, file.clone())
+            }
+            "Reload" => {
+                assert!(holds(h.state(), 60), "the other version is open: {:?}", h.state().notice);
+                (false, false, file.clone())
+            }
+            _ => (true, true, file.clone()),
+        };
+        assert_eq!((holds(h.state(), 61), dirty, location), (expected.0, expected.1, Some(nodecraft_format::StorageLocation::Path(expected.2))), "{choice}");
+        if choice != "Save anyway" {
+            assert_eq!(std::fs::read(&file).unwrap(), theirs, "{choice} leaves the other version alone");
+        }
+    }
+}
+/// Enter takes the answer that loses nothing; Escape saves nothing and keeps the edits.
+#[test]
+fn enter_saves_a_copy_and_escape_leaves_a_changed_file_question() {
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        let dir = Scratch::new("changed-keys");
+        let copy = dir.file("copy.ncraft");
+        let (mut h, file, theirs) = changed_on_disk(&dir, vec![Some(copy.clone())]);
+        h.key_press(key);
+        settle(&mut h);
+        settle(&mut h);
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "a.ncraft changed on disk").is_none());
+        assert_eq!(copy.is_file(), key == egui::Key::Enter);
+        assert_eq!(h.state().session.file_status().dirty, key == egui::Key::Escape);
+        assert!(holds(h.state(), 61));
+        assert_eq!(std::fs::read(&file).unwrap(), theirs);
+    }
+}
+/// "Save changes before opening?" → Save meets the same question, and the open still follows.
+#[test]
+fn saving_before_an_open_asks_about_a_changed_file_and_then_opens() {
+    let dir = Scratch::new("changed-open");
+    let target = saved(&dir, "target.ncraft", 62);
+    let copy = dir.file("copy.ncraft");
+    let (mut h, file, theirs) = changed_on_disk(&dir, vec![Some(target.clone()), Some(copy.clone())]);
+    h.get_by_label("Cancel").click();
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
+    settle(&mut h);
+    h.get_by_label("Save").click();
+    settle(&mut h);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "a.ncraft changed on disk");
+    h.get_by_label("Save a copy…").click();
+    settle(&mut h);
+    settle(&mut h);
+    settle(&mut h);
+    assert!(copy.is_file());
+    assert_eq!(std::fs::read(&file).unwrap(), theirs);
+    assert_eq!(h.state().session.file_status().location, Some(nodecraft_format::StorageLocation::Path(target)));
+    assert!(holds(h.state(), 62));
+}
+#[test]
+#[ignore = "writes review screenshots to NODECRAFT_REVIEW_EVIDENCE"]
+fn render_changed_on_disk_evidence() {
+    let output = PathBuf::from(std::env::var_os("NODECRAFT_REVIEW_EVIDENCE").unwrap());
+    std::fs::create_dir_all(&output).unwrap();
+    let dir = Scratch::new("changed-evidence");
+    let (h, _, _) = changed_on_disk(&dir, Vec::new());
+    let mut shot = Harness::builder().wgpu().with_size(Vec2::new(1000.0, 700.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), h.into_state());
+    crate::theme::apply(&shot.ctx, crate::theme::ThemeKind::Dark);
+    for _ in 0..4 {
+        shot.step();
+    }
+    shot.render().unwrap().save(output.join("save-changed-on-disk.png")).unwrap();
+}
