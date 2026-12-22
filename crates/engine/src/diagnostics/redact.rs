@@ -143,9 +143,17 @@ impl Redactor {
                 Some(user) => without_name(&line, user),
                 None => line,
             };
-            let line = words(&line, |word| relative_path(word).or_else(|| email(word)));
+            // A rule may need the name to see what a word is: its digits count in a key, and it may
+            // be a file's ending. So each looks at the word both ways.
+            let named = |word: &str| self.user.as_deref().filter(|_| word.contains(USER_MARK)).map(|user| word.replace(USER_MARK, user));
+            let address = |word: &str| relative_path(word).or_else(|| email(word));
+            let line = words(&line, |word| address(word).or_else(|| named(word).and_then(|word| address(&word))));
             let in_key = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '=' | '~' | USER_MARK);
-            let line = runs(&line, in_key, |token| looks_random(token).then_some(HIDDEN));
+            let random = |token: &str| {
+                // `maria85-macbook` is no key: something beside the name has to look like one.
+                looks_random(token) || randomness(token) > 0 && named(token).is_some_and(|token| looks_random(&token))
+            };
+            let line = runs(&line, in_key, |token| random(token).then_some(HIDDEN));
             lines.push(line.replace(USER_MARK, USER));
         }
         let more = lines.len().saturating_sub(MAX_LINES);
@@ -186,10 +194,12 @@ impl Redactor {
             let begins = previous.is_none_or(|p: char| !p.is_alphanumeric());
             let found = match c {
                 // Not the slash in `and/or`, in a link that was already cut, or in `<app-folder>/x`.
+                // Two are a folder on the network, unless a link's scheme stands before them.
                 '/' => {
                     begins
                         && !matches!(previous, Some('/' | '\\' | '.' | '_' | '-' | '~' | '>' | ')' | ']' | '…' | '*'))
-                        && second.is_some_and(|n| !n.is_whitespace() && n != '/' && n != '…')
+                        && !(previous == Some(':') && second == Some('/'))
+                        && line.get(at..).unwrap_or_default().trim_start_matches('/').starts_with(|n: char| !n.is_whitespace() && n != '…')
                 }
                 '\\' => begins && second == Some('\\'),
                 '~' => begins && second.is_some_and(is_separator),
@@ -461,20 +471,28 @@ fn relative_path(word: &str) -> Option<String> {
 /// [`EMAIL`] for a word with an address in it.
 fn email(word: &str) -> Option<String> {
     let (name, host) = word.split_once('@')?;
-    (name.ends_with(|c: char| c.is_alphanumeric() || c == USER_MARK) && host.starts_with(char::is_alphanumeric)).then(|| EMAIL.to_owned())
+    let part = |c: char| c.is_alphanumeric() || c == USER_MARK;
+    // The name may end with a sign: `anna_@example.com`.
+    (name.contains(part) && host.starts_with(part)).then(|| EMAIL.to_owned())
 }
 
 /// Whether `token` looks made by a machine: a key, a hash, an id. Ordinary words, versions,
 /// numbers and names such as `flux-1-pro` or `InvalidSurface` don't.
 fn looks_random(token: &str) -> bool {
+    /// Parts that are no names each, and come to this many characters together.
+    const TOGETHER: usize = 14;
+    randomness(token) >= TOGETHER
+}
+
+/// How many characters of `token` are in parts that are no names; [`usize::MAX`] when one of them
+/// is enough to tell.
+fn randomness(token: &str) -> usize {
     /// A run of letters and digits this long isn't a name.
     const RUN: usize = 8;
-    /// Nor are shorter ones that come to this many characters together.
-    const TOGETHER: usize = 14;
     /// How the keys of well-known services start, so that a short one is seen too.
     const KEYS: [&str; 12] = ["sk-", "sk_", "r8_", "hf_", "gsk_", "xai-", "ghp_", "gho_", "github_pat_", "AIza", "ya29", "AKIA"];
     if KEYS.iter().any(|start| token.strip_prefix(start).is_some_and(|rest| rest.len() >= 4)) {
-        return true;
+        return usize::MAX;
     }
     let mut together = 0usize;
     for part in token.split(|c: char| !c.is_alphanumeric()).filter(|part| !part.is_empty()) {
@@ -484,7 +502,7 @@ fn looks_random(token: &str) -> bool {
         if digits == length {
             // A card's or an account's number; a time in milliseconds has 13 digits.
             if length > 15 {
-                return true;
+                return usize::MAX;
             }
             continue;
         }
@@ -496,7 +514,7 @@ fn looks_random(token: &str) -> bool {
         }
         if digits > 0 {
             if length >= RUN {
-                return true;
+                return usize::MAX;
             }
             if length > 2 {
                 together = together.saturating_add(length);
@@ -508,7 +526,7 @@ fn looks_random(token: &str) -> bool {
             together = together.saturating_add(length);
         }
     }
-    together >= TOGETHER
+    together
 }
 
 /// Whether the letters of `part` change case as no name's do: `wJalrXUtnFEMI`, not

@@ -258,7 +258,59 @@ fn an_account_name_inside_a_key_doesn_t_save_the_rest_of_the_key() {
     for key in ["sk-maria-1234", "ab12cd3-maria-ef45ab6", "maria/ab12cd3+ef45ab6"] {
         assert_eq!(rules.redact(&format!("refused {key} today")).as_str(), "refused <hidden> today", "{key}");
     }
+    // The digits in the name count too, but only next to something else that looks like a key.
+    for (name, key) in [
+        ("maria85", "ab12cd3-maria85-ef45ab"),
+        ("jsmith1985", "jsmith1985-a1b2c3"),
+        ("jsmith1985", "wJaLrXUt/JSMITH1985"),
+        ("maria.k85", "ab12cd3-maria.k85-ef45ab"),
+    ] {
+        let rules = Redactor::new(None, Some(&Path::new("/Users").join(name)));
+        assert_eq!(rules.redact(&format!("refused {key} today")).as_str(), "refused <hidden> today", "{key}");
+        assert_eq!(rules.redact(&format!("seen {name}-macbook today")).as_str(), "seen <user>-macbook today", "{name}");
+    }
     assert_eq!(rules.redact("a \u{E000} b").as_str(), "a  b", "nothing else passes for the name");
+}
+
+/// A rule that takes out a whole word on another computer does so on the person's own too, where
+/// their name is a part of that word.
+#[test]
+fn an_account_name_inside_an_address_or_a_path_doesn_t_save_the_rest_of_it() {
+    for (name, text, want) in [
+        ("kowalski", "no access for anna@kowalski.de", "no access for <email>"),
+        ("smith", "no access for info@smith-design.com.", "no access for <email>"),
+        ("smith", "no access for smith@smith.example", "no access for <email>"),
+        ("smith", "no access for info@mail.smith.example", "no access for <email>"),
+        ("anna_", "no access for anna_@example.com", "no access for <email>"),
+        ("max", "can't open Acme/shoot.max", "can't open <path>"),
+        ("max", "can't open Acme/shoot.max: in use", "can't open <path> in use"),
+        ("j.max", r"can't open Acme\shoot.j.max now", "can't open <path> now"),
+        ("max", "can't open max/shoot.obj", "can't open <path>"),
+        ("max", "can't open //nas/max/Client X/a.ncraft", "can't open <path>"),
+    ] {
+        let rules = Redactor::new(None, Some(&Path::new("/Users").join(name)));
+        assert_eq!(rules.redact(text).as_str(), want, "{name}: {text:?}");
+        // The same where the name says nothing.
+        let elsewhere = Redactor::new(None, Some(Path::new("/Users/somebody")));
+        assert_eq!(elsewhere.redact(text).as_str(), want, "{text:?}");
+    }
+}
+
+#[test]
+fn a_network_folder_written_with_slashes_goes_whole() {
+    for (text, want) in [
+        ("can't open //nas/Team Share/Client X/a.ncraft", "can't open <path>"),
+        ("can't open //nas/Team Share/Client X: in use", "can't open <path>: in use"),
+        ("(//nas/Team Share/Client X", "(<path>"),
+        ("can't open ///nas/Team Share/Client X", "can't open <path>"),
+        ("folder=//nas/Team Share/Client X", "folder=<path>"),
+        // Not a folder: a link, and two slashes alone.
+        ("GET https://api.example.com/v1 failed", "GET https://api.example.com/… failed"),
+        ("GET https://api.example.com failed", "GET https://api.example.com failed"),
+        ("line 3 // see below", "line 3 <path> see below"),
+    ] {
+        assert_eq!(redacted(text), want, "{text:?}");
+    }
 }
 
 #[test]
@@ -347,6 +399,27 @@ fn a_short_or_ordinary_home_folder_changes_no_words() {
 }
 
 proptest::proptest! {
+    #[test]
+    fn knowing_the_account_name_never_lets_more_through(
+        name in "[a-z]{3,7}",
+        parts in proptest::collection::vec(
+            proptest::prop_oneof![proptest::strategy::Just("NAME".to_owned()), "[a-z0-9]{1,7}", "[-_./@+ ]", "[-_./@+ ]"],
+            1..16,
+        ),
+    ) {
+        let text = parts.concat().replace("NAME", &name);
+        let knows = Redactor::new(None, Some(&Path::new("/Users").join(&name))).redact(&text);
+        let guesses = Redactor::default().redact(&text);
+        // What stands in for something says nothing itself.
+        let kept = [USER, PATH, EMAIL, HIDDEN, LINK].iter().fold(knows.as_str().to_owned(), |text, mark| text.replace(mark, " "));
+        let mut left: Vec<&str> = guesses.as_str().split(|c: char| !c.is_alphanumeric()).collect();
+        for piece in kept.split(|c: char| !c.is_alphanumeric()).filter(|piece| !piece.is_empty()) {
+            let at = left.iter().position(|other| *other == piece);
+            proptest::prop_assert!(at.is_some(), "{piece:?} stays of {text:?}: {knows} / {guesses}");
+            at.map(|at| left.swap_remove(at));
+        }
+    }
+
     #[test]
     fn any_text_is_taken_and_a_path_in_it_never_stays(before in ".{0,60}", name in "[A-Za-z]{4,12}", after in ".{0,60}") {
         let text = format!("{before} /Users/{name}/Fox {name}/{name}.ncraft");
