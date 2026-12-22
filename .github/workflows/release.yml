@@ -336,7 +336,7 @@ jobs:
       - name: Say so when the web build is missing
         if: needs.web.result != 'success'
         run: |
-          echo "::warning::The web build failed, so this draft has no nodecraft-web zip. Fix it and re-run the failed jobs, or publish without it."
+          echo "::warning::The web build failed, so this draft has no nodecraft-web zip. If the failure was temporary, re-run the failed jobs. If it needs a change, push that to the release branch. Or publish without it."
           echo "- **No web build** in this draft: its job failed." >>"$GITHUB_STEP_SUMMARY"
       # The feed the app installs updates from (#540): each payload's size and BLAKE3 hash,
       # signed with the release key. Without the key the release has no feed, and the app offers

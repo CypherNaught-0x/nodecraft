@@ -9,9 +9,11 @@
   links the release notes, and `install.md` says so. With the public half alone the app would offer
   updates nobody signs, and with the private half alone it would refuse every feed, so
   `cargo xtask update-key --check` stops the release at the start in both cases.
-- **A package must start before it is uploaded.** The jobs run what they packaged and compare the
-  version it reports. The Linux packages do so on a clean Ubuntu 22.04 with only their declared
-  dependencies, because the build machine has the development libraries installed.
+- **What the runners can start must start before it is uploaded.** The jobs run what they packaged
+  and compare the version it reports. The .deb and the AppImage do so on a clean Ubuntu 22.04 with
+  only their declared dependencies, because the build machine has the development libraries
+  installed. The Windows ARM64 build can't run on its x64 runner, and no job installs the .rpm or an
+  MSI: [`releasing.md`](../releasing.md#cutting-a-release) says to try those by hand.
 - **The web build doesn't hold back the desktop.** It is a preview; when it fails, the draft is made
   without it and the run says so.
 - **The packaging scripts are checked when they change**, not on release day (*Packaging lint*), and

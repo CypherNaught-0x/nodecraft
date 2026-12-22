@@ -15,10 +15,16 @@ open unsigned builds) above the generated changelog.
 
 Only the `release` branch drafts a release, and only when the version, update key, macOS, Windows,
 Linux and Flatpak jobs all succeeded. The web build is a preview: if it fails, the draft is made
-without it and says so in the run's summary; fix it and re-run the failed jobs, or publish without
-it. Before anything is uploaded, each package starts and reports the version being released: the app
-and the CLI on macOS and Windows x64, and the .deb and the AppImage on a clean Ubuntu 22.04 with
-nothing but the package's own dependencies.
+without it and says so in the run's summary. After a temporary failure, such as a download that
+broke off, re-run the failed jobs. A re-run builds the same commit again, so a fix (or a smaller
+build) has to be pushed to `release`, which builds everything again and updates the draft. Or publish
+without it.
+
+Before anything is uploaded, the workflow starts what it can and checks that it reports the version
+being released: the app and the CLI on macOS and from the Windows x64 portable folder, the .deb and
+the AppImage on a clean Ubuntu 22.04 with nothing but the package's own dependencies, and the CLI
+inside the Flatpak. **It never starts the Windows ARM64 build, and never installs the .rpm or an
+MSI**, so try those by hand before you publish.
 
 A test build without signing: Actions › Release › Run workflow, on any branch other than
 `release`, optionally with a version override. Its artifacts stay on the run; it never creates or
