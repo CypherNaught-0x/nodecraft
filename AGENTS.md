@@ -127,12 +127,12 @@ on, never a panic.
 ```text
 crates/
   types media plugin          L0  pure data types; standalone media codecs and plugin contract (no workspace deps)
-  comfy graph                 L1  ComfyUI client; document model + changesets
-  nodes catalog actions       L2  node kinds; model catalog; deterministic actions
+  comfy graph plugin-store    L1  ComfyUI client; document model + changesets; installed plugins
+  nodes catalog actions sync  L2  node kinds; model catalog; deterministic actions; live sharing
   exec providers gpu format   L3  run engine; provider adapters; wgpu; .ncraft files
   engine                      L4  session, commands, undo, events, settings, build info
   agent automation ui-egui    L5  in-canvas agent; CLI/MCP/control surfaces; the egui shell
-  testkit                         fixtures and the mock provider (dev-dependency only)
+  testkit provider-testkit        fixtures and the mock provider (dev-dependency only)
 apps/
   nodecraft                   desktop app (eframe/wgpu)
   nodecraft-cli               headless CLI with the integrated MCP server
@@ -142,7 +142,7 @@ packaging/                    per-OS release packaging (docs/releasing.md)
 ```
 
 A crate may depend only on strictly lower layers; `media` and `plugin` depend on no workspace crate;
-`testkit` is a dev-dependency only.
+`testkit` and `provider-testkit` are dev-dependencies only.
 
 ## Quality gates
 

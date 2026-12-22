@@ -110,6 +110,8 @@ if [ "$(ls -A "$WORK/update")" != "NodeCraft.app" ]; then
 fi
 codesign --verify --deep --strict --verbose=2 "$WORK/update/NodeCraft.app"
 check_arm64_only "NodeCraft.app (update payload)" "$WORK/update/NodeCraft.app/Contents/MacOS/NodeCraft"
+# The desktop app starts, as this version. (`--version` returns before a window opens.)
+expect_version nodecraft "$WORK/update/NodeCraft.app/Contents/MacOS/NodeCraft" --version
 
 # ---- CLI zip -----------------------------------------------------------------------------------
 echo "==> $(basename "$CLI_ZIP")"
@@ -145,7 +147,7 @@ else
   printf '%s\n' "$gk"
   fail "Gatekeeper rejects nodecraft-cli (not notarized?)"
 fi
-"$CLI" --version
+expect_version nodecraft-cli "$CLI" --version
 
 # ---- DMG ---------------------------------------------------------------------------------------
 echo "==> $(basename "$DMG")"
