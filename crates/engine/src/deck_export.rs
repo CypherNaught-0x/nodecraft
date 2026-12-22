@@ -285,7 +285,26 @@ pub(crate) fn write_images(
     folder: &std::path::Path,
     control: Option<&crate::export_job::Control>,
 ) -> Result<Json, Error> {
-    use nodecraft_format::asset_source::TransferCancel;
+    write_images_with(assets, what, name, folder, control, &png, &|path, bytes| craft_atomic::write_new(path, bytes))
+}
+
+/// How a slide becomes a file: its picture encoded, then the bytes written to a new file. Passed
+/// in so a test can act between the two.
+#[cfg(not(target_arch = "wasm32"))]
+type Encode<'a> = &'a dyn Fn(&nodecraft_media::PageImage) -> Result<Vec<u8>, Error>;
+#[cfg(not(target_arch = "wasm32"))]
+type WriteNew<'a> = &'a dyn Fn(&std::path::Path, &[u8]) -> std::io::Result<()>;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_images_with(
+    assets: &nodecraft_format::AssetStore,
+    what: &SlidesExport,
+    name: &str,
+    folder: &std::path::Path,
+    control: Option<&crate::export_job::Control>,
+    encode: Encode<'_>,
+    write_new: WriteNew<'_>,
+) -> Result<Json, Error> {
     if !folder.is_dir() {
         return Err(Error::new(ErrorKind::NotFound, "the export folder doesn't exist"));
     }
@@ -293,28 +312,41 @@ pub(crate) fn write_images(
     let payloads = payloads(assets, what);
     let fonts = crate::action_exec::layers::drawable(&payloads);
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let total = count(what.slides.len());
     let mut found = Rendered::default();
     let mut files: Vec<(&str, String)> = Vec::new();
     let mut failed: Vec<(&str, usize, Error)> = Vec::new();
     let (mut bytes, mut next) = (0u64, 1usize);
     for (at, (slide, drawn)) in what.slides.iter().enumerate() {
         if let Some(control) = control {
-            control.drawing(count(at), count(what.slides.len()), count(files.len()), count(failed.len()))?;
+            control.drawing(count(at), total, count(files.len()), count(failed.len()))?;
         }
+        // Said as soon as it is so: after a cancel nothing else would.
+        let settled = |files: usize, failed: usize| {
+            if let Some(control) = control {
+                control.drawn(count(files.saturating_add(failed)), total, count(files), count(failed));
+            }
+        };
         let mut notes = Rendered::default();
-        let image = page(assets, what.frame, slide, drawn, &fonts, &cancel, &mut notes).and_then(|page| png(&page));
+        let image = page(assets, what.frame, slide, drawn, &fonts, &cancel, &mut notes).and_then(|page| encode(&page));
+        // The last moment a cancel keeps this file from being written.
+        cancel.check()?;
         let image = match image {
             Ok(image) => image,
-            Err(error) if TransferCancel::is_cancellation(&error) => return Err(error),
             Err(error) => {
                 failed.push((slide, at.saturating_add(1), error));
+                settled(files.len(), failed.len());
                 continue;
             }
         };
-        match write_numbered(folder, name, &mut next, &image) {
-            Ok(file) => files.push((slide, file)),
+        match write_numbered(folder, name, &mut next, &image, write_new) {
+            Ok(file) => {
+                files.push((slide, file));
+                settled(files.len(), failed.len());
+            }
             Err(error) => {
                 failed.push((slide, at.saturating_add(1), error));
+                settled(files.len(), failed.len());
                 break;
             }
         }
@@ -324,8 +356,6 @@ pub(crate) fn write_images(
         found.missing_characters.append(&mut notes.missing_characters);
     }
     if let Some(control) = control {
-        let done = files.len().saturating_add(failed.len());
-        control.drawing(count(done), count(what.slides.len()), count(files.len()), count(failed.len()))?;
         control.phase(crate::export_job::ExportPhase::Finishing)?;
     }
     if files.is_empty()
@@ -347,7 +377,7 @@ pub(crate) fn write_images(
 /// Writes `bytes` as the first `name-N.png` from `next` on that isn't there yet, and returns its
 /// name. `next` moves past it.
 #[cfg(not(target_arch = "wasm32"))]
-fn write_numbered(folder: &std::path::Path, name: &str, next: &mut usize, bytes: &[u8]) -> Result<String, Error> {
+fn write_numbered(folder: &std::path::Path, name: &str, next: &mut usize, bytes: &[u8], write_new: WriteNew<'_>) -> Result<String, Error> {
     for _ in 0..MAX_NUMBERS {
         let file = image_name(name, *next);
         *next = next.saturating_add(1);
@@ -355,7 +385,7 @@ fn write_numbered(folder: &std::path::Path, name: &str, next: &mut usize, bytes:
         if path.symlink_metadata().is_ok() {
             continue;
         }
-        match craft_atomic::write_new(&path, bytes) {
+        match write_new(&path, bytes) {
             Ok(()) => return Ok(file),
             // It appeared since the check above.
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}

@@ -91,6 +91,13 @@ pub(crate) struct Control {
 }
 impl Control {
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn new(id: u64) -> Self {
+        Self {
+            state: Mutex::new(ExportStatus { id, phase: ExportPhase::Queued, cancellable: true, result: None, progress: None, archive: None }),
+            cancel: TransferCancel::default(),
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn phase(&self, phase: ExportPhase) -> Result<(), Error> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.cancel.check()?;
@@ -100,7 +107,7 @@ impl Control {
         state.cancellable = phase != ExportPhase::Finishing;
         Ok(())
     }
-    fn status(&self) -> ExportStatus {
+    pub(crate) fn status(&self) -> ExportStatus {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -144,6 +151,13 @@ impl Control {
         state.progress = Some(ExportProgress { completed, total, written, failed });
         Ok(())
     }
+    /// What [`Control::drawing`] counts, once a slide is done with. Kept after a cancel too: a
+    /// file that was written stays, so the count must have it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn drawn(&self, completed: u32, total: u32, written: u32, failed: u32) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.progress = Some(ExportProgress { completed, total, written, failed });
+    }
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     pub(crate) fn progress(&self, completed: u32, total: u32, written: u32, failed: u32) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -180,7 +194,7 @@ impl Control {
             Err(error) => self.finish(Err(error)),
         }
     }
-    fn request_cancel(&self) -> Result<(), Error> {
+    pub(crate) fn request_cancel(&self) -> Result<(), Error> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.cancellable {
             return Err(Error::new(ErrorKind::Conflict, "the export is finishing or has completed; it can no longer be cancelled"));
@@ -297,10 +311,7 @@ impl Exports {
             let runner = self.runner.as_ref().ok_or_else(|| Error::new(ErrorKind::Unsupported, "background export needs an export runner"))?;
             let id = self.next.checked_add(1).ok_or_else(|| Error::new(ErrorKind::Overflow, "too many exports; reopen the project"))?;
             let lease = Lease::acquire()?;
-            let control = Arc::new(Control {
-                state: Mutex::new(ExportStatus { id, phase: ExportPhase::Queued, cancellable: true, result: None, progress: None, archive: None }),
-                cancel: TransferCancel::default(),
-            });
+            let control = Arc::new(Control::new(id));
             let snapshot = assets.clone();
             let mut completion = Completion { control: Arc::clone(&control), lease: Some(lease), finished: false };
             let job = SaveJob::new(move || {
@@ -333,10 +344,7 @@ impl Exports {
             let runner = self.runner.as_ref().ok_or_else(|| Error::new(ErrorKind::Unsupported, "background export needs an export runner"))?;
             let id = self.next.checked_add(1).ok_or_else(|| Error::new(ErrorKind::Overflow, "too many exports; reopen the project"))?;
             let lease = Lease::acquire()?;
-            let control = Arc::new(Control {
-                state: Mutex::new(ExportStatus { id, phase: ExportPhase::Queued, cancellable: true, result: None, progress: None, archive: None }),
-                cancel: TransferCancel::default(),
-            });
+            let control = Arc::new(Control::new(id));
             let snapshot = assets.clone();
             let mut completion = Completion { control: Arc::clone(&control), lease: Some(lease), finished: false };
             let job = SaveJob::new(move || {
@@ -378,10 +386,7 @@ impl Exports {
             let runner = self.runner.as_ref().ok_or_else(|| Error::new(ErrorKind::Unsupported, "background export needs an export runner"))?;
             let id = self.next.checked_add(1).ok_or_else(|| Error::new(ErrorKind::Overflow, "too many exports; reopen the project"))?;
             let lease = Lease::acquire()?;
-            let control = Arc::new(Control {
-                state: Mutex::new(ExportStatus { id, phase: ExportPhase::Queued, cancellable: true, result: None, progress: None, archive: None }),
-                cancel: TransferCancel::default(),
-            });
+            let control = Arc::new(Control::new(id));
             let snapshot = assets.clone();
             let mut completion = Completion { control: Arc::clone(&control), lease: Some(lease), finished: false };
             let job = SaveJob::new(move || {

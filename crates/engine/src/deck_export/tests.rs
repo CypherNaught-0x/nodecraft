@@ -454,3 +454,66 @@ fn an_image_export_is_refused_or_cancelled_without_a_file() {
     assert_eq!(s.dispatch("export.status", &json!({})).unwrap()["export"]["result"], json!({"state": "cancelled"}));
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+/// The deck's slides, captured as `deck.export_images` does.
+fn captured(s: &Session) -> super::SlidesExport {
+    let context = s.context(crate::commands::Phase::Dispatch);
+    let asked = images(std::path::Path::new("/tmp"), json!({}));
+    let crate::commands::Effect::Export { what: crate::export::Exported::SlideImages { slides, .. }, .. } = super::export_images(&context, &asked).unwrap()
+    else {
+        panic!("slide images")
+    };
+    *slides
+}
+
+/// A cancel between a slide's encoding and the next slide: a file is written only if the cancel
+/// came too late to stop it, and the status counts every file that is in the folder.
+#[test]
+fn a_cancelled_image_export_counts_every_file_it_leaves() {
+    use nodecraft_format::asset_source::TransferCancel;
+    let s = session();
+    let what = captured(&s);
+    // (slide, whether the cancel comes as its file is written, not as it is encoded) and the
+    // files left.
+    for (slide, writing, left) in [(1, false, 0), (1, true, 1), (2, false, 1), (2, true, 2)] {
+        let dir = tempfile::tempdir().unwrap();
+        let control = crate::export_job::Control::new(1);
+        let (encoded, written) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let encode = |page: &nodecraft_media::PageImage| {
+            encoded.set(encoded.get() + 1);
+            if !writing && encoded.get() == slide {
+                control.request_cancel().unwrap();
+            }
+            super::png(page)
+        };
+        let write = |path: &std::path::Path, bytes: &[u8]| {
+            written.set(written.get() + 1);
+            if writing && written.get() == slide {
+                control.request_cancel().unwrap();
+            }
+            craft_atomic::write_new(path, bytes)
+        };
+        let stopped = super::write_images_with(s.assets(), &what, "Talk", dir.path(), Some(&control), &encode, &write).unwrap_err();
+        assert!(TransferCancel::is_cancellation(&stopped), "{stopped:?}");
+        let progress = control.status().progress.unwrap();
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(files, left, "slide {slide}, writing {writing}");
+        assert_eq!((progress.written as usize, progress.completed as usize, progress.total), (files, files, 2), "slide {slide}, writing {writing}");
+    }
+}
+
+/// A slide that failed is counted too when the cancel comes with it.
+#[test]
+fn a_cancelled_image_export_counts_the_slides_that_failed() {
+    let s = session();
+    let what = captured(&s);
+    let dir = tempfile::tempdir().unwrap();
+    let control = crate::export_job::Control::new(1);
+    let full = |_: &std::path::Path, _: &[u8]| {
+        control.request_cancel().unwrap();
+        Err(std::io::ErrorKind::StorageFull.into())
+    };
+    super::write_images_with(s.assets(), &what, "Talk", dir.path(), Some(&control), &super::png, &full).unwrap_err();
+    let progress = control.status().progress.unwrap();
+    assert_eq!((progress.written, progress.failed, progress.completed), (0, 1, 1));
+}

@@ -2,7 +2,7 @@
 //! are one job that writes them all.
 use super::{MAX_NUMBERS, NodeCraftApp, empty_boxes, font_notice, gap_notice, numbered};
 use crate::app::notices::NoticeKind;
-use nodecraft_engine::export_job::{ExportPhase, ExportResult, ExportWatch};
+use nodecraft_engine::export_job::{ExportPhase, ExportProgress, ExportResult, ExportWatch};
 use nodecraft_types::ProjectId;
 use serde_json::{Value as Json, json};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
@@ -111,12 +111,17 @@ impl Work {
         if self.together
             && let Some(progress) = current.watch.status().progress
         {
-            self.total = progress.total as usize;
-            if matches!(outcome, Some(ExportResult::Cancelled)) {
-                self.written = progress.written as usize;
-            }
+            self.count(&progress, outcome.as_ref());
         }
         self.settle_outcome(current.item, &current.name, outcome)
+    }
+    /// Takes the counts of the one job that writes every file. A finished one lists its files; one
+    /// that was cancelled or broke off only counts them.
+    fn count(&mut self, progress: &ExportProgress, outcome: Option<&ExportResult>) {
+        self.total = progress.total as usize;
+        if !matches!(outcome, Some(ExportResult::Exported { .. })) {
+            self.written = progress.written as usize;
+        }
     }
     fn settle_outcome(&mut self, item: Item, name: &str, outcome: Option<ExportResult>) -> bool {
         match outcome {
@@ -350,10 +355,12 @@ impl NodeCraftApp {
 mod tests {
     use super::*;
 
-    #[test]
-    fn accepted_batch_cancel_never_retries_a_racing_name_conflict() {
-        let item = || Item { command: "history.export", params: json!({}), base: "result.txt".into(), attempts: 1 };
-        let mut work = Work {
+    fn item() -> Item {
+        Item { command: "history.export", params: json!({}), base: "result.txt".into(), attempts: 1 }
+    }
+
+    fn work() -> Work {
+        Work {
             session: Arc::new(()),
             project: ProjectId::from_bytes([1; 16]),
             folder: Some(PathBuf::from("public-export")),
@@ -369,7 +376,29 @@ mod tests {
             boxes: 0,
             fonts: 0,
             gaps: 0,
-        };
+        }
+    }
+
+    /// Files a job left behind are named in the notice, whether it was cancelled or broke off.
+    #[test]
+    fn a_job_that_did_not_finish_still_says_how_many_files_it_wrote() {
+        let broke = || ExportResult::Failed { error: nodecraft_types::Error::new(nodecraft_types::ErrorKind::Internal, "It stopped."), name_taken: false };
+        for (outcome, written, says) in [
+            (ExportResult::Cancelled, 2, "Export cancelled after 2 of 3 files; completed files were kept."),
+            (ExportResult::Cancelled, 0, "Export cancelled; no file was written."),
+            (broke(), 2, "Exported 2 of 3 files; It stopped."),
+            (broke(), 0, "It stopped."),
+        ] {
+            let mut work = Work { together: true, total: 1, written: 0, files: VecDeque::new(), ..work() };
+            work.count(&ExportProgress { completed: written, total: 3, written, failed: 0 }, Some(&outcome));
+            work.settle_outcome(item(), "", Some(outcome));
+            assert_eq!(work.notice(), says);
+        }
+    }
+
+    #[test]
+    fn accepted_batch_cancel_never_retries_a_racing_name_conflict() {
+        let mut work = work();
         work.cancel();
         assert!(work.settle_outcome(
             item(),

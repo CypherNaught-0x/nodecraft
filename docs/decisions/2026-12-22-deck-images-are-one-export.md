@@ -13,7 +13,9 @@ meanwhile was exported changed, or not at all, beside slides from before the edi
 - **Files are numbered past those already there and never replace one**, as before. A slide that
   can't be drawn is listed in `failed` and the others are still written. A file that can't be
   written ends the export, because the next one would fail too.
-- **A cancel keeps the files already written** and `export.status` says how many there are.
+- **A cancel keeps the files already written** and `export.status` says how many there are. Each is
+  counted as soon as it is written, even when the cancel came while it was. A slide still being
+  drawn or encoded when the cancel comes isn't written.
 - **Only a person may run it**, like `deck.export`: it writes outside the project.
 
 History exports into a folder still run one command for each file. Each names a fixed result, which
