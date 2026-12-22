@@ -504,6 +504,45 @@ fn the_queue_cancels_every_job_and_says_what_may_still_be_billed() {
     assert_eq!(h.query_all_by_label("Cancelled after it was sent (cost unresolved)").count(), 3);
 }
 
+/// A job already asked to stop may still be billed: leaving it out of the count read as if nothing
+/// could be.
+#[test]
+fn the_queue_still_counts_a_sent_job_that_is_already_stopping() {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    slow.fail = Some(MockFailure::Cancel(nodecraft_providers::ErrorKind::UnsupportedInput));
+    let mut h = scene(making(image(slow)));
+    press(&mut h, Role::Button, "More variations");
+    press(&mut h, Role::Button, "More variations");
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().filter(|view| view.sent).count() == 3));
+    let first = h.state().runs.as_ref().unwrap().jobs()[0].key;
+    h.state_mut().runs.as_mut().unwrap().cancel(first).unwrap();
+    open_queue(&mut h);
+    h.get_by_label("Cancel all 2 jobs");
+    h.get_by_label("2 are already running and may still be billed. 1 more is already stopping and may still be billed");
+    if let Some(dir) = std::env::var_os("NODECRAFT_RUNS_TEST_SHOTS").map(std::path::PathBuf::from) {
+        h.render().unwrap().save(dir.join("queue-one-stopping.png")).unwrap();
+    }
+
+    // The others not sent yet: what is said is about them, and the one stopping is still named.
+    let mut jobs = h.state().runs.as_ref().unwrap().jobs().to_vec();
+    for view in jobs.iter_mut().filter(|view| view.key != first) {
+        view.state = nodecraft_engine::run_jobs::JobState::Queued;
+        view.sent = false;
+    }
+    let (text, billed) = super::queue_panel::may_be_billed(&jobs);
+    assert_eq!(text, "None of these has been sent yet. 1 more is already stopping and may still be billed");
+    assert!(billed);
+    // One that ended was charged or not; only its row says so.
+    for view in jobs.iter_mut().filter(|view| view.key == first) {
+        view.state = nodecraft_engine::run_jobs::JobState::Done;
+    }
+    assert_eq!(super::queue_panel::may_be_billed(&jobs), ("None of these has been sent yet".to_owned(), false));
+}
+
 #[test]
 fn a_running_card_has_a_button_that_stops_it() {
     let mut slow = MockModel::new(MockOutput::Image);

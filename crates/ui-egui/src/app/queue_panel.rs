@@ -239,25 +239,44 @@ impl NodeCraftApp {
     }
 }
 
+/// The jobs a cancel of everything would stop now: not ended, and not stopping already.
+fn stoppable(jobs: &[JobView]) -> impl Iterator<Item = &JobView> {
+    jobs.iter().filter(|view| !view.state.is_final() && !view.cancel_requested)
+}
+
+/// What stopping all of them can't take back, and whether there is any such: those of them already
+/// sent, then those asked to stop before. Jobs that ended aren't spoken of: their rows say what they
+/// cost.
+pub(super) fn may_be_billed(jobs: &[JobView]) -> (String, bool) {
+    let billable = |view: &&JobView| view.sent && view.provider.is_some();
+    let sent = stoppable(jobs).filter(billable).count();
+    let stopping = jobs.iter().filter(|view| !view.state.is_final() && view.cancel_requested).filter(billable).count();
+    let billed = match sent {
+        0 => "None of these has been sent yet".to_owned(),
+        1 => "1 is already running and may still be billed".to_owned(),
+        more => format!("{more} are already running and may still be billed"),
+    };
+    let text = match stopping {
+        0 => billed,
+        1 => format!("{billed}. 1 more is already stopping and may still be billed"),
+        more => format!("{billed}. {more} more are already stopping and may still be billed"),
+    };
+    (text, sent > 0 || stopping > 0)
+}
+
 /// How many jobs are still going, how many of those cancelling can't take back, and the button
 /// that stops them all. Nothing when there is only one: its own row does.
 fn cancel_all(ui: &mut egui::Ui, jobs: &[JobView], t: &Tokens, action: &mut Option<Action>) {
-    let live = || jobs.iter().filter(|view| !view.state.is_final() && !view.cancel_requested);
-    let count = live().count();
+    let count = stoppable(jobs).count();
     if count < 2 {
         return;
     }
-    let sent = live().filter(|view| view.sent && view.provider.is_some()).count();
     ui.horizontal(|ui| {
         if ui.button(format!("Cancel all {count} jobs")).on_hover_text("Stop everything running or queued, and what waits for it").clicked() {
             *action = Some(Action::CancelAll);
         }
-        let billed = match sent {
-            0 => "Nothing has been sent yet, so nothing is charged".to_owned(),
-            1 => "1 is already running and may still be billed".to_owned(),
-            more => format!("{more} are already running and may still be billed"),
-        };
-        ui.label(egui::RichText::new(billed).color(if sent == 0 { t.text_muted } else { t.stale }));
+        let (text, billed) = may_be_billed(jobs);
+        ui.label(egui::RichText::new(text).color(if billed { t.stale } else { t.text_muted }));
     });
 }
 
