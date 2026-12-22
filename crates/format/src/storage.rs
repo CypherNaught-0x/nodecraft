@@ -387,8 +387,9 @@ pub(crate) mod native {
             checked.confirm(&candidate.path, cancel)?;
             Ok(Some(checked))
         }
-        /// The last look before the rename, after the archive is written: a large save takes long
-        /// enough for a sync client to deliver a newer file. What is left is the rename itself.
+        /// The last look, right before each attempt at the rename: writing and syncing a large
+        /// archive, or waiting for a locked file, takes long enough for a sync client to deliver a
+        /// newer one. What is left is the moment between this look and the rename.
         fn still_unchanged(checked: Option<&mut Checked>, path: &Path, cancel: &TransferCancel) -> Result<(), Error> {
             checked.map_or(Ok(()), |checked| checked.confirm(path, cancel))
         }
@@ -480,10 +481,15 @@ pub(crate) mod native {
             let candidate = self.destinations.save_candidate(location, &self.recovery, &self.lock)?;
             let mut checked = self.unchanged(&candidate, cancel)?;
             workspace
-                .publish_file(&operation, &candidate.path, plan.byte_len(), false, &ready, |writer| {
-                    plan.write_to(writer, cancel, metrics)?;
-                    Self::still_unchanged(checked.as_mut(), &candidate.path, cancel)
-                })
+                .publish_file(
+                    &operation,
+                    &candidate.path,
+                    plan.byte_len(),
+                    false,
+                    &ready,
+                    &mut |path| Self::still_unchanged(checked.as_mut(), path, cancel),
+                    |writer| plan.write_to(writer, cancel, metrics),
+                )
                 .map_err(|failure| failure.error)?;
             let mut candidate = self.destinations.published(candidate);
             candidate.baseline = Self::wrote(&ready, plan.digest().hash);
@@ -560,10 +566,15 @@ pub(crate) mod native {
             let cancel = TransferCancel::default();
             let mut checked = self.unchanged(&candidate, &cancel)?;
             workspace
-                .publish_file(&operation, &candidate.path, archive.len() as u64, false, &ready, |file| {
-                    file.write_all(archive).map_err(|_| io_error("cannot save project; check permissions and free space"))?;
-                    Self::still_unchanged(checked.as_mut(), &candidate.path, &cancel)
-                })
+                .publish_file(
+                    &operation,
+                    &candidate.path,
+                    archive.len() as u64,
+                    false,
+                    &ready,
+                    &mut |path| Self::still_unchanged(checked.as_mut(), path, &cancel),
+                    |file| file.write_all(archive).map_err(|_| io_error("cannot save project; check permissions and free space")),
+                )
                 .map_err(|failure| failure.error)?;
             let mut candidate = self.destinations.published(candidate);
             candidate.baseline = Self::wrote(&ready, crate::hash(archive));
