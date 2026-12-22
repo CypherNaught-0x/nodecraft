@@ -93,7 +93,10 @@ impl NodeCraftApp {
         let heading = if full {
             format!("{} paid results need a decision before anything else runs", held.len())
         } else {
-            format!("{} paid result{} couldn't be kept", held.len(), if held.len() == 1 { "" } else { "s" })
+            match held.len() {
+                1 => "1 result isn't on its card".to_owned(),
+                n => format!("{n} results aren't on their cards"),
+            }
         };
         ui.label(egui::RichText::new(heading).color(if full { t.danger } else { t.text }));
         let kept = if held.iter().all(|view| view.saved) {

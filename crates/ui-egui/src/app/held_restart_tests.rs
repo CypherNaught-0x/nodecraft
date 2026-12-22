@@ -63,7 +63,7 @@ fn a_held_result_from_the_last_session_is_listed_and_can_be_discarded() {
     let path = last_session();
     let dir = path.parent().unwrap().to_owned();
     let mut h = scene(&path);
-    h.get_by_label("1 paid result couldn't be kept");
+    h.get_by_label("1 result isn't on its card");
     h.get_by_label("They are kept across restarts until you decide. Nothing here is sent or charged again.");
     h.get_by_label("its card was deleted");
     crate::app::panel_check::check_open_panels(&h, "Queue with a held result");
@@ -79,7 +79,7 @@ fn a_held_result_from_the_last_session_is_listed_and_can_be_discarded() {
     h.run();
     h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     h.run();
-    assert!(h.query_by_label("1 paid result couldn't be kept").is_none(), "it is let go");
+    assert!(h.query_by_label("1 result isn't on its card").is_none(), "it is let go");
     assert!(!dir.join("held/1.held").exists(), "and its record removed, so it doesn't come back");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -102,7 +102,7 @@ fn the_finished_items_of_an_interrupted_batch_are_one_held_result() {
     };
     let path = saved(&[item(2, "an owl"), item(1, "a fox")]);
     let mut h = scene(&path);
-    h.get_by_label("1 paid result couldn't be kept");
+    h.get_by_label("1 result isn't on its card");
     h.get_by_label("NodeCraft stopped before the rest of its step finished");
     crate::app::panel_check::check_open_panels(&h, "Queue with an interrupted batch");
     if let Ok(shot) = std::env::var("NODECRAFT_HELD_TEST_SHOT") {
