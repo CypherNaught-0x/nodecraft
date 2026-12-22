@@ -1,7 +1,7 @@
 //! What an edit changes, in words: the document before it compared with the document it would
 //! leave, so an undo, a paste and a setting read alike and nothing an edit does goes unsaid.
 use super::{Effects, Gather, MAX_NAME_CHARS, MAX_VALUE_CHARS, clip, count, list, quoted};
-use nodecraft_graph::{Canvas, Edge, Node, Project};
+use nodecraft_graph::{Canvas, Edge, Endpoint, Node, Project};
 use nodecraft_nodes::Registry;
 use nodecraft_types::{CanvasId, NodeId, Value};
 use std::collections::BTreeMap;
@@ -228,7 +228,10 @@ impl Namer<'_> {
     fn wires(&self, old: &Canvas, new: &Canvas, said: &mut Gather) {
         let named = |canvas: &Canvas, edge: &Edge| {
             let card = |id: &NodeId| canvas.nodes().get(id).map_or_else(|| "a card".into(), |node| self.card(node));
-            format!("{} → {}", card(&edge.from.node), card(&edge.to.node))
+            // Which input it goes into, where there is a choice.
+            let choice = canvas.nodes().get(&edge.to.node).is_some_and(|node| node.inputs.len() > 1);
+            let input = if choice { format!(" ({})", clip(&edge.to.port, MAX_NAME_CHARS)) } else { String::new() };
+            format!("{} → {}{input}", card(&edge.from.node), card(&edge.to.node))
         };
         // Those that go with a removed card go without saying.
         let gone: Vec<&Edge> = old
@@ -243,7 +246,7 @@ impl Namer<'_> {
             let names: Vec<String> = gone.iter().map(|edge| named(old, edge)).collect();
             said.line(format!("Disconnects {}", list(&names)), true);
         }
-        let mut made: Vec<String> = Vec::new();
+        let mut made: Vec<(String, String)> = Vec::new();
         let mut rerouted: Vec<String> = Vec::new();
         for edge in new.edges().values() {
             let ports = |edge: &Edge| format!("{} {} {}", edge.from.port, edge.to.port, edge.order);
@@ -253,16 +256,23 @@ impl Namer<'_> {
                     said.mark(ports(edge));
                     rerouted.push(named(new, edge));
                 }
-                None => made.push(named(new, edge)),
+                None => {
+                    // The connection's id is new, and so may a card's be: others next time. A card
+                    // that was there tells two of one name apart.
+                    let end = |end: &Endpoint| old.nodes().get(&end.node).map(|node| node.id.to_string()).unwrap_or_default();
+                    made.push((named(new, edge), format!("{} {} {}", end(&edge.from), end(&edge.to), ports(edge))));
+                }
             }
         }
-        // Kept by their new ids, which may be others next time.
+        // In order of what they connect, as they are kept by id.
         made.sort();
         if !made.is_empty() {
-            for name in &made {
+            for (name, ends) in &made {
                 said.mark(name);
+                said.mark(ends);
             }
-            said.line(format!("Connects {}", list(&made)), false);
+            let names: Vec<String> = made.into_iter().map(|(name, _)| name).collect();
+            said.line(format!("Connects {}", list(&names)), false);
         }
         if !rerouted.is_empty() {
             said.line(format!("Changes the connection {}", list(&rerouted)), false);
@@ -354,8 +364,40 @@ fn named<K: Ord, V: PartialEq + serde::Serialize>(said: &mut Gather, what: &str,
 mod tests {
     use super::super::MAX_LINES;
     use super::*;
-    use nodecraft_graph::Change;
-    use nodecraft_types::ProjectId;
+    use nodecraft_graph::{Change, Port};
+    use nodecraft_types::{EdgeId, Modality, PortType, ProjectId};
+
+    /// A new connection is told from another by the input it goes into and the cards it joins, and
+    /// not by its own id, which is another each time.
+    #[test]
+    fn two_connections_between_the_same_names_arent_the_same_change() {
+        let kinds = Registry::builtins().unwrap();
+        let canvas = CanvasId::from_bytes([1; 16]);
+        let mut old = Project::new(ProjectId::from_bytes([2; 16]), "Sea").unwrap();
+        Change::AddCanvas { canvas: Canvas::new(canvas, "Canvas") }.apply(&mut old).unwrap();
+        let port = |name: &str| Port { name: name.into(), port_type: PortType { modality: Modality::Text, many: false } };
+        for (n, title) in [(1, "A"), (2, "B"), (3, "B")] {
+            let mut node = Node { title: title.into(), ..Node::new(NodeId::from_bytes([n; 16]), "text") };
+            node.outputs = vec![port("text")];
+            node.inputs = if n == 1 { Vec::new() } else { vec![port("prompt"), port("style")] };
+            Change::AddNode { canvas, node }.apply(&mut old).unwrap();
+        }
+        let names = Namer { document: &old, kinds: &kinds };
+        let connected = |id: u8, to: u8, input: &str| {
+            let end = |n: u8, port: &str| Endpoint { node: NodeId::from_bytes([n; 16]), port: port.into() };
+            let mut new = old.clone();
+            let edge = Edge { id: EdgeId::from_bytes([id; 16]), from: end(1, "text"), to: end(to, input), order: 0 };
+            Change::Connect { canvas, edge }.apply(&mut new).unwrap();
+            names.between(&new)
+        };
+        let prompt = connected(10, 2, "prompt");
+        assert_eq!(prompt.lines[0].text, "Connects “A” → “B” (prompt)");
+        assert_eq!(prompt, connected(11, 2, "prompt"), "made again");
+        assert_ne!(prompt, connected(10, 2, "style"));
+        let other = connected(10, 3, "prompt");
+        assert_eq!(prompt.lines, other.lines, "they read alike");
+        assert_ne!(prompt, other);
+    }
 
     /// What the lines leave out is counted, and still tells two changes apart.
     #[test]
