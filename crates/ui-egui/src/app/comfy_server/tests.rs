@@ -178,7 +178,7 @@ fn each_server_is_checked_on_its_own_and_only_the_default_gives_the_node_list() 
 
     assert_eq!(h.state_mut().add_comfy_server("spare", "http://other:8188", "").unwrap_err().kind, ErrorKind::Conflict);
     assert_eq!(h.state_mut().add_comfy_server("third", "http://other:8188", "0").unwrap_err().kind, ErrorKind::InvalidInput);
-    let error = h.state_mut().save_comfy_server("studio", "http://me:hunter2@other:8188", "").unwrap_err();
+    let error = h.state_mut().save_comfy_server("studio", "http://me:hunter2@other:8188", "", false).unwrap_err();
     assert!(!error.message.contains("hunter2"), "{}", error.message);
     assert_eq!(servers(&h)[0].1, "http://gpu-box:8188", "a refused address changes nothing");
     assert_eq!(nodes(&h), Some(1));
@@ -227,7 +227,7 @@ fn changing_one_server_leaves_another_servers_check_running() {
     h.state_mut().tick_comfy_nodes(&ctx);
     // Editing the other server keeps studio's read; its answer still lands. The edit is saved, and
     // its own check waits its turn.
-    h.state_mut().save_comfy_server("spare", "http://other:8189", "").unwrap();
+    h.state_mut().save_comfy_server("spare", "http://other:8189", "", false).unwrap();
     assert_eq!(servers(&h)[1].1, "http://other:8189");
     assert!(h.state().comfy_nodes.as_ref().unwrap().is_waiting());
     drop(held);
@@ -238,7 +238,7 @@ fn changing_one_server_leaves_another_servers_check_running() {
     // Editing studio itself drops its read at once, and the new address is read instead.
     h.state_mut().check_comfy_server("studio").unwrap();
     h.state_mut().tick_comfy_nodes(&ctx);
-    h.state_mut().save_comfy_server("studio", "http://gpu-box:8190", "").unwrap();
+    h.state_mut().save_comfy_server("studio", "http://gpu-box:8190", "", false).unwrap();
     assert_eq!(nodes(&h), None, "the old address's nodes are dropped");
     answered(&mut h);
     assert_eq!(nodes(&h), Some(1));
@@ -483,4 +483,59 @@ fn comfy9_server_visual() {
         h.step();
     }
     h.render().unwrap().save(out.join("comfy864-servers-panel.png")).unwrap();
+}
+
+/// Sending a token over plain HTTP to a host that isn't local is asked for per address, and
+/// kept in settings; a private address has nothing to ask.
+#[test]
+fn an_unencrypted_address_asks_before_a_token_is_sent_there() {
+    const CHOICE: &str = "Send the token anyway";
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = app(dir.path(), Arc::default());
+    h.state_mut().add_comfy_server("studio", "http://192.168.1.5:8188", "").unwrap();
+    answered(&mut h);
+    h.state_mut().comfy_server.open = true;
+    h.run();
+    assert!(h.query_by_label(CHOICE).is_none(), "a private address needs no permission");
+    let retype = |h: &mut Harness<'static, NodeCraftApp>, url: &str| {
+        h.get_by_role_and_label(Role::TextInput, "Address").click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(url.into()));
+        h.run();
+    };
+    retype(&mut h, "http://gpu.example:8188");
+    h.get_by_label_contains("A token would be readable on the network");
+    h.get_by_label(CHOICE).click();
+    h.run();
+    h.get_by_label("Save and check").click();
+    h.run();
+    answered(&mut h);
+    assert!(h.state().provider_settings().comfyui[0].allow_insecure_token);
+    h.state_mut().store.as_mut().unwrap().flush().unwrap();
+    assert!(open(Location::Dir(dir.path().to_path_buf())).0.get().providers.comfyui[0].allow_insecure_token, "kept in the settings file");
+    // Another address starts without it.
+    retype(&mut h, "http://other.example:8188");
+    h.get_by_label("Save and check").click();
+    h.run();
+    answered(&mut h);
+    let server = h.state().provider_settings().comfyui[0].clone();
+    assert_eq!((server.url.as_str(), server.allow_insecure_token), ("http://other.example:8188", false));
+}
+
+/// The panel with a server whose token would cross the network unencrypted.
+#[test]
+#[ignore = "manual panel evidence; set NODECRAFT_COMFY_TOKEN_SCREENSHOT"]
+fn capture_the_unencrypted_token_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::builder()
+        .wgpu()
+        .with_size(egui::vec2(1100.0, 760.0))
+        .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), NodeCraftApp::headless().unwrap());
+    serve(&mut h, dir.path(), Arc::default(), Arc::default());
+    h.state_mut().add_comfy_server("studio", "http://gpu.example:8188", "").unwrap();
+    answered(&mut h);
+    h.state_mut().comfy_server.open = true;
+    h.run();
+    h.render().unwrap().save(std::env::var("NODECRAFT_COMFY_TOKEN_SCREENSHOT").unwrap()).unwrap();
 }

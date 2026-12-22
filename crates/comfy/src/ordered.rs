@@ -30,9 +30,26 @@ impl OValue {
         }
     }
 
-    /// The keys of an object, in document order; empty for anything else.
-    pub(crate) fn keys(&self) -> Vec<String> {
-        self.as_object().map(|o| o.iter().map(|(k, _)| k.clone()).collect()).unwrap_or_default()
+    pub(crate) fn as_array(&self) -> Option<&[OValue]> {
+        match self {
+            Self::Array(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The value, unless it is an array or object.
+    pub(crate) fn scalar(&self) -> Option<Value> {
+        match self {
+            Self::Array(_) | Self::Object(_) => None,
+            scalar => Some(scalar.to_value()),
+        }
     }
 
     pub(crate) fn to_value(&self) -> Value {
@@ -111,10 +128,14 @@ impl<'de> Deserialize<'de> for OValue {
 mod tests {
     use super::*;
 
+    fn keys(v: &OValue) -> Vec<&str> {
+        v.as_object().unwrap().iter().map(|(k, _)| k.as_str()).collect()
+    }
+
     #[test]
     fn keeps_order_and_converts() {
         let v: OValue = serde_json::from_str(r#"{"b":1,"a":[true,null,"x",1.5],"b":2}"#).unwrap();
-        assert_eq!(v.keys(), ["b", "a"]);
+        assert_eq!(keys(&v), ["b", "a"]);
         assert_eq!(v.get("b"), Some(&OValue::Number(2.into())));
         assert_eq!(v.to_value(), serde_json::json!({"a":[true,null,"x",1.5],"b":2}));
         assert!(serde_json::from_str::<OValue>(&"[".repeat(1000)).is_err(), "depth limit still applies");
@@ -133,7 +154,7 @@ mod tests {
         json.push('}');
         let started = std::time::Instant::now();
         let v: OValue = serde_json::from_str(&json).unwrap();
-        assert_eq!(v.keys().len(), 200_000);
+        assert_eq!(keys(&v).len(), 200_000);
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
     }
 }

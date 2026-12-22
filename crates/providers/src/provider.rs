@@ -120,6 +120,9 @@ pub struct Usage {
 pub struct Completed {
     pub outputs: Vec<Output>,
     pub usage: Usage,
+    /// Something the user should know although the job succeeded: files too large to fetch, and
+    /// where they still are.
+    pub notice: Option<String>,
     /// Why `outputs` is only the first part of what was paid for: the provider stopped, or the
     /// connection was lost, before the end. `None` for a whole result. A cut-short result is never
     /// recorded as if it were whole.
@@ -183,6 +186,13 @@ pub trait Provider: MaybeSendSync {
     /// The compatibility default preserves legacy adapters; paid synchronous adapters can refuse.
     fn retry_ambiguous_submit(&self) -> bool {
         true
+    }
+
+    /// How long one of its jobs may run before NodeCraft stops it, given the host's limit.
+    /// `None`: as long as it takes, for a provider that runs on the user's own machine, where a
+    /// long render is wanted and stopping it only loses work.
+    fn job_deadline_ms(&self, host_limit_ms: u64) -> Option<u64> {
+        Some(host_limit_ms)
     }
 
     /// The most jobs this adapter takes at once over every run, when it sets its own; the engine

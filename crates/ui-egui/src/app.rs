@@ -432,6 +432,7 @@ mod reveal;
 mod reverse_wiring;
 mod runs;
 mod search;
+mod server_token;
 mod shader_editor;
 mod sharing;
 mod sheet_view;

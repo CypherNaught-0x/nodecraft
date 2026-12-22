@@ -68,7 +68,7 @@ struct Server {
 }
 impl Http for Server {
     fn send(&self, r: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
-        let path = r.url.split("8188").nth(1).unwrap_or_default().to_owned();
+        let path = r.url.split_once("8188").unwrap_or_default().1.to_owned();
         let body = match path.split('?').next().unwrap_or_default() {
             "/object_info" => OBJECT_INFO.as_bytes().to_vec(),
             "/queue" => br#"{"queue_running":[],"queue_pending":[]}"#.to_vec(),
@@ -119,8 +119,14 @@ fn card() -> Card {
                     node: "1".into(),
                     input: "text".into(),
                     spec: spec("prompt", ParamControl::Text { multiline: true, max_bytes: 4096 }, Value::Text("a red fox".into())),
+                    seed: None,
                 },
-                MappedParam { node: "1".into(), input: "seed".into(), spec: spec("seed", ParamControl::Seed { max: None }, Value::Unsigned(Unsigned(7))) },
+                MappedParam {
+                    node: "1".into(),
+                    input: "seed".into(),
+                    spec: spec("seed", ParamControl::Seed { max: None }, Value::Unsigned(Unsigned(7))),
+                    seed: None,
+                },
             ],
             outputs: vec![MappedOutput { node: "2".into(), label: "Save Image".into(), modality: Modality::Image }],
             partners: Vec::new(),

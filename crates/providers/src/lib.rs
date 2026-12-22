@@ -100,6 +100,8 @@ pub mod openai_audio;
 mod openai_error;
 #[cfg(feature = "openai-images")]
 pub mod openai_images;
+#[cfg(any(feature = "comfyui", feature = "comfy-cloud"))]
+mod oversize;
 mod provider;
 // Each adapter uses the parts its provider's replies need.
 #[cfg(any(
@@ -154,8 +156,8 @@ pub use provider::{
     Stager, Submission, Usage,
 };
 pub use task::{
-    DEFAULT_JOB_DEADLINE_MS, Downloaded, RunFailure, RunLimits, RunUpdate, check_media, fetch_output, replay, resume, run_to_completion,
-    run_to_completion_staged,
+    DEFAULT_JOB_DEADLINE_MS, DEFAULT_QUEUE_DEADLINE_MS, Downloaded, RunFailure, RunLimits, RunUpdate, check_media, fetch_output, replay, resume,
+    run_to_completion, run_to_completion_staged,
 };
 
 #[cfg(test)]

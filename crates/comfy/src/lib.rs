@@ -11,6 +11,7 @@
 //! It is written against ComfyUI's public HTTP/WebSocket protocol and JSON formats; no ComfyUI
 //! code (GPL) is used or consulted.
 
+mod dynamic;
 mod error;
 #[cfg(test)]
 mod fixtures;
@@ -25,10 +26,11 @@ mod status;
 mod workflow;
 mod ws;
 
+pub use dynamic::{ActiveInput, Lookup};
 pub use error::{ComfyError, NodeError};
 pub use json_bounds::{MAX_JSON_BYTES, MAX_JSON_DEPTH, MAX_JSON_ITEMS};
 pub use mapping::{Exposed, ExposedInput, ExposedKind, ExposedOutput, InputRole, Media, PartnerNode, discover};
-pub use object_info::{InputKind, InputSpec, MAX_OBJECT_INFO_BYTES, NodeCatalog, NodeInfo, OutputSpec};
+pub use object_info::{Autogrow, DynamicOption, InputKind, InputSpec, MAX_OBJECT_INFO_BYTES, NodeCatalog, NodeInfo, OutputSpec};
 pub use progress_bounds::{MAX_OUTPUT_FILES, MAX_OUTPUT_ITEMS, MAX_PROGRESS_NODES, MAX_RETAINED_METADATA_BYTES};
 pub use prompt::{PromptRequest, Queued, parse_prompt_response};
 pub use server::{Body, FileRef, Method, Request, Server, UploadKind, parse_upload_response};

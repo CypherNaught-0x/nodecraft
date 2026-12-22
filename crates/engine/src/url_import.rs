@@ -228,7 +228,7 @@ pub async fn fetch(http: &dyn Http, address: &str, cancel: &AtomicBool) -> Resul
         // The transport's own message can quote the address; only the host is said.
         let reply = reply.map_err(|error| match error.kind {
             nodecraft_providers::ErrorKind::Timeout => Error::new(ErrorKind::Timeout, format!("{host} took too long to answer")),
-            nodecraft_providers::ErrorKind::Malformed => {
+            nodecraft_providers::ErrorKind::Malformed | nodecraft_providers::ErrorKind::TooLarge => {
                 refused(format!("the file is larger than {} MiB, the most one import takes", MAX_BYTES / (1024 * 1024)))
             }
             _ => Error::new(ErrorKind::Network, format!("{host} couldn't be reached, or it is on a private network")),

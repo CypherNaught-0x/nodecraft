@@ -379,9 +379,10 @@ mod worker {
             return Ok(answer);
         }
         let (tx, rx) = sync_channel(1);
-        let (account, http) = (account.clone(), Arc::clone(&host.http));
+        let (account, http, host_view) = (account.clone(), Arc::clone(&host.http), host.clone());
         host.runtime.spawn(Box::pin(async move {
             let checked = match custom {
+                _ if crate::key_test::is_comfy(&account) => crate::key_test::check_comfy(&account, &key, &host_view).await,
                 Some(base) => crate::key_test::check_at(&account, &key, &base, http.as_ref()).await,
                 None => crate::key_test::check(&account, &key, http.as_ref()).await,
             };

@@ -80,7 +80,7 @@ fn an_api_workflow_becomes_one_card_with_its_file_ports_prompts_and_seeds() {
     assert_eq!(result["ports"], json!(["loadimage_image"]));
     assert_eq!(result["outputs"], json!(["image"]));
     let params: Vec<&str> = result["params"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert_eq!(params.len(), 4, "prompt, seed, steps and CFG: {params:?}");
+    assert_eq!(params.len(), 5, "prompt, seed, its mode, steps and CFG: {params:?}");
     let node = card(&s);
     assert_eq!(node.kind, comfy_workflow::ID);
     assert_eq!((node.pos.x, node.pos.y), (10.0, 20.0));
@@ -177,10 +177,28 @@ fn refresh_asks_the_host_and_is_refused_without_one() {
 }
 
 #[test]
-fn a_seed_comfyui_randomised_is_imported_fixed_with_a_warning() {
-    let mut s = ready();
+fn a_seed_keeps_the_mode_comfyui_saved_for_it() {
+    let modes = |s: &Session| -> Vec<String> {
+        let node = card(s);
+        let mapping = comfy_workflow::mapping(node).unwrap();
+        let names = mapping.params.iter().filter_map(|p| p.seed.as_ref()).map(|seed| seed.name.clone());
+        names
+            .filter_map(|name| node.params.get(&name).and_then(|v| if let nodecraft_types::Value::Text(mode) = v { Some(mode.clone()) } else { None }))
+            .collect()
+    };
     let workflow = FOX_UI.replace(r#"[7, "fixed","#, r#"[7, "randomize","#);
+    let mut s = ready();
     let result = s.dispatch("comfy.workflow.import", &import_params(&workflow)).unwrap();
+    assert_eq!(modes(&s), ["randomize"]);
+    assert!(!result["warnings"].to_string().contains("3.seed"), "it's on the card, so there's nothing to warn about: {result}");
+    let mut s = ready();
+    s.dispatch("comfy.workflow.import", &import_params(FOX_UI)).unwrap();
+    assert_eq!(modes(&s), ["fixed"]);
+    // Left off the card, it keeps the number it was saved with, and the import says so.
+    let mut s = ready();
+    let mut params = import_params(&workflow);
+    params["params"] = json!(["3.steps"]);
+    let result = s.dispatch("comfy.workflow.import", &params).unwrap();
     let warnings: Vec<&str> = result["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(warnings.iter().any(|w| w.contains("3.seed") && w.contains("randomize")), "{warnings:?}");
 }

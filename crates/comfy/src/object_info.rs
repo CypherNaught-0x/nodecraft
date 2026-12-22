@@ -3,7 +3,7 @@
 //! Input order matters: the UI workflow format stores widget values by position, so converting it
 //! needs the order the server declares (`input_order` when present, otherwise the JSON order).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
 
@@ -52,8 +52,65 @@ pub enum InputKind {
         default: Option<String>,
         upload: Option<Media>,
     },
-    /// Connection-only input of a ComfyUI type such as `MODEL`, `LATENT` or `IMAGE`.
+    /// Connection-only input of a ComfyUI type such as `MODEL`, `LATENT` or `IMAGE`, or a comma
+    /// list of the types it takes (`IMAGE,MASK`); `*` takes anything.
     Link(String),
+    /// A choice that brings inputs of its own, set as `<name>.<sub>` (`COMFY_DYNAMICCOMBO_V3`):
+    /// Resize Image/Mask's `resize_type`, with `resize_type.width` for one choice and
+    /// `resize_type.multiplier` for another.
+    DynamicCombo {
+        options: Vec<DynamicOption>,
+    },
+    /// As many inputs of one kind as are wired, set as `<name>.<item>` (`COMFY_AUTOGROW_V3`):
+    /// Batch Images' `images.image0`, `images.image1`, ….
+    Autogrow(Autogrow),
+    /// Repeated rows of inputs, set as `<name>.<row>.<sub>` (`COMFY_DYNAMICGROUP_V3`).
+    DynamicGroup {
+        row: Vec<InputSpec>,
+        min: usize,
+        max: Option<usize>,
+    },
+    /// A type only the server and its own editor understand (a colour, a crop box, a dynamic input
+    /// newer than this client): any value is left for the server to check. `widget` when the editor
+    /// stores a value for it.
+    Custom {
+        ty: String,
+        widget: bool,
+    },
+}
+
+/// One choice of an [`InputKind::DynamicCombo`] and the inputs it brings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DynamicOption {
+    pub key: String,
+    pub inputs: Vec<InputSpec>,
+}
+
+/// The inputs of an [`InputKind::Autogrow`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Autogrow {
+    /// What each input takes; its own `name` isn't used.
+    pub item: Box<InputSpec>,
+    /// The inputs' names, when the server lists them; otherwise `<prefix><number from 0>`.
+    pub names: Vec<String>,
+    pub prefix: String,
+    /// How many are needed.
+    pub min: usize,
+}
+
+impl Autogrow {
+    /// The name of input `index`, if there can be one.
+    pub(crate) fn name(&self, index: usize) -> Option<String> {
+        if self.names.is_empty() { Some(format!("{}{index}", self.prefix)) } else { self.names.get(index).cloned() }
+    }
+
+    pub(crate) fn has(&self, name: &str) -> bool {
+        if self.names.is_empty() {
+            name.strip_prefix(self.prefix.as_str()).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        } else {
+            self.names.iter().any(|n| n == name)
+        }
+    }
 }
 
 /// One input of a node class.
@@ -71,7 +128,11 @@ pub struct InputSpec {
 impl InputSpec {
     /// True for inputs edited as a widget (stored in `widgets_values` in UI workflows).
     pub fn is_widget(&self) -> bool {
-        !matches!(self.kind, InputKind::Link(_))
+        match &self.kind {
+            InputKind::Link(_) | InputKind::Autogrow(_) | InputKind::DynamicGroup { .. } => false,
+            InputKind::Custom { widget, .. } => *widget,
+            _ => true,
+        }
     }
 
     /// Checks `value` fits this input; returns a reason when it doesn't.
@@ -103,9 +164,44 @@ impl InputSpec {
                     Err("the selected option is not available on this server".into())
                 }
             }
+            InputKind::DynamicCombo { options } => match value.as_str() {
+                Some(key) if options.iter().any(|o| o.key == key) => Ok(()),
+                Some(_) => Err("the selected option is not available on this server".into()),
+                None => Err(format!("expected one of the options, got {kind}")),
+            },
+            // The editor sends a primitive wired into such an input as its value.
+            InputKind::Link(want) if takes_literal(want, value) => Ok(()),
             InputKind::Link(_) => Err("this input takes a connection, not a value".into()),
+            InputKind::Autogrow(_) | InputKind::DynamicGroup { .. } => Err("this input takes numbered inputs of its own, not a value".into()),
+            InputKind::Custom { .. } => Ok(()),
         }
     }
+
+    /// The value the editor starts this input with, for the kinds edited as a plain widget.
+    pub fn default_value(&self) -> Option<Value> {
+        match &self.kind {
+            InputKind::Int { default, .. } => default.and_then(|d| i64::try_from(d).ok().map(Value::from).or_else(|| u64::try_from(d).ok().map(Value::from))),
+            InputKind::Float { default, .. } => default.and_then(|d| serde_json::Number::from_f64(d).map(Value::Number)),
+            InputKind::String { default, .. } => default.clone().map(Value::String),
+            InputKind::Boolean { default } => default.map(Value::Bool),
+            InputKind::Combo { default, .. } => default.clone().map(Value::String),
+            InputKind::DynamicCombo { options } => options.first().map(|o| Value::String(o.key.clone())),
+            InputKind::Link(_) | InputKind::Autogrow(_) | InputKind::DynamicGroup { .. } | InputKind::Custom { .. } => None,
+        }
+    }
+}
+
+/// Whether a connection of type `want` can hold `value` instead: a primitive of one of its types,
+/// or anything for `*`.
+fn takes_literal(want: &str, value: &Value) -> bool {
+    want.split(',').any(|ty| match ty.trim() {
+        "*" => true,
+        "INT" => whole_number(value).is_some(),
+        "FLOAT" => value.is_number(),
+        "STRING" => value.is_string(),
+        "BOOLEAN" => value.is_boolean(),
+        _ => false,
+    })
 }
 
 /// A whole number from JSON: any integer up to `u64::MAX`, or a float without a fraction (API
@@ -139,7 +235,8 @@ fn in_range<T: PartialOrd + std::fmt::Display + Copy>(n: T, min: Option<T>, max:
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputSpec {
     pub name: String,
-    /// ComfyUI type such as `IMAGE` or `LATENT`.
+    /// ComfyUI type such as `IMAGE` or `LATENT`; the types it can be when it follows an input
+    /// (`IMAGE,MASK`), `*` when it can be any.
     pub kind: String,
     pub is_list: bool,
 }
@@ -159,6 +256,8 @@ pub struct NodeInfo {
 }
 
 impl NodeInfo {
+    /// The input the class declares as `name`. Inputs a dynamic input adds depend on the node's
+    /// values: see [`NodeInfo::lookup`].
     pub fn input(&self, name: &str) -> Option<&InputSpec> {
         self.inputs.iter().find(|i| i.name == name)
     }
@@ -216,6 +315,12 @@ impl NodeCatalog {
         self.nodes.values()
     }
 
+    /// Whether some node has an output that fits an input of type `ty`.
+    pub(crate) fn produces(&self, ty: &str) -> bool {
+        let wanted: Vec<&str> = ty.split(',').map(str::trim).collect();
+        wanted.contains(&"*") || self.nodes.values().flat_map(|n| &n.outputs).any(|o| o.kind.split(',').any(|k| wanted.contains(&k.trim())))
+    }
+
     /// The choices of a combo input, e.g. `("CheckpointLoaderSimple", "ckpt_name")` lists the
     /// checkpoints installed on the server.
     pub fn options(&self, class_type: &str, input: &str) -> Option<&[String]> {
@@ -230,36 +335,40 @@ fn parse_node(class: &str, ordered: &OValue) -> Option<NodeInfo> {
     let raw = ordered.to_value();
     let obj = raw.as_object()?;
     let text = |key: &str| obj.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-    let input = obj.get("input").and_then(Value::as_object);
     let order = obj.get("input_order").and_then(Value::as_object);
     let mut inputs = Vec::new();
     for (section, required) in [("required", true), ("optional", false)] {
-        let Some(specs) = input.and_then(|i| i.get(section)).and_then(Value::as_object) else { continue };
-        // `input_order` (newer servers) is authoritative; otherwise the document order.
-        let names: Vec<String> = match order.and_then(|o| o.get(section)).and_then(Value::as_array) {
-            Some(list) => list.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
-            None => ordered.get("input").and_then(|i| i.get(section)).map(OValue::keys).unwrap_or_default(),
-        };
-        // A malformed input_order may repeat one large spec thousands of times. Keep
-        // the first occurrence before copying defaults/options, preserving tolerant parsing.
-        let mut seen = HashSet::new();
-        for name in names.iter().filter(|name| seen.insert(name.as_str())) {
-            if let Some(mut spec) = specs.get(name).and_then(|s| parse_input(name, s, required)) {
-                if let InputKind::Combo { upload: upload @ None, .. } = &mut spec.kind {
-                    *upload = unflagged_upload(class, name);
-                }
-                inputs.push(spec);
-            }
+        let Some(specs) = ordered.get("input").and_then(|i| i.get(section)).and_then(OValue::as_object) else { continue };
+        // `input_order` (newer servers) is authoritative; otherwise the document order. A malformed
+        // one may repeat a large spec thousands of times: each input is read once.
+        let listed = order.and_then(|o| o.get(section)).and_then(Value::as_array);
+        let mut parsed = parse_specs(class, specs, required);
+        if let Some(listed) = listed {
+            let mut by_name: HashMap<String, InputSpec> = parsed.drain(..).map(|spec| (spec.name.clone(), spec)).collect();
+            parsed.extend(listed.iter().filter_map(Value::as_str).filter_map(|name| by_name.remove(name)));
         }
+        inputs.append(&mut parsed);
     }
     let types = obj.get("output").and_then(Value::as_array).cloned().unwrap_or_default();
     let names = obj.get("output_name").and_then(Value::as_array);
     let lists = obj.get("output_is_list").and_then(Value::as_array);
+    let follows = obj.get("output_matchtypes").and_then(Value::as_array);
+    let mut allowed = HashMap::new();
+    if types.iter().any(|t| t == MATCH_TYPE)
+        && let Some(input) = ordered.get("input")
+    {
+        allowed_types(input, &mut allowed);
+    }
     let outputs = types
         .iter()
         .enumerate()
         .map(|(i, t)| {
             let kind = match t {
+                // The type of whatever its template's input is connected to.
+                Value::String(s) if s == MATCH_TYPE => {
+                    let id = follows.and_then(|f| f.get(i)).and_then(Value::as_str);
+                    id.and_then(|id| allowed.get(id).copied()).unwrap_or("*").to_owned()
+                }
                 Value::String(s) => s.clone(),
                 Value::Array(_) => "COMBO".into(),
                 other => other.to_string(),
@@ -281,36 +390,129 @@ fn parse_node(class: &str, ordered: &OValue) -> Option<NodeInfo> {
     })
 }
 
-fn parse_input(name: &str, spec: &Value, required: bool) -> Option<InputSpec> {
-    let parts = spec.as_array()?;
+/// ComfyUI's type names for inputs whose shape depends on the node's values.
+const MATCH_TYPE: &str = "COMFY_MATCHTYPE_V3";
+const DYNAMIC_COMBO: &str = "COMFY_DYNAMICCOMBO_V3";
+const AUTOGROW: &str = "COMFY_AUTOGROW_V3";
+const DYNAMIC_GROUP: &str = "COMFY_DYNAMICGROUP_V3";
+
+/// The inputs of one `required` or `optional` section, in document order.
+fn parse_specs(class: &str, specs: &[(String, OValue)], required: bool) -> Vec<InputSpec> {
+    specs
+        .iter()
+        .filter_map(|(name, spec)| {
+            let mut spec = parse_input(class, name, spec, required)?;
+            if let InputKind::Combo { upload: upload @ None, .. } = &mut spec.kind {
+                *upload = unflagged_upload(class, name);
+            }
+            Some(spec)
+        })
+        .collect()
+}
+
+/// The inputs under a dynamic input's `{"required": {…}, "optional": {…}}`. Nesting is bounded by
+/// the JSON parser's depth limit.
+fn parse_sections(class: &str, sections: Option<&OValue>) -> Vec<InputSpec> {
+    let mut inputs = Vec::new();
+    for (section, required) in [("required", true), ("optional", false)] {
+        if let Some(specs) = sections.and_then(|s| s.get(section)).and_then(OValue::as_object) {
+            inputs.append(&mut parse_specs(class, specs, required));
+        }
+    }
+    inputs
+}
+
+/// The `allowed_types` of every match-type template under `input`, by template id.
+fn allowed_types<'a>(input: &'a OValue, found: &mut HashMap<&'a str, &'a str>) {
+    match input {
+        OValue::Object(entries) => {
+            let text = |key: &str| input.get(key).and_then(OValue::as_str).filter(|t| !t.trim().is_empty());
+            if let (Some(id), Some(allowed)) = (text("template_id"), text("allowed_types")) {
+                found.entry(id).or_insert(allowed);
+            }
+            entries.iter().for_each(|(_, v)| allowed_types(v, found));
+        }
+        OValue::Array(items) => items.iter().for_each(|v| allowed_types(v, found)),
+        _ => {}
+    }
+}
+
+fn parse_input(class: &str, name: &str, spec: &OValue, required: bool) -> Option<InputSpec> {
+    let OValue::Array(parts) = spec else { return None };
     let ty = parts.first()?;
-    let empty = serde_json::Map::new();
-    let opts = parts.get(1).and_then(Value::as_object).unwrap_or(&empty);
-    let i = |k: &str| opts.get(k).and_then(whole_number);
-    let f = |k: &str| opts.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
-    let strings = |v: &Value| v.as_array().map(|a| a.iter().filter_map(scalar_text).collect::<Vec<_>>());
-    let force_input = opts.get("forceInput").and_then(Value::as_bool).unwrap_or(false);
-    let kind = match ty {
-        Value::Array(options) => combo(strings(&Value::Array(options.clone())).unwrap_or_default(), opts),
-        Value::String(t) if force_input => InputKind::Link(t.clone()),
-        Value::String(t) => match t.as_str() {
+    let opts = parts.get(1);
+    let opt = |k: &str| opts.and_then(|o| o.get(k));
+    let i = |k: &str| opt(k).and_then(OValue::scalar).as_ref().and_then(whole_number);
+    let f = |k: &str| opt(k).and_then(OValue::scalar).and_then(|v| v.as_f64()).filter(|v| v.is_finite());
+    let count = |k: &str, from: Option<&OValue>| {
+        from.and_then(|o| o.get(k)).and_then(OValue::scalar).as_ref().and_then(whole_number).and_then(|n| usize::try_from(n).ok())
+    };
+    let flag = |k: &str| opt(k).is_some_and(|v| *v == OValue::Bool(true));
+    // Custom nodes give optional sockets a default of null, which is no value to start from.
+    let has_default = opt("default").is_some_and(|d| *d != OValue::Null);
+    let strings = |v: &OValue| v.as_array().map(|a| a.iter().filter_map(scalar_text).collect::<Vec<_>>()).unwrap_or_default();
+    let base = |t: &str| {
+        Some(match t {
             "INT" => InputKind::Int { default: i("default"), min: i("min"), max: i("max"), step: i("step") },
             "FLOAT" => InputKind::Float { default: f("default"), min: f("min"), max: f("max"), step: f("step") },
-            "STRING" => InputKind::String {
-                default: opts.get("default").and_then(Value::as_str).map(str::to_owned),
-                multiline: opts.get("multiline").and_then(Value::as_bool).unwrap_or(false),
+            "STRING" => InputKind::String { default: opt("default").and_then(OValue::as_str).map(str::to_owned), multiline: flag("multiline") },
+            "BOOLEAN" => InputKind::Boolean { default: opt("default").and_then(OValue::scalar).and_then(|v| v.as_bool()) },
+            _ => return None,
+        })
+    };
+    let kind = match ty {
+        // Several choices at once are a list, which only the server checks.
+        OValue::Array(_) if flag("multiselect") => InputKind::Custom { ty: "COMBO".into(), widget: true },
+        OValue::String(t) if t == "COMBO" && flag("multiselect") => InputKind::Custom { ty: "COMBO".into(), widget: true },
+        OValue::Array(_) => combo(strings(ty), opts),
+        OValue::String(t) if flag("forceInput") => InputKind::Link(t.clone()),
+        OValue::String(t) => match t.as_str() {
+            "COMBO" => combo(opt("options").map(strings).unwrap_or_default(), opts),
+            MATCH_TYPE => {
+                let allowed = opt("template").and_then(|t| t.get("allowed_types")).and_then(OValue::as_str).filter(|t| !t.trim().is_empty());
+                InputKind::Link(allowed.unwrap_or("*").to_owned())
+            }
+            DYNAMIC_COMBO => {
+                let options = opt("options").and_then(OValue::as_array).unwrap_or_default();
+                InputKind::DynamicCombo {
+                    options: options
+                        .iter()
+                        .filter_map(|o| Some(DynamicOption { key: o.get("key").and_then(scalar_text)?, inputs: parse_sections(class, o.get("inputs")) }))
+                        .collect(),
+                }
+            }
+            AUTOGROW => {
+                let template = opt("template");
+                let mut items = parse_sections(class, template.and_then(|t| t.get("input")));
+                match (items.pop(), items.is_empty()) {
+                    (Some(item), true) => InputKind::Autogrow(Autogrow {
+                        item: Box::new(item),
+                        names: template.and_then(|t| t.get("names")).map(strings).unwrap_or_default(),
+                        prefix: template.and_then(|t| t.get("prefix")).and_then(OValue::as_str).unwrap_or_default().to_owned(),
+                        min: count("min", template).unwrap_or(0),
+                    }),
+                    // Not a shape known here: the server checks it.
+                    _ => InputKind::Custom { ty: "*".into(), widget: false },
+                }
+            }
+            DYNAMIC_GROUP => {
+                InputKind::DynamicGroup { row: parse_sections(class, opt("template")), min: count("min", opts).unwrap_or(0), max: count("max", opts) }
+            }
+            other if other.starts_with("COMFY_") => InputKind::Custom { ty: "*".into(), widget: has_default },
+            other => match base(other).or_else(|| opt("widgetType").and_then(OValue::as_str).and_then(base)) {
+                Some(kind) => kind,
+                // A type with an editor of its own: it has a starting value or names its widget.
+                None if has_default || opt("widgetType").is_some() => InputKind::Custom { ty: other.to_owned(), widget: true },
+                None => InputKind::Link(other.to_owned()),
             },
-            "BOOLEAN" => InputKind::Boolean { default: opts.get("default").and_then(Value::as_bool) },
-            "COMBO" => combo(opts.get("options").and_then(strings).unwrap_or_default(), opts),
-            other => InputKind::Link(other.to_owned()),
         },
         _ => return None,
     };
     Some(InputSpec {
         name: name.to_owned(),
         required,
-        control_after_generate: opts.get("control_after_generate").and_then(Value::as_bool).unwrap_or(false),
-        tooltip: opts.get("tooltip").and_then(Value::as_str).map(str::to_owned),
+        control_after_generate: opt("control_after_generate").is_some_and(|v| matches!(v, OValue::Bool(true) | OValue::String(_))),
+        tooltip: opt("tooltip").and_then(OValue::as_str).map(str::to_owned),
         kind,
     })
 }
@@ -323,22 +525,22 @@ fn unflagged_upload(class: &str, input: &str) -> Option<Media> {
     UNFLAGGED_UPLOADS.iter().find(|(c, i, _)| *c == class && *i == input).map(|(_, _, media)| *media)
 }
 
-fn combo(options: Vec<String>, opts: &serde_json::Map<String, Value>) -> InputKind {
+fn combo(options: Vec<String>, opts: Option<&OValue>) -> InputKind {
     InputKind::Combo {
-        default: opts.get("default").and_then(scalar_text),
+        default: opts.and_then(|o| o.get("default")).and_then(scalar_text),
         upload: [("image_upload", Media::Image), ("video_upload", Media::Video), ("audio_upload", Media::Audio)]
             .into_iter()
-            .find(|(flag, _)| opts.get(*flag).and_then(Value::as_bool).unwrap_or(false))
+            .find(|(flag, _)| opts.and_then(|o| o.get(flag)).is_some_and(|v| *v == OValue::Bool(true)))
             .map(|(_, media)| media),
         options,
     }
 }
 
 /// Combo options are usually strings, sometimes numbers.
-fn scalar_text(v: &Value) -> Option<String> {
+fn scalar_text(v: &OValue) -> Option<String> {
     match v {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
+        OValue::String(s) => Some(s.clone()),
+        OValue::Number(n) => Some(n.to_string()),
         _ => None,
     }
 }

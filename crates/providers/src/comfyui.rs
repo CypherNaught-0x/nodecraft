@@ -19,8 +19,8 @@
 //! `/prompt` reply can't be detected).
 //!
 //! **Outputs** are the `output`-type files of the finished prompt, downloaded with the server's
-//! auth, capped per file and in total, and sniffed; preview-only workflows fail with a clear
-//! message.
+//! auth, capped per file and in total, and sniffed. A file over the cap stays on the server and
+//! the result says so; preview-only workflows fail with a clear message.
 //!
 //! **Progress.** Polling reports queue position and completion. With [`progress::Feeds`] set
 //! ([`ComfyProvider::with_progress`]), the server's WebSocket is opened before a prompt is queued
@@ -41,6 +41,7 @@ use nodecraft_comfy::{
 };
 
 use crate::http::{Http, HttpMethod, HttpRequest, HttpResponse};
+use crate::oversize::LeftBehind;
 use crate::provider::{BoxFuture, Completed, JobHandle, JobInput, JobProgress, Output, Provider, ProviderJob, Submission};
 use crate::{ErrorKind, ProviderError};
 
@@ -50,7 +51,7 @@ use crate::{ErrorKind, ProviderError};
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 /// Cap on all output files of one prompt together.
 pub const DEFAULT_MAX_TOTAL_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
-/// Cap on output files of one prompt.
+/// Most output files of one prompt that are fetched; the rest stay on the server.
 pub const MAX_OUTPUT_FILES: usize = 512;
 /// How long a fetched `/object_info` is reused before fetching it again.
 const CATALOG_TTL_MS: u64 = 5 * 60 * 1000;
@@ -272,21 +273,16 @@ impl ComfyProvider {
             (Some(_), Some(_)) => return Err(plain(ProviderError::new(ErrorKind::UnsupportedInput, "the job carries two ComfyUI workflows"))),
             (None, None) => return Err(plain(ProviderError::new(ErrorKind::UnsupportedInput, "the job has no ComfyUI workflow"))),
         };
-        for (target, value) in values {
-            let (node, input) = split_target(target).map_err(plain)?;
-            workflow.set_input(catalog, node, input, value.clone()).map_err(from_catalog)?;
-        }
+        let values = values.iter().map(|(target, value)| split_target(target).map(|(node, input)| (node, input, value.clone())));
+        workflow.set_inputs(catalog, values.collect::<Result<Vec<_>, _>>().map_err(plain)?).map_err(from_catalog)?;
         // Every media input must target an upload input of a node in the workflow.
         let mut uploads = Vec::new();
         for input in &job.inputs {
             let JobInput::Media { role, bytes, .. } = input else { continue };
             let (node, name) = split_target(role).map_err(plain)?;
-            let class = workflow
-                .nodes
-                .get(node)
-                .map(|n| n.class_type.clone())
-                .ok_or_else(|| plain(ProviderError::new(ErrorKind::UnsupportedInput, format!("no node {node} in the workflow"))))?;
-            let loader = catalog.get(&class).and_then(|i| i.input(name)).and_then(|spec| match spec.kind {
+            let found =
+                workflow.nodes.get(node).ok_or_else(|| plain(ProviderError::new(ErrorKind::UnsupportedInput, format!("no node {node} in the workflow"))))?;
+            let loader = catalog.get(&found.class_type).and_then(|i| i.active_input(&found.inputs, name)).and_then(|spec| match spec.kind {
                 InputKind::Combo { upload, .. } => upload,
                 _ => None,
             });
@@ -342,7 +338,7 @@ impl ComfyProvider {
     pub async fn queue_state(&self) -> Result<QueueState, ProviderError> {
         let response = self.send_ok(self.server.queue().map_err(comfy_error)?, MAX_QUEUE_BYTES).await.map_err(|e| {
             // A huge queue on a busy shared server is a passing condition, not a broken reply.
-            if e.kind == ErrorKind::Malformed {
+            if matches!(e.kind, ErrorKind::Malformed | ErrorKind::TooLarge) {
                 ProviderError::new(ErrorKind::Busy, format!("the server's queue is too large to read: {}", e.message))
             } else {
                 e
@@ -367,31 +363,46 @@ impl ComfyProvider {
         }
     }
 
-    /// Downloads a finished prompt's output files with the server's auth, within the caps.
-    async fn download(&self, files: &[FileRef]) -> Result<Vec<Output>, ProviderError> {
-        if files.len() > MAX_OUTPUT_FILES {
-            return Err(ProviderError::new(
-                ErrorKind::UnsupportedInput,
-                format!("the prompt saved {} files; at most {MAX_OUTPUT_FILES} are fetched", files.len()),
-            ));
-        }
+    /// Downloads a finished prompt's output files with the server's auth, within the caps. A file
+    /// that is too large, or past [`MAX_OUTPUT_FILES`], is left on the server, and the result's
+    /// notice says so.
+    async fn download(&self, files: &[FileRef]) -> Result<Completed, ProviderError> {
         let mut outputs = Vec::new();
         let mut skipped = Vec::new();
+        let mut left = LeftBehind::new(self.max_output_bytes.min(self.max_total_output_bytes), MAX_OUTPUT_FILES, "the ComfyUI server's output folder");
         let mut total = 0usize;
-        for file in files {
+        for (index, file) in files.iter().enumerate() {
+            if index >= MAX_OUTPUT_FILES {
+                left.add_extra(&file.filename);
+                continue;
+            }
             let remaining = self.max_total_output_bytes.saturating_sub(total);
             let cap = self.max_output_bytes.min(remaining);
-            let response = self.send(self.server.view(file).map_err(comfy_error)?, cap, Some(DOWNLOAD_TIMEOUT_MS)).await?.error_for_status()?;
+            let response = match self.send(self.server.view(file).map_err(comfy_error)?, cap, Some(DOWNLOAD_TIMEOUT_MS)).await {
+                // A smaller file after it may still fit.
+                Err(error) if error.kind == ErrorKind::TooLarge => {
+                    left.add(&file.filename);
+                    continue;
+                }
+                other => other?.error_for_status()?,
+            };
             if let Some(announced) = response.header("content-length").and_then(|v| v.trim().parse::<usize>().ok())
                 && response.header("content-encoding").is_none()
                 && announced != response.body.len()
             {
                 return Err(ProviderError::new(ErrorKind::Network, format!("the download of {} was cut short", file.filename)));
             }
+            let sniffed = nodecraft_media::sniff(&response.body);
+            let page = sniffed.as_ref().is_some_and(|s| s.kind == nodecraft_media::MediaKind::Text) && !looks_textual(&file.filename);
+            // The transport holds the cap; one that didn't changes nothing.
+            if response.body.len() > cap && !page {
+                left.add(&file.filename);
+                continue;
+            }
             total = total.saturating_add(response.body.len());
             // Files NodeCraft can't show (latents, model files) are skipped, not fatal; a text or
             // HTML body for a file output is a proxy or error page, not a result.
-            match nodecraft_media::sniff(&response.body) {
+            match sniffed {
                 // An HDR image is recognised (#394) but has no decoder, so it is skipped like a
                 // latent rather than kept as a result the engine then refuses: one EXR saved next to
                 // the PNG must not cost the user the whole paid run.
@@ -399,7 +410,7 @@ impl ComfyProvider {
                 Some(s) if s.kind != nodecraft_media::MediaKind::Text => {
                     outputs.push(Output::Bytes { mime: s.mime.to_owned(), bytes: Arc::from(response.body) });
                 }
-                Some(_) if !looks_textual(&file.filename) => {
+                Some(_) if page => {
                     return Err(ProviderError::new(
                         ErrorKind::Malformed,
                         format!("{} came back as a text page, not a file (check the server's auth)", file.filename),
@@ -409,10 +420,13 @@ impl ComfyProvider {
             }
         }
         if outputs.is_empty() {
+            if let Some(error) = left.error() {
+                return Err(error);
+            }
             let names: Vec<String> = skipped.iter().take(5).cloned().collect();
             return Err(ProviderError::new(ErrorKind::JobFailed, format!("the workflow saved no files NodeCraft can use (skipped: {})", names.join(", "))));
         }
-        Ok(outputs)
+        Ok(Completed { notice: left.notice(), ..Completed::new(outputs) })
     }
 
     /// Picks the prompt id for a submit: an id the server already has queued, running or finished
@@ -549,6 +563,12 @@ impl Provider for ComfyProvider {
         "comfyui"
     }
 
+    /// None: a long render on the user's own machine is wanted, and stopping it only loses work.
+    /// Cancelling still works, and a server that went away or forgot the prompt ends the job.
+    fn job_deadline_ms(&self, _host_limit_ms: u64) -> Option<u64> {
+        None
+    }
+
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
         Box::pin(async move {
             let data = output_selection::save(Value::Null, job)?;
@@ -569,6 +589,7 @@ impl Provider for ComfyProvider {
             };
             // Opened before queueing: the server sends a prompt's progress only to a socket that
             // is already open.
+            let _submitting = self.live.as_ref().map(progress::Live::submitting);
             self.connect_progress().await;
             let mut request = PromptRequest::new(workflow, self.client_id.clone());
             request.prompt_id = Some(prompt_id.clone());
@@ -608,7 +629,7 @@ impl Provider for ComfyProvider {
                 Known::Finished(mut entry) => {
                     output_selection::arrange(&mut entry.outputs, order.as_deref(), |(id, _)| id.as_str());
                     match finished(&entry) {
-                        Ok(files) => Ok(JobProgress::Done(Completed::new(self.download(&files).await?))),
+                        Ok(files) => Ok(JobProgress::Done(self.download(&files).await?)),
                         Err(e) => Ok(JobProgress::Failed(e)),
                     }
                 }
@@ -713,13 +734,13 @@ mod tests {
             *script.lock().unwrap() = answers.iter().map(|a| (*a).to_owned()).collect();
         }
         fn paths(&self) -> Vec<String> {
-            self.seen.lock().unwrap().iter().map(|r| r.url.split("8188").nth(1).unwrap_or_default().to_owned()).collect()
+            self.seen.lock().unwrap().iter().map(|r| r.url.split_once("8188").unwrap_or_default().1.to_owned()).collect()
         }
     }
 
     impl Http for FakeServer {
         fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
-            let path = request.url.split("8188").nth(1).unwrap_or_default().to_owned();
+            let path = request.url.split_once("8188").unwrap_or_default().1.to_owned();
             let body: Vec<u8> = match path.split('?').next().unwrap_or_default() {
                 "/object_info" => {
                     let earlier = self.object_info_calls.fetch_add(1, Ordering::SeqCst);
@@ -1089,6 +1110,56 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_or_dropped_submit_closes_the_progress_socket() {
+        use std::sync::atomic::AtomicBool;
+        /// `/prompt` refuses while `refuse` is set, and never answers while `hang` is.
+        struct Refuses {
+            server: Arc<FakeServer>,
+            refuse: AtomicBool,
+            hang: AtomicBool,
+        }
+        impl Http for Refuses {
+            fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+                if request.url.ends_with("/prompt") {
+                    if self.hang.load(Ordering::SeqCst) {
+                        return Box::pin(futures::future::pending());
+                    }
+                    if self.refuse.load(Ordering::SeqCst) {
+                        let body = br#"{"error":{"type":"x","message":"refused","details":""},"node_errors":{}}"#.to_vec();
+                        return Box::pin(async move { Ok(HttpResponse { status: 400, headers: vec![], body }) });
+                    }
+                }
+                self.server.send(request)
+            }
+        }
+        let http = Arc::new(Refuses { server: FakeServer::new(), refuse: AtomicBool::new(true), hang: AtomicBool::new(false) });
+        let feeds = progress::tests::Scripted { messages: Arc::default(), opens: Arc::default(), refuse: false };
+        let opens = feeds.opens.clone();
+        let p = ComfyProvider::new("http://gpu-box:8188", None, SALT, http.clone(), Arc::new(|| 0)).unwrap().with_progress(Arc::new(feeds));
+        let live = p.live.as_ref().unwrap();
+        block_on(p.submit(&job())).unwrap_err();
+        assert_eq!((*opens.lock().unwrap(), live.is_open()), (1, false), "a refused prompt leaves no socket behind");
+
+        // Cancelled while the server is still thinking about it.
+        http.hang.store(true, Ordering::SeqCst);
+        let request = job();
+        let mut submit = p.submit(&request);
+        assert!(futures::FutureExt::now_or_never(&mut submit).is_none());
+        assert_eq!((*opens.lock().unwrap(), live.is_open()), (2, true));
+        // Another prompt refused meanwhile must not close the socket this one waits with.
+        http.hang.store(false, Ordering::SeqCst);
+        let other = ProviderJob { idempotency_key: "other".into(), ..job() };
+        block_on(p.submit(&other)).unwrap_err();
+        assert!(live.is_open(), "a submit in flight keeps it");
+        drop(submit);
+        assert!(!live.is_open());
+
+        http.refuse.store(false, Ordering::SeqCst);
+        block_on(p.submit(&job())).unwrap();
+        assert_eq!((*opens.lock().unwrap(), live.is_open()), (3, true), "a queued prompt keeps it for its progress");
+    }
+
+    #[test]
     fn without_a_socket_runs_still_finish_by_polling() {
         let server = FakeServer::new();
         let feeds = progress::tests::Scripted { messages: Arc::default(), opens: Arc::default(), refuse: true };
@@ -1226,9 +1297,6 @@ mod tests {
         *server.view.lock().unwrap() = b"<html>Please sign in</html>".to_vec();
         let png = [FileRef { filename: "x.png".into(), subfolder: String::new(), kind: "output".into() }];
         assert_eq!(block_on(p.download(&png)).unwrap_err().kind, ErrorKind::Malformed);
-        let many: Vec<FileRef> =
-            (0..=MAX_OUTPUT_FILES).map(|i| FileRef { filename: format!("{i}.png"), subfolder: String::new(), kind: "output".into() }).collect();
-        assert!(block_on(p.download(&many)).is_err());
         let seen = server.seen.lock().unwrap();
         let view = seen.iter().find(|r| r.url.contains("/view")).unwrap();
         assert_eq!((view.max_response_bytes, view.timeout_ms), (20, DOWNLOAD_TIMEOUT_MS), "capped by the remaining total");
@@ -1240,7 +1308,7 @@ mod tests {
 
     impl Http for SavesPngAndExr {
         fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
-            let path = request.url.split("8188").nth(1).unwrap_or_default().to_owned();
+            let path = request.url.split_once("8188").unwrap_or_default().1.to_owned();
             let body: Vec<u8> = match path.split('?').next().unwrap_or_default() {
                 "/queue" => EMPTY_QUEUE.as_bytes().to_vec(),
                 "/view" if request.url.contains("filename=out.exr") => EXR_BYTES.to_vec(),
@@ -1264,6 +1332,75 @@ mod tests {
         let JobProgress::Done(Completed { outputs, .. }) = block_on(p.poll(&handle_for("abc"))).unwrap() else { panic!("not done") };
         assert_eq!(outputs.len(), 1, "the EXR must be skipped, not kept: {outputs:?}");
         assert!(matches!(&outputs[0], Output::Bytes { mime, .. } if mime == "image/png"), "{outputs:?}");
+    }
+
+    /// Serves files by name, honouring the cap like the real transport.
+    struct Capped(Vec<(&'static str, Vec<u8>)>);
+
+    impl Http for Capped {
+        fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+            let path = request.url.split_once("8188").unwrap_or_default().1.to_owned();
+            let body: Vec<u8> = match path.split('?').next().unwrap_or_default() {
+                "/queue" => EMPTY_QUEUE.as_bytes().to_vec(),
+                "/view" => self.0.iter().find(|(name, _)| path.contains(&format!("filename={name}"))).unwrap().1.clone(),
+                p if p.starts_with("/history/") => {
+                    let files: Vec<Value> = self.0.iter().map(|(name, _)| serde_json::json!({"filename": name, "subfolder": "", "type": "output"})).collect();
+                    history_ok("abc", &serde_json::to_string(&files).unwrap()).into_bytes()
+                }
+                _ => b"{}".to_vec(),
+            };
+            Box::pin(async move {
+                if body.len() > request.max_response_bytes {
+                    return Err(ProviderError::new(ErrorKind::TooLarge, "the reply is larger than the cap"));
+                }
+                Ok(HttpResponse { status: 200, headers: vec![], body })
+            })
+        }
+    }
+
+    #[test]
+    fn a_file_too_large_to_fetch_does_not_cost_the_ones_that_fit() {
+        let poll = |files: Vec<(&'static str, Vec<u8>)>, total: usize| {
+            let p = ComfyProvider::new("http://gpu-box:8188", None, SALT, Arc::new(Capped(files)), Arc::new(|| 0)).unwrap().with_output_limits(100, total);
+            block_on(p.poll(&handle_for("abc")))
+        };
+        let big = |len: usize| [PNG_BYTES, &vec![0; len]].concat();
+        let files = vec![("first.png", PNG_BYTES.to_vec()), ("video.mp4", big(200)), ("last.png", PNG_BYTES.to_vec())];
+        let Ok(JobProgress::Done(done)) = poll(files, 1000) else { panic!("not done") };
+        assert_eq!(done.outputs.len(), 2, "the files on both sides of the large one are kept");
+        let notice = done.notice.unwrap();
+        assert!(notice.contains("video.mp4") && notice.contains("100 bytes") && notice.contains("the ComfyUI server's output folder"), "{notice}");
+
+        // Two files that each fit but not together: the first is kept, nothing says "0 bytes".
+        let Ok(JobProgress::Done(done)) = poll(vec![("a.png", big(80)), ("b.png", big(80))], 100) else { panic!("not done") };
+        assert_eq!(done.outputs.len(), 1);
+        assert!(
+            done.notice.unwrap().contains("1 file was left in the ComfyUI server's output folder. Too large to fetch (one run keeps at most 100 bytes): b.png")
+        );
+
+        let error = poll(vec![("a.png", big(200))], 1000).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::TooLarge);
+        assert!(!error.is_transient() && error.message.contains("a.png") && error.message.contains("left in the ComfyUI server's output folder"), "{error}");
+        let Ok(JobProgress::Done(done)) = poll(vec![("a.png", PNG_BYTES.to_vec())], 1000) else { panic!("not done") };
+        assert_eq!(done.notice, None);
+    }
+
+    #[test]
+    fn more_files_than_are_fetched_do_not_cost_the_first_ones() {
+        let server = FakeServer::new();
+        let p = provider(server.clone());
+        *server.view.lock().unwrap() = PNG_BYTES.to_vec();
+        let many: Vec<FileRef> =
+            (0..MAX_OUTPUT_FILES + 2).map(|i| FileRef { filename: format!("f{i}.png"), subfolder: String::new(), kind: "output".into() }).collect();
+        let done = block_on(p.download(&many)).unwrap();
+        assert_eq!(done.outputs.len(), MAX_OUTPUT_FILES);
+        let views = server.seen.lock().unwrap().iter().filter(|r| r.url.contains("/view")).count();
+        assert_eq!(views, MAX_OUTPUT_FILES, "the rest aren't asked for");
+        assert_eq!(
+            done.notice.unwrap(),
+            "2 files were left in the ComfyUI server's output folder. Too many to fetch (one run takes at most 512 files): f512.png, f513.png"
+        );
+        assert_eq!(block_on(p.download(&many[..MAX_OUTPUT_FILES])).unwrap().notice, None);
     }
 
     /// The same boundary on the way in: an HDR input is refused before `/upload/image`, exactly as

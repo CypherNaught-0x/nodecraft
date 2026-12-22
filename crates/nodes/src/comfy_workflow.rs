@@ -28,7 +28,8 @@ pub const MODEL_ID: &str = "comfyui.workflow";
 pub const REMOTE_MODEL: &str = "workflow";
 /// The card's model parameter; the run picker and admission read it like a generation card's.
 pub const MODEL: &str = "model";
-/// Config: version 1, or version 2 when media list ports have custom names (#947).
+/// Config: version 1; 2 when media list ports have custom names (#947); 3 when a seed has a
+/// mode or an input belongs to a dynamic one (`resize_type.width`), which older versions misread.
 pub const VERSION: &str = "comfy.workflow.version";
 /// Config: the [`Mapping`], as JSON text.
 pub const MAPPING: &str = "comfy.workflow.v1.mapping";
@@ -61,6 +62,7 @@ const MAX_TARGET_BYTES: usize = 256;
 const MAX_PARAM_TEXT: usize = 256 * 1024;
 const VERSION_1: u64 = 1;
 const VERSION_2: u64 = 2;
+const VERSION_3: u64 = 3;
 
 /// Which of a workflow's inputs and outputs the card exposes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +108,10 @@ pub struct MappedParam {
     pub node: String,
     pub input: String,
     pub spec: ParamSpec,
+    /// For a seed, the parameter that says how it changes from run to run. Absent on cards made
+    /// before seeds had modes, whose seeds stay as set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<MappedSeed>,
 }
 
 /// One output node and the media it saves; results land on the port for that media.
@@ -148,8 +154,14 @@ fn output_port(modality: Modality) -> &'static str {
     }
 }
 
+/// Whether `text` can name a workflow node. No dot: a target is written `<node>.<input>`.
 fn target(text: &str) -> bool {
-    !text.is_empty() && text.len() <= MAX_TARGET_BYTES && !text.chars().any(char::is_control) && !text.contains('.')
+    input_name(text) && !text.contains('.')
+}
+
+/// Whether `text` can name a node's input, such as `width` or `resize_type.width`.
+fn input_name(text: &str) -> bool {
+    !text.is_empty() && text.len() <= MAX_TARGET_BYTES && !text.chars().any(char::is_control)
 }
 
 /// `text` cut to at most `max` bytes, at a character boundary.
@@ -190,7 +202,7 @@ impl Mapping {
         let mut targets = BTreeSet::new();
         let mut ports = BTreeSet::new();
         for input in &self.inputs {
-            if !target(&input.node) || !target(&input.input) || !is_media(input.modality) {
+            if !target(&input.node) || !input_name(&input.input) || !is_media(input.modality) {
                 return Err(invalid("a ComfyUI workflow card's file input is malformed"));
             }
             if !targets.insert((input.node.as_str(), input.input.as_str())) || !ports.insert(input.port.as_str()) {
@@ -199,11 +211,16 @@ impl Mapping {
         }
         let mut names = BTreeSet::from([MODEL]);
         for param in &self.params {
-            if !target(&param.node) || !target(&param.input) {
+            if !target(&param.node) || !input_name(&param.input) {
                 return Err(invalid("a ComfyUI workflow card's parameter is malformed"));
             }
             if !targets.insert((param.node.as_str(), param.input.as_str())) || !names.insert(param.spec.name.as_str()) {
                 return Err(invalid("a ComfyUI workflow card maps an input twice"));
+            }
+            if let Some(seed) = &param.seed
+                && (!seed.check(&param.spec) || !names.insert(seed.name.as_str()))
+            {
+                return Err(invalid("a ComfyUI workflow card's seed mode is malformed"));
             }
         }
         if self.partners.len() > MAX_PARTNERS
@@ -232,6 +249,16 @@ impl Mapping {
             }
         }
         Ok(())
+    }
+
+    /// The oldest format version that reads this mapping.
+    fn version(&self) -> u64 {
+        let dotted = self.inputs.iter().any(|i| i.input.contains('.')) || self.params.iter().any(|p| p.input.contains('.') || p.seed.is_some());
+        match (dotted, self.output_names.is_empty()) {
+            (true, _) => VERSION_3,
+            (false, false) => VERSION_2,
+            (false, true) => VERSION_1,
+        }
     }
 
     /// The card's output ports: one list port per kind of media its output nodes save, in the
@@ -264,7 +291,7 @@ impl Card {
             return Err(Error::new(ErrorKind::Overflow, "this ComfyUI workflow exposes too much to place as a card"));
         }
         Ok([
-            (VERSION.to_owned(), Value::Unsigned(Unsigned(if self.mapping.output_names.is_empty() { VERSION_1 } else { VERSION_2 }))),
+            (VERSION.to_owned(), Value::Unsigned(Unsigned(self.mapping.version()))),
             (MAPPING.to_owned(), Value::Text(mapping)),
             (WORKFLOW.to_owned(), Value::Text(self.workflow.clone())),
         ]
@@ -276,7 +303,7 @@ impl Card {
 /// The mapping a workflow card stores. The workflow text is not parsed here.
 pub fn mapping(node: &Node) -> Result<Mapping, Error> {
     match node.config.get(VERSION) {
-        Some(Value::Unsigned(Unsigned(VERSION_1 | VERSION_2))) => {}
+        Some(Value::Unsigned(Unsigned(VERSION_1 | VERSION_2 | VERSION_3))) => {}
         Some(_) => return Err(Error::new(ErrorKind::Unsupported, "this ComfyUI workflow card was made by a newer NodeCraft")),
         None => return Err(invalid("a ComfyUI workflow card needs an imported workflow")),
     }
@@ -379,12 +406,21 @@ fn to_json(value: &Value) -> Result<serde_json::Value, Error> {
 /// [`InputRole::exposed_by_default`]); preview outputs and outputs of unknown media are left out.
 /// An input whose spec can't be a parameter (a FLOAT with min > max, say) is left unexposed with a
 /// warning rather than refusing the workflow.
+///
+/// Each seed gets a mode parameter, starting at Fixed.
 pub fn propose(workflow: &ApiWorkflow, exposed: &Exposed) -> Result<Proposal, Error> {
+    propose_with(workflow, exposed, &BTreeMap::new())
+}
+
+/// [`propose`], starting each seed at the mode ComfyUI saved for it in `controls`, by node and
+/// input ([`nodecraft_comfy::Conversion::controls`]).
+pub fn propose_with(workflow: &ApiWorkflow, exposed: &Exposed, controls: &BTreeMap<(String, String), String>) -> Result<Proposal, Error> {
     if exposed.inputs.len() > MAX_INPUTS.saturating_add(MAX_PARAMS) || exposed.outputs.len() > MAX_OUTPUTS {
         return Err(Error::new(ErrorKind::Overflow, "this ComfyUI workflow exposes too much to place as a card"));
     }
     let mut ports = BTreeSet::new();
-    let mut names = BTreeSet::from([MODEL.to_owned()]);
+    // A drawn seed travels in the job's parameters under its name; the adapter reads these two.
+    let mut names = BTreeSet::from([MODEL.to_owned(), "workflow".to_owned(), "values".to_owned()]);
     let mut mapping = Mapping { inputs: Vec::new(), params: Vec::new(), outputs: Vec::new(), partners: Vec::new(), output_names: Vec::new() };
     let mut warnings = Vec::new();
     let skipped = |input: &ExposedInput| {
@@ -421,7 +457,9 @@ pub fn propose(workflow: &ApiWorkflow, exposed: &Exposed) -> Result<Proposal, Er
             continue;
         }
         names = taken;
-        mapping.params.push(MappedParam { node: input.node.clone(), input: input.input.clone(), spec });
+        let mode = controls.get(&(input.node.clone(), input.input.clone())).map(String::as_str);
+        let seed = seeds::mapped(&spec, input, mode, &mut names);
+        mapping.params.push(MappedParam { node: input.node.clone(), input: input.input.clone(), spec, seed });
     }
     for output in exposed.outputs.iter().filter(|o| !o.preview) {
         let Some(media) = output.media else { continue };
@@ -501,7 +539,13 @@ fn descriptor(mapping: Option<&Mapping>) -> NodeDescriptor {
     let inputs = mapping
         .map(|m| m.inputs.iter().map(|i| Port { name: i.port.clone(), port_type: PortType { modality: i.modality, many: false } }).collect())
         .unwrap_or_default();
-    let params = std::iter::once(model_spec(mapping)).chain(mapping.into_iter().flat_map(|m| m.params.iter().map(|p| p.spec.clone()))).collect();
+    let params = std::iter::once(model_spec(mapping))
+        .chain(
+            mapping
+                .into_iter()
+                .flat_map(|m| m.params.iter().flat_map(|p| std::iter::once(p.spec.clone()).chain(p.seed.as_ref().map(|seed| seed.spec(&p.spec))))),
+        )
+        .collect();
     NodeDescriptor {
         id: ID.into(),
         label: "ComfyUI workflow".into(),
@@ -537,7 +581,7 @@ impl ComfyWorkflowKind {
     /// `node`'s mapping and instance descriptor, parsed once per distinct mapping text.
     fn resolved(&self, node: &Node) -> Result<(Arc<Mapping>, Arc<NodeDescriptor>), Error> {
         let Some(Value::Text(text)) =
-            node.config.get(MAPPING).filter(|_| matches!(node.config.get(VERSION), Some(Value::Unsigned(Unsigned(VERSION_1 | VERSION_2)))))
+            node.config.get(MAPPING).filter(|_| matches!(node.config.get(VERSION), Some(Value::Unsigned(Unsigned(VERSION_1 | VERSION_2 | VERSION_3)))))
         else {
             let mapping = mapping(node)?;
             let descriptor = descriptor(Some(&mapping));
@@ -676,7 +720,9 @@ impl NodeKind for ComfyWorkflowKind {
 
 mod cache_bytes;
 mod editing;
+mod seeds;
 pub use editing::{bake_values, save_image_previews};
+pub use seeds::{Counted, MappedSeed, RunSeed, SeedMode, SentSeed, apply as apply_seeds, follows as follows_control, run_seeds, seedable};
 
 #[cfg(test)]
 mod tests;

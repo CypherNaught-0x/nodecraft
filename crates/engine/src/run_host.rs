@@ -136,6 +136,9 @@ pub enum RunNotice {
     Started { canvas: CanvasId, nodes: Vec<NodeId> },
     /// A step's result was recorded on its card.
     Recorded { canvas: CanvasId, node: NodeId },
+    /// A step's result is missing something the provider made (files too large to fetch), and
+    /// where that still is. The rest is recorded.
+    Partial { canvas: CanvasId, node: NodeId, reason: String },
     /// A step produced nothing, and why.
     Failed { canvas: CanvasId, node: NodeId, reason: String },
     /// A step was cancelled before it produced anything.
@@ -277,6 +280,8 @@ pub struct RunHost {
     budget: JobBudget,
     limits: nodecraft_providers::RunLimits,
     retry: RetryPolicy,
+    /// The last numbers counting seeds sent, shared by every run.
+    seed_counts: nodecraft_exec::run::SeedCounts,
     /// Bounds on what each run copies and keeps (#254): the defaults unless the host sets others.
     run_limits: nodecraft_exec::run::RunLimits,
     /// See [`Self::with_cut_short_recorded`].
@@ -403,6 +408,7 @@ impl RunHost {
             // Text answers stream into their cards as they generate (#504).
             limits: nodecraft_providers::RunLimits { stream_text: true, ..Default::default() },
             retry: RetryPolicy::default(),
+            seed_counts: Default::default(),
             run_limits: nodecraft_exec::run::RunLimits::default(),
             record_cut_short: false,
             held: Vec::new(),
@@ -1098,10 +1104,11 @@ impl RunHost {
         lock(&self.journal).following = Following { busy, keys };
     }
 
-    fn start(&mut self, session: &mut Session, prepared: PreparedRun, notices: &mut Vec<RunNotice>) -> Result<(), Error> {
+    fn start(&mut self, session: &mut Session, mut prepared: PreparedRun, notices: &mut Vec<RunNotice>) -> Result<(), Error> {
         let mut id = [0u8; 16];
         getrandom::fill(&mut id).map_err(|_| Error::new(ErrorKind::Internal, "run identity entropy is unavailable"))?;
         let options = RunOptions { id, first_job: 1, limits: self.run_limits, retry: self.retry };
+        prepared.count_seeds(&self.seed_counts, session.document());
         let media = prepared.media();
         let (run, progress) = session.authorize_prepared_run(prepared, options)?;
         let canvas = run.canvas_id();
@@ -1427,6 +1434,7 @@ fn prepare(session: &Session, active: &mut Active, spec: &nodecraft_exec::schedu
         sent: false,
         cancel_requested: false,
         cancel_refused: false,
+        note: None,
         reported_sent: false,
         partial: None,
         partial_attempt: 0,
@@ -1600,6 +1608,7 @@ fn absorb(
     }
     notices.append(&mut active.cut_short);
     active.jobs.absorb_reports(&mut reports);
+    notices.extend(active.jobs.notes.drain(..).map(|(canvas, node, reason)| RunNotice::Partial { canvas, node, reason }));
     let_go_of_ended(active, held);
     if active.run.is_finished() {
         // Dropping the last handle lets the driver drain and return.
@@ -1791,6 +1800,10 @@ fn hold_all(held: &Mutex<held::Held>, results: BTreeMap<NodeId, held::HeldResult
     any
 }
 
+/// Bytes of notices after which a held step doesn't add those of its other jobs: it may have
+/// thousands.
+const MAX_JOINED_NOTICES: usize = 1000;
+
 /// Takes the awaiting results that `matches`, one held result per step: one job's result as it
 /// came, or several jobs' outputs in job order (placed or discarded, never retried alone).
 fn take_by_step(awaiting: &mut BTreeMap<JobId, Awaiting>, matches: impl Fn(JobId, &Awaiting) -> bool) -> BTreeMap<NodeId, held::HeldResult> {
@@ -1807,6 +1820,11 @@ fn take_by_step(awaiting: &mut BTreeMap<JobId, Awaiting>, matches: impl Fn(JobId
                 merged.recipe = None;
                 merged.completed.usage = nodecraft_providers::Usage::default();
                 merged.completed.outputs.extend(result.completed.outputs);
+                // What one job left at the provider is as missing as what another did.
+                merged.completed.notice = match (merged.completed.notice.take(), result.completed.notice) {
+                    (Some(said), Some(more)) if said.len() < MAX_JOINED_NOTICES && !said.contains(&more) => Some(format!("{said}. {more}")),
+                    (said, more) => said.or(more),
+                };
             }
         }
     }

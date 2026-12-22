@@ -111,7 +111,7 @@ impl Source {
             nodecraft_providers::ErrorKind::Timeout => {
                 Error::new(ErrorKind::Timeout, "The template repository didn't answer in time; bundled and previously retrieved templates remain available")
             }
-            nodecraft_providers::ErrorKind::Malformed => {
+            nodecraft_providers::ErrorKind::Malformed | nodecraft_providers::ErrorKind::TooLarge => {
                 Error::new(ErrorKind::InvalidInput, "The template repository sent more than the size limit; keeping the previous templates")
             }
             _ => Error::new(ErrorKind::Network, "The template repository could not be read; bundled and previously retrieved templates remain available"),
