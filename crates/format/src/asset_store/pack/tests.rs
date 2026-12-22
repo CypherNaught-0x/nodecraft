@@ -181,3 +181,27 @@ fn a_result_waits_for_a_running_pack_only_when_there_is_no_room_for_its_file() {
     store.adopt_sealed(sealed).unwrap();
     assert!(workspace.quota().backing_count().unwrap() < 24, "it packed first");
 }
+/// A save asks for its space while an import packs. The pack finds every file free to go: had it
+/// taken the estimate's list for readers, the import would have been refused as busy.
+#[test]
+fn a_pack_never_takes_a_space_estimate_for_a_reader() {
+    let (_dir, _workspace, mut store) = setup();
+    for value in 0..29 {
+        import(&mut store, value, 64);
+    }
+    let context = store.context().clone();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let in_use = std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    context.pack_estimate(&[]).unwrap();
+                }
+            });
+        }
+        let in_use = (0..10_000).map(|_| context.groups().unwrap().iter().filter(|group| !group.reclaimable).count()).max();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        in_use
+    });
+    assert_eq!(in_use, Some(0));
+}
