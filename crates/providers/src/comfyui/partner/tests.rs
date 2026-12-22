@@ -387,6 +387,19 @@ fn a_paid_prompt_is_followed_as_paid_without_the_key_too() {
     }
 }
 
+/// ComfyUI writes a prompt's workflow, and all of `extra_data.extra_pnginfo`, into the pictures it
+/// saves, but nothing else of `extra_data` (checked against ComfyUI 0.49.3). So the key is in none
+/// of the parts that end up in a picture.
+#[test]
+fn the_key_is_never_in_what_comfyui_writes_into_pictures() {
+    let server = Server::new(Answer::Queued, true, None);
+    submit(&provider(&server, with_key()), &job(true), true).unwrap();
+    let mut body = server.prompts()[0].0.clone();
+    assert_eq!(body["extra_data"].as_object_mut().unwrap().remove(KEY_FIELD), Some(json!(KEY)));
+    assert!(body["extra_data"].get("extra_pnginfo").is_none(), "{body}");
+    assert!(!body.to_string().contains("comfyui-fixture"), "{body}");
+}
+
 /// Some servers list the key in their queue, which an error page can quote.
 #[test]
 fn an_error_while_following_or_cancelling_never_shows_the_key() {

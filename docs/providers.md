@@ -1969,6 +1969,9 @@ needs the account's API key. To run them on a server of yours from the desktop a
   this machine or a private IP address, even where the server's own token may be, and never
   follows a redirect. If the server repeats it in an error, it is taken out. The browser app never
   sends it.
+- **Not in your pictures.** ComfyUI writes the workflow, and anything under
+  `extra_data.extra_pnginfo`, into the images it saves. The key is in neither, so it isn't written
+  there (checked with ComfyUI 0.49.3).
 - **What it costs.** NodeCraft can't tell the price, so the run shows its cost as unknown and
   needs your agreement; a finite budget refuses it. If the server reports a partner node that the
   quote didn't know about, the run stops before anything is uploaded or queued: check the server

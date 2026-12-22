@@ -52,6 +52,12 @@ interrupt, because the prompt may finish before the interrupt arrives.
 the run having been quoted as costing money, not from the key: it may have been removed, or the
 keychain locked, since then.
 
+**The key stays out of saved pictures.** ComfyUI's save nodes write the prompt and every entry of
+`extra_data.extra_pnginfo` into the files. NodeCraft sends the key as `extra_data.api_key_comfy_org`,
+next to both, and sends no `extra_pnginfo`. A run with a made-up key on ComfyUI 0.49.3 (core nodes
+only) confirmed it: an `extra_pnginfo` entry turned up in the PNG, the key in neither the PNG nor
+the server's queue and history. Some older versions list it in those two.
+
 **What proves that nothing was spent.** With the key turned on for a server, a run that ends before
 its prompt is sent, or that gets ComfyUI's own validation error (HTTP 400 with a typed `error`),
 releases its charge. Every other answer, a redirect included, keeps it.
