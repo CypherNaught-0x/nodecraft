@@ -757,9 +757,10 @@ impl Session {
     fn refusing(&self) -> Option<Error> {
         self.pending.as_ref().and_then(PendingFile::replacing).or_else(|| self.not_held().err())
     }
-    /// Whether nobody has changed this document since it was opened, recovered or started: no
-    /// edit here, and none that arrived from someone sharing it, which leaves no undo step. An
-    /// edit that was undone still counts, since it can be redone.
+    /// Whether nobody has changed this document since it was opened, recovered, joined or started:
+    /// no edit here, and none that arrived from someone sharing it, which leaves no undo step.
+    /// For a joiner that includes cards that came after the rest, once their images had arrived.
+    /// An edit that was undone still counts, since it can be redone.
     pub fn untouched(&self) -> bool {
         self.revision == self.adopted_revision && !self.can_undo() && !self.can_redo()
     }
@@ -884,9 +885,7 @@ impl Session {
         if !self.untouched() {
             return Err(Error::new(ErrorKind::Conflict, "joining would discard this session's changes"));
         }
-        self.replace_untouched(Snapshot { project, assets: AssetStore::default(), epoch: 0 })?;
-        self.adopted_revision = self.revision;
-        Ok(())
+        self.replace_untouched(Snapshot { project, assets: AssetStore::default(), epoch: 0 })
     }
     /// Host boundary for a joiner's first catch-up (#714): replaces the empty start
     /// [`Self::adopt_joined`] opened with `project`, the shared project, in one step rather than
@@ -935,6 +934,7 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = revision;
+        self.adopted_revision = revision;
         self.file_lifecycle.replaced(Arc::clone(&identity));
         self.publish(revision, "share.adopt", next, identity);
         if self.file_status() != before {
