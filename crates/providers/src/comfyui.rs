@@ -375,7 +375,13 @@ impl ComfyProvider {
 
     /// Where a prompt is. The queue is read before the history: a prompt leaves the queue only once
     /// it is in history, so a run finishing between the two reads is found there, never lost.
-    async fn locate(&self, prompt_id: &str) -> Result<Known, ProviderError> {
+    /// `paid` is for a prompt that may have spent credits: only [`Known::Unknown`] says that one is
+    /// gone, not a page that something in front of the server answers with ([`partner::unheard`]).
+    async fn locate(&self, prompt_id: &str, paid: bool) -> Result<Known, ProviderError> {
+        self.look_up(prompt_id).await.map_err(|e| if paid { partner::unheard(e) } else { e })
+    }
+
+    async fn look_up(&self, prompt_id: &str) -> Result<Known, ProviderError> {
         let queue = self.queue_state().await?;
         if queue.running.iter().any(|p| p == prompt_id) {
             return Ok(Known::Running);
@@ -488,12 +494,15 @@ impl ComfyProvider {
             context.arm();
         }
         let charged = context.charge_accepted();
-        if charged && !matches!(self.partners, partner::PartnerNodes::Off) {
+        let may_have_paid = charged && !matches!(self.partners, partner::PartnerNodes::Off);
+        if may_have_paid {
             // Said before anything can fail: an earlier run of this job may have sent it.
             context.may_bill_again();
         }
         let data = output_selection::save(Value::Null, job)?;
-        let (prompt_id, already) = self.choose_prompt_id(&job.idempotency_key).await?;
+        let chosen = self.choose_prompt_id(&job.idempotency_key).await;
+        // An earlier run may have paid for this job: a page from something else says nothing about it.
+        let (prompt_id, already) = if may_have_paid { chosen.map_err(partner::unheard)? } else { chosen? };
         if already {
             // What it holds isn't read again here: with a key it may have spent credits.
             let data = if self.partners.key().is_some() { partner::mark(data) } else { data };
@@ -570,6 +579,9 @@ impl ComfyProvider {
                             "the server answered with another address, and your Comfy key isn't sent on to one. Use the address it redirects to",
                         ));
                     }
+                    // ComfyUI has this address, so the answer is from something in front of it, and
+                    // says nothing about the prompt.
+                    Err(error) if matches!(reply.status, 404 | 410) => error,
                     // Turned away, by the server or something in front of it.
                     Err(error) if (400..500).contains(&reply.status) => return Err(error),
                     Err(error) => error,
@@ -577,7 +589,7 @@ impl ComfyProvider {
             }
             Err(error) => error,
         };
-        match self.locate(prompt_id).await {
+        match self.locate(prompt_id, true).await {
             Ok(Known::Pending(_) | Known::Running | Known::Finished(_)) => Ok(prompt_id.to_owned()),
             Err(error) if error.is_transient() => Ok(prompt_id.to_owned()),
             Ok(Known::Unknown) | Err(_) => Err(partner::lost(&unclear)),
@@ -738,7 +750,8 @@ impl Provider for ComfyProvider {
         Box::pin(async move {
             let order = output_selection::read(&handle.data)?;
             let id = &handle.remote_id;
-            let known = self.locate(id).await?;
+            let paid = partner::marked(&handle.data);
+            let known = self.locate(id, paid).await?;
             let live = self.live.as_ref();
             if matches!(known, Known::Pending(_) | Known::Running) && live.is_some_and(progress::Live::wanted) {
                 // The socket was lost: open another (with the same client id the server routes by).
@@ -760,12 +773,15 @@ impl Provider for ComfyProvider {
                 Known::Finished(mut entry) => {
                     output_selection::arrange(&mut entry.outputs, order.as_deref(), |(id, _)| id.as_str());
                     match finished(&entry) {
-                        Ok(files) => Ok(JobProgress::Done(self.download(&files).await?)),
-                        Err(e) => Ok(JobProgress::Failed(self.partners.scrub(self.failure(e, &entry, partner::marked(&handle.data))))),
+                        Ok(files) => {
+                            let done = self.download(&files).await;
+                            Ok(JobProgress::Done(if paid { done.map_err(partner::unfetched)? } else { done? }))
+                        }
+                        Err(e) => Ok(JobProgress::Failed(self.partners.scrub(self.failure(e, &entry, paid)))),
                     }
                 }
                 // Not queued, running or in history: the server restarted (history is in memory).
-                Known::Unknown if partner::marked(&handle.data) => Err(partner::gone()),
+                Known::Unknown if paid => Err(partner::gone()),
                 Known::Unknown => Err(ProviderError::new(ErrorKind::NotFound, "the server no longer knows this prompt (was it restarted?)")),
             }
         })
@@ -777,13 +793,14 @@ impl Provider for ComfyProvider {
             if let Some(live) = &self.live {
                 live.forget(&id);
             }
-            if let Known::Pending(_) = self.locate(&id).await? {
+            let paid = partner::marked(&handle.data);
+            if let Known::Pending(_) = self.locate(&id, paid).await? {
                 self.send_ok(self.server.delete_from_queue(std::slice::from_ref(&id)).map_err(comfy_error)?, 64 * 1024).await?;
             }
             // Re-check: it may have started between reading the queue and deleting it. Interrupt
             // by prompt id, so another user's prompt on a shared server is never stopped (servers
             // too old for prompt-scoped interrupts stop whatever runs; see docs/providers.md).
-            if let Known::Running = self.locate(&id).await? {
+            if let Known::Running = self.locate(&id, paid).await? {
                 self.send_ok(self.server.interrupt(Some(&id)).map_err(comfy_error)?, 64 * 1024).await?;
             }
             // Finished or unknown: nothing left to stop.

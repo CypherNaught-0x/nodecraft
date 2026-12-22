@@ -25,6 +25,9 @@ enum Trouble {
     Unlisted,
     /// Once a prompt was taken, the server can't be reached for this many requests.
     Away(usize),
+    /// Once a prompt was taken, this many requests whose path starts so are answered "not found", as
+    /// a tunnel does for a server that is away.
+    NotFound(&'static str, usize),
     /// The person turned the choice on, but stored no key.
     NoKey,
 }
@@ -87,6 +90,14 @@ impl Http for PartnerServer {
                 if !r.url.ends_with("/prompt") && !self.prompts().is_empty() && self.failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < requests =>
             {
                 return lost(Some(1));
+            }
+            Trouble::NotFound(start, requests)
+                if r.url.split_once("8188").is_some_and(|(_, path)| path.starts_with(start))
+                    && !self.prompts().is_empty()
+                    && self.failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < requests =>
+            {
+                let headers = vec![("retry-after".into(), "0".into())];
+                return Box::pin(async move { Ok(HttpResponse { status: 404, headers, body: b"no tunnel here".to_vec() }) });
             }
             _ => {}
         }
@@ -267,6 +278,33 @@ fn a_long_outage_does_not_end_a_paid_prompt() {
     assert!(is_fine(&notices), "{notices:?}");
     assert!(server.failed.load(std::sync::atomic::Ordering::SeqCst) > 12);
     assert_eq!(server.prompts().len(), 1);
+}
+
+/// A tunnel answers "not found" while its server is away, which says nothing about the prompt: it is
+/// followed until the server is back.
+#[test]
+fn a_not_found_page_does_not_end_a_paid_prompt() {
+    for path in ["/queue", "/history"] {
+        let (mut session, mut host, server) = placed_with(partner_card(), Trouble::NotFound(path, 12), 1);
+        let (_, notices) = go(&mut session, &mut host);
+        assert!(is_fine(&notices), "{path}: {notices:?}");
+        assert!(server.failed.load(std::sync::atomic::Ordering::SeqCst) > 12);
+        assert_eq!(server.prompts().len(), 1);
+    }
+}
+
+/// A paid result whose file can't be fetched for now is kept: the next run fetches it, and buys
+/// nothing.
+#[test]
+fn a_paid_result_whose_file_is_not_found_is_fetched_by_the_next_run() {
+    let (mut session, mut host, server) = placed_with(partner_card(), Trouble::NotFound("/view", 6), 1);
+    let (_, notices) = go(&mut session, &mut host);
+    let said = failure(&notices);
+    assert!(said.contains("didn't hand over a file") && said.contains("HTTP 404"), "{said}");
+    assert!(may_be_charged(&mut session));
+    let (_, notices) = go(&mut session, &mut host);
+    assert!(is_fine(&notices), "{notices:?}");
+    assert_eq!(server.prompts().len(), 1, "fetched, not bought again");
 }
 
 /// Without a key nothing is sent, so nothing may have been charged.

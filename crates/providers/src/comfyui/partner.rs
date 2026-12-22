@@ -131,14 +131,35 @@ pub(super) fn lost(error: &ProviderError) -> ProviderError {
     )
 }
 
-/// A prompt that may have spent credits and that the server doesn't have: it was restarted, or the
-/// prompt never arrived.
+/// A prompt that may have spent credits and that the server, asked, doesn't have: it was restarted,
+/// or the prompt never arrived. Nothing else ends such a prompt as `NotFound`, because that kind has
+/// the next run buy it again.
 pub(super) fn gone() -> ProviderError {
     ProviderError::new(
         ErrorKind::NotFound,
         "the server doesn't have this prompt (was it restarted?). Its partner nodes may have spent comfy.org credits: \
          check your Comfy account before you run it again",
     )
+}
+
+/// `error` from asking where a prompt is that may have spent credits. ComfyUI always answers that, so
+/// "not found" (HTTP 404 or 410) comes from something in front of it, such as a tunnel whose server
+/// is away, and says no more about the prompt than a lost connection does.
+pub(super) fn unheard(error: ProviderError) -> ProviderError {
+    if error.kind != ErrorKind::NotFound {
+        return error;
+    }
+    ProviderError { kind: ErrorKind::Network, message: format!("ComfyUI didn't answer at the server's address ({})", error.message), ..error }
+}
+
+/// `error` from fetching what a prompt made that may have spent credits. A file that isn't there now
+/// (HTTP 404 or 410) doesn't mean that the prompt is gone: it is tried a few more times, and the
+/// prompt is kept.
+pub(super) fn unfetched(error: ProviderError) -> ProviderError {
+    if error.kind != ErrorKind::NotFound {
+        return error;
+    }
+    ProviderError { kind: ErrorKind::Server, message: format!("the server didn't hand over a file the workflow saved ({})", error.message), ..error }
 }
 
 /// What to do about a partner node that failed on a server the key isn't sent to.

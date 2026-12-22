@@ -30,11 +30,13 @@ struct Server {
     history: Option<Value>,
     /// What the next reads of `/queue` answer once a prompt was sent, before the usual.
     lookups: Mutex<Vec<Answer>>,
+    /// The start of a path that isn't found.
+    missing: Mutex<Option<&'static str>>,
 }
 
 impl Server {
     fn new(prompt: Answer, listed: bool, history: Option<Value>) -> Arc<Self> {
-        Arc::new(Self { seen: Mutex::default(), prompt: Mutex::new(prompt), listed, history, lookups: Mutex::default() })
+        Arc::new(Self { seen: Mutex::default(), prompt: Mutex::new(prompt), listed, history, lookups: Mutex::default(), missing: Mutex::default() })
     }
     fn fail_lookups(&self, answers: &[Answer]) {
         *self.lookups.lock().unwrap() = answers.iter().rev().cloned().collect();
@@ -64,6 +66,7 @@ impl Server {
         let lookup = if path == "/queue" && sent.is_some() { self.lookups.lock().unwrap().pop() } else { None };
         let reply = match path.as_str() {
             _ if lookup.is_some() => fails(lookup.unwrap()),
+            _ if self.missing.lock().unwrap().is_some_and(|start| path.starts_with(start)) => fails(Answer::Status(404, "no tunnel here".into())),
             "/object_info" => Ok(HttpResponse { status: 200, headers: vec![], body: OBJECT_INFO.into() }),
             "/queue" if request.method == HttpMethod::Get => {
                 let running: Vec<Value> = sent.filter(|_| self.listed && self.history.is_none()).map(|id| json!([0, id])).into_iter().collect();
@@ -170,7 +173,8 @@ fn a_run_quoted_as_free_never_spends_credits() {
 /// has the prompt.
 #[test]
 fn a_lost_answer_is_looked_up_and_never_sent_again() {
-    for answer in [Answer::Lost, Answer::Status(502, "bad gateway".into()), Answer::Status(200, "<html>".into())] {
+    let not_found = Answer::Status(404, "no tunnel here".into());
+    for answer in [Answer::Lost, Answer::Status(502, "bad gateway".into()), not_found, Answer::Status(200, "<html>".into())] {
         let server = Server::new(answer.clone(), true, None);
         let handle = submit(&provider(&server, with_key()), &job(true), true).unwrap();
         assert_eq!(server.prompts()[0].0["prompt_id"], handle.remote_id.as_str(), "the prompt it took is followed");
@@ -188,7 +192,7 @@ fn a_lost_answer_is_looked_up_and_never_sent_again() {
 /// would leave a paid result behind.
 #[test]
 fn a_lost_answer_whose_lookup_fails_too_is_followed() {
-    for down in [Answer::Lost, Answer::Status(502, "bad gateway".into())] {
+    for down in [Answer::Lost, Answer::Status(502, "bad gateway".into()), Answer::Status(404, "no tunnel here".into())] {
         let server = Server::new(Answer::Lost, true, None);
         server.fail_lookups(&[down.clone(), down.clone()]);
         let p = provider(&server, with_key());
@@ -212,6 +216,34 @@ fn a_lost_answer_whose_lookup_fails_too_is_followed() {
     server.fail_lookups(&[Answer::Status(401, "who are you".into())]);
     let error = submit(&provider(&server, with_key()), &job(true), true).unwrap_err();
     assert!(!error.is_transient() && error.message.contains("may still run and spend comfy.org credits"), "{error}");
+}
+
+/// The history entry of a prompt that saved a picture.
+fn succeeded() -> Value {
+    let files = json!([{"filename": "a.png", "subfolder": "", "type": "output"}]);
+    json!({"outputs": {"2": {"images": files}}, "status": {"status_str": "success", "completed": true, "messages": []}})
+}
+
+/// A tunnel answers "not found" for a server that is away. Only the server itself, asked, can say
+/// that it doesn't have a prompt that may have been paid for.
+#[test]
+fn a_not_found_page_does_not_say_that_a_paid_prompt_is_gone() {
+    for (missing, kind) in [("/queue", ErrorKind::Network), ("/history", ErrorKind::Network), ("/view", ErrorKind::Server)] {
+        let server = Server::new(Answer::Queued, false, Some(succeeded()));
+        let p = provider(&server, with_key());
+        let handle = submit(&p, &job(true), true).unwrap();
+        *server.missing.lock().unwrap() = Some(missing);
+        let error = block_on(p.poll(&handle)).unwrap_err();
+        assert!(error.kind == kind && error.message.contains("HTTP 404: no tunnel here"), "{missing}: {error}");
+        if missing != "/view" {
+            assert_eq!(block_on(p.cancel(&handle)).unwrap_err().kind, kind, "{missing}: nothing says that it was stopped");
+            assert_eq!(submit(&p, &job(true), true).unwrap_err().kind, kind, "{missing}: nor that it was never sent");
+        }
+        // A prompt that cost nothing ends at once: running it again is free.
+        let free = crate::JobHandle { data: Value::Null, ..handle };
+        assert_eq!(block_on(p.poll(&free)).unwrap_err().kind, ErrorKind::NotFound, "{missing}");
+        assert_eq!(server.prompts().len(), 1);
+    }
 }
 
 /// Some servers list the key in their queue, which an error page can quote.

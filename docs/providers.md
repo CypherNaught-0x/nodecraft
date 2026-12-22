@@ -1977,7 +1977,10 @@ needs the account's API key. To run them on a server of yours from the desktop a
   where another would be (out of memory, say). When the server's answer to the prompt is lost,
   NodeCraft asks the server whether it has the prompt and follows it if so; if not, the run fails
   and says that credits may have been spent. While the server can't be reached, NodeCraft keeps
-  asking for the prompt, as it does for one it knows was queued, and never sends it again. After
+  asking for the prompt, as it does for one it knows was queued, and never sends it again. A "not
+  found" page (HTTP 404 or 410), as a tunnel shows while its server is away, counts as not being
+  reached: only the server's own queue and history can say that it doesn't have the prompt. A
+  result file that isn't found is tried a few times, and the card's next run fetches it. After
   an hour without an answer the run fails, but the prompt is kept: the card's next run, or the next
   launch, asks for it.
 - **When you run the card again** after such a loss, NodeCraft looks for the old prompt first and

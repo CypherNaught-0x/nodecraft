@@ -29,6 +29,10 @@ before anything is sent. But a restarted server has forgotten every prompt, and 
 So an adapter can say that a job may be billed again (`Provider::may_bill_again`,
 `SubmitContext::may_bill_again`). Its card then says so instead of promising a free second try, and
 a prompt the server said it doesn't have is bought under a new key, with a charge of its own.
+"Said" means a queue and a history that were read and don't list the prompt. HTTP 404 or 410 isn't
+that: ComfyUI answers both addresses whatever it knows, so such a page comes from a tunnel or proxy
+in front of it, and the prompt is followed through it like through a lost connection. A saved file
+answered that way keeps the prompt too.
 
 **What proves that nothing was spent.** With the key turned on for a server, a run that ends before
 its prompt is sent, or that gets ComfyUI's own validation error (HTTP 400 with a typed `error`),
