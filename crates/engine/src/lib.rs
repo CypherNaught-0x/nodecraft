@@ -7,6 +7,7 @@
 pub mod access;
 pub mod action_exec;
 pub mod app_cmds;
+pub mod appearance_cmds;
 pub mod asset_library;
 pub mod asset_library_cmds;
 pub mod assist_cmds;

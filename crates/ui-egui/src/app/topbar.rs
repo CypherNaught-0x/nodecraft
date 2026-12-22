@@ -232,7 +232,8 @@ pub(super) fn file_popup<R>(ctx: &egui::Context, anchor: Rect, open: &mut bool, 
             if width < t.file_menu_width {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             }
-            egui::ScrollArea::vertical().max_height(room).show(ui, add).inner
+            // Asked for outright: a popup offers its content 400 points at most.
+            egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, add).inner
         })
         .map(|shown| shown.inner)
 }
@@ -574,21 +575,20 @@ impl NodeCraftApp {
             .on_hover_text("The menu entries without room in this row; finish any active editor or gesture before opening")
             .on_disabled_hover_text("Finish the active editor or gesture first");
         let menu = crate::stock::menu_popup(egui::Popup::menu(&response).id(popup_id())).show(|ui| {
-            egui::ScrollArea::vertical()
-                .max_height((self.viewport.height() - t.navigation_toolbar_height - t.navigation_margin * 3.0).max(t.navigation_toolbar_height))
-                .show(ui, |ui| {
-                    let mut group = None;
-                    for (control, _) in controls.iter().zip(shown.iter()).filter(|(_, show)| !**show) {
-                        if group.is_some_and(|group| group != control.entry.group()) {
-                            ui.separator();
-                        }
-                        group = Some(control.entry.group());
-                        if control.show(ui, t).clicked() {
-                            *action = Some(control.entry);
-                            ui.close();
-                        }
+            let room = (self.viewport.height() - t.navigation_toolbar_height - t.navigation_margin * 3.0).max(t.navigation_toolbar_height);
+            egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+                let mut group = None;
+                for (control, _) in controls.iter().zip(shown.iter()).filter(|(_, show)| !**show) {
+                    if group.is_some_and(|group| group != control.entry.group()) {
+                        ui.separator();
                     }
-                });
+                    group = Some(control.entry.group());
+                    if control.show(ui, t).clicked() {
+                        *action = Some(control.entry);
+                        ui.close();
+                    }
+                }
+            });
         });
         (Some(response.rect), menu.map(|menu| menu.response.rect))
     }

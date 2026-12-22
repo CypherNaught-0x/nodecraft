@@ -816,6 +816,7 @@ impl NodeCraftApp {
         let mut save_copy = false;
         let mut focus_owner = false;
         let mut storage = false;
+        let mut appearance = None;
         let mut diagnostics = false;
         let mut log_folder = false;
         if self.files.menu_open {
@@ -856,7 +857,7 @@ impl NodeCraftApp {
                 let recent_room = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.navigation_toolbar_height);
                 let submenu = ui.menu("Open recent", |ui| {
                     ui.set_max_width(t.file_menu_width);
-                    egui::ScrollArea::vertical().max_height(recent_room).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(recent_room).min_scrolled_height(recent_room).show(ui, |ui| {
                         if paths.is_empty() {
                             ui.add_enabled(false, egui::Label::new(egui::RichText::new("No recent projects").color(t.text_muted)));
                         }
@@ -914,6 +915,7 @@ impl NodeCraftApp {
                     .on_disabled_hover_text("A folder is being imported")
                     .clicked();
                 ui.separator();
+                appearance = self.appearance_menu(ui);
                 storage = super::topbar::storage_item(ui, t).clicked();
                 diagnostics = super::topbar::menu_item(ui, crate::icons::Icon::Info, "Copy diagnostics…", None, None, t)
                     .on_hover_text("Shows what a bug report needs, for you to read and copy")
@@ -930,7 +932,8 @@ impl NodeCraftApp {
                 Err(error) => self.notice = self.notices.error(error.message),
             }
         }
-        let chosen = action.is_some() || recent.is_some() || import_folder || save_results || save_copy || storage || diagnostics || log_folder;
+        let chosen =
+            action.is_some() || recent.is_some() || import_folder || save_results || save_copy || storage || appearance.is_some() || diagnostics || log_folder;
         let owns = was_open || self.files.menu_open || chosen;
         if chosen || focus_owner {
             self.files.menu_open = false;
@@ -940,6 +943,9 @@ impl NodeCraftApp {
         }
         if storage {
             self.project_storage.open();
+        }
+        if let Some(choice) = appearance {
+            self.set_appearance(choice);
         }
         if diagnostics {
             self.open_diagnostics();

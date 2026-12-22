@@ -857,6 +857,18 @@ are requested at `pixels_per_point`, so they stay sharp. At 200 % a 1280×720 wi
 points: the top bar overflows into More (#1115), floating panels are clamped to the panel area,
 and questions (#1116) fit, which a test checks at 150 % and 200 %.
 
+## Theme and motion
+
+`view.theme.set {theme}` draws the window in the `dark` (default) or `light` theme;
+`view.motion.set {motion}` picks `full` (default) or `less` motion. **File → Appearance** has the same
+four choices. Both are settings of this installation: `[appearance] theme` and `motion` in
+`config.toml`, this origin's `localStorage` (`nodecraft.theme`, `nodecraft.motion`) in the browser. A
+`motion` the file holds that is neither value reads as full and costs the section nothing else. With
+less motion every animation time is 0, and nothing moves by itself. In the browser the first value
+follows the page's `prefers-reduced-motion`; egui can't ask the system on the desktop, so there it
+starts at full. The commands work like the interface size's: live-only, no document change, no undo
+step, and each returns the new value and `previous`.
+
 ## Overlays and stacking
 
 One rule decides how every surface over the canvas moves, resizes and stacks (#957). It is

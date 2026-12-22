@@ -799,7 +799,8 @@ pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
     });
     crate::fonts::install(ctx);
     ctx.set_visuals(visuals(kind));
-    ctx.all_styles_mut(|style| style_metrics(style, kind.tokens()));
+    let less = reduced_motion(ctx);
+    ctx.all_styles_mut(|style| style_metrics(style, kind.tokens(), less));
     ctx.data_mut(|data| data.insert_temp(applied_id(), kind));
 }
 
@@ -812,9 +813,24 @@ pub fn applied(ctx: &egui::Context) -> Option<ThemeKind> {
     ctx.data(|data| data.get_temp(applied_id()))
 }
 
+fn motion_id() -> egui::Id {
+    egui::Id::new("nodecraft.theme.less_motion")
+}
+
+/// Whether `ctx` was told to move as little as it can ([`set_reduced_motion`]).
+pub fn reduced_motion(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp(motion_id())).unwrap_or(false)
+}
+
+/// Less motion on `ctx`: the next [`apply`] sets every animation time to 0, and anything that moves
+/// by itself asks [`reduced_motion`] first.
+pub fn set_reduced_motion(ctx: &egui::Context, less: bool) {
+    ctx.data_mut(|data| data.insert_temp(motion_id(), less));
+}
+
 /// Text sizes, spacing and motion of egui's own widgets, so one the shell hasn't replaced still
 /// belongs. egui's `Small` text (`.small()`, 9 pt by default) is never smaller than a label (#1124).
-fn style_metrics(style: &mut egui::Style, t: &Tokens) {
+fn style_metrics(style: &mut egui::Style, t: &Tokens, less: bool) {
     use egui::{FontId, TextStyle, vec2};
     style.text_styles.extend([
         (TextStyle::Small, FontId::proportional(t.label_size)),
@@ -823,7 +839,7 @@ fn style_metrics(style: &mut egui::Style, t: &Tokens) {
         (TextStyle::Heading, FontId::proportional(t.title_size)),
         (TextStyle::Monospace, FontId::monospace(t.label_size)),
     ]);
-    style.animation_time = t.motion_press;
+    style.animation_time = if less { 0.0 } else { t.motion_press };
     let spacing = &mut style.spacing;
     spacing.item_spacing = vec2(t.space_s, t.space_s);
     spacing.button_padding = vec2(t.space_m, t.button_padding_y);

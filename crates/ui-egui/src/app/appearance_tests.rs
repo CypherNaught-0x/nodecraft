@@ -146,3 +146,84 @@ fn an_open_menu_does_not_fade_the_canvas() {
         assert!(h.state().selection.is_empty(), "{kind:?}: the click that closes the menu selects nothing");
     }
 }
+
+/// The commands change the window on its next frame, and only the window.
+#[test]
+fn the_commands_change_the_theme_and_the_motion_of_the_window() {
+    let mut h = chain_harness();
+    h.step();
+    let document = h.state().session.document().clone();
+    h.state_mut().session.dispatch("view.theme.set", &json!({"theme": "light"})).unwrap();
+    h.step();
+    assert_eq!((h.state().theme, theme::applied(&h.ctx)), (ThemeKind::Light, Some(ThemeKind::Light)));
+    assert_eq!(h.ctx.global_style().animation_time, theme::LIGHT.motion_press);
+    h.state_mut().session.dispatch("view.motion.set", &json!({"motion": "less"})).unwrap();
+    h.step();
+    assert!(h.state().reduced_motion() && theme::reduced_motion(&h.ctx));
+    assert_eq!(h.ctx.global_style().animation_time, 0.0, "nothing fades");
+    // A theme set on the app itself, as tests do, isn't undone, and the command then replaces it.
+    h.state_mut().theme = ThemeKind::Dark;
+    h.step();
+    assert_eq!(theme::applied(&h.ctx), Some(ThemeKind::Dark));
+    assert_eq!(h.ctx.global_style().animation_time, 0.0, "still less motion");
+    h.state_mut().session.dispatch("view.theme.set", &json!({"theme": "light"})).unwrap();
+    h.state_mut().session.dispatch("view.motion.set", &json!({"motion": "full"})).unwrap();
+    h.step();
+    assert_eq!((h.state().theme, h.state().reduced_motion()), (ThemeKind::Light, false));
+    assert_eq!(h.state().session.document(), &document);
+}
+
+/// Both settings outlive the window, and a new project.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn the_look_persists_across_restarts_and_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(dir.path().to_path_buf())).0;
+    let app = NodeCraftApp::with_settings_and_storage(&egui::Context::default(), open(), None).unwrap();
+    assert_eq!((app.theme, app.reduced_motion()), (ThemeKind::Dark, false));
+    let mut h = Harness::builder().with_size(Vec2::new(900.0, 600.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    h.state_mut().session.dispatch("view.theme.set", &json!({"theme": "light"})).unwrap();
+    h.state_mut().session.dispatch("view.motion.set", &json!({"motion": "less"})).unwrap();
+    h.step();
+    let (session, canvas) = {
+        let canvas = CanvasId::from_bytes([9; 16]);
+        let mut project = nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([8; 16]), "Another").unwrap();
+        nodecraft_graph::Change::AddCanvas { canvas: nodecraft_graph::Canvas::new(canvas, "Canvas") }.apply(&mut project).unwrap();
+        (Session::new(project).unwrap(), canvas)
+    };
+    h.state_mut().replace_session(session, canvas).unwrap();
+    h.step();
+    assert_eq!((h.state().theme, h.state().reduced_motion()), (ThemeKind::Light, true), "a new project keeps the look");
+    h.state_mut().session.dispatch("view.theme.set", &json!({"theme": "dark"})).unwrap();
+    h.step();
+    assert_eq!(h.state().theme, ThemeKind::Dark, "and its commands reach the window");
+    h.state_mut().session.dispatch("view.theme.set", &json!({"theme": "light"})).unwrap();
+    h.step();
+    h.state_mut().store.as_mut().unwrap().flush().unwrap();
+    drop(h);
+    let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(text.contains("theme = \"light\"") && text.contains("motion = \"less\""), "{text}");
+    let app = NodeCraftApp::with_settings_and_storage(&egui::Context::default(), open(), None).unwrap();
+    assert_eq!((app.theme, app.reduced_motion()), (ThemeKind::Light, true));
+}
+
+/// File → Appearance offers both settings, marks the ones in use and sets the one clicked.
+#[test]
+fn the_file_menu_sets_the_look() {
+    let mut h = chain_harness();
+    h.run();
+    for (choice, theme, less) in [("Light theme", ThemeKind::Light, false), ("Less motion", ThemeKind::Light, true), ("Dark theme", ThemeKind::Dark, true)] {
+        h.get_by_role_and_label(Role::Button, "File").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Appearance").click();
+        h.run_steps(3);
+        for (name, used) in [("Dark theme", h.state().theme == ThemeKind::Dark), ("Full motion", !h.state().reduced_motion())] {
+            let node = h.get_by_role_and_label(Role::RadioButton, name);
+            assert_eq!(node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True), used, "{name} before {choice}");
+        }
+        h.get_by_role_and_label(Role::RadioButton, choice).click();
+        h.run_steps(3);
+        assert_eq!((h.state().theme, h.state().reduced_motion()), (theme, less), "{choice}");
+        assert!(h.query_by_label("Appearance").is_none(), "choosing closes the menu");
+    }
+}

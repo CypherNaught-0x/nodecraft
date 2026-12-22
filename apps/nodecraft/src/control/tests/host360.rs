@@ -46,6 +46,17 @@ fn interface_size_commands_are_host_effects_not_reads() {
     assert_eq!(app.interface_size().percent(), 100, "judging the impact changes nothing");
 }
 
+/// The theme and motion are the person's settings too.
+#[test]
+fn appearance_commands_are_host_effects_not_reads() {
+    let (mut app, ctx, _) = three_cards();
+    let mut live = LiveCommands { app: &mut app, ctx: &ctx, roots: None };
+    for (id, params) in [("view.theme.set", json!({"theme": "light"})), ("view.motion.set", json!({"motion": "less"}))] {
+        assert!(matches!(live.impact(id, &params).unwrap(), nodecraft_engine::impact::Impact::Host(_)), "{id}");
+    }
+    assert_eq!(app.theme, nodecraft_ui_egui::theme::ThemeKind::Dark, "judging the impact changes nothing");
+}
+
 #[test]
 fn an_agent_formats_named_cards_it_never_selected_in_one_undo_step() {
     let (mut app, ctx, ids) = three_cards();

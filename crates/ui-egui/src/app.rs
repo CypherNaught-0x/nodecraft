@@ -501,6 +501,10 @@ pub struct NodeCraftApp {
     navigation_mailbox: Rc<RefCell<Option<serde_json::Value>>>,
     /// What `history.copy` last put on the clipboard, until the frame hands it to egui (#831).
     copied: Rc<RefCell<Option<nodecraft_engine::copy_cmds::Clip>>>,
+    /// The theme and motion, shared with the session's `view.theme.set` and `view.motion.set`.
+    look: appearance::Look,
+    /// The look the window last took over and saved.
+    look_applied: Option<(Theme, nodecraft_engine::settings::Motion)>,
     /// The interface size (#1107), shared with the session's `view.ui_scale.*` commands.
     ui_scale: ui_scale::UiScale,
     /// The size last applied to the window; `None` until the first frame applies one.
@@ -747,7 +751,12 @@ impl NodeCraftApp {
         // Before the first frame: in the browser egui has no fonts of its own to lay out text with.
         crate::fonts::install(ctx);
         app.apply_settings(ctx, &NodeCraftSettings::default());
-        // The browser keeps the interface size for this origin (#1107).
+        // The browser keeps the look and the interface size for this origin (#1107).
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (theme, motion) = Self::browser_look();
+            app.apply_look(theme, motion);
+        }
         #[cfg(target_arch = "wasm32")]
         app.apply_interface_size(Self::browser_interface_size());
         // No settings file remembers the accounts in the browser: list the ones with a stored key.
@@ -964,10 +973,7 @@ impl NodeCraftApp {
 
     /// Takes the values the shell uses from `settings` and restyles `ctx` for the theme.
     pub fn apply_settings(&mut self, ctx: &egui::Context, settings: &NodeCraftSettings) {
-        self.theme = match settings.appearance.theme {
-            Theme::Dark => ThemeKind::Dark,
-            Theme::Light => ThemeKind::Light,
-        };
+        self.apply_look(settings.appearance.theme, settings.appearance.motion);
         self.canvas_prefs = settings.canvas.clone();
         self.apply_interface_size(settings.appearance.interface_size);
         self.key_accounts = settings.keys.clone();
@@ -980,6 +986,7 @@ impl NodeCraftApp {
         if let Some(sharing) = self.sharing.as_mut() {
             sharing.set_relay(settings.share.relay.clone());
         }
+        theme::set_reduced_motion(ctx, self.reduced_motion());
         theme::apply(ctx, self.theme);
     }
 
@@ -1229,6 +1236,8 @@ impl NodeCraftApp {
         metrics::install_clock(&mut session);
         let ui_scale = ui_scale::UiScale::default();
         nodecraft_engine::ui_scale_cmds::install(&mut session, ui_scale.clone())?;
+        let look = appearance::Look::default();
+        nodecraft_engine::appearance_cmds::install(&mut session, look.clone())?;
         let navigation_mailbox = Rc::new(RefCell::new(None));
         let mailbox = Rc::clone(&navigation_mailbox);
         session.register_host_service(nodecraft_engine::navigation_cmds::SERVICE, move |request| {
@@ -1295,6 +1304,8 @@ impl NodeCraftApp {
             comments_mailbox,
             navigation_mailbox,
             copied,
+            look,
+            look_applied: Some(Default::default()),
             ui_scale,
             ui_scale_applied: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1437,7 +1448,9 @@ impl NodeCraftApp {
     /// Assigning the public session field directly is not a supported live-host replacement path.
     pub fn replace_session(&mut self, session: Session, canvas: CanvasId) -> Result<(), Error> {
         let mut next = Self::from_session(session, canvas)?;
+        next.apply_look(self.look.theme(), self.look.motion());
         next.theme = self.theme;
+        next.look_applied = self.look_applied;
         next.canvas_prefs = self.canvas_prefs.clone();
         // Retain bounded dirty/orphan discussion drafts with their original Session token.
         // New host services and view caches belong to the replacement Session.
@@ -1474,7 +1487,7 @@ impl NodeCraftApp {
     }
 
     fn show_frame(&mut self, ui: &mut egui::Ui) {
-        self.theme_frame(ui);
+        self.look_frame(ui);
         self.keep_canvas();
         // Before anything reads the keyboard: Ctrl+Alt+= must not also zoom the canvas.
         self.ui_scale_frame(ui.ctx());
