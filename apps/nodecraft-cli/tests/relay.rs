@@ -381,6 +381,56 @@ fn a_room_and_its_links_survive_a_relay_restart() {
     }
 }
 
+/// A session of a project with one empty canvas.
+fn fresh(n: u8) -> Session {
+    let mut project = Project::new(ProjectId::from_bytes([n; 16]), "Shared").unwrap();
+    Changeset::new(vec![Change::AddCanvas { canvas: Canvas::new(canvas(), "Main") }]).apply(&mut project).unwrap();
+    Session::new(project).unwrap()
+}
+
+/// Whoever was given a share link knows what the relay knows it by. That doesn't let them have
+/// it open a room of their own while the one it belongs to is only in the store.
+#[test]
+fn a_link_of_a_kept_room_cant_be_taken_over_by_another_room() {
+    let store = tempfile::tempdir().unwrap();
+    let path = store.path().to_str().unwrap().to_owned();
+    let mut relay = relay_with(&["--store", &path]);
+    let session = fresh(1);
+    let mut owner = Person::connect(&relay, Collab::share(&session, room()).unwrap(), Some(session));
+    let link = owner.collab.links_request(&json!({"op": "create", "role": "view", "name": "Bo"}), 0).unwrap();
+    let key: LinkKey = link["key"].as_str().unwrap().parse().unwrap();
+    let mut people = vec![owner];
+    until(&mut people, |p| same(p, 0));
+    add(&mut people[0], 5);
+    let edited = seconds();
+    let flushed = Instant::now();
+    while flushed.elapsed() < Duration::from_millis(1100) {
+        people[0].turn();
+    }
+    people.clear();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !kept_used(store.path()).is_some_and(|used| used > edited) {
+        assert!(Instant::now() < deadline, "the relay never kept the room");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    relay.child.kill().unwrap();
+    relay.child.wait().unwrap();
+    let relay = relay_with(&["--store", &path]);
+
+    // Another room names the link's hash first.
+    let session = fresh(9);
+    let mut other = Person::connect(&relay, Collab::share(&session, RoomId::from_bytes([0; 32])).unwrap(), Some(session));
+    let grant = nodecraft_sync::Grant { role: Role::View, name: "Bo".into(), expires: None };
+    other.collab.queue(vec![Frame::LinkPut { hash: key.hash(), grant }]);
+    let sent = Instant::now();
+    while sent.elapsed() < Duration::from_millis(500) {
+        other.turn();
+    }
+    assert!(other.ended.is_none(), "the rest of the session goes on: {:?}", other.ended);
+    let mut people = vec![Person::connect(&relay, Collab::join_link(key), None)];
+    until(&mut people, |p| same(p, 1));
+}
+
 /// A hello with a made-up room id, and nothing sent after it, leaves nothing in the store
 /// (#1068): strangers can't fill it, nor push kept rooms out.
 #[test]

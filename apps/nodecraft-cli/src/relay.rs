@@ -70,6 +70,8 @@ const PRESENCE_EVERY: Duration = Duration::from_millis(25);
 /// How often a room that changed is written to the store. A change to its links is written at
 /// once.
 const SAVE_EVERY: Duration = Duration::from_secs(5);
+/// How long after the store couldn't keep a room it is tried again, if nothing in it changes.
+const TRY_AGAIN_AFTER: Duration = Duration::from_secs(60);
 /// How often the store forgets the rooms nobody used for its keep.
 const EXPIRE_STORED_EVERY: Duration = Duration::from_secs(3600);
 
@@ -116,6 +118,12 @@ struct Rooms {
     saved: BTreeMap<RoomKey, u64>,
     /// The assets of each room the store already has.
     stored_assets: BTreeMap<RoomKey, BTreeSet<[u8; 32]>>,
+    /// The rooms the store keeps, and which of them holds each share link, as the saver last
+    /// said: looked up here, so nobody waits for the disk to be told what isn't there.
+    kept: BTreeSet<RoomKey>,
+    kept_links: BTreeMap<[u8; 32], RoomKey>,
+    /// Said that a room named another's share link.
+    said_taken: bool,
     /// Wakes the saver, when there is a store.
     wake: Option<Sender<()>>,
 }
@@ -129,6 +137,11 @@ impl Rooms {
     /// The room in memory holding the link with this hash.
     fn holding(&self, link: &[u8; 32]) -> Option<RoomKey> {
         self.rooms.iter().find(|(_, room)| room.grant(link).is_some()).map(|(key, _)| *key)
+    }
+
+    /// The room holding the link with this hash, in memory or in the store.
+    fn holding_anywhere(&self, link: &[u8; 32]) -> Option<RoomKey> {
+        self.holding(link).or_else(|| self.kept_links.get(link).copied())
     }
 
     /// Notes that the room `key` changed, for the store; a change to its links is written at once.
@@ -396,7 +409,11 @@ pub fn start(listen: SocketAddr, keeping: Option<Keeping>, tls: Option<(Tls, Soc
     let store = store.map(|store| Arc::new(Mutex::new(store)));
     if let Some(store) = &store {
         let (wake, woken) = channel();
-        lock(&rooms).wake = Some(wake);
+        {
+            let mut rooms = lock(&rooms);
+            rooms.wake = Some(wake);
+            rooms.stored(lock(store).index());
+        }
         let (rooms, store) = (Arc::clone(&rooms), Arc::clone(store));
         thread::Builder::new()
             .name("relay store".into())
@@ -491,14 +508,8 @@ fn enter(socket: &mut WebSocket<Watched>, peer: Peer, queue: &Arc<Queue>, rooms:
     // A kept room comes back from the store before the peer goes in. It is read without the
     // rooms held, so a large room doesn't keep everyone else waiting.
     if let Some(store) = store {
-        let wanted = match (&room, &link) {
-            (Some(key), _) => Some(*key),
-            (None, Some(link)) if lock(rooms).holding(link).is_none() => lock(store).holding(link, now()),
-            _ => None,
-        };
-        if let Some(key) = wanted
-            && !lock(rooms).rooms.contains_key(&key)
-        {
+        let wanted = lock(rooms).to_bring_back(room.as_ref(), link.as_ref());
+        if let Some(key) = wanted {
             let mut held = lock(store);
             if held.has(&key) {
                 let restored = held.load(&key);
@@ -514,12 +525,7 @@ fn enter(socket: &mut WebSocket<Watched>, peer: Peer, queue: &Arc<Queue>, rooms:
     // The saver may have let the room go from memory between the two looks: read it again, now
     // with the rooms held, rather than start an empty room over the kept one.
     if let Some(store) = store {
-        let key = match (&room, &link) {
-            (Some(key), _) => Some(*key),
-            (None, Some(link)) if rooms.holding(link).is_none() => lock(store).holding(link, now()),
-            _ => None,
-        };
-        if let Some(key) = key.filter(|key| !rooms.rooms.contains_key(key)) {
+        if let Some(key) = rooms.to_bring_back(room.as_ref(), link.as_ref()) {
             let mut held = lock(store);
             if let Some(restored) = held.has(&key).then(|| held.load(&key)).flatten() {
                 let assets = held.assets_of(&key);
@@ -642,13 +648,16 @@ fn serve(mut line: Line, peer: Peer, rooms: &Mutex<Rooms>) {
             Ok(Frame::Update(_) | Frame::Step2(_) | Frame::AssetPut { .. } | Frame::CommentPut { .. }) if rooms.full_for(&room) => {
                 rooms.deliver(vec![Out::Close(peer, Frame::RefusedForNow("the relay is full".into()))]);
             }
-            // A link names one room: another room may not take it over. Only an owner
-            // learns that a hash is taken; anyone else is refused by the room.
+            // A link names one room, whether that is open or only in the store: another room may
+            // not take it over. The link is passed over and the rest goes on, so whoever took a
+            // link's hash first can't keep its owner out.
             Ok(Frame::LinkPut { hash, .. })
                 if rooms.rooms.get(&room).and_then(|state| state.role_of(peer)) == Some(Role::Owner)
-                    && rooms.holding(&hash).is_some_and(|holder| holder != room) =>
+                    && rooms.holding_anywhere(&hash).is_some_and(|holder| holder != room) =>
             {
-                rooms.deliver(vec![Out::Close(peer, Frame::Refused("that share link belongs to another project".into()))]);
+                if !std::mem::replace(&mut rooms.said_taken, true) {
+                    let _ = writeln!(std::io::stderr(), "The relay passed over a share link that belongs to another project.");
+                }
             }
             Ok(frame) => rooms.handle(peer, frame),
             Err(_) => rooms.deliver(vec![Out::Close(peer, Frame::Refused("a frame the relay can't read".into()))]),
@@ -661,11 +670,13 @@ fn serve(mut line: Line, peer: Peer, rooms: &Mutex<Rooms>) {
 
 /// Writes the rooms that changed to the store, every [`SAVE_EVERY`] or when woken, and lets an
 /// empty room go once the store has all of it. Only this thread writes the store, so what it
-/// writes is always the latest it took. Each room is taken under the rooms' lock and written
-/// without it.
+/// writes is always the latest it took. Rooms are written one after another, each taken under
+/// the rooms' lock and written without it.
 fn saver(rooms: &Mutex<Rooms>, store: &Mutex<Store>, woken: &Receiver<()>) {
     let mut expired = Instant::now();
-    let mut full = false;
+    // The rooms the store couldn't keep, and when it last tried.
+    let mut failed: BTreeMap<RoomKey, Instant> = BTreeMap::new();
+    let mut said = false;
     loop {
         match woken.recv_timeout(SAVE_EVERY) {
             Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -673,94 +684,130 @@ fn saver(rooms: &Mutex<Rooms>, store: &Mutex<Store>, woken: &Receiver<()>) {
         }
         // Whatever else woke it meanwhile is in this pass.
         while woken.try_recv().is_ok() {}
-        let (snapshots, busy, in_memory) = {
-            let mut held = lock(rooms);
-            let busy: BTreeSet<RoomKey> = held.peers.values().map(|inbox| inbox.room).collect();
-            let in_memory: Vec<RoomKey> = held.rooms.keys().copied().collect();
-            let mut snapshots = Vec::new();
-            let mut gone = Vec::new();
-            for (key, room) in &held.rooms {
-                // A room nobody changed (or joined) since it came into memory has nothing to keep:
-                // a stranger's hello with a new id never takes a place in the store.
-                let Some(&at) = held.changed.get(key) else {
-                    if room.is_empty() {
-                        gone.push(*key);
-                    }
-                    continue;
-                };
-                // Written already, with every change since it came into memory.
-                if held.saved.get(key) == Some(&at) {
-                    if room.is_empty() {
-                        gone.push(*key);
-                    }
-                    continue;
-                }
-                // A damaged room is kept as it was last written.
-                let Some(document) = room.document() else { continue };
-                let stored = held.stored_assets.get(key);
-                let assets = room
-                    .assets()
-                    .filter(|(hash, _)| stored.is_none_or(|stored| !stored.contains(*hash)))
-                    .map(|(hash, bytes)| (*hash, bytes.to_vec()))
-                    .collect();
-                let links = room.links().map(|(hash, grant)| (*hash, grant.clone())).collect();
-                snapshots.push((*key, at, Snapshot { document, links, assets, used: now() }));
-            }
-            for key in gone {
-                held.forget(key);
-            }
-            (snapshots, busy, in_memory)
-        };
-        let mut done = Vec::new();
-        let lost: Vec<RoomKey>;
-        {
-            let mut store = lock(store);
-            if expired.elapsed() >= EXPIRE_STORED_EVERY {
-                expired = Instant::now();
+        if expired.elapsed() >= EXPIRE_STORED_EVERY {
+            expired = Instant::now();
+            let busy = lock(rooms).busy();
+            let index = {
+                let mut store = lock(store);
                 store.expire(now(), &busy);
-            }
-            for (key, at, snapshot) in snapshots {
-                let hashes: BTreeSet<[u8; 32]> = snapshot.assets.iter().map(|(hash, _)| *hash).collect();
-                match store.save(key, snapshot, &busy) {
-                    Ok(()) => {
-                        full = false;
-                        done.push((key, at, hashes));
+                store.index()
+            };
+            lock(rooms).stored(index);
+        }
+        let changed = {
+            let mut held = lock(rooms);
+            failed.retain(|key, at| {
+                let waits = at.elapsed() < TRY_AGAIN_AFTER;
+                if !waits {
+                    held.saved.remove(key);
+                }
+                waits
+            });
+            held.unsaved()
+        };
+        for key in changed {
+            let Some((at, snapshot, busy)) = lock(rooms).snapshot(&key) else { continue };
+            let hashes: BTreeSet<[u8; 32]> = snapshot.assets.iter().map(|(hash, _)| *hash).collect();
+            let (links, used) = (snapshot.links.clone(), snapshot.used);
+            let mut held_store = lock(store);
+            let assets = match held_store.save(key, snapshot, &busy) {
+                Ok(()) => {
+                    said = false;
+                    None
+                }
+                Err(not_kept) => {
+                    // Said once until a save succeeds again, without naming the room.
+                    if !said {
+                        let why = if not_kept == store::NotKept::Full { "the store is full" } else { "it can't write its store folder" };
+                        let _ = writeln!(std::io::stderr(), "The relay couldn't keep the latest of a room: {why}.");
                     }
-                    Err(not_kept) => {
-                        // Said once until a save succeeds again, without naming the room.
-                        if !full {
-                            let why = if not_kept == store::NotKept::Full { "the store is full" } else { "it can't write its store folder" };
-                            let _ = writeln!(std::io::stderr(), "The relay couldn't keep a room: {why}.");
-                        }
-                        full = true;
-                        // Fail closed: an older copy could hold a link revoked since, so it goes.
-                        // The room counts as saved, so an empty one leaves memory; the next change
-                        // tries again.
-                        store.discard(&key);
-                        done.push((key, at, BTreeSet::new()));
-                    }
+                    said = true;
+                    failed.insert(key, Instant::now());
+                    // What the store had of the room stays, but never with a link taken back since.
+                    held_store.keep_links(&key, &links, used);
+                    Some(held_store.assets_of(&key))
+                }
+            };
+            let index = held_store.index();
+            drop(held_store);
+            let mut held = lock(rooms);
+            // The room counts as saved, so an empty one leaves memory; the next change tries again.
+            held.saved.insert(key, at);
+            match assets {
+                None => held.stored_assets.entry(key).or_default().extend(hashes),
+                Some(assets) => {
+                    held.stored_assets.insert(key, assets);
                 }
             }
-            // A room the store let go to make space is written whole again at its next save.
-            lost = in_memory.into_iter().filter(|key| !store.has(key)).collect();
-        }
-        let mut held = lock(rooms);
-        for (key, at, hashes) in done {
-            held.saved.insert(key, at);
-            held.stored_assets.entry(key).or_default().extend(hashes);
+            held.stored(index);
             let unchanged = held.changed.get(&key).copied().unwrap_or(0) == at;
             if unchanged && held.rooms.get(&key).is_some_and(Room::is_empty) {
                 held.forget(key);
             }
         }
-        for key in lost {
-            held.stored_assets.remove(&key);
-            held.saved.remove(&key);
-        }
     }
 }
 
 impl Rooms {
+    /// The rooms someone is in.
+    fn busy(&self) -> BTreeSet<RoomKey> {
+        self.peers.values().map(|inbox| inbox.room).collect()
+    }
+
+    /// Takes note of what the store keeps now. A room it let go to make space is written whole
+    /// again at its next save.
+    fn stored(&mut self, (kept, links): (BTreeSet<RoomKey>, BTreeMap<[u8; 32], RoomKey>)) {
+        for key in self.kept.difference(&kept) {
+            self.stored_assets.remove(key);
+            self.saved.remove(key);
+        }
+        self.kept = kept;
+        self.kept_links = links;
+    }
+
+    /// The rooms with changes the store hasn't got. An empty room with none leaves memory.
+    fn unsaved(&mut self) -> Vec<RoomKey> {
+        let mut unsaved = Vec::new();
+        let mut gone = Vec::new();
+        for (key, room) in &self.rooms {
+            // A room nobody changed (or joined) since it came into memory has nothing to keep:
+            // a stranger's hello with a new id never takes a place in the store.
+            match self.changed.get(key) {
+                // A damaged room is kept as it was last written.
+                Some(at) if self.saved.get(key) != Some(at) && !room.is_damaged() => unsaved.push(*key),
+                _ if room.is_empty() => gone.push(*key),
+                _ => {}
+            }
+        }
+        for key in gone {
+            self.forget(key);
+        }
+        unsaved
+    }
+
+    /// The room `key` as the store is to keep it, which change that is, and the rooms someone is
+    /// in. Its media is the room's own copy.
+    fn snapshot(&self, key: &RoomKey) -> Option<(u64, Snapshot, BTreeSet<RoomKey>)> {
+        let room = self.rooms.get(key)?;
+        let at = self.changed.get(key).copied()?;
+        let document = room.document()?;
+        let stored = self.stored_assets.get(key);
+        let assets =
+            room.assets().filter(|(hash, _)| stored.is_none_or(|stored| !stored.contains(*hash))).map(|(hash, asset)| (*hash, asset.clone())).collect();
+        let links = room.links().map(|(hash, grant)| (*hash, grant.clone())).collect();
+        Some((at, Snapshot { document, links, assets, used: now() }, self.busy()))
+    }
+
+    /// The room a hello asks for, by its key or a link, when only the store has it.
+    fn to_bring_back(&self, room: Option<&RoomKey>, link: Option<&[u8; 32]>) -> Option<RoomKey> {
+        let key = match (room, link) {
+            (Some(key), _) => *key,
+            (None, Some(link)) => self.holding_anywhere(link)?,
+            (None, None) => return None,
+        };
+        (self.kept.contains(&key) && !self.rooms.contains_key(&key)).then_some(key)
+    }
+
     /// Puts a room read back from the store into memory, as the store has it, if there is room
     /// for it: no more rooms than [`MAX_ROOMS`] and no more bytes than [`MAX_RELAY_BYTES`].
     /// Whether it is in memory now.

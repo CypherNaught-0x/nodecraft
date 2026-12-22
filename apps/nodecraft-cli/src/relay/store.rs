@@ -6,15 +6,15 @@
 //! last complete copy.
 //!
 //! The store is bounded: a room nobody used for `keep` is forgotten, and when what a save would
-//! add goes past the most rooms or bytes, the rooms used longest ago go first. A room someone is
-//! in is never forgotten. What is read back is hostile: sizes are capped before reading, and the
+//! add goes past the most rooms or bytes, the rooms used longest ago go first, if nobody used
+//! them for [`MIN_AGE`]. A room someone is in is never forgotten. What is read back is hostile: sizes are capped before reading, and the
 //! room checks what it restores ([`Room::restore`]).
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use nodecraft_sync::{Grant, Room, RoomId};
+use nodecraft_sync::{Grant, Kept as Asset, Room, RoomId};
 use serde_json::{Value, json};
 
 /// A room's name in the store and in the relay's memory: a hash of its id.
@@ -22,6 +22,10 @@ pub type RoomKey = [u8; 32];
 
 /// The most rooms the store keeps.
 pub const MAX_STORED_ROOMS: usize = 256;
+/// How long a room must have gone unused, in seconds, before another that grows may take its
+/// place: seven days. Anyone can open a room and fill it, so growing isn't enough to push out
+/// what others still use.
+const MIN_AGE: u64 = 7 * 24 * 3600;
 /// The most bytes one room's document may take on disk, as a room holds at most.
 const MAX_DOCUMENT_BYTES: u64 = 512 << 20;
 /// The most bytes one room's assets may take on disk, as a room keeps at most.
@@ -70,8 +74,8 @@ struct Kept {
 pub struct Snapshot {
     pub document: Vec<u8>,
     pub links: Vec<([u8; 32], Grant)>,
-    /// Assets not yet on disk.
-    pub assets: Vec<([u8; 32], Vec<u8>)>,
+    /// Assets not yet on disk: the room's own copies.
+    pub assets: Vec<([u8; 32], Asset)>,
     pub used: u64,
 }
 
@@ -148,11 +152,6 @@ impl Store {
         self.rooms.contains_key(key)
     }
 
-    /// The kept room holding the link with this hash, if its terms are still good at `now`.
-    pub fn holding(&self, link: &[u8; 32], now: u64) -> Option<RoomKey> {
-        self.rooms.iter().find(|(_, kept)| kept.links.iter().any(|(hash, grant)| hash == link && grant.live(now))).map(|(key, _)| *key)
-    }
-
     /// Reads the room `key` back. A room that can't be read is forgotten.
     pub fn load(&mut self, key: &RoomKey) -> Option<Room> {
         let kept = self.rooms.get(key)?.clone();
@@ -178,12 +177,14 @@ impl Store {
         room
     }
 
-    /// Keeps `snapshot` as the room `key`, making space by forgetting rooms nobody uses, the
-    /// longest unused first, but never one in `busy`.
+    /// Keeps `snapshot` as the room `key`, making space by forgetting rooms nobody used for
+    /// [`MIN_AGE`], the longest unused first, but never one in `busy`. When it can't be kept,
+    /// what the store had of the room may be partly replaced: say so with
+    /// [`Self::keep_links`].
     pub fn save(&mut self, key: RoomKey, snapshot: Snapshot, busy: &BTreeSet<RoomKey>) -> Result<(), NotKept> {
         let dir = self.room_dir(&key);
         let (old_bytes, mut assets) = self.rooms.get(&key).map_or((0, BTreeSet::new()), |kept| (kept.bytes, kept.assets.clone()));
-        let new_assets: Vec<&([u8; 32], Vec<u8>)> = snapshot.assets.iter().filter(|(hash, _)| !assets.contains(hash)).collect();
+        let new_assets: Vec<&([u8; 32], Asset)> = snapshot.assets.iter().filter(|(hash, _)| !assets.contains(hash)).collect();
         let document_len = u64::try_from(snapshot.document.len()).unwrap_or(u64::MAX).saturating_add(8);
         let old_document = fs::metadata(dir.join("room")).map(|meta| meta.len()).unwrap_or(0);
         let added: u64 = new_assets.iter().map(|(_, bytes)| u64::try_from(bytes.len()).unwrap_or(u64::MAX)).fold(0, u64::saturating_add);
@@ -204,7 +205,12 @@ impl Store {
             if new_room {
                 return Err(NotKept::Full);
             }
-            let oldest = self.rooms.iter().filter(|(k, _)| **k != key && !busy.contains(*k)).min_by_key(|(_, kept)| kept.used).map(|(k, _)| *k);
+            let oldest = self
+                .rooms
+                .iter()
+                .filter(|(k, kept)| **k != key && !busy.contains(*k) && snapshot.used.saturating_sub(kept.used) >= MIN_AGE)
+                .min_by_key(|(_, kept)| kept.used)
+                .map(|(k, _)| *k);
             match oldest {
                 Some(oldest) => self.remove(&oldest),
                 None => return Err(NotKept::Full),
@@ -212,16 +218,34 @@ impl Store {
         }
         fs::create_dir_all(dir.join("assets")).map_err(|_| NotKept::Io)?;
         for (hash, bytes) in new_assets {
-            replace(&dir.join("assets"), &hex(hash), &[bytes.as_slice()])?;
+            replace(&dir.join("assets"), &hex(hash), &[bytes])?;
             assets.insert(*hash);
         }
         replace(&dir, "room", &[MAGIC.as_slice(), &snapshot.document])?;
-        let links: Vec<Value> = snapshot.links.iter().map(|(hash, grant)| json!({"hash": hex(hash), "grant": grant})).collect();
-        let file = serde_json::to_vec(&json!({"version": 1, "used": snapshot.used, "links": links})).map_err(|_| NotKept::Io)?;
         // The links go last: they are what lets anyone in, and what a revocation takes away.
-        replace(&dir, "links.json", &[&file])?;
+        write_links(&dir, &snapshot.links, snapshot.used)?;
         self.rooms.insert(key, Kept { links: snapshot.links, used: snapshot.used, bytes, assets });
         Ok(())
+    }
+
+    /// After a save that failed: keeps the room `key` as the store last had it, but with `links`,
+    /// so a link taken back since stays so. A room the store never had, or whose links can't be
+    /// written either, is forgotten: what is on disk could let someone in who no longer may.
+    pub fn keep_links(&mut self, key: &RoomKey, links: &[([u8; 32], Grant)], used: u64) {
+        let kept = self.has(key) && write_links(&self.room_dir(key), links, used).is_ok();
+        // Read again: the save may have written some of what it was to.
+        match kept.then(|| self.read_kept(key)).flatten() {
+            Some(kept) => {
+                self.rooms.insert(*key, kept);
+            }
+            None => self.remove(key),
+        }
+    }
+
+    /// The rooms the store keeps, and which of them holds each share link.
+    pub fn index(&self) -> (BTreeSet<RoomKey>, BTreeMap<[u8; 32], RoomKey>) {
+        let links = self.rooms.iter().flat_map(|(key, kept)| kept.links.iter().map(|(hash, _)| (*hash, *key))).collect();
+        (self.rooms.keys().copied().collect(), links)
     }
 
     /// Forgets the rooms nobody used within the store's keep of `now`, except those in `busy`.
@@ -244,15 +268,16 @@ impl Store {
         (self.rooms.len(), self.rooms.values().map(|kept| kept.bytes).fold(0, u64::saturating_add))
     }
 
-    /// Forgets the room `key` and its files: what a failed save leaves behind is never read back.
-    pub fn discard(&mut self, key: &RoomKey) {
-        self.remove(key);
-    }
-
     fn remove(&mut self, key: &RoomKey) {
         self.rooms.remove(key);
         let _ = fs::remove_dir_all(self.room_dir(key));
     }
+}
+
+fn write_links(dir: &Path, links: &[([u8; 32], Grant)], used: u64) -> Result<(), NotKept> {
+    let links: Vec<Value> = links.iter().map(|(hash, grant)| json!({"hash": hex(hash), "grant": grant})).collect();
+    let file = serde_json::to_vec(&json!({"version": 1, "used": used, "links": links})).map_err(|_| NotKept::Io)?;
+    replace(dir, "links.json", &[&file])
 }
 
 /// Reads `path` whole if it holds at most `cap` bytes.

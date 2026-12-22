@@ -110,6 +110,11 @@ fn share(peers: Vec<Peer>, frame: Frame) -> Vec<Out> {
 pub struct Kept(Arc<Frame>);
 
 impl Kept {
+    /// `bytes`, whose hash is `hash`.
+    pub fn new(hash: [u8; 32], bytes: Vec<u8>) -> Self {
+        Self(Arc::new(Frame::AssetPut { hash, bytes }))
+    }
+
     fn frame(&self) -> Arc<Frame> {
         Arc::clone(&self.0)
     }
@@ -186,6 +191,11 @@ impl Room {
         self.peers.is_empty()
     }
 
+    /// Whether the document can no longer be read whole: nobody new gets in, nor is it stored.
+    pub fn is_damaged(&self) -> bool {
+        self.damaged
+    }
+
     /// A room as a relay kept it across a restart (#1068), with no one in it: its document as
     /// one update, its links and the assets it held. What was stored is read as hostile: an
     /// update that doesn't merge refuses the room, and links that aren't valid, assets whose
@@ -218,7 +228,7 @@ impl Room {
         }
         for (hash, bytes) in assets {
             if room.keeps(bytes.len()) && !room.assets.contains_key(&hash) && blake3::hash(&bytes).as_bytes() == &hash {
-                room.keep(hash, Kept(Arc::new(Frame::AssetPut { hash, bytes })));
+                room.keep(hash, Kept::new(hash, bytes));
             }
         }
         Ok(room)

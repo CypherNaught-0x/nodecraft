@@ -5,6 +5,11 @@ fn grant(role: Role, name: &str, expires: Option<u64>) -> Grant {
     Grant { role, name: name.into(), expires }
 }
 
+fn asset(bytes: Vec<u8>) -> ([u8; 32], Asset) {
+    let hash = *blake3::hash(&bytes).as_bytes();
+    (hash, Asset::new(hash, bytes))
+}
+
 /// A room holding a little document, one link and one asset, as a relay would hand it over.
 fn snapshot(used: u64) -> Snapshot {
     let mut project = nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([1; 16]), "Kept").unwrap();
@@ -13,7 +18,7 @@ fn snapshot(used: u64) -> Snapshot {
         .unwrap();
     let (_, document) = Mirror::share(&project).unwrap();
     let bytes = b"pixels".to_vec();
-    Snapshot { document, links: vec![([9; 32], grant(Role::View, "Ana", None))], assets: vec![(*blake3::hash(&bytes).as_bytes(), bytes)], used }
+    Snapshot { document, links: vec![([9; 32], grant(Role::View, "Ana", None))], assets: vec![asset(bytes)], used }
 }
 
 #[test]
@@ -33,8 +38,7 @@ fn a_kept_room_comes_back_after_the_store_is_opened_again() {
 
     let mut store = Store::open(dir.path(), 3600, 1 << 30, 200).unwrap();
     assert!(store.has(&room));
-    assert_eq!(store.holding(&[9; 32], 200), Some(room));
-    assert_eq!(store.holding(&[8; 32], 200), None);
+    assert_eq!(store.index(), ([room].into(), [([9; 32], room)].into()));
     let mut restored = store.load(&room).unwrap();
     assert_eq!(restored.links().count(), 1);
     assert_eq!(restored.assets().count(), 1);
@@ -69,7 +73,7 @@ fn past_its_bytes_a_kept_room_that_grows_lets_the_longest_unused_go_first_and_a_
     // Room for three rooms' bytes, not four. Half a room of slack: rooms that differ in a few
     // bytes (a longer `used`, the document's encoding) must not decide whether the third fits.
     let cap = one * 3 + one / 2;
-    let mut store = Store::open(&dir.path().join("store"), 3600, cap, 0).unwrap();
+    let mut store = Store::open(&dir.path().join("store"), u64::MAX, cap, 0).unwrap();
     store.save([1; 32], snapshot(10), &BTreeSet::new()).unwrap();
     store.save([2; 32], snapshot(5), &BTreeSet::new()).unwrap();
     // A new room fits in the free space; the next new one doesn't, and pushes nobody out
@@ -77,19 +81,50 @@ fn past_its_bytes_a_kept_room_that_grows_lets_the_longest_unused_go_first_and_a_
     store.save([3; 32], snapshot(20), &BTreeSet::new()).unwrap();
     assert_eq!(store.save([4; 32], snapshot(30), &BTreeSet::new()), Err(NotKept::Full));
     assert!([[1; 32], [2; 32], [3; 32]].iter().all(|key| store.has(key)) && !store.has(&[4; 32]));
-    // A kept room that grows makes space: the one used longest ago goes, never a busy one.
-    let mut grown = snapshot(40);
+    // A kept room that grows makes space once the others have gone unused long enough: the one
+    // used longest ago goes, never a busy one.
+    let mut grown = snapshot(20 + MIN_AGE);
     let more = vec![7u8; usize::try_from(one).unwrap()];
-    grown.assets.push((*blake3::hash(&more).as_bytes(), more));
+    grown.assets.push(asset(more));
     store.save([1; 32], grown, &[[2; 32]].into()).unwrap();
     assert!(store.has(&[1; 32]) && store.has(&[2; 32]) && !store.has(&[3; 32]), "the oldest idle room went: {:?}", store.held());
     assert!(store.held().1 <= cap);
     // Saving a room again doesn't count its old bytes twice.
-    store.save([2; 32], snapshot(50), &BTreeSet::new()).unwrap();
+    store.save([2; 32], snapshot(50 + MIN_AGE), &BTreeSet::new()).unwrap();
     assert!(store.has(&[1; 32]) && store.has(&[2; 32]), "{:?}", store.held());
-    // A room discarded (a save of it failed) is gone with its files.
-    store.discard(&[2; 32]);
-    assert!(!store.has(&[2; 32]) && !dir.path().join("store").join(hex(&[2; 32])).exists());
+}
+
+/// Anyone can open a room and, once it is kept, fill it. That takes no room others used lately,
+/// and what the store had of the one that can't grow stays, but for links taken back.
+#[test]
+fn a_room_that_grows_takes_no_room_used_lately_and_keeps_what_the_store_had_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = {
+        let mut probe = Store::open(&dir.path().join("probe"), 3600, 1 << 30, 0).unwrap();
+        probe.save([0; 32], snapshot(0), &BTreeSet::new()).unwrap();
+        probe.held().1
+    };
+    let path = dir.path().join("store");
+    let mut store = Store::open(&path, u64::MAX, one * 3 + one / 2, 0).unwrap();
+    for n in 1..=3 {
+        store.save([n; 32], snapshot(u64::from(n)), &BTreeSet::new()).unwrap();
+    }
+    let mut grown = snapshot(MIN_AGE);
+    grown.assets.push(asset(vec![7; usize::try_from(one).unwrap()]));
+    grown.links.clear();
+    let (links, used) = (grown.links.clone(), grown.used);
+    assert_eq!(store.save([3; 32], grown, &BTreeSet::new()), Err(NotKept::Full));
+    store.keep_links(&[3; 32], &links, used);
+    assert!((1..=3).all(|n| store.has(&[n; 32])), "nobody's room went");
+    // Read back from disk: the older document and media, and no link that was taken back.
+    drop(store);
+    let mut store = Store::open(&path, u64::MAX, 1 << 30, MIN_AGE).unwrap();
+    assert_eq!(store.index().1.get(&[9; 32]).filter(|key| **key == [3; 32]), None);
+    let room = store.load(&[3; 32]).unwrap();
+    assert_eq!((room.assets().count(), room.links().count()), (1, 0));
+    // One the store never had leaves nothing behind.
+    store.keep_links(&[4; 32], &links, used);
+    assert!(!store.has(&[4; 32]) && !path.join(hex(&[4; 32])).exists());
 }
 
 #[test]
