@@ -51,7 +51,7 @@ impl AssetStore {
         {
             let _operation = self.context.operation()?;
             self.context.prune_cache()?;
-            self.pack_if_needed(cancel, metrics, 30)?;
+            self.context.pack_if_needed(cancel, metrics, super::COMPACT_BEFORE_IMPORT, None)?;
             let workspace = self.context.0.workspace.as_ref().ok_or_else(crate::asset_context::unavailable)?;
             let (count, retained) = self.context.retained_usage()?;
             if count >= crate::MAX_ASSETS || retained.checked_add(source.byte_len()).is_none_or(|n| n > crate::asset_source::MAX_LARGE_TOTAL_ASSET_BYTES) {

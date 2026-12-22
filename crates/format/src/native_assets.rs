@@ -229,6 +229,13 @@ impl NativeAssetWorkspace {
         cancel: &TransferCancel,
         metrics: &StreamMetrics,
     ) -> Result<SealedBytes, Error> {
+        operation.check(&self.0.quota)?;
+        self.seal_pack_aside(ranges, cancel, metrics)
+    }
+    /// [`Self::seal_pack`] beside whatever holds the staging gate, so that background packing never
+    /// makes an import or a save busy. The caller runs one at a time; bytes and files are charged
+    /// as ever.
+    pub(crate) fn seal_pack_aside(&self, ranges: &[AssetRange], cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<SealedBytes, Error> {
         if ranges.is_empty() || ranges.len() > crate::MAX_ASSETS {
             return Err(error("invalid asset pack count"));
         }
@@ -243,8 +250,7 @@ impl NativeAssetWorkspace {
                 .ok_or_else(|| error("asset pack exceeds logical size limit"))?;
         }
         let source = AssetRange::new(Arc::new(ConcatSource { parts, length, inner_metrics: StreamMetrics::default() }), 0, length)?;
-        self.seal_bounded_in(
-            operation,
+        self.seal_admitted(
             &source,
             CopySpec { pool: DiskPool::Verified, cap: MAX_LARGE_TOTAL_ASSET_BYTES, expected: None, mismatch: CopyMismatch::CallerExpectation },
             cancel,
@@ -298,6 +304,9 @@ impl NativeAssetWorkspace {
         metrics: &StreamMetrics,
     ) -> Result<SealedBytes, Error> {
         operation.check(&self.0.quota)?;
+        self.seal_admitted(source, spec, cancel, metrics)
+    }
+    fn seal_admitted(&self, source: &AssetRange, spec: CopySpec, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<SealedBytes, Error> {
         let CopySpec { pool, cap, expected, mismatch } = spec;
         self.cleanup()?;
         cancel.check()?;
@@ -328,6 +337,7 @@ impl NativeAssetWorkspace {
         if expected.is_some_and(|e| e != digest) {
             return Err(mismatch.error("asset content does not match its expected hash or checksum"));
         }
+        cancel.check()?;
         pending.file.as_ref().ok_or_else(|| error("private asset stage is unavailable"))?.sync_all().map_err(|_| error("cannot sync private asset stage"))?;
         cancel.check()?;
         pending.ownership.as_mut().ok_or_else(|| error("private asset cleanup ownership is unavailable"))?.replace_reservation(destination);

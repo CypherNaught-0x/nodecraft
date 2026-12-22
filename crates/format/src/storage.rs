@@ -217,6 +217,7 @@ pub(crate) mod native {
         thread::{self, JoinHandle},
         time::Duration,
     };
+    mod compaction;
     mod destinations;
     pub(crate) mod durability;
     #[cfg(test)]
@@ -312,7 +313,7 @@ pub(crate) mod native {
             let context = AssetContext::native(workspace.clone());
             let journal = Arc::new(durability::SharedJournal::new(recovery.clone(), lock.clone(), file, workspace.quota().clone())?);
             workspace.install_journal(&journal)?;
-            let worker = Self::start_worker(&journal, interval)?;
+            let worker = Self::start_worker(&journal, &context, interval)?;
             worker.thread().unpark();
             Ok(Self {
                 destinations: destinations::Destinations::new(Some(crate::project_locks::beside(&recovery))),
@@ -326,8 +327,9 @@ pub(crate) mod native {
                 overwrite: false,
             })
         }
-        fn start_worker(journal: &Arc<durability::SharedJournal>, interval: Duration) -> Result<JoinHandle<()>, Error> {
+        fn start_worker(journal: &Arc<durability::SharedJournal>, context: &AssetContext, interval: Duration) -> Result<JoinHandle<()>, Error> {
             let state = journal.clone();
+            let mut compactor = compaction::Compactor::new(context.clone());
             thread::Builder::new()
                 .name("nodecraft-recovery".into())
                 .spawn(move || {
@@ -339,6 +341,7 @@ pub(crate) mod native {
                         }
                         thread::park_timeout(interval);
                         let _ = state.flush();
+                        compactor.tick();
                         if state.lock().map_or(true, |state| state.stop) {
                             return;
                         }
@@ -349,7 +352,8 @@ pub(crate) mod native {
         /// Reuse the actual retained owner and charge without stealing a live context. Project locks
         /// are beside the journal, as with [`Self::new`].
         pub fn reopen(context: AssetContext) -> Result<Self, Error> {
-            Self::reopen_with_worker(context, |journal| Self::start_worker(journal, GROUP_SYNC_INTERVAL))
+            let assets = context.clone();
+            Self::reopen_with_worker(context, |journal| Self::start_worker(journal, &assets, GROUP_SYNC_INTERVAL))
         }
         fn reopen_with_worker(
             context: AssetContext,

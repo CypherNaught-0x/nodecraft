@@ -67,6 +67,9 @@ pub(crate) struct ContextState {
     ledger: Arc<Mutex<Ledger>>,
     pub operation: Mutex<()>,
     pub cache: Mutex<BTreeMap<Blake3, CacheRecord>>,
+    /// One pack at a time. Taken after `operation` and the staging gate, before `cache`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub packing: Mutex<()>,
     #[cfg(not(target_arch = "wasm32"))]
     pub workspace: Option<crate::native_assets::NativeAssetWorkspace>,
 }
@@ -81,6 +84,8 @@ impl Default for AssetContext {
             ledger: Arc::new(Mutex::new(Ledger::default())),
             operation: Mutex::new(()),
             cache: Mutex::new(BTreeMap::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            packing: Mutex::new(()),
             #[cfg(not(target_arch = "wasm32"))]
             workspace: None,
         }))
@@ -98,6 +103,7 @@ impl AssetContext {
             ledger: Arc::new(Mutex::new(Ledger::default())),
             operation: Mutex::new(()),
             cache: Mutex::new(BTreeMap::new()),
+            packing: Mutex::new(()),
             workspace: Some(workspace),
         }))
     }
@@ -166,13 +172,13 @@ impl AssetContext {
     pub(crate) fn operation(&self) -> Result<MutexGuard<'_, ()>, Error> {
         self.0.operation.try_lock().map_err(|_| Error::new(ErrorKind::Busy, "asset verification or relocation is in progress; retry"))
     }
-    /// Called under operation ownership. Weak dead cache entries never own logical leases;
+    /// Weak dead cache entries never own logical leases;
     /// their backing bytes remain charged until dropping the actual private source succeeds.
     pub(crate) fn prune_cache(&self) -> Result<(), Error> {
         self.0.cache.lock().map_err(|_| unavailable())?.retain(|_, record| record.identity.strong_count() != 0);
         Ok(())
     }
-    /// Called under operation ownership. Proof belongs to one live logical identity,
+    /// Proof belongs to one live logical identity,
     /// never a hash-key cache slot left behind by an earlier retired allocation.
     pub(crate) fn cached(&self, identity: &Arc<AssetIdentity>) -> Result<Option<VerifiedData>, Error> {
         self.prune_cache()?;
@@ -211,7 +217,17 @@ impl AssetContext {
         if bytes > self.retained_limit() {
             return Err(invalid("verified asset cache exceeds this host's byte limit"));
         }
-        cache.insert(identity.hash, CacheRecord { identity: Arc::downgrade(identity), data });
+        match cache.get_mut(&identity.hash) {
+            // The same content twice: what is known of it is added, and it stays where it is, which
+            // a pack may have changed since `data` was read.
+            Some(record) => {
+                let range = record.data.range.clone();
+                record.data = VerifiedData { range, ..data };
+            }
+            None => {
+                cache.insert(identity.hash, CacheRecord { identity: Arc::downgrade(identity), data });
+            }
+        }
         Ok(())
     }
     /// Whether both are the one workspace (so adopting between them copies nothing).

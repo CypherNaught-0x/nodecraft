@@ -1,6 +1,6 @@
 //! Bounded logical asset identities. Indexed ranges do not become trusted by registration.
 #[cfg(not(target_arch = "wasm32"))]
-use crate::asset_context::{CacheRecord, unavailable};
+use crate::asset_context::unavailable;
 use crate::{
     asset_context::{AssetContext, AssetIdentity, VerifiedData},
     asset_source::{AssetRange, MAX_LARGE_ASSET_BYTES, MemorySource, StreamMetrics, TransferCancel},
@@ -18,6 +18,12 @@ pub use preview_read::{PreviewAssetRead, PreviewReadError};
 pub use sealed::SealedAsset;
 #[cfg(not(target_arch = "wasm32"))]
 mod export_read;
+#[cfg(not(target_arch = "wasm32"))]
+mod pack;
+#[cfg(not(target_arch = "wasm32"))]
+use pack::COMPACT_BEFORE_IMPORT;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use pack::COMPACT_BEFORE_OUTPUT;
 
 struct Entry {
     identity: Arc<AssetIdentity>,
@@ -53,14 +59,11 @@ impl Eq for AssetStore {}
 pub struct OutputSpace {
     /// Bytes of indexed assets that are copied and verified first.
     pub verified_copies: u64,
-    /// The pack compaction writes, when it will run: every verified backing, copies included.
+    /// The pack compaction writes, when it will run.
     pub compaction: Option<u64>,
     /// Bytes of private files earlier cleanup couldn't delete; already on disk.
     pub cleanup_debt: u64,
 }
-/// The backing-file count at which output compacts the workspace first.
-#[cfg(not(target_arch = "wasm32"))]
-const COMPACT_BEFORE_OUTPUT: u64 = 24;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AssetDescriptor {
     pub hash: Blake3,
@@ -154,7 +157,9 @@ impl AssetStore {
         {
             let mut hashes = crate::assets::project_hashes(project);
             hashes.extend(retained.iter().copied());
-            let Some(workspace) = self.context.0.workspace.as_ref() else { return Ok(None) };
+            if self.context.0.workspace.is_none() {
+                return Ok(None);
+            }
             if hashes.len() > crate::MAX_ASSETS {
                 return Ok(None);
             }
@@ -172,22 +177,16 @@ impl AssetStore {
                     unverified.push(Arc::clone(entry));
                 }
             }
-            let cached = cache
-                .values()
-                .filter(|record| record.identity.strong_count() != 0)
-                .try_fold(0u64, |total, record| total.checked_add(record.data.range.byte_len()).ok_or_else(overflow))?;
             // An entry's source is locked after the cache is released, as verification does.
             drop(cache);
-            let (mut copies, mut count) = (0u64, 0u64);
+            let (mut copies, mut sizes) = (0u64, Vec::new());
             for entry in unverified {
                 if entry._origin.lock().map_err(|_| unavailable())?.is_some() {
                     copies = copies.checked_add(entry.identity.bytes).ok_or_else(overflow)?;
-                    count = count.saturating_add(1);
+                    sizes.push(entry.identity.bytes);
                 }
             }
-            // Each copy is a backing file of its own; output packs them all once there are many.
-            let backings = workspace.quota().backing_count()?.saturating_add(count);
-            let compaction = if backings >= COMPACT_BEFORE_OUTPUT { Some(cached.checked_add(copies).ok_or_else(overflow)?) } else { None };
+            let compaction = self.context.pack_estimate(&sizes)?;
             Ok(Some(OutputSpace { verified_copies: copies, compaction, cleanup_debt: self.context.cleanup_debt()? }))
         }
         #[cfg(target_arch = "wasm32")]
@@ -274,7 +273,7 @@ impl AssetStore {
             for (hash, entry) in resident {
                 let Some(bytes) = &entry.memory else { continue };
                 let moved = (|| {
-                    self.pack_if_needed(&cancel, &metrics, 30)?;
+                    self.context.pack_if_needed(&cancel, &metrics, COMPACT_BEFORE_IMPORT, None)?;
                     let source = AssetRange::new(Arc::new(MemorySource::new(bytes.clone())), 0, bytes.len() as u64)?;
                     let expected = crate::asset_source::StreamDigest { hash, crc32: crc32fast::hash(bytes), bytes: entry.identity.bytes };
                     let sealed = workspace.seal_copy(&source, crate::disk_quota::DiskPool::Verified, Some(expected), &cancel, &metrics)?;
@@ -339,7 +338,7 @@ impl AssetStore {
         {
             let _operation = self.context.operation()?;
             self.context.prune_cache()?;
-            self.pack_if_needed(cancel, metrics, 30)?;
+            self.context.pack_if_needed(cancel, metrics, COMPACT_BEFORE_IMPORT, None)?;
             let workspace = self.context.0.workspace.as_ref().ok_or_else(unavailable)?;
             // Preflight count/aggregate before transfer without trusting an asserted digest.
             let (count, retained) = self.context.retained_usage()?;
@@ -384,7 +383,7 @@ impl AssetStore {
             let workspace = context.0.workspace.as_ref().ok_or_else(unavailable)?;
             let stage = workspace.quota().stage_operation()?;
             workspace.cleanup()?;
-            self.pack_if_needed_with(cancel, metrics, 30, Some(&stage))?;
+            context.pack_if_needed(cancel, metrics, COMPACT_BEFORE_IMPORT, Some(&stage))?;
             let sealed = crate::reader_import::capture(workspace, &stage, reader, cancel, metrics)?;
             self.adopt_reader(sealed, cancel, metrics)
         }
@@ -427,15 +426,6 @@ impl AssetStore {
         for hash in hashes {
             self.verified_content(hash, cancel, metrics)?;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.context.supports_large_assets() {
-            // Packing is housekeeping: while a long copy holds the storage (#855) it waits for
-            // the next import rather than holding this one up.
-            match self.compact_before_output(cancel, metrics) {
-                Err(error) if error.kind == ErrorKind::Busy && hashes.is_empty() => {}
-                compacted => compacted?,
-            }
-        }
         Ok(())
     }
     pub fn in_context(&self, context: AssetContext, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<Self, Error> {
@@ -466,7 +456,15 @@ impl AssetStore {
         lease.copy_to(output, cancel, metrics)
     }
     pub fn open_verified(&self, asset: &AssetRef, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<VerifiedAsset, Error> {
-        let _operation = self.context.operation()?;
+        let _operation = match self.context.operation() {
+            Ok(operation) => operation,
+            Err(busy) => {
+                let entry = self.assets.get(&asset.hash).ok_or_else(|| invalid("project references a missing asset"))?;
+                let mut data = self.at_hand(entry, cancel, metrics)?.ok_or(busy)?;
+                self.check_reference(asset, &mut data, metrics)?;
+                return Ok(VerifiedAsset { identity: entry.identity.clone(), data });
+            }
+        };
         self.open_verified_locked(
             asset,
             cancel,
@@ -538,10 +536,29 @@ impl AssetStore {
     /// The bytes stored under `hash`, checked against it, without the MIME and header checks of
     /// [`Self::open_verified`]: for passing an asset on as it is (#700), not for reading it.
     pub fn verified_content(&self, hash: &Blake3, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<VerifiedAsset, Error> {
-        let _operation = self.context.operation()?;
         let entry = self.assets.get(hash).ok_or_else(|| invalid("missing retained asset"))?;
+        let _operation = match self.context.operation() {
+            Ok(operation) => operation,
+            Err(busy) => {
+                let data = self.at_hand(entry, cancel, metrics)?.ok_or(busy)?;
+                return Ok(VerifiedAsset { identity: entry.identity.clone(), data });
+            }
+        };
         let data = self.content_locked(entry, cancel, metrics)?;
         Ok(VerifiedAsset { identity: entry.identity.clone(), data })
+    }
+    /// What needs no storage work: content verified before, or waiting in memory. A long copy
+    /// that holds the store's operation gate (#855) doesn't keep a reader or an edit from it.
+    fn at_hand(&self, entry: &Entry, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<Option<VerifiedData>, Error> {
+        cancel.check()?;
+        if let Some(data) = self.context.cached(&entry.identity)? {
+            if entry.expected_crc.is_some_and(|crc| crc != data.crc32) {
+                return Err(invalid("asset CRC does not match its indexed descriptor"));
+            }
+            return Ok(Some(data));
+        }
+        let Some(bytes) = &entry.memory else { return Ok(None) };
+        facts(AssetRange::new(Arc::new(MemorySource::new(bytes.clone())), 0, bytes.len() as u64)?, crc32fast::hash(bytes), metrics).map(Some)
     }
     fn content_locked(&self, entry: &Entry, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<VerifiedData, Error> {
         self.content_locked_with(
@@ -559,29 +576,23 @@ impl AssetStore {
         metrics: &StreamMetrics,
         #[cfg(not(target_arch = "wasm32"))] stage: Option<&crate::disk_quota::StageOperation<'_>>,
     ) -> Result<VerifiedData, Error> {
-        cancel.check()?;
-        if let Some(data) = self.context.cached(&entry.identity)? {
-            if entry.expected_crc.is_some_and(|crc| crc != data.crc32) {
-                return Err(invalid("asset CRC does not match its indexed descriptor"));
-            }
-            return Ok(data);
-        }
-        let data = if let Some(bytes) = &entry.memory {
-            let data = facts(AssetRange::new(Arc::new(MemorySource::new(bytes.clone())), 0, bytes.len() as u64)?, crc32fast::hash(bytes), metrics)?;
+        if let Some(data) = self.at_hand(entry, cancel, metrics)? {
             // A host with private storage holds only its disk backings in the cache, which packing
             // counts; an asset waiting in memory for busy storage (#855) is read from memory.
-            if self.context.supports_large_assets() {
+            if entry.memory.is_none() || self.context.supports_large_assets() {
                 return Ok(data);
             }
-            data
-        } else {
+            self.context.cache_verified(&entry.identity, data.clone())?;
+            return Ok(data);
+        }
+        let data = {
             if !self.context.supports_large_assets() {
                 return Err(Error::new(ErrorKind::Unsupported, "this host cannot privately verify indexed assets"));
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
                 self.context.prune_cache()?;
-                self.pack_if_needed_with(cancel, metrics, 30, stage)?;
+                self.context.pack_if_needed(cancel, metrics, COMPACT_BEFORE_IMPORT, stage)?;
                 let mut origin = entry._origin.lock().map_err(|_| unavailable())?;
                 let source = origin.as_ref().ok_or_else(|| invalid("indexed asset has no retained source"))?;
                 let expected = crate::asset_source::StreamDigest {
@@ -618,7 +629,7 @@ impl AssetStore {
         let _operation = self.context.operation()?;
         stage.check(self.context.0.workspace.as_ref().ok_or_else(unavailable)?.quota())?;
         self.context.prune_cache()?;
-        self.pack_if_needed_with(cancel, metrics, COMPACT_BEFORE_OUTPUT, Some(stage))
+        self.context.pack_if_needed(cancel, metrics, COMPACT_BEFORE_OUTPUT, Some(stage))
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn recovery_ranges(&self, ranges: &[(Blake3, AssetRange, u32)], cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<Self, Error> {
@@ -675,87 +686,7 @@ impl AssetStore {
     pub(crate) fn compact_before_output(&self, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<(), Error> {
         let _operation = self.context.operation()?;
         self.context.prune_cache()?;
-        self.pack_if_needed(cancel, metrics, COMPACT_BEFORE_OUTPUT)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    fn pack_if_needed(&self, cancel: &TransferCancel, metrics: &StreamMetrics, threshold: u64) -> Result<(), Error> {
-        self.pack_if_needed_with(cancel, metrics, threshold, None)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    fn pack_if_needed_with(
-        &self,
-        cancel: &TransferCancel,
-        metrics: &StreamMetrics,
-        threshold: u64,
-        stage: Option<&crate::disk_quota::StageOperation<'_>>,
-    ) -> Result<(), Error> {
-        let workspace = self.context.0.workspace.as_ref().ok_or_else(unavailable)?;
-        if workspace.quota().backing_count()? < threshold {
-            return Ok(());
-        }
-        let mut cache = self.context.0.cache.lock().map_err(|_| unavailable())?;
-        // Only cache-exclusive source groups can be reclaimed by this relocation.
-        // Existing leases may clone/drop concurrently, but cannot appear from a source
-        // with no external owner while verification/cache access is serialized here.
-        let mut groups: Vec<(&AssetRange, usize)> = Vec::new();
-        groups.try_reserve_exact(cache.len()).map_err(|_| invalid("cannot allocate bounded backing inventory"))?;
-        for record in cache.values() {
-            if let Some((_, count)) = groups.iter_mut().find(|(range, _)| range.same_backing(&record.data.range)) {
-                *count = count.saturating_add(1);
-            } else {
-                groups.push((&record.data.range, 1));
-            }
-        }
-        let reclaimable = groups.iter().filter(|(range, count)| range.backing_references() == *count).count() as u64;
-        let projected = workspace
-            .quota()
-            .backing_count()?
-            .checked_sub(reclaimable)
-            .and_then(|n| n.checked_add(1))
-            .ok_or_else(|| invalid("asset backing inventory mismatch"))?;
-        if projected >= 31 {
-            return Err(Error::new(ErrorKind::Busy, "retired readers retain backing capacity; release them before importing"));
-        }
-        drop(groups);
-        let mut records = Vec::new();
-        records.try_reserve_exact(cache.len()).map_err(|_| invalid("cannot allocate bounded asset relocation plan"))?;
-        // Identity pins are retained through cache replacement and lock release.
-        for (hash, record) in cache.iter() {
-            if let Some(identity) = record.identity.upgrade() {
-                records.push((*hash, identity, record.data.clone()));
-            }
-        }
-        if records.is_empty() {
-            return Err(Error::new(ErrorKind::Busy, "asset backings are pinned; release readers before importing"));
-        }
-        let ranges = records.iter().map(|(_, _, data)| data.range.clone()).collect::<Vec<_>>();
-        let sealed = match stage {
-            Some(stage) => workspace.seal_pack_in(stage, &ranges, cancel, metrics)?,
-            None => workspace.seal_pack(&ranges, cancel, metrics)?,
-        };
-        let packed = sealed.range()?;
-        let mut next = BTreeMap::new();
-        let mut offset = 0u64;
-        for (hash, identity, data) in &records {
-            let range = packed.slice(offset, identity.bytes)?;
-            offset = offset.checked_add(identity.bytes).ok_or_else(|| invalid("asset pack extent overflow"))?;
-            let actual = crate::asset_source::copy_and_hash(&range, &mut std::io::sink(), cancel, metrics)?;
-            if actual.hash != *hash || actual.crc32 != data.crc32 || actual.bytes != identity.bytes {
-                return Err(invalid("asset pack does not match verified identities"));
-            }
-            let mut data = data.clone();
-            data.range = range;
-            next.insert(*hash, CacheRecord { identity: Arc::downgrade(identity), data });
-        }
-        cancel.check()?;
-        *cache = next;
-        drop(cache);
-        drop(records);
-        drop(ranges);
-        // Publication is complete. Concurrent prepared generations may consume the
-        // released headroom; their own permits enforce the cap. Never return a new
-        // admission error after swapping verified cache bindings.
-        Ok(())
+        self.context.pack_if_needed(cancel, metrics, COMPACT_BEFORE_OUTPUT, None)
     }
 }
 fn facts(range: AssetRange, crc32: u32, metrics: &StreamMetrics) -> Result<VerifiedData, Error> {
