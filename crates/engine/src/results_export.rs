@@ -438,10 +438,14 @@ fn publish_numbered(
     Err(invalid("Too many files already use this name; choose a different pattern"))
 }
 /// The recipe file beside a saved image. The image is already in place, so this small write
-/// finishes even when the save was cancelled meanwhile. It never replaces a file.
+/// finishes even when the save was cancelled meanwhile. It never replaces a file; one that
+/// already holds this very recipe is as good as written.
 #[cfg(unix)]
 fn beside(destination: &crate::local_export::secure::Destination<'_>, image: &str, text: &str) -> RecipeOutcome {
     let file = store::sidecar_name(image);
+    if destination.holds(&file, text) {
+        return RecipeOutcome::Sidecar { file };
+    }
     let written = destination.publish_new(&file, &Default::default(), |out| {
         out.write_all(text.as_bytes()).map_err(|e| crate::export::io_error(e.kind()))?;
         Ok(text.len() as u64)

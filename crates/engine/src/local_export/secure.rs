@@ -214,11 +214,10 @@ impl<'a> Destination<'a> {
 
     fn beside(&self, name: &str, text: &str, replaced: bool) -> RecipeOutcome {
         let file = store::sidecar_name(name);
-        let there = self.read_small(&file, crate::recipe::MAX_BYTES);
-        if there.as_deref() == Some(text.as_bytes()) {
+        if self.holds(&file, text) {
             return RecipeOutcome::Sidecar { file };
         }
-        let replace = replaced && there.is_some_and(|bytes| store::replaceable(&bytes));
+        let replace = replaced && self.read_small(&file, crate::recipe::MAX_BYTES).is_some_and(|bytes| store::replaceable(&bytes));
         let written = self.write_named(
             &file,
             MAX_NAME_BYTES.saturating_add(crate::recipe::SIDECAR.len()),
@@ -233,6 +232,11 @@ impl<'a> Destination<'a> {
             Ok(_) => RecipeOutcome::Sidecar { file },
             Err(error) => store::not_saved(&error),
         }
+    }
+
+    /// Whether the file `name` already holds exactly this recipe, so there is nothing to write.
+    pub(crate) fn holds(&self, name: &str, text: &str) -> bool {
+        self.read_small(name, crate::recipe::MAX_BYTES).is_some_and(|bytes| bytes == text.as_bytes())
     }
 
     /// Removes `name` when it is a recipe and its image was `replaced`. Whatever else is there, a

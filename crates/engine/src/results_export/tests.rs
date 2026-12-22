@@ -233,6 +233,19 @@ fn a_recipe_file_already_there_is_left_and_reported() {
     assert_eq!((old[0], old.iter().flatten().count()), (Some(OldRecipe::Left), 1), "{old:?}");
     assert_eq!(std::fs::read(&beside).unwrap(), b"{\"nodecraft_recipe\": 1}");
 }
+/// The image was moved away and the same results are saved again: its recipe is still right.
+#[test]
+fn a_recipe_file_with_this_very_recipe_counts_as_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = ExportHost::authorize(dir.path()).unwrap();
+    let destination = host.pinned_destination(dir.path()).unwrap();
+    let (mine, other) = ("{\"nodecraft_recipe\": 1}", "{\"nodecraft_recipe\": 1, \"app\": \"2\"}");
+    let saved = RecipeOutcome::Sidecar { file: "fox.jpg.recipe.json".into() };
+    assert_eq!(beside(&destination, "fox.jpg", mine), saved);
+    assert_eq!(beside(&destination, "fox.jpg", mine), saved, "again");
+    assert!(matches!(beside(&destination, "fox.jpg", other), RecipeOutcome::NotSaved { .. }));
+    assert_eq!(std::fs::read_to_string(dir.path().join("fox.jpg.recipe.json")).unwrap(), mine);
+}
 #[test]
 fn results966_queued_cancel_drop_watch_and_exact_inactive_selector() {
     let (mut s, r) = fixture();
