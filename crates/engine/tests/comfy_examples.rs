@@ -435,3 +435,24 @@ fn live_comfyui_runs_every_example() {
     assert!(matches!(files.as_slice(), [file] if file.mime.essence() == "video/mp4"), "{files:?}");
     assert_eq!(clip.used_seed().0, 100);
 }
+
+/// More of ComfyUI's nodes with dynamic inputs than the examples need: growing inputs with
+/// numbered and with listed names, values in place of connections, outputs that follow an input's
+/// type, choices beside and inside each other, a colour, and a wired file name.
+#[test]
+fn live_comfyui_runs_the_core_nodes_with_dynamic_inputs() {
+    let Some(url) = live() else { return };
+    let run = |workflow: &str| {
+        let mut studio = studio(&url, Arc::new(ReqwestHttp::new().unwrap()), workflow);
+        assert_eq!(studio.imported["warnings"], json!([]), "{}", studio.imported);
+        let files = studio.run();
+        (studio, files)
+    };
+    let (studio, files) = run(include_str!("fixtures/comfyui/core-nodes.api.json"));
+    assert_eq!(files.len(), 2);
+    assert_eq!(sizes(&studio, &files)[0], (48, 48), "40 pixels padded by 4 on each side");
+    for (workflow, mime) in [(include_str!("fixtures/comfyui/audio.api.json"), "audio/mpeg"), (include_str!("fixtures/comfyui/video.ui.json"), "video/mp4")] {
+        let (_, files) = run(workflow);
+        assert!(matches!(files.as_slice(), [file] if file.mime.essence() == mime), "{files:?}");
+    }
+}
