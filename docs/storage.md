@@ -40,7 +40,7 @@ project into NCRJ0004 before publishing new edits; a classic envelope is never p
 
 `Session::storage_use` (`project.storage`) reports the retained media and the recovery copy against
 these limits, and `project.remove_unused_media` lets go of media only undo and redo keep, with the
-steps that need it. `run.quote` refuses a run whose media would not fit, before anything is sent
+steps that need it, unless a run is in progress. `run.quote` refuses a run whose media would not fit, before anything is sent
 ([decision](decisions/2026-12-22-project-storage-limits-and-packing.md)).
 
 The historical physical runs below used the unmerged prototype v2 headers. They establish

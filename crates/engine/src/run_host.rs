@@ -92,6 +92,8 @@ struct Inbox {
     running: usize,
     /// The media files the runs in progress may still bring into the project.
     media: u64,
+    /// A run is going or a restored job is followed.
+    going: bool,
 }
 
 /// Applies a person's decision to the usage log: tried on a copy and saved in the journal
@@ -736,6 +738,11 @@ impl RunHost {
             let inbox = lock(&inbox);
             inbox.waiting.iter().fold(inbox.media, |files, run| files.saturating_add(run.media()))
         })?;
+        let inbox = Arc::clone(&self.inbox);
+        services.register_run_host_busy(move || {
+            let inbox = lock(&inbox);
+            inbox.going || !inbox.waiting.is_empty()
+        })?;
         held::register(&self.results, services)?;
         crate::run_job_cmds::register(&self.job_board, services)
     }
@@ -1033,9 +1040,11 @@ impl RunHost {
         notices
     }
 
-    /// Shares what may still settle a charge with the decision services (#298).
+    /// Shares what may still settle a charge with the decision services (#298), and whether
+    /// anything is going with the session.
     fn publish_following(&self) {
         let busy = !self.runs.is_empty() || !self.resumes.live.is_empty();
+        lock(&self.inbox).going = busy;
         let keys = self
             .parked
             .iter()

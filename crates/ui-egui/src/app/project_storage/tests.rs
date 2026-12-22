@@ -65,6 +65,33 @@ fn a_nearly_full_project_says_so_and_removing_unused_media_makes_room() {
     assert!(h.query_by_role_and_label(Role::Button, "File").is_some());
 }
 
+/// A run's results are in the project before a card shows them, so they aren't undo's alone.
+#[test]
+fn unused_media_stays_while_a_run_is_in_progress() {
+    let running = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut services = nodecraft_engine::commands::Services::default();
+    let busy = running.clone();
+    services.register_run_host_busy(move || busy.get()).unwrap();
+    let mut app = NodeCraftApp::with_services(services).unwrap();
+    fill(&mut app, 3);
+    delete(&mut app, 3);
+    app.project_storage.open();
+    let mut h = window(app);
+    press(&mut h, "Remove unused media…");
+    h.get_by_label("Remove for good");
+    running.set(true);
+    h.run();
+    assert!(h.query_by_label("Remove for good").is_none(), "a run that starts takes the question back");
+    h.get_by_label("3 media files (24 bytes) not on any canvas. Runs in progress may still need some of it.");
+    press(&mut h, "Remove unused media…");
+    assert!(h.query_by_label("Remove for good").is_none());
+    running.set(false);
+    h.run();
+    press(&mut h, "Remove unused media…");
+    press(&mut h, "Remove for good");
+    h.get_by_label("Removed 3 media files (24 bytes).");
+}
+
 #[test]
 fn choosing_it_in_the_palette_opens_the_panel() {
     let mut h = window(NodeCraftApp::with_services(Default::default()).unwrap());
@@ -127,5 +154,16 @@ fn project_storage_visual() {
         h.render().unwrap().save(out.join(format!("project-storage-panel-{name}.png"))).unwrap();
         press(&mut h, "Remove unused media…");
         h.render().unwrap().save(out.join(format!("project-storage-confirm-{name}.png"))).unwrap();
+        let mut services = nodecraft_engine::commands::Services::default();
+        services.register_run_host_busy(|| true).unwrap();
+        let mut app = NodeCraftApp::with_services(services).unwrap();
+        fill(&mut app, 40);
+        delete(&mut app, 40);
+        app.theme = theme;
+        app.project_storage.open();
+        let mut h = Harness::builder().wgpu().with_size(egui::Vec2::new(1400.0, 850.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        crate::theme::apply(&h.ctx, theme);
+        h.run();
+        h.render().unwrap().save(out.join(format!("project-storage-running-{name}.png"))).unwrap();
     }
 }

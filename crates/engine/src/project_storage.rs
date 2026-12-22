@@ -15,6 +15,10 @@ const NEARLY_FULL_PERCENT: u64 = 80;
 /// will be isn't known before it arrives.
 const SMALLEST_RESULT: u64 = 256 * 1024;
 
+/// Why unused media can't be removed now: a run's results are in the project before their step is
+/// recorded, and what it was given may have left the canvas since.
+const RUNS_IN_PROGRESS: &str = "runs are in progress and may still need media that no card shows yet; wait for them to finish or cancel them, then try again";
+
 /// An amount against its limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Meter {
@@ -93,7 +97,8 @@ impl StorageUse {
             format!("This run makes {} and this project has {room}{waiting}.", counted(files))
         };
         if project < files {
-            return Some(format!("{} Delete media or results you don't need, then use Remove unused media in Project storage.", makes(project)));
+            let delete = if promised > 0 { "When they have finished, delete" } else { "Delete" };
+            return Some(format!("{} {delete} media or results you don't need, then use Remove unused media in Project storage.", makes(project)));
         }
         recovery.filter(|room| *room < files).map(|room| format!("{} Save the project to make room.", makes(room)))
     }
@@ -128,6 +133,7 @@ fn report(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     let result = json!({
         "media": {"files": used.files.json(), "bytes": used.bytes.json()},
         "unused": {"files": files, "bytes": bytes},
+        "runs_in_progress": c.services.run_host_busy(),
         "recovery": used.recovery.map(|recovery| json!({"files": recovery.files.json(), "bytes": recovery.bytes.json(), "edits": recovery.edits.json()})),
         "media_nearly_full": used.media_nearly_full(),
         "recovery_nearly_full": used.recovery_nearly_full(),
@@ -147,10 +153,13 @@ struct Remove {
     /// The caller knows that undo can't bring the media back.
     confirm: bool,
 }
-fn remove(_: &Context<'_>, value: &Value) -> Result<Effect, Error> {
+fn remove(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     let Remove { confirm } = params(value)?;
     if !confirm {
         return Err(Error::new(ErrorKind::InvalidInput, "removing unused media can't be undone; pass confirm: true to go ahead"));
+    }
+    if c.services.run_host_busy() {
+        return Err(Error::new(ErrorKind::Busy, RUNS_IN_PROGRESS));
     }
     Ok(Effect::RemoveUnusedMedia)
 }
@@ -176,7 +185,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: schema,
-            params_doc: "{} -> {media: {files, bytes}, unused: {files, bytes}, recovery: {files, bytes, edits} | null, media_nearly_full, recovery_nearly_full}; each of media and recovery is {used, limit}. `media` is what the project holds, with what only undo keeps (`unused`); deleting media and then project.remove_unused_media makes room there. `recovery` is what the recovery copy holds since the last save; saving makes room there. Nearly full is 80% of a limit. Read-only.",
+            params_doc: "{} -> {media: {files, bytes}, unused: {files, bytes}, runs_in_progress, recovery: {files, bytes, edits} | null, media_nearly_full, recovery_nearly_full}; each of media and recovery is {used, limit}. `media` is what the project holds, with what only undo keeps (`unused`; while `runs_in_progress`, also with results no card shows yet); deleting media and then project.remove_unused_media makes room there. `recovery` is what the recovery copy holds since the last save; saving makes room there. Nearly full is 80% of a limit. Read-only.",
             enabled: enabled_report,
             run: report,
         },
@@ -186,7 +195,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: remove_schema,
-            params_doc: "{confirm: true} -> {files, bytes, steps}: lets go of media no canvas uses, which only undo and redo still keep, with the undo and redo steps that show it and those before them (`steps`). The canvases and the project file don't change. It can't be undone.",
+            params_doc: "{confirm: true} -> {files, bytes, steps}: lets go of media no canvas uses, which only undo and redo still keep, with the undo and redo steps that show it and those before them (`steps`). The canvases and the project file don't change. It can't be undone. Refused while a run is in progress.",
             enabled: enabled_remove,
             run: remove,
         },

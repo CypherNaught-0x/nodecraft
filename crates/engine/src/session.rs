@@ -731,10 +731,15 @@ impl Session {
     pub fn storage_use(&self) -> Result<crate::project_storage::StorageUse, Error> {
         crate::project_storage::StorageUse::of(&self.assets, self.persistence.as_ref().map(crate::persistence::Persistence::recovery_use))
     }
-    /// The media the project holds that no canvas uses, which only undo and redo keep: files, and
-    /// their bytes. Walks the whole document.
+    /// The media the project holds that no canvas uses: files, and their bytes. Only undo and
+    /// redo keep it, unless [`Self::runs_in_progress`], whose results may be among it. Walks the
+    /// whole document.
     pub fn unused_media(&self) -> Result<(u64, u64), Error> {
         Ok(crate::project_storage::outside(&self.assets, &self.assets.validate_project_presence(&self.document)?))
+    }
+    /// Whether a run is waiting or going in this session's host, or a restored job is followed.
+    pub fn runs_in_progress(&self) -> bool {
+        self.services.run_host_busy()
     }
     /// `project.remove_unused_media`: lets go of the media no canvas uses, and of the undo and
     /// redo steps that keep it. Steps are taken in order, so the ones behind such a step go too;

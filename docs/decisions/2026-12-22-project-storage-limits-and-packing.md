@@ -37,7 +37,9 @@ room; that one is held, not lost.
 show each limit, and from 80% the window title and the File entry say so. `project.remove_unused_media`
 drops what only undo and redo keep, together with the steps that need it and the steps behind them:
 history is a stack, so nothing behind a missing step could be reached. It is human-only and asks
-for `confirm`, since it can't be undone.
+for `confirm`, since it can't be undone. It is refused while a run is waiting or going: the results of
+a step's first jobs are in the project, on no card, until its last job ends, and taking them would
+make the paid step fail to record.
 
 **Not changed: the 1,024-file limit.** It is part of the file format's admission rules, so raising
 it needs a format version that older builds refuse. That is a change of its own.

@@ -634,7 +634,8 @@ the same rules: while it is open the canvas gets no keys or clicks.
 its recovery copy use, each as a line over a bar. From 80% a line and its bar turn `stale`, File
 shows "83% full" beside its label and in its accessible name ("File (storage 83% full)"), and the window
 title says the same. **Remove unused media…** lets go of what only undo keeps; it asks in the panel
-itself, saying what is removed and that undo can't reach past it, and only a click answers.
+itself, saying what is removed and that undo can't reach past it, and only a click answers. While a
+run is in progress the button is disabled, since the run may still need that media.
 
 **Tag filter** opens the tag panel below the row, and closes it again. While a filter is active the
 entry shows the match count beside its label and in its accessible name ("Tag filter (3

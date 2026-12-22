@@ -79,6 +79,7 @@ impl NodeCraftApp {
         }
         let used = self.session.storage_use();
         let unused = used.as_ref().map_or((0, 0), |used| self.unused_media(used.files.used));
+        let running = self.session.runs_in_progress();
         let mut open = true;
         let mut remove = false;
         let panel = &mut self.project_storage;
@@ -87,7 +88,7 @@ impl NodeCraftApp {
             .vscroll(true)
             .open(&mut open)
             .show(ctx, |ui| match &used {
-                Ok(used) => remove = body(ui, panel, used, unused, t),
+                Ok(used) => remove = body(ui, panel, used, unused, running, t),
                 Err(error) => {
                     ui.label(egui::RichText::new(&error.message).color(t.danger));
                 }
@@ -107,8 +108,9 @@ impl NodeCraftApp {
     }
 }
 
-/// The panel's content; whether the person confirmed removing the unused media.
-fn body(ui: &mut egui::Ui, panel: &mut ProjectStoragePanel, used: &StorageUse, (files, bytes): (u64, u64), t: &Tokens) -> bool {
+/// The panel's content; whether the person confirmed removing the unused media. While `running`,
+/// some of it may belong to runs in progress, so none can be removed.
+fn body(ui: &mut egui::Ui, panel: &mut ProjectStoragePanel, used: &StorageUse, (files, bytes): (u64, u64), running: bool, t: &Tokens) -> bool {
     ui.add_space(t.control_gap);
     heading(ui, "Media in this project", t);
     meter(ui, format!("{} of {} files", used.files.used, used.files.limit), used.files, t);
@@ -122,6 +124,11 @@ fn body(ui: &mut egui::Ui, panel: &mut ProjectStoragePanel, used: &StorageUse, (
             (_, true) => "Every file is in use. Delete media or results you don't need to make room.",
         };
         ui.label(egui::RichText::new(text).color(t.text_muted));
+    } else if running {
+        panel.confirming = false;
+        let text = format!("{} ({}) not on any canvas. Runs in progress may still need some of it.", counted(files), amount(bytes));
+        ui.label(egui::RichText::new(text).color(t.text_muted));
+        ui.add_enabled(false, egui::Button::new("Remove unused media…")).on_disabled_hover_text("Wait for the runs in progress to finish, or cancel them");
     } else if panel.confirming {
         ui.label(
             egui::RichText::new(format!(
