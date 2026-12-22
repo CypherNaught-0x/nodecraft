@@ -193,7 +193,11 @@ fn text_to_image_reads_the_image_list() {
     assert_eq!(done.outputs, vec![Output::Bytes { mime: "image/png".into(), bytes: Arc::from(png()) }]);
     let requests = t.requests();
     assert_eq!(requests[0].1.url, "https://api-singapore.klingai.com/v1/images/generations");
-    assert_eq!(body(&requests[0].1), json!({"model_name": "kling-v2-1", "prompt": "A lighthouse", "n": 1, "aspect_ratio": "3:2"}));
+    assert_eq!(
+        body(&requests[0].1),
+        json!({"model_name": "kling-v2-1", "prompt": "A lighthouse", "n": 1, "aspect_ratio": "3:2",
+            "external_task_id": request::external_id("nodecraft:fixture:1")})
+    );
     assert_eq!(requests[1].1.url, format!("https://api-singapore.klingai.com/v1/images/generations/{TASK}"));
 }
 

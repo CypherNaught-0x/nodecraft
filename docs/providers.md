@@ -1013,8 +1013,10 @@ catalog models share it:
   frame sets the clip's shape, so the aspect ratio isn't sent with one.
 - **Flow.** One `POST /v1/videos/text2video`, `/v1/videos/image2video`,
   `/v1/videos/multi-image2video` or `/v1/images/generations` creates the task: the paid step,
-  never replayed. Video creates carry `external_task_id`, a BLAKE3 hash of the job's idempotency key,
-  so Kling refuses a second task for the same job. The task is polled every 5 s at the same path
+  never replayed. Every create carries `external_task_id`, a BLAKE3 hash of the job's idempotency
+  key. Kling documents it as unique within an account, but not what it does with a repeated one,
+  so it is a reference for tracing a task, not a promise that a second create is free. The task is
+  polled every 5 s at the same path
   plus its id; the result link is downloaded at once without the key (no redirects), must sniff as
   MP4 (video) or PNG, JPEG or WebP (image) and stay under 512 MiB. A failed download is retried on
   the next poll.

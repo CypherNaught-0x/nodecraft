@@ -1,8 +1,8 @@
 //! Kling (#19): text to video, a start frame (and optionally an end frame) to video, up to four
 //! reference images to video, and text to image, on Kling's task API. Images travel inline as
 //! base64 in the one create request, which is the paid step and is never replayed automatically;
-//! it carries an `external_task_id` derived from the job's idempotency key, so Kling refuses a
-//! second task for the same job. Results are links on Kling's storage, downloaded at once without
+//! it carries an `external_task_id` derived from the job's idempotency key, which Kling requires to
+//! be unique in an account. Results are links on Kling's storage, downloaded at once without
 //! the key.
 //!
 //! The key is either a Kling API key, sent as a bearer token, or an access key and secret key
