@@ -53,9 +53,13 @@ its recorded ancestors"; the rest of that record stands.
   session's own; an earlier one is recovered untitled.
 - The question gives the date of both versions and never calls an older copy last time's work. For
   work that was never saved, the second answer is "Discard these changes", since there is no last
-  save. The same goes for work whose file is gone. Once a last save has failed to open, the question
-  offers discarding as a third answer, so a file that never opens can't hold every launch. A kept
-  copy has the modification time of the journal it was made from.
+  save. The same goes for work whose file isn't there now. That may only mean a disconnected drive,
+  so the question says so instead of claiming there is no saved version, and it looks at the file
+  again every 2 seconds, on a thread of its own, and follows what it finds. "Discard these changes"
+  stands apart at the far end, so it never takes the place of an answer that has just gone away
+  under the pointer. Once a last save has failed to open, the question offers discarding as a third
+  answer, so a file that never opens can't hold every launch. A kept copy has the modification time
+  of the journal it was made from.
 
 **The question holds the session.** `Session::hold_for_recovery` refuses everything but reads, as
 `Busy`, on the one path every surface dispatches through. The window lifts it to carry out the answer

@@ -21,7 +21,8 @@ use crate::theme::Tokens;
 use nodecraft_format::{FileBaseline, FileChange, Snapshot, StorageLocation, asset_source::TransferCancel};
 use nodecraft_types::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, SystemTime};
 
 pub(super) mod origin;
 
@@ -64,6 +65,52 @@ impl SavedFile {
     }
 }
 
+/// Looks at the file of the work asked about again while the question is open: its drive may be
+/// connected or disconnected, or something may replace it. On its own thread, since a file that
+/// moved is read again and a share that doesn't answer mustn't hold the window. Ends when dropped.
+struct Watch {
+    found: Receiver<SavedFile>,
+    _stop: Sender<()>,
+    cancel: TransferCancel,
+}
+impl Watch {
+    /// Between two looks at the metadata, which is all an unchanged file costs. A test that is
+    /// about following the file starts its own, so the others don't depend on timing.
+    const EVERY: Duration = if cfg!(test) { Duration::from_secs(3600) } else { Duration::from_secs(2) };
+
+    fn start(file: PathBuf, saved: &SavedFile, worked: Option<SystemTime>, earlier: bool, every: Duration, ctx: egui::Context) -> Self {
+        let (stop, stopped) = channel();
+        let (send, found) = channel();
+        let cancel = TransferCancel::default();
+        let cancelled = cancel.clone();
+        let recorded = saved.baseline.clone();
+        // What the question says now; a missing file has no metadata.
+        let mut last = if saved.change == FileChange::Missing { FileBaseline::default() } else { saved.seen.clone() };
+        let spawned = std::thread::Builder::new().name("nodecraft-recovery-file".into()).spawn(move || {
+            while stopped.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
+                if last.still(&file) {
+                    continue;
+                }
+                let now = SavedFile::look(&file, recorded.clone(), worked, earlier, &cancelled);
+                last = now.seen.clone();
+                if cancelled.check().is_err() || send.send(now).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        });
+        if let Err(error) = spawned {
+            log::warn!("recovery: the project's file isn't watched while the question is open: {error}");
+        }
+        Self { found, _stop: stop, cancel }
+    }
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 /// The question put to the person at startup.
 pub struct RecoveryOffer {
     /// The kept copy of the journal.
@@ -80,6 +127,8 @@ pub struct RecoveryOffer {
     earlier: bool,
     /// The file at `location`; none for a project never saved.
     saved: Option<SavedFile>,
+    /// Keeps `saved` current while the question is open.
+    watch: Option<Watch>,
     /// The record of its file is another journal's (writing this one's failed), so which file the
     /// work belongs to isn't known.
     file_unknown: bool,
@@ -125,7 +174,7 @@ impl RecoveryOffer {
         };
         let origin::Origin { file: location, baseline, from, .. } = origin;
         let saved = location.as_ref().map(|location| SavedFile::look(location, baseline, worked, earlier, cancel));
-        Self { kept, location, found, unreadable, worked, earlier, saved, file_unknown, last_save_failed: false, from, offered_over: None }
+        Self { kept, location, found, unreadable, worked, earlier, saved, watch: None, file_unknown, last_save_failed: false, from, offered_over: None }
     }
 
     /// The question about an earlier copy that still replays (work recovered and never saved),
@@ -182,7 +231,16 @@ impl RecoveryOffer {
         Some((StorageLocation::Path(location.clone()), Some(baseline)))
     }
 
-    /// Whether there is a saved version to go back to.
+    /// Takes in what became of the file since the question was last drawn.
+    fn look_again(&mut self, every: Duration, ctx: &egui::Context) {
+        let (Ok(_), Some(location), Some(saved)) = (&self.found, &self.location, &mut self.saved) else { return };
+        let watch = self.watch.get_or_insert_with(|| Watch::start(location.clone(), saved, self.worked, self.earlier, every, ctx.clone()));
+        if let Some(now) = watch.found.try_iter().last() {
+            *saved = now;
+        }
+    }
+
+    /// Whether there is a saved version to go back to now.
     fn has_last_save(&self) -> bool {
         self.saved.as_ref().is_some_and(|saved| saved.change != FileChange::Missing)
     }
@@ -299,7 +357,12 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
                 );
             }
             FileChange::Missing => {
-                ui.label(egui::RichText::new(format!("{file}: no longer where it was saved")).color(t.danger));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{file}: not there now. If it's on a drive or server that is disconnected, connect it and this question updates."
+                    ))
+                    .color(t.danger),
+                );
             }
         },
         _ if offer.file_unknown => {
@@ -316,7 +379,7 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
             "Recover opens the unsaved work as an untitled project, so saving it can't replace {file}. Start from last save opens {file} and discards the unsaved work."
         ),
         (Some(file), Some(FileChange::Missing)) => format!(
-            "Recover opens the unsaved work as {file}, unsaved, and saving it writes the file again. Discard these changes deletes them for good: there is no saved version to go back to."
+            "Recover opens the unsaved work as {file}, unsaved, and saving it writes the file again. Discard these changes deletes them for good and opens nothing."
         ),
         (Some(file), _) => {
             format!("Recover opens the unsaved work as {file}, unsaved. Start from last save opens {file} as last saved and discards the unsaved work.")
@@ -340,8 +403,14 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
         if last_save && ui.button("Start from last save").clicked() {
             choice = Some(Choice::StartFromLastSave);
         }
-        if discard && ui.button("Discard these changes").clicked() {
-            choice = Some(Choice::Discard);
+        // At the far end: the answers change when the file comes or goes, and deleting the work must
+        // never appear under a pointer that was about to press another one.
+        if discard {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Discard these changes").clicked() {
+                    choice = Some(Choice::Discard);
+                }
+            });
         }
     });
     choice
@@ -391,9 +460,9 @@ impl NodeCraftApp {
     /// The startup question, while one is pending. It's modal: the canvas waits for the answer,
     /// and no key or drop reaches it meanwhile.
     pub(super) fn recovery_dialog(&mut self, ctx: &egui::Context, t: &Tokens) {
-        let Some(offer) = &self.recovery else {
+        if self.recovery.is_none() {
             return;
-        };
+        }
         // Whatever the host did to the session since, the question still holds it.
         self.session.hold_for_recovery(true);
         // A background open (at startup, say) owns the window until it settles; its progress
@@ -401,6 +470,9 @@ impl NodeCraftApp {
         if self.session.file_status().operation.is_some() {
             return;
         }
+        let Some(offer) = &mut self.recovery else { return };
+        offer.look_again(Watch::EVERY, ctx);
+        let offer = &*offer;
         let id = egui::Id::new("nodecraft.recovery");
         // Enter recovers, which loses nothing; nothing here is Escape's to cancel, and it doesn't
         // reach the canvas either.
@@ -457,9 +529,11 @@ impl NodeCraftApp {
     }
 
     fn decide_recovery(&mut self, choice: Choice) {
-        let Some(offer) = self.recovery.take() else {
+        let Some(mut offer) = self.recovery.take() else {
             return;
         };
+        // Asked again, it is watched again.
+        offer.watch = None;
         // The answer itself may change the document now.
         self.hold_while_asking();
         let name = offer.kept_name();

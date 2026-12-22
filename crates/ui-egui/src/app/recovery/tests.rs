@@ -596,7 +596,7 @@ fn work_whose_file_is_gone_can_be_discarded() {
     crash(&dir, true);
     std::fs::remove_file(dir.project()).unwrap();
     let mut h = launch(&dir, None);
-    assert!(h.query_by_label("a.ncraft: no longer where it was saved").is_some());
+    assert!(h.query_by_label_contains("a.ncraft: not there now.").is_some());
     assert!(h.query_by_label_contains("saving it writes the file again").is_some());
     assert!(h.query_by_label("Start from last save").is_none(), "it could only fail");
     let before = h.state().session.document().clone();
@@ -616,6 +616,79 @@ fn work_whose_file_is_gone_can_be_discarded() {
     settle(&mut h);
     h.state_mut().session.dispatch("file.save", &json!({})).unwrap();
     assert!(dir.project().exists());
+}
+
+/// Steps frames until the question says `text`: its file is looked at on another thread.
+fn until_said(h: &mut Harness<'static, NodeCraftApp>, text: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.query_by_label_contains(text).is_none() {
+        assert!(std::time::Instant::now() < deadline, "the question never said {text:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    h.run();
+}
+
+/// Follows the file closely from here on.
+fn watch_closely(h: &mut Harness<'static, NodeCraftApp>) {
+    let ctx = h.ctx.clone();
+    let offer = h.state_mut().recovery.as_mut().unwrap();
+    offer.watch = None;
+    offer.look_again(std::time::Duration::from_millis(20), &ctx);
+}
+
+/// The file goes away while "Start from last save" is held down: the answer that deletes the work
+/// doesn't take its place under the pointer.
+#[test]
+fn an_answer_that_goes_away_under_the_pointer_never_becomes_discarding() {
+    let dir = Scratch::new("swapped-answer");
+    crash(&dir, true);
+    let mut h = launch(&dir, None);
+    let start = h.get_by_label("Start from last save").rect();
+    let button = |pressed| egui::Event::PointerButton { pos: start.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.event(egui::Event::PointerMoved(start.center()));
+    h.event(button(true));
+    h.step();
+    std::fs::remove_file(dir.project()).unwrap();
+    watch_closely(&mut h);
+    until_said(&mut h, "a.ncraft: not there now");
+    let discard = h.get_by_label("Discard these changes").rect();
+    assert!(discard.left() > start.right(), "{discard:?} and {start:?}");
+    h.event(button(false));
+    h.run();
+    assert!(asked(&h), "nothing was answered");
+    assert_eq!(dir.kept_files(), 1);
+}
+
+/// A file on a disconnected drive isn't there, which doesn't mean there is no saved version; the
+/// question follows it while it is open.
+#[test]
+fn a_file_whose_drive_is_disconnected_is_found_again_while_the_question_is_open() {
+    let dir = Scratch::new("drive");
+    crash(&dir, true);
+    let away = dir.0.join("away.ncraft");
+    std::fs::rename(dir.project(), &away).unwrap();
+    let mut h = launch(&dir, None);
+    assert!(h.query_by_label_contains("a drive or server that is disconnected").is_some());
+    assert!(h.query_by_label_contains("no saved version").is_none(), "there may well be one");
+    assert!(h.query_by_label("Start from last save").is_none());
+    watch_closely(&mut h);
+    std::fs::rename(&away, dir.project()).unwrap();
+    until_said(&mut h, "a.ncraft: last saved");
+    assert!(h.query_by_label_contains("isn't the version").is_none(), "it is the same file, by its content");
+    assert!(h.query_by_label("Discard these changes").is_none());
+    h.get_by_label("Start from last save");
+    // Disconnected again, and back with someone else's version.
+    std::fs::rename(dir.project(), &away).unwrap();
+    until_said(&mut h, "a.ncraft: not there now");
+    let newer = someone_elses_version();
+    std::fs::write(dir.project(), &newer).unwrap();
+    until_said(&mut h, "it isn't the version this work was made from");
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    assert!(has_added(&h));
+    assert_eq!(status(&h).location, None, "untitled");
+    assert_eq!(std::fs::read(dir.project()).unwrap(), newer);
 }
 
 /// A last save that is there but doesn't open must not leave Recover as the only way on.
