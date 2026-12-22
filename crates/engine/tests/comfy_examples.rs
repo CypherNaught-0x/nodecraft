@@ -108,7 +108,8 @@ struct Fake {
 }
 impl Http for Fake {
     fn send(&self, r: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
-        let path = r.url.split("8188").nth(1).unwrap_or_default().to_owned();
+        // The first one only: a random prompt id can hold these digits too.
+        let path = r.url.split_once("8188").unwrap_or_default().1.to_owned();
         if self.oversized.is_some_and(|name| path.starts_with("/view?") && path.contains(name)) {
             return Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::TooLarge, "over the limit")) });
         }
@@ -454,6 +455,17 @@ fn a_counting_seed_never_sends_a_number_twice() {
     assert_eq!(server.prompts.lock().unwrap()[1]["prompt"]["2"]["inputs"]["seed"], json!(5));
 }
 
+/// About one prompt id in 4000 holds the server's port number; its history is found all the same.
+#[test]
+fn the_fake_server_knows_a_prompt_whose_id_holds_its_port() {
+    let (_, server) = fake(1, NOISE);
+    let id = "e1818818-8188-4188-8188-c81880188188";
+    server.prompts.lock().unwrap().push(json!({"prompt_id": id, "prompt": {"4": {"class_type": "SaveImage"}}}));
+    let reply = futures::executor::block_on(server.send(HttpRequest::get(format!("http://127.0.0.1:8188/history/{id}")))).unwrap();
+    let history: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(history[id]["status"]["completed"], true, "{history}");
+}
+
 /// A batch item whose result couldn't be read is asked for again under its old key, and the server
 /// answers with the picture it already made: the seed recorded with it is the one that made it.
 #[test]
@@ -492,7 +504,7 @@ fn a_batch_item_recovered_from_the_server_keeps_its_seed() {
         studio.start(CARD);
         let notices = studio.settle();
         assert!(notices.iter().any(|n| matches!(n, RunNotice::Failed { .. })), "{mode}: {notices:?}");
-        assert!(studio.card().history.last().unwrap().is_partial(), "{mode}");
+        assert!(studio.card().history.last().is_some_and(|kept| kept.is_partial()), "{mode}: {notices:?}");
         server.unreadable.store(false, Ordering::SeqCst);
         studio.start(CARD);
         studio.finish();

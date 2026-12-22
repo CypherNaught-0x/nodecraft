@@ -102,6 +102,8 @@ enum Mode {
     Answer,
     /// Runs it, bills it and loses the reply: the submit fails as a dropped connection.
     LoseReply,
+    /// Runs it and answers with blocked content, with nothing to prove it wasn't billed.
+    Withhold,
     /// Queues it; the first poll fails with a reply that can't be read, later ones find it done.
     SpoilFirstPoll,
     /// Queues it; every poll fails with a reply that can't be read.
@@ -191,6 +193,10 @@ impl Provider for Keeper {
                 Mode::LoseReply => {
                     self.hold(&key, &prompt, false);
                     Err(ProviderError::new(ErrorKind::Network, "the connection dropped"))
+                }
+                Mode::Withhold => {
+                    self.hold(&key, &prompt, false);
+                    Err(ProviderError::new(ErrorKind::BlockedContent, "the result was withheld"))
                 }
                 Mode::SpoilFirstPoll | Mode::SpoilAlways | Mode::Hang => {
                     self.hold(&key, &prompt, false);
@@ -381,10 +387,11 @@ fn an_output_that_failed_here_is_followed_again_rather_than_bought_again() {
 /// result must be the one it was made with, whether the job is sent again or only polled again.
 #[test]
 fn a_job_sent_again_under_its_old_key_keeps_its_seed() {
-    for mode in [Mode::LoseReply, Mode::SpoilFirstPoll] {
+    for mode in [Mode::LoseReply, Mode::Withhold, Mode::SpoilFirstPoll] {
         let mut f = fixture_of(seeded_catalog());
         f.keeper.set("an owl", mode);
         run(&mut f);
+        assert_eq!(f.host.jobs().iter().filter(|job| job.may_have_been_charged()).count(), 1, "{mode:?}: the owl's job may be billed");
         let (_, keys) = missing_owl(&f);
         let at = f.keeper.sent().iter().position(|key| *key == keys[0]).unwrap();
         let first = f.keeper.seeds.lock().unwrap()[at].expect("a seed is drawn");

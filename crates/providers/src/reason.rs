@@ -2,8 +2,8 @@
 //!
 //! A provider's words tell a person what to change, but they are untrusted: they may repeat the
 //! key, a signed link or the request. Every adapter passes them through [`said`].
-use crate::ProviderError;
 use crate::http::Lost;
+use crate::{ErrorKind, ProviderError};
 use serde_json::Value;
 
 /// Shown in place of a message that may hold a credential.
@@ -182,7 +182,13 @@ fn is_host(host: &str, path: &str) -> bool {
 /// transport said so in its own words, which name only the host, then `billed`. Any other text
 /// could quote a link or a key, so it is left out.
 pub(crate) fn lost(error: ProviderError, service: &str, billed: &str) -> ProviderError {
-    let what = if Lost::said(&error.message) { error.message } else { format!("{service} transport failed") };
+    let what = if Lost::said(&error.message) {
+        error.message
+    } else if error.kind == ErrorKind::TooLarge {
+        format!("the reply from {service} is larger than NodeCraft reads")
+    } else {
+        format!("{service} transport failed")
+    };
     let message = if billed.is_empty() { what } else { format!("{what}; {billed}") };
     ProviderError { kind: error.kind, message, retry_after_ms: error.retry_after_ms.filter(|ms| *ms <= 3_600_000) }
 }
@@ -267,7 +273,6 @@ pub(crate) fn detail(reply: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ErrorKind;
     use serde_json::json;
 
     #[test]
@@ -428,6 +433,9 @@ mod tests {
         for hidden in ["key-1234", "can't reach https://a.test/x?token=b", "can't reach a.test/x", "can't reach ", "HTTP client: key-1234"] {
             assert_eq!(lost(hidden, "it may have been billed"), "Example transport failed; it may have been billed", "{hidden:?}");
         }
+        // The connection was fine; the reply was too much to read.
+        let large = super::lost(ProviderError::new(ErrorKind::TooLarge, "key-1234"), "Example", "it may have been billed");
+        assert_eq!(large.to_string(), "too large: the reply from Example is larger than NodeCraft reads; it may have been billed");
     }
 
     #[test]

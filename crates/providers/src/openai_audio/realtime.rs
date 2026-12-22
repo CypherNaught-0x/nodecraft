@@ -313,7 +313,7 @@ impl Recording {
         self.file.truncate(WAV_HEADER_BYTES.checked_add(sound)?);
         self.file.get_mut(..WAV_HEADER_BYTES)?.copy_from_slice(&wav_header(sound)?);
         let outputs = vec![Output::Bytes { mime: "audio/wav".into(), bytes: Arc::from(self.file) }];
-        Some(Completed { outputs, usage: Usage { cost, ..Usage::default() }, cut_short })
+        Some(Completed { outputs, usage: Usage { cost, ..Usage::default() }, notice: None, cut_short })
     }
 
     /// What was paid for before `error` ended it, marked as cut short; the error itself when no

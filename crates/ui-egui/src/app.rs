@@ -354,6 +354,7 @@ mod copy_result;
 mod deck_editor;
 mod deck_presenter;
 mod deck_thumbnails;
+mod diagnostics;
 mod drop;
 mod element_library_view;
 mod elements;
@@ -371,6 +372,8 @@ mod image_tools;
 mod input_ports;
 #[cfg(not(target_arch = "wasm32"))]
 mod keep_aside;
+#[cfg(not(target_arch = "wasm32"))]
+mod keep_copy;
 #[cfg(test)]
 mod key_account_tests;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -619,6 +622,8 @@ pub struct NodeCraftApp {
     app_mode: Option<app_mode::AppMode>,
     /// A result's save dialog (#557), while open.
     exports: export::Exports,
+    #[cfg(not(target_arch = "wasm32"))]
+    keep_copy: keep_copy::KeepCopy,
     /// Includes the closing pass, so release/shortcut events cannot leak to canvas owners.
     model_frame_owned: bool,
     /// egui drops focus on a bare Escape before the frame runs, so remember last frame's.
@@ -651,6 +656,10 @@ pub struct NodeCraftApp {
     project_storage: project_storage::ProjectStoragePanel,
     /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
     pub automation: automation::AutomationPanel,
+    diagnostics: diagnostics::DiagnosticsPanel,
+    /// The log this process writes (rec-6), once the host handed it over.
+    #[cfg(not(target_arch = "wasm32"))]
+    log: Option<nodecraft_engine::diagnostics::Diagnostics>,
     budget_caps: nodecraft_engine::settings::BudgetSettings,
     browser_providers: Option<browser_providers::BrowserProviders>,
     /// Answers from the keychain thread (the app's `keys.store` service).
@@ -931,6 +940,10 @@ impl NodeCraftApp {
         }
         app.updates = updates;
         app.sharing = sharing;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(sharing), Some(dir)) = (app.sharing.as_mut(), store.dir()) {
+            sharing.keep_rooms_in(dir.join("shared-rooms"));
+        }
         app.check_updates_at_startup(&settings.updates);
         app.apply_settings(ctx, &NodeCraftSettings::default());
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -965,6 +978,10 @@ impl NodeCraftApp {
     pub fn set_media_tools(&mut self, tools: Option<(&std::path::Path, &std::path::Path)>) {
         self.videos.configure(tools);
         self.audios.configure(tools);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(log) = &self.log {
+            log.set_ffmpeg(tools.map(|(ffmpeg, _)| ffmpeg));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(runs) = self.runs.as_mut() {
             runs.set_video_tools(tools);
@@ -1349,6 +1366,8 @@ impl NodeCraftApp {
             timeline_editor: None,
             app_mode: None,
             exports: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            keep_copy: Default::default(),
             model_frame_owned: false,
             text_focused: false,
             last_text_focus: None,
@@ -1367,6 +1386,9 @@ impl NodeCraftApp {
             budgets: crate::budgets::BudgetsPanel::default(),
             project_storage: Default::default(),
             automation: automation::AutomationPanel::default(),
+            diagnostics: diagnostics::DiagnosticsPanel::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            log: None,
             budget_caps: nodecraft_engine::settings::BudgetSettings::default(),
             browser_providers: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1496,6 +1518,8 @@ impl NodeCraftApp {
             // is painted last by show(), above any document editor or canvas gesture.
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let file_owns_input = self.keep_copy_question(ui.ctx()) || file_owns_input;
         let file_owns_input = self.results_overlay(ui.ctx()) || self.card_export_overlay(ui.ctx()) || self.export_overlay(ui.ctx()) || file_owns_input;
         self.videos.poll(ui.ctx());
         self.audios.poll(ui.ctx());
@@ -3004,6 +3028,7 @@ impl NodeCraftApp {
         self.budgets_panel(ui.ctx(), t);
         self.project_storage_panel(ui.ctx(), t);
         self.automation_panel(ui.ctx(), t);
+        self.diagnostics_panel(ui.ctx(), t);
         self.queue_panel(ui.ctx(), t);
         self.batch_review_window(ui.ctx(), t);
         self.share_panel(ui.ctx(), t);
@@ -3822,6 +3847,8 @@ impl NodeCraftApp {
     /// lifecycle tests independent from captures owned by other concurrent app fixtures.
     fn finish_native_exit_with(&mut self, drain: impl FnOnce(std::time::Duration) -> nodecraft_engine::action_exec::CaptureShutdown) {
         self.close_storage();
+        // After a save still writing at quit, which the shared room is then kept with.
+        self.close_sharing();
         // A read-only store (newer schema, unwritable folder) was reported at startup.
         if let Some(store) = &mut self.store
             && !store.is_read_only()
@@ -3893,6 +3920,8 @@ impl eframe::App for NodeCraftApp {
         self.tick_sharing(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.export_close_request(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.keep_copy_close_request(ctx);
         // Last, so the native quit respects the export's CancelClose decision.
         #[cfg(not(target_arch = "wasm32"))]
         let paid_results_waiting = self.paid_result_close_request(ctx);
@@ -3919,6 +3948,8 @@ impl eframe::App for NodeCraftApp {
             };
             updates.relaunch(project.as_deref());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.close_log();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

@@ -518,7 +518,7 @@ fn a_restored_room_holds_what_was_stored_and_nothing_that_does_not_check_out() {
     // An owner bad link and a tampered asset are dropped; the rest comes back.
     let owner = Grant { role: Role::Owner, name: "Mallory".into(), expires: None };
     let tampered = ([3; 32], b"not what it says".to_vec());
-    let mut restored = Room::restore(&document, links.into_iter().chain([([4; 32], owner)]), assets.into_iter().chain([tampered])).unwrap();
+    let mut restored = Room::restore(&[document], links.into_iter().chain([([4; 32], owner)]), assets.into_iter().chain([tampered])).unwrap();
     assert!(restored.is_empty(), "nobody is in a restored room");
     assert_eq!(restored.links().map(|(hash, _)| *hash).collect::<Vec<_>>(), vec![[9; 32]]);
     assert_eq!(restored.assets().map(|(hash, _)| *hash).collect::<Vec<_>>(), vec![hash]);
@@ -536,8 +536,79 @@ fn a_restored_room_holds_what_was_stored_and_nothing_that_does_not_check_out() {
     assert_eq!(out, vec![Out::Send(3, Frame::AssetPut { hash, bytes })]);
 
     // A document that isn't an update refuses the room; an empty one is a new room.
-    assert!(Room::restore(b"not an update", [], []).is_err());
-    assert!(Room::restore(&[], [], []).is_ok_and(|room| room.links().next().is_none()));
+    assert!(Room::restore(&[b"not an update"], [], []).is_err());
+    assert!(Room::restore(&[Vec::new()], [], []).is_ok_and(|room| room.links().next().is_none()));
+}
+
+/// What a room's log gives between two looks is all that changed in it, whoever changed it: with
+/// the document as it was, it makes the document as it is.
+#[test]
+fn the_updates_since_the_last_look_make_up_the_rest_of_the_document() {
+    let mut room = Room::new();
+    room.keep_log();
+    room.join(1);
+    let (mut sharer, update) = Mirror::share(&project()).unwrap();
+    room.handle(1, Frame::Step2(update.clone()));
+    let first = room.take_log().unwrap();
+    let [update_frame] = &first[..] else { panic!("{first:?}") };
+    assert_eq!(**update_frame, Frame::Update(update));
+    assert_eq!(room.take_log(), Some(Vec::new()), "nothing changed since");
+
+    let canvas = CanvasId::from_bytes([2; 16]);
+    let mut edited = project();
+    let node = nodecraft_graph::Node::new(nodecraft_types::NodeId::from_bytes([5; 16]), "text");
+    Change::AddNode { canvas, node }.apply(&mut edited).unwrap();
+    let update = sharer.publish(&edited).unwrap().unwrap();
+    let held = room.held();
+    let out = room.handle(1, Frame::Update(update));
+    assert!(out.is_empty(), "nobody else is there");
+    assert!(room.held() > held);
+    room.handle(1, Frame::LinkPut { hash: [9; 32], grant: grant(Role::Comment, "Ana") });
+    room.join_link(2, [9; 32], 0);
+    let comment = thread("Ana");
+    let out = room.handle(2, Frame::CommentPut { seq: 1, canvas, id: comment.id, base: None, comment: Some(Box::new(comment)) });
+    assert!(out.iter().any(|o| matches!(o, Out::Send(2, Frame::CommentDone { refused: None, .. }))), "{out:?}");
+    // What a peer that has it all sends on coming back is nothing to note.
+    room.handle(1, Frame::Step2(vec![0, 0]));
+    let second = room.take_log().unwrap();
+    assert_eq!(second.len(), 2, "the edit and the comment");
+    let updates: Vec<Vec<u8>> = first
+        .iter()
+        .chain(&second)
+        .map(|frame| match &**frame {
+            Frame::Update(update) => update.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let shown = |room: &Room| {
+        let mut mirror = Mirror::join();
+        mirror.receive(&room.document().unwrap()).unwrap();
+        mirror.materialize().unwrap().unwrap().project
+    };
+    let restored = Room::restore(&updates, [], []).unwrap();
+    assert_eq!(shown(&restored), shown(&room));
+    assert!(shown(&restored).canvases()[&canvas].comments().len() == 1);
+}
+
+/// A log grown past what the room may hold is let go, and says so once; without one asked for
+/// there is none.
+#[test]
+fn a_log_with_gaps_is_never_passed_off_as_whole() {
+    let mut room = Room::new();
+    room.join(1);
+    let (_, update) = Mirror::share(&project()).unwrap();
+    room.handle(1, Frame::Update(update.clone()));
+    assert_eq!(room.take_log(), None, "it was never kept");
+    room.keep_log();
+    room.limit = update.len() * 3 / 2;
+    for _ in 0..4 {
+        // The same again adds nothing to the document, but is another update to note.
+        room.merged = 0;
+        room.handle(1, Frame::Update(update.clone()));
+    }
+    assert!(room.held() < update.len() * 3, "what the log can't use isn't held");
+    assert_eq!(room.take_log(), None);
+    assert_eq!(room.take_log(), Some(Vec::new()), "from here on it is whole again");
 }
 
 /// A room answers an ask for what it keeps with one shared copy, however often the ask names it.

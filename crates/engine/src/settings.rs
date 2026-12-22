@@ -215,8 +215,8 @@ pub struct ComfyServer {
     pub url: String,
     /// Local ComfyUI or the fixed, account-authenticated Comfy Cloud API.
     pub backend: ComfyBackend,
-    /// How many jobs one run sends it at once; unset, the scheduler's usual 4. Read through
-    /// [`Self::max_jobs`].
+    /// How many jobs it takes at once, over every run; unset, the scheduler's usual 4 for each
+    /// run. Read through [`Self::max_jobs`].
     #[serde(deserialize_with = "lenient_jobs")]
     pub max_jobs: Option<u32>,
     /// Send this server's token although its address is plain HTTP on a host that isn't local,
@@ -249,7 +249,7 @@ fn lenient_jobs<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opt
 pub const MAX_COMFY_SERVERS: usize = 32;
 /// The longest server name, in characters.
 pub const MAX_SERVER_NAME: usize = 64;
-/// The most jobs one run sends a server at once: the scheduler runs at most 16 jobs at once in all.
+/// The most jobs at once a server can be set to: a run has at most 16 going in all.
 pub const MAX_SERVER_JOBS: u32 = 16;
 
 impl ComfyServer {
@@ -355,7 +355,7 @@ impl ProviderSettings {
 #[serde(default)]
 pub struct ShareSettings {
     /// The relay `share.start` shares through when it isn't given one, such as
-    /// `ws://relay.example:7070`; `nodecraft-cli relay` runs one.
+    /// `wss://relay.example`; `nodecraft-cli relay` runs one.
     pub relay: Option<String>,
 }
 

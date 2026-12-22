@@ -41,7 +41,7 @@ fn interface_size_commands_are_host_effects_not_reads() {
     let (mut app, ctx, _) = three_cards();
     let mut live = LiveCommands { app: &mut app, ctx: &ctx, roots: None };
     for (id, params) in [("view.ui_scale.increase", json!({})), ("view.ui_scale.decrease", json!({})), ("view.ui_scale.set", json!({"percent": 150}))] {
-        assert_eq!(live.impact(id, &params).unwrap(), nodecraft_engine::impact::Impact::Host, "{id}");
+        assert!(matches!(live.impact(id, &params).unwrap(), nodecraft_engine::impact::Impact::Host(_)), "{id}");
     }
     assert_eq!(app.interface_size().percent(), 100, "judging the impact changes nothing");
 }
@@ -58,7 +58,7 @@ fn an_agent_formats_named_cards_it_never_selected_in_one_undo_step() {
     {
         let mut live = LiveCommands { app: &mut app, ctx: &ctx, roots: None };
         live.enabled("canvas.auto_format", &params).unwrap();
-        assert_eq!(live.impact("canvas.auto_format", &params).unwrap(), nodecraft_engine::impact::Impact::Edit);
+        assert!(matches!(live.impact("canvas.auto_format", &params).unwrap(), nodecraft_engine::impact::Impact::Edit(_)));
     }
     assert_eq!(positions(&app), before, "judging a format moves nothing");
     let mut connection = connection();

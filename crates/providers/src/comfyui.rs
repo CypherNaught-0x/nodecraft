@@ -837,13 +837,13 @@ mod tests {
             *script.lock().unwrap() = answers.iter().map(|a| (*a).to_owned()).collect();
         }
         fn paths(&self) -> Vec<String> {
-            self.seen.lock().unwrap().iter().map(|r| r.url.split("8188").nth(1).unwrap_or_default().to_owned()).collect()
+            self.seen.lock().unwrap().iter().map(|r| r.url.split_once("8188").unwrap_or_default().1.to_owned()).collect()
         }
     }
 
     impl Http for FakeServer {
         fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
-            let path = request.url.split("8188").nth(1).unwrap_or_default().to_owned();
+            let path = request.url.split_once("8188").unwrap_or_default().1.to_owned();
             let body: Vec<u8> = match path.split('?').next().unwrap_or_default() {
                 "/object_info" => {
                     let earlier = self.object_info_calls.fetch_add(1, Ordering::SeqCst);
@@ -1446,7 +1446,7 @@ mod tests {
 
     impl Http for SavesPngAndExr {
         fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
-            let path = request.url.split("8188").nth(1).unwrap_or_default().to_owned();
+            let path = request.url.split_once("8188").unwrap_or_default().1.to_owned();
             let body: Vec<u8> = match path.split('?').next().unwrap_or_default() {
                 "/queue" => EMPTY_QUEUE.as_bytes().to_vec(),
                 "/view" if request.url.contains("filename=out.exr") => EXR_BYTES.to_vec(),
@@ -1477,7 +1477,7 @@ mod tests {
 
     impl Http for Capped {
         fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
-            let path = request.url.split("8188").nth(1).unwrap_or_default().to_owned();
+            let path = request.url.split_once("8188").unwrap_or_default().1.to_owned();
             let body: Vec<u8> = match path.split('?').next().unwrap_or_default() {
                 "/queue" => EMPTY_QUEUE.as_bytes().to_vec(),
                 "/view" => self.0.iter().find(|(name, _)| path.contains(&format!("filename={name}"))).unwrap().1.clone(),
@@ -1512,11 +1512,13 @@ mod tests {
         // Two files that each fit but not together: the first is kept, nothing says "0 bytes".
         let Ok(JobProgress::Done(done)) = poll(vec![("a.png", big(80)), ("b.png", big(80))], 100) else { panic!("not done") };
         assert_eq!(done.outputs.len(), 1);
-        assert!(done.notice.unwrap().contains("1 file was too large to fetch: b.png"));
+        assert!(
+            done.notice.unwrap().contains("1 file was left in the ComfyUI server's output folder. Too large to fetch (one run keeps at most 100 bytes): b.png")
+        );
 
         let error = poll(vec![("a.png", big(200))], 1000).unwrap_err();
         assert_eq!(error.kind, ErrorKind::TooLarge);
-        assert!(!error.is_transient() && error.message.contains("a.png") && error.message.contains("still in the ComfyUI server's output folder"), "{error}");
+        assert!(!error.is_transient() && error.message.contains("a.png") && error.message.contains("left in the ComfyUI server's output folder"), "{error}");
         let Ok(JobProgress::Done(done)) = poll(vec![("a.png", PNG_BYTES.to_vec())], 1000) else { panic!("not done") };
         assert_eq!(done.notice, None);
     }
@@ -1534,7 +1536,7 @@ mod tests {
         assert_eq!(views, MAX_OUTPUT_FILES, "the rest aren't asked for");
         assert_eq!(
             done.notice.unwrap(),
-            "2 files were too many to fetch: f512.png, f513.png. One run fetches at most 512 files. They are still in the ComfyUI server's output folder"
+            "2 files were left in the ComfyUI server's output folder. Too many to fetch (one run takes at most 512 files): f512.png, f513.png"
         );
         assert_eq!(block_on(p.download(&many[..MAX_OUTPUT_FILES])).unwrap().notice, None);
     }

@@ -58,7 +58,7 @@ cpal = "=0.18.2"
 # Installing updates (#540): the zipped macOS app bundle (ditto deflates it) and the release keys.
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 ed25519-dalek = { workspace = true }
-# The connection to a live-sharing relay (#698), on its own thread.
+# The connection to a live-sharing relay (#698), on its own thread. Its TLS (#1067) is below.
 tungstenite = { workspace = true }
 # How much room the temporary folder has for assets coming in to a live-sharing session (#842): std
 # has no safe call for it, so this small crate wraps statvfs/GetDiskFreeSpaceEx. Pinned exactly.
@@ -66,6 +66,15 @@ fs4 = { version = "=1.1.0", default-features = false, features = ["sync"] }
 # When a project file and a recovery copy were last written, in local time: std has no calendar
 # and no time zone. MIT; Windows has no zone table of its own, so only there one is built in.
 jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+
+# A relay over `wss://` (#1067), with the TLS the providers' HTTPS links already: the operating
+# system's on Windows and macOS, rustls with aws-lc and the system's certificates elsewhere.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+native-tls = "0.2.18"
+[target.'cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))'.dependencies]
+rustls = { version = "0.23.46", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Browser drops (#319): a dropped file's size before reading it, and the read on the browser's queue.
 # Provider keys in the origin's `localStorage` (#118). Project files (#118): the file pickers,
@@ -129,6 +138,11 @@ web-sys = { version = "0.3.106", features = [
 # Only for the O_NONBLOCK open flag, so a dropped FIFO can't block the drop worker (#335).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.190"
+
+# The tests reach a relay over rustls on macOS too, though the app ships with it only on Linux. ring
+# needs nothing more to build there.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
 
 [dev-dependencies]
 epaint_default_fonts = { workspace = true }
