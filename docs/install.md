@@ -121,9 +121,11 @@ copy of the folder before you go back.
 ### Sharing again, and keeping a copy
 
 After you stop sharing or restart the desktop app, **Share › Resume sharing** goes back into the same
-room, with the same links. It continues from the project as last saved. This needs a relay that
-still has the room, or takes the project from you again. **New room** gives the project a new link;
-the old one no longer leads to you.
+room, with the same links. It continues from the project as last saved, so it is offered for that
+file only: not for work recovered after a crash, nor for an older or another copy, which could undo
+what others did. Open the file you last saved to go back. This needs a relay that still has the
+room, or takes the project from you again. **New room** gives the project a new link; the old one no
+longer leads to you.
 
 A window that joined someone else's project holds it in memory. When the sharing ends or the window
 closes, NodeCraft asks whether to keep a copy, if the link lets you edit. **File › Save a copy…**

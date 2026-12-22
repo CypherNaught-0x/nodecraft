@@ -51,9 +51,10 @@ enum Ask {
         hash: Blake3,
         result: Result<SealedAsset, Error>,
     },
-    /// The project was saved: what it and the room agree on is kept for the next time.
+    /// The project was saved, as this file: what it and the room agree on is kept for the next
+    /// time.
     #[cfg(not(target_arch = "wasm32"))]
-    Keep,
+    Keep(Blake3),
     /// The room's share links as they are now ([`Links::kept`]), to be kept likewise.
     #[cfg(not(target_arch = "wasm32"))]
     Links(serde_json::Value),
@@ -92,7 +93,8 @@ pub(super) struct Status {
 pub(super) enum Keep {
     /// The room, with its share links.
     Room(serde_json::Value),
-    Agreed(Agreed),
+    /// What was agreed, and the file that goes on from it.
+    Agreed(Agreed, Blake3),
 }
 
 /// Keeps it: called on the thread, as the disk and the keychain may take a while.
@@ -226,9 +228,9 @@ impl Worker {
         }
     }
 
-    /// Keeps what the session, just saved, and the room agree on for the next time.
-    pub(super) fn keep(&self) -> Result<(), String> {
-        self.ask(Ask::Keep)
+    /// Keeps what the session, just saved as `file`, and the room agree on for the next time.
+    pub(super) fn keep(&self, file: Blake3) -> Result<(), String> {
+        self.ask(Ask::Keep(file))
     }
 
     /// Keeps the room for the next time, with `links`.
@@ -529,11 +531,11 @@ impl Thread {
             #[cfg(not(target_arch = "wasm32"))]
             Ask::Stop(_) => {}
             #[cfg(not(target_arch = "wasm32"))]
-            Ask::Keep => {
+            Ask::Keep(file) => {
                 if let Some(keeper) = &mut self.keeper
                     && let Some(agreed) = collab.agreed()?
                 {
-                    keeper(Keep::Agreed(agreed));
+                    keeper(Keep::Agreed(agreed, file));
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]

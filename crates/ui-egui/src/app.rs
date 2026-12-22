@@ -3766,6 +3766,8 @@ impl NodeCraftApp {
     /// lifecycle tests independent from captures owned by other concurrent app fixtures.
     fn finish_native_exit_with(&mut self, drain: impl FnOnce(std::time::Duration) -> nodecraft_engine::action_exec::CaptureShutdown) {
         self.close_storage();
+        // After a save still writing at quit, which the shared room is then kept with.
+        self.close_sharing();
         // A read-only store (newer schema, unwritable folder) was reported at startup.
         if let Some(store) = &mut self.store
             && !store.is_read_only()
@@ -3854,8 +3856,6 @@ impl eframe::App for NodeCraftApp {
     }
     fn on_exit(&mut self) {
         self.audios.stop();
-        #[cfg(not(target_arch = "wasm32"))]
-        self.close_sharing();
         #[cfg(not(target_arch = "wasm32"))]
         self.finish_native_exit_with(nodecraft_engine::action_exec::shutdown_captures);
         // Last: storage is closed and captures drained before the updated copy opens (#540).

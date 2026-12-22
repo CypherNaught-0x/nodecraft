@@ -32,6 +32,7 @@ use nodecraft_engine::live_cmds::LIVE_SERVICE;
 use nodecraft_engine::secrets::{Account, Secret, SecretStore};
 use nodecraft_engine::session::DocumentLineage;
 use nodecraft_sync::{AccessToken, Agreed, Role};
+use nodecraft_types::Blake3;
 use std::collections::VecDeque;
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
@@ -109,8 +110,9 @@ struct Shared {
     relay: Option<String>,
     /// Shared or joined, or asked to be.
     live: bool,
-    /// The project was shared from here before, in a room it can go back to.
+    /// The project was shared from here before, in a room it can go back to; or why it can't.
     resumable: bool,
+    not_resumable: Option<&'static str>,
     status: serde_json::Value,
 }
 
@@ -148,8 +150,9 @@ struct Live {
     /// Its room is kept for after a restart too, once it was entered.
     keeps: bool,
     room_kept: bool,
-    /// The session revision whose document was last kept with the room, once saved.
-    kept: Option<u64>,
+    /// The session revision whose document was last kept with the room, and the file it was
+    /// saved as.
+    kept: Option<(u64, Blake3)>,
     /// What was agreed with the room, once the thread ended by itself.
     agreed: Option<Agreed>,
 }
@@ -332,7 +335,8 @@ impl Sharing {
         }
         let Some(live) = &self.live else {
             return match self.resumable() {
-                Some(room) => json!({"state": "off", "resume": {"relay": room.relay, "shared": room.shared}}),
+                Some(room) if room.goes_on => json!({"state": "off", "resume": {"relay": room.relay, "shared": room.shared}}),
+                Some(room) => json!({"state": "off", "last_room": {"relay": room.relay, "shared": room.shared}}),
                 None => json!({"state": "off"}),
             };
         };
@@ -398,6 +402,9 @@ fn ask(shared: &Rc<RefCell<Shared>>, request: &serde_json::Value) -> Result<serd
         Some("resume") => {
             if shared.live {
                 return Err(Error::new(ErrorKind::Conflict, "this project is shared live already"));
+            }
+            if let Some(why) = shared.not_resumable {
+                return Err(Error::new(ErrorKind::Conflict, why));
             }
             if !shared.resumable {
                 return Err(Error::new(ErrorKind::NotFound, "no room is kept for this project on this computer; `share.start` shares it in a new one"));
@@ -673,7 +680,9 @@ impl NodeCraftApp {
             let status = sharing.status();
             if let Ok(mut shared) = sharing.shared.try_borrow_mut() {
                 shared.status = status;
-                shared.resumable = sharing.live.is_none() && sharing.resumable().is_some();
+                let room = sharing.resumable().filter(|_| sharing.live.is_none());
+                shared.resumable = room.as_ref().is_some_and(|room| room.goes_on);
+                shared.not_resumable = room.filter(|room| !room.goes_on).and(resume::NOT_RESUMABLE);
             }
             if sharing.live.is_some() {
                 // Local edits go out, and the reconnect countdown moves, without input.
@@ -688,8 +697,7 @@ impl NodeCraftApp {
         // While a background save writes, taking in a peer's edit would wait for the disk on
         // this thread (#367). The worker keeps the connection; its reports wait until the save
         // has settled, and the session it is handed is then the saved one.
-        let file = self.session.file_status();
-        if file.saving {
+        if self.session.file_status().saving {
             return Ok(());
         }
         let Some(sharing) = &mut self.sharing else { return Ok(()) };
@@ -777,8 +785,10 @@ impl NodeCraftApp {
         let revision = self.session.revision();
         // What is saved while the relay is away is still kept with the room, so the worker takes
         // it in then too; the next hello sends it.
-        let saved = live.keeps && live.entered && !file.dirty && live.kept != Some(revision);
-        let turn = matches!(live.state, State::Connected(_)) && (live.dirty || live.sent != Some(revision)) || saved && live.sent != Some(revision);
+        // Asked now: a change just taken in from the others isn't in the file.
+        let keeps = live.keeps && live.entered && !self.session.file_status().dirty;
+        let saved = self.session.saved_file().filter(|saved| keeps && live.kept != Some((revision, *saved)));
+        let turn = matches!(live.state, State::Connected(_)) && (live.dirty || live.sent != Some(revision)) || saved.is_some() && live.sent != Some(revision);
         if turn && !live.joining && !live.in_flight {
             // The copy is the one cost left here; it is made only when the document changed.
             let document = (live.sent != Some(revision)).then(|| self.session.document().clone());
@@ -791,9 +801,9 @@ impl NodeCraftApp {
             live.dirty = false;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if saved && live.sent == Some(revision) {
-            live.worker.keep()?;
-            live.kept = Some(revision);
+        if let Some(file) = saved.filter(|_| live.sent == Some(revision)) {
+            live.worker.keep(file)?;
+            live.kept = Some((revision, file));
         }
         // A joiner shows the shared project's first canvas once it has one.
         if replaced || !self.session.document().canvases().contains_key(&self.canvas) {
@@ -902,6 +912,17 @@ fn open_warning(ui: &mut egui::Ui, t: &Tokens, relay: &str) {
 /// with a link.
 fn idle(ui: &mut egui::Ui, t: &Tokens, room: Option<&resume::Room>, panel: &mut Panel, command: &mut Option<(&'static str, serde_json::Value)>) {
     let intro = match room {
+        Some(room) if !room.goes_on => {
+            ui.label(format!("Last shared {} through {}, but not from the project as it is open here.", resume::ago(room.shared, now()), room.relay));
+            ui.label(
+                egui::RichText::new(
+                    "This is a recovered project, or another copy than the one last saved. Going back into the room from it could undo what others did there. To go back, open the file you last saved.",
+                )
+                .color(t.text_muted),
+            );
+            ui.separator();
+            "Or share this one in a new room, with a new join link. Links to the last room don't lead there."
+        }
         Some(room) => {
             ui.label(format!("Last shared {} through {}.", resume::ago(room.shared, now()), room.relay));
             ui.label(

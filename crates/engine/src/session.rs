@@ -716,6 +716,13 @@ impl Session {
             ..Default::default()
         })
     }
+    /// The file this document was opened from or last saved to, by a hash of its bytes, so a host
+    /// can tell later whether a file is that one, an older or another copy. `None` for a document
+    /// that never was a file's, or was recovered: it needn't be as any file has it. Edits since
+    /// then don't change it ([`crate::file_cmds::FileStatus::dirty`]).
+    pub fn saved_file(&self) -> Option<nodecraft_types::Blake3> {
+        self.persistence.as_ref().and_then(|p| p.file())
+    }
     /// Host lifecycle boundary (#1053): while `held`, the session is waiting for storage the
     /// host is making safe to take over, and every change, from any surface, is refused as
     /// `Busy` saying so; reads still answer. [`Self::attach_storage`] lifts it.

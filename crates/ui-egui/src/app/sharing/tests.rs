@@ -1153,3 +1153,159 @@ fn how_long_ago_a_project_was_shared_is_said_in_words() {
     }
     assert_eq!((resume::ago(0, 7200), resume::ago(0, 90_000), resume::ago(9, 3)), ("2 hours ago".into(), "1 day ago".into(), "just now".into()));
 }
+
+/// What is kept of the room of the project open in `app` goes with the file it was last saved as.
+fn goes_on(app: &NodeCraftApp, dir: &std::path::Path) -> bool {
+    let rooms = nodecraft_engine::collab::Rooms::new(dir.join("shared-rooms"));
+    rooms.find(app.session.document().id(), app.session.saved_file()).is_some_and(|room| room.goes_on)
+}
+
+/// `app` can't go back into the room its project was last shared in, and says so.
+fn not_resumed(app: &mut NodeCraftApp) {
+    app.tick_sharing(&egui::Context::default());
+    let status = app.session.dispatch("share.status", &json!({})).unwrap();
+    assert!(status["resume"].is_null() && status["last_room"]["relay"].is_string(), "{status}");
+    let refused = app.session.dispatch("share.resume", &json!({})).unwrap_err();
+    assert!(refused.kind == ErrorKind::Conflict && refused.message.contains("new room"), "{refused:?}");
+    app.tick_sharing(&egui::Context::default());
+    assert_eq!(chip(app), "Share");
+}
+
+/// What was agreed with the room is kept as of a save, so only that file goes on from it. A
+/// project recovered after a crash holds what others did since, and an older copy lacks it: taken
+/// for changes made here, it would undo theirs. Neither is resumed; the saved file is.
+#[test]
+fn a_recovered_project_or_an_older_copy_isnt_resumed_over_what_others_did() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let relay = relay();
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryStore::default());
+    let (file, older) = (dir.path().join("shared.ncraft"), dir.path().join("older.ncraft"));
+    let mut owner = stored(dir.path(), "first", &keys, None);
+    let (card, theirs) = (NodeId::from_bytes([0xa1; 16]), NodeId::from_bytes([0xa2; 16]));
+    text_note(&mut owner, card);
+    owner.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    let mut joiner = app(&Rc::default());
+    joiner.join_live(&egui::Context::default(), &link(&owner)).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| holds(apps[1], card) && chip(apps[1]) == "Live");
+    owner.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap()})).unwrap();
+    until(&mut [&mut owner], |apps| goes_on(apps[0], dir.path()));
+    let kept = || {
+        let files = std::fs::read_dir(dir.path().join("shared-rooms")).unwrap().map(|file| file.unwrap().path());
+        files.map(|file| (std::fs::read(&file).unwrap(), file)).collect::<std::collections::BTreeSet<_>>()
+    };
+    let saved = kept();
+    std::fs::copy(&file, &older).unwrap();
+    // Theirs comes in and isn't saved here; then the app is killed, and they go on.
+    text_note(&mut joiner, theirs);
+    titled(&mut joiner, card, "Before");
+    until(&mut [&mut owner, &mut joiner], |apps| holds(apps[0], theirs) && title(apps[0], card) == "Before");
+    let project = owner.session.document().clone();
+    let location = owner.session.file_status().location;
+    // Coming in isn't saving: what is kept still goes with the file, which lacks it.
+    let live = owner.sharing.as_mut().unwrap().live.take().unwrap();
+    live.worker.finish().unwrap().wait(Instant::now() + Duration::from_secs(10)).unwrap();
+    assert!(kept() == saved, "what was agreed is kept only as of a save");
+    drop(owner);
+    titled(&mut joiner, card, "After");
+    joiner.session.dispatch("node.remove", &json!({"canvas": joiner.canvas, "id": theirs})).unwrap();
+
+    let mut recovered = stored(dir.path(), "second", &keys, None);
+    recovered.session.recover(nodecraft_format::Snapshot { project, assets: Default::default(), epoch: 0 }, location).unwrap();
+    not_resumed(&mut recovered);
+    recovered.sharing.as_mut().unwrap().panel.open = true;
+    let mut h =
+        shots(Harness::builder().with_size(egui::vec2(1100.0, 760.0)).with_max_steps(60)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), recovered);
+    h.run_steps(3);
+    assert!(h.query_by_label("New room").is_some() && h.query_by_label("Resume sharing").is_none());
+    assert!(h.query_by_label_contains("open the file you last saved").is_some());
+    shot(&mut h, "share-not-resumed");
+    drop(h);
+
+    // The file it was saved as goes back, and nothing they did is undone.
+    let mut owner = stored(dir.path(), "third", &keys, Some(&file));
+    owner.tick_sharing(&egui::Context::default());
+    owner.session.dispatch("share.resume", &json!({})).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| chip(apps[0]) == "Live" && title(apps[0], card) == "After");
+    assert!(!holds(&owner, theirs) && !holds(&joiner, theirs) && title(&joiner, card) == "After");
+    let later = NodeId::from_bytes([0xa3; 16]);
+    text_note(&mut joiner, later);
+    until(&mut [&mut owner, &mut joiner], |apps| holds(apps[0], later));
+    owner.session.dispatch("file.save", &json!({})).unwrap();
+    until(&mut [&mut owner], |apps| goes_on(apps[0], dir.path()));
+    drop(owner);
+
+    // The copy made before is of the same project, without what came since.
+    let mut copy = stored(dir.path(), "fourth", &keys, Some(&older));
+    assert!(!holds(&copy, later));
+    not_resumed(&mut copy);
+    // Saved again, it still isn't the file that goes on.
+    copy.session.dispatch("file.save", &json!({})).unwrap();
+    not_resumed(&mut copy);
+    drop(copy);
+    let mut owner = stored(dir.path(), "fifth", &keys, Some(&file));
+    owner.tick_sharing(&egui::Context::default());
+    assert!(owner.session.dispatch("share.status", &json!({})).unwrap()["resume"].is_object());
+}
+
+/// Saved while it isn't shared, in the window that shared it and in one opened later, the project
+/// goes on from what was agreed all the same.
+#[test]
+fn a_project_changed_and_saved_while_not_shared_is_resumed() {
+    let relay = relay();
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryStore::default());
+    let file = dir.path().join("shared.ncraft");
+    let mut owner = stored(dir.path(), "first", &keys, None);
+    let card = NodeId::from_bytes([0xb1; 16]);
+    text_note(&mut owner, card);
+    owner.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    let shared = link(&owner);
+    let mut joiner = app(&Rc::default());
+    joiner.join_live(&egui::Context::default(), &shared).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| holds(apps[1], card) && chip(apps[1]) == "Live");
+    owner.session.dispatch("share.stop", &json!({})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Share");
+    // The first save keeps what was agreed; the next only which file goes on from it, at a frame
+    // or at the close.
+    owner.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap()})).unwrap();
+    until(&mut [&mut owner], |apps| goes_on(apps[0], dir.path()));
+    let added: Vec<NodeId> = (0..3).map(|n| NodeId::from_bytes([0xb2 + n; 16])).collect();
+    text_note(&mut owner, added[0]);
+    owner.session.dispatch("file.save", &json!({})).unwrap();
+    until(&mut [&mut owner], |apps| goes_on(apps[0], dir.path()));
+    text_note(&mut owner, added[1]);
+    owner.session.dispatch("file.save", &json!({})).unwrap();
+    owner.close_sharing();
+    assert!(goes_on(&owner, dir.path()));
+    owner.close_storage();
+    drop(owner);
+
+    let mut owner = stored(dir.path(), "second", &keys, Some(&file));
+    owner.tick_sharing(&egui::Context::default());
+    text_note(&mut owner, added[2]);
+    owner.session.dispatch("file.save", &json!({})).unwrap();
+    until(&mut [&mut owner], |apps| goes_on(apps[0], dir.path()));
+    titled(&mut joiner, card, "Theirs");
+    owner.session.dispatch("share.resume", &json!({})).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| chip(apps[0]) == "Live" && title(apps[0], card) == "Theirs" && added.iter().all(|id| holds(apps[1], *id)));
+    assert_eq!(link(&owner), shared);
+}
+
+/// Quitting waits for a save still writing; the room is kept with the file that makes.
+#[test]
+fn a_save_that_ends_as_the_app_quits_is_kept_with_its_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryStore::default());
+    let file = dir.path().join("shared.ncraft");
+    let mut owner = stored(dir.path(), "first", &keys, None);
+    text_note(&mut owner, NodeId::from_bytes([0xc1; 16]));
+    owner.session.dispatch("share.start", &json!({"relay": relay()})).unwrap();
+    // A room is kept only once the relay has taken the project into it.
+    until(&mut [&mut owner], |apps| apps[0].sharing.as_ref().unwrap().live.as_ref().is_some_and(|live| live.entered));
+    owner.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap(), "background": true})).unwrap();
+    owner.finish_native_exit_with(|_| nodecraft_engine::action_exec::CaptureShutdown { remaining: 0, panicked: 0 });
+    assert!(goes_on(&owner, dir.path()));
+}

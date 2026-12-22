@@ -51,7 +51,7 @@ pub use links::{LINKS_SERVICE, Links};
 use parts::Incoming;
 pub use parts::{Arrival, MemorySpool, Seal, Spool, Stretch};
 #[cfg(not(target_arch = "wasm32"))]
-pub use rooms::{KeptRoom, Rooms};
+pub use rooms::{KeptRoom, NOT_FROM_HERE, Rooms};
 
 /// The revision a resumed session counts as published: none it ever has, so its first turn looks
 /// for what was changed while it wasn't shared.

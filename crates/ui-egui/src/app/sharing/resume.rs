@@ -4,7 +4,9 @@
 //! last agreed on ([`Last`]), so it goes on from there: what was changed here since goes out, and
 //! nothing the others did is put back to how it was. The desktop keeps the same for after a
 //! restart ([`Disk`]), as of each time the project is saved: only then does the file on disk go on
-//! from what was agreed. The room id goes to the keychain, the rest to the settings folder
+//! from what was agreed. Which file that is is kept too, so a recovered project, an older copy or
+//! a file whose room couldn't be kept isn't taken for it: what others did, and it holds or lacks,
+//! would go out as this side's own changes. The room id goes to the keychain, the rest to the settings folder
 //! ([`nodecraft_engine::collab::Rooms`]). Sharing in a new room forgets the last one.
 use super::*;
 #[cfg(not(target_arch = "wasm32"))]
@@ -25,7 +27,16 @@ pub(super) struct Room {
     pub(super) relay: String,
     /// When it was last shared, in seconds since 1970.
     pub(super) shared: u64,
+    /// The project open here goes on from what was agreed there. If not, it can't go back.
+    pub(super) goes_on: bool,
 }
+
+/// Why [`Room::goes_on`] is false, for whoever asks to resume anyway.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) const NOT_RESUMABLE: Option<&str> = Some(nodecraft_engine::collab::NOT_FROM_HERE);
+/// The browser keeps rooms only in the window that shared.
+#[cfg(target_arch = "wasm32")]
+pub(super) const NOT_RESUMABLE: Option<&str> = None;
 
 /// The room this window last shared its project in.
 pub(super) struct Last {
@@ -36,9 +47,9 @@ pub(super) struct Last {
     lineage: DocumentLineage,
     shared: u64,
     held: Held,
-    /// It is kept for after a restart as the saved file has it, or can't be.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    kept: bool,
+    /// The file it is kept with for after a restart; none before the project is next saved.
+    #[cfg(not(target_arch = "wasm32"))]
+    file: Option<Blake3>,
 }
 
 /// What the session and the room agreed on.
@@ -62,13 +73,23 @@ impl Last {
     /// What `live`, now let go, leaves to go back to; `None` for a room joined rather than shared
     /// from here, one the relay never took it into, or when another document is open.
     pub(super) fn of(live: Live, links: serde_json::Value, session: &Session) -> Option<Self> {
-        let Live { link, worker, lineage, from_here, entered, keeps, kept, agreed, .. } = live;
+        #[cfg(not(target_arch = "wasm32"))]
+        let file = live.kept.filter(|(revision, _)| *revision == session.revision()).map(|(_, file)| file);
+        let Live { link, worker, lineage, from_here, entered, agreed, .. } = live;
         let lineage = lineage.filter(|lineage| from_here && entered && session.is_current_document(lineage))?;
         let held = match agreed {
             Some(agreed) => Held::Here(Arc::new(agreed)),
             None => Held::Coming(worker.finish()?),
         };
-        Some(Self { link, links, lineage, shared: now(), held, kept: !keeps || kept == Some(session.revision()) })
+        Some(Self {
+            link,
+            links,
+            lineage,
+            shared: now(),
+            held,
+            #[cfg(not(target_arch = "wasm32"))]
+            file,
+        })
     }
 }
 
@@ -77,15 +98,25 @@ impl Last {
 #[derive(Default)]
 pub(super) struct Disk {
     rooms: Option<Rooms>,
-    /// What is kept for the open project, looked up once for each.
-    found: Option<(ProjectId, Option<Room>)>,
-    /// The room being read, with its key from the keychain, which may ask the person first.
-    opening: Option<Receiver<Result<Opened, Error>>>,
+    /// What is kept for the open document, looked up once for each.
+    found: Option<Found>,
+    /// The room being read for the open document, with its key from the keychain, which may ask
+    /// the person first.
+    opening: Option<(DocumentLineage, Receiver<Result<Opened, Error>>)>,
+    /// The last writing of which file goes with a room: the next one waits for it.
+    writing: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Found {
+    lineage: DocumentLineage,
+    /// The file the document was opened from, or last saved to.
+    file: Option<Blake3>,
+    room: Option<Room>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 struct Opened {
-    project: ProjectId,
     link: JoinLink,
     links: Links,
     agreed: Agreed,
@@ -102,6 +133,31 @@ impl Disk {
         self.opening = None;
         self.found = None;
     }
+
+    /// Runs `write` away from the window, after what was asked to be written before it.
+    fn write(&mut self, write: impl FnOnce() -> Result<(), Error> + Send + 'static) {
+        let before = self.writing.take();
+        let spawned = std::thread::Builder::new().name("nodecraft-share-keep".into()).spawn(move || {
+            if let Some(before) = before {
+                // One that failed left what was there.
+                let _ = before.join();
+            }
+            if let Err(error) = write() {
+                log::warn!("the shared room isn't kept for the next time: {}", error.message);
+            }
+        });
+        match spawned {
+            Ok(writing) => self.writing = Some(writing),
+            Err(error) => log::warn!("the shared room isn't kept for the next time: {error}"),
+        }
+    }
+
+    /// Waits until `deadline` for what is being written.
+    fn written(&self, deadline: Instant) {
+        while self.writing.as_ref().is_some_and(|writing| !writing.is_finished()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 /// The keychain entry holding the id of the room `project` is shared in.
@@ -111,24 +167,24 @@ fn account(project: ProjectId) -> Result<Account, Error> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn open(rooms: &Rooms, keys: &dyn SecretStore, project: ProjectId, relay: &str) -> Result<Opened, Error> {
+fn open(rooms: &Rooms, keys: &dyn SecretStore, project: ProjectId, file: Option<Blake3>, relay: &str) -> Result<Opened, Error> {
     let no_key = |why: String| {
         Error::new(ErrorKind::NotFound, format!("the key to the last room can't be read from the keychain ({why}); try again, or share in a new room"))
     };
     let key = keys.get(&account(project)?).map_err(|e| no_key(e.to_string()))?.ok_or_else(|| no_key("it isn't there".into()))?;
     let room: nodecraft_sync::RoomId = key.expose().parse()?;
-    let (links, agreed) = rooms.load(project, &room)?;
-    Ok(Opened { project, link: JoinLink::new(relay, Key::Room(room))?, links, agreed })
+    let (links, agreed) = rooms.load(project, &room, file)?;
+    Ok(Opened { link: JoinLink::new(relay, Key::Room(room))?, links, agreed })
 }
 
 impl Sharing {
-    /// The room the open project can be shared in again.
+    /// The room the open project was last shared in, and whether it can be shared there again.
     pub(super) fn resumable(&self) -> Option<Room> {
         if let Some(last) = &self.last {
-            return Some(Room { relay: last.link.relay().to_owned(), shared: last.shared });
+            return Some(Room { relay: last.link.relay().to_owned(), shared: last.shared, goes_on: true });
         }
         #[cfg(not(target_arch = "wasm32"))]
-        return self.disk.found.as_ref().and_then(|(_, room)| room.clone());
+        return self.disk.found.as_ref().and_then(|found| found.room.clone());
         #[cfg(target_arch = "wasm32")]
         None
     }
@@ -161,7 +217,7 @@ impl Sharing {
                     }
                     Ok(())
                 }
-                worker::Keep::Agreed(agreed) => rooms.agree(project, &room, &agreed),
+                worker::Keep::Agreed(agreed, file) => rooms.agree(project, &room, &agreed, file),
             }
         };
         Some(Box::new(move |what| {
@@ -200,20 +256,22 @@ impl NodeCraftApp {
             return self.enter_again(ctx, link, links, held);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some((project, Some(room))) = &sharing.disk.found
+        if let Some(Found { lineage, file, room: Some(room) }) = &sharing.disk.found
+            && self.session.is_current_document(lineage)
             && let Some(rooms) = sharing.disk.rooms.clone()
         {
-            let (project, relay, keys, wake) = (*project, room.relay.clone(), Arc::clone(&sharing.keys), ctx.clone());
+            let (project, file, relay, keys, wake) = (self.session.document().id(), *file, room.relay.clone(), Arc::clone(&sharing.keys), ctx.clone());
+            let lineage = lineage.clone();
             let (to, from) = channel();
             std::thread::Builder::new()
                 .name("nodecraft-share-resume".into())
                 .spawn(move || {
                     // Gone only if the person stopped meanwhile.
-                    let _ = to.send(open(&rooms, &*keys, project, &relay));
+                    let _ = to.send(open(&rooms, &*keys, project, file, &relay));
                     wake.request_repaint();
                 })
                 .map_err(|e| Error::new(ErrorKind::Unsupported, format!("can't start live sharing: {e}")))?;
-            sharing.disk.opening = Some(from);
+            sharing.disk.opening = Some((lineage, from));
             return Ok(());
         }
         Err(Error::new(ErrorKind::NotFound, "no room is kept for this project on this computer; share it in a new one"))
@@ -266,27 +324,26 @@ impl NodeCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn tick_kept_room(&mut self, ctx: &egui::Context) {
         let Some(sharing) = &mut self.sharing else { return };
-        let project = self.session.document().id();
-        // The project was saved after sharing stopped: the file goes on from what was agreed then.
-        if sharing.last.as_ref().is_some_and(|last| !last.kept) && !self.session.file_status().dirty {
-            sharing.keep_last(project, |write| {
-                if let Err(error) = std::thread::Builder::new().name("nodecraft-share-keep".into()).spawn(write) {
-                    log::warn!("the shared room isn't kept for the next time: {error}");
-                }
-            });
+        sharing.saved_since(&self.session);
+        // While this window has the room itself, what is kept of it isn't looked at.
+        if sharing.live.is_none()
+            && sharing.last.is_none()
+            && !sharing.disk.found.as_ref().is_some_and(|found| self.session.is_current_document(&found.lineage))
+        {
+            let file = self.session.saved_file();
+            let room = sharing.disk.rooms.as_ref().and_then(|rooms| rooms.find(self.session.document().id(), file));
+            let room = room.map(|room| Room { relay: room.relay, shared: room.shared, goes_on: room.goes_on });
+            sharing.disk.found = Some(Found { lineage: self.session.document_lineage(), file, room });
         }
-        if sharing.live.is_none() && sharing.disk.found.as_ref().is_none_or(|(found, _)| *found != project) {
-            let room = sharing.disk.rooms.as_ref().and_then(|rooms| rooms.find(project)).map(|room| Room { relay: room.relay, shared: room.shared });
-            sharing.disk.found = Some((project, room));
-        }
-        let opened = match sharing.disk.opening.as_ref().map(Receiver::try_recv) {
+        let current = sharing.disk.opening.as_ref().is_some_and(|(lineage, _)| self.session.is_current_document(lineage));
+        let opened = match sharing.disk.opening.as_ref().map(|(_, opening)| opening.try_recv()) {
             None | Some(Err(TryRecvError::Empty)) => return,
             Some(Ok(opened)) => opened,
             Some(Err(TryRecvError::Disconnected)) => Err(Error::new(ErrorKind::Internal, "opening the last room stopped unexpectedly")),
         };
         sharing.disk.opening = None;
-        let resumed = opened.and_then(|Opened { project: of, link, links, agreed }| {
-            if of != project {
+        let resumed = opened.and_then(|Opened { link, links, agreed }| {
+            if !current {
                 return Err(Error::new(ErrorKind::Conflict, "another project was opened in this window"));
             }
             self.enter_again(ctx, link, links, Held::Here(Arc::new(agreed)))
@@ -297,30 +354,29 @@ impl NodeCraftApp {
     /// The window is closing: what was saved is kept with its room, for a moment at most.
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::app) fn close_sharing(&mut self) {
-        let saved = !self.session.file_status().dirty;
-        let (project, revision) = (self.session.document().id(), self.session.revision());
+        let file = self.session.saved_file().filter(|_| !self.session.file_status().dirty);
+        let revision = self.session.revision();
         let Some(sharing) = &mut self.sharing else { return };
         let Some(deadline) = Instant::now().checked_add(CLOSE_WAIT) else { return };
         if let Some(live) = sharing.live.take() {
             let current = live.lineage.as_ref().is_some_and(|lineage| self.session.is_current_document(lineage));
-            if !(live.keeps && live.entered && saved && current) {
-                return;
-            }
-            if live.kept != Some(revision) {
+            let Some(file) = file.filter(|_| live.keeps && live.entered && current) else { return };
+            if live.kept != Some((revision, file)) {
                 let turn = Turn { revision, document: Some(self.session.document().clone()), assets: self.session.assets().clone() };
                 let taken = if live.sent == Some(revision) { Ok(()) } else { live.worker.turn(turn) };
-                if taken.and_then(|()| live.worker.keep()).is_err() {
+                if taken.and_then(|()| live.worker.keep(file)).is_err() {
                     return;
                 }
             }
             // It says so once all it was asked is done.
             let _ = live.worker.finish().and_then(|finishing| finishing.wait(deadline));
-        } else if saved && sharing.last.as_ref().is_some_and(|last| !last.kept && self.session.is_current_document(&last.lineage)) {
-            if let Some(last) = &mut sharing.last {
+        } else {
+            if let Some(last) = sharing.last.as_mut().filter(|last| file.is_some() && last.file != file) {
                 let Some(held) = last.wait_until(deadline) else { return };
                 last.held = held;
             }
-            sharing.keep_last(project, |write| write());
+            sharing.saved_since(&self.session);
+            sharing.disk.written(deadline);
         }
     }
 }
@@ -344,18 +400,35 @@ impl Last {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Sharing {
-    /// Keeps the last room as the project, just saved, goes on from it; `run` runs the writing.
-    fn keep_last(&mut self, project: ProjectId, run: impl FnOnce(Box<dyn FnOnce() + Send>)) {
+    /// Keeps which file the last room goes with up with the session, when it was saved while it
+    /// wasn't shared: that file goes on from what was agreed as the one before it did.
+    fn saved_since(&mut self, session: &Session) {
         let Some(rooms) = self.disk.rooms.clone() else { return };
-        let Some(last) = &mut self.last else { return };
-        let (Held::Here(agreed), Key::Room(room)) = (&last.held, last.link.key().clone()) else { return };
-        let agreed = Arc::clone(agreed);
-        last.kept = true;
-        run(Box::new(move || {
-            if let Err(error) = rooms.agree(project, &room, &agreed) {
-                log::warn!("the shared room isn't kept for the next time: {}", error.message);
+        let Some(file) = session.saved_file().filter(|_| self.live.is_none() && !session.file_status().dirty) else { return };
+        let project = session.document().id();
+        let before = if let Some(last) = &mut self.last {
+            // Until the last connection's thread has ended, it may still be keeping the room.
+            let Held::Here(agreed) = &last.held else { return };
+            if last.file == Some(file) || !session.is_current_document(&last.lineage) {
+                return;
             }
-        }));
+            let Some(before) = last.file.replace(file) else {
+                let Key::Room(room) = last.link.key().clone() else { return };
+                let agreed = Arc::clone(agreed);
+                self.disk.write(move || rooms.agree(project, &room, &agreed, file));
+                return;
+            };
+            before
+        } else {
+            let Some(found) = &mut self.disk.found else { return };
+            let goes_on = found.room.as_ref().is_some_and(|room| room.goes_on);
+            if !goes_on || found.file == Some(file) || !session.is_current_document(&found.lineage) {
+                return;
+            }
+            let Some(before) = found.file.replace(file) else { return };
+            before
+        };
+        self.disk.write(move || rooms.saved_again(project, before, file));
     }
 }
 

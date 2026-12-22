@@ -636,7 +636,8 @@ the same rules: while it is open the canvas gets no keys or clicks.
 entry shows the match count beside its label and in its accessible name ("Tag filter (3
 matches)"). Sharing status is
 available on Share's tooltip and collaborator avatars are in its panel. For a project that was
-shared before, the panel offers Resume sharing beside New room. The end of a joined session, and
+shared before, the panel offers Resume sharing beside New room, or says why this isn't the file to
+go back with. The end of a joined session, and
 closing its window, ask in a centred question whether to keep a copy. See the
 [layout and ownership decision](decisions/2026-10-27-unified-top-bar.md) and the
 [small-window decision](decisions/2026-11-08-small-window-layout.md).

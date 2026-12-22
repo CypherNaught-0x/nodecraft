@@ -9,6 +9,13 @@ one.
   everything else is theirs.
 - **Kept as of a save.** A project file goes on from its last save, so what was agreed is kept when
   the project is saved, and not in between.
+- **Only the file it goes with.** The record names the file the project was last saved as, by a hash
+  of its bytes (`Session::saved_file`), and follows it when it is saved again without being shared.
+  Going back is offered from that file alone. A project recovered after a crash holds what others
+  did since the save, and an older copy lacks it: compared with the record, both would send that
+  out as changes made here and undo theirs. The panel then says why, and offers a new room; opening
+  the file last saved still goes back. It also covers a record that couldn't be written after the
+  file was, or an app stopped between the two.
 - **Outside the project file**, which people send to others: the settings folder's `shared-rooms/`
   holds the relay, the share links by their hashes and what was agreed, one record per project id,
   at most 64. The room id lets anyone in as the owner, so it goes to the system's keychain and
@@ -19,5 +26,6 @@ one.
 - **Only a window that shared** can resume. Who joined uses the link again.
 - **A record that is missing, damaged or without its key** is refused with words that point to a
   new room. A relay that kept nothing takes the project from here as it is now.
-- **Known limits.** An older copy of the file opened and resumed counts as changes made here. The
-  browser resumes only until the page is closed.
+- **Known limits.** Work recovered after a crash isn't resumed even when nobody else changed
+  anything: what others did isn't told apart in it. The browser resumes only until the page is
+  closed.

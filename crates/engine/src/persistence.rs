@@ -56,6 +56,8 @@ pub(crate) struct Opening {
 /// failed after the destination was already replaced.
 struct Published {
     access: ProjectAccess,
+    /// What the file now is, by a hash of its bytes.
+    file: Blake3,
     adopted: Option<CheckpointState>,
 }
 /// Which [`FilePhase`] a file operation is in, shared with the thread doing it.
@@ -112,9 +114,10 @@ fn write(
     cancel.check()?;
     let access = guard(|| storage.save_plan(location, checkpoint.archive(), cancel, metrics))?;
     control.progress.set(FilePhase::Checkpointing);
+    let file = adopted.identity;
     // Save succeeded. A failed recovery replacement must not claim it was unpublished.
     let adopted = guard(|| storage.checkpoint_plan(&checkpoint, &TransferCancel::default(), metrics)).is_ok().then_some(adopted);
-    Ok(Published { access, adopted })
+    Ok(Published { access, file, adopted })
 }
 /// What an open read, ready to adopt.
 pub(crate) struct Opened {
@@ -251,6 +254,9 @@ pub(crate) struct Persistence {
     capability: StorageCapability,
     location: Option<StorageLocation>,
     saved_state: Option<u64>,
+    /// The file this document was opened from or last saved to, by a hash of its bytes; `None`
+    /// for one that never was, or that was recovered.
+    file: Option<Blake3>,
     epoch: u64,
     checkpoint: Blake3,
     assets: RecordedAssets,
@@ -303,6 +309,7 @@ impl Persistence {
             capability,
             location: None,
             saved_state: None,
+            file: None,
             epoch,
             checkpoint: adopted.identity,
             assets: RecordedAssets::default(),
@@ -331,6 +338,9 @@ impl Persistence {
     }
     pub(crate) fn metrics(&self) -> StreamMetrics {
         self.metrics.clone()
+    }
+    pub fn file(&self) -> Option<Blake3> {
+        self.file
     }
     pub fn status(&self, state: u64) -> FileStatus {
         FileStatus {
@@ -544,6 +554,7 @@ impl Persistence {
         self.location = Some(location);
         self.read_only = published.access == ProjectAccess::ReadOnly;
         self.saved_state = Some(state);
+        self.file = Some(published.file);
         self.epoch = epoch;
         self.recovery_required = true;
         if let Some(adopted) = published.adopted {
@@ -629,10 +640,13 @@ impl Persistence {
         self.location = location;
         self.read_only = false;
         self.saved_state = None;
+        self.file = None;
         self.epoch = restored.document.snapshot.epoch;
         restored.document
     }
     fn opened(&mut self, location: StorageLocation, state: u64, opened: Opened) -> OpenedDocument {
+        // One given a new identity isn't the file's any more until it is saved.
+        self.file = opened.document.migration.is_none().then_some(opened.adopted.identity);
         self.adopt(opened.adopted);
         self.location = Some(location);
         self.read_only = opened.access == ProjectAccess::ReadOnly;
@@ -720,6 +734,7 @@ impl Persistence {
         self.location = location;
         self.read_only = false;
         self.saved_state = None;
+        self.file = None;
         self.epoch = snapshot.epoch;
         Ok(())
     }
