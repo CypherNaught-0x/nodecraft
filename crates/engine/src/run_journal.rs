@@ -7,7 +7,8 @@
 //! its charge settled when it ends, and an open reservation with no handle (its submit may or may
 //! not have reached the provider) is charged as unresolved, unless its adapter staged the request
 //! before sending it (#664): that one is sent again byte for byte under the same key, so the
-//! provider answers with the request it may already have accepted.
+//! provider answers with the request it may already have accepted. One that was stopped is not
+//! sent again.
 use crate::jobs::sent_key;
 use nodecraft_exec::cost::UsageLog;
 use nodecraft_exec::run::ResumeRecipe;
@@ -70,6 +71,10 @@ pub struct Submitted {
     /// The request its adapter staged before sending it, while no handle is known (#664).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged: Option<StagedSubmit>,
+    /// A person stopped it, or its card, before it ended: after a restart the provider is asked
+    /// to stop it again, and a request that may not have been sent yet isn't sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// For a plugin provider's job, the grant it was sent under (#174): after a restart it is
     /// followed only if that same grant still stands. A plugin job saved without one (by an
     /// earlier NodeCraft) is given up rather than followed under whatever grant stands now.

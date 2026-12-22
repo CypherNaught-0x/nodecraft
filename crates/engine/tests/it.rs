@@ -249,6 +249,8 @@ mod templates952;
 #[path = "magnific38.rs"]
 mod magnific38;
 
+#[path = "stopped_cards.rs"]
+mod stopped_cards;
 #[path = "svg_template35.rs"]
 mod svg_template35;
 

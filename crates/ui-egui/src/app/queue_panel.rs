@@ -184,8 +184,9 @@ impl NodeCraftApp {
             *action = Some(Action::Show(view.canvas, view.node));
         }
         match (&view.provider, &view.model) {
-            (Some(provider), Some(model)) => ui.label(format!("{provider} · {model}")),
-            (Some(provider), None) => ui.label(provider.as_str()),
+            (Some(provider), Some(model)) => ui.label(format!("{} · {model}", provider_name(provider))),
+            (Some(provider), None) => ui.label(provider_name(provider)),
+            _ if view.skipped => ui.label(""),
             _ => ui.label(egui::RichText::new("Local").color(t.text_muted)),
         };
         let color = match &view.state {
@@ -206,6 +207,8 @@ impl NodeCraftApp {
         if let JobState::Failed { reason, cause } = &view.state {
             let hint = cause.or_else(|| cause_of(reason)).map(|cause| failure_hint(cause, reason));
             status.on_hover_text(hint.map_or_else(|| reason.clone(), |hint| format!("{reason}\n\n{hint}")));
+        } else if view.skipped {
+            status.on_hover_text(NEVER_SENT);
         }
         ui.label(price(view));
         if !view.state.is_final() {
@@ -217,7 +220,7 @@ impl NodeCraftApp {
             {
                 *action = Some(Action::Cancel(view.key));
             }
-        } else if matches!(view.state, JobState::Failed { .. } | JobState::Cancelled) && view.provider.is_some() {
+        } else if matches!(view.state, JobState::Failed { .. } | JobState::Cancelled) && (view.provider.is_some() || view.skipped) {
             let can = view.canvas == self.canvas && node.is_some() && self.runs.as_ref().is_some_and(|runs| !runs.is_running(view.canvas, view.node));
             const WAIT: &str = "Open its canvas, and wait for its card to finish running, to retry it";
             let waiting = left.filter(|_| can).map(|left| left.with(view.node)).filter(|cards| cards.len() > 1);
@@ -295,7 +298,7 @@ pub(super) fn stop_button(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasV
     crate::icons::Icon::Close.paint(ui.ctx(), painter, rect, state.tint(t.text_muted, t.text), t);
     crate::focus::ring_if_focused(ui, painter, &response, rect, t.control_gap, 1.0 / view.zoom, t);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, STOP));
-    response.on_hover_text("Stop this card's jobs. One already sent may still be billed.").clicked()
+    response.on_hover_text("Stop this card for this run, and what waits for it. A job already sent may still be billed.").clicked()
 }
 
 /// The stop button's name.
@@ -304,6 +307,9 @@ pub(super) const STOP: &str = "Stop this card";
 /// The price column: the run's estimate, since the settled charge isn't shown here yet. A job
 /// that may have reached the provider is never shown as refunded or free.
 fn price(view: &JobView) -> String {
+    if view.skipped {
+        return "Not charged".into();
+    }
     if view.provider.is_none() {
         return "Free".into();
     }
@@ -317,14 +323,39 @@ fn price(view: &JobView) -> String {
     }
 }
 
-/// The run status a card shows under itself: what its job is doing, or why its last run failed.
-pub(super) fn card_status(runs: &super::runs::Runs, canvas: CanvasId, node: NodeId, t: &Tokens) -> Option<(String, egui::Color32, Option<String>)> {
-    if let Some(status) = runs.card_status(canvas, node) {
-        return Some((status, t.accent_text, None));
+/// Why a card stopped before it got a job has nothing to show.
+const NEVER_SENT: &str = "It was stopped, or a card it waits for was, so nothing of it was sent";
+
+/// The run status a card shows under itself.
+pub(super) struct CardStatus {
+    pub text: String,
+    pub color: egui::Color32,
+    /// More about it, on hover.
+    pub why: Option<String>,
+    /// Its run failed: the error icon leads the text.
+    pub failed: bool,
+    /// It has a job queued or running.
+    pub live: bool,
+}
+
+/// What a card's job is doing, why its last run failed, or that it was stopped.
+pub(super) fn card_status(runs: &super::runs::Runs, canvas: CanvasId, node: NodeId, t: &Tokens) -> Option<CardStatus> {
+    if let Some(text) = runs.card_status(canvas, node) {
+        return Some(CardStatus { text, color: t.accent_text, why: None, failed: false, live: true });
     }
-    let why = runs.failure(canvas, node)?;
-    let cause = cause_of(why);
-    let label = cause.map_or_else(|| "Run failed".to_owned(), |cause| format!("Run failed: {}", failure_label(cause, why)));
-    let hover = cause.map_or_else(|| why.to_owned(), |cause| format!("{why}\n\n{}", failure_hint(cause, why)));
-    Some((label, t.danger, Some(hover)))
+    if let Some(why) = runs.failure(canvas, node) {
+        let cause = cause_of(why);
+        let text = cause.map_or_else(|| "Run failed".to_owned(), |cause| format!("Run failed: {}", failure_label(cause, why)));
+        let why = cause.map_or_else(|| why.to_owned(), |cause| format!("{why}\n\n{}", failure_hint(cause, why)));
+        return Some(CardStatus { text, color: t.danger, why: Some(why), failed: true, live: false });
+    }
+    let unsent = runs.stopped(canvas, node)?;
+    let why = if unsent {
+        NEVER_SENT
+    } else if runs.card(canvas, node).maybe_charged {
+        "It was stopped after it was sent, so it may still be billed"
+    } else {
+        "It was stopped before it finished"
+    };
+    Some(CardStatus { text: "Stopped".into(), color: t.text_muted, why: Some(why.into()), failed: false, live: false })
 }

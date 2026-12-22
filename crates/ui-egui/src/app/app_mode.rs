@@ -419,7 +419,7 @@ impl View<'_> {
         ui: &mut egui::Ui,
         history: &[Generation],
         active: Option<GenerationId>,
-        status: Option<&(String, egui::Color32, Option<String>)>,
+        status: Option<&super::queue_panel::CardStatus>,
         asks: &mut Vec<Ask>,
     ) {
         let t = self.t;
@@ -476,7 +476,7 @@ impl View<'_> {
             if let Some(price) = &self.form.price {
                 ui.label(egui::RichText::new(price).color(t.text_muted)).on_hover_text("What a run costs now; shown again before it starts");
             }
-            if let Some((label, colour, why)) = status {
+            if let Some(super::queue_panel::CardStatus { text: label, color: colour, why, .. }) = status {
                 let shown = ui.label(egui::RichText::new(label).color(*colour));
                 if let Some(why) = why {
                     shown.on_hover_text(why);

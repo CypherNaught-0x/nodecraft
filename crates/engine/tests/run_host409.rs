@@ -311,26 +311,32 @@ fn the_cancel_all_command_stops_sent_jobs_only_once_their_loss_is_accepted() {
         };
         let refused = f.session.dispatch("run.cancel_all", &ask(false)).unwrap_err();
         assert!(refused.message.contains("1 of these 1 jobs"), "{}", refused.message);
-        assert_eq!(f.session.dispatch("run.cancel_all", &ask(true)).unwrap(), json!({"cancelling": 1, "may_be_billed": 1, "not_started": 0}));
+        assert_eq!(f.session.dispatch("run.cancel_all", &ask(true)).unwrap(), json!({"cancelling": 1, "may_be_billed": 1, "waiting": 0, "not_started": 0}));
         let notices = drive(&mut f);
         assert!(notices.contains(&RunNotice::Cancelled { canvas: C, node: WRITER }), "{notices:?}");
         assert_eq!(
             f.session.dispatch("run.cancel_all", &ask(false)).unwrap(),
-            json!({"cancelling": 0, "may_be_billed": 0, "not_started": 0}),
+            json!({"cancelling": 0, "may_be_billed": 0, "waiting": 0, "not_started": 0}),
             "nothing is left to stop"
         );
     }
 }
 
 /// A run accepted since the last frame is dropped by a cancel of everything and counted; one card's
-/// cancel, which can't reach it yet, says so. A run accepted after the cancel is a new one.
+/// cancel stops the card in it. A run accepted after the cancel is a new one.
 #[test]
 fn the_cancel_all_command_covers_a_run_accepted_in_the_same_frame() {
     let mut f = fixture(MockProvider::standard());
+    let nothing_running = json!({"cancelling": 0, "may_be_billed": 0, "waiting": 0, "not_started": 1});
     start(&mut f);
-    let refused = f.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": C, "node": WRITER})).unwrap_err();
-    assert!(refused.message.contains("hasn't started yet"), "{}", refused.message);
-    assert_eq!(f.session.dispatch("run.cancel_all", &json!({"accept_loss": true})).unwrap(), json!({"cancelling": 0, "may_be_billed": 0, "not_started": 1}));
+    assert_eq!(f.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": C, "node": WRITER})).unwrap(), nothing_running);
+    let notices = drive(&mut f);
+    assert!(notices.contains(&RunNotice::Stopped { canvas: C, node: WRITER }), "{notices:?}");
+    assert_eq!(notices.last(), Some(&RunNotice::Finished { canvas: C }), "the run ends");
+    assert!(f.mock.requests().is_empty(), "nothing was sent");
+
+    start(&mut f);
+    assert_eq!(f.session.dispatch("run.cancel_all", &json!({"accept_loss": true})).unwrap(), nothing_running);
     let notices = drive(&mut f);
     assert!(matches!(notices.as_slice(), [RunNotice::Refused { reason }] if reason.contains("cancelled before it started")), "{notices:?}");
     assert!(f.mock.requests().is_empty(), "nothing was sent");

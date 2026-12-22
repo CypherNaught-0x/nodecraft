@@ -259,7 +259,8 @@ pub(super) struct Tick {
 
 /// The cards a run that failed didn't get to, and how the canvas is wired.
 pub(super) struct LeftWaiting {
-    /// The cards whose last run gave nothing, and whether that was only for want of another's.
+    /// The cards whose last run failed or was stopped, and whether that was while they waited for
+    /// another's result.
     failed: BTreeMap<NodeId, bool>,
     after: BTreeMap<NodeId, Vec<NodeId>>,
     before: BTreeMap<NodeId, Vec<NodeId>>,
@@ -314,6 +315,13 @@ pub(super) struct Runs {
     waiting: Option<Waiting>,
     /// Why the last run of a card failed, until it runs again.
     failed: BTreeMap<(CanvasId, NodeId), String>,
+    /// The cards whose last run was stopped, until they run again, and whether that was before
+    /// anything of them was sent.
+    stopped: BTreeMap<(CanvasId, NodeId), bool>,
+    /// Cards with no job yet that wait for another's result, and the running cards something not
+    /// sent yet waits for.
+    waiting_cards: BTreeSet<(CanvasId, NodeId)>,
+    holding: BTreeSet<(CanvasId, NodeId)>,
     running: BTreeSet<(CanvasId, NodeId)>,
     /// Every job the host is running or recently ran, for the queue panel.
     jobs: Vec<JobView>,
@@ -468,6 +476,9 @@ impl Runs {
             epoch: 0,
             waiting: None,
             failed: BTreeMap::new(),
+            stopped: BTreeMap::new(),
+            waiting_cards: BTreeSet::new(),
+            holding: BTreeSet::new(),
             running: BTreeSet::new(),
             jobs: Vec::new(),
             held: Vec::new(),
@@ -796,15 +807,22 @@ impl Runs {
                 RunNotice::Started { canvas, nodes } => {
                     for node in nodes {
                         self.failed.remove(&(canvas, node));
+                        self.stopped.remove(&(canvas, node));
                     }
                 }
                 RunNotice::Recorded { canvas, node } => {
                     self.failed.remove(&(canvas, node));
+                    self.stopped.remove(&(canvas, node));
                     let card = session.document().canvases().get(&canvas).and_then(|c| c.nodes().get(&node));
                     tick.trained |= card.is_some_and(|card| matches!(card.params.get("model"), Some(Value::Text(model)) if model == SOUL_TRAINER));
                 }
                 RunNotice::Cancelled { canvas, node } => {
                     self.failed.remove(&(canvas, node));
+                    self.stopped.insert((canvas, node), false);
+                }
+                RunNotice::Stopped { canvas, node } => {
+                    self.failed.remove(&(canvas, node));
+                    self.stopped.insert((canvas, node), true);
                 }
                 RunNotice::Failed { canvas, node, reason } | RunNotice::Unaccounted { canvas, node, reason } => {
                     let card = session.document().canvases().get(&canvas).and_then(|c| c.nodes().get(&node));
@@ -819,11 +837,13 @@ impl Runs {
                         failed = card.is_some().then(|| (text.clone(), (canvas, node)));
                     }
                     say(text);
+                    self.stopped.remove(&(canvas, node));
                     self.failed.insert((canvas, node), reason);
                 }
                 RunNotice::Placed { canvas, node } => {
                     say("The held result is on the canvas.".into());
                     self.failed.remove(&(canvas, node));
+                    self.stopped.remove(&(canvas, node));
                 }
                 RunNotice::Refused { reason } => say(format!("The run didn't start: {reason}")),
                 RunNotice::Unsaved { reason } => say(format!("Runs can't be kept for a restart: {reason}")),
@@ -835,6 +855,12 @@ impl Runs {
         tick.notice = lead(&told);
         tick.failed = failed.filter(|(text, _)| tick.notice.as_ref().is_some_and(|(_, notice)| notice.starts_with(text.as_str()))).map(|(_, card)| card);
         self.running = self.host.running();
+        self.waiting_cards = self.host.waiting_cards();
+        self.holding = self.host.holding_cards();
+        // One that waits its turn in a new run isn't stopped any more.
+        for card in &self.waiting_cards {
+            self.stopped.remove(card);
+        }
         self.jobs = self.host.jobs();
         self.held = self.host.held_results();
         self.summarize();
@@ -881,15 +907,41 @@ impl Runs {
         })
     }
 
-    /// Whether card `node` has a job that can still be asked to stop.
+    /// Whether stopping card `node` would do anything: it has a job that wasn't asked to stop yet,
+    /// or something not sent yet that waits for the one that was.
     pub(super) fn stoppable(&self, canvas: CanvasId, node: NodeId) -> bool {
-        self.jobs.iter().any(|view| view.canvas == canvas && view.node == node && !view.state.is_final() && !view.cancel_requested)
+        let mut live = self.jobs.iter().filter(|view| view.canvas == canvas && view.node == node && !view.state.is_final()).peekable();
+        live.peek().is_some() && (self.holding.contains(&(canvas, node)) || live.any(|view| !view.cancel_requested))
+    }
+
+    /// Stops cards for the rest of their runs; see [`RunHost::stop_card`]. Whether there was
+    /// anything to stop.
+    pub(super) fn stop_cards(&mut self, canvas: CanvasId, nodes: &BTreeSet<NodeId>) -> bool {
+        let stopped = nodes.iter().filter(|node| self.host.stop_card(canvas, **node)).count();
+        self.read_jobs();
+        stopped > 0
+    }
+
+    /// What waits for the jobs that run now: how many cards, and whether anything does (a card's
+    /// own later steps count too).
+    pub(super) fn behind(&self) -> (usize, bool) {
+        (self.waiting_cards.len(), !self.waiting_cards.is_empty() || !self.holding.is_empty())
+    }
+
+    /// Whether `node`'s last run was stopped, and if so whether before anything of it was sent.
+    pub(super) fn stopped(&self, canvas: CanvasId, node: NodeId) -> Option<bool> {
+        self.stopped.get(&(canvas, node)).copied()
+    }
+
+    /// Card `node`'s newest job. A card that was stopped before it got one keeps the one before.
+    fn newest(&self, canvas: CanvasId, node: NodeId) -> Option<&JobView> {
+        self.jobs.iter().rev().find(|view| view.canvas == canvas && view.node == node && !view.skipped)
     }
 
     /// A text card's answer still streaming in, or left by its last job when that was cancelled
     /// or failed (#504), with why it stopped.
     pub(super) fn partial(&self, canvas: CanvasId, node: NodeId) -> Option<crate::card::generate::Partial<'_>> {
-        let view = self.jobs.iter().rev().find(|view| view.canvas == canvas && view.node == node)?;
+        let view = self.newest(canvas, node)?;
         let text = view.partial.as_deref().filter(|text| !text.is_empty())?;
         let stopped = match &view.state {
             JobState::Done => return None,
@@ -902,14 +954,14 @@ impl Runs {
 
     /// The latest preview of the sound card `node`'s newest job is making (#875), while it runs.
     pub(super) fn audio_preview(&self, canvas: CanvasId, node: NodeId) -> Option<&nodecraft_engine::run_jobs::AudioPreview> {
-        self.jobs.iter().rev().find(|view| view.canvas == canvas && view.node == node)?.preview.as_ref()
+        self.newest(canvas, node)?.preview.as_ref()
     }
 
     /// The take of card `node`'s newest job, if it finished with the sound `shown`: that sound
     /// continues the take's preview (#875). A sound it didn't make (an earlier take, while this
     /// one's result is held) continues nothing.
     pub(super) fn finished_take(&self, canvas: CanvasId, node: NodeId, shown: nodecraft_types::Blake3) -> Option<nodecraft_engine::run_jobs::Take> {
-        let view = self.jobs.iter().rev().find(|view| view.canvas == canvas && view.node == node).filter(|view| view.state == JobState::Done)?;
+        let view = self.newest(canvas, node).filter(|view| view.state == JobState::Done)?;
         let made = view.made.as_ref().filter(|made| made.assets.contains(&shown))?;
         Some(nodecraft_engine::run_jobs::Take { job: view.key, attempt: made.attempt })
     }
@@ -984,7 +1036,8 @@ impl Runs {
             *card = CardJobs {
                 live: card.live || !view.state.is_final(),
                 cancelled: view.state == JobState::Cancelled,
-                maybe_charged: view.may_have_been_charged(),
+                // Stopped before it was sent: what the job before it may have cost still stands.
+                maybe_charged: if view.skipped { card.maybe_charged } else { view.may_have_been_charged() },
                 held,
             };
         }
@@ -999,11 +1052,15 @@ impl Runs {
         self.cards = cards;
     }
 
-    /// The cards of `canvas` a failure left without their turn, to offer running them again with
-    /// the card that failed; `None` when there are none.
+    /// The cards of `canvas` a failure or a stop left without their turn, to offer running them
+    /// again with the card that failed or was stopped; `None` when there are none.
     pub(super) fn left_waiting(&self, canvas: &nodecraft_graph::Canvas) -> Option<LeftWaiting> {
-        let failed: BTreeMap<NodeId, bool> =
-            self.failed.iter().filter(|((on, _), _)| *on == canvas.id()).map(|((_, node), why)| (*node, nodecraft_engine::run_jobs::is_skipped(why))).collect();
+        let failed = self.failed.iter().map(|(card, why)| (card, nodecraft_engine::run_jobs::is_skipped(why)));
+        let failed: BTreeMap<NodeId, bool> = failed
+            .chain(self.stopped.iter().map(|(card, unsent)| (card, *unsent)))
+            .filter(|((on, _), _)| *on == canvas.id())
+            .map(|((_, node), waited)| (*node, waited))
+            .collect();
         if !failed.values().any(|skipped| *skipped) {
             return None;
         }
@@ -1233,6 +1290,7 @@ mod plugin_maker_tests {
             recipe: None,
             launches: 0,
             staged: None,
+            stopped: false,
             plugin: None,
         };
         let journal = nodecraft_engine::run_journal::FileJournal::at(path.clone());

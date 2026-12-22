@@ -13,7 +13,7 @@ use nodecraft_engine::{
     jobs::JobBudget,
     provider_routing::{ProviderRouting, RegisteredProvider},
     run_host::{RunHost, RunNotice},
-    run_journal::MemoryJournal,
+    run_journal::{JournalStore, MemoryJournal},
 };
 use nodecraft_exec::{
     cost::{Budgets, Charge, UsageLog},
@@ -280,4 +280,28 @@ fn a_replay_refused_after_a_restart_stays_possibly_billed() {
     assert_eq!(log.entries().map(|e| e.status).collect::<Vec<_>>(), [Charge::Unresolved], "kept as possibly billed");
     let saved = journal.saved().unwrap();
     assert!(saved.submitted.is_empty(), "never replayed again: {saved:?}");
+}
+
+/// A card stopped before the restart stays stopped: its request may never have arrived, so sending
+/// it again could be a new paid job. It may also have arrived, so its cost stays unresolved.
+#[test]
+fn a_stopped_request_is_not_sent_again_after_a_restart() {
+    let transport = Arc::new(Transport::default());
+    let journal = MemoryJournal::default();
+    let project = kill_mid_send(&transport, &journal);
+    let mut saved = journal.saved().unwrap();
+    saved.submitted.iter_mut().for_each(|entry| entry.stopped = true);
+    journal.save(&saved).unwrap();
+    let mut second = launch(&transport, &journal, Some(project));
+    let binding = second.binding.clone();
+    second.host.resume(&second.session, &binding);
+    let notices = second.host.pump(&mut second.session);
+    assert!(notices.contains(&RunNotice::Cancelled { canvas: C, node: CARD }), "{notices:?}");
+    assert!(!second.host.is_busy() && !second.host.has_waiting(), "nothing is left running");
+    assert_eq!(transport.submits().len(), 1, "not sent again");
+    let log = second.budget.log.lock().unwrap().clone();
+    assert_eq!(log.entries().map(|e| e.status).collect::<Vec<_>>(), [Charge::Unresolved], "it may have been billed");
+    let [view] = second.host.jobs().try_into().unwrap();
+    assert!(view.sent && view.may_have_been_charged(), "{view:?}");
+    assert!(journal.saved().unwrap().submitted.is_empty(), "forgotten once shown");
 }

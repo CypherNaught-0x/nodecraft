@@ -24,6 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 mod source_records;
+mod stopping;
+pub use stopping::CardsLeft;
 
 /// Most jobs one step may plan.
 pub const MAX_STEP_JOBS: usize = MAX_LIST_ITEMS;
@@ -82,13 +84,17 @@ pub struct StepFailure {
 }
 
 /// What changed after an event: jobs to add to the scheduler, jobs to cancel (unfinished jobs
-/// of a step that failed), steps that finished or failed, and jobs whose results were let go.
+/// of a step that failed), steps that finished, failed or were never started because of a stop,
+/// and jobs whose results were let go.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Progress {
     pub jobs: Vec<scheduler::JobSpec>,
     pub cancel: Vec<JobId>,
     pub finished: Vec<StepResult>,
     pub failed: Vec<StepFailure>,
+    /// Steps that won't start in this run because they, or a step they wait on, were cancelled
+    /// ([`Run::stop_card`], [`Run::job_cancelled`]): stopped, not failed.
+    pub stopped: Vec<NodeId>,
     /// Jobs that finished with a result their step won't use (#611): the job finished after its
     /// step had failed, or another job of its fanned item failed. A host that paid for the
     /// result holds it rather than losing it.
@@ -101,6 +107,7 @@ impl Progress {
         self.cancel.extend(other.cancel);
         self.finished.extend(other.finished);
         self.failed.extend(other.failed);
+        self.stopped.extend(other.stopped);
         self.dropped.extend(other.dropped);
     }
 }
@@ -181,6 +188,9 @@ pub struct Run {
     reported: BTreeSet<NodeId>,
     /// Why jobs were cancelled, passed out as it is so the host still knows a cancellation.
     cancel_reason: Option<String>,
+    /// Cards stopped for the rest of the run, with every card waiting on them.
+    stopped: BTreeSet<NodeId>,
+    stopped_all: bool,
     /// Outputs of finished steps, in `node.outputs` order.
     produced: BTreeMap<NodeId, Vec<Value>>,
     open_steps: usize,
@@ -414,6 +424,8 @@ impl Run {
             inner,
             reported: BTreeSet::new(),
             cancel_reason: None,
+            stopped: BTreeSet::new(),
+            stopped_all: false,
             produced: BTreeMap::new(),
             open_steps,
             next_job: options.first_job,
@@ -654,6 +666,12 @@ impl Run {
             let reason = if node == failure.node || cancelled { failure.reason } else { format!("“{}”: {}", self.title(failure.node), failure.reason) };
             progress.failed.push(StepFailure { node, reason });
         }
+        for step in std::mem::take(&mut progress.stopped) {
+            let node = self.owner(step);
+            if self.reported.insert(node) {
+                progress.stopped.push(node);
+            }
+        }
         progress
     }
 
@@ -730,9 +748,11 @@ impl Run {
         self.fail_with(node, reason, "didn't produce a result")
     }
 
-    /// [`Run::fail`], the steps after it told the node `skipped`.
+    /// [`Run::fail`], the steps after it told the node `skipped`. After a cancelled step they are
+    /// stopped rather than failed.
     fn fail_with(&mut self, node: NodeId, reason: String, skipped: &str) -> Progress {
         let mut progress = Progress::default();
+        let cancelled = self.cancel_reason.as_ref() == Some(&reason);
         let mut queue = vec![(node, reason)];
         let mut skipped = Some(skipped);
         while let Some((node, reason)) = queue.pop() {
@@ -752,7 +772,12 @@ impl Run {
                     }
                 }
             }
-            progress.failed.push(StepFailure { node, reason });
+            // `skipped` is taken by the step that failed itself.
+            if cancelled && skipped.is_none() {
+                progress.stopped.push(node);
+            } else {
+                progress.failed.push(StepFailure { node, reason });
+            }
             let title = self.title(node);
             let why = skipped.take().unwrap_or("didn't produce a result");
             queue.extend(dependents.into_iter().map(|d| (d, format!("{SKIPPED}: “{title}” {why}"))));

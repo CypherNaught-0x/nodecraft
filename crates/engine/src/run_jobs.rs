@@ -9,6 +9,8 @@
 //!   may still be billed, so the cost stays unresolved. It is never shown as refunded or free.
 //! - **Refused:** the provider refused to stop it, or didn't confirm. It may still run and be
 //!   billed, so it is followed to its end and its result kept ([`JobView::cancel_refused`]).
+//! - **Skipped:** the card never got a job, because it or a card it waits on was stopped. It has a
+//!   view of its own that says so ([`JobView::skipped`]).
 //! - **Too late:** it finished, or failed, before the cancel took effect. The result is kept.
 use nodecraft_exec::scheduler::JobId;
 use nodecraft_providers::{ErrorKind as Cause, JobProgress, Output, RunUpdate};
@@ -76,6 +78,9 @@ pub struct JobView {
     /// The provider refused to stop the job, or didn't confirm it did: it may still run and be
     /// billed, so it is followed to its end.
     pub cancel_refused: bool,
+    /// No job at all: a card that was never sent because it, or a card it waits on, was stopped.
+    /// It ended as [`JobState::Cancelled`].
+    pub skipped: bool,
     /// The provider itself reported the job (submitted, queued or running), so it was sent.
     pub(crate) reported_sent: bool,
     /// The text answer so far, while it streams (#504), at most
@@ -162,6 +167,29 @@ impl Preview {
 }
 
 impl JobView {
+    /// A job of `node` that waits in the queue, or, `skipped`, one of a card that never gets one.
+    pub(crate) fn new(key: JobKey, canvas: CanvasId, node: NodeId, skipped: bool) -> Self {
+        Self {
+            key,
+            canvas,
+            node,
+            provider: None,
+            model: None,
+            estimate: None,
+            state: if skipped { JobState::Cancelled } else { JobState::Queued },
+            sent: false,
+            cancel_requested: false,
+            cancel_refused: false,
+            skipped,
+            reported_sent: false,
+            partial: None,
+            partial_attempt: 0,
+            unrefused_attempt: false,
+            preview: None,
+            made: None,
+        }
+    }
+
     /// A short, plain status line for the panel.
     pub fn status(&self) -> String {
         match &self.state {
@@ -183,6 +211,7 @@ impl JobView {
             JobState::Failed { .. } if self.cancel_requested => "Failed before it could be cancelled".into(),
             JobState::Failed { cause: Some(cause), reason } => format!("Failed: {}", failure_label(*cause, reason)),
             JobState::Failed { .. } => "Failed".into(),
+            JobState::Cancelled if self.skipped => "Stopped before it was sent".into(),
             JobState::Cancelled if self.sent => "Cancelled after it was sent (cost unresolved)".into(),
             JobState::Cancelled => "Cancelled before it was sent".into(),
         }
@@ -537,6 +566,7 @@ mod tests {
             sent: false,
             cancel_requested: false,
             cancel_refused: false,
+            skipped: false,
             reported_sent: false,
             partial: None,
             partial_attempt: 0,

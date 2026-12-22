@@ -558,6 +558,8 @@ fn a_running_card_has_a_button_that_stops_it() {
     frames_until(&mut h, idle);
     assert_eq!(mock.cancelled().len(), 1);
     assert!(h.query_by_label(super::queue_panel::STOP).is_none());
+    h.get_by_label("Stopped");
+    assert!(h.query_by_label_contains("failed").is_none());
 }
 
 #[test]

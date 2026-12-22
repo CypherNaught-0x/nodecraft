@@ -137,27 +137,10 @@ impl Resumes {
         self.next = self.next.saturating_add(1);
         let cancel = CancelToken::default();
         self.preparation.register(id, store, entry.routes.clone());
-        let view = JobView {
-            key: JobKey { run: RESUMED_RUN, job: id },
-            canvas: entry.canvas,
-            node: entry.node,
-            provider: Some(entry.target.adapter().to_owned()),
-            model: Some(entry.model.clone()),
-            estimate: entry.estimate,
-            state: JobState::Queued,
-            sent: true,
-            cancel_requested: false,
-            cancel_refused: false,
-            reported_sent: true,
-            partial: None,
-            partial_attempt: 0,
-            unrefused_attempt: false,
-            preview: None,
-            made: None,
-        };
-        self.jobs.live.insert(id, view);
+        self.jobs.live.insert(id, view(&entry, id));
         self.jobs.started(id, 1);
         let start = Start { job: id, lane, attempt: 1, idempotency_key: entry.key.clone() };
+        let stopped = entry.stopped;
         self.live.insert(id, (entry, cancel.clone()));
         let mailbox = Arc::clone(&self.mailbox);
         let clock = Arc::clone(runtime);
@@ -179,13 +162,25 @@ impl Resumes {
             };
             lock(&mailbox).outcomes.push((id, outcome));
         }));
+        if stopped {
+            // Stopped before the restart: ask the provider again.
+            self.cancel(id);
+        }
         Ok(())
+    }
+
+    /// The view of a restored job that ends without being followed, because it was stopped.
+    pub(super) fn never_followed(&mut self, entry: &Submitted) -> JobView {
+        let id = JobId(self.next);
+        self.next = self.next.saturating_add(1);
+        JobView { state: JobState::Cancelled, ..view(entry, id) }
     }
 
     /// Asks a restored job to stop; whether it was one.
     pub(super) fn cancel(&mut self, job: JobId) -> bool {
         self.preparation.cancel(job);
-        let Some((_, cancel)) = self.live.get(&job) else { return false };
+        let Some((entry, cancel)) = self.live.get_mut(&job) else { return false };
+        entry.stopped = true;
         cancel.cancel();
         if let Some(view) = self.jobs.live.get_mut(&job) {
             view.cancel_requested = true;
@@ -234,7 +229,7 @@ impl Resumes {
         self.jobs.absorb_reports(&mut reports);
         let mut ended = Vec::new();
         for (id, outcome) in outcomes {
-            let Some((entry, _)) = self.live.remove(&id) else { continue };
+            let Some((mut entry, _)) = self.live.remove(&id) else { continue };
             self.preparation.forget(id);
             let delivery = lock(&self.mailbox).deliveries.remove(&id);
             let (canvas, node) = (entry.canvas, entry.node);
@@ -248,6 +243,8 @@ impl Resumes {
             match (outcome, delivery) {
                 (Outcome::Done, Some(_)) if elsewhere => {
                     forget();
+                    // It got past any stop: its result is only waiting to be recorded.
+                    entry.stopped = false;
                     let reason = "it finished while its project was closed; it is recorded when the project is open again".to_owned();
                     self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
                     notices.push(RunNotice::Failed { canvas, node, reason });
@@ -306,6 +303,8 @@ impl Resumes {
                 }
                 (Outcome::Cancelled, None) => {
                     forget();
+                    // Stopped before the runner took its charge over: it may still be billed.
+                    super::settle_unresolved(budget, &entry);
                     self.jobs.end(id, JobState::Cancelled);
                     notices.push(RunNotice::Cancelled { canvas, node });
                     ended.push(Ended::Settled);
@@ -327,6 +326,18 @@ impl Resumes {
         }
         self.jobs.absorb_reports(&mut reports);
         (ended, handled)
+    }
+}
+
+/// A restored job as the queue shows it: it was sent before the restart.
+fn view(entry: &Submitted, id: JobId) -> JobView {
+    JobView {
+        provider: Some(entry.target.adapter().to_owned()),
+        model: Some(entry.model.clone()),
+        estimate: entry.estimate,
+        sent: true,
+        reported_sent: true,
+        ..JobView::new(JobKey { run: RESUMED_RUN, job: id }, entry.canvas, entry.node, false)
     }
 }
 

@@ -71,6 +71,7 @@ pub(crate) fn kind_for(event: &nodecraft_engine::run_host::RunNotice) -> Option<
         RunNotice::Started { .. }
         | RunNotice::Recorded { .. }
         | RunNotice::Cancelled { .. }
+        | RunNotice::Stopped { .. }
         | RunNotice::Finished { .. }
         | RunNotice::Estimated { .. }
         | RunNotice::NotEstimated { .. } => None,

@@ -295,6 +295,29 @@ fn on_sheet(prompts: &[&str]) -> Harness<'static, NodeCraftApp> {
     h
 }
 
+/// Rows whose run was accepted this frame have no job to cancel yet; stopping them still keeps
+/// them from being sent.
+#[test]
+fn rows_are_stopped_before_their_run_started() {
+    let mut h = on_sheet(&["a fox", "an owl"]);
+    let rows = rows_of(&h.state().session);
+    h.state_mut().request_runs(rows.clone(), super::generate::RunKind::Generate).unwrap();
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    let label = h.get_by_label_contains("Generate for").accesskit_node().label().unwrap_or_default();
+    press_only(&mut h, &label);
+    h.state_mut().cancel_rows(&rows).unwrap();
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| !runs.is_busy() && runs.card(S, rows[0]).cancelled));
+    assert!(rows.iter().all(|row| history_of(h.state(), *row).is_empty()));
+    assert!(h.state().runs.as_ref().unwrap().jobs().iter().all(|view| view.skipped && !view.sent));
+    assert!(h.state_mut().cancel_rows(&rows).is_err(), "nothing is left to stop");
+}
+
+/// Clicks a button without pumping the runs, as [`press`] does.
+fn press_only(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.run();
+}
+
 /// A sheet drew its own list of panels, and Automation was missing from it: the entry looked open
 /// and showed nothing until a canvas was open again.
 #[test]

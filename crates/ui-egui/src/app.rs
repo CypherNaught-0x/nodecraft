@@ -2187,13 +2187,13 @@ impl NodeCraftApp {
                         response.on_hover_text(name);
                     }
                     if let Some(runs) = &self.runs
-                        && let Some((label, color, why)) = queue_panel::card_status(runs, self.canvas, node.id, t)
+                        && let Some(status) = queue_panel::card_status(runs, self.canvas, node.id, t)
                     {
+                        let queue_panel::CardStatus { text: label, color, why, failed, live } = status;
                         let mut pos = r.rect.left_bottom() + Vec2::new(0.0, t.control_gap);
-                        // A failure (the only status with a reason) leads with the error icon,
-                        // so colour isn't its only cue (#1110).
+                        // A failure leads with the error icon, so colour isn't its only cue (#1110).
                         let size = card::overview::text_size(t.label_size, self.view.zoom, t);
-                        let icon = why.is_some().then(|| Rect::from_min_size(pos, Vec2::splat(size)));
+                        let icon = failed.then(|| Rect::from_min_size(pos, Vec2::splat(size)));
                         if let Some(icon) = icon {
                             crate::icons::Icon::Error.paint(ui.ctx(), &tag_painter, icon, color, t);
                             pos.x += icon.width() + t.control_gap;
@@ -2211,7 +2211,9 @@ impl NodeCraftApp {
                         hover.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
                         if let Some(why) = why {
                             hover.on_hover_text(why);
-                        } else if self.view.zoom >= card::BODY_MIN_ZOOM
+                        }
+                        if live
+                            && self.view.zoom >= card::BODY_MIN_ZOOM
                             && runs.stoppable(self.canvas, node.id)
                             && queue_panel::stop_button(
                                 ui,

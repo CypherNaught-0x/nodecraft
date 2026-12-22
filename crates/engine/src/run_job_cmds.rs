@@ -9,10 +9,13 @@
 //!   billed and its result lost, and a provider that refuses or can't cancel is followed to its
 //!   end and says so in `run.jobs`. The host carries it out on its next
 //!   frame; nothing opens a dialog.
-//! - `run.cancel_all {accept_loss, canvas?, node?}`: the same for every job that hasn't ended, or
-//!   for one card's. The whole of it is refused, naming how many were already sent, unless their
-//!   loss is accepted. A run accepted since the host's last frame has no jobs yet: cancelling
-//!   everything drops it unsent and counts it; cancelling one card's is refused until it started.
+//! - `run.cancel_all {accept_loss, canvas?, node?}`: the same for everything still to do, or for one
+//!   card. What is stopped stays stopped for the run: no later step of a stopped card is sent, nor
+//!   any card that waits on it, whether or not the provider stops the job that is out; cards that
+//!   don't wait on it carry on. The whole of it is refused, naming how many were already sent,
+//!   unless their loss is accepted. A run accepted since the host's last frame has no jobs yet:
+//!   cancelling everything drops it unsent; cancelling one card stops the card in it before
+//!   anything is sent.
 //!
 //! None spends money. Host contract: provide [`JOBS_SERVICE`] (the desktop's
 //! [`crate::run_host::RunHost::register`] does).
@@ -22,6 +25,7 @@ use crate::run_jobs::{JobKey, JobState, JobView};
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The host service that lists and cancels jobs.
@@ -120,6 +124,7 @@ pub(crate) struct Board {
     /// Every job that hasn't ended and isn't stopping yet, listed or not: its card and whether it
     /// was sent.
     live: Vec<((CanvasId, NodeId), bool)>,
+    runs: Vec<Order>,
     pub(crate) cancels: Vec<JobKey>,
     /// Cancels of many jobs at once, carried out like the single ones.
     pub(crate) cancel_all: Vec<Scope>,
@@ -127,19 +132,46 @@ pub(crate) struct Board {
     pub(crate) dropped: usize,
 }
 
+/// What one started run still has to do, card by card.
+pub(crate) struct Order {
+    pub canvas: CanvasId,
+    /// The cards that come right after each card.
+    pub after: Arc<BTreeMap<NodeId, BTreeSet<NodeId>>>,
+    /// Cards that have no job yet: they wait for another card.
+    pub waiting: BTreeSet<NodeId>,
+}
+
+impl Order {
+    /// `card` and every card that waits on it, however far down.
+    fn from(&self, card: NodeId) -> BTreeSet<NodeId> {
+        let mut cards = BTreeSet::new();
+        let mut queue = vec![card];
+        while let Some(card) = queue.pop() {
+            if cards.insert(card) {
+                queue.extend(self.after.get(&card).into_iter().flatten());
+            }
+        }
+        cards
+    }
+}
+
 /// The runs accepted since the host's last frame, which have no jobs yet.
 pub(crate) trait Accepted {
-    /// Whether one of them is on `canvas`.
-    fn on_canvas(&self, canvas: CanvasId) -> bool;
+    /// Stops a card in each of them that has it, before anything is sent; returns in how many.
+    fn stop_card(&self, canvas: CanvasId, node: NodeId) -> usize;
     /// Drops them all, unsent; returns how many.
     fn drop_all(&self) -> usize;
 }
 
 impl Board {
     /// Replaces the listed jobs with `jobs`, at most [`MAX_LISTED`]. Past that, the oldest
-    /// ended jobs go first, so every live job stays listed and cancellable.
-    pub(crate) fn publish(&mut self, mut jobs: Vec<JobView>) {
+    /// ended jobs go first, so every live job stays listed and cancellable. `parked` are the cards
+    /// of jobs sent before a restart that aren't followed yet; they aren't listed, but a cancel
+    /// covers them. `runs` are the runs that have started.
+    pub(crate) fn publish(&mut self, mut jobs: Vec<JobView>, parked: Vec<(CanvasId, NodeId)>, runs: Vec<Order>) {
         self.live = jobs.iter().filter(|v| !v.state.is_final() && !v.cancel_requested).map(|v| ((v.canvas, v.node), v.sent)).collect();
+        self.live.extend(parked.into_iter().map(|card| (card, true)));
+        self.runs = runs;
         let mut extra = jobs.len().saturating_sub(MAX_LISTED);
         if extra > 0 {
             jobs.retain(|v| {
@@ -152,6 +184,21 @@ impl Board {
             jobs.drain(..more);
         }
         self.jobs = jobs;
+    }
+
+    /// What stopping `card` keeps from being sent besides its own jobs: how many cards that have
+    /// none yet, and the cards waiting on it.
+    fn behind(&self, (canvas, node): (CanvasId, NodeId)) -> (usize, BTreeSet<NodeId>) {
+        let live = self.jobs.iter().any(|v| (v.canvas, v.node) == (canvas, node) && !v.state.is_final());
+        let mut waiting = 0usize;
+        let mut after = BTreeSet::new();
+        for run in self.runs.iter().filter(|run| run.canvas == canvas && (live || run.waiting.contains(&node))) {
+            let cards = run.from(node);
+            waiting = waiting.saturating_add(cards.intersection(&run.waiting).count());
+            after.extend(cards);
+        }
+        after.remove(&node);
+        (waiting, after)
     }
 
     fn serve(&mut self, request: &Value, accepted: &dyn Accepted) -> Result<Value, Error> {
@@ -188,13 +235,17 @@ impl Board {
                     (Some(canvas), Some(node)) => Some((serde_json::from_value(canvas).map_err(malformed)?, serde_json::from_value(node).map_err(malformed)?)),
                     _ => None,
                 };
-                // Its jobs aren't known yet: saying nothing was running would let it be sent.
-                if scope.is_some_and(|(canvas, _)| accepted.on_canvas(canvas)) {
-                    return Err(Error::new(ErrorKind::Busy, "a run on this canvas was accepted but hasn't started yet; try again in a moment"));
-                }
+                let (waiting, after) = match scope {
+                    Some(card) => self.behind(card),
+                    None => (self.runs.iter().map(|run| run.waiting.len()).fold(0, usize::saturating_add), BTreeSet::new()),
+                };
                 let mut live = 0u64;
                 let mut sent = 0u64;
-                for (_, reached) in self.live.iter().filter(|(card, _)| scope.is_none_or(|scope| scope == *card)) {
+                // A card behind the stopped one may have a job in the queue, not sent yet.
+                let covered = |card: &(CanvasId, NodeId), reached: bool| {
+                    scope.is_none_or(|scope| scope == *card || (scope.0 == card.0 && !reached && after.contains(&card.1)))
+                };
+                for (_, reached) in self.live.iter().filter(|(card, reached)| covered(card, *reached)) {
                     live = live.saturating_add(1);
                     sent = sent.saturating_add(u64::from(*reached));
                 }
@@ -212,9 +263,15 @@ impl Board {
                     }
                     self.cancel_all.push(scope);
                 }
-                let dropped = if scope.is_none() { accepted.drop_all() } else { 0 };
-                self.dropped = self.dropped.saturating_add(dropped);
-                Ok(json!({"cancelling": live, "may_be_billed": sent, "not_started": dropped}))
+                let not_started = match scope {
+                    Some((canvas, node)) => accepted.stop_card(canvas, node),
+                    None => {
+                        let dropped = accepted.drop_all();
+                        self.dropped = self.dropped.saturating_add(dropped);
+                        dropped
+                    }
+                };
+                Ok(json!({"cancelling": live, "may_be_billed": sent, "waiting": waiting, "not_started": not_started}))
             }
             _ => Err(Error::new(ErrorKind::InvalidInput, "unknown jobs request")),
         }
@@ -250,6 +307,7 @@ fn view(v: &JobView) -> Value {
         "reason": reason,
         "status": v.status(),
         "sent": v.sent,
+        "skipped": v.skipped,
         "cancel_requested": v.cancel_requested,
         "cancel_refused": v.cancel_refused,
         "may_be_billed": may_be_billed(v),
@@ -288,7 +346,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: list_schema,
-            params_doc: "{} -> {jobs: [{run, job, canvas, node, provider, model, estimate, state: queued|running|retrying|done|failed|cancelled, waiting_at_provider, position, fraction, reason, status, sent, cancel_requested, cancel_refused, may_be_billed, may_have_been_charged}], max}. The host's jobs as of its last frame, newest last, at most `max` (ended jobs are dropped first, so live ones stay listed); `position` and `fraction` only where the provider says. `sent` false proves nothing reached the provider. `may_be_billed`: it reached the provider and wasn't proven refused, finished or not; count these when tallying spend. `may_have_been_charged`: it ended without a kept result (failed or cancelled) and may still be billed. Read-only.",
+            params_doc: "{} -> {jobs: [{run, job, canvas, node, provider, model, estimate, state: queued|running|retrying|done|failed|cancelled, waiting_at_provider, position, fraction, reason, status, sent, skipped, cancel_requested, cancel_refused, may_be_billed, may_have_been_charged}], max}. The host's jobs as of its last frame, newest last, at most `max` (ended jobs are dropped first, so live ones stay listed); `position` and `fraction` only where the provider says. `sent` false proves nothing reached the provider. `skipped`: a card that never got a job, because it or a card it waits on was stopped. `may_be_billed`: it reached the provider and wasn't proven refused, finished or not; count these when tallying spend. `may_have_been_charged`: it ended without a kept result (failed or cancelled) and may still be billed. Read-only.",
             enabled: enabled_list,
             run: run_list,
         },
@@ -308,7 +366,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: cancel_all_schema,
-            params_doc: "{accept_loss: bool, canvas?: CanvasId, node?: NodeId} -> {cancelling: count, may_be_billed: count, not_started: count}. Asks the host to stop every job that hasn't ended, or with `canvas` and `node` those of one card, on its next frame. Jobs not yet sent, and the steps waiting on them, are never sent. When some were already sent all of it is refused unless `accept_loss` is true: they are asked to stop at their provider, which is no refund, and `may_be_billed` counts them. A provider that refuses is followed to its end (`cancel_refused` in run.jobs). A run accepted since the last frame has no jobs yet: without a card it is dropped, never sent, and counted in `not_started`; with one, the cancel is refused as busy while such a run is on that canvas, so ask again. Never spends money or opens a dialog.",
+            params_doc: "{accept_loss: bool, canvas?: CanvasId, node?: NodeId} -> {cancelling: count, may_be_billed: count, waiting: count, not_started: count}. Asks the host to stop everything still to do, or with `canvas` and `node` one card, on its next frame. A stopped card stays stopped for that run: its jobs not yet sent, its later steps, items and variations, and every card that waits on it are never sent, even when the provider finishes the job it already has; cards that don't wait on it carry on, and results already made are kept. When some jobs were already sent all of it is refused unless `accept_loss` is true: they are asked to stop at their provider, which is no refund, and `may_be_billed` counts them. A provider that refuses is followed to its end (`cancel_refused` in run.jobs). `waiting` counts the cards that had no job yet and won't get one; run.jobs lists them as `skipped`. A run accepted since the last frame has no jobs yet: without a card it is dropped, never sent; with one, the card is stopped in it before anything is sent; `not_started` counts those runs. Running a stopped card again works as usual. Never spends money or opens a dialog.",
             enabled: enabled_cancel_all,
             run: run_cancel_all,
         },
@@ -322,13 +380,14 @@ mod tests {
     use nodecraft_exec::scheduler::JobId;
     use nodecraft_types::ProjectId;
 
-    /// Accepted runs that haven't started, by canvas.
+    /// Accepted runs that haven't started, by canvas, and the cards stopped in them.
     #[derive(Default)]
-    struct Waiting(Mutex<Vec<CanvasId>>);
+    struct Waiting(Mutex<Vec<CanvasId>>, Mutex<Vec<NodeId>>);
 
     impl Accepted for Waiting {
-        fn on_canvas(&self, canvas: CanvasId) -> bool {
-            self.0.lock().unwrap().contains(&canvas)
+        fn stop_card(&self, canvas: CanvasId, node: NodeId) -> usize {
+            self.1.lock().unwrap().push(node);
+            self.0.lock().unwrap().iter().filter(|on| **on == canvas).count()
         }
 
         fn drop_all(&self) -> usize {
@@ -348,6 +407,7 @@ mod tests {
             sent,
             cancel_requested: false,
             cancel_refused: false,
+            skipped: false,
             reported_sent: sent,
             partial: None,
             partial_attempt: 0,
@@ -385,10 +445,14 @@ mod tests {
         assert_eq!(s.dispatch("run.jobs", &json!({"x": 1})).unwrap_err().kind, ErrorKind::InvalidInput);
     }
 
+    fn publish(board: &mut Board, jobs: Vec<JobView>) {
+        board.publish(jobs, Vec::new(), Vec::new());
+    }
+
     #[test]
     fn a_sent_job_is_cancelled_only_when_its_loss_is_accepted() {
         let mut board = Board::default();
-        board.publish(vec![job(1, JobState::Queued, false), job(2, running(), true), job(3, JobState::Done, true)]);
+        publish(&mut board, vec![job(1, JobState::Queued, false), job(2, running(), true), job(3, JobState::Done, true)]);
         // Not yet sent: nothing can be lost.
         assert_eq!(cancel(&mut board, 1, false).unwrap()["may_be_billed"], false);
         let refused = cancel(&mut board, 2, false).unwrap_err();
@@ -410,13 +474,16 @@ mod tests {
         let mut board = Board::default();
         let other = NodeId::from_bytes([7; 16]);
         let stopping = JobView { cancel_requested: true, ..job(6, running(), true) };
-        board.publish(vec![
-            job(1, JobState::Queued, false),
-            job(2, running(), true),
-            job(3, JobState::Done, true),
-            JobView { node: other, ..job(4, JobState::Queued, false) },
-            stopping,
-        ]);
+        publish(
+            &mut board,
+            vec![
+                job(1, JobState::Queued, false),
+                job(2, running(), true),
+                job(3, JobState::Done, true),
+                JobView { node: other, ..job(4, JobState::Queued, false) },
+                stopping,
+            ],
+        );
         let ask = |board: &mut Board, extra: Value| {
             let mut request = json!({"op": "cancel_all"});
             request.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -430,35 +497,67 @@ mod tests {
         let canvas = CanvasId::from_bytes([1; 16]);
         assert_eq!(
             ask(&mut board, json!({"accept_loss": false, "canvas": canvas, "node": other})).unwrap(),
-            json!({"cancelling": 1, "may_be_billed": 0, "not_started": 0})
+            json!({"cancelling": 1, "may_be_billed": 0, "waiting": 0, "not_started": 0})
         );
-        assert_eq!(ask(&mut board, json!({"accept_loss": true})).unwrap(), json!({"cancelling": 3, "may_be_billed": 1, "not_started": 0}));
+        assert_eq!(ask(&mut board, json!({"accept_loss": true})).unwrap(), json!({"cancelling": 3, "may_be_billed": 1, "waiting": 0, "not_started": 0}));
         ask(&mut board, json!({"accept_loss": true})).unwrap();
         assert_eq!(board.cancel_all, [Some((canvas, other)), None], "asking twice queues it once");
         assert!(ask(&mut board, json!({"accept_loss": true, "canvas": 4, "node": other})).is_err());
     }
 
-    /// A run the host hasn't started has no jobs to count: "0 cancelled" would let it be sent.
+    /// A run the host hasn't started has no jobs to count, but what is stopped in it stays unsent.
     #[test]
     fn cancelling_covers_runs_that_were_accepted_but_not_started() {
         let mut board = Board::default();
-        board.publish(vec![job(1, running(), true)]);
+        publish(&mut board, vec![job(1, running(), true)]);
         let (canvas, elsewhere, node) = (CanvasId::from_bytes([1; 16]), CanvasId::from_bytes([3; 16]), NodeId::from_bytes([2; 16]));
-        let waiting = Waiting(Mutex::new(vec![canvas, canvas]));
-        let card = |canvas: CanvasId| json!({"op": "cancel_all", "accept_loss": true, "canvas": canvas, "node": node});
-        assert_eq!(board.serve(&card(canvas), &waiting).unwrap_err().kind, ErrorKind::Busy);
-        assert_eq!(board.serve(&card(elsewhere), &waiting).unwrap(), json!({"cancelling": 0, "may_be_billed": 0, "not_started": 0}));
+        let waiting = Waiting(Mutex::new(vec![canvas, canvas]), Mutex::default());
+        let card = |canvas: CanvasId, accept: bool| json!({"op": "cancel_all", "accept_loss": accept, "canvas": canvas, "node": node});
+        assert!(board.serve(&card(canvas, false), &waiting).is_err());
+        assert!(waiting.1.lock().unwrap().is_empty(), "a refused cancel stops nothing");
+        let reply = board.serve(&card(canvas, true), &waiting).unwrap();
+        assert_eq!(reply, json!({"cancelling": 1, "may_be_billed": 1, "waiting": 0, "not_started": 2}));
+        assert_eq!(*waiting.1.lock().unwrap(), [node], "stopped in them too");
+        assert_eq!(board.serve(&card(elsewhere, true), &waiting).unwrap(), json!({"cancelling": 0, "may_be_billed": 0, "waiting": 0, "not_started": 0}));
         assert!(board.serve(&json!({"op": "cancel_all", "accept_loss": false}), &waiting).is_err());
         assert_eq!((waiting.0.lock().unwrap().len(), board.dropped), (2, 0), "a refused cancel drops nothing");
         let all = json!({"op": "cancel_all", "accept_loss": true});
-        assert_eq!(board.serve(&all, &waiting).unwrap(), json!({"cancelling": 1, "may_be_billed": 1, "not_started": 2}));
+        assert_eq!(board.serve(&all, &waiting).unwrap(), json!({"cancelling": 1, "may_be_billed": 1, "waiting": 0, "not_started": 2}));
         assert_eq!((waiting.0.lock().unwrap().len(), board.dropped), (0, 2));
+    }
+
+    /// The reply says how many cards behind the stopped one won't be sent, and covers a job sent
+    /// before a restart that isn't followed yet.
+    #[test]
+    fn cancelling_a_card_counts_the_cards_that_wait_on_it() {
+        let canvas = CanvasId::from_bytes([1; 16]);
+        let node = |n: u8| NodeId::from_bytes([n; 16]);
+        // 2 -> 4 -> 5, and 3 -> 5 beside them; 6 is behind 3 only. 4 already has a job in the queue.
+        let after = [(2, vec![4]), (4, vec![5]), (3, vec![5, 6]), (5, vec![]), (6, vec![])];
+        let after = Arc::new(after.into_iter().map(|(card, next)| (node(card), next.into_iter().map(node).collect())).collect());
+        let mut board = Board::default();
+        let order = Order { canvas, after, waiting: [node(5), node(6)].into() };
+        board.publish(vec![job(1, running(), true), JobView { node: node(4), ..job(2, JobState::Queued, false) }], vec![(canvas, node(9))], vec![order]);
+        let mut ask = |card: Option<u8>| {
+            let mut request = json!({"op": "cancel_all", "accept_loss": true});
+            if let Some(card) = card {
+                request["canvas"] = json!(canvas);
+                request["node"] = json!(node(card));
+            }
+            let reply = board.serve(&request, &Waiting::default()).unwrap();
+            [&reply["cancelling"], &reply["may_be_billed"], &reply["waiting"]].map(|n| n.as_u64().unwrap())
+        };
+        assert_eq!(ask(Some(2)), [2, 1, 1], "its job, the queued job behind it, and one card without a job");
+        assert_eq!(ask(Some(6)), [0, 0, 1], "a card that only waits can be stopped too");
+        assert_eq!(ask(Some(3)), [0, 0, 0], "one that ended stops nothing");
+        assert_eq!(ask(Some(9)), [1, 1, 0], "sent before a restart");
+        assert_eq!(ask(None), [3, 2, 2]);
     }
 
     #[test]
     fn cancels_waiting_for_the_host_are_bounded() {
         let mut board = Board::default();
-        board.publish((0..=MAX_PENDING_CANCELS as u64).map(|n| job(n, JobState::Queued, false)).collect());
+        publish(&mut board, (0..=MAX_PENDING_CANCELS as u64).map(|n| job(n, JobState::Queued, false)).collect());
         for n in 0..MAX_PENDING_CANCELS as u64 {
             cancel(&mut board, n, false).unwrap();
         }
@@ -472,7 +571,7 @@ mod tests {
         // Ended jobs first, then live ones, more than fit.
         let ended = (0..300).map(|n| job(n, JobState::Done, true));
         let live = (300..310).map(|n| job(n, running(), true));
-        board.publish(ended.chain(live).collect());
+        publish(&mut board, ended.chain(live).collect());
         let listed = board.serve(&json!({"op": "list"}), &Waiting::default()).unwrap();
         let jobs = listed["jobs"].as_array().unwrap();
         assert_eq!((jobs.len(), listed["max"].clone()), (MAX_LISTED, json!(MAX_LISTED)));
@@ -480,7 +579,7 @@ mod tests {
         assert_eq!(jobs.first().unwrap()["job"], json!(54), "the oldest ended jobs went first");
         assert!(cancel(&mut board, 309, true).is_ok());
         // More live jobs than fit: the newest are kept.
-        board.publish((0..300).map(|n| job(n, running(), true)).collect());
+        publish(&mut board, (0..300).map(|n| job(n, running(), true)).collect());
         let listed = board.serve(&json!({"op": "list"}), &Waiting::default()).unwrap();
         assert_eq!(listed["jobs"][0]["job"], json!(44));
     }
@@ -489,7 +588,7 @@ mod tests {
     fn a_running_or_finished_paid_job_may_be_billed() {
         let mut board = Board::default();
         let refused = JobState::Failed { reason: "refused".into(), cause: None };
-        board.publish(vec![job(1, running(), true), job(2, JobState::Done, true), job(3, JobState::Queued, false), job(4, refused, false)]);
+        publish(&mut board, vec![job(1, running(), true), job(2, JobState::Done, true), job(3, JobState::Queued, false), job(4, refused, false)]);
         let listed = board.serve(&json!({"op": "list"}), &Waiting::default()).unwrap();
         let flags: Vec<_> = listed["jobs"].as_array().unwrap().iter().map(|j| (j["may_be_billed"].clone(), j["may_have_been_charged"].clone())).collect();
         assert_eq!(flags, [(json!(true), json!(false)), (json!(true), json!(false)), (json!(false), json!(false)), (json!(false), json!(false))]);

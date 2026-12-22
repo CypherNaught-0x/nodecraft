@@ -281,7 +281,7 @@ impl Runner {
                     | RunNotice::NotEstimated { .. } => {}
                     RunNotice::Recorded { node, .. } => steps.push(json!({"node": node, "status": "recorded"})),
                     RunNotice::Failed { node, reason, .. } => steps.push(json!({"node": node, "status": "failed", "reason": reason})),
-                    RunNotice::Cancelled { node, .. } => steps.push(json!({"node": node, "status": "cancelled"})),
+                    RunNotice::Cancelled { node, .. } | RunNotice::Stopped { node, .. } => steps.push(json!({"node": node, "status": "cancelled"})),
                     RunNotice::Unaccounted { node, reason, .. } => steps.push(json!({"node": node, "status": "unaccounted", "reason": reason})),
                     // Cancelling at the deadline refuses a run still waiting to start.
                     RunNotice::Refused { .. } if cancelled.is_some() => return Err(timed_out()),

@@ -1,0 +1,606 @@
+//! A card that was stopped stays stopped for that run: its later steps, items and variations are
+//! never sent, and neither are the cards that wait on it, while results already made are kept and
+//! independent branches carry on. A canned provider counts every request; no live calls.
+#![cfg(not(target_arch = "wasm32"))]
+use futures::future::{AbortHandle, abortable};
+use nodecraft_catalog::Catalog;
+use nodecraft_engine::{
+    Session,
+    commands::{Registry, Resources, Services},
+    generation_catalog::GenerationCatalog,
+    jobs::JobBudget,
+    provider_routing::{ProviderRouting, RegisteredProvider},
+    run_cmds::RunCatalog,
+    run_host::{RunHost, RunNotice},
+    run_jobs::JobKey,
+    run_journal::MemoryJournal,
+};
+use nodecraft_exec::{
+    cost::{Budgets, Charge, UsageLog},
+    driver::{Runtime, TaskFuture},
+    scheduler::RetryPolicy,
+    variations::VARIATIONS_CONFIG,
+};
+use nodecraft_graph::{Canvas, Change, Edge, Endpoint, Project};
+use nodecraft_nodes::generation::TEXT_KIND;
+use nodecraft_providers::{BoxFuture, Completed, ErrorKind, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission};
+use nodecraft_types::{CanvasId, Currency, EdgeId, Money, NodeId, ProjectId, TechniqueId, Unsigned, Value};
+use serde_json::json;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const C: CanvasId = CanvasId::from_bytes([81; 16]);
+const VERSION: CanvasId = CanvasId::from_bytes([82; 16]);
+const PROJECT: ProjectId = ProjectId::from_bytes([83; 16]);
+const SOURCE: NodeId = NodeId::from_bytes([1; 16]);
+const WRITER: NodeId = NodeId::from_bytes([2; 16]);
+const EDITOR: NodeId = NodeId::from_bytes([3; 16]);
+/// What feeds the card: a text, or a batch of three.
+const FEED: NodeId = NodeId::from_bytes([4; 16]);
+/// The card that is stopped.
+const CARD: NodeId = NodeId::from_bytes([5; 16]);
+/// A paid card that needs CARD's result.
+const AFTER: NodeId = NodeId::from_bytes([6; 16]);
+/// A text of its own, and a paid card fed by it.
+const OTHER: NodeId = NodeId::from_bytes([7; 16]);
+const ASIDE: NodeId = NodeId::from_bytes([8; 16]);
+
+fn catalog() -> Catalog {
+    let models = ["writer", "editor", "after", "aside"].map(|name| {
+        format!(
+            r#"[[model]]
+id = "fixture.{name}"
+provider = "mock"
+provider_model = "{name}"
+label = "Fixture {name}"
+description = "Public deterministic test fixture"
+quality = 1
+latency_s = 0
+pricing = {{ type = "per_call", price = "0.01 USD" }}
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }}]
+"#
+        )
+    });
+    Catalog::from_toml(&models.concat()).unwrap()
+}
+
+/// Each task on its own thread, as in the app; `kill` aborts every task, as a process exit would.
+struct Threads(Instant, Mutex<Vec<AbortHandle>>);
+impl Threads {
+    fn kill(&self) {
+        self.1.lock().unwrap().drain(..).for_each(|task| task.abort());
+    }
+}
+impl Runtime for Threads {
+    fn spawn(&self, task: TaskFuture<()>) {
+        let (task, handle) = abortable(task);
+        self.1.lock().unwrap().push(handle);
+        std::thread::spawn(move || {
+            let _ = futures::executor::block_on(task);
+        });
+    }
+    fn sleep(&self, ms: u64) -> TaskFuture<()> {
+        let (tx, rx) = futures::channel::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(ms));
+            let _ = tx.send(());
+        });
+        Box::pin(async move {
+            let _ = rx.await;
+        })
+    }
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.0.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
+/// Answers `<model>(<prompt>)` and keeps every request as `<model>|<prompt>`.
+#[derive(Clone, Default)]
+struct Canned {
+    calls: Arc<Mutex<Vec<String>>>,
+    /// Requests starting with this text keep running, but for the first so many of them.
+    stuck: Arc<Mutex<Option<(String, usize)>>>,
+    /// Asked to cancel, it says no and keeps running the job.
+    refuses: Arc<AtomicBool>,
+    /// Asked to cancel, it never answers.
+    silent: Arc<AtomicBool>,
+    cancels: Arc<AtomicUsize>,
+}
+
+impl Canned {
+    fn hold(&self, calls: &str, but_first: usize) {
+        *self.stuck.lock().unwrap() = Some((calls.into(), but_first));
+    }
+    fn release(&self) {
+        *self.stuck.lock().unwrap() = None;
+    }
+    /// How many requests of `model` were made.
+    fn sent(&self, model: &str) -> usize {
+        self.calls.lock().unwrap().iter().filter(|call| call.split('|').next() == Some(model)).count()
+    }
+    fn waits(&self, at: usize) -> bool {
+        let Some((held, but_first)) = self.stuck.lock().unwrap().clone() else { return false };
+        let calls = self.calls.lock().unwrap();
+        calls[at].starts_with(&held) && calls[..at].iter().filter(|call| call.starts_with(&held)).count() >= but_first
+    }
+    fn result(&self, at: usize) -> Completed {
+        let call = self.calls.lock().unwrap()[at].clone();
+        let (model, prompt) = call.split_once('|').unwrap();
+        Completed::new(vec![Output::Text(format!("{model}({prompt})"))])
+    }
+}
+
+impl Provider for Canned {
+    fn id(&self) -> &str {
+        "mock"
+    }
+    fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+        let prompt = job.inputs.iter().find_map(|input| match input {
+            nodecraft_providers::JobInput::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        });
+        let at = {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(format!("{}|{}", job.model, prompt.unwrap_or_default()));
+            calls.len() - 1
+        };
+        let handle = JobHandle { remote_id: at.to_string(), data: serde_json::Value::Null };
+        Box::pin(async move { Ok(Submission::Queued(handle)) })
+    }
+    fn poll<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
+        let at = handle.remote_id.parse().unwrap();
+        let progress = if self.waits(at) { JobProgress::Running { fraction: None, message: None, partial: None } } else { JobProgress::Done(self.result(at)) };
+        Box::pin(async move { Ok(progress) })
+    }
+    fn cancel<'a>(&'a self, _handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+        self.cancels.fetch_add(1, Ordering::SeqCst);
+        if self.silent.load(Ordering::SeqCst) {
+            return Box::pin(futures::future::pending());
+        }
+        let refused = self.refuses.load(Ordering::SeqCst);
+        Box::pin(async move { if refused { Err(ProviderError::new(ErrorKind::Server, "it can't be stopped")) } else { Ok(()) } })
+    }
+    fn poll_interval_ms(&self, _progress: &JobProgress) -> u64 {
+        2
+    }
+}
+
+/// What CARD is.
+#[derive(Clone, Copy, PartialEq)]
+enum Card {
+    /// A technique of two paid steps, a writer and then an editor.
+    Technique,
+    /// The same over a batch of three texts.
+    Batch,
+    /// A writer making three variations.
+    Variations,
+    /// A writer.
+    Plain,
+}
+
+struct Fixture {
+    session: Session,
+    host: RunHost,
+    canned: Canned,
+    budget: JobBudget,
+    runtime: Arc<Threads>,
+    binding: RegisteredProvider,
+}
+
+/// FEED → CARD → AFTER, and OTHER → ASIDE beside them.
+fn fixture(card: Card) -> Fixture {
+    launch(card, &Canned::default(), None, None)
+}
+
+/// A launch on `project` (or a new one), its host keeping its runs in `journal`.
+fn launch(card: Card, canned: &Canned, journal: Option<&MemoryJournal>, project: Option<Project>) -> Fixture {
+    let snapshot = GenerationCatalog::new(RunCatalog::new(catalog()).unwrap()).unwrap();
+    let kinds = snapshot.registry().unwrap();
+    let fresh = project.is_none();
+    let text = |id: NodeId, model: &str| {
+        let model = [("model".into(), Value::Text(format!("fixture.{model}")))].into();
+        kinds.get(TEXT_KIND).unwrap().instantiate_instance(id, Default::default(), &model).unwrap()
+    };
+    let technique = matches!(card, Card::Technique | Card::Batch);
+    let out = text(WRITER, "writer").outputs[0].name.clone();
+    let wire = |id: u8, from: (NodeId, &str), to: (NodeId, &str)| Edge {
+        id: EdgeId::from_bytes([id; 16]),
+        from: Endpoint { node: from.0, port: from.1.into() },
+        to: Endpoint { node: to.0, port: to.1.into() },
+        order: 0,
+    };
+    let project = project.unwrap_or_else(|| {
+        let mut project = Project::new(PROJECT, "Stopped cards").unwrap();
+        Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
+        let mut nodes = vec![text(AFTER, "after"), text(ASIDE, "aside")];
+        let mut edges = vec![wire(20, (OTHER, "out"), (ASIDE, "prompt"))];
+        for (id, words) in [(SOURCE, "the sea"), (FEED, "the moon"), (OTHER, "the sun")] {
+            if id == FEED && card == Card::Batch {
+                let mut batch = kinds.get(nodecraft_nodes::batch::ID).unwrap().instantiate_instance(FEED, Default::default(), &Default::default()).unwrap();
+                batch.params.insert("text".into(), Value::Text("one\ntwo\nthree".into()));
+                nodes.push(batch);
+                continue;
+            }
+            let words = [("text".into(), Value::Text(words.into()))].into();
+            nodes.push(kinds.get("source.text").unwrap().instantiate_instance(id, Default::default(), &words).unwrap());
+        }
+        if technique {
+            nodes.extend([text(WRITER, "writer"), text(EDITOR, "editor")]);
+            edges.extend([wire(21, (SOURCE, "out"), (WRITER, "prompt")), wire(22, (WRITER, &out), (EDITOR, "prompt"))]);
+        } else {
+            let mut writer = text(CARD, "writer");
+            if card == Card::Variations {
+                writer.config.insert(VARIATIONS_CONFIG.into(), Value::Unsigned(Unsigned(3)));
+            }
+            nodes.push(writer);
+            edges.extend([wire(23, (FEED, "out"), (CARD, "prompt")), wire(24, (CARD, &out), (AFTER, "prompt"))]);
+        }
+        for node in nodes {
+            Change::AddNode { canvas: C, node }.apply(&mut project).unwrap();
+        }
+        for edge in edges {
+            Change::Connect { canvas: C, edge }.apply(&mut project).unwrap();
+        }
+        project
+    });
+    let mut resources = Resources::default();
+    resources.insert(snapshot.clone());
+    resources.insert(snapshot.run_catalog());
+    let budget = JobBudget {
+        log: Arc::new(Mutex::new(UsageLog::default())),
+        budgets: Arc::new(Mutex::new(Budgets::default())),
+        session: "stopped-cards".into(),
+        wall_clock_ms: Arc::new(|| 0),
+    };
+    let runtime = Arc::new(Threads(Instant::now(), Mutex::default()));
+    let mut host = RunHost::new(runtime.clone(), budget.clone()).with_retry(RetryPolicy { max_attempts: 1, ..Default::default() });
+    if let Some(journal) = journal {
+        host.open_journal(Box::new(journal.clone())).unwrap();
+    }
+    let mut services = Services::default();
+    host.register(&mut services).unwrap();
+    let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
+    // Publishing checks that every card in the technique can run.
+    session.set_provider_routing(routing(canned, &[WRITER, EDITOR]).0).unwrap();
+    if fresh && technique {
+        let publish = json!({"canvas": C, "published": VERSION, "seed": NodeId::from_bytes([9; 16]), "technique": TechniqueId::from_bytes([9; 16]), "name": "Describe",
+            "inputs": [{"node": SOURCE, "name": "Subject"}], "outputs": [{"node": EDITOR, "name": "Answer"}]});
+        session.dispatch("technique.publish", &publish).unwrap();
+        session.dispatch("technique.place", &json!({"canvas": C, "version": VERSION, "id": CARD, "pos": {"x": 400.0, "y": 0.0}})).unwrap();
+        let feed = if card == Card::Batch { "item" } else { "out" };
+        for edge in [wire(25, (FEED, feed), (CARD, "subject")), wire(26, (CARD, "answer"), (AFTER, "prompt"))] {
+            session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+        }
+    }
+    // Routes are per node, so the nodes inlined for the technique card are routed too.
+    let canvas = session.document().canvases().get(&C).unwrap();
+    let expanded = nodecraft_exec::technique::expand(session.document().canvases(), canvas, session.kinds()).unwrap();
+    let nodes: Vec<NodeId> = [WRITER, EDITOR, CARD, AFTER, ASIDE].into_iter().chain(expanded.inner.keys().copied()).collect();
+    let (routing, binding) = routing(canned, &nodes);
+    session.set_provider_routing(routing).unwrap();
+    host.install(&mut session);
+    Fixture { session, host, canned: canned.clone(), budget, runtime, binding }
+}
+
+fn routing(canned: &Canned, nodes: &[NodeId]) -> (ProviderRouting, RegisteredProvider) {
+    let mut routing = ProviderRouting::new();
+    let binding = routing.bind_default(Arc::new(canned.clone())).unwrap();
+    for node in nodes {
+        routing.select(*node, "mock", binding.target()).unwrap();
+    }
+    (routing, binding)
+}
+
+/// Quotes and accepts a run of every card.
+fn start(f: &mut Fixture) {
+    run(f, &[AFTER, ASIDE]);
+}
+
+/// Quotes and accepts a run of `nodes` and what they need.
+fn run(f: &mut Fixture, nodes: &[NodeId]) {
+    let request = json!({"canvas": C, "mode": "with_upstream", "nodes": nodes});
+    let q = f.session.dispatch("run.quote", &request).unwrap();
+    assert_eq!(q["allowed"], true, "{q}");
+    let amounts: serde_json::Map<_, _> = q["totals"].as_object().unwrap().iter().map(|(currency, total)| (currency.clone(), total["micros"].clone())).collect();
+    let mut start = request;
+    start["accept"] = json!({"token": q["token"], "partial": q["complete"] != true, "unpriced_jobs": 0, "amounts": amounts});
+    f.session.dispatch("run.start", &start).unwrap();
+}
+
+/// Pumps like a frame loop until `done`.
+fn pump_until(f: &mut Fixture, what: &str, done: impl Fn(&Fixture) -> bool) -> Vec<RunNotice> {
+    let mut notices = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done(f) {
+        notices.extend(f.host.pump(&mut f.session));
+        assert!(Instant::now() < deadline, "{what}: {notices:?}, {:?}", f.canned.calls.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    notices
+}
+
+fn drive(f: &mut Fixture) -> Vec<RunNotice> {
+    pump_until(f, "the run never finished", |f| !f.host.is_busy())
+}
+
+/// As the stop button on CARD does.
+fn stop(f: &mut Fixture) -> serde_json::Value {
+    f.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": C, "node": CARD})).unwrap()
+}
+
+/// How many results `node` has.
+fn results(f: &Fixture, node: NodeId) -> usize {
+    f.session.document().canvases().get(&C).unwrap().nodes().get(&node).unwrap().history.len()
+}
+
+/// What `run.jobs` says of AFTER's jobs.
+fn after_jobs(f: &mut Fixture) -> Vec<(String, bool, bool)> {
+    let listed = f.session.dispatch("run.jobs", &json!({})).unwrap();
+    let of_after = listed["jobs"].as_array().unwrap().iter().filter(|job| job["node"] == json!(AFTER));
+    of_after.map(|job| (job["status"].as_str().unwrap().to_owned(), job["skipped"] == true, job["may_have_been_charged"] == true)).collect()
+}
+
+fn recorded(notices: &[RunNotice], node: NodeId) -> bool {
+    notices.contains(&RunNotice::Recorded { canvas: C, node })
+}
+
+/// After CARD was stopped: the run ended, AFTER was never sent, the branch beside them finished,
+/// nothing is left reserved, and running everything again works.
+fn stopped_for_good(f: &mut Fixture, notices: &[RunNotice]) {
+    assert_eq!(notices.last(), Some(&RunNotice::Finished { canvas: C }), "the run ends");
+    assert_eq!(f.canned.sent("after"), 0, "what waits on the card isn't sent: {:?}", f.canned.calls.lock().unwrap());
+    assert!(recorded(notices, ASIDE), "the independent branch carries on: {notices:?}");
+    assert!(!notices.iter().any(|n| matches!(n, RunNotice::Failed { .. })), "stopped cards haven't failed: {notices:?}");
+    assert!(notices.contains(&RunNotice::Stopped { canvas: C, node: AFTER }), "the waiting card says it was stopped: {notices:?}");
+    assert_eq!(after_jobs(f), [("Stopped before it was sent".to_owned(), true, false)]);
+    assert!(f.host.running().is_empty() && f.host.waiting_cards().is_empty());
+    let sent = f.canned.calls.lock().unwrap().len();
+    {
+        let log = f.budget.log.lock().unwrap();
+        let open = log.entries().chain(log.pending()).filter(|entry| entry.status == Charge::Estimate).count();
+        assert_eq!((open, log.entries().count()), (0, sent), "only what was sent is charged, and nothing stays reserved");
+    }
+    f.canned.release();
+    let before = (results(f, CARD), results(f, AFTER));
+    // CARD is asked for by name: with a variation kept, it has a result AFTER could do with.
+    run(f, &[CARD, AFTER]);
+    let notices = drive(f);
+    assert!(recorded(&notices, CARD) && recorded(&notices, AFTER), "running it again works: {notices:?}");
+    assert!(results(f, CARD) > before.0 && results(f, AFTER) > before.1);
+}
+
+/// The first step can't be stopped any more and finishes: the second is still never sent.
+#[test]
+fn a_stopped_techniques_next_step_is_never_sent() {
+    let mut f = fixture(Card::Technique);
+    f.canned.hold("writer|", 0);
+    f.canned.refuses.store(true, Ordering::SeqCst);
+    start(&mut f);
+    let mut notices = pump_until(&mut f, "the writer was never sent", |f| f.canned.sent("writer") == 1 && results(f, ASIDE) == 1);
+    stop(&mut f);
+    notices.extend(pump_until(&mut f, "the provider was never asked", |f| f.canned.cancels.load(Ordering::SeqCst) == 1));
+    f.canned.release();
+    notices.extend(drive(&mut f));
+    assert_eq!((f.canned.sent("writer"), f.canned.sent("editor")), (1, 0), "{:?}", f.canned.calls.lock().unwrap());
+    let held = f.host.held_results();
+    assert_eq!(held.len(), 1, "the writer's paid result is kept: {held:?}");
+    stopped_for_good(&mut f, &notices);
+}
+
+/// Two items got through the first step before the stop: neither goes on to the second.
+#[test]
+fn a_stopped_batchs_finished_items_go_no_further() {
+    let mut f = fixture(Card::Batch);
+    f.canned.hold("writer|three", 0);
+    start(&mut f);
+    let mut notices = pump_until(&mut f, "the third item never ran alone", |f| {
+        f.canned.sent("writer") == 3 && results(f, ASIDE) == 1 && f.host.jobs().iter().filter(|view| view.node == CARD && !view.state.is_final()).count() == 1
+    });
+    stop(&mut f);
+    notices.extend(drive(&mut f));
+    assert_eq!((f.canned.sent("writer"), f.canned.sent("editor")), (3, 0), "{:?}", f.canned.calls.lock().unwrap());
+    assert_eq!(f.host.held_results().len(), 1, "the two finished items are kept: {:?}", f.host.held_results());
+    stopped_for_good(&mut f, &notices);
+}
+
+/// One variation is done when the card is stopped: it is kept, and the next card isn't sent from it.
+#[test]
+fn a_card_after_stopped_variations_is_never_sent() {
+    let mut f = fixture(Card::Variations);
+    f.canned.hold("writer|", 1);
+    start(&mut f);
+    let mut notices = pump_until(&mut f, "two variations never ran alone", |f| {
+        f.canned.sent("writer") == 3 && results(f, ASIDE) == 1 && f.host.jobs().iter().filter(|view| view.node == CARD && !view.state.is_final()).count() == 2
+    });
+    stop(&mut f);
+    notices.extend(drive(&mut f));
+    assert_eq!(f.canned.sent("writer"), 3);
+    assert_eq!(results(&f, CARD), 1, "the finished variation is kept");
+    stopped_for_good(&mut f, &notices);
+}
+
+/// Stopping one job of a chain counts the same whether or not the provider obeys: the card after
+/// it isn't sent. One variation of several is stopped alone.
+#[test]
+fn a_job_that_cant_be_cancelled_unlocks_nothing() {
+    let key =
+        |f: &Fixture| -> Option<JobKey> { f.host.jobs().iter().find(|view| view.node == CARD && view.sent && !view.state.is_final()).map(|view| view.key) };
+    let mut f = fixture(Card::Plain);
+    f.canned.hold("writer|", 0);
+    f.canned.refuses.store(true, Ordering::SeqCst);
+    start(&mut f);
+    let mut notices = pump_until(&mut f, "the writer was never sent", |f| key(f).is_some() && results(f, ASIDE) == 1);
+    let job = key(&f).unwrap();
+    f.session.dispatch("run.cancel", &json!({"run": job.run, "job": job.job.0, "accept_loss": true})).unwrap();
+    notices.extend(pump_until(&mut f, "the provider was never asked", |f| f.canned.cancels.load(Ordering::SeqCst) == 1));
+    f.canned.release();
+    notices.extend(drive(&mut f));
+    assert!(recorded(&notices, CARD), "its paid result is kept on the card: {notices:?}");
+    stopped_for_good(&mut f, &notices);
+
+    let mut f = fixture(Card::Variations);
+    f.canned.hold("writer|", 2);
+    start(&mut f);
+    let mut notices = pump_until(&mut f, "one variation never ran alone", |f| {
+        f.canned.sent("writer") == 3 && f.host.jobs().iter().filter(|view| view.node == CARD && !view.state.is_final()).count() == 1
+    });
+    let last = f.host.jobs().iter().find(|view| view.node == CARD && !view.state.is_final()).map(|view| view.key).unwrap();
+    f.host.cancel(last).unwrap();
+    notices.extend(drive(&mut f));
+    assert_eq!((f.canned.sent("after"), recorded(&notices, AFTER)), (1, true), "the card goes on with the other two: {notices:?}");
+}
+
+/// A cancel of everything while one job runs, and the provider won't stop it: nothing that waited
+/// behind it is sent.
+#[test]
+fn cancelling_everything_covers_the_cards_still_waiting() {
+    let mut f = fixture(Card::Plain);
+    f.canned.hold("writer|", 0);
+    f.canned.refuses.store(true, Ordering::SeqCst);
+    start(&mut f);
+    let mut notices = pump_until(&mut f, "the writer never ran alone", |f| {
+        f.canned.sent("writer") == 1 && results(f, ASIDE) == 1 && f.host.jobs().iter().any(|view| view.node == CARD && view.sent)
+    });
+    f.host.pump(&mut f.session);
+    assert_eq!(f.host.waiting_cards(), [(C, AFTER)].into());
+    assert_eq!(f.host.holding_cards(), [(C, CARD)].into());
+    let reply = f.session.dispatch("run.cancel_all", &json!({"accept_loss": true})).unwrap();
+    assert_eq!(reply, json!({"cancelling": 1, "may_be_billed": 1, "waiting": 1, "not_started": 0}));
+    notices.extend(pump_until(&mut f, "the provider was never asked", |f| f.canned.cancels.load(Ordering::SeqCst) == 1));
+    assert!(f.host.waiting_cards().is_empty() && f.host.holding_cards().is_empty());
+    f.canned.release();
+    notices.extend(drive(&mut f));
+    assert!(recorded(&notices, CARD), "{notices:?}");
+    stopped_for_good(&mut f, &notices);
+}
+
+/// A card that only waits can be stopped: what runs before it finishes and is kept.
+#[test]
+fn a_waiting_card_can_be_stopped() {
+    let mut f = fixture(Card::Plain);
+    f.canned.hold("writer|", 0);
+    start(&mut f);
+    let mut notices = pump_until(&mut f, "the writer never ran alone", |f| f.canned.sent("writer") == 1 && results(f, ASIDE) == 1);
+    f.host.pump(&mut f.session);
+    // Nothing sent is at stake, so no loss has to be accepted.
+    let reply = f.session.dispatch("run.cancel_all", &json!({"accept_loss": false, "canvas": C, "node": AFTER})).unwrap();
+    assert_eq!(reply, json!({"cancelling": 0, "may_be_billed": 0, "waiting": 1, "not_started": 0}));
+    f.host.pump(&mut f.session);
+    f.canned.release();
+    notices.extend(drive(&mut f));
+    assert_eq!(f.canned.cancels.load(Ordering::SeqCst), 0, "the writer isn't disturbed");
+    assert!(recorded(&notices, CARD), "{notices:?}");
+    assert_eq!(f.canned.sent("after"), 0);
+    assert_eq!(after_jobs(&mut f), [("Stopped before it was sent".to_owned(), true, false)]);
+}
+
+/// A run accepted since the last frame has no jobs yet: the card is stopped in it before anything
+/// is sent, and the rest of the run goes ahead.
+#[test]
+fn a_card_stopped_before_its_run_started_is_never_sent() {
+    for card in [Card::Technique, Card::Batch, Card::Variations, Card::Plain] {
+        let mut f = fixture(card);
+        start(&mut f);
+        let reply = stop(&mut f);
+        assert_eq!(reply, json!({"cancelling": 0, "may_be_billed": 0, "waiting": 0, "not_started": 1}));
+        let notices = drive(&mut f);
+        assert_eq!((f.canned.sent("writer"), f.canned.sent("editor"), f.canned.sent("aside")), (0, 0, 1), "{:?}", f.canned.calls.lock().unwrap());
+        assert!(notices.contains(&RunNotice::Stopped { canvas: C, node: CARD }), "{notices:?}");
+        stopped_for_good(&mut f, &notices);
+    }
+}
+
+/// Work that is never sent holds no budget: with room for exactly what was sent and one more run,
+/// that run is still allowed.
+#[test]
+fn a_stop_leaves_the_budget_for_what_was_never_sent() {
+    let mut f = fixture(Card::Technique);
+    f.canned.hold("writer|", 0);
+    start(&mut f);
+    pump_until(&mut f, "the writer was never sent", |f| f.canned.sent("writer") == 1 && results(f, ASIDE) == 1);
+    stop(&mut f);
+    drive(&mut f);
+    f.canned.release();
+    // The writer and the card beside it were sent (0.02 USD); a new run costs 0.03 USD more.
+    let cap = Money::new(Currency::USD, 50_000);
+    f.host.set_budgets(&mut f.session, Budgets { session: Some(cap), ..Budgets::default() });
+    let quote = f.session.dispatch("run.quote", &json!({"canvas": C, "mode": "with_upstream", "nodes": [AFTER]})).unwrap();
+    assert_eq!((&quote["totals"]["USD"]["micros"], &quote["allowed"]), (&json!(30_000), &json!(true)), "{quote}");
+}
+
+/// The app is killed while a stopped card's job waits for the provider to answer the cancel. After
+/// the restart the provider is asked again, the job is shown as stopping, nothing else is sent,
+/// and the charge isn't left open.
+#[test]
+fn a_stopped_job_is_still_stopped_after_a_restart() {
+    for refuses in [false, true] {
+        let journal = MemoryJournal::default();
+        let canned = Canned::default();
+        canned.hold("writer|", 0);
+        canned.silent.store(true, Ordering::SeqCst);
+        let mut first = launch(Card::Plain, &canned, Some(&journal), None);
+        start(&mut first);
+        pump_until(&mut first, "the writer's handle was never saved", |f| {
+            results(f, ASIDE) == 1
+                && journal.saved().is_some_and(|saved| saved.submitted.iter().any(|entry| entry.node == CARD && !entry.handle.remote_id.is_empty()))
+        });
+        stop(&mut first);
+        pump_until(&mut first, "the provider was never asked", |f| f.canned.cancels.load(Ordering::SeqCst) == 1);
+        first.runtime.kill();
+        let project = first.session.document().clone();
+        drop(first);
+        assert!(journal.saved().unwrap().submitted.iter().all(|entry| entry.stopped), "the stop is saved: {:?}", journal.saved());
+
+        canned.silent.store(false, Ordering::SeqCst);
+        canned.refuses.store(refuses, Ordering::SeqCst);
+        let mut second = launch(Card::Plain, &canned, Some(&journal), Some(project));
+        let binding = second.binding.clone();
+        second.host.resume(&second.session, &binding);
+        assert!(second.host.jobs().iter().any(|view| view.node == CARD && view.cancel_requested), "shown as stopping: {:?}", second.host.jobs());
+        let mut notices = pump_until(&mut second, "the provider was never asked again", |f| f.canned.cancels.load(Ordering::SeqCst) == 2);
+        canned.release();
+        notices.extend(drive(&mut second));
+        assert_eq!((canned.sent("writer"), canned.sent("after")), (1, 0), "nothing new is sent: {:?}", canned.calls.lock().unwrap());
+        assert_eq!(recorded(&notices, CARD), refuses, "a result it couldn't stop is kept: {notices:?}");
+        assert_eq!(notices.contains(&RunNotice::Cancelled { canvas: C, node: CARD }), !refuses, "{notices:?}");
+        let log = second.budget.log.lock().unwrap().clone();
+        assert!(log.entries().all(|entry| entry.status != Charge::Estimate), "{log:?}");
+        assert!(journal.saved().unwrap().submitted.is_empty());
+        run(&mut second, &[CARD, AFTER]);
+        let notices = drive(&mut second);
+        assert!(recorded(&notices, CARD) && recorded(&notices, AFTER), "running it again works: {notices:?}");
+    }
+}
+
+/// A job restored but not followed yet (its provider isn't set up) can be stopped too.
+#[test]
+fn a_restored_job_can_be_stopped_before_it_is_followed() {
+    let journal = MemoryJournal::default();
+    let canned = Canned::default();
+    canned.hold("writer|", 0);
+    let mut first = launch(Card::Plain, &canned, Some(&journal), None);
+    start(&mut first);
+    pump_until(&mut first, "the writer's handle was never saved", |f| {
+        results(f, ASIDE) == 1
+            && journal.saved().is_some_and(|saved| saved.submitted.iter().any(|entry| entry.node == CARD && !entry.handle.remote_id.is_empty()))
+    });
+    first.runtime.kill();
+    let project = first.session.document().clone();
+    drop(first);
+    let mut second = launch(Card::Plain, &canned, Some(&journal), Some(project));
+    second.host.pump(&mut second.session);
+    let refused = second.session.dispatch("run.cancel_all", &json!({"accept_loss": false, "canvas": C, "node": CARD})).unwrap_err();
+    assert!(refused.message.contains("already sent"), "{}", refused.message);
+    assert_eq!(stop(&mut second)["may_be_billed"], 1);
+    second.host.pump(&mut second.session);
+    assert!(journal.saved().unwrap().submitted.iter().all(|entry| entry.stopped), "the stop is saved");
+    let binding = second.binding.clone();
+    second.host.resume(&second.session, &binding);
+    let notices = drive(&mut second);
+    assert!(notices.contains(&RunNotice::Cancelled { canvas: C, node: CARD }), "{notices:?}");
+    assert_eq!((canned.cancels.load(Ordering::SeqCst), canned.sent("writer"), canned.sent("after")), (1, 1, 0));
+}

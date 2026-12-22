@@ -107,6 +107,7 @@ fn job(canvas: CanvasId, node: NodeId, n: u64, state: JobState, sent: bool) -> J
         sent,
         cancel_requested: false,
         cancel_refused: false,
+        skipped: false,
         reported_sent: false,
         partial: None,
         partial_attempt: 0,
