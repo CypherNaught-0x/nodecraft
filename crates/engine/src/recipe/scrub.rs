@@ -102,6 +102,8 @@ fn rest_of_path(words: &[(&str, &str)], at: usize, before: Option<char>) -> usiz
     let mut last = first;
     let mut passed = 0usize;
     let mut open = closer;
+    // After a mark that closes the quote unless a surer one follows.
+    let mut maybe = None;
     let after = end;
     for next in after..words.len() {
         // A path stays on its line.
@@ -110,8 +112,10 @@ fn rest_of_path(words: &[(&str, &str)], at: usize, before: Option<char>) -> usiz
         }
         let Some((word, _)) = words.get(next) else { break };
         passed = passed.saturating_add(1);
-        if open.is_some_and(|closer| closes(word, closer)) {
-            return next.saturating_add(1);
+        match open.map_or(Closes::No, |closer| closes(word, closer)) {
+            Closes::Yes => return next.saturating_add(1),
+            Closes::Maybe if maybe.is_none() => maybe = Some(next.saturating_add(1)),
+            _ => {}
         }
         if passed >= LONG_WORDS {
             // No closing quote: as if there were none.
@@ -128,22 +132,31 @@ fn rest_of_path(words: &[(&str, &str)], at: usize, before: Option<char>) -> usiz
             passed = 0;
         }
     }
-    end
+    maybe.map_or(end, |maybe| end.max(maybe))
 }
 
-/// Whether `word` holds a mark that closes a quote, and not an apostrophe or an inch mark inside a
-/// word. Only those marks can be that: `Corp"as` ends the quote.
-fn closes(word: &str, closer: &[char]) -> bool {
-    word.match_indices(closer).any(|(at, mark)| {
+/// Whether a word closes a quote.
+enum Closes {
+    Yes,
+    /// If nothing after it does: `24"x36` can be inches, `2020"as` the end of the quote.
+    Maybe,
+    No,
+}
+
+/// Whether `word` holds a mark that closes a quote, and not an apostrophe inside a word. Only the
+/// marks that are also apostrophes can be that: `Corp"as` ends the quote.
+fn closes(word: &str, closer: &[char]) -> Closes {
+    let mut found = Closes::No;
+    for (at, mark) in word.match_indices(closer) {
         let goes_on = word.get(at.saturating_add(mark.len())..).is_some_and(|rest| rest.starts_with(joins));
-        let inside = match mark {
-            "'" | "\u{2019}" | "\u{2018}" => goes_on,
-            // `24"x36`: inches.
-            "\"" | "\u{201d}" => goes_on && word.get(..at).is_some_and(|before| before.ends_with(|c: char| c.is_ascii_digit())),
-            _ => false,
-        };
-        !inside
-    })
+        let number = word.get(..at).is_some_and(|before| before.ends_with(|c: char| c.is_ascii_digit()));
+        match mark {
+            "'" | "\u{2019}" | "\u{2018}" if goes_on => {}
+            "\"" | "\u{201d}" if goes_on && number => found = Closes::Maybe,
+            _ => return Closes::Yes,
+        }
+    }
+    found
 }
 
 /// Whether `word`, some words after a path, is more of it: `Corp/cat.png`, `Corp/Final`, `Corp/` or
@@ -577,7 +590,9 @@ mod tests {
             // German closes with the mark that opens in English.
             ("\u{201e}/Users/jane/Acme Corp\u{201c} als Poster", "\u{201e}[removed] [removed]\u{201c} als Poster"),
             ("\u{201a}/Users/jane/Acme Corp\u{2018} als Poster", "\u{201a}[removed] [removed]\u{2018} als Poster"),
-            // An inch mark in a folder's name doesn't close the quote.
+            // What may be an inch mark in a folder's name closes the quote only if nothing after it does.
+            ("\"/Users/jane/Acme Corp 2020\"as a poster", "\"[removed] [removed] [removed] a poster"),
+            ("\u{201c}/Users/jane/Acme Corp 2020\u{201d}as a poster", "\u{201c}[removed] [removed] [removed] a poster"),
             ("\"/Users/jane/Print 24\"x36 Acme Corp/secret.png\" as a poster", "\"[removed] [removed] [removed] [removed]\" as a poster"),
             ("'/Users/jane/Jane's cats of 2020' at night", "'[removed] [removed] [removed] [removed]' at night"),
             ("\"/Users/jane/x and a dog\nat night, 1/2 light", "\"[removed] and a dog\nat night, 1/2 light"),
