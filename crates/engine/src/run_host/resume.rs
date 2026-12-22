@@ -60,9 +60,6 @@ pub(super) enum Ended {
     Settled,
     /// The provider couldn't be reached: keep it for the next launch.
     Kept(Box<Submitted>),
-    /// It finished while its project was closed: wait for the project, then follow it again to
-    /// record its result. Its charge has settled, so it isn't charged again.
-    Parked(Box<Submitted>),
 }
 
 impl Resumes {
@@ -244,15 +241,7 @@ impl Resumes {
                     runner.forget(id);
                 }
             };
-            let elsewhere = session.document().id() != entry.project;
             match (outcome, delivery) {
-                (Outcome::Done, Some(_)) if elsewhere => {
-                    forget();
-                    let reason = "it finished while its project was closed; it is recorded when the project is open again".to_owned();
-                    self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
-                    notices.push(RunNotice::Failed { canvas, node, reason });
-                    ended.push(Ended::Parked(Box::new(entry)));
-                }
                 (Outcome::Done, Some(delivery)) => {
                     forget();
                     let notice = record(session, &entry, delivery, held);
@@ -344,7 +333,7 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
     let assets::Delivery { completion: delivery, prepared, .. } = delivery;
     let (canvas, node) = (entry.canvas, entry.node);
     let outcome = match &entry.recipe {
-        _ if session.document().id() != entry.project => Err("it finished after a restart, but its project isn't open, so it wasn't recorded".into()),
+        _ if session.document().id() != entry.project => Err("it finished after a restart while its project was closed, so it wasn't recorded".into()),
         Some(recipe) => record_prepared(session, canvas, node, &entry.routes, recipe, &delivery.completed, prepared),
         None => Err("it finished after a restart, but its step needs other jobs' results too, so it wasn't recorded".into()),
     };

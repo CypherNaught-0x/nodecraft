@@ -962,7 +962,6 @@ impl RunHost {
             journal_changed = true;
             match ended {
                 resume::Ended::Kept(entry) => self.kept.push(*entry),
-                resume::Ended::Parked(entry) => self.parked.push(*entry),
                 resume::Ended::Settled => {}
             }
         }

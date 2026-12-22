@@ -498,6 +498,49 @@ fn a_resumed_result_whose_card_is_gone_is_held_until_it_can_be_recorded() {
     assert_eq!(second.budget.log.lock().unwrap().entries().count(), 1, "charged once");
 }
 
+/// A restarted job that finishes while another project is open delivers a result the provider may
+/// not keep for long: it is held at once, and recorded without asking the provider again.
+#[test]
+fn a_resumed_result_that_arrives_while_its_project_is_closed_is_held_and_recorded_later() {
+    let mock = slow_mock();
+    let journal = MemoryJournal::default();
+    let (mut first, _) = launch(&mock, &journal, None, 50);
+    start(&mut first);
+    pump_until(&mut first, "the job's handle was never saved", |_| journal.saved().is_some_and(|saved| !saved.submitted.is_empty()));
+    first.runtime.kill();
+    let project = first.session.document().clone();
+    drop(first);
+    let (mut second, opened) = launch(&mock, &journal, Some(project), 0);
+    opened.unwrap();
+    let binding = second.binding.clone();
+    second.host.resume(&second.session, &binding);
+    // Another project is opened before it finishes.
+    let mut other = Session::new(Project::new(ProjectId::from_bytes([72; 16]), "Other").unwrap()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut notices = Vec::new();
+    while second.host.is_busy() {
+        notices.extend(second.host.pump(&mut other));
+        assert!(Instant::now() < deadline, "the resumed job never ended: {notices:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let held = second.host.held_results();
+    let [view] = held.as_slice() else { panic!("the delivered result is held: {held:?} {notices:?}") };
+    assert!(view.node == WRITER && view.retry, "{view:?}");
+    assert!(notices.iter().any(|n| matches!(n, RunNotice::Failed { reason, .. } if reason.contains("its project was closed") && reason.contains("held"))), "{notices:?}");
+    assert!(!second.host.has_waiting(), "nothing is left to ask the provider for");
+    assert!(journal.saved().unwrap().submitted.is_empty());
+    let rows: Vec<Charge> = second.budget.log.lock().unwrap().entries().map(|e| e.status).collect();
+    assert_eq!(rows, [Charge::Actual], "charged once");
+
+    // Back in its project, it is recorded from where it is held.
+    let polls = mock.polls();
+    second.session.dispatch("run.held_retry", &json!({"id": view.id})).unwrap();
+    let notices = pump_until(&mut second, "the retry never settled", |f| f.host.held_results().is_empty());
+    assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: WRITER }), "{notices:?}");
+    assert_eq!(history(&second.session).len(), 1);
+    assert_eq!((mock.polls(), mock.requests().len()), (polls, 1), "the provider isn't asked again");
+}
+
 /// Three variations of the writer cut off by a kill and followed after a restart (#808): they
 /// land in any order, yet end up as an uninterrupted run leaves them.
 /// Returns the session and the variations' ids in variant order, read from the saved recipes.
