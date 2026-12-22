@@ -381,10 +381,13 @@ error; replies are never quoted. The answer comes from the HTTP status alone:
 - `{result: "verified", masked}`: the provider answered a request that needs a valid key. Checked
   this way: `openai` (model list), `anthropic` (model list), `gemini` (model list), `replicate`
   (account), `elevenlabs` (voice list), `tripo` (balance), `meshy` (balance), `higgsfield` (Soul ID
-  list), `openrouter` (the key's own details).
+  list), `openrouter` (the key's own details), and `comfyui:*` (`/system_stats` on the server in
+  settings with that address, when it refuses the same request without the token).
 - `{result: "unverifiable", reason, masked}`: `ollama` and `lmstudio` take no key; every other
-  account (`fal`, `seedream`, `kling`, `google-cloud`, `comfy-cloud`, `comfyui:*`) has no known free
-  check, so nothing is sent.
+  account (`fal`, `seedream`, `kling`, `google-cloud`, `comfy-cloud`) has no known free
+  check, so nothing is sent. A `comfyui:*` token is unverifiable when its server answers without
+  a token too, when no server in settings has its address, or when the token may not go to that
+  address (see [Server addresses and tokens](#server-addresses-and-tokens)).
 - **Rejected:** a 401 (or Google's `API_KEY_INVALID`) is an `Authentication` error whose message
   starts with `rejected:`. A 403 is one too, starting `rejected or not allowed:`, since a valid key
   can be refused for its region, a disabled API or scoped permissions. Rate limiting is `Busy`;

@@ -148,6 +148,56 @@ fn plan_at(account: &Account, base: &nodecraft_providers::base_url::BaseUrl) -> 
     }
 }
 
+/// The key check for a ComfyUI server's token.
+const COMFY: Probe = probe("the ComfyUI server", "", "Authorization", "Bearer ");
+const COMFY_GONE: &str = "no ComfyUI server in settings has this address, so there is nowhere to check its token";
+const COMFY_OPEN: &str = "the server answers without a token too, so it doesn't check this one";
+const COMFY_UNSURE: &str = "the server answered, but NodeCraft couldn't tell whether it checks tokens";
+/// How long the ComfyUI check's second request, without the token, may take.
+const BARE_TIMEOUT_MS: u64 = 4_000;
+const COMFY_IN_CLEAR: &str =
+    "this server's address starts with http://, so NodeCraft doesn't send its token there; use an https:// address, or allow it in the ComfyUI servers panel";
+
+/// Whether `account` is a ComfyUI server's token.
+pub fn is_comfy(account: &Account) -> bool {
+    account.as_str().starts_with("comfyui:")
+}
+
+/// The address of the server in `host`'s settings whose token `account` is, or why its token
+/// can't be checked. The token goes only where a run would send it.
+fn comfy_url(host: &KeyTestHost, account: &Account) -> Result<nodecraft_providers::base_url::ServerUrl, &'static str> {
+    let views = host.providers.as_ref().ok_or(NO_CHECK)?();
+    let mut why = COMFY_GONE;
+    for server in views.iter().flat_map(crate::settings::ProviderSettings::comfy_servers).filter(|server| !server.is_cloud()) {
+        if Account::server("comfyui", &server.url).is_ok_and(|own| own == *account)
+            && let Ok(url) = nodecraft_providers::base_url::ServerUrl::parse(&server.url)
+        {
+            if url.may_send_key() || server.allow_insecure_token {
+                return Ok(url);
+            }
+            why = COMFY_IN_CLEAR;
+        }
+    }
+    Err(why)
+}
+
+/// Checks a ComfyUI server's token with its status request (`/system_stats`), sent with the
+/// token and, when that is accepted, without it: a server that answers both ignores tokens.
+pub async fn check_comfy(account: &Account, key: &Secret, host: &KeyTestHost) -> Result<KeyCheck, Error> {
+    let url = match comfy_url(host, account) {
+        Ok(url) => url.join("system_stats"),
+        Err(why) => return Ok(KeyCheck::Unverifiable(why)),
+    };
+    send(&COMFY, &url, key, host.http.as_ref()).await?;
+    // Short, so both requests fit in the time a caller waits for one check.
+    let bare = HttpRequest::get(&url).timeout_ms(BARE_TIMEOUT_MS).max_response_bytes(MAX_REPLY_BYTES);
+    Ok(match host.http.send_no_redirect(bare).await {
+        Ok(response) if matches!(response.status, 401 | 403) => KeyCheck::Verified,
+        Ok(response) if response.is_success() => KeyCheck::Unverifiable(COMFY_OPEN),
+        _ => KeyCheck::Unverifiable(COMFY_UNSURE),
+    })
+}
+
 /// Checks `key`, stored for `account`, over `http`. Costs nothing: a provider with no free check
 /// is answered unverifiable without a request.
 pub async fn check(account: &Account, key: &Secret, http: &dyn Http) -> Result<KeyCheck, Error> {
@@ -330,6 +380,85 @@ mod tests {
         }
         assert_eq!(KeyCheck::Verified.to_json(), json!({"result": "verified"}));
         assert_eq!(KeyCheck::Unverifiable(NO_CHECK).to_json()["result"], "unverifiable");
+    }
+
+    /// A ComfyUI server (or the proxy in front of it): takes `accepts`, and answers requests
+    /// without a token with `bare`.
+    struct ComfyFake {
+        accepts: &'static str,
+        bare: u16,
+        sent: Mutex<Vec<HttpRequest>>,
+    }
+
+    impl Http for ComfyFake {
+        fn send(&self, _: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+            panic!("a key check must never follow redirects")
+        }
+        fn send_no_redirect(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+            let status = match request.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("authorization")) {
+                Some((_, value)) if *value == format!("Bearer {}", self.accepts) => 200,
+                Some(_) if self.bare == 200 => 200,
+                Some(_) => 401,
+                None => self.bare,
+            };
+            self.sent.lock().unwrap().push(request);
+            Box::pin(async move { Ok(HttpResponse { status, headers: vec![], body: br#"{"system": {}}"#.to_vec() }) })
+        }
+    }
+
+    struct NoRuntime;
+    impl Runtime for NoRuntime {
+        fn spawn(&self, _: nodecraft_exec::driver::TaskFuture<()>) {}
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn sleep(&self, _: u64) -> nodecraft_exec::driver::TaskFuture<()> {
+            Box::pin(async {})
+        }
+    }
+
+    /// Checks `account`'s token against one configured server, and returns what was asked.
+    fn comfy(account: &str, server: crate::settings::ComfyServer, accepts: &'static str, bare: u16) -> (Result<KeyCheck, Error>, Vec<HttpRequest>) {
+        let http = Arc::new(ComfyFake { accepts, bare, sent: Mutex::default() });
+        let settings = crate::settings::ProviderSettings { comfyui: vec![server], ..Default::default() };
+        let host = KeyTestHost { runtime: Arc::new(NoRuntime), http: http.clone(), providers: Some(Arc::new(move || vec![settings.clone()])) };
+        let checked = futures::executor::block_on(check_comfy(&Account::new(account).unwrap(), &Secret::new(KEY).unwrap(), &host));
+        let sent = http.sent.lock().unwrap().clone();
+        (checked, sent)
+    }
+
+    #[test]
+    fn a_comfyui_token_is_checked_at_its_own_server() {
+        use crate::settings::ComfyServer;
+        let server = || ComfyServer::new("studio", "https://gpu.example:8188/comfy");
+        let account = "comfyui:gpu.example:8188";
+        let (checked, sent) = comfy(account, server(), KEY, 401);
+        assert_eq!(checked, Ok(KeyCheck::Verified));
+        assert!(sent.iter().all(|request| request.url == "https://gpu.example:8188/comfy/system_stats"), "{sent:?}");
+        assert!(sent[0].secret_headers.contains(&"authorization".to_owned()));
+        assert_eq!(sent.iter().filter(|request| request.headers.iter().any(|(_, value)| value.contains(KEY))).count(), 1);
+        // Refused, and nothing else asked.
+        let (checked, sent) = comfy(account, server(), "another", 401);
+        let error = checked.unwrap_err();
+        assert!(error.kind == ErrorKind::Authentication && error.message.contains("the ComfyUI server"), "{error:?}");
+        assert_eq!(sent.len(), 1);
+        // A stock ComfyUI takes any token, so accepting one says nothing.
+        assert_eq!(comfy(account, server(), KEY, 200).0, Ok(KeyCheck::Unverifiable(COMFY_OPEN)));
+        assert_eq!(comfy(account, server(), KEY, 502).0, Ok(KeyCheck::Unverifiable(COMFY_UNSURE)));
+        // No server has that address any more.
+        let (checked, sent) = comfy("comfyui:old.example:8188", server(), KEY, 401);
+        assert_eq!((checked, sent.len()), (Ok(KeyCheck::Unverifiable(COMFY_GONE)), 0));
+    }
+
+    #[test]
+    fn a_comfyui_token_check_never_sends_it_in_the_clear() {
+        use crate::settings::ComfyServer;
+        let server = ComfyServer::new("studio", "http://gpu.example:8188");
+        let (checked, sent) = comfy("comfyui:gpu.example:8188", server.clone(), KEY, 401);
+        assert_eq!((checked, sent.len()), (Ok(KeyCheck::Unverifiable(COMFY_IN_CLEAR)), 0));
+        let allowed = ComfyServer { allow_insecure_token: true, ..server };
+        assert_eq!(comfy("comfyui:gpu.example:8188", allowed, KEY, 401).0, Ok(KeyCheck::Verified));
+        assert_eq!(comfy("comfyui:192.168.1.5:8188", ComfyServer::new("lan", "http://192.168.1.5:8188"), KEY, 401).0, Ok(KeyCheck::Verified));
     }
 
     #[test]
