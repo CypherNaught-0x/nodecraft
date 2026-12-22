@@ -570,6 +570,10 @@ if [ -f "$w" ]; then
     # And there are three legs to check, not one: assert the count, or the per-job loop above could
     # be quietly verifying a single job while two legs went unwatched.
     report "  three legs use the shared action" 3 "$(grep -c 'uses: \./\.github/actions/rust-leg' "$w")"
+    # 7. Every commit on main gets a run of its own. One group for the branch would drop the waiting
+    #    run whenever a newer push arrives, so a red main could not be blamed on one commit.
+    report "each commit on main has its own concurrency group" 1 \
+        "$(grep -cF "group: ci-\${{ github.event_name == 'pull_request' && github.ref || github.sha }}" "$w")"
 else
     report "the workflow to check wiring against is present" ok missing "$w"
 fi

@@ -15,9 +15,11 @@ env:
   RUST_BACKTRACE: 1
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
-# A newer push to a PR branch cancels its older run; runs on main always finish.
+# A newer push to a PR branch cancels its older run. Every commit on main gets a group of its own, so
+# each one is tested: sharing a group would drop the waiting run whenever a newer push arrived, and
+# a red main could not be blamed on one commit.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -128,11 +130,9 @@ jobs:
   # AGENTS.md asks of a documentation change: whitespace and stray conflict markers, plus the
   # decision-record validator. Code pull requests get the same validator inside the Linux leg.
   #
-  # This job and `rust scope` are not required status checks yet, and the skip should not be relied
-  # on until #425 makes them one: until then a prose-only pull request can merge with nothing
-  # *required* having looked at it. Making this one required is safe rather than vacuous, and it is
-  # the point: on a code pull request it is skipped, which reports Success and so does not block
-  # anything, and on a prose-only one it is the only check that inspects the change at all.
+  # This job and `rust scope` are required status checks (#425). On a code pull request this one is
+  # skipped, which reports Success and so does not block anything; on a prose-only one it is the only
+  # check that inspects the change at all.
   docs:
     name: docs gate
     needs: scope

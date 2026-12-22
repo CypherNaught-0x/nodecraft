@@ -93,6 +93,15 @@ runs:
       shell: bash
       run: cargo nextest run --workspace --features nodecraft-providers/all-adapters --profile ci
 
+    # A few seconds, with what the step above built. Its slow sibling, which fuzzes the templates, runs
+    # in nightly.yml. nextest fails when the filter matches nothing, so a rename can't skip it.
+    - name: panic hunt (every command with hostile parameters)
+      if: steps.plat.outputs.once == 'true'
+      shell: bash
+      run: >-
+        cargo nextest run --workspace --features nodecraft-providers/all-adapters --profile ci
+        --run-ignored only -E 'package(=nodecraft-engine) & binary(=panic_hunt) & test(=panic_hunt)'
+
     - name: Native video protocol (no external tools required)
       shell: bash
       run: cargo test -p nodecraft-media --features video && cargo clippy -p nodecraft-media --features video --all-targets -- -D warnings
