@@ -870,3 +870,139 @@ fn a_peers_edit_waits_for_a_background_save_and_ticks_go_on() {
     assert_eq!(owner.session.poll_file().unwrap().unwrap()["saved"], true);
     until(&mut [&mut owner, &mut joiner], |apps| holds(apps[0], note));
 }
+
+/// An app that keeps its project in `dir`, and the rooms it shares it in, as the desktop does;
+/// `file` is opened in it. What a second one finds there is what a restart would.
+fn stored(dir: &std::path::Path, journal: &str, keys: &Arc<MemoryStore>, file: Option<&std::path::Path>) -> NodeCraftApp {
+    let mut services = Services::default();
+    let open: OpenWindow = Box::new(|_| Ok(()));
+    let mut sharing = NodeCraftApp::register_sharing(&mut services, open, Arc::clone(keys) as Arc<dyn SecretStore>).unwrap();
+    sharing.keep_rooms_in(dir.join("shared-rooms"));
+    let setup = crate::app::storage::StorageSetup { recovery: dir.join(journal), open: None };
+    let (mut app, _, stored) = NodeCraftApp::from_storage_setup(services, Some(setup), "").unwrap();
+    assert!(stored);
+    app.sharing = Some(sharing);
+    if let Some(file) = file {
+        app.session.dispatch("file.open", &json!({"location": file.to_str().unwrap(), "discard_dirty": true})).unwrap();
+        app.canvas = sheet_view::home_canvas(app.session.document()).unwrap();
+    }
+    app
+}
+
+fn titled(app: &mut NodeCraftApp, id: NodeId, title: &str) {
+    let canvas = app.session.document().canvases().values().find(|canvas| canvas.nodes().contains_key(&id)).unwrap().id();
+    app.session.dispatch("node.title", &json!({"canvas": canvas, "id": id, "title": title})).unwrap();
+}
+
+fn title(app: &NodeCraftApp, id: NodeId) -> String {
+    app.session.document().canvases().values().find_map(|canvas| canvas.nodes().get(&id)).unwrap().title.clone()
+}
+
+/// Closing the app ends the window, not the room (review item automation-security-i1): opened
+/// again, the project goes back into the same room from the Share panel. What changed on both sides
+/// meanwhile comes together, the same join link and share links work, and nothing written down
+/// lets anyone in.
+#[test]
+fn a_shared_project_goes_back_into_its_room_after_a_restart() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let relay = relay();
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryStore::default());
+    let file = dir.path().join("shared.ncraft");
+    let mut owner = stored(dir.path(), "first", &keys, None);
+    assert_eq!(owner.session.dispatch("share.resume", &json!({})).unwrap_err().kind, ErrorKind::NotFound, "never shared");
+    let (card, theirs) = (NodeId::from_bytes([0x81; 16]), NodeId::from_bytes([0x82; 16]));
+    text_note(&mut owner, card);
+    titled(&mut owner, card, "Ours");
+    owner.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    let shared = link(&owner);
+    let made = owner.session.dispatch("share.link_create", &json!({"role": "view", "name": "Bo"})).unwrap();
+    let mut joiner = app(&Rc::default());
+    joiner.join_live(&egui::Context::default(), &shared).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| holds(apps[1], card) && chip(apps[1]) == "Live");
+    text_note(&mut joiner, theirs);
+    until(&mut [&mut owner, &mut joiner], |apps| holds(apps[0], theirs) && chip(apps[0]) == "Live");
+    // Saved, and closed at once.
+    owner.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap()})).unwrap();
+    owner.close_sharing();
+    owner.close_storage();
+    drop(owner);
+    titled(&mut joiner, card, "Theirs");
+    for kept in std::fs::read_dir(dir.path().join("shared-rooms")).unwrap().flatten() {
+        let bytes = std::fs::read(kept.path()).unwrap();
+        for secret in [shared.rsplit('=').next().unwrap(), made["key"].as_str().unwrap()] {
+            assert!(!bytes.windows(secret.len()).any(|part| part == secret.as_bytes()), "{:?} lets anyone in", kept.path());
+        }
+    }
+
+    let mut owner = stored(dir.path(), "second", &keys, Some(&file));
+    let offline = NodeId::from_bytes([0x83; 16]);
+    text_note(&mut owner, offline);
+    owner.tick_sharing(&egui::Context::default());
+    let status = owner.session.dispatch("share.status", &json!({})).unwrap();
+    assert_eq!((&status["state"], &status["resume"]["relay"]), (&json!("off"), &json!(relay)), "{status}");
+    owner.sharing.as_mut().unwrap().panel.open = true;
+    let mut h =
+        shots(Harness::builder().with_size(egui::vec2(1100.0, 760.0)).with_max_steps(60)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), owner);
+    h.run_steps(3);
+    assert!(h.query_by_label("New room").is_some() && h.query_by_label_contains("Last shared").is_some());
+    shot(&mut h, "share-resume");
+    h.get_by_label("Resume sharing").click();
+    h.run_steps(3);
+    let mut owner = h.into_state();
+    until(&mut [&mut owner, &mut joiner], |apps| chip(apps[0]) == "Live" && holds(apps[1], offline) && title(apps[0], card) == "Theirs");
+    assert_eq!(link(&owner), shared, "the same room");
+    assert!(holds(&owner, theirs) && holds(&owner, offline));
+    assert_eq!(title(&joiner, card), "Theirs", "what they changed isn't put back");
+    let links = owner.session.dispatch("share.links", &json!({})).unwrap();
+    assert_eq!(links["links"][0]["id"], made["id"], "{links}");
+
+    // A new room takes its place.
+    owner.session.dispatch("share.stop", &json!({})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Share");
+    owner.session.dispatch("share.start", &json!({"relay": self::relay()})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    assert_ne!(link(&owner), shared);
+}
+
+/// Stop and resume in one window, never saved: what was changed between goes out, and what the
+/// others changed isn't put back.
+#[test]
+fn a_window_that_stopped_sharing_resumes_in_the_same_room() {
+    let relay = relay();
+    let opened = Rc::default();
+    let mut owner = app(&opened);
+    let card = NodeId::from_bytes([0x84; 16]);
+    text_note(&mut owner, card);
+    owner.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    let shared = link(&owner);
+    let mut joiner = app(&opened);
+    joiner.join_live(&egui::Context::default(), &shared).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| holds(apps[1], card) && chip(apps[1]) == "Live");
+    owner.session.dispatch("share.stop", &json!({})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Share");
+    titled(&mut joiner, card, "Theirs");
+    let alone = NodeId::from_bytes([0x85; 16]);
+    text_note(&mut owner, alone);
+    owner.session.dispatch("share.resume", &json!({})).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| chip(apps[0]) == "Live" && title(apps[0], card) == "Theirs" && holds(apps[1], alone));
+    assert_eq!(link(&owner), shared);
+    // One room the relay never let it into isn't offered, and the one before it still is.
+    owner.session.dispatch("share.stop", &json!({})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Share");
+    owner.session.dispatch("share.start", &json!({"relay": "ws://127.0.0.1:9"})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Reconnecting…");
+    owner.session.dispatch("share.stop", &json!({})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Share");
+    assert_eq!(owner.session.dispatch("share.status", &json!({})).unwrap()["resume"]["relay"], json!(relay));
+}
+
+#[test]
+fn how_long_ago_a_project_was_shared_is_said_in_words() {
+    for (then, said) in [(1000, "just now"), (940, "1 minute ago"), (0, "16 minutes ago")] {
+        assert_eq!(resume::ago(then, 1000), said);
+    }
+    assert_eq!((resume::ago(0, 7200), resume::ago(0, 90_000), resume::ago(9, 3)), ("2 hours ago".into(), "1 day ago".into(), "just now".into()));
+}

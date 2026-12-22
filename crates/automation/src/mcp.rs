@@ -437,6 +437,7 @@ pub const HUMAN_ONLY: &[&str] = &[
     // Sharing the project, or opening someone else's, is the person's call (#698).
     "share.start",
     "share.join",
+    "share.resume",
     // Compose opens an empty draft in the person's window and takes their keyboard focus for
     // them to type into; an agent writes a discussion with `comment.create` instead (#360).
     "comment.compose",

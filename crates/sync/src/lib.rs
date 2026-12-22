@@ -19,7 +19,7 @@ mod room;
 pub use frame::{
     AccessToken, Frame, LinkKey, MAX_ASSET_BYTES, MAX_FRAME_BYTES, MAX_SHARED_ASSET_BYTES, MAX_UPDATE_BYTES, PART_BYTES, PROTOCOL, RoomId, WINDOW_BYTES,
 };
-pub use mirror::{CommentChange, Materialized, Mirror, SCHEMA};
+pub use mirror::{Agreed, CommentChange, Materialized, Mirror, SCHEMA};
 pub use presence::{MAX_SELECTION, OWNER_NAME, Person, Presence};
 pub use role::{Grant, Role};
 pub use room::{Kept, MAX_LINKS, Out, Peer, Room};

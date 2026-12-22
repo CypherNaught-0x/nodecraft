@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use nodecraft_format::asset_source::{StreamMetrics, TransferCancel};
 use nodecraft_format::{AssetStore, SealedAsset};
 use nodecraft_graph::{CanvasKind, Change, Changeset, Node, Project, diff};
-use nodecraft_sync::{AccessToken, CommentChange, Frame, LinkKey, Materialized, Mirror, PROTOCOL, Person, Presence, Role, RoomId};
+use nodecraft_sync::{AccessToken, Agreed, CommentChange, Frame, LinkKey, Materialized, Mirror, PROTOCOL, Person, Presence, Role, RoomId};
 use nodecraft_types::{Blake3, CanvasId, Error, ErrorKind, ProjectId};
 
 use crate::access::Access;
@@ -42,13 +42,20 @@ mod asks;
 mod join;
 mod links;
 mod parts;
+#[cfg(not(target_arch = "wasm32"))]
+mod rooms;
 
 use asks::Asks;
 pub use join::{JoinLink, Key, MAX_RELAY_BYTES, on_this_machine, relay_address, relay_to_share, sent_in_the_open};
 pub use links::{LINKS_SERVICE, Links};
 use parts::Incoming;
 pub use parts::{Arrival, MemorySpool, Seal, Spool, Stretch};
+#[cfg(not(target_arch = "wasm32"))]
+pub use rooms::{KeptRoom, Rooms};
 
+/// The revision a resumed session counts as published: none it ever has, so its first turn looks
+/// for what was changed while it wasn't shared.
+const NEVER: u64 = u64::MAX;
 /// The most assets sent whole kept waiting for the edit that needs them.
 const MAX_ARRIVED_BYTES: usize = 256 << 20;
 /// The most times sealing one asset is tried while the storage is full or taken by another
@@ -315,6 +322,21 @@ impl Collab {
         let mut collab = Self::with(mirror, Entry::Room(room), Some(revision));
         collab.token = Some(AccessToken::none());
         Ok(collab)
+    }
+
+    /// Shares a project again in `room`, going on from what was put away when it was last shared
+    /// there ([`Self::agreed`]). The first plan sends what the session changed since then, and
+    /// takes in what the room did meanwhile. A relay that has forgotten the room gets it back.
+    pub fn resume(room: RoomId, agreed: &Agreed) -> Result<Self, Error> {
+        let mut collab = Self::with(Mirror::resume(agreed)?, Entry::Room(room), Some(NEVER));
+        collab.token = Some(AccessToken::none());
+        Ok(collab)
+    }
+
+    /// What this session and its room last agreed on, to put away for [`Self::resume`]; `None`
+    /// for a joiner that hasn't taken the project in.
+    pub fn agreed(&self) -> Result<Option<Agreed>, Error> {
+        self.mirror.agreed()
     }
 
     /// Joins `room` as its owner. Once [`Self::project_id`] knows the project, the host opens

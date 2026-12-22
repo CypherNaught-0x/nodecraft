@@ -923,6 +923,10 @@ impl NodeCraftApp {
         app.apply_settings(ctx, &NodeCraftSettings::default());
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         app.apply_settings(ctx, &settings);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(sharing), Some(dir)) = (app.sharing.as_mut(), store.dir()) {
+            sharing.keep_rooms_in(dir.join("shared-rooms"));
+        }
         app.store = Some(store);
         Ok(app)
     }
@@ -3851,6 +3855,8 @@ impl eframe::App for NodeCraftApp {
             };
             updates.relaunch(project.as_deref());
         }
+        self.close_sharing();
+        #[cfg(not(target_arch = "wasm32"))]
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

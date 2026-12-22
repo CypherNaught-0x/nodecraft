@@ -2,6 +2,8 @@
 //!
 //! - `share.start {relay?}` (human only): shares this project in a new room on `relay`, or on the
 //!   relay settings name. The join link that lets others in is shown in the app, on request.
+//! - `share.resume` (human only): shares this project again in the room it was last shared in from
+//!   this computer, so its links and the people who have them find it again.
 //! - `share.join {link}` (human only): opens the project a join link shares, in a new window.
 //! - `share.stop`: stops sharing; the project stays open here as it is.
 //! - `share.status` (read-only): whether this session is shared, and how it is going.
@@ -16,9 +18,9 @@ use nodecraft_types::{Error, ErrorKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// The host service the `share.start`, `share.join`, `share.stop` and `share.status` commands
-/// ask. Requests are `{op: "start", relay?}`, `{op: "join", link}`, `{op: "stop"}` and
-/// `{op: "status"}`; the relay is checked and the link read before they reach it.
+/// The host service the `share.start`, `share.resume`, `share.join`, `share.stop` and
+/// `share.status` commands ask. Requests are `{op: "start", relay?}`, `{op: "resume"}`,
+/// `{op: "join", link}`, `{op: "stop"}` and `{op: "status"}`; the relay is checked and the link read before they reach it.
 pub const LIVE_SERVICE: &str = "share.session";
 
 #[derive(Deserialize)]
@@ -76,6 +78,11 @@ fn run_stop(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     Ok(Effect::Service { capability: LIVE_SERVICE, request: json!({"op": "stop"}) })
 }
 
+fn run_resume(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
+    enabled_plain(c, value)?;
+    Ok(Effect::Service { capability: LIVE_SERVICE, request: json!({"op": "resume"}) })
+}
+
 fn run_status(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     enabled_plain(c, value)?;
     Ok(Effect::Service { capability: LIVE_SERVICE, request: json!({"op": "status"}) })
@@ -111,9 +118,19 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: start_schema,
-            params_doc: "{relay?} -> {sharing: true}. Shares this project live in a new room on `relay` (a wss:// address, or ws:// for one on this machine or the local network), or on `[share] relay` in settings. Others join with the join link, which the app shows on request and never returns here. A relay may ask for an access token: the one kept in the keychain for it is used (`keys.set` with the account `relay:<host>[:<port>]`, or the Share panel). Refused while this session is shared or joined already. Human only.",
+            params_doc: "{relay?} -> {sharing: true}. Shares this project live in a new room (its own join link; people with the links of an earlier room can't follow) on `relay` (a wss:// address, or ws:// for one on this machine or the local network), or on `[share] relay` in settings. Others join with the join link, which the app shows on request and never returns here. A relay may ask for an access token: the one kept in the keychain for it is used (`keys.set` with the account `relay:<host>[:<port>]`, or the Share panel). Refused while this session is shared or joined already. Human only.",
             enabled: enabled_start,
             run: run_start,
+        },
+        CommandSpec {
+            id: "share.resume",
+            label: "Resume sharing",
+            shortcut: None,
+            alternate_shortcuts: &[],
+            input_schema: plain_schema,
+            params_doc: "{} -> {sharing: true}. Shares this project live again in the room it was last shared in from this computer, on the same relay: the join link and the share links people have work again. What was changed here since then goes to the room, and what others did there comes in. `share.status` says which room that is (`resume`). Refused while this session is shared or joined, and when no room is kept: `share.start` makes a new one. Human only.",
+            enabled: enabled_plain,
+            run: run_resume,
         },
         CommandSpec {
             id: "share.join",
@@ -141,7 +158,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: plain_schema,
-            params_doc: "{} -> {state: off|connecting|catching_up|waiting|live|reconnecting, role?, waiting_for_assets?, asset_bytes_received?, asset_bytes_total?, unusable_assets?, needs_newer?: {parts, read_only}, encrypted?}. How this session's live sharing is going. `needs_newer` counts what a newer NodeCraft made that this one can't read (the room keeps it), and says whether this session may only read because of it. `encrypted` is false when what goes through the relay can be read on its way: a ws:// relay beyond the local network. Never holds the join link. Read-only.",
+            params_doc: "{} -> {state: off|connecting|catching_up|waiting|live|reconnecting, role?, waiting_for_assets?, asset_bytes_received?, asset_bytes_total?, unusable_assets?, needs_newer?: {parts, read_only}, encrypted?, resume?}. How this session's live sharing is going. `needs_newer` counts what a newer NodeCraft made that this one can't read (the room keeps it), and says whether this session may only read because of it. `encrypted` is false when what goes through the relay can be read on its way: a ws:// relay beyond the local network. While off, `resume?: {relay, shared}` names the room `share.resume` goes back to and when it was last shared (seconds since 1970). Never holds the join link. Read-only.",
             enabled: enabled_plain,
             run: run_status,
         },

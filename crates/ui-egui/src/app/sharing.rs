@@ -17,6 +17,9 @@
 //! update says which it is. The browser joins in the tab it was asked in, once that has no
 //! changes of its own to lose.
 //!
+//! A project shared from this window can be shared again in the same room with `share.resume`,
+//! also after a restart ([`resume`]).
+//!
 //! Everyone in the room sees where the others are ([`presence`], #120).
 //!
 //! The Share chip beside API keys opens the panel: how the session is doing, the join link
@@ -28,7 +31,7 @@ use nodecraft_engine::collab::{Collab, JoinLink, Key, LINKS_SERVICE, Links, Take
 use nodecraft_engine::live_cmds::LIVE_SERVICE;
 use nodecraft_engine::secrets::{Account, Secret, SecretStore};
 use nodecraft_engine::session::DocumentLineage;
-use nodecraft_sync::{AccessToken, Role};
+use nodecraft_sync::{AccessToken, Agreed, Role};
 use std::collections::VecDeque;
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
@@ -42,6 +45,7 @@ mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod connection;
 mod presence;
+mod resume;
 #[cfg(not(target_arch = "wasm32"))]
 mod spool;
 #[cfg(not(target_arch = "wasm32"))]
@@ -50,7 +54,8 @@ mod tls;
 use browser as connection;
 mod worker;
 
-use worker::{Status, Turn, Worker};
+use resume::Last;
+use worker::{Keeper, Status, Turn, Worker};
 
 /// `Send` on the desktop, where the work runs on a thread of its own; nothing in the browser,
 /// where it runs in the frame and what it holds needn't cross threads.
@@ -91,6 +96,7 @@ const MAX_ASKS: usize = 8;
 
 enum Ask {
     Start(String),
+    Resume,
     Join(JoinLink),
     Stop,
 }
@@ -103,6 +109,8 @@ struct Shared {
     relay: Option<String>,
     /// Shared or joined, or asked to be.
     live: bool,
+    /// The project was shared from here before, in a room it can go back to.
+    resumable: bool,
     status: serde_json::Value,
 }
 
@@ -133,6 +141,29 @@ struct Live {
     /// Where this person last said they are, and when.
     said: Option<nodecraft_sync::Presence>,
     said_at: Option<Instant>,
+    /// Shared from here, not joined: it can be shared again in the same room.
+    from_here: bool,
+    /// The relay took it into the room, now or before: until then there is no room to go back to.
+    entered: bool,
+    /// Its room is kept for after a restart too, once it was entered.
+    keeps: bool,
+    room_kept: bool,
+    /// The session revision whose document was last kept with the room, once saved.
+    kept: Option<u64>,
+    /// What was agreed with the room, once the thread ended by itself.
+    agreed: Option<Agreed>,
+}
+
+/// How a session enters its room.
+#[derive(Default)]
+struct Entering {
+    /// Joined, so it waits for the shared project.
+    joining: bool,
+    /// It was in this room before.
+    again: bool,
+    /// The share links the room already has.
+    links: Links,
+    keeper: Option<Keeper>,
 }
 
 /// The owner's share links, kept here so `share.links` is answered at once however busy the
@@ -167,6 +198,11 @@ pub(crate) struct Sharing {
     /// Where the relays' access tokens are kept.
     keys: Arc<dyn SecretStore>,
     pub(crate) panel: Panel,
+    /// The room this window last shared the open project in.
+    last: Option<Last>,
+    /// The room it was last shared in before that, as kept in the settings folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    disk: resume::Disk,
 }
 
 impl Sharing {
@@ -186,7 +222,17 @@ impl Sharing {
             let role = desk.role;
             desk.links.request(role, request, now())
         });
-        let sharing = Self { shared, desk, live: None, open_window, keys, panel: Panel::default() };
+        let sharing = Self {
+            shared,
+            desk,
+            live: None,
+            open_window,
+            keys,
+            panel: Panel::default(),
+            last: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            disk: resume::Disk::default(),
+        };
         (sharing, [(LIVE_SERVICE, session), (LINKS_SERVICE, links)])
     }
 
@@ -197,9 +243,11 @@ impl Sharing {
         ctx: &egui::Context,
         link: JoinLink,
         make: impl FnOnce() -> Result<Collab, Error> + MaybeSend + 'static,
-        joining: bool,
+        entering: Entering,
         large: bool,
     ) -> Result<(), Error> {
+        let Entering { joining, again, links, keeper } = entering;
+        let keeps = keeper.is_some();
         let wake = ctx.clone();
         let mut desk = self.desk.try_borrow_mut().map_err(|_| Error::new(ErrorKind::Conflict, "live sharing is busy"))?;
         // Who comes in by the room id owns it; a link's role comes from the relay.
@@ -211,8 +259,8 @@ impl Sharing {
         // The browser has no files to keep them in: it takes only what fits in memory.
         #[cfg(target_arch = "wasm32")]
         let _ = large;
-        let worker = Worker::spawn(link.relay().to_owned(), make, move || wake.request_repaint())?;
-        *desk = Desk { links: Links::default(), role: status.role, live: true };
+        let worker = Worker::spawn(link.relay().to_owned(), make, keeper, move || wake.request_repaint())?;
+        *desk = Desk { links, role: status.role, live: true };
         drop(desk);
         self.live = Some(Live {
             link,
@@ -226,11 +274,24 @@ impl Sharing {
             dirty: false,
             said: None,
             said_at: None,
+            from_here: !joining,
+            entered: again,
+            keeps,
+            room_kept: false,
+            kept: None,
+            agreed: None,
         });
         if let Ok(mut shared) = self.shared.try_borrow_mut() {
             shared.live = true;
         }
         Ok(())
+    }
+
+    /// The access token typed in the panel, taken from its field; one that isn't a token stays
+    /// there, to be put right.
+    fn typed_token(&mut self) -> Result<Option<(AccessToken, String)>, Error> {
+        let typed = Some(self.panel.token.trim()).filter(|token| !token.is_empty()).map(str::parse::<AccessToken>).transpose()?;
+        Ok(typed.map(|token| (token, std::mem::take(&mut self.panel.token))))
     }
 
     /// The relay settings name, which `share.start` uses when it isn't given one.
@@ -245,6 +306,10 @@ impl Sharing {
 
     /// The chip's words: "Share" while nothing is shared, else how sharing is going.
     pub(crate) fn chip(&self) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.disk.opening() {
+            return "Connecting…".into();
+        }
         let Some(live) = &self.live else { return "Share".into() };
         let status = &live.status;
         match &live.state {
@@ -261,7 +326,16 @@ impl Sharing {
     }
 
     fn status(&self) -> serde_json::Value {
-        let Some(live) = &self.live else { return json!({"state": "off"}) };
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.disk.opening() {
+            return json!({"state": "connecting"});
+        }
+        let Some(live) = &self.live else {
+            return match self.resumable() {
+                Some(room) => json!({"state": "off", "resume": {"relay": room.relay, "shared": room.shared}}),
+                None => json!({"state": "off"}),
+            };
+        };
         let role = live.status.role;
         let waiting = live.status.waiting_for_assets;
         let state = match &live.state {
@@ -319,6 +393,18 @@ fn ask(shared: &Rc<RefCell<Shared>>, request: &serde_json::Value) -> Result<serd
             shared.live = true;
             shared.status = json!({"state": "connecting"});
             shared.asks.push_back(Ask::Start(relay));
+            Ok(json!({"sharing": true}))
+        }
+        Some("resume") => {
+            if shared.live {
+                return Err(Error::new(ErrorKind::Conflict, "this project is shared live already"));
+            }
+            if !shared.resumable {
+                return Err(Error::new(ErrorKind::NotFound, "no room is kept for this project on this computer; `share.start` shares it in a new one"));
+            }
+            shared.live = true;
+            shared.status = json!({"state": "connecting"});
+            shared.asks.push_back(Ask::Resume);
             Ok(json!({"sharing": true}))
         }
         Some("join") => {
@@ -443,7 +529,7 @@ impl NodeCraftApp {
         }
         let collab = link.join();
         let large = self.session.assets().context().supports_large_assets();
-        sharing.begin(ctx, link, move || Ok(collab), true, large)?;
+        sharing.begin(ctx, link, move || Ok(collab), Entering { joining: true, ..Entering::default() }, large)?;
         // Nothing made here before the shared project comes would survive taking it in.
         self.session.set_access(Access::new(Role::View, None)?);
         Ok(())
@@ -465,9 +551,7 @@ impl NodeCraftApp {
         if sharing.live.is_some() {
             return Err(Error::new(ErrorKind::Conflict, "this project is shared live already"));
         }
-        // One that isn't a token stays in its field, to be put right.
-        let typed = Some(sharing.panel.token.trim()).filter(|token| !token.is_empty()).map(str::parse::<AccessToken>).transpose()?;
-        let typed = typed.map(|token| (token, std::mem::take(&mut sharing.panel.token)));
+        let typed = sharing.typed_token()?;
         let (keys, at) = (Arc::clone(&sharing.keys), relay.to_owned());
         let (project, revision) = (self.session.document().clone(), self.session.revision());
         let room = link.clone();
@@ -479,7 +563,8 @@ impl NodeCraftApp {
                 None => collab,
             })
         };
-        sharing.begin(ctx, link, make, false, large)?;
+        let entering = Entering { keeper: sharing.keeper(self.session.document().id(), &link), ..Entering::default() };
+        sharing.begin(ctx, link, make, entering, large)?;
         sharing.panel.open = true;
         if let Some(live) = &mut sharing.live {
             live.lineage = Some(self.session.document_lineage());
@@ -493,10 +578,27 @@ impl NodeCraftApp {
         Ok(())
     }
 
+    /// Says why the project isn't shared after all, if it isn't.
+    fn said_if_not_shared(&mut self, result: Result<(), Error>) {
+        let Err(error) = result else { return };
+        if let Some(sharing) = &self.sharing
+            && sharing.live.is_none()
+            && let Ok(mut shared) = sharing.shared.try_borrow_mut()
+        {
+            shared.live = false;
+        }
+        self.notice = self.notices.error(format!("Couldn't share live: {}", error.message));
+    }
+
     /// Leaves the shared session; the project stays here as it is, the person's own again.
     fn stop_sharing(&mut self, said: Option<(NoticeKind, String)>) {
         if let Some(sharing) = &mut self.sharing {
-            if sharing.live.take().is_some() {
+            #[cfg(not(target_arch = "wasm32"))]
+            sharing.disk.reset();
+            if let Some(live) = sharing.live.take() {
+                let links = sharing.desk.try_borrow().map(|desk| desk.links.kept()).ok();
+                // One the relay never took leaves the room before it to go back to.
+                sharing.last = links.and_then(|links| Last::of(live, links, &self.session)).or(sharing.last.take());
                 self.session.set_access(Access::owner());
             }
             if let Ok(mut desk) = sharing.desk.try_borrow_mut() {
@@ -520,14 +622,12 @@ impl NodeCraftApp {
         for ask in asks {
             match ask {
                 Ask::Start(relay) => {
-                    if let Err(error) = self.start_sharing(ctx, &relay) {
-                        if self.sharing.as_ref().is_some_and(|sharing| sharing.live.is_none())
-                            && let Some(Ok(mut shared)) = self.sharing.as_ref().map(|sharing| sharing.shared.try_borrow_mut())
-                        {
-                            shared.live = false;
-                        }
-                        self.notice = self.notices.error(format!("Couldn't share live: {}", error.message));
-                    }
+                    let started = self.start_sharing(ctx, &relay);
+                    self.said_if_not_shared(started);
+                }
+                Ask::Resume => {
+                    let resumed = self.resume_sharing(ctx);
+                    self.said_if_not_shared(resumed);
                 }
                 Ask::Join(link) => {
                     #[cfg(not(target_arch = "wasm32"))]
@@ -548,6 +648,7 @@ impl NodeCraftApp {
                 }
             }
         }
+        self.tick_resume(ctx);
         if let Err(why) = self.drive_sharing() {
             self.stop_sharing(Some((NoticeKind::Error, format!("Live sharing ended: {why}"))));
         }
@@ -556,6 +657,7 @@ impl NodeCraftApp {
             let status = sharing.status();
             if let Ok(mut shared) = sharing.shared.try_borrow_mut() {
                 shared.status = status;
+                shared.resumable = sharing.live.is_none() && sharing.resumable().is_some();
             }
             if sharing.live.is_some() {
                 // Local edits go out, and the reconnect countdown moves, without input.
@@ -570,7 +672,8 @@ impl NodeCraftApp {
         // While a background save writes, taking in a peer's edit would wait for the disk on
         // this thread (#367). The worker keeps the connection; its reports wait until the save
         // has settled, and the session it is handed is then the saved one.
-        if self.session.file_status().saving {
+        let file = self.session.file_status();
+        if file.saving {
             return Ok(());
         }
         let Some(sharing) = &mut self.sharing else { return Ok(()) };
@@ -592,9 +695,11 @@ impl NodeCraftApp {
                 }
             }
             if let Some(why) = report.ended {
+                live.agreed = report.agreed;
                 return Err(why);
             }
             live.status = report.status;
+            live.entered |= report.entered;
             live.dirty |= report.dirty;
             if let Some(notice) = report.notices.into_iter().last() {
                 self.notice = self.notices.warning(notice);
@@ -602,7 +707,13 @@ impl NodeCraftApp {
             plans.extend(report.plan);
         }
         desk.role = live.status.role;
-        live.worker.queue(desk.links.take())?;
+        let frames = desk.links.take();
+        #[cfg(not(target_arch = "wasm32"))]
+        if live.keeps && live.entered && !(live.room_kept && frames.is_empty()) {
+            live.worker.keep_room(desk.links.kept())?;
+            live.room_kept = true;
+        }
+        live.worker.queue(frames)?;
         drop(desk);
         // Opening another project here, or another copy of this one, must not send it into the
         // room.
@@ -645,8 +756,12 @@ impl NodeCraftApp {
                 }
             }
         }
-        if matches!(live.state, State::Connected(_)) && !live.joining && !live.in_flight && (live.dirty || live.sent != Some(self.session.revision())) {
-            let revision = self.session.revision();
+        let revision = self.session.revision();
+        // What is saved while the relay is away is still kept with the room, so the worker takes
+        // it in then too; the next hello sends it.
+        let saved = live.keeps && live.entered && !file.dirty && live.kept != Some(revision);
+        let turn = matches!(live.state, State::Connected(_)) && (live.dirty || live.sent != Some(revision)) || saved && live.sent != Some(revision);
+        if turn && !live.joining && !live.in_flight {
             // The copy is the one cost left here; it is made only when the document changed.
             let document = (live.sent != Some(revision)).then(|| self.session.document().clone());
             // A clone shares the session's storage: the worker reads assets the others ask for
@@ -656,6 +771,11 @@ impl NodeCraftApp {
             live.sent = Some(revision);
             live.in_flight = true;
             live.dirty = false;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if saved && live.sent == Some(revision) {
+            live.worker.keep()?;
+            live.kept = Some(revision);
         }
         // A joiner shows the shared project's first canvas once it has one.
         if replaced || !self.session.document().canvases().contains_key(&self.canvas) {
@@ -694,8 +814,13 @@ impl NodeCraftApp {
             ui.set_max_width(t.minimap_height * 2.5);
             ui.horizontal(|ui| self.people_avatars(ui, t));
             let Some(sharing) = &mut self.sharing else { return };
+            let room = sharing.resumable();
             match &sharing.live {
-                None => idle(ui, t, &mut sharing.panel, &mut command),
+                #[cfg(not(target_arch = "wasm32"))]
+                None if sharing.disk.opening() => {
+                    ui.label("Connecting to the relay…");
+                }
+                None => idle(ui, t, room.as_ref(), &mut sharing.panel, &mut command),
                 Some(live) => shared(ui, t, live, live.status.role, &mut sharing.panel, &mut command),
             }
             account_bound(ui, t, handles);
@@ -741,8 +866,7 @@ fn account_bound(ui: &mut egui::Ui, t: &Tokens, handles: nodecraft_engine::soul_
 }
 
 /// Said wherever a relay is named that others on the way could listen to.
-const IN_THE_OPEN: &str =
-    "This relay isn't encrypted and isn't on your local network: people on the way could read the project and the access token. Use a wss:// address if it has one.";
+const IN_THE_OPEN: &str = "This relay isn't encrypted and isn't on your local network: people on the way could read the project and the access token. Use a wss:// address if it has one.";
 
 /// Warns that `relay` carries the project in the open, when it does.
 fn open_warning(ui: &mut egui::Ui, t: &Tokens, relay: &str) {
@@ -751,9 +875,28 @@ fn open_warning(ui: &mut egui::Ui, t: &Tokens, relay: &str) {
     }
 }
 
-/// Nothing shared: share through a relay, or join with a link.
-fn idle(ui: &mut egui::Ui, t: &Tokens, panel: &mut Panel, command: &mut Option<(&'static str, serde_json::Value)>) {
-    ui.label(egui::RichText::new("Share this project with others through a relay. Everyone with the join link can edit it.").color(t.text_muted));
+/// Nothing shared: go back to the `room` it was last shared in, share through a relay, or join
+/// with a link.
+fn idle(ui: &mut egui::Ui, t: &Tokens, room: Option<&resume::Room>, panel: &mut Panel, command: &mut Option<(&'static str, serde_json::Value)>) {
+    let intro = match room {
+        Some(room) => {
+            ui.label(format!("Last shared {} through {}.", resume::ago(room.shared, now()), room.relay));
+            ui.label(
+                egui::RichText::new(
+                    "Links to it work again once you resume. What you changed here since goes to everyone in the room, and their changes come in.",
+                )
+                .color(t.text_muted),
+            );
+            open_warning(ui, t, &room.relay);
+            if ui.button("Resume sharing").clicked() {
+                *command = Some(("share.resume", json!({})));
+            }
+            ui.separator();
+            "Or share it in a new room, with a new join link. Links to the last room don't lead there."
+        }
+        None => "Share this project with others through a relay. Everyone with the join link can edit it.",
+    };
+    ui.label(egui::RichText::new(intro).color(t.text_muted));
     ui.horizontal(|ui| {
         ui.label("Relay");
         ui.add(egui::TextEdit::singleline(&mut panel.relay).hint_text(RELAY_HINT).desired_width(t.minimap_height * 1.5));
@@ -765,7 +908,7 @@ fn idle(ui: &mut egui::Ui, t: &Tokens, panel: &mut Panel, command: &mut Option<(
             .labelled_by(label.id)
             .on_hover_text("Whoever runs the relay gives it to you. NodeCraft keeps it in your keychain. People who join don't need it.");
     });
-    if ui.add_enabled(!panel.relay.trim().is_empty(), egui::Button::new("Share")).clicked() {
+    if ui.add_enabled(!panel.relay.trim().is_empty(), egui::Button::new(if room.is_some() { "New room" } else { "Share" })).clicked() {
         *command = Some(("share.start", json!({"relay": panel.relay.trim()})));
     }
     ui.separator();

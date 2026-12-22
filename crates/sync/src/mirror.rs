@@ -76,6 +76,24 @@ pub struct CommentChange {
     pub made: Option<Comment>,
 }
 
+/// A [`Mirror`] put away: what it holds, and the project it last agreed with. A session that
+/// comes back to its room later, or after a restart, goes on from it ([`Mirror::resume`]), so
+/// only what was changed here since goes out, and not an older copy of what others changed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Agreed {
+    /// The shared document, as one update.
+    pub document: Vec<u8>,
+    /// The project, as an update that makes a document of its own.
+    pub project: Vec<u8>,
+}
+
+/// It holds a whole project, so it isn't printed.
+impl std::fmt::Debug for Agreed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Agreed({} + {} bytes)", self.document.len(), self.project.len())
+    }
+}
+
 /// One peer's copy of the shared document, and the project it last agreed with.
 pub struct Mirror {
     doc: Doc,
@@ -102,6 +120,28 @@ impl Mirror {
     /// Joins a shared document: empty until the first update arrives.
     pub fn join() -> Self {
         Self { doc: Doc::new(), shadow: None, damaged: false }
+    }
+
+    /// This copy put away for [`Self::resume`]; `None` before it holds a project.
+    pub fn agreed(&self) -> Result<Option<Agreed>, Error> {
+        let Some(shadow) = &self.shadow else { return Ok(None) };
+        let document = self.update_for(&StateVector::default().encode_v1())?;
+        Ok(Some(Agreed { document, project: Self::share(shadow)?.1 }))
+    }
+
+    /// The copy that was put away as `agreed`: the next publish compares with the project it
+    /// agreed with then.
+    pub fn resume(agreed: &Agreed) -> Result<Self, Error> {
+        let mut base = Self::join();
+        base.receive(&agreed.project)?;
+        let base = base.materialize()?.ok_or_else(|| invalid("what was kept of the shared project isn't whole"))?;
+        let mut mirror = Self::join();
+        mirror.receive(&agreed.document)?;
+        if mirror.project_id()? != Some(base.project.id()) {
+            return Err(invalid("what was kept of the shared project doesn't fit together"));
+        }
+        mirror.shadow = Some(base.project);
+        Ok(mirror)
     }
 
     /// The shared project's id, once the update that names it has arrived.

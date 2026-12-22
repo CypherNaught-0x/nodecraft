@@ -602,6 +602,59 @@ fn a_restarted_relay_learns_the_owners_links_and_revokes_again() {
     assert!(net.ended.contains_key(&4), "{:?}", net.ended);
 }
 
+fn titled(session: &mut Session, n: u8, title: &str) {
+    session.dispatch("node.title", &json!({"canvas": canvas(), "id": nid(n), "title": title})).unwrap();
+}
+
+fn title(session: &Session, n: u8) -> String {
+    session.document().canvases()[&canvas()].nodes()[&nid(n)].title.clone()
+}
+
+/// The owner closes the app and shares the project again in the same room: what was made here
+/// meanwhile goes in, what the others did comes in, and nothing they changed is put back to how
+/// the owner's file has it. A relay that forgot the room gets it back from whoever comes first.
+#[test]
+fn a_project_shared_again_in_its_room_merges_what_both_sides_did_meanwhile() {
+    for forgot in [false, true] {
+        let (session, _) = sharer();
+        let mut net = Net::new();
+        net.enter(Person { id: 1, collab: Collab::share(&session, room_id()).unwrap(), session: Some(session) });
+        net.enter(Person { id: 2, collab: Collab::join(room_id()), session: None });
+        add(net.session(1), 5);
+        add(net.session(1), 6);
+        titled(net.session(1), 5, "First");
+        net.settle();
+        // The owner saves and closes; the other goes on.
+        let agreed = net.collab(1).agreed().unwrap().unwrap();
+        let saved = net.session(1).document().clone();
+        net.drop_out(1);
+        titled(net.session(2), 5, "Theirs");
+        net.session(2).dispatch("node.remove", &json!({"canvas": canvas(), "id": nid(6)})).unwrap();
+        net.settle();
+        let other = forgot.then(|| {
+            let other = net.drop_out(2);
+            net.room = Room::new();
+            other
+        });
+        // Opened again, changed, and shared again.
+        let mut session = Session::new(saved).unwrap();
+        add(&mut session, 7);
+        let mut collab = Collab::resume(room_id(), &agreed).unwrap();
+        // A turn before the relay is reached loses nothing: the hello catches up.
+        assert!(!collab.publish(&session).unwrap().is_empty());
+        net.enter(Person { id: 3, collab, session: Some(session) });
+        if let Some(other) = other {
+            net.enter(other);
+        }
+        assert_eq!(title(net.session(3), 5), "Theirs", "forgot: {forgot}");
+        let theirs = net.session(2).document().clone();
+        assert_eq!(net.session(3).document(), &theirs, "forgot: {forgot}");
+        let cards = theirs.canvases()[&canvas()].nodes();
+        assert!(cards.contains_key(&nid(7)) && !cards.contains_key(&nid(6)), "forgot: {forgot}");
+        assert_eq!(net.collab(3).role(), Some(Role::Owner));
+    }
+}
+
 #[test]
 fn a_commenters_unanswered_thread_goes_again_on_reconnect_and_keeps_what_came_since() {
     let (mut net, _) = with_link("comment");
@@ -1372,6 +1425,8 @@ fn written_by_newer(net: &mut Net, from: Peer, edit: impl FnOnce(&mut yrs::Trans
     let update = doc.transact().encode_diff_v1(&before);
     let outs = net.room.handle(from, Frame::Update(update.clone()));
     net.queue.extend(outs);
+    // The relay sends nobody their own; here that one has it from the newer version beside it.
+    net.queue.push(Out::Send(from, Frame::Update(update)));
     net.settle();
 }
 
@@ -1414,5 +1469,3 @@ fn a_newer_version_in_the_room_is_said_and_a_newer_format_is_only_read() {
     let theirs = net.session(2).document().clone();
     assert_eq!(net.session(1).document(), &theirs);
 }
-    // The relay sends nobody their own; here that one has it from the newer version beside it.
-    net.queue.push(Out::Send(from, Frame::Update(update)));
