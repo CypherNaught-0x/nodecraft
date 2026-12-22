@@ -521,6 +521,8 @@ impl ComfyProvider {
     /// Queues a workflow with partner nodes, the Comfy key along with it, and returns its prompt
     /// id. The key follows no redirect. An answer that doesn't say whether the prompt was queued
     /// isn't tried again, which could pay twice: the server is asked whether it has the prompt.
+    /// If it can't be reached for that either, the prompt is followed as if it had been queued, so
+    /// polling finds it once the server is back.
     async fn send_with_key(&self, request: &mut PromptRequest, key: &crate::secrets::Secret, prompt_id: &str) -> Result<String, ProviderError> {
         request.extra_data.insert(partner::KEY_FIELD.into(), Value::String(key.expose().to_owned()));
         let http = self.server.prompt(request).map(|prompt| self.http_request(prompt, MAX_PROMPT_REPLY_BYTES, None)).map_err(comfy_error);
@@ -545,6 +547,7 @@ impl ComfyProvider {
         };
         match self.locate(prompt_id).await {
             Ok(Known::Pending(_) | Known::Running | Known::Finished(_)) => Ok(prompt_id.to_owned()),
+            Err(error) if error.is_transient() => Ok(prompt_id.to_owned()),
             Ok(Known::Unknown) | Err(_) => Err(partner::lost(&unclear)),
         }
     }
@@ -726,6 +729,7 @@ impl Provider for ComfyProvider {
                     }
                 }
                 // Not queued, running or in history: the server restarted (history is in memory).
+                Known::Unknown if partner::marked(&handle.data) => Err(partner::gone()),
                 Known::Unknown => Err(ProviderError::new(ErrorKind::NotFound, "the server no longer knows this prompt (was it restarted?)")),
             }
         })

@@ -131,6 +131,16 @@ pub(super) fn lost(error: &ProviderError) -> ProviderError {
     )
 }
 
+/// A prompt that may have spent credits and that the server doesn't have: it was restarted, or the
+/// prompt never arrived.
+pub(super) fn gone() -> ProviderError {
+    ProviderError::new(
+        ErrorKind::NotFound,
+        "the server doesn't have this prompt (was it restarted?). Its partner nodes may have spent comfy.org credits: \
+         check your Comfy account before you run it again",
+    )
+}
+
 /// What to do about a partner node that failed on a server the key isn't sent to.
 pub(super) fn hint(error: ProviderError) -> ProviderError {
     if cfg!(target_arch = "wasm32") {

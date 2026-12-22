@@ -1871,7 +1871,8 @@ needs the account's API key. To run them on a server of yours from the desktop a
 - **Never paid twice by itself.** A partner run that fails is not tried again automatically, even
   where another would be (out of memory, say). When the server's answer to the prompt is lost,
   NodeCraft asks the server whether it has the prompt and follows it if so; if not, the run fails
-  and says that credits may have been spent.
+  and says that credits may have been spent. While the server can't be reached, NodeCraft keeps
+  asking for the prompt, as it does for one it knows was queued, and never sends it again.
 - **Without the key**, such a workflow is sent as before, and the server refuses its partner nodes
   unless it has a key of its own. The error then says what to turn on.
 

@@ -28,11 +28,16 @@ struct Server {
     listed: bool,
     /// The history entry of any prompt, once one was sent.
     history: Option<Value>,
+    /// What the next reads of `/queue` answer once a prompt was sent, before the usual.
+    lookups: Mutex<Vec<Answer>>,
 }
 
 impl Server {
     fn new(prompt: Answer, listed: bool, history: Option<Value>) -> Arc<Self> {
-        Arc::new(Self { seen: Mutex::default(), prompt: Mutex::new(prompt), listed, history })
+        Arc::new(Self { seen: Mutex::default(), prompt: Mutex::new(prompt), listed, history, lookups: Mutex::default() })
+    }
+    fn fail_lookups(&self, answers: &[Answer]) {
+        *self.lookups.lock().unwrap() = answers.iter().rev().cloned().collect();
     }
     fn prompts(&self) -> Vec<(Value, bool)> {
         let seen = self.seen.lock().unwrap();
@@ -50,7 +55,15 @@ impl Server {
         let path = request.url.split(":8188").nth(1).unwrap_or_default().to_owned();
         let sent = self.prompts().last().and_then(|(body, _)| body["prompt_id"].as_str().map(str::to_owned));
         let ok = |body: Value| Ok(HttpResponse { status: 200, headers: vec![], body: body.to_string().into_bytes() });
+        let fails = |answer: Answer| match answer {
+            Answer::Status(status, body) => {
+                Ok(HttpResponse { status, headers: vec![("location".into(), "http://elsewhere.example/prompt".into())], body: body.into_bytes() })
+            }
+            Answer::Queued | Answer::Lost => Err(ProviderError::new(ErrorKind::Network, "the connection was closed")),
+        };
+        let lookup = if path == "/queue" && sent.is_some() { self.lookups.lock().unwrap().pop() } else { None };
         let reply = match path.as_str() {
+            _ if lookup.is_some() => fails(lookup.unwrap()),
             "/object_info" => Ok(HttpResponse { status: 200, headers: vec![], body: OBJECT_INFO.into() }),
             "/queue" if request.method == HttpMethod::Get => {
                 let running: Vec<Value> = sent.filter(|_| self.listed && self.history.is_none()).map(|id| json!([0, id])).into_iter().collect();
@@ -62,10 +75,7 @@ impl Server {
                     let body: Value = serde_json::from_slice(&request.body).unwrap();
                     ok(json!({"prompt_id": body["prompt_id"], "number": 1, "node_errors": {}}))
                 }
-                Answer::Status(status, body) => {
-                    Ok(HttpResponse { status, headers: vec![("location".into(), "http://elsewhere.example/prompt".into())], body: body.into_bytes() })
-                }
-                Answer::Lost => Err(ProviderError::new(ErrorKind::Network, "the connection was closed")),
+                answer => fails(answer),
             },
             _ => ok(match (sent, &self.history) {
                 (Some(id), Some(entry)) => json!({id: entry}),
@@ -172,6 +182,36 @@ fn a_lost_answer_is_looked_up_and_never_sent_again() {
         assert!(error.message.contains("may still run and spend comfy.org credits"), "{error}");
         assert_eq!(server.prompts().len(), 1);
     }
+}
+
+/// While the server can't be asked whether it has the prompt, the prompt is followed: giving it up
+/// would leave a paid result behind.
+#[test]
+fn a_lost_answer_whose_lookup_fails_too_is_followed() {
+    for down in [Answer::Lost, Answer::Status(502, "bad gateway".into())] {
+        let server = Server::new(Answer::Lost, true, None);
+        server.fail_lookups(&[down.clone(), down.clone()]);
+        let p = provider(&server, with_key());
+        let handle = submit(&p, &job(true), true).unwrap();
+        assert!(marked(&handle.data));
+        assert!(block_on(p.poll(&handle)).unwrap_err().is_transient(), "still away: it is asked again");
+        assert!(matches!(block_on(p.poll(&handle)).unwrap(), JobProgress::Running { .. }), "back, and running it");
+        assert_eq!(server.prompts().len(), 1);
+
+        // Back, but without the prompt.
+        let server = Server::new(Answer::Lost, false, None);
+        server.fail_lookups(&[down]);
+        let p = provider(&server, with_key());
+        let handle = submit(&p, &job(true), true).unwrap();
+        let error = block_on(p.poll(&handle)).unwrap_err();
+        assert!(error.kind == ErrorKind::NotFound && error.message.contains("may have spent comfy.org credits"), "{error}");
+        assert_eq!(server.prompts().len(), 1);
+    }
+    // An answer that asking again won't change ends the run at once.
+    let server = Server::new(Answer::Lost, true, None);
+    server.fail_lookups(&[Answer::Status(401, "who are you".into())]);
+    let error = submit(&provider(&server, with_key()), &job(true), true).unwrap_err();
+    assert!(!error.is_transient() && error.message.contains("may still run and spend comfy.org credits"), "{error}");
 }
 
 #[test]

@@ -11,11 +11,20 @@ const PARTNER_INFO: &str = r#"{
   "SaveImage": {"input": {"required": {"images": ["IMAGE", {}], "filename_prefix": ["STRING", {}]}}, "output": [], "output_node": true}
 }"#;
 
-/// [`Server`] whose text-to-image node is a partner's. With `fails`, each prompt runs out of
-/// memory once its partner node is done.
+#[derive(PartialEq)]
+enum Trouble {
+    None,
+    /// Each prompt runs out of memory once its partner node is done.
+    Memory,
+    /// The connection drops once a prompt was taken, and the next read of the queue fails too.
+    Outage,
+}
+
+/// [`Server`] whose text-to-image node is a partner's.
 struct PartnerServer {
     server: Server,
-    fails: bool,
+    trouble: Trouble,
+    away: std::sync::atomic::AtomicBool,
 }
 impl PartnerServer {
     fn prompts(&self) -> Vec<serde_json::Value> {
@@ -29,7 +38,15 @@ impl Http for PartnerServer {
         if r.url.ends_with("/object_info") {
             return answer(PARTNER_INFO.into());
         }
-        if self.fails && r.url.contains("/history/") {
+        if self.trouble == Trouble::Outage {
+            let sent = r.url.ends_with("/prompt");
+            if sent || r.url.ends_with("/queue") && self.away.load(std::sync::atomic::Ordering::SeqCst) {
+                self.away.store(sent, std::sync::atomic::Ordering::SeqCst);
+                self.server.requests.lock().unwrap().push(r);
+                return Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::Network, "the connection was closed")) });
+            }
+        }
+        if self.trouble == Trouble::Memory && r.url.contains("/history/") {
             let id = r.url.rsplit('/').next().unwrap_or_default().to_owned();
             if !self.prompts().iter().any(|sent| sent["prompt_id"] == id.as_str()) {
                 return answer(b"{}".to_vec());
@@ -47,8 +64,8 @@ impl Http for PartnerServer {
 
 /// Runs `card` on such a server with the key, agreeing to the quote; the quote, what the run
 /// reported, and the server.
-fn run(card: Card, fails: bool) -> (serde_json::Value, Vec<RunNotice>, Arc<PartnerServer>) {
-    let server = Arc::new(PartnerServer { server: Server { requests: Mutex::default(), png: png() }, fails });
+fn run(card: Card, trouble: Trouble) -> (serde_json::Value, Vec<RunNotice>, Arc<PartnerServer>) {
+    let server = Arc::new(PartnerServer { server: Server { requests: Mutex::default(), png: png() }, trouble, away: false.into() });
     let comfy = ComfyProvider::new("http://127.0.0.1:8188", None, "fixture-salt", server.clone(), Arc::new(|| 0))
         .unwrap()
         .with_partner_nodes(PartnerNodes::Key(nodecraft_providers::secrets::Secret::new(KEY).unwrap()));
@@ -85,7 +102,7 @@ fn failure(notices: &[RunNotice]) -> String {
 
 #[test]
 fn a_partner_node_is_paid_for_once_its_cost_was_shown_as_unknown() {
-    let (quote, notices, server) = run(partner_card(), false);
+    let (quote, notices, server) = run(partner_card(), Trouble::None);
     assert_eq!(quote["complete"], false, "{quote}");
     assert!(quote["steps"][0]["unpriced"].as_str().is_some_and(|why| why.contains("comfy.org credits")), "{quote}");
     assert!(!notices.iter().any(|n| matches!(n, RunNotice::Failed { .. } | RunNotice::Refused { .. })), "{notices:?}");
@@ -98,7 +115,7 @@ fn a_partner_node_is_paid_for_once_its_cost_was_shown_as_unknown() {
 /// quoted as free; the run then stops before it spends anything.
 #[test]
 fn a_run_quoted_as_free_stops_before_it_spends_credits() {
-    let (quote, notices, server) = run(card(), false);
+    let (quote, notices, server) = run(card(), Trouble::None);
     assert_eq!(quote["complete"], true, "{quote}");
     assert!(failure(&notices).contains("quoted as free"), "{notices:?}");
     assert!(server.prompts().is_empty());
@@ -107,7 +124,16 @@ fn a_run_quoted_as_free_stops_before_it_spends_credits() {
 /// Running out of memory is normally worth another try; not when that would pay twice.
 #[test]
 fn a_partner_run_that_failed_is_not_tried_again() {
-    let (_, notices, server) = run(partner_card(), true);
+    let (_, notices, server) = run(partner_card(), Trouble::Memory);
     assert!(failure(&notices).contains("may have spent comfy.org credits"), "{notices:?}");
+    assert_eq!(server.prompts().len(), 1);
+}
+
+/// A paid prompt whose answer was lost is found once the server is back, and its result arrives.
+#[test]
+fn a_short_outage_does_not_lose_a_paid_result() {
+    let (_, notices, server) = run(partner_card(), Trouble::Outage);
+    assert!(!notices.iter().any(|n| matches!(n, RunNotice::Failed { .. } | RunNotice::Refused { .. })), "{notices:?}");
+    assert!(!server.away.load(std::sync::atomic::Ordering::SeqCst), "the first look at the queue failed");
     assert_eq!(server.prompts().len(), 1);
 }

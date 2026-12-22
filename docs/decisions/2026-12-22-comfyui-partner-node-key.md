@@ -17,8 +17,10 @@ out late that a job costs money can use the same flag.
 **Failures end the job.** ComfyUI's submit is safe to repeat only where the server honours prompt
 ids chosen by the client, and a new attempt after a failure is a new prompt that may pay again. So
 a partner prompt's failure is `JobFailed`, whatever its cause, and a lost answer is resolved by
-looking for the prompt on the server, never by sending it again. The job's handle carries a mark
-(`comfy_partner_v1`), so this holds after a restart too. Other workflows keep their retries.
+looking for the prompt on the server, never by sending it again. If the server can't be reached to
+ask, the prompt is followed as if it had been queued, so a short outage doesn't lose a paid
+result. The job's handle carries a mark (`comfy_partner_v1`), so this holds after a restart too.
+Other workflows keep their retries.
 
 **A key that can't be used blocks only partner workflows.** With no key stored, or an address it
 may not go to, the rest of the server works as before.
