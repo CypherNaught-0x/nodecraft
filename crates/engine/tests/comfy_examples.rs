@@ -139,7 +139,11 @@ impl Http for Fake {
                 let id = p.trim_start_matches("/history/");
                 let prompts = self.prompts.lock().unwrap();
                 match prompts.iter().find(|sent| sent["prompt_id"] == id) {
-                    Some(_) if self.unreadable.load(Ordering::SeqCst) && prompts.get(1).is_some_and(|sent| sent["prompt_id"] == id) => b"{".to_vec(),
+                    Some(_) if self.unreadable.load(Ordering::SeqCst) && prompts.get(1).is_some_and(|sent| sent["prompt_id"] == id) => {
+                        // A paid prompt is followed through anything but a refused token.
+                        let status = if self.paid { 401 } else { 200 };
+                        return Box::pin(async move { Ok(HttpResponse { status, headers: vec![], body: b"{".to_vec() }) });
+                    }
                     Some(sent) => {
                         let saver = sent["prompt"].as_object().unwrap().iter().find(|(_, n)| n["class_type"] == "SaveImage").unwrap().0;
                         let files: Vec<_> = (0..self.images).map(|n| json!({"filename": format!("r{n}.png"), "subfolder": "", "type": "output"})).collect();

@@ -469,10 +469,38 @@ fn a_failed_partner_run_is_not_run_again_by_itself() {
     assert!(error.message.contains(memory) && error.message.contains("may have spent comfy.org credits"), "{error}");
     assert!(!outcome(with_key(), &format!("401 for {KEY}")).message.contains(KEY));
 
-    // Without the key nothing was spent; the person is told how to pay.
+    // Without NodeCraft's key the person is told how to pay. The server may have paid with a key of
+    // its own, so that isn't run again either.
     let error = outcome(PartnerNodes::Off, "Unauthorized");
     assert!(error.message.contains("Unauthorized") && error.message.contains("Send my Comfy key for partner nodes"), "{error}");
-    assert!(outcome(PartnerNodes::Off, memory).is_transient(), "a run that spent nothing may be tried again");
+    let error = outcome(PartnerNodes::Off, memory);
+    assert!(!error.is_transient() && error.message.contains("may have spent comfy.org credits"), "{error}");
+}
+
+/// A server can pay for partner nodes with a key of its own. What NodeCraft does about a paid prompt
+/// doesn't depend on whose key paid.
+#[test]
+fn a_prompt_the_server_pays_for_itself_is_followed_as_paid() {
+    let server = Server::new(Answer::Queued, false, Some(succeeded()));
+    let p = provider(&server, PartnerNodes::Off);
+    let handle = submit(&p, &job(true), true).unwrap();
+    assert!(marked(&handle.data) && p.may_bill_again(&handle));
+    *server.fronted.lock().unwrap() = Some(("/queue", Answer::Status(404, "no tunnel here".into())));
+    assert_eq!(block_on(p.poll(&handle)).unwrap_err().kind, ErrorKind::Network, "a page doesn't end it");
+    *server.fronted.lock().unwrap() = None;
+    assert!(matches!(block_on(p.poll(&handle)).unwrap(), JobProgress::Done(_)));
+
+    // Its answer was lost: it is looked up, not sent again.
+    let server = Server::new(Answer::Lost, true, None);
+    assert!(marked(&submit(&provider(&server, PartnerNodes::Off), &job(true), true).unwrap().data));
+    let server = Server::new(Answer::Lost, false, None);
+    let error = submit(&provider(&server, PartnerNodes::Off), &job(true), true).unwrap_err();
+    assert!(!error.is_transient() && error.message.contains("may still run and spend comfy.org credits"), "{error}");
+    assert_eq!(server.prompts().len(), 1);
+
+    // The server's own nodes are free, whatever the run was quoted at.
+    let server = Server::new(Answer::Queued, true, None);
+    assert!(!marked(&submit(&provider(&server, PartnerNodes::Off), &job(false), true).unwrap().data));
 }
 
 /// Submitting again a job the server already has follows it, and still counts it as paid.

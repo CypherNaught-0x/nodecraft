@@ -503,6 +503,32 @@ fn a_paid_prompt_found_again_without_the_key_is_not_lost_to_a_page() {
     }
 }
 
+/// The setting is off, and the server pays for partner nodes with a key of its own. The person agreed
+/// to a run of unknown cost, so it is paid for once here too: not again when it runs out of memory,
+/// when the answer to its prompt is lost, or when a page stands in for the server.
+#[test]
+fn a_prompt_paid_for_with_the_servers_own_key_is_not_bought_twice() {
+    for trouble in [Trouble::Memory, Trouble::Unlisted, Trouble::NotFound("/queue", 12)] {
+        let server = PartnerServer::new(trouble);
+        let (mut session, mut host) = placed_on(partner_card(), server.with(PartnerNodes::Off), 3);
+        let (quote, notices) = go(&mut session, &mut host);
+        assert_eq!(quote["complete"], false, "{quote}");
+        assert!(server.prompts().iter().all(|sent| sent["extra_data"].get("api_key_comfy_org").is_none()));
+        assert_eq!(server.prompts().len(), 1, "{notices:?}");
+        match trouble {
+            Trouble::Memory => assert!(failure(&notices).contains("may have spent comfy.org credits"), "{notices:?}"),
+            Trouble::Unlisted => {
+                assert!(failure(&notices).contains("looks for it first") && may_be_charged(&mut session), "{notices:?}");
+                server.away.store(false, std::sync::atomic::Ordering::SeqCst);
+                let (_, notices) = go(&mut session, &mut host);
+                assert!(is_fine(&notices), "{notices:?}");
+                assert_eq!((server.prompts().len(), results(&session)), (1, 1), "found, not bought again");
+            }
+            _ => assert!(is_fine(&notices) && results(&session) == 1, "{notices:?}"),
+        }
+    }
+}
+
 /// Without a key nothing is sent, so nothing may have been charged.
 #[test]
 fn a_partner_run_stopped_before_it_was_sent_costs_nothing() {

@@ -2004,7 +2004,8 @@ needs the account's API key. To run them on a server of yours from the desktop a
   Removing the key, or turning the setting off, before the card runs again changes none of this for
   a prompt that may already have been paid for.
 - **Without the key**, such a workflow is sent as before, and the server refuses its partner nodes
-  unless it has a key of its own. The error then says what to turn on.
+  unless it has a key of its own. The error then says what to turn on. As the server may pay with
+  such a key, everything above about not paying twice holds for this run too.
 
 ## Comfy Cloud workflows
 

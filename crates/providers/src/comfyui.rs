@@ -537,14 +537,12 @@ impl ComfyProvider {
             // Servers make no previews unless they were started with a method or are asked here.
             request.extra_data.insert(PREVIEW_METHOD.into(), Value::String("auto".into()));
         }
-        let key = self.partners.key().filter(|_| partner::first(&request.workflow, &catalog).is_some());
-        let (queued_id, data) = match key {
-            Some(key) => (self.send_with_key(&mut request, key, &prompt_id, context).await?, partner::mark(data)),
-            None => {
-                context.unknown();
-                let response = self.send(self.server.prompt(&request).map_err(comfy_error)?, MAX_PROMPT_REPLY_BYTES, None).await?;
-                (comfy::parse_prompt_response(response.status, &response.body).map_err(comfy_error)?.prompt_id, data)
-            }
+        let (queued_id, data) = if partner::first(&request.workflow, &catalog).is_some() {
+            (self.send_partners(&mut request, &prompt_id, context).await?, partner::mark(data))
+        } else {
+            context.unknown();
+            let response = self.send(self.server.prompt(&request).map_err(comfy_error)?, MAX_PROMPT_REPLY_BYTES, None).await?;
+            (comfy::parse_prompt_response(response.status, &response.body).map_err(comfy_error)?.prompt_id, data)
         };
         if let Some(live) = &self.live {
             live.track(&queued_id, &request.workflow, pictures);
@@ -553,24 +551,24 @@ impl ComfyProvider {
         Ok(Submission::Queued(JobHandle { data, ..handle_for(&queued_id) }))
     }
 
-    /// Queues a workflow with partner nodes, the Comfy key along with it, and returns its prompt
-    /// id. The key follows no redirect. An answer that doesn't say whether the prompt was queued
-    /// isn't tried again, which could pay twice: the server is asked whether it has the prompt.
-    /// If it can't be reached for that either, the prompt is followed as if it had been queued, so
-    /// polling finds it once the server is back.
-    async fn send_with_key(
-        &self,
-        request: &mut PromptRequest,
-        key: &crate::secrets::Secret,
-        prompt_id: &str,
-        context: &crate::SubmitContext,
-    ) -> Result<String, ProviderError> {
-        request.extra_data.insert(partner::KEY_FIELD.into(), Value::String(key.expose().to_owned()));
+    /// Queues a workflow with partner nodes and returns its prompt id. The Comfy key goes along when
+    /// it is turned on for this server, and follows no redirect; without it the server may still pay
+    /// with a key of its own. An answer that doesn't say whether the prompt was queued isn't tried
+    /// again, which could pay twice: the server is asked whether it has the prompt. If it can't be
+    /// reached for that either, the prompt is followed as if it had been queued, so polling finds it
+    /// once the server is back.
+    async fn send_partners(&self, request: &mut PromptRequest, prompt_id: &str, context: &crate::SubmitContext) -> Result<String, ProviderError> {
+        let key = self.partners.key();
+        if let Some(key) = key {
+            request.extra_data.insert(partner::KEY_FIELD.into(), Value::String(key.expose().to_owned()));
+        }
         let http = self.server.prompt(request).map(|prompt| self.http_request(prompt, MAX_PROMPT_REPLY_BYTES, None)).map_err(comfy_error);
         request.extra_data.remove(partner::KEY_FIELD);
         let http = http?;
+        context.may_bill_again();
         context.paid();
-        let unclear = match self.http.send_no_redirect(http).await {
+        let sent = if key.is_some() { self.http.send_no_redirect(http).await } else { self.http.send(http).await };
+        let unclear = match sent {
             Ok(reply) => {
                 let body = self.partners.scrub_body(reply.body);
                 let answer = comfy::parse_prompt_response(reply.status, &body);
@@ -580,7 +578,7 @@ impl ComfyProvider {
                 }
                 match answer.map_err(comfy_error) {
                     Ok(queued) => return Ok(queued.prompt_id),
-                    Err(_) if (300..400).contains(&reply.status) => {
+                    Err(_) if key.is_some() && (300..400).contains(&reply.status) => {
                         return Err(ProviderError::new(
                             ErrorKind::UnsupportedInput,
                             "the server answered with another address, and your Comfy key isn't sent on to one. Use the address it redirects to",
@@ -606,9 +604,7 @@ impl ComfyProvider {
     /// A finished prompt's failure as the job reports it: never tried again when it may have
     /// spent credits, and saying how to pay when a partner node had no key.
     fn failure(&self, error: ProviderError, entry: &HistoryEntry, spent: bool) -> ProviderError {
-        if spent {
-            return partner::final_failure(error);
-        }
+        let error = if spent { partner::final_failure(error) } else { error };
         let catalog = self.catalog.lock().unwrap_or_else(PoisonError::into_inner);
         let partner = entry.error.is_some()
             && entry.error_node.as_ref().zip(catalog.as_ref()).is_some_and(|((_, class), (_, list))| list.get(class).is_some_and(|info| info.api_node));

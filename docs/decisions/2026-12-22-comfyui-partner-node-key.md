@@ -48,9 +48,11 @@ every provider, [the job's own state decides](2026-12-22-a-cancel-never-drops-a-
 the prompt had finished before the stop, or finishes after the interrupt because its last node was
 already running. That holds for paid and free prompts alike.
 
-**Paid stays paid without the key.** Whether an earlier run may have paid for a prompt follows from
-the run having been quoted as costing money, not from the key: it may have been removed, or the
-keychain locked, since then.
+**Paid doesn't depend on NodeCraft's key.** A server can have a key of its own, so every prompt sent
+with a partner node counts as one that may have been paid for, and is sent, followed and marked the
+same way, whether or not the key goes along. For a prompt found again under its earlier id, whose
+workflow isn't read again, it follows from the run having been quoted as costing money: the key may
+have been removed, or the keychain locked, since then.
 
 **The key stays out of saved pictures.** ComfyUI's save nodes write the prompt and every entry of
 `extra_data.extra_pnginfo` into the files. NodeCraft sends the key as `extra_data.api_key_comfy_org`,

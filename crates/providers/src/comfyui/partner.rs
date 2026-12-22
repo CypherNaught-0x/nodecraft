@@ -14,7 +14,8 @@ use crate::{ErrorKind, ProviderError};
 
 /// The `extra_data` entry ComfyUI reads the Comfy account key from.
 pub(super) const KEY_FIELD: &str = "api_key_comfy_org";
-/// Marks the handle of a prompt that may have spent credits.
+/// Marks the handle of a prompt that may have spent credits, NodeCraft's key sent along or not: a
+/// server can have one of its own.
 const MARK: &str = "comfy_partner_v1";
 const REDACTED: &str = "[key]";
 
