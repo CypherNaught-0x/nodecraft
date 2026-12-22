@@ -461,7 +461,8 @@ impl Collab {
 
     /// Asks again, at the next plan, for the assets the spool had no file for, and for those it
     /// had no room for once it has, and answers again the asks the storage was too busy for;
-    /// when nothing asked for has come for some time, asks for more. The host calls it every
+    /// when nothing asked for has come for some time, asks the relay whether anything is on its
+    /// way, and for more if not. The host calls it every
     /// couple of seconds while [`Self::puts_off`]. Whether it asks or answers any.
     pub fn retry_put_off(&mut self) -> bool {
         let more = self.asks.quiet();
@@ -666,10 +667,22 @@ impl Collab {
     /// Takes one frame from the relay. An error ends the sharing: the host closes the
     /// connection and tells the person why.
     pub fn receive(&mut self, frame: Frame) -> Result<Vec<Frame>, Error> {
+        // The relay sends nobody else's document as this frame: it answers this session's ask.
+        let answer = matches!(frame, Frame::Step2(_));
         let mut out = self.take_in(frame)?;
+        if answer {
+            self.asks.document_came();
+        }
         // What came may have made room for the next asset to be asked for.
-        out.extend(self.ask_more());
+        out.extend(self.ask_more()?);
         Ok(out)
+    }
+
+    /// Part of a frame came that isn't here whole yet: a large asset over a slow connection isn't
+    /// taken for one nobody has. For a host that sees frames come in; one that doesn't (the
+    /// browser) needn't say.
+    pub fn arriving(&mut self) {
+        self.asks.arriving();
     }
 
     fn take_in(&mut self, frame: Frame) -> Result<Vec<Frame>, Error> {
@@ -677,7 +690,7 @@ impl Collab {
             // The relay asks what this peer has when it joins: answer, and ask back. Only an
             // editor's document is asked for.
             Frame::Step1(state_vector) if self.role.is_some_and(Role::edits) => {
-                Ok(vec![Frame::Step2(self.mirror.update_for(&state_vector)?), Frame::Step1(self.mirror.state_vector()?)])
+                Ok(vec![Frame::Step2(self.mirror.update_for(&state_vector)?), self.ask_for_document()?])
             }
             Frame::Step2(update) | Frame::Update(update) if self.role.is_some() => {
                 self.mirror.receive(&update)?;
@@ -731,7 +744,7 @@ impl Collab {
                 self.name = name;
                 self.unsettled = true;
                 // Nobody asks a viewer or commenter for its document: it asks for the project.
-                if role.edits() { Ok(Vec::new()) } else { Ok(vec![Frame::Step1(self.mirror.state_vector()?)]) }
+                if role.edits() { Ok(Vec::new()) } else { Ok(vec![self.ask_for_document()?]) }
             }
             Frame::CommentDone { seq, refused } if self.role == Some(Role::Comment) => {
                 self.pending.retain(|(sent, _)| *sent > seq);
@@ -795,12 +808,16 @@ impl Collab {
 
     /// Asks for the next assets that wait their turn, as many as may be on their way at once:
     /// for the rest of one that was coming on an earlier connection, else for all of it. None
-    /// while those that came wait to be taken in, so none need be dropped.
-    fn ask_more(&mut self) -> Vec<Frame> {
+    /// while those that came wait to be taken in, so none need be dropped. When nothing has come
+    /// for a while, asks the relay whether anything is on its way ([`Asks`]).
+    fn ask_more(&mut self) -> Result<Vec<Frame>, Error> {
         if self.asks.waiting() == 0 || self.held() >= MAX_ARRIVED_BYTES as u64 / 2 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut out = Vec::new();
+        if self.asks.doubts() {
+            out.push(self.ask_for_document()?);
+        }
         let mut whole = Vec::new();
         while let Some(hash) = self.asks.next(|hash| self.incoming.contains_key(hash)) {
             self.asked.insert(hash);
@@ -812,7 +829,14 @@ impl Collab {
         if !whole.is_empty() {
             out.push(Frame::AssetGet(whole));
         }
-        out
+        Ok(out)
+    }
+
+    /// Asks the relay for what this session lacks of the document.
+    fn ask_for_document(&mut self) -> Result<Frame, Error> {
+        let ask = Frame::Step1(self.mirror.state_vector()?);
+        self.asks.asked_document();
+        Ok(ask)
     }
 
     /// `hash` is no longer on its way. Whether it was asked for.
@@ -1059,7 +1083,7 @@ impl Collab {
             .copied()
             .collect();
         self.asks.queue(ask, &missing);
-        out.extend(self.ask_more().into_iter().map(Out::Frame));
+        out.extend(self.ask_more()?.into_iter().map(Out::Frame));
         let project = if missing.is_empty() { project } else { waiting_without(view.document, project, &missing)? };
         // Only a joiner that never took anything starts from the empty placeholder.
         let start = self.published.is_none() && *view.document == joining(view.document.id())?;

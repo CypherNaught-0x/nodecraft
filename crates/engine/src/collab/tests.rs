@@ -315,6 +315,93 @@ fn many_small_images_are_asked_for_more_at_a_time() {
     assert_eq!(joined.document(), session.document());
 }
 
+/// Has `b` try again every couple of seconds, as its host does while some images wait, until it
+/// has something to say. How many times it did before.
+fn until_it_doubts(b: &mut Collab) -> usize {
+    (0..20)
+        .find(|_| {
+            assert!(b.puts_off());
+            b.retry_put_off()
+        })
+        .expect("never asks for more")
+}
+
+#[track_caller]
+fn ask_for_the_document(frames: Vec<Frame>) {
+    assert!(matches!(&frames[..], [Frame::Step1(_)]), "{frames:?}");
+}
+
+/// The relay's answer to `b`, who has all of `session`'s document.
+fn nothing_new(session: &Session, b: &Collab) -> Frame {
+    let (mirror, _) = Mirror::share(session.document()).unwrap();
+    Frame::Step2(mirror.update_for(&b.mirror.state_vector().unwrap()).unwrap())
+}
+
+/// Images that are only slow aren't taken for ones nobody has: however long the first ones take,
+/// no more are asked for on top than a relay lets wait for one peer.
+#[test]
+fn slow_images_are_waited_for_before_more_are_asked_for() {
+    let images: Vec<Vec<u8>> = (0..12u8).map(|n| vec![n; 300 << 10]).collect();
+    let (session, mut b, mut joined) = shown_to_a_joiner(&images);
+    let mut on_way: std::collections::VecDeque<Blake3> = asked(b.settle(&mut joined).unwrap()).into();
+    assert_eq!(on_way.len(), 4);
+
+    // A host that sees part of one come says so, and there is no doubt.
+    for _ in 0..60 {
+        b.arriving();
+        assert!(!b.retry_put_off());
+        assert!(b.settle(&mut joined).unwrap().is_empty());
+    }
+
+    // One that doesn't, as the browser, asks the relay once, and then waits for its answer: that
+    // is behind the images.
+    until_it_doubts(&mut b);
+    ask_for_the_document(b.settle(&mut joined).unwrap());
+    let quietly = |b: &mut Collab, joined: &mut Session| {
+        for _ in 0..60 {
+            assert!(!b.retry_put_off());
+            assert!(b.settle(joined).unwrap().is_empty(), "asks for more on top");
+        }
+    };
+    quietly(&mut b, &mut joined);
+    let mut answer = Some(nothing_new(&session, &b));
+    let mut came = 0;
+    while let Some(hash) = on_way.pop_front() {
+        let bytes = session.assets().get(&hash).unwrap().to_vec();
+        came += 1;
+        on_way.extend(asked(b.receive(Frame::AssetPut { hash: *hash.as_bytes(), bytes }).unwrap()));
+        assert!(on_way.len() <= 4, "{} on their way", on_way.len());
+        // The answer, after images that came: it says nothing of those asked for since.
+        if came == 4 {
+            assert!(b.receive(answer.take().unwrap()).unwrap().is_empty());
+            assert!(b.settle(&mut joined).unwrap().is_empty());
+        }
+    }
+    assert_eq!(came, 12, "each asked for once");
+    b.settle(&mut joined).unwrap();
+    assert_eq!(joined.document(), session.document());
+}
+
+/// On a new connection the relay may still be sending the document when images are asked for: its
+/// answer isn't the one to a later ask.
+#[test]
+fn an_answer_still_to_come_is_not_taken_for_a_later_one() {
+    let images: Vec<Vec<u8>> = (0..12u8).map(|n| vec![n; 100]).collect();
+    let (session, mut b, mut joined) = shown_to_a_joiner(&images);
+    let _ = b.hello();
+    let replies = b.receive(Frame::Step1(Mirror::join().state_vector().unwrap())).unwrap();
+    assert!(matches!(&replies[1], Frame::Step1(_)));
+    let first = asked(b.settle(&mut joined).unwrap().into_iter().filter(|frame| matches!(frame, Frame::AssetGet(_))).collect());
+    assert_eq!(first.len(), 4);
+    for _ in 0..60 {
+        assert!(!b.retry_put_off(), "the document may be what is slow");
+    }
+    let answer = nothing_new(&session, &b);
+    assert!(b.receive(answer).unwrap().is_empty(), "that was the ask of the hello");
+    until_it_doubts(&mut b);
+    ask_for_the_document(b.settle(&mut joined).unwrap());
+}
+
 /// Images nobody in the room has any more hold up the others only for a while.
 #[test]
 fn images_nobody_has_do_not_keep_the_others_from_being_asked_for() {
@@ -323,14 +410,11 @@ fn images_nobody_has_do_not_keep_the_others_from_being_asked_for() {
     let first = asked(b.settle(&mut joined).unwrap());
     assert_eq!(first.len(), 4);
     // None of them comes. The host tries again every couple of seconds while some wait.
-    let mut tries = 0;
-    while !b.retry_put_off() {
-        assert!(b.puts_off());
-        tries += 1;
-        assert!(tries < 20, "never asks for more");
-    }
+    let tries = until_it_doubts(&mut b);
     assert!(tries > 4, "waits for a slow one first");
-    let next = asked(b.settle(&mut joined).unwrap());
+    // The relay is asked for the document; its answer says that nothing was waiting there.
+    ask_for_the_document(b.settle(&mut joined).unwrap());
+    let next = asked(b.receive(nothing_new(&session, &b)).unwrap());
     assert_eq!(next.len(), 8, "all the rest");
     assert!(next.iter().all(|hash| !first.contains(hash)));
     for hash in next {

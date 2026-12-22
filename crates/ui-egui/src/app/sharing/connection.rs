@@ -39,6 +39,11 @@ const FRAME_COST: usize = 64;
 const READ_BURST: usize = 16;
 /// Bytes of frames sent in one pass before the thread reads again.
 const SEND_BURST: usize = 4 << 20;
+/// How much of a frame that isn't whole yet makes it a large one, whose coming the app is told of:
+/// more than what the relay sends by itself (who is where), so that isn't taken for media.
+const LARGE: usize = 64 << 10;
+/// How often the app is told that more of a large frame has come.
+const ARRIVING_EVERY: Duration = Duration::from_secs(1);
 
 /// How often the thread asks a quiet relay whether it is still there, and how long it waits for
 /// anything at all before it takes the connection for lost.
@@ -207,6 +212,8 @@ fn carry(socket: &mut Socket, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wak
     // for the relay to take in what is sent.
     let mut heard = Instant::now();
     let mut pinged = Instant::now();
+    // How much of an unfinished frame had come when the app was last told, and when that was.
+    let mut told = (0usize, Instant::now());
     loop {
         if inbox.full() {
             // The app is behind, not the relay: wait for it without reading.
@@ -216,6 +223,8 @@ fn carry(socket: &mut Socket, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wak
             for _ in 0..READ_BURST {
                 match socket.read() {
                     Ok(Message::Binary(bytes)) => {
+                        socket.get_mut().unfinished = 0;
+                        told.0 = 0;
                         if let Some(why) = refused_for_now(&bytes) {
                             return End::Refused(why);
                         }
@@ -233,6 +242,14 @@ fn carry(socket: &mut Socket, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wak
         }
         // Part of a large frame is as good a sign as a whole one.
         heard = heard.max(socket.get_ref().heard);
+        let unfinished = socket.get_ref().unfinished;
+        if unfinished >= LARGE && unfinished > told.0 && told.1.elapsed() >= ARRIVING_EVERY {
+            told = (unfinished, Instant::now());
+            if inbox.send(Event::Arriving).is_none() {
+                return End::LetGo;
+            }
+            wake();
+        }
         if heard.elapsed() >= keepalive.silent {
             return End::Lost("the relay stopped answering".into());
         }
@@ -265,10 +282,12 @@ fn carry(socket: &mut Socket, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wak
     }
 }
 
-/// The stream to the relay, noting when anything last came over it.
+/// The stream to the relay, noting when anything last came over it, and how much since the last
+/// whole frame.
 struct Watched {
     tcp: TcpStream,
     heard: Instant,
+    unfinished: usize,
 }
 
 impl Read for Watched {
@@ -276,6 +295,7 @@ impl Read for Watched {
         let read = self.tcp.read(buffer)?;
         if read > 0 {
             self.heard = Instant::now();
+            self.unfinished = self.unfinished.saturating_add(read);
         }
         Ok(read)
     }
@@ -308,7 +328,7 @@ fn connect(relay: &str) -> Result<Socket, String> {
                 let _ = stream.set_nodelay(true);
                 stream.set_read_timeout(Some(CONNECT_TIMEOUT)).map_err(|e| e.to_string())?;
                 stream.set_write_timeout(Some(CONNECT_TIMEOUT)).map_err(|e| e.to_string())?;
-                match tungstenite::client::client_with_config(request.clone(), Watched { tcp: stream, heard: Instant::now() }, Some(config())) {
+                match tungstenite::client::client_with_config(request.clone(), Watched { tcp: stream, heard: Instant::now(), unfinished: 0 }, Some(config())) {
                     Ok((socket, _)) => {
                         socket.get_ref().tcp.set_read_timeout(Some(POLL)).map_err(|e| e.to_string())?;
                         return Ok(socket);
@@ -398,6 +418,46 @@ mod tests {
         connection.send(1, vec![8]);
         connection.send(2, vec![9]);
         events.until(|e| *e == Event::Frame(vec![1, 9]));
+        server.join().unwrap();
+    }
+
+    /// A large frame that takes long is told of as it comes, so its asker doesn't take it for one
+    /// that won't. Small ones, and a relay that only answers, aren't.
+    #[test]
+    fn a_large_frame_is_told_of_while_it_comes() {
+        use tungstenite::protocol::frame::Frame as Piece;
+        use tungstenite::protocol::frame::coding::{Data, OpCode};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay = format!("ws://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            // Three seconds of small frames and pongs.
+            for n in 0..30u8 {
+                socket.send(Message::binary(vec![n; 4000])).unwrap();
+                let _ = socket.read();
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // Three seconds of one large frame.
+            for n in 0..30u8 {
+                let kind = if n == 0 { Data::Binary } else { Data::Continue };
+                socket.send(Message::Frame(Piece::message(vec![n; 32 << 10], OpCode::Data(kind), n == 29))).unwrap();
+                let _ = socket.read();
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // Until the client is done with it.
+            while !matches!(socket.read(), Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::Protocol(_)) | Ok(Message::Close(_))) {}
+        });
+        let keepalive = Keepalive { ping: Duration::from_millis(200), silent: Duration::from_secs(5) };
+        let connection = Connection::open_with(relay, || {}, keepalive).unwrap();
+        let mut events = Events(&connection, Default::default());
+        let small = events.until(|e| matches!(e, Event::Frame(bytes) if bytes == &vec![29; 4000]));
+        assert!(!small.contains(&Event::Arriving), "a small frame isn't one that takes long");
+        let large = events.until(|e| matches!(e, Event::Frame(bytes) if bytes.len() == 30 * (32 << 10)));
+        let told = large.iter().filter(|e| **e == Event::Arriving).count();
+        assert!((1..=4).contains(&told), "told {told} times");
+        drop(connection);
         server.join().unwrap();
     }
 

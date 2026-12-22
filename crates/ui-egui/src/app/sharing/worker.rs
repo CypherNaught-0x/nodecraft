@@ -383,6 +383,8 @@ impl Thread {
                                 report.dirty = true;
                             }
                         }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Event::Arriving => collab.arriving(),
                         Event::Dropped { why, retry } => {
                             self.n = None;
                             report.events.push(Event::Dropped { why, retry });

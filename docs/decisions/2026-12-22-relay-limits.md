@@ -22,9 +22,13 @@ and relays of 0.6.0 work with these.
   nothing, which reads as a closed connection. Here a write never reads, and one that can take
   nothing says it would wait. The relay ships with rustls everywhere but on macOS and Windows; the
   tests build that half there too, with ring in place of aws-lc, so it is checked on every platform.
-- **Clients ask for a few assets at a time**: four, and up to 64 while they are small. When
-  nothing has come for about twenty seconds, those asked for stop holding up the rest, as nobody
-  in the room may have them. This keeps a client within what a relay of 0.6.0 lets wait.
+- **Clients ask for a few assets at a time**: four, and up to 64 while they are small. Four of the
+  largest are less than a relay, of 0.6.0 too, lets wait. What nobody in the room has must not hold
+  up the rest, but what is only slow must not be taken for it. So part of a large frame counts as
+  something coming, and when nothing has come for about twenty seconds the client first asks the
+  relay for the document again. The answer comes after whatever already waited there for this
+  client; only if no asset came before it are the next ones asked for. The browser, which can't see
+  part of a frame, relies on that answer alone.
 - **Asking for a lot is no reason to be let go.** An asset the room doesn't keep, coming for someone
   who has too much waiting already, isn't queued: the relay notes it and asks for it again, four at
   a time, once that peer has nearly caught up. So what waits stays within the 96 MiB whatever was

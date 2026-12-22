@@ -67,6 +67,9 @@ enum Event {
     /// Connection `n` is open; its first frame is the app's hello.
     Connected(u64),
     Frame(Vec<u8>),
+    /// More has come of a large frame that isn't here whole yet. The browser doesn't say.
+    #[cfg(not(target_arch = "wasm32"))]
+    Arriving,
     /// The connection closed or couldn't open; the next try is in `retry`.
     Dropped {
         why: String,
@@ -596,6 +599,8 @@ impl NodeCraftApp {
                     }
                     Event::Dropped { why, retry } => live.state = State::Reconnecting { why, at: Instant::now() + retry },
                     Event::Frame(_) => {}
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Event::Arriving => {}
                 }
             }
             if let Some(why) = report.ended {
