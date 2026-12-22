@@ -414,8 +414,11 @@ fn run(mut thread: Thread, mut collab: Collab, inbox: &Receiver<Ask>, outbox: &S
         let stop = asks.iter().position(|ask| matches!(ask, Ask::Stop(_)));
         if let Some(at) = stop {
             let answer = asks.drain(at..).any(|ask| matches!(ask, Ask::Stop(true)));
-            if answer {
+            // What is to be kept for the next time is, even if nobody waits for it.
+            if answer || asks.iter().any(|ask| matches!(ask, Ask::Keep(_) | Ask::Links(_))) {
                 work(&mut thread, &mut collab, asks);
+            }
+            if answer {
                 let _ = outbox.send(Report { agreed: collab.agreed().ok().flatten(), ..Report::default() });
             }
             return;
@@ -884,6 +887,32 @@ mod tests {
             assert!(Instant::now() < deadline, "the seal went on");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// What was saved a moment before the window let go is kept, though nobody waits for it, as when
+    /// another project is opened right after a save.
+    #[test]
+    fn a_save_kept_just_before_letting_go_is_still_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (session, _) = sharer(dir.path());
+        let collab = Collab::share(&session, room()).unwrap();
+        let (begin, waits) = channel::<()>();
+        let (kept, keeps) = channel();
+        let keeper: Keeper = Box::new(move |keep| {
+            if let Keep::Agreed(_, file) = keep {
+                let _ = kept.send(file);
+            }
+        });
+        let make = move || {
+            let _ = waits.recv();
+            Ok(collab)
+        };
+        let worker = Worker::spawn(super::super::tests::relay(), make, Some(keeper), || {}).unwrap();
+        let file = Blake3::from_bytes([7; 32]);
+        worker.keep(file).unwrap();
+        drop(worker);
+        begin.send(()).unwrap();
+        assert_eq!(keeps.recv_timeout(Duration::from_secs(60)).unwrap(), file);
     }
 
     #[test]

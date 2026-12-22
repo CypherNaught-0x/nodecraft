@@ -700,14 +700,16 @@ impl NodeCraftApp {
     /// Takes in what the worker reported, applies what it planned, and hands it the session as
     /// it now is. An error ends the sharing.
     fn drive_sharing(&mut self) -> Result<(), String> {
-        // While a background save writes, taking in a peer's edit would wait for the disk on
-        // this thread (#367). The worker keeps the connection; its reports wait until the save
-        // has settled, and the session it is handed is then the saved one.
-        if self.session.file_status().saving {
-            return Ok(());
-        }
         let Some(sharing) = &mut self.sharing else { return Ok(()) };
         let Some(live) = &mut sharing.live else { return Ok(()) };
+        // While a background save writes, taking in a peer's edit would wait for the disk on
+        // this thread (#367). The worker keeps the connection; its reports wait until the save
+        // has settled.
+        if self.session.file_status().saving {
+            #[cfg(not(target_arch = "wasm32"))]
+            live.keep_saved(&self.session)?;
+            return Ok(());
+        }
         let mut desk = sharing.desk.try_borrow_mut().map_err(|_| "live sharing is busy".to_string())?;
         let mut plans = Vec::new();
         for report in live.worker.reports()? {
@@ -752,6 +754,10 @@ impl NodeCraftApp {
         if !live.joining && (replaced_here || live.status.project_id.is_some_and(|id| id != self.session.document().id())) {
             return Err("another project was opened in this window".into());
         }
+        // Before what came from the others is taken in: with that, the document is no longer the
+        // one just saved.
+        #[cfg(not(target_arch = "wasm32"))]
+        live.keep_saved(&self.session)?;
         let mut replaced = false;
         if live.joining
             && let Some(id) = live.status.project_id
@@ -765,7 +771,8 @@ impl NodeCraftApp {
             replaced = true;
         }
         for plan in plans {
-            live.in_flight = false;
+            // One made before the last turn leaves that turn's still to come.
+            live.in_flight &= live.sent != Some(plan.base());
             let replaces = plan.replaces();
             match plan.take(&mut self.session).map_err(|e| e.message)? {
                 Taken::Nothing => {}
@@ -790,27 +797,9 @@ impl NodeCraftApp {
             }
         }
         let revision = self.session.revision();
-        // What is saved while the relay is away is still kept with the room, so the worker takes
-        // it in then too; the next hello sends it.
-        // Asked now: a change just taken in from the others isn't in the file.
-        let keeps = live.keeps && live.entered && !self.session.file_status().dirty;
-        let saved = self.session.saved_file().filter(|saved| keeps && live.kept != Some((revision, *saved)));
-        let turn = matches!(live.state, State::Connected(_)) && (live.dirty || live.sent != Some(revision)) || saved.is_some() && live.sent != Some(revision);
+        let turn = matches!(live.state, State::Connected(_)) && (live.dirty || live.sent != Some(revision));
         if turn && !live.joining && !live.in_flight {
-            // The copy is the one cost left here; it is made only when the document changed.
-            let document = (live.sent != Some(revision)).then(|| self.session.document().clone());
-            // A clone shares the session's storage: the worker reads assets the others ask for
-            // from it, and seals those that came into it, away from this thread (#842).
-            let assets = self.session.assets().clone();
-            live.worker.turn(Turn { revision, document, assets })?;
-            live.sent = Some(revision);
-            live.in_flight = true;
-            live.dirty = false;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(file) = saved.filter(|_| live.sent == Some(revision)) {
-            live.worker.keep(file)?;
-            live.kept = Some((revision, file));
+            live.turn(&self.session)?;
         }
         // A joiner shows the shared project's first canvas once it has one.
         if replaced || !self.session.document().canvases().contains_key(&self.canvas) {
@@ -872,6 +861,50 @@ impl NodeCraftApp {
 }
 
 impl Live {
+    /// Hands the worker the session as it is.
+    fn turn(&mut self, session: &Session) -> Result<(), String> {
+        let revision = session.revision();
+        // The copy is the one cost left here; it is made only when the document changed.
+        let document = (self.sent != Some(revision)).then(|| session.document().clone());
+        // A clone shares the session's storage: the worker reads assets the others ask for
+        // from it, and seals those that came into it, away from this thread (#842).
+        let assets = session.assets().clone();
+        self.worker.turn(Turn { revision, document, assets })?;
+        self.sent = Some(revision);
+        self.in_flight = true;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Keeps the file the project was last saved as with its room, once what the worker last had
+    /// is exactly what that file holds. Kept with any other document, what differs would go out
+    /// as changes made here when the file goes back into the room, over what others did since.
+    ///
+    /// The document being saved, or just saved, therefore goes to the worker before anything
+    /// newer does, even with an earlier turn unanswered, and while the relay is away too: the
+    /// next hello sends it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn keep_saved(&mut self, session: &Session) -> Result<(), String> {
+        if !self.keeps || !self.entered || self.joining || !self.lineage.as_ref().is_some_and(|lineage| session.is_current_document(lineage)) {
+            return Ok(());
+        }
+        let status = session.file_status();
+        let revision = session.revision();
+        let file = session.saved_file().filter(|_| !status.saving);
+        if self.sent != Some(revision) && (status.saving || !status.dirty && file.is_some()) {
+            self.turn(session)?;
+        }
+        let saved = if status.dirty { session.saved_revision() } else { Some(revision) };
+        if let (Some(file), Some(sent)) = (file, self.sent)
+            && saved == Some(sent)
+            && self.kept != Some((sent, file))
+        {
+            self.worker.keep(file)?;
+            self.kept = Some((sent, file));
+        }
+        Ok(())
+    }
+
     /// The files of the project that haven't come, or can't.
     fn missing(&self) -> usize {
         self.status.waiting_for_assets.saturating_add(self.status.unusable_assets)

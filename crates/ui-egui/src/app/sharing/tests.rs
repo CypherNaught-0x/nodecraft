@@ -1357,3 +1357,131 @@ fn who_may_keep_a_copy_is_remembered_while_reconnecting() {
         assert_eq!(joiner.session.access().role, Role::Owner, "what is here is theirs to change");
     }
 }
+
+/// Holds background saves until told to write, as a slow disk would.
+#[derive(Default)]
+struct Held(Mutex<Vec<nodecraft_engine::save_runner::SaveJob>>);
+
+impl nodecraft_engine::save_runner::SaveRunner for Held {
+    fn spawn(&self, job: nodecraft_engine::save_runner::SaveJob) -> Result<(), nodecraft_engine::save_runner::SaveJob> {
+        self.0.lock().unwrap().push(job);
+        Ok(())
+    }
+}
+
+impl Held {
+    fn write(&self) {
+        std::mem::take(&mut *self.0.lock().unwrap()).into_iter().for_each(nodecraft_engine::save_runner::SaveJob::run);
+    }
+}
+
+/// An owner sharing `card`, kept in `dir`, whose background saves wait for [`Held::write`], and
+/// who joined; both have it.
+fn owner_and_joiner(dir: &std::path::Path, keys: &Arc<MemoryStore>, relay: &str, card: NodeId) -> (NodeCraftApp, NodeCraftApp, Arc<Held>) {
+    let mut owner = stored(dir, "first", keys, None);
+    let held = Arc::new(Held::default());
+    owner.session.set_save_runner(held.clone());
+    text_note(&mut owner, card);
+    owner.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    let mut joiner = app(&Rc::default());
+    joiner.join_live(&egui::Context::default(), &link(&owner)).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| holds(apps[1], card) && chip(apps[1]) == "Live" && chip(apps[0]) == "Live");
+    (owner, joiner, held)
+}
+
+/// Ticks both until a change of the joiner's is on its way into `owner`: the worker has it, and
+/// what it makes of it hasn't been taken.
+fn until_on_its_way(owner: &mut NodeCraftApp, joiner: &mut NodeCraftApp, theirs: NodeId) {
+    let ctx = egui::Context::default();
+    // Quiet first, so that the next turn is the one with their change.
+    let mut quiet = Instant::now();
+    while quiet.elapsed() < Duration::from_millis(200) {
+        owner.tick_sharing(&ctx);
+        joiner.tick_sharing(&ctx);
+        if live(owner).in_flight || live(joiner).in_flight {
+            quiet = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    text_note(joiner, theirs);
+    let started = Instant::now();
+    while !live(owner).in_flight {
+        assert!(started.elapsed() < Duration::from_secs(10), "their change never came");
+        owner.tick_sharing(&ctx);
+        joiner.tick_sharing(&ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!holds(owner, theirs));
+}
+
+/// A save made while someone else is editing is kept with its room all the same. Their change, on
+/// its way when the save starts, used to be taken in first, and the file just saved then no longer
+/// counted as the one open here: after a crash it was refused as another copy.
+#[test]
+fn a_save_made_while_others_are_editing_goes_back_into_its_room() {
+    let relay = relay();
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryStore::default());
+    let file = dir.path().join("shared.ncraft");
+    let [card, theirs, later] = [0xe1, 0xe2, 0xe3].map(|n| NodeId::from_bytes([n; 16]));
+    let (mut owner, mut joiner, held) = owner_and_joiner(dir.path(), &keys, &relay, card);
+    let shared = link(&owner);
+    until_on_its_way(&mut owner, &mut joiner, theirs);
+    owner.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap(), "background": true})).unwrap();
+    let ctx = egui::Context::default();
+    owner.tick_sharing(&ctx);
+    // Time for what the worker makes of their change to wait here.
+    std::thread::sleep(Duration::from_millis(200));
+    held.write();
+    assert_eq!(owner.session.poll_file().unwrap().unwrap()["saved"], true);
+    owner.tick_sharing(&ctx);
+    assert!(holds(&owner, theirs) && owner.session.file_status().dirty, "taken in in the first frame after the save");
+    until(&mut [&mut owner], |apps| goes_on(apps[0], dir.path()));
+    // Killed; they go on, and undo and change what was there at the save.
+    drop(owner);
+    joiner.session.dispatch("node.remove", &json!({"canvas": joiner.canvas, "id": theirs})).unwrap();
+    titled(&mut joiner, card, "After");
+    text_note(&mut joiner, later);
+
+    let mut owner = stored(dir.path(), "second", &keys, Some(&file));
+    assert!(!holds(&owner, theirs));
+    owner.tick_sharing(&ctx);
+    owner.session.dispatch("share.resume", &json!({})).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| chip(apps[0]) == "Live" && holds(apps[0], later) && title(apps[0], card) == "After");
+    assert_eq!(link(&owner), shared);
+    assert!(!holds(&owner, theirs) && !holds(&joiner, theirs) && title(&joiner, card) == "After", "nothing they did is undone");
+}
+
+/// The same with changes made here just before the save and right after it. The record names what
+/// was saved, not less: what went out before the save isn't sent again over what others made of it.
+#[test]
+fn a_save_between_changes_made_here_is_kept_as_it_was_saved() {
+    let relay = relay();
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(MemoryStore::default());
+    let file = dir.path().join("shared.ncraft");
+    let [card, theirs, after] = [0xe4, 0xe5, 0xe6].map(|n| NodeId::from_bytes([n; 16]));
+    let (mut owner, mut joiner, held) = owner_and_joiner(dir.path(), &keys, &relay, card);
+    until_on_its_way(&mut owner, &mut joiner, theirs);
+    titled(&mut owner, card, "Saved");
+    owner.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap(), "background": true})).unwrap();
+    let ctx = egui::Context::default();
+    owner.tick_sharing(&ctx);
+    held.write();
+    // Settles the save, before a frame could see it done.
+    text_note(&mut owner, after);
+    assert!(owner.session.file_status().dirty);
+    until(&mut [&mut owner], |apps| goes_on(apps[0], dir.path()));
+    until(&mut [&mut owner, &mut joiner], |apps| holds(apps[0], theirs) && holds(apps[1], after) && title(apps[1], card) == "Saved");
+    drop(owner);
+    titled(&mut joiner, card, "After");
+
+    let mut owner = stored(dir.path(), "second", &keys, Some(&file));
+    assert!(title(&owner, card) == "Saved" && !holds(&owner, after));
+    owner.tick_sharing(&ctx);
+    owner.session.dispatch("share.resume", &json!({})).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| chip(apps[0]) == "Live" && holds(apps[0], after) && holds(apps[0], theirs));
+    until(&mut [&mut owner, &mut joiner], |apps| title(apps[0], card) == "After");
+    assert_eq!(title(&joiner, card), "After", "what they made of it isn't put back");
+}

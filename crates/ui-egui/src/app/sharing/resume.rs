@@ -355,20 +355,13 @@ impl NodeCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::app) fn close_sharing(&mut self) {
         let file = self.session.saved_file().filter(|_| !self.session.file_status().dirty);
-        let revision = self.session.revision();
         let Some(sharing) = &mut self.sharing else { return };
         let Some(deadline) = Instant::now().checked_add(CLOSE_WAIT) else { return };
-        if let Some(live) = sharing.live.take() {
-            let current = live.lineage.as_ref().is_some_and(|lineage| self.session.is_current_document(lineage));
-            let Some(file) = file.filter(|_| live.keeps && live.entered && current) else { return };
-            if live.kept != Some((revision, file)) {
-                let turn = Turn { revision, document: Some(self.session.document().clone()), assets: self.session.assets().clone() };
-                let taken = if live.sent == Some(revision) { Ok(()) } else { live.worker.turn(turn) };
-                if taken.and_then(|()| live.worker.keep(file)).is_err() {
-                    return;
-                }
+        if let Some(mut live) = sharing.live.take() {
+            if !live.keeps || !live.entered || live.keep_saved(&self.session).is_err() {
+                return;
             }
-            // It says so once all it was asked is done.
+            // It says so once all it was asked is done, a save kept a moment ago included.
             let _ = live.worker.finish().and_then(|finishing| finishing.wait(deadline));
         } else {
             if let Some(last) = sharing.last.as_mut().filter(|last| file.is_some() && last.file != file) {
