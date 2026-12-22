@@ -43,7 +43,7 @@ pub(super) fn refused_create(r: &HttpResponse, l: Limits) -> bool {
 }
 /// A reply that fits the limit and says it succeeded; anything else becomes the error a person
 /// can act on.
-pub(super) fn check(r: &HttpResponse, l: Limits, key: &auth::Key, paid: bool) -> Result<(), ProviderError> {
+pub(super) fn check(r: &HttpResponse, l: Limits, key: &auth::Key) -> Result<(), ProviderError> {
     if r.body.len() > l.response_bytes {
         return Err(malformed("Kling reply exceeds the size limit"));
     }
@@ -58,18 +58,9 @@ pub(super) fn check(r: &HttpResponse, l: Limits, key: &auth::Key, paid: bool) ->
     let message = parsed.as_ref().and_then(|v| v.get("message")).and_then(Value::as_str).unwrap_or_default();
     let code = code.unwrap_or_default();
     let kind = kind(code, if r.is_success() { 500 } else { r.status });
-    let billed = if paid && !matches!(kind, ErrorKind::Auth | ErrorKind::Budget | ErrorKind::UnsupportedInput | ErrorKind::BlockedContent) {
-        "; the task may have been created"
-    } else {
-        ""
-    };
-    let mut error = ProviderError::new(kind, format!("Kling refused the request (HTTP {}, code {code}): {}{billed}", r.status, said(message, key)));
-    error.retry_after_ms = r
-        .header("retry-after")
-        .filter(|v| v.len() <= 16)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .filter(|ms| *ms <= 3_600_000);
+    let what = format!("Kling refused the request (HTTP {}, code {code})", r.status);
+    let mut error = ProviderError::new(kind, crate::reason::because(&what, &said(message, key)));
+    error.retry_after_ms = crate::common::retry_after(r);
     Err(error)
 }
 fn data(body: &[u8]) -> Result<Value, ProviderError> {

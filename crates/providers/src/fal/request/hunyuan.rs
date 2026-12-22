@@ -99,7 +99,7 @@ pub(super) fn prepare(j: &ProviderJob, l: Limits, model: Model) -> Result<(Recor
         observe(0);
         drop(nodecraft_media::decode_image(bytes, &l.image(true)).map_err(|_| invalid("Hunyuan3D image codec refused"))?);
     }
-    let image_uri = image.zip(image_len).map(|((mime, bytes), size)| uri(mime, bytes, size)).transpose()?;
+    let image_uri = image.map(|(mime, bytes)| uri(mime, bytes)).transpose()?;
     body.input_image_url = image_uri.as_deref();
     let mut out = Vec::new();
     reserve(&mut out, length)?;

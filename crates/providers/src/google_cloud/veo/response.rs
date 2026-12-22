@@ -1,5 +1,5 @@
 //! Google Cloud's replies read into what the adapter acts on. Nothing here touches the network.
-use super::super::refusal::{refused, status};
+use super::super::refusal::{refused, why};
 use super::*;
 use base64::Engine as _;
 use serde::Deserialize;
@@ -45,8 +45,8 @@ struct Fetched {
     response: Option<Generated>,
 }
 
-/// A reply that isn't a success becomes the error a person can act on. Only Google's explanation
-/// of a bad request is quoted, cleaned and without the token: it says what to change.
+/// A reply that isn't a success becomes the error a person can act on. Google's own words
+/// about a request it refused are quoted, cleaned and without the token: they say what to change.
 pub(super) fn check(reply: &HttpResponse, l: Limits, paid: bool, project: &str, bearer: &str) -> Result<(), ProviderError> {
     if reply.body.len() > l.response_bytes {
         return Err(malformed("the Google Cloud reply exceeds its byte limit"));
@@ -66,10 +66,7 @@ pub(super) fn check(reply: &HttpResponse, l: Limits, paid: bool, project: &str, 
     };
     let refused = refused(reply);
     let message = match (paid, reply.status) {
-        (true, 400) if refused => {
-            let (_, why) = status(&reply.body).unwrap_or_default();
-            crate::reason::because("Google Cloud refused the Veo request", &crate::reason::said(&why, |text| !bearer.is_empty() && text.contains(bearer)))
-        }
+        (true, 400) if refused => "Google Cloud refused the Veo request".into(),
         (_, 401) => "Google Cloud refused the service account's token".into(),
         (_, 403) => format!(
             "Google Cloud refused the service account: check that the Vertex AI API is enabled in project {project} and the account has the Vertex AI User role"
@@ -79,13 +76,9 @@ pub(super) fn check(reply: &HttpResponse, l: Limits, paid: bool, project: &str, 
         (true, _) => "the Veo request failed; it may have been billed".into(),
         (false, _) => "checking on the Veo video failed".into(),
     };
-    let mut error = ProviderError::new(kind, format!("{message} (HTTP {})", reply.status));
-    error.retry_after_ms = reply
-        .header("retry-after")
-        .filter(|s| s.len() <= 16)
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .and_then(|n| n.checked_mul(1000))
-        .filter(|n| *n <= 3_600_000);
+    let why = if paid && refused { why(reply, bearer) } else { String::new() };
+    let mut error = ProviderError::new(kind, crate::reason::because(&format!("{message} (HTTP {})", reply.status), &why));
+    error.retry_after_ms = crate::common::retry_after(reply);
     Err(error)
 }
 

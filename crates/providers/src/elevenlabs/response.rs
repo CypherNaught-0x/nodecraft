@@ -63,15 +63,10 @@ fn failure(r: &HttpResponse, key: &Secret) -> ProviderError {
         (ErrorKind::UnsupportedInput, format!("ElevenLabs refused the request (HTTP {}): {}", r.status, said(&messages.join("; "), key)))
     } else {
         let excerpt = crate::error::excerpt(&r.body);
-        (ProviderError::from_status(r.status, b"").kind, format!("ElevenLabs failed (HTTP {}): {}", r.status, said(&excerpt, key)))
+        (ProviderError::from_status(r.status, b"").kind, crate::reason::because(&format!("ElevenLabs failed (HTTP {})", r.status), &said(&excerpt, key)))
     };
     let mut error = ProviderError::new(kind, message);
-    error.retry_after_ms = r
-        .header("retry-after")
-        .filter(|v| v.len() <= 16)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .filter(|ms| *ms <= 3_600_000);
+    error.retry_after_ms = crate::common::retry_after(r);
     error
 }
 

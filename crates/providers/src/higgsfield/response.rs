@@ -63,13 +63,7 @@ pub(super) fn check(r: &HttpResponse, l: Limits, leaks: impl Fn(&str) -> bool) -
         }
     };
     let mut error = ProviderError::new(kind, text);
-    error.retry_after_ms = r
-        .header("retry-after")
-        .filter(|v| v.len() <= 16)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .or(retry_ms)
-        .filter(|ms| *ms <= 3_600_000);
+    error.retry_after_ms = crate::common::retry_after(r).or(retry_ms.filter(|ms| *ms <= 3_600_000));
     Err(error)
 }
 pub(super) fn receipt(body: &[u8]) -> Result<String, ProviderError> {

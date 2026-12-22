@@ -79,12 +79,7 @@ pub(super) fn status(reply: &HttpResponse, wanted: u16, key: &Secret) -> Result<
             ProviderError::new(kind, format!("the Stability AI request failed (HTTP {}); it may have been billed", reply.status))
         }
     };
-    error.retry_after_ms = reply
-        .header("retry-after")
-        .filter(|value| value.len() <= 16)
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .and_then(|seconds| seconds.checked_mul(1000))
-        .filter(|n| *n <= 3_600_000);
+    error.retry_after_ms = crate::common::retry_after(reply);
     Err(error)
 }
 pub(super) fn media(reply: HttpResponse, model: Model, duration: Option<u16>) -> Result<Completed, ProviderError> {

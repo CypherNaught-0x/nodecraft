@@ -29,12 +29,7 @@ pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret, create: bool) -> 
     let billed = if create && !refused_create(r, l) { "; the task may have been created and billed" } else { "" };
     let what = format!("Meshy refused the request (HTTP {})", r.status);
     let mut error = ProviderError::new(kind, format!("{}{billed}", crate::reason::because(&what, &why)));
-    error.retry_after_ms = r
-        .header("retry-after")
-        .filter(|v| v.len() <= 16)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .filter(|ms| *ms <= 3_600_000);
+    error.retry_after_ms = crate::common::retry_after(r);
     Err(error)
 }
 fn json(body: &[u8]) -> Result<Value, ProviderError> {

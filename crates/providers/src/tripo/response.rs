@@ -49,13 +49,9 @@ pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret) -> Result<(), Pro
         return Ok(());
     }
     let message = said(parsed.as_ref().and_then(|e| e.message.as_deref()), key);
-    let mut error = ProviderError::new(kind(code, r.status), format!("Tripo refused the request (HTTP {}, code {code}): {message}", r.status));
-    error.retry_after_ms = r
-        .header("retry-after")
-        .filter(|v| v.len() <= 16)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .filter(|ms| *ms <= 3_600_000);
+    let what = format!("Tripo refused the request (HTTP {}, code {code})", r.status);
+    let mut error = ProviderError::new(kind(code, r.status), crate::reason::because(&what, &message));
+    error.retry_after_ms = crate::common::retry_after(r);
     Err(error)
 }
 fn data(body: &[u8]) -> Result<Value, ProviderError> {

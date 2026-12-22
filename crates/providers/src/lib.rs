@@ -27,6 +27,32 @@ pub mod broker;
 pub mod comfy_cloud;
 #[cfg(feature = "comfyui")]
 pub mod comfyui;
+// Each adapter uses the parts its provider needs.
+#[cfg(any(
+    feature = "bfl",
+    feature = "comfy-cloud",
+    feature = "deepgram",
+    feature = "elevenlabs",
+    feature = "fal",
+    feature = "gemini-images",
+    feature = "gemini-llm",
+    feature = "gemini-video",
+    feature = "google-cloud",
+    feature = "higgsfield",
+    feature = "kling",
+    feature = "magnific",
+    feature = "meshy",
+    feature = "openai-audio",
+    feature = "openai-images",
+    feature = "replicate",
+    feature = "runway",
+    feature = "seedance",
+    feature = "seedream",
+    feature = "stability",
+    feature = "tripo",
+))]
+#[allow(dead_code)]
+mod common;
 #[cfg(feature = "deepgram")]
 pub mod deepgram;
 mod delivery;
@@ -76,6 +102,7 @@ mod provider;
     feature = "deepgram",
     feature = "elevenlabs",
     feature = "fal",
+    feature = "gemini-images",
     feature = "gemini-llm",
     feature = "gemini-video",
     feature = "google-cloud",
@@ -84,6 +111,7 @@ mod provider;
     feature = "magnific",
     feature = "meshy",
     feature = "openai-audio",
+    feature = "openai-images",
     feature = "replicate",
     feature = "runway",
     feature = "seedance",
@@ -127,12 +155,24 @@ pub use task::{
 #[cfg(test)]
 #[cfg(all(
     feature = "bfl",
+    feature = "comfy-cloud",
+    feature = "deepgram",
+    feature = "elevenlabs",
     feature = "fal",
+    feature = "gemini-images",
     feature = "gemini-video",
+    feature = "google-gemini-images",
+    feature = "google-tts",
+    feature = "google-veo",
+    feature = "higgsfield",
+    feature = "kling",
     feature = "magnific",
     feature = "meshy",
+    feature = "openai-audio",
+    feature = "openai-images",
     feature = "replicate",
     feature = "runway",
+    feature = "seedance",
     feature = "seedream",
     feature = "stability",
     feature = "tripo",

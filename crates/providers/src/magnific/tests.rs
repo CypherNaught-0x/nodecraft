@@ -253,7 +253,9 @@ fn magnific38_bad_actual_image_or_expired_link_never_becomes_a_new_submit() {
     }
     let w =
         Arc::new(Wire { replies: Mutex::new(VecDeque::from([reply(200, task("COMPLETED")), reply(403, json!({"message":"expired"}))])), ..Default::default() });
-    assert_eq!(block_on(provider(&w).poll(&handle())).unwrap_err().kind, ErrorKind::Expired);
+    // Worth another poll, which reads the task and a link again: the task is paid for.
+    let error = block_on(provider(&w).poll(&handle())).unwrap_err();
+    assert!(error.kind == ErrorKind::Server && error.message.contains("30-minute"), "{error:?}");
     assert_eq!(w.requests.lock().unwrap().len(), 2);
 }
 #[test]

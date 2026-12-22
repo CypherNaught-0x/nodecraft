@@ -332,18 +332,13 @@ pub(super) fn status(reply: &crate::HttpResponse, l: Limits) -> Result<(), Provi
         401 | 403 => (ErrorKind::Auth, "check Replicate access and the supplied API key"),
         402 => (ErrorKind::Budget, "Replicate credits or billing are unavailable"),
         404 | 410 => (ErrorKind::NotFound, "Replicate prediction or file is unavailable"),
-        408 | 504 => (ErrorKind::Timeout, "Replicate request timed out; processing or billing may still have occurred"),
+        408 | 504 => (ErrorKind::Timeout, "Replicate request timed out; it may still have been billed"),
         429 => (ErrorKind::RateLimited, "Replicate request rate limit reached"),
         503 => (ErrorKind::Busy, "Replicate is temporarily overloaded"),
         _ => (ErrorKind::Server, "Replicate could not complete the request"),
     };
     let mut e = ProviderError::new(kind, message);
-    e.retry_after_ms = reply
-        .header("retry-after")
-        .filter(|s| s.len() <= 16)
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .filter(|n| *n <= 3_600_000);
+    e.retry_after_ms = crate::common::retry_after(reply);
     Err(e)
 }
 /// Whether a create was refused before a prediction existed: a wrong key, no credit, input the

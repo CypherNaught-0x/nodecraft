@@ -144,14 +144,11 @@ impl Magnific {
                 // routes, redirects, or authenticated CDN downloads are supported.
                 let image =
                     self.http.send_no_redirect(HttpRequest::get(url.as_ref()).max_response_bytes(contract.limits.output_bytes)).await.map_err(transport)?;
-                if matches!(image.status, 403 | 404 | 410) {
-                    response::bounds(&image, contract.limits.output_bytes)?;
-                    return Err(ProviderError::new(
-                        ErrorKind::Expired,
-                        "Magnific image is unavailable or its 30-minute download link expired; the accepted task may have been billed",
-                    ));
+                response::bounds(&image, contract.limits.output_bytes)?;
+                if image.status != 200 {
+                    let failed = "Magnific image is unavailable or its 30-minute download link expired; the accepted task may have been billed";
+                    return Err(crate::common::undelivered(&image, format!("{failed} (HTTP {})", image.status)));
                 }
-                response::status(&image, contract.limits.output_bytes)?;
                 let mime = media::validate(&image.body, contract)?;
                 Ok(JobProgress::Done(Completed::new(vec![Output::Bytes { mime: mime.into(), bytes: image.body.into() }])))
             }

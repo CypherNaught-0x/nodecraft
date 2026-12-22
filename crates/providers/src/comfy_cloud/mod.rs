@@ -85,7 +85,7 @@ fn malformed(s: impl Into<String>) -> ProviderError {
 
 /// A transport failure, saying when it may hide a created (billable) job.
 fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    crate::reason::lost(e, "Comfy Cloud", if paid { "the job may have been created" } else { "" })
+    crate::reason::lost(e, "Comfy Cloud", if paid { "the job may have been created and billed" } else { "" })
 }
 
 /// The Comfy Cloud adapter. Constructing it sends nothing.
@@ -135,12 +135,11 @@ impl ComfyCloud {
         if reply.body.len() > max_bytes {
             return Err(malformed("the Comfy Cloud reply exceeds the size limit"));
         }
-        if let Some(context) = refusal
-            && response::refused_create(&reply)
-        {
+        let refused = paid && response::refused_create(&reply);
+        if refused && let Some(context) = refusal {
             context.refused();
         }
-        response::check(&reply, &self.key)?;
+        response::check(&reply, &self.key).map_err(|error| crate::common::uncertain(error, refused || !paid))?;
         Ok(reply)
     }
 
@@ -263,15 +262,8 @@ impl ComfyCloud {
                 let location = response::signed_location(&reply, &self.key)?;
                 drop(reply);
                 let signed = HttpRequest::get(location).max_response_bytes(cap).timeout_ms(600_000);
-                let signed = self.http.send_no_redirect(signed).await.map_err(|e| transport(e, false))?;
-                if !signed.is_success() {
-                    // Signed links expire; the next poll mints fresh ones, so a paid result isn't given up.
-                    let mut error =
-                        ProviderError::new(ErrorKind::Server, format!("a Comfy Cloud output download failed (HTTP {}); the job has finished", signed.status));
-                    error.retry_after_ms = ProviderError::from_status(signed.status, b"").retry_after_ms;
-                    return Err(error);
-                }
-                signed
+                let failed = |status| format!("a Comfy Cloud output download failed (HTTP {status}); the job has finished");
+                crate::common::download(self.http.as_ref(), signed, |e| transport(e, false), failed).await?
             }
             // Comfy's own answer: a revoked key, an expired asset or blocked content says so.
             _ => {

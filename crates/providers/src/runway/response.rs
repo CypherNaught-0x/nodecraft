@@ -61,8 +61,7 @@ pub(super) fn check(reply: &HttpResponse, limits: Limits, key: &Secret, create: 
         }
         error.message = crate::reason::because(what, &why);
     }
-    error.retry_after_ms =
-        reply.header("retry-after").filter(|s| s.len() <= 10).and_then(|s| s.parse::<u64>().ok()).and_then(|v| v.checked_mul(1000)).filter(|v| *v <= 3_600_000);
+    error.retry_after_ms = crate::common::retry_after(reply);
     Err(error)
 }
 fn unsafe_input(code: &str) -> bool {

@@ -97,13 +97,12 @@ impl Veo {
         if reply.status == 401 {
             self.tokens.forget();
         }
-        if let Some(context) = start
-            && reply.body.len() <= self.limits.response_bytes
-            && super::refusal::refused(&reply)
-        {
+        let refused = paid && reply.body.len() <= self.limits.response_bytes && super::refusal::refused(&reply);
+        if refused && let Some(context) = start {
             context.refused();
         }
-        response::check(&reply, self.limits, paid, self.tokens.account().project(), bearer)?;
+        response::check(&reply, self.limits, paid, self.tokens.account().project(), bearer)
+            .map_err(|error| crate::common::uncertain(error, refused || !paid))?;
         Ok(reply)
     }
     async fn create(&self, job: &ProviderJob, context: Option<&SubmitContext>) -> Result<Submission, ProviderError> {

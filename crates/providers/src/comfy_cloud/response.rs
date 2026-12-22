@@ -70,14 +70,9 @@ pub(super) fn check(r: &HttpResponse, key: &Secret) -> Result<(), ProviderError>
         )
     } else {
         let label = if code.is_empty() { String::new() } else { format!(", {code}") };
-        ProviderError::new(kind(&code, r.status), format!("Comfy Cloud refused the request (HTTP {}{label}): {message}", r.status))
+        ProviderError::new(kind(&code, r.status), crate::reason::because(&format!("Comfy Cloud refused the request (HTTP {}{label})", r.status), &message))
     };
-    out.retry_after_ms = r
-        .header("retry-after")
-        .filter(|v| v.len() <= 16)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .filter(|ms| *ms <= 3_600_000);
+    out.retry_after_ms = crate::common::retry_after(r);
     Err(out)
 }
 
