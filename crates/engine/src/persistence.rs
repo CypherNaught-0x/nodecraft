@@ -359,6 +359,25 @@ impl Persistence {
             }),
         }
     }
+    /// What the recovery copy holds against its limits, for `project.storage`.
+    pub(crate) fn recovery_use(&self) -> crate::project_storage::RecoveryUse {
+        use crate::project_storage::{Meter, RecoveryUse};
+        let (bytes, edits) = match self.capability {
+            StorageCapability::SmallV1 => {
+                let limit = nodecraft_format::journal::MAX_JOURNAL_BYTES as u64;
+                (nodecraft_format::MAX_TOTAL_ASSET_BYTES as u64, Meter { used: self.journal_bytes, limit })
+            }
+            StorageCapability::StreamingV2 => (
+                nodecraft_format::asset_source::MAX_LARGE_TOTAL_ASSET_BYTES,
+                Meter { used: self.journal_bytes.saturating_sub(self.checkpoint_bytes), limit: nodecraft_format::MAX_STREAM_TAIL_BYTES },
+            ),
+        };
+        RecoveryUse {
+            files: Meter { used: self.assets.len() as u64, limit: nodecraft_format::MAX_ASSETS as u64 },
+            bytes: Meter { used: self.assets.byte_len(), limit: bytes },
+            edits,
+        }
+    }
     pub(crate) fn baseline(&self) -> Option<&FileBaseline> {
         self.baseline.as_ref()
     }
