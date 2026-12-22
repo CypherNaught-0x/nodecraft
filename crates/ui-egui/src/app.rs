@@ -3069,6 +3069,9 @@ impl NodeCraftApp {
     /// Tag filter while it has the focus, any drag or gesture (card, box, wire, reorder, field,
     /// comment pin, minimap, a slider) and a browser file read. The key is consumed, so the
     /// canvas doesn't also act on it.
+    ///
+    /// On a sheet only the shared panels are drawn, so there Escape closes Keyboard shortcuts
+    /// alone, once a field, a menu and a drag have had it ([`Self::take_sheet_escape`]).
     fn take_tool_escape(&mut self, ctx: &egui::Context, blocked: bool) -> Option<ToolEscape> {
         #[cfg(any(test, target_arch = "wasm32"))]
         let reading = self.web_drop.is_some();
@@ -3113,6 +3116,16 @@ impl NodeCraftApp {
         });
         let (tool, _) = front?;
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)).then_some(tool)
+    }
+
+    /// [`Self::take_tool_escape`] on a sheet: the canvas's search, comments and gestures aren't
+    /// there to own the key, and its other tool panels aren't drawn.
+    fn take_sheet_escape(&mut self, ctx: &egui::Context, blocked: bool) -> Option<ToolEscape> {
+        let owned = blocked || self.text_focused || canvas::text_input_focused(ctx) || egui::Popup::is_any_open(ctx) || ctx.dragged_id().is_some();
+        if owned || !self.shortcuts_open {
+            return None;
+        }
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)).then_some(ToolEscape::Shortcuts)
     }
 
     /// What every plan §2.1 canvas letter yields to, so that quick-add (#267) and the prompt

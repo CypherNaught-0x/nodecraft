@@ -848,7 +848,8 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
   items and Keyboard shortcuts, taken before the canvas reads it, but only when no other Escape owner is active: a
   question, a popup, quick-add or Turn into, a text field (Escape leaves it first), the keyboard
   connect flow, Search, Discussions, the Tag filter, any drag or gesture, or a browser file read
-  each take Escape first and the tool stays open. Choose a model closes on Escape too, and the
+  each take Escape first and the tool stays open. On a sheet Escape closes Keyboard shortcuts the
+  same way, after a field, an open menu and a drag. Choose a model closes on Escape too, and the
   File menu (#1123) takes Escape at the top of the frame, before any of these.
 - Nothing uses a raw `egui::Window`: `floating.rs` is the only place that builds one (inside
   `panel` and `pinned`), and `floating::tests::no_raw_windows_outside_floating` fails on a new one

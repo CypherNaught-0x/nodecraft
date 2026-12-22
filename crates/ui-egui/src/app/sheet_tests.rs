@@ -295,6 +295,26 @@ fn on_sheet(prompts: &[&str]) -> Harness<'static, NodeCraftApp> {
     h
 }
 
+#[test]
+fn escape_closes_keyboard_shortcuts_on_a_sheet_after_a_field() {
+    let mut h = scene(&["A red square"]);
+    h.state_mut().shortcuts_open = true;
+    h.run();
+    h.state_mut().open_canvas(S);
+    h.run();
+    assert!(h.state().shortcuts_open && h.state().on_sheet());
+    // A field being edited has Escape first.
+    let field = h.get_by_role(Role::MultilineTextInput).rect().center();
+    click(&mut h, field);
+    assert!(canvas::text_input_focused(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().shortcuts_open && !canvas::text_input_focused(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(!h.state().shortcuts_open, "{:?}", h.state().notice);
+}
+
 /// Rows whose run was accepted this frame have no job to cancel yet; stopping them still keeps
 /// them from being sent.
 #[test]

@@ -404,6 +404,8 @@ impl NodeCraftApp {
     /// A frame on a sheet: the table and the floating controls, without the node graph's input.
     pub(super) fn sheet_frame(&mut self, ui: &mut egui::Ui, viewport: Rect, blocked: bool) {
         let t = self.theme.tokens();
+        // Taken before the table reads the keys, as on a canvas (#1116).
+        self.tool_escape = self.take_sheet_escape(ui.ctx(), blocked);
         if !blocked {
             self.sheet_keys(ui);
         }
