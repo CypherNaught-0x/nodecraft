@@ -8,6 +8,7 @@ const NEEDS: &[(&str, &str)] = &[
     ("filter=acrossfade", "curve1"),
     ("filter=tpad", "stop_mode"),
     ("filter=anullsrc", "channel_layout"),
+    ("filter=apad", "whole_dur"),
     ("encoder=libopus", "Encoder libopus"),
 ];
 /// What layers need on top: stacking pictures, delaying and mixing sound.
@@ -26,9 +27,7 @@ impl VideoService {
         for (caption, _) in spec.shown_captions() {
             self.check_pin(&caption.still.pin)?;
         }
-        // Generous for a slow machine; an hour of output may take a few hours to encode.
-        let budget = 120u64.saturating_add(spec.duration_us().div_ceil(1_000_000).saturating_mul(6));
-        let deadline = deadline_after(Duration::from_secs(budget))?;
+        let budget = render_budget(spec.frame.width, spec.frame.height, spec.frame.fps, spec.duration_us());
         if self.control.render_active.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
             return Err(VideoError::Busy);
         }
@@ -40,11 +39,22 @@ impl VideoService {
             }
         };
         let admission = RenderAdmission { control: Arc::clone(&self.control), writer_ready: AtomicBool::new(false), _lease: lease };
-        self.submit(move |ctx, cancel| {
+        self.submit(budget, move |ctx, cancel, deadline| {
             let _admission = admission;
             ctx.compose(&spec, cancel, deadline)
         })
     }
+}
+
+/// The longest a render may take in all, whatever it is doing. One that gets stuck is stopped long
+/// before this; it only bounds one that keeps crawling. A second of 1280×720 at 30 a second gets
+/// twelve, and more pixels in a second get more in proportion.
+pub(super) fn render_budget(width: u32, height: u32, fps: (u32, u32), duration_us: u64) -> Duration {
+    const REFERENCE: u128 = 1280 * 720 * 30;
+    const LONGEST: u64 = 24 * 3600;
+    let pixels = (u128::from(width) * u128::from(height)).saturating_mul(u128::from(fps.0)) / u128::from(fps.1.max(1));
+    let work = u128::from(duration_us.div_ceil(1_000_000)).saturating_mul(12).saturating_mul(pixels.max(REFERENCE)).div_ceil(REFERENCE);
+    Duration::from_secs(u64::try_from(work).unwrap_or(u64::MAX).saturating_add(120).min(LONGEST))
 }
 
 impl Context {
@@ -112,7 +122,9 @@ impl Context {
         let quota = self.config.limits.output;
         let (pin, path) = self.record(quota.checked_add(64 * 1024 * 1024).ok_or(VideoError::Limit)?)?;
         let args = self.compose_args(spec, option, &script, &pin)?;
-        self.encode(&args, &path, quota, None, cancel, deadline)?;
+        let total = u64::try_from(u128::from(spec.duration_us()) * u128::from(spec.frame.fps.0) / (u128::from(spec.frame.fps.1.max(1)) * 1_000_000))
+            .unwrap_or(u64::MAX);
+        self.encode(&args, &path, quota, None, (process::Unit::Frames, total), cancel, deadline)?;
         drop(script);
         check_deadline(deadline)?;
         let size = fs::metadata(&path).map_err(|_| VideoError::Io)?.len();
@@ -131,6 +143,7 @@ impl Context {
             || metadata.duration_us.abs_diff(spec.duration_us()) > 2 * period + metadata.timebase.0 * 1_000_000 / metadata.timebase.1 + 1
             || metadata.audio.is_none()
         {
+            self.status.explain(Some(unexpected(&metadata, total, (spec.frame.width, spec.frame.height))));
             return Err(VideoError::Process);
         }
         let frames = u32::try_from(frames).map_err(|_| VideoError::Limit)?;
@@ -212,8 +225,9 @@ impl Context {
         }
         args.push(option.into());
         args.push(self.compose_name(script)?);
+        args.extend(process::args(REPORT));
         args.extend(process::args(&["-map", "[vout]", "-map", "[aout]", "-sn", "-dn"]));
-        args.extend(process::args(&encoding(spec.quality)));
+        args.extend(process::args(&encoding(spec.quality, spec.frame.width)));
         args.extend(process::args(&["-fps_mode", "passthrough", "-c:a", "libopus", "-b:a", "128000", "-ar", "48000", "-ac", "2"]));
         args.extend(process::args(TAGS));
         args.extend(process::args(&["-fs", &self.config.limits.output.to_string()]));
@@ -236,15 +250,32 @@ fn script_option(mut probe: impl FnMut(&'static str) -> Result<()>) -> Result<&'
     Err(VideoError::Unsupported)
 }
 
-/// The VP9 encoding every output uses, at `quality`.
-pub(super) fn encoding(quality: timeline::Quality) -> Vec<&'static str> {
+/// The VP9 encoding every output uses, at `quality`, for a picture `width` across.
+pub(super) fn encoding(quality: timeline::Quality, width: u32) -> Vec<&'static str> {
+    encoding_on(quality, width, std::thread::available_parallelism().map_or(2, std::num::NonZero::get))
+}
+
+/// [`encoding`] on a machine with `cores`. Rows are encoded side by side; a picture over 1080p is
+/// also cut into columns, as rows alone don't keep the threads busy there. The threads only change
+/// how long it takes: with rows side by side the picture comes out the same with any number, so a
+/// render doesn't depend on the machine. More than eight don't make it faster.
+fn encoding_on(quality: timeline::Quality, width: u32, cores: usize) -> Vec<&'static str> {
     let (crf, bits) = quality.vp9();
+    let threads = match cores {
+        0..=3 => "2",
+        4..=5 => "4",
+        6..=7 => "6",
+        _ => "8",
+    };
+    let columns = if width >= 2560 { "2" } else { "0" };
     let mut name = "";
     VP9.iter()
         .map(|arg| {
             let value = match name {
                 "-crf" => crf,
                 "-b:v" => bits,
+                "-threads:v" => threads,
+                "-tile-columns" => columns,
                 _ => *arg,
             };
             name = arg;

@@ -7,8 +7,12 @@
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
-use std::time::{Duration, Instant};
+use std::time::Instant;
+// `std`'s clock isn't there in the browser.
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 use nodecraft_engine::collab::{Collab, Plan, View};
 use nodecraft_format::AssetStore;
@@ -31,7 +35,6 @@ enum Ask {
     /// Frames for the next publish: the owner's share links.
     Queue(Vec<Frame>),
     /// A while has passed: assets put off are tried again.
-    #[cfg(not(target_arch = "wasm32"))]
     Retry,
     /// What came of a plan, as the session took it: `document` (at `revision`) is what it now
     /// holds if `applied`.
@@ -176,6 +179,9 @@ struct Inline {
     running: Option<(Thread, Collab)>,
     asks: std::collections::VecDeque<Ask>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// When what waits is tried again; looked at each frame, of which a shared session has
+    /// several a second.
+    retry_at: Option<Instant>,
     /// Said why it ended; a later call is an error, as once the thread has ended.
     ended: bool,
 }
@@ -189,7 +195,7 @@ impl Worker {
         let nudge = Arc::clone(&wake);
         let connection = Connection::open(relay, move || nudge())?;
         wake();
-        let inline = Inline { start: Some((Box::new(make), connection)), running: None, asks: Default::default(), wake, ended: false };
+        let inline = Inline { start: Some((Box::new(make), connection)), running: None, asks: Default::default(), wake, retry_at: None, ended: false };
         Ok(Self { inline: std::cell::RefCell::new(inline) })
     }
 
@@ -209,14 +215,19 @@ impl Worker {
             }
         }
         let take = inline.asks.len().min(BATCH - 1);
-        let asks: Vec<Ask> = std::iter::once(Ask::Wake).chain(inline.asks.drain(..take)).collect();
+        let mut asks: Vec<Ask> = std::iter::once(Ask::Wake).chain(inline.asks.drain(..take)).collect();
         if !inline.asks.is_empty() {
             (inline.wake)();
         }
-        let Some((thread, collab)) = inline.running.as_mut() else { return Err(gone()) };
-        // No timer here: an asset put off is asked for again at the next turn.
-        if asks.iter().any(|ask| matches!(ask, Ask::Turn(_))) {
-            collab.retry_put_off();
+        let Inline { running, retry_at, .. } = &mut *inline;
+        let Some((thread, collab)) = running.as_mut() else { return Err(gone()) };
+        if !(collab.puts_off() || collab.seals_pending()) {
+            *retry_at = None;
+        } else if retry_at.is_none() {
+            *retry_at = Instant::now().checked_add(RETRY);
+        } else if retry_at.is_some_and(|at| at <= Instant::now()) {
+            *retry_at = None;
+            asks.push(Ask::Retry);
         }
         let (report, ended) = work(thread, collab, asks);
         inline.ended = ended;
@@ -265,8 +276,7 @@ fn gone() -> String {
 const BATCH: usize = 64;
 
 /// How long an asset the storage was too busy or full for, or the spool had no room for, waits
-/// before it is tried again (#842).
-#[cfg(not(target_arch = "wasm32"))]
+/// before it is tried again (#842), and how often assets not asked for yet are looked at.
 const RETRY: Duration = Duration::from_secs(2);
 
 /// The thread: waits for something to do, does all of it, and reports.
@@ -373,6 +383,8 @@ impl Thread {
                                 report.dirty = true;
                             }
                         }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        Event::Arriving => collab.arriving(),
                         Event::Dropped { why, retry } => {
                             self.n = None;
                             report.events.push(Event::Dropped { why, retry });
@@ -384,7 +396,6 @@ impl Thread {
                 collab.queue(frames);
                 report.dirty = true;
             }
-            #[cfg(not(target_arch = "wasm32"))]
             Ask::Retry => {
                 // The next turn seals what waits, and asks again for what was put off and fits.
                 let asks = collab.retry_put_off();

@@ -5,8 +5,8 @@
 use std::{
     path::PathBuf,
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
     time::Duration,
@@ -209,6 +209,9 @@ pub struct AudioMetadata {
     pub(crate) codec: &'static str,
     pub(crate) format_start: i128,
     pub(crate) stream_start: i128,
+    /// How long after the file's picture the sound starts, in microseconds: 0 unless it was
+    /// staged as a video's sound track, whose time 0 is the picture's first frame.
+    pub(crate) lead: i64,
     /// Samples per second, 8000..=384000.
     pub sample_rate: u32,
     /// 1..=8.
@@ -314,10 +317,45 @@ impl RenderSpec {
     }
 }
 
+/// How far a job has got, and what its tool said when it failed. Shared by the job's handle,
+/// the worker and the threads reading the tool.
+#[derive(Default)]
+pub(crate) struct JobStatus {
+    started: AtomicBool,
+    /// Millionths of the work done.
+    done: AtomicU64,
+    /// Counts signs of life, so a tool that has stopped getting anywhere is noticed.
+    beats: AtomicU64,
+    detail: Mutex<Option<String>>,
+}
+impl JobStatus {
+    fn start(&self) {
+        self.started.store(true, Ordering::Release);
+    }
+    /// The work is alive, though not further along.
+    fn touch(&self) {
+        self.beats.fetch_add(1, Ordering::AcqRel);
+    }
+    /// `done` of `total` is finished. The work is alive only when that is news.
+    fn advance(&self, done: u64, total: u64) {
+        let share = u64::try_from(u128::from(done).saturating_mul(1_000_000) / u128::from(total.max(1))).unwrap_or(u64::MAX).min(1_000_000);
+        self.done.fetch_max(share, Ordering::AcqRel);
+        self.touch();
+    }
+    fn beats(&self) -> u64 {
+        self.beats.load(Ordering::Acquire)
+    }
+    /// Why it failed, in a few words with no paths in them.
+    fn explain(&self, detail: Option<String>) {
+        *self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = detail;
+    }
+}
+
 /// Pollable one-shot; Drop requests cancellation, never joins or touches the filesystem.
 pub struct VideoJob<T> {
     rx: Receiver<Result<T>>,
     pub(crate) cancel: Arc<AtomicBool>,
+    status: Arc<JobStatus>,
     consumed: bool,
     _slot: Arc<Lease>,
 }
@@ -340,6 +378,16 @@ impl<T> VideoJob<T> {
     }
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Release)
+    }
+    /// How much of the work is done, from 0 to 1; `None` while it waits for other video work.
+    /// Only renders and sound extraction report steps in between.
+    pub fn progress(&self) -> Option<f32> {
+        self.status.started.load(Ordering::Acquire).then(|| self.status.done.load(Ordering::Acquire) as f32 / 1_000_000.0)
+    }
+    /// What the video tool said when this job failed: a line or two, without paths. `None` when
+    /// it said nothing, or something else went wrong.
+    pub fn detail(&self) -> Option<String> {
+        self.status.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 }
 impl<T> Drop for VideoJob<T> {

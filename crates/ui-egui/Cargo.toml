@@ -63,6 +63,9 @@ tungstenite = { workspace = true }
 # How much room the temporary folder has for assets coming in to a live-sharing session (#842): std
 # has no safe call for it, so this small crate wraps statvfs/GetDiskFreeSpaceEx. Pinned exactly.
 fs4 = { version = "=1.1.0", default-features = false, features = ["sync"] }
+# When a project file and a recovery copy were last written, in local time: std has no calendar
+# and no time zone. MIT; Windows has no zone table of its own, so only there one is built in.
+jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Browser drops (#319): a dropped file's size before reading it, and the read on the browser's queue.
 # Provider keys in the origin's `localStorage` (#118). Project files (#118): the file pickers,

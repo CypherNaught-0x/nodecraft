@@ -16,7 +16,11 @@
 //! then runs without project storage, and the next launch keeps the journal aside again.
 //!
 //! [`Session::attach_storage`]: nodecraft_engine::Session::attach_storage
-use super::{NodeCraftApp, recovery::RecoveryOffer, storage};
+use super::{
+    NodeCraftApp,
+    recovery::{RecoveryOffer, origin},
+    storage,
+};
 use nodecraft_format::{
     NativeStorage, ProjectStorage,
     asset_source::{StreamMetrics, TransferCancel},
@@ -108,13 +112,13 @@ pub(super) struct Kept {
 }
 
 /// Whether there is nothing to keep aside or offer: no journal (or an empty one) and no kept
-/// copies. Metadata only, so it is cheap enough for the UI thread at startup.
+/// copies but those already found unreadable. Metadata and small records only, so it is cheap enough for the UI thread at startup.
 pub(super) fn nothing_to_keep(recovery: &Path) -> bool {
     let empty = match std::fs::metadata(recovery) {
         Ok(metadata) => metadata.len() == 0,
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
     };
-    empty && storage::kept_journals(recovery).is_empty()
+    empty && origin::offerable(recovery).is_empty()
 }
 
 /// The live journal's work: `None` when it holds none (confirmed absent or empty, or a replay
@@ -175,14 +179,10 @@ pub(super) fn keep(recovery: &Path, storage: &NativeStorage, cancel: &TransferCa
         });
     };
     let kept = keep_copy(recovery, cancel, progress, &probe)?;
-    // The project file it belongs to goes with it; without it, the work is recovered untitled,
-    // which loses nothing.
-    if let Some(location) = storage::recorded_location(recovery)
-        && let Err(error) = storage::record_location(&kept, Some(&location))
-    {
-        log::warn!("the kept journal's project file wasn't recorded: {error}");
-    }
-    let offer = RecoveryOffer::from_replay(kept.clone(), replayed);
+    // The project file it belongs to goes with it, and what is known of that file; without them,
+    // the work is recovered untitled, which loses nothing.
+    origin::carry(recovery, &kept);
+    let offer = RecoveryOffer::from_replay(kept.clone(), replayed, false, cancel);
     Ok(Kept { kept: Some(kept), offer: Some(offer), skipped: false, skipped_why: None })
 }
 
@@ -243,6 +243,11 @@ pub(super) fn copy_aside(from: &Path, to: &Path, cancel: &TransferCancel, copied
             target.write_all(buffer.get(..n).ok_or_else(|| unkeepable("read past the buffer"))?).map_err(unkeepable)?;
             done = done.saturating_add(n as u64);
             copied(done);
+        }
+        // The copy keeps the time of the last edit it holds, which the question shows and later
+        // launches compare with the project's file. Without it, the time of the copy.
+        if let Ok(edited) = source.metadata().and_then(|metadata| metadata.modified()) {
+            let _ = target.set_modified(edited);
         }
         // On disk before the original can be checkpointed over. Windows flushes only files
         // opened for writing, as this one is.
@@ -402,7 +407,7 @@ impl NodeCraftApp {
         } else {
             (
                 "Keeping unsaved work safe…",
-                "NodeCraft didn't close cleanly last time. Before this window can save projects, it keeps a copy of that session's unsaved work.",
+                "NodeCraft ended with unsaved work last time. Before this window can save projects, it keeps a copy of that session's unsaved work.",
                 "Stop now. The unsaved work stays where it is and is offered the next time NodeCraft starts; until then this window can't save projects.",
             )
         };

@@ -183,6 +183,8 @@ mod native {
         used: u64,
         /// A job's preview (#875): dropped as soon as nothing shows it.
         preview: bool,
+        /// A video's sound track: imported so it starts with the video's picture.
+        soundtrack: bool,
     }
 
     enum Wave {
@@ -375,7 +377,9 @@ mod native {
                         if importing {
                             continue;
                         }
-                        match service.import_audio(Arc::clone(bytes)) {
+                        // A video's sound is timed from its picture, which it plays along with.
+                        let imported = if entry.soundtrack { service.import_soundtrack(Arc::clone(bytes)) } else { service.import_audio(Arc::clone(bytes)) };
+                        match imported {
                             Ok(job) => {
                                 importing = true;
                                 Some(Source::Importing { job, bytes: Arc::clone(bytes), retry: *retry })
@@ -494,7 +498,7 @@ mod native {
                 return view;
             }
             let hash = asset.hash;
-            let sound = self.source(ctx, hash, read);
+            let sound = self.source(ctx, hash, false, read);
             // The preview plays on while the result is read and imported.
             if matches!(sound, Err(AudioView::Pending))
                 && let Some(view) = self.hold(ctx, id, hash, finished)
@@ -646,6 +650,7 @@ mod native {
             &mut self,
             ctx: &egui::Context,
             hash: Blake3,
+            soundtrack: bool,
             read: impl FnOnce() -> Result<PreviewAssetRead, PreviewReadError>,
         ) -> Result<AudioAsset, AudioView> {
             let clock = self.clock;
@@ -665,7 +670,7 @@ mod native {
                 // Room for it among the imported sounds.
                 let staged = |sources: &HashMap<Blake3, SourceEntry>| sources.values().map(|s| s.bytes).fold(0u64, u64::saturating_add);
                 while staged(&self.sources).saturating_add(bytes) > MAX_STAGED_BYTES && self.evict_source() {}
-                self.sources.insert(hash, SourceEntry { state, bytes, used: clock, preview: false });
+                self.sources.insert(hash, SourceEntry { state, bytes, used: clock, preview: false, soundtrack });
             }
             self.imported(hash)
         }
@@ -677,7 +682,7 @@ mod native {
                 let staged = |sources: &HashMap<Blake3, SourceEntry>| sources.values().map(|s| s.bytes).fold(0u64, u64::saturating_add);
                 while staged(&self.sources).saturating_add(bytes) > MAX_STAGED_BYTES && self.evict_source() {}
                 let state = Source::Read { bytes: Arc::clone(&preview.bytes), retry: None };
-                self.sources.insert(preview.hash, SourceEntry { state, bytes, used: self.clock, preview: true });
+                self.sources.insert(preview.hash, SourceEntry { state, bytes, used: self.clock, preview: true, soundtrack: false });
             }
             self.imported(preview.hash)
         }
@@ -868,7 +873,7 @@ mod native {
             if let Err(view) = self.open(ctx) {
                 return view;
             }
-            let sound = match self.source(ctx, asset.hash, read) {
+            let sound = match self.source(ctx, asset.hash, true, read) {
                 Ok(sound) => sound,
                 Err(view) => return view,
             };

@@ -619,7 +619,7 @@ while several cards are selected.
 
 **File** opens the File menu below it (below More once File has moved there): Open…, Open
 recent ▸ (the recent projects, each with Remove, then Clear recent projects), Save, Save as…,
-then Save workflow results… and Import folder…. Shortcuts show on the right as this platform
+then Save workflow results… and Import folder…, then Project storage…. Shortcuts show on the right as this platform
 spells them, and in each entry's accessible name ("Open… (Ctrl+O)"). The entries run the same
 flows as the shortcuts and the palette (`file.open`, `file.save`, `file.save_as`, the results save,
 the folder import, opening a recent project). An entry that can't run now stays listed, disabled,
@@ -627,8 +627,17 @@ and says why on hover; without project storage the reason also heads the menu, w
 other window when another window owns storage. The menu is `file_menu_width` wide, it and its
 Open recent list scroll in a short window, and it closes on Escape, when an entry is chosen, or on
 a click outside, which never reaches the canvas (a click on another top-bar entry or a panel's
-control still acts, as before). The browser's File menu offers Open…, Save and Save as…, with
+control still acts, as before). The browser's File menu offers Open…, Save, Save as… and Project storage…, with
 the same rules: while it is open the canvas gets no keys or clicks.
+
+**Project storage** (from the File menu or the palette) shows how much of its limits the project and
+its recovery copy use, each as a line over a bar. From 80% a line and its bar turn `stale`, File
+shows "83% full" beside its label and in its accessible name ("File (storage 83% full)"), and the window
+title says the same. **Remove unused media…** lets go of what only undo keeps; it asks in the panel
+itself, saying what is removed and that undo can't reach past it, and only a click answers. While a
+run is in progress the button is disabled, since the run may still need that media. A run the project
+has no room for says so in its confirmation, which offers **Project storage…** in place of a start
+button; **Change budgets…** shows only when a budget refuses the run.
 
 **Tag filter** opens the tag panel below the row, and closes it again. While a filter is active the
 entry shows the match count beside its label and in its accessible name ("Tag filter (3
@@ -840,7 +849,7 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 
 | Surface | Kind | Moves | Resizes | Dismiss |
 |---|---|---|---|---|
-| Sheets, Techniques, Elements, Queue, Share live, Budgets, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation | floating panel | header | right/bottom edges, corner | close button or its row control |
+| Sheets, Techniques, Elements, Queue, Share live, Budgets, Project storage, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation | floating panel | header | right/bottom edges, corner | close button or its row control |
 | Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
 | Shared parameters (bulk) | fixed: pinned top-right while several nodes are selected; panels opening over it step below its header | no | no | change the selection |
 | Application row, Tag filter, Format selection, Search, Discussions, minimap | pinned chrome | no | no | its own control |
@@ -848,7 +857,9 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 | More menu, File menu, quick-add, Turn into, mentions, context menus | menu | no | no | Esc or click outside |
 | Model preview changed, Review model change, Rename field | question (`floating::question`), above panels | no (centred) | no | its buttons, Enter (primary), Escape or the backdrop (cancel) |
 | Unsaved changes (browser) | question (`floating::question`), above panels | no (centred) | no | its buttons; Escape or the backdrop cancels; Enter does nothing |
-| Recovery, run quote, export and the other modals | modal, above panels | no (centred) | no | their buttons only (Escape where noted); Enter is never wired to a paid run |
+| Changed on disk | question (`floating::question`), above panels | no (centred) | no | its buttons (Save a copy…, Save anyway, Reload, Cancel); Enter saves a copy, Escape cancels |
+| Recovery (desktop and browser) | question (`floating::question`), above panels | no (centred) | no | its buttons; Enter recovers (or keeps a copy that can't be read); Escape does nothing |
+| Run quote, export and the other modals | modal, above panels | no (centred) | no | their buttons only (Escape where noted); Enter is never wired to a paid run |
 | Notice, update banner, pending drop, folder import, library import, background export | notice | no | no | its own button |
 
 The generation and Save result toolbars draw in the panel order while their card is selected;
@@ -907,7 +918,7 @@ past the bottom of the window for a tall or square image; it now shows the image
 its shape, so the panel fits (`floating::body_room`).
 
 **Not yet reviewed or covered:** Provider servers (browser only), every modal (app mode, deck editor and presenter, tag
-definition, export, results save, file progress, unsaved-changes confirmation), the recovery dialog,
+definition, export, results save, file progress, unsaved-changes confirmation),
 the update banner, card and field context menus, the inspector and bulk panels, notices, and the
 Tag filter (#958). The issue's per-surface checklist (focus order, Enter, empty and disabled
 states, tokens), before-and-after screenshots, and Escape closing a floating panel are open too.

@@ -421,8 +421,12 @@ fn accept(quote: &Value, consent: Consent) -> Result<Value, Error> {
     let refused = |message: String| Error::new(ErrorKind::Budget, message);
     let token = quote["token"].as_str().ok_or_else(|| Error::new(ErrorKind::Internal, "the quote has no token"))?;
     if quote["allowed"].as_bool() != Some(true) {
-        let reasons: Vec<&str> = ["blocked", "blocks"].iter().flat_map(|key| quote[*key].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
-        return Err(refused(format!("the run isn't allowed: {}", reasons.join("; "))));
+        let mut reasons: Vec<&str> =
+            ["blocked", "blocks"].iter().flat_map(|key| quote[*key].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
+        // Only a full project is in the way: no budget can help.
+        let kind = if reasons.is_empty() && quote["no_room"].is_string() { ErrorKind::Conflict } else { ErrorKind::Budget };
+        reasons.extend(quote["no_room"].as_str());
+        return Err(Error::new(kind, format!("the run isn't allowed: {}", reasons.join("; "))));
     }
     let steps = quote["steps"].as_array().map_or(&[][..], Vec::as_slice);
     if quote["steps_total"].as_u64().is_some_and(|total| u64::try_from(steps.len()).is_ok_and(|n| n != total)) {

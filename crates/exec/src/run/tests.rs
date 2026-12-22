@@ -1094,6 +1094,47 @@ impl ActionExecutor for Threads {
     }
 }
 
+/// Says how it is doing, then fails.
+struct Talker;
+impl ActionExecutor for Talker {
+    fn execute(&self, _: &str, _: &nodecraft_types::ParamValues, _: &[Value]) -> Result<Value, String> {
+        Err("it needs someone watching".into())
+    }
+    fn execute_watched(&self, action: &str, _: &nodecraft_types::ParamValues, _: &[Value], watch: Watch<'_>) -> Result<Value, String> {
+        assert!(!(watch.cancelled)());
+        (watch.report)(Report::Progress { fraction: Some(0.5), message: "Half way".into() });
+        (watch.report)(Report::Detail(format!("{action} said why")));
+        Err("it failed".into())
+    }
+    fn long_running(&self, action: &str) -> bool {
+        action == "slow"
+    }
+}
+
+#[test]
+fn what_an_action_says_while_it_works_reaches_the_host_with_its_job() {
+    use crate::driver::JobRunner;
+    let heard: Arc<Mutex<Vec<(JobId, Report)>>> = Arc::default();
+    let sink = Arc::clone(&heard);
+    let listening = SourceRunner::default().with_actions(Arc::new(Talker)).with_reports(Arc::new(move |job, report| sink.lock().unwrap().push((job, report))));
+    // Without anyone listening it runs just the same.
+    for runner in [listening, SourceRunner::default().with_actions(Arc::new(Talker))] {
+        for (job, action) in [(JobId(1), "slow"), (JobId(2), "quick")] {
+            let node = NodeId::from_bytes([1; 16]);
+            runner.register(job, JobSpec::Action { node, action: action.into(), params: Default::default(), inputs: vec![], output: "out".into() });
+            let start = scheduler::Start { job, lane: scheduler::Lane("local".into()), attempt: 1, idempotency_key: String::new() };
+            let outcome = futures::executor::block_on(runner.run(start, crate::driver::CancelToken::default()));
+            assert_eq!(outcome, Outcome::Failed { error: "it failed".into(), transient: false });
+        }
+    }
+    let half = Report::Progress { fraction: Some(0.5), message: "Half way".into() };
+    let expected: Vec<_> = [(JobId(1), "slow"), (JobId(2), "quick")]
+        .into_iter()
+        .flat_map(|(job, action)| [(job, half.clone()), (job, Report::Detail(format!("{action} said why")))])
+        .collect();
+    assert_eq!(*heard.lock().unwrap(), expected);
+}
+
 #[test]
 fn a_long_action_runs_on_a_thread_of_its_own_and_its_panic_fails_only_its_job() {
     use crate::driver::JobRunner;

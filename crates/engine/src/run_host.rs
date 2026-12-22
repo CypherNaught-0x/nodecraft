@@ -50,7 +50,7 @@ use crate::run_cmds::{AuthorizedRun, BudgetState, PreparedRun, UsageSnapshot};
 use crate::run_jobs::{JobKey, JobState, JobView, MAX_RECENT, Reports, RunJobs};
 use crate::run_journal::{JOURNAL_VERSION, Journal, JournalStore, MAX_PARKED_LAUNCHES, Submitted};
 use nodecraft_exec::cost::{Budgets, Charge, Spent, UsageLog};
-use nodecraft_exec::driver::{CancelToken, Handle, JobRunner, Runtime, TaskFuture, driver};
+use nodecraft_exec::driver::{CancelToken, Handle, JobRunner, Runtime, TaskFuture, aside, driver};
 use nodecraft_exec::run::{Progress, RunOptions, SourceRunner, StepResult, take_outputs};
 use nodecraft_exec::scheduler::{CancelScope, Event, JobId, Outcome, RetryPolicy, Scheduler, Start};
 use nodecraft_nodes::{GenerateOutput, JobSpec};
@@ -103,6 +103,10 @@ pub const MAX_RUNS: usize = 8;
 struct Inbox {
     waiting: VecDeque<PreparedRun>,
     running: usize,
+    /// The media files the runs in progress may still bring into the project.
+    media: u64,
+    /// A run is going or a restored job is followed.
+    going: bool,
 }
 
 /// Applies a person's decision to the usage log: tried on a copy and saved in the journal
@@ -189,15 +193,44 @@ struct Mailbox {
     ended: bool,
 }
 
+impl assets::Deliveries for Mailbox {
+    fn deliveries(&mut self) -> &mut BTreeMap<JobId, assets::Delivery> {
+        &mut self.deliveries
+    }
+}
+
 /// Runs a job on the provider runner or the source runner, whichever it was registered with.
 struct Either {
     provider: Arc<ProviderRunner>,
+    mailbox: Arc<Mutex<Mailbox>>,
+    preparation: assets::Worker,
     sources: SourceRunner,
     local: Mutex<BTreeSet<JobId>>,
+    actions: Arc<LocalActions>,
+    assets: Arc<nodecraft_format::AssetStore>,
+    seals: Arc<assets::LocalSeals>,
 }
 impl JobRunner for Either {
     fn run(&self, start: Start, cancel: CancelToken) -> TaskFuture<Outcome> {
-        if lock(&self.local).contains(&start.job) { self.sources.run(start, cancel) } else { self.provider.run(start, cancel) }
+        if !lock(&self.local).contains(&start.job) {
+            let (job, mailbox, preparation) = (start.job, Arc::clone(&self.mailbox), self.preparation.clone());
+            let run = self.provider.run(start, cancel);
+            return Box::pin(async move {
+                let outcome = run.await;
+                assets::prepare_delivery(mailbox, job, preparation).await;
+                outcome
+            });
+        }
+        let job = self.sources.run(start, cancel);
+        let (actions, assets, seals) = (Arc::clone(&self.actions), Arc::clone(&self.assets), Arc::clone(&self.seals));
+        Box::pin(async move {
+            let outcome = job.await;
+            // Before the pump learns of it, so that adopting the media is all that is left to do.
+            if matches!(outcome, Outcome::Done) && seals.has_work(&actions, &assets) {
+                aside(move || seals.seal(&actions, &assets)).await;
+            }
+            outcome
+        })
     }
 }
 
@@ -242,6 +275,8 @@ struct Active {
     finished: Vec<(JobId, Submitted)>,
     /// Jobs sent as one an earlier run left unfinished, with what that left.
     recalled: BTreeMap<JobId, unfinished::Unfinished>,
+    /// The media files its unfinished jobs bring into the project at least.
+    media: u64,
 }
 
 /// A model job's paid result waiting for its step.
@@ -768,6 +803,16 @@ impl RunHost {
         })?;
         let inbox = Arc::clone(&self.inbox);
         services.register_run_host_idle(move || lock(&inbox).waiting.is_empty())?;
+        let inbox = Arc::clone(&self.inbox);
+        services.register_run_host_media(move || {
+            let inbox = lock(&inbox);
+            inbox.waiting.iter().fold(inbox.media, |files, run| files.saturating_add(run.media()))
+        })?;
+        let inbox = Arc::clone(&self.inbox);
+        services.register_run_host_busy(move || {
+            let inbox = lock(&inbox);
+            inbox.going || !inbox.waiting.is_empty()
+        })?;
         held::register(&self.results, services)?;
         crate::run_job_cmds::register(&self.job_board, services)
     }
@@ -1087,7 +1132,11 @@ impl RunHost {
         if timed && let Some(store) = &lock(&self.journal).store {
             store.save_times(&self.times);
         }
-        lock(&self.inbox).running = self.runs.len();
+        {
+            let mut inbox = lock(&self.inbox);
+            inbox.running = self.runs.len();
+            inbox.media = self.runs.iter().fold(0u64, |files, run| files.saturating_add(run.media));
+        }
         let (resumed, handled) =
             if deferred { (Vec::new(), self.resumes.note_submitted()) } else { self.resumes.absorb(session, &self.budget, &self.results, &mut notices) };
         journal_changed |= handled;
@@ -1125,9 +1174,11 @@ impl RunHost {
         notices
     }
 
-    /// Shares what may still settle a charge with the decision services (#298).
+    /// Shares what may still settle a charge with the decision services (#298), and whether
+    /// anything is going with the session.
     fn publish_following(&self) {
         let busy = !self.runs.is_empty() || !self.resumes.live.is_empty();
+        lock(&self.inbox).going = busy;
         let keys = self
             .parked
             .iter()
@@ -1143,6 +1194,7 @@ impl RunHost {
         let mut id = [0u8; 16];
         getrandom::fill(&mut id).map_err(|_| Error::new(ErrorKind::Internal, "run identity entropy is unavailable"))?;
         let options = RunOptions { id, first_job: 1, limits: self.run_limits, retry: self.retry };
+        let media = prepared.media();
         let (run, progress) = session.authorize_prepared_run(prepared, options)?;
         let canvas = run.canvas_id();
         // A provider's or server's own cap on jobs at once is counted over every run.
@@ -1162,15 +1214,8 @@ impl RunHost {
             Arc::clone(&self.runtime),
             self.limits,
             Arc::new(move |job, delivery| {
-                let (delivery, work) = assets::Delivery::new(delivery);
+                let delivery = assets::Delivery::new(delivery, job, &prepare);
                 lock(&sink).deliveries.insert(job, delivery);
-                if let Some(completed) = work {
-                    let result = prepare.prepare(job, &completed);
-                    if let Some(delivery) = lock(&sink).deliveries.get_mut(&job) {
-                        delivery.prepared = Some(result);
-                        delivery.preparing = false;
-                    }
-                }
             }),
             Arc::new(move |job, sent: Sent<'_>, update: RunUpdate| {
                 // Hashed here, on the job's thread, not under the lock nor on the UI thread.
@@ -1194,8 +1239,20 @@ impl RunHost {
         let actions = Arc::new(LocalActions::new(session.assets().clone()).with_video_tools(self.video_tools.clone()));
         let plugins = (!session.plugins().is_empty()).then(|| Arc::clone(session.plugins()));
         let routed = crate::plugin_runtime::Routed { local: actions.clone(), plugins: plugins.clone() };
-        let sources = SourceRunner::default().with_actions(Arc::new(routed));
-        let runner = Arc::new(Either { provider: Arc::new(provider), sources, local: Mutex::default() });
+        let said = Arc::clone(&mailbox);
+        let sources =
+            SourceRunner::default().with_actions(Arc::new(routed)).with_reports(Arc::new(move |job, report| lock(&said).reports.note_local(job, report)));
+        let asset_source = Arc::new(session.assets().clone());
+        let runner = Arc::new(Either {
+            provider: Arc::new(provider),
+            mailbox: Arc::clone(&mailbox),
+            preparation: preparation.worker(),
+            sources,
+            local: Mutex::default(),
+            actions: Arc::clone(&actions),
+            assets: Arc::clone(&asset_source),
+            seals: Arc::default(),
+        });
         let (driver, handle) = driver(Scheduler::sharing(lane_limits, &self.lanes));
         let mut active = Active {
             seq,
@@ -1205,7 +1262,7 @@ impl RunHost {
             actions,
             plugins,
             mailbox,
-            asset_source: Arc::new(session.assets().clone()),
+            asset_source,
             preparation,
             handle: Some(handle),
             provider_jobs: BTreeSet::new(),
@@ -1221,6 +1278,7 @@ impl RunHost {
             id: id.iter().map(|byte| format!("{byte:02x}")).collect(),
             finished: Vec::new(),
             recalled: BTreeMap::new(),
+            media,
         };
         // Queue before the driver runs, so a job that can't be prepared is never sent.
         let mut started = Vec::new();
@@ -1474,6 +1532,7 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
         unrefused_attempt: false,
         preview: None,
         made: None,
+        detail: None,
         timing: Default::default(),
     };
     match work {
@@ -1730,6 +1789,7 @@ fn unaccounted(active: &Active, job: JobId, budget: &JobBudget) -> Option<Result
 /// it may have been billed, released when it provably wasn't); returns whether it was one.
 fn finish(active: &mut Active, job: JobId) -> bool {
     active.preparation.forget(job);
+    active.media = active.media.saturating_sub(active.run.work(job).map_or(0, crate::run_cmds::media_of_job));
     active.live.remove(&job);
     lock(&active.templates).remove(&job);
     active.journal_changed |= lock(&active.shared).staging.remove(&(active.seq, job)).is_some();
@@ -1768,8 +1828,9 @@ fn local_outputs(
 fn import_local(session: &mut Session, active: &Active, job: JobId) -> Result<(), String> {
     // Staged images stay staged: a later action in the run may read them (chains).
     let staged = active.actions.staged();
+    let seals = &active.runner.seals;
     for (hash, bytes) in staged.iter() {
-        if session.assets().contains(hash) {
+        if session.assets().contains(hash) || seals.adopt(session, hash) {
             continue;
         }
         let imported = session.import_asset(bytes).map_err(|e| e.message)?;
@@ -1779,7 +1840,7 @@ fn import_local(session: &mut Session, active: &Active, job: JobId) -> Result<()
     }
     // Rendered videos may be over the resident limit: they stream in.
     for (hash, bytes) in active.actions.staged_videos() {
-        if session.assets().contains(&hash) {
+        if session.assets().contains(&hash) || seals.adopt(session, &hash) {
             continue;
         }
         let length = bytes.len() as u64;

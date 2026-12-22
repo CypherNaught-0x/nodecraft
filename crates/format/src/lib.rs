@@ -11,6 +11,7 @@ pub mod asset_source;
 mod asset_store;
 mod assets;
 pub mod backup;
+mod baseline;
 mod checkpoint_plan;
 mod compatibility;
 pub mod disk_quota;
@@ -32,7 +33,11 @@ pub mod native_workspace;
 mod reader_import;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_assets::NativeAssetWorkspace;
+#[cfg(not(target_arch = "wasm32"))]
+mod leftovers;
 mod legacy;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod project_locks;
 /// Disk-space inventory and advisory preflight for saves and opens (#367).
 pub mod space;
 pub mod storage;
@@ -49,6 +54,7 @@ pub use asset_context::AssetContext;
 pub use asset_store::{AssetDescriptor, OutputSpace, VerifiedAsset, VerifiedReader};
 pub use asset_store::{PreviewAssetRead, PreviewReadError, SealedAsset};
 pub use assets::{AssetStore, MAX_ASSET_BYTES, MAX_ASSETS, MAX_TOTAL_ASSET_BYTES, assets_in_changes, image_header_meta};
+pub use baseline::{FileBaseline, FileChange, is_changed_on_disk};
 pub use checkpoint_plan::CheckpointPlan;
 pub use frame_plan::{FramePlan, MAX_STREAM_JOURNAL_BYTES, MAX_STREAM_TAIL_BYTES, RecordedAssets};
 pub use storage::{LoadedProject, MemoryStorage, PreparedSnapshot, ProjectAccess, ProjectStorage, StorageLocation};

@@ -36,6 +36,8 @@ struct Workspace {
     atomic_fault: Mutex<Option<u64>>,
     #[cfg(test)]
     atomic_written: AtomicU64,
+    #[cfg(test)]
+    free: Mutex<Option<u64>>,
 }
 impl Drop for Workspace {
     fn drop(&mut self) {
@@ -71,6 +73,8 @@ impl NativeAssetWorkspace {
             atomic_fault: Mutex::new(None),
             #[cfg(test)]
             atomic_written: AtomicU64::new(0),
+            #[cfg(test)]
+            free: Mutex::new(None),
         })))
     }
     /// Startup maintenance is bounded; this report never implies all parent entries were scanned.
@@ -79,6 +83,19 @@ impl NativeAssetWorkspace {
     }
     pub fn quota(&self) -> &DiskQuota {
         &self.0.quota
+    }
+    /// The bytes free on this workspace's volume, where the recovery journal is too; `None` when
+    /// the system doesn't say.
+    pub(crate) fn free_space(&self) -> Option<u64> {
+        #[cfg(test)]
+        if let Some(free) = *self.0.free.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) {
+            return Some(free);
+        }
+        fs4::available_space(&self.0.root).ok()
+    }
+    #[cfg(test)]
+    pub(crate) fn set_free_space(&self, free: Option<u64>) {
+        *self.0.free.lock().unwrap() = free;
     }
     /// A managed sibling is visible to the same bounded startup orphan maintenance. It
     /// shares quota accounting but never holds the live transfer gate during export I/O.
@@ -152,7 +169,8 @@ impl NativeAssetWorkspace {
         Ok(())
     }
     /// Serialize output under this workspace's one staging allowance. The readable
-    /// owner and all cleanup bookkeeping exist before craft-atomic can rename.
+    /// owner and all cleanup bookkeeping exist before craft-atomic can rename. `confirm` has the
+    /// last word before each attempt to replace the file at `path`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn publish_file(
         &self,
@@ -161,6 +179,7 @@ impl NativeAssetWorkspace {
         length: u64,
         private: bool,
         ready: &Arc<crate::native_atomic::AtomicFile>,
+        confirm: &mut crate::native_atomic::Confirm<'_>,
         write: impl FnOnce(&mut dyn std::io::Write) -> Result<(), Error>,
     ) -> Result<(), crate::native_atomic::AtomicFailure> {
         operation.check(&self.0.quota).and_then(|()| self.cleanup()).map_err(|error| crate::native_atomic::AtomicFailure { error, cleanup_complete: true })?;
@@ -174,12 +193,12 @@ impl NativeAssetWorkspace {
                 .map_err(|_| crate::native_atomic::AtomicFailure { error: error("test atomic fault lock is unavailable"), cleanup_complete: true })?
                 .take();
             if let Some(limit) = fault {
-                return crate::native_atomic::publish(&self.0.quota, &self.0.cleanup, operation, path, length, private, ready, |writer| {
+                return crate::native_atomic::publish(&self.0.quota, &self.0.cleanup, operation, path, length, private, ready, confirm, |writer| {
                     write(&mut AtomicWriteFault { writer, limit, written: &self.0.atomic_written })
                 });
             }
         }
-        crate::native_atomic::publish(&self.0.quota, &self.0.cleanup, operation, path, length, private, ready, write)
+        crate::native_atomic::publish(&self.0.quota, &self.0.cleanup, operation, path, length, private, ready, confirm, write)
     }
     /// Freeze a source into owned bytes before granting an immutable lease. Hashes describe
     /// the exact staged content; optional expected digest/CRC are checked before publication.
@@ -197,6 +216,13 @@ impl NativeAssetWorkspace {
             _ => return Err(error("private immutable bytes require an asset or checkpoint pool")),
         };
         self.seal_bounded(source, CopySpec { pool, cap, expected, mismatch: CopyMismatch::CallerExpectation }, cancel, metrics)
+    }
+    /// [`Self::seal_copy`] of one asset beside whatever holds the staging gate, so that a result
+    /// arriving in the background never makes a save or an import busy. The caller runs one at a
+    /// time; bytes and files are charged as ever.
+    pub(crate) fn seal_copy_aside(&self, source: &AssetRange, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<SealedBytes, Error> {
+        let spec = CopySpec { pool: DiskPool::Verified, cap: MAX_LARGE_ASSET_BYTES, expected: None, mismatch: CopyMismatch::CallerExpectation };
+        self.seal_admitted(source, spec, cancel, metrics)
     }
     // Recovery supplies stored descriptors under its operation token. A completed proof
     // mismatch is corrupt input; interrupted transfers and association errors are not.
@@ -229,6 +255,13 @@ impl NativeAssetWorkspace {
         cancel: &TransferCancel,
         metrics: &StreamMetrics,
     ) -> Result<SealedBytes, Error> {
+        operation.check(&self.0.quota)?;
+        self.seal_pack_aside(ranges, cancel, metrics)
+    }
+    /// [`Self::seal_pack`] beside whatever holds the staging gate, so that background packing never
+    /// makes an import or a save busy. The caller runs one at a time; bytes and files are charged
+    /// as ever.
+    pub(crate) fn seal_pack_aside(&self, ranges: &[AssetRange], cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<SealedBytes, Error> {
         if ranges.is_empty() || ranges.len() > crate::MAX_ASSETS {
             return Err(error("invalid asset pack count"));
         }
@@ -243,8 +276,7 @@ impl NativeAssetWorkspace {
                 .ok_or_else(|| error("asset pack exceeds logical size limit"))?;
         }
         let source = AssetRange::new(Arc::new(ConcatSource { parts, length, inner_metrics: StreamMetrics::default() }), 0, length)?;
-        self.seal_bounded_in(
-            operation,
+        self.seal_admitted(
             &source,
             CopySpec { pool: DiskPool::Verified, cap: MAX_LARGE_TOTAL_ASSET_BYTES, expected: None, mismatch: CopyMismatch::CallerExpectation },
             cancel,
@@ -298,6 +330,9 @@ impl NativeAssetWorkspace {
         metrics: &StreamMetrics,
     ) -> Result<SealedBytes, Error> {
         operation.check(&self.0.quota)?;
+        self.seal_admitted(source, spec, cancel, metrics)
+    }
+    fn seal_admitted(&self, source: &AssetRange, spec: CopySpec, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<SealedBytes, Error> {
         let CopySpec { pool, cap, expected, mismatch } = spec;
         self.cleanup()?;
         cancel.check()?;
@@ -328,6 +363,7 @@ impl NativeAssetWorkspace {
         if expected.is_some_and(|e| e != digest) {
             return Err(mismatch.error("asset content does not match its expected hash or checksum"));
         }
+        cancel.check()?;
         pending.file.as_ref().ok_or_else(|| error("private asset stage is unavailable"))?.sync_all().map_err(|_| error("cannot sync private asset stage"))?;
         cancel.check()?;
         pending.ownership.as_mut().ok_or_else(|| error("private asset cleanup ownership is unavailable"))?.replace_reservation(destination);

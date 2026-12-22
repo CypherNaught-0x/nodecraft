@@ -1139,6 +1139,115 @@ fn a_failed_job_names_its_cause_and_retry_quotes_again_first() {
     assert_eq!(mock.requests().len(), 1, "a retry is quoted first; nothing is sent until it is accepted");
 }
 
+/// A card whose job failed the way a local video render does, with what its tool said.
+fn failed_render() -> Harness<'static, NodeCraftApp> {
+    let mut refusing = MockModel::new(MockOutput::Image);
+    refusing.fail = Some(MockFailure::Submit(nodecraft_providers::ErrorKind::Auth));
+    let mut h = scene(making(image(refusing)));
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
+    h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| {
+        for job in jobs {
+            job.detail = Some("Error while decoding: Invalid data found when processing input".into());
+        }
+    });
+    h.run();
+    h
+}
+
+#[test]
+fn a_failed_card_shows_its_details_in_the_queue() {
+    let mut h = failed_render();
+    assert!(!h.state().queue_open);
+    let said = "Error while decoding: Invalid data found when processing input";
+    assert!(h.query_by_label(said).is_none());
+    // The link on the card opens the queue at the job, with what went wrong written out.
+    press(&mut h, Role::Link, "Show details");
+    assert!(h.state().queue_open);
+    h.get_by_label("The video tool said:");
+    h.get_by_label(said);
+    // The window made room for it and is still all there.
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 850.0));
+    let close = h.get_by_label("Close window").rect();
+    assert!(screen.contains_rect(close), "{close:?}");
+    // The queue's own link puts it away and brings it back.
+    h.get_by_role_and_label(Role::Link, "Hide details").click();
+    h.run();
+    assert!(h.query_by_label(said).is_none());
+    let in_queue = h.query_all_by_role_and_label(Role::Link, "Show details").count();
+    assert_eq!(in_queue, 2, "one on the card, one in the queue");
+}
+
+#[test]
+fn a_local_render_says_how_far_it_is_on_its_card_and_in_the_queue() {
+    let mut h = rendering();
+    h.get_by_label("Rendering 40%, about 2 min left");
+    open_queue(&mut h);
+    assert_eq!(h.query_all_by_label("Rendering 40%, about 2 min left").count(), 2);
+}
+
+/// A card whose job is running here, 40% through a video render.
+fn rendering() -> Harness<'static, NodeCraftApp> {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    let mut h = scene(making(image(slow)));
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.card_status(C, N).is_some_and(|s| s.starts_with("Generating "))));
+    h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| {
+        for job in jobs {
+            job.provider = None;
+            job.model = None;
+            job.estimate = None;
+            job.sent = false;
+            job.state = nodecraft_engine::run_jobs::JobState::Running {
+                attempt: 1,
+                waiting: false,
+                position: None,
+                fraction: Some(0.4),
+                message: Some("Rendering 40%, about 2 min left".into()),
+                reconnecting: false,
+            };
+        }
+    });
+    h.run();
+    h
+}
+
+#[test]
+#[ignore = "manual public-safe capture; NODECRAFT_SCREENSHOT_DIR"]
+fn render_details_visual() {
+    let dir = std::path::PathBuf::from(std::env::var_os("NODECRAFT_SCREENSHOT_DIR").unwrap());
+    for theme in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Light] {
+        for failed in [true, false] {
+            let mut h = if failed { failed_render() } else { rendering() };
+            if failed {
+                press(&mut h, Role::Link, "Show details");
+            } else {
+                open_queue(&mut h);
+            }
+            h.state_mut().theme = theme;
+            let open = h.ctx.data(|data| data.clone());
+            let mut shot =
+                Harness::builder().wgpu().with_size(Vec2::new(1200.0, 850.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), h.into_state());
+            shot.ctx.data_mut(|data| *data = open);
+            crate::theme::apply(&shot.ctx, theme);
+            shot.run();
+            // The window moves to fit on the frame after it grows.
+            shot.run_steps(4);
+            let name = format!(
+                "{}-{}.png",
+                if failed { "failure-details" } else { "render-progress" },
+                if theme == crate::theme::ThemeKind::Dark { "dark" } else { "light" }
+            );
+            shot.render().unwrap().save(dir.join(name)).unwrap();
+        }
+    }
+}
+
 #[test]
 #[ignore = "manual public-safe capture; QUEUE82_RENDER_DIR"]
 fn queue82_visual() {
@@ -1324,6 +1433,68 @@ fn a_run_a_budget_blocks_says_which_cap_and_opens_the_budgets_to_change_it() {
     accept(&mut h);
     frames_until(&mut h, |app| idle(app) && !node(app).history.is_empty());
     assert_eq!(mock.requests().len(), 1, "the run went ahead under the raised cap");
+}
+
+/// A project with `files` pictures only undo keeps: no card shows them.
+fn full_project(make: Make, files: u32) -> Harness<'static, NodeCraftApp> {
+    let mut h = scene(make);
+    for value in 0..files {
+        h.state_mut().session.import_asset(&value.to_le_bytes()).unwrap();
+    }
+    h
+}
+
+/// A run whose media has no room says so and leads to the panel that makes some; budgets, which
+/// can't help, aren't offered.
+#[test]
+fn a_run_with_no_room_for_its_media_leads_to_the_project_storage() {
+    let mock = image(MockModel::new(MockOutput::Image));
+    let mut h = full_project(making(mock.clone()), 1024);
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    h.get_by_label("This run can't start:");
+    h.get_by_label_contains("This run makes 1 media file and this project has no room for more.");
+    assert!(h.query_by_label_contains("Generate for").is_none() && h.query_by_label("Change budgets…").is_none());
+    click(&mut h, "Project storage…");
+    assert!(h.state().run_confirm.is_none() && h.state().project_storage.open && !h.state().budgets.open);
+    h.get_by_label("1024 of 1024 files");
+    click(&mut h, "Remove unused media…");
+    click(&mut h, "Remove for good");
+    h.state_mut().project_storage.open = false;
+    h.run();
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| idle(app) && !node(app).history.is_empty());
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[test]
+fn a_run_that_a_budget_and_a_full_project_block_offers_both_ways_out() {
+    let mut h = full_project(making(image(MockModel::new(MockOutput::Image))), 1024);
+    h.state_mut().set_budget_caps(nodecraft_engine::settings::BudgetSettings { per_call_usd_cents: Some(1), ..Default::default() });
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    h.get_by_label_contains("no room for more");
+    h.get_by_label_contains("This would exceed the per-call budget");
+    h.get_by_label("Project storage…");
+    click(&mut h, "Change budgets…");
+    assert!(h.state().budgets.open && !h.state().project_storage.open);
+}
+
+#[test]
+#[ignore = "manual public-safe capture; PROJECT_STORAGE_RENDER_DIR"]
+fn no_room_visual() {
+    let dir = std::path::PathBuf::from(std::env::var_os("PROJECT_STORAGE_RENDER_DIR").unwrap());
+    for (theme, name) in [(crate::theme::ThemeKind::Dark, "dark"), (crate::theme::ThemeKind::Light, "light")] {
+        let mut h = drawn(full_project(making(image(MockModel::new(MockOutput::Image))), 1024));
+        h.state_mut().theme = theme;
+        crate::theme::apply(&h.ctx, theme);
+        h.run();
+        press(&mut h, Role::Button, "Generate");
+        frames_until(&mut h, |app| app.run_confirm.is_some());
+        h.render().unwrap().save(dir.join(format!("run-no-room-{name}.png"))).unwrap();
+    }
 }
 
 #[test]

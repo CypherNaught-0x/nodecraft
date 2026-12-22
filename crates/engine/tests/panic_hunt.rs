@@ -748,6 +748,12 @@ fn template(id: &str) -> (Session, Value) {
             "destination":export_destination().display().to_string(),"template":"{title}-{generation}-{index}"
         }),
         "perf.start" | "perf.clear" | "perf.report" => json!({}),
+        "project.storage" => json!({}),
+        // With something to remove, so the hunt gets past the check for it.
+        "project.remove_unused_media" => {
+            session.import_asset(b"media nothing shows").unwrap();
+            json!({"confirm":true})
+        }
         // Stop needs a running capture; the hunt checks the refusal never panics.
         "perf.stop" => json!({}),
         "usage.ownership" => json!({"session":"a","currency":"USD","offset":0,"limit":1}),
@@ -807,8 +813,8 @@ fn template(id: &str) -> (Session, Value) {
         "keys.set" => json!({"account":"openai","key":"sk-test-123456789"}),
         "keys.remove" | "keys.status" | "keys.test" => json!({"account":"openai"}),
         "file.open" => json!({"location":"template.ncraft","discard_dirty":true}),
-        "file.save" => Value::Null,
-        "file.save_as" => json!({"location":"new.ncraft"}),
+        "file.save" => json!({"background":false,"overwrite":true}),
+        "file.save_as" => json!({"location":"new.ncraft","overwrite":true}),
         "file.cancel" | "file.focus_owner" | "file.status" => json!({}),
         // Real memory store and private package files, never caller-selected filesystem paths.
         "plugins.list" | "plugins.prune" => json!({}),
@@ -1083,6 +1089,7 @@ fn typed_template_panic_hunt() {
                             | "perf.stop"
                             | "perf.clear"
                             | "perf.report"
+                            | "project.storage"
                             | "usage.ownership"
                             | "usage.reconcile_ownership"
                             | "usage.unsettled"

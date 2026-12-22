@@ -55,6 +55,7 @@ impl Impact {
             | Effect::LocalExport { .. }
             | Effect::ResultsExport { .. }
             | Effect::Perf { .. }
+            | Effect::RemoveUnusedMedia
             | Effect::Elements { .. }
             | Effect::Assets { .. } => Self::Host,
         })

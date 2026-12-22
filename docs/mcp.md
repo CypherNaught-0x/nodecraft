@@ -133,7 +133,11 @@ runs in the background whatever `background` says: it replies `{saving:true}` or
 at once. While any save or open is still running (the agent's or the person's), another file
 command or a command that would change the project is refused as `busy`, naming `file.cancel`,
 rather than held until the disk finishes. `file.status` (read-only, no path) tells when it has
-finished and, if it failed, why; retry once it is done (see `docs/control.md`). Opening checks that the project's folder is writable for recovery, which briefly creates
+finished and, if it failed, why; retry once it is done (see `docs/control.md`). A save is refused as
+`conflict`, with nothing written, when something else changed the project's file since NodeCraft last
+read or wrote it: save a copy with `file.save_as`, or pass `overwrite: true` to replace the other
+version. While the window asks whether to recover unsaved work, everything but reads is refused as
+`busy` until the person has answered. Opening checks that the project's folder is writable for recovery, which briefly creates
 a file there, even in a `--read-root` folder. A save or open that the disk plainly can't hold is
 refused with `busy` before anything is written; the message gives the sizes needed and free.
 
@@ -216,7 +220,8 @@ gives state, queue position and progress where the provider says, `elapsed_ms` a
 long the job has been working and how long its model usually takes, when known), `may_be_billed` (it reached the
 provider and wasn't proven refused, finished or not: count these when tallying spend) and
 `may_have_been_charged` (it ended without a kept result, failed or cancelled, and may still be
-billed). Neither command spends money. A job not yet sent is cancelled as asked; one already sent is
+billed). A failed local job, such as a video render, may also give `detail`: what the tool it ran
+said, in a few lines without paths. Neither command spends money. A job not yet sent is cancelled as asked; one already sent is
 cancelled only with `accept_loss: true`, since a cancel is no refund: its result may be billed and
 lost, and getting it again means paying again. A provider that can't stop it is followed to its end.
 Standalone `nodecraft-cli mcp` runs no jobs; connect to the app with `--bridge`. The
@@ -234,7 +239,8 @@ imported from a file the person picked, and none of them can be granted or run.
 `share.link_create` and `share.link_update` decide who may come into a shared project, so only
 a person runs them; agents can list links with `share.links` and take one back with
 `share.link_revoke` (#121). `canvas.set_private` is human only too: a canvas made shared again
-reaches everyone in the room, and undo can't take it back. Sharing a project live (`share.start`)
+reaches everyone in the room, and undo can't take it back. So is `project.remove_unused_media`,
+which shortens undo for good; agents can read how full a project is with `project.storage`. Sharing a project live (`share.start`)
 and opening someone else's (`share.join`) are the person's call too; agents can read how it is
 going with `share.status`, which also lists who else is in the room and where (#120), and end it
 with `share.stop` (#698). A new

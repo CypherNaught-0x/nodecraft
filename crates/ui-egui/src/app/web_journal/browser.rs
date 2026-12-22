@@ -9,6 +9,7 @@ use nodecraft_format::journal::MAX_JOURNAL_BYTES;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::task::{Poll, Waker};
 use wasm_bindgen_futures::JsFuture;
 
 const DATABASE: &str = "nodecraft-recovery";
@@ -23,6 +24,19 @@ pub(crate) fn fresh_slot() -> String {
     let now = if now.is_finite() && now > 0.0 { now as u64 } else { 0 };
     let random = (js_sys::Math::random() * f64::from(u32::MAX)) as u32;
     format!("{now:013x}-{random:08x}")
+}
+
+/// `millis` since the Unix epoch as the desktop writes dates, "22 Dec 2026, 14:03", in the
+/// browser's time zone.
+pub(super) fn date(millis: u64) -> Option<String> {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let date = js_sys::Date::new(&JsValue::from_f64(millis as f64));
+    // A date no calendar holds has no month (NaN reads as 0 here, so its time is asked first).
+    if !date.get_time().is_finite() {
+        return None;
+    }
+    let month = MONTHS.get(date.get_month() as usize)?;
+    Some(format!("{} {month} {}, {:02}:{:02}", date.get_date(), date.get_full_year(), date.get_hours(), date.get_minutes()))
 }
 
 /// A slot name this build makes: hex and one dash.
@@ -127,6 +141,36 @@ async fn committed(transaction: &web_sys::IdbTransaction) -> Result<(), String> 
     }
 }
 
+/// Runs `work` on the page's own queue, and answers when it is done. A transaction takes requests
+/// only while one of its own is being answered, and commits as soon as none is waiting. The app
+/// polls its futures a frame apart, so work left to it would find its transaction gone after the
+/// first answer, and later answers already given.
+fn on_page<T: 'static>(work: impl Future<Output = Result<T, String>> + 'static) -> PickFuture<T> {
+    let shared: Rc<RefCell<(Option<Result<T, String>>, Option<Waker>)>> = Rc::default();
+    let answer = Rc::clone(&shared);
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = work.await;
+        let waker = {
+            let mut answer = answer.borrow_mut();
+            answer.0 = Some(result);
+            answer.1.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    });
+    Box::pin(std::future::poll_fn(move |context| {
+        let mut shared = shared.borrow_mut();
+        match shared.0.take() {
+            Some(result) => Poll::Ready(result),
+            None => {
+                shared.1 = Some(context.waker().clone());
+                Poll::Pending
+            }
+        }
+    }))
+}
+
 async fn open(cached: Rc<RefCell<Option<web_sys::IdbDatabase>>>) -> Result<web_sys::IdbDatabase, String> {
     if let Some(database) = cached.borrow().as_ref() {
         return Ok(database.clone());
@@ -170,7 +214,7 @@ fn bytes(value: &JsValue) -> Option<&js_sys::Uint8Array> {
 impl Shelf for IndexedDb {
     fn slots(&mut self) -> PickFuture<Inventory> {
         let cached = Rc::clone(&self.database);
-        Box::pin(async move {
+        on_page(async move {
             let database = open(cached).await?;
             let (_, store) = store(&database, web_sys::IdbTransactionMode::Readonly)?;
             // One value at a time: an origin's inventory must not materialize all journals
@@ -210,7 +254,7 @@ impl Shelf for IndexedDb {
     fn read(&mut self, slot: &str) -> PickFuture<Stored> {
         let cached = Rc::clone(&self.database);
         let slot = slot.to_owned();
-        Box::pin(async move {
+        on_page(async move {
             let database = open(cached).await?;
             let (_, store) = store(&database, web_sys::IdbTransactionMode::Readonly)?;
             let range = range(&slot)?;
@@ -252,7 +296,7 @@ impl Shelf for IndexedDb {
 
     fn write(&mut self, writes: Vec<Write>) -> PickFuture<()> {
         let cached = Rc::clone(&self.database);
-        Box::pin(async move {
+        on_page(async move {
             let database = open(cached).await?;
             let (transaction, store) = store(&database, web_sys::IdbTransactionMode::Readwrite)?;
             let put = |key: String, value: &[u8]| store.put_with_key(&js_sys::Uint8Array::from(value), &JsValue::from_str(&key)).map(|_| ());
@@ -264,6 +308,7 @@ impl Shelf for IndexedDb {
                     }
                     Write::Frame { slot, seq, bytes } => put(format!("{slot}/f/{seq:020}"), &bytes),
                     Write::Hold { slot } => put(format!("{slot}/h"), &[1]),
+                    Write::Release { slot } => store.delete(&JsValue::from_str(&format!("{slot}/h"))).map(|_| ()),
                     Write::Remove { slot } => {
                         let range = range(&slot)?;
                         store.delete(&range).map(|_| ())

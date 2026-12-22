@@ -88,17 +88,27 @@ commands:
                   private addresses need --webhook-allow-private. The project file is not changed
   relay [--listen <addr>] [--store <folder> [--keep-days <n>] [--store-max-gib <n>]]
         [--tls-cert <pem file> --tls-key <pem file> [--tls-listen <addr>]]
+        [--access-token-file <file>] [--per-address-connections <n>] [--per-address-rooms <n>]
+        [--behind-proxy] [--room-max-mib <n>] [--status-minutes <n>]
                   pass projects shared live between the people working on them (default
                   127.0.0.1:7342). Each project gets a room whose random id is its key.
                   Without --store the relay keeps nothing on disk and a restart ends every
                   room; with it, each room, its share links and its media are kept in the
                   folder (named by a hash of the room id, never the id) and come back after a
                   restart. A room nobody used for --keep-days (default 30) is forgotten, and
-                  past --store-max-gib (default 8) or 256 rooms the rooms used longest ago go
-                  first. It speaks plain ws://, which the desktop app uses. Given a
-                  certificate chain and its private key (PEM) it also serves wss:// on
-                  --tls-listen (default: the next port), which a browser on an HTTPS page
-                  needs; both reach the same rooms
+                  past --store-max-gib (default 8) or 256 rooms a room that grows takes the place
+                  of those used longest ago, if nobody used them for 7 days. It speaks plain
+                  ws://, which the desktop app uses. Given a certificate chain and its private
+                  key (PEM) it also serves wss:// on --tls-listen (default: the next port), which
+                  a browser on an HTTPS page needs; both reach the same rooms.
+                  With --access-token-file, only who has the token in that file (16 to 256
+                  characters) can share a project here; joining one needs none. One address
+                  may have --per-address-connections (default 64) connections and
+                  --per-address-rooms (default 16) projects open; this machine's own aren't
+                  counted. Give --behind-proxy when every connection comes through a proxy.
+                  --room-max-mib bounds a project's document, and its media, each (at most and
+                  by default 512). Every --status-minutes (default 10, 0 for never) it says how
+                  many projects and people it has, if that changed
   webhook-secret [--delete]
                   keep the secret `serve` signs webhooks with in the keychain, read from stdin
                   (at least 32 characters; `whsec_<base64>` is decoded); --delete removes it
@@ -485,16 +495,21 @@ fn serve_command(args: &[String]) -> ExitCode {
 /// `relay [--listen <addr>] [--store <folder> …]`: passes shared projects between peers until the
 /// process is stopped, keeping its rooms in the folder when given one (#1068).
 fn relay_command(args: &[String]) -> ExitCode {
-    let parsed = relay_args(args);
-    let (listen, keeping, tls) = match parsed {
+    let RelayArgs { listen, keeping, tls, mut limits, access } = match relay_args(args) {
         Ok(parsed) => parsed,
         Err(message) => return fail(&format!("{message}\n\n{USAGE}")),
     };
+    if let Some(file) = access {
+        match access_token(&file) {
+            Ok(token) => limits.access = Some(token.hash()),
+            Err(message) => return fail(&message),
+        }
+    }
     let tls = match tls.map(|(cert, key, at)| relay::tls::Tls::load(&cert, &key).map(|tls| (tls, at))).transpose() {
         Ok(tls) => tls,
         Err(message) => return fail(&message),
     };
-    match relay::start(listen, keeping, tls) {
+    match relay::start(listen, keeping, tls, limits) {
         Ok(relay) => {
             match relay.secure {
                 Some(secure) => {
@@ -518,13 +533,43 @@ const MAX_STORE_GIB: u64 = 1 << 20;
 /// A relay's certificate chain and key files, and where it serves `wss://` (#1067).
 type TlsFiles = (std::path::PathBuf, std::path::PathBuf, std::net::SocketAddr);
 
-fn relay_args(args: &[String]) -> Result<(std::net::SocketAddr, Option<relay::Keeping>, Option<TlsFiles>), String> {
+/// What `relay` is started with.
+struct RelayArgs {
+    listen: std::net::SocketAddr,
+    keeping: Option<relay::Keeping>,
+    tls: Option<TlsFiles>,
+    limits: relay::Limits,
+    /// The file holding the token to open a project with.
+    access: Option<std::path::PathBuf>,
+}
+
+/// The token in `file`, which nothing said about it repeats.
+fn access_token(file: &std::path::Path) -> Result<nodecraft_sync::AccessToken, String> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    std::fs::File::open(file)
+        .and_then(|file| file.take(1024).read_to_string(&mut text))
+        .map_err(|_| "the relay can't read its access token file (--access-token-file)".to_owned())?;
+    text.trim().parse().map_err(|error: nodecraft_types::Error| format!("the access token file doesn't hold a token: {}", error.message))
+}
+
+fn relay_args(args: &[String]) -> Result<RelayArgs, String> {
+    let mut limits = relay::Limits::default();
+    let mut access = None;
     let mut listen = std::net::SocketAddr::from(([127, 0, 0, 1], 7342));
     let (mut dir, mut keep_days, mut max_gib) = (None, None, None);
     let (mut cert, mut key, mut tls_listen) = (None, None, None);
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
+        if flag == "--behind-proxy" {
+            limits.behind_proxy = true;
+            continue;
+        }
         let Some(value) = rest.next() else { return Err(format!("`{flag}` needs a value")) };
+        let count = |most: u64| match value.parse::<u64>() {
+            Ok(n) if n <= most => Ok(n),
+            _ => Err(format!("`{flag}` takes a whole number up to {most}, not `{value}`")),
+        };
         let number = |most: u64| match value.parse::<u64>() {
             Ok(n) if (1..=most).contains(&n) => Ok(n),
             _ => Err(format!("`{flag}` takes a whole number from 1 to {most}, not `{value}`")),
@@ -534,6 +579,14 @@ fn relay_args(args: &[String]) -> Result<(std::net::SocketAddr, Option<relay::Ke
             "--store" if !value.is_empty() => dir = Some(std::path::PathBuf::from(value)),
             "--keep-days" => keep_days = Some(number(MAX_KEEP_DAYS)?),
             "--store-max-gib" => max_gib = Some(number(MAX_STORE_GIB)?),
+            "--access-token-file" if !value.is_empty() => access = Some(std::path::PathBuf::from(value)),
+            "--per-address-connections" => limits.per_address_connections = usize::try_from(number(256)?).unwrap_or(256),
+            "--per-address-rooms" => limits.per_address_rooms = usize::try_from(number(64)?).unwrap_or(64),
+            "--room-max-mib" => limits.room_bytes = Some(usize::try_from(number(512)?).unwrap_or(512).saturating_mul(1 << 20)),
+            "--status-minutes" => {
+                let minutes = count(24 * 60)?;
+                limits.status = (minutes > 0).then(|| std::time::Duration::from_secs(minutes.saturating_mul(60)));
+            }
             "--tls-cert" if !value.is_empty() => cert = Some(std::path::PathBuf::from(value)),
             "--tls-key" if !value.is_empty() => key = Some(std::path::PathBuf::from(value)),
             "--tls-listen" => {
@@ -542,7 +595,7 @@ fn relay_args(args: &[String]) -> Result<(std::net::SocketAddr, Option<relay::Ke
             }
             _ => {
                 return Err(
-                    "`relay` takes `--listen <addr>`, `--store <folder>`, `--keep-days <n>`, `--store-max-gib <n>`, `--tls-cert <file>`, `--tls-key <file>` and `--tls-listen <addr>`"
+                    "`relay` takes `--listen <addr>`, `--store <folder>`, `--keep-days <n>`, `--store-max-gib <n>`, `--tls-cert <file>`, `--tls-key <file>`, `--tls-listen <addr>`, `--access-token-file <file>`, `--per-address-connections <n>`, `--per-address-rooms <n>`, `--room-max-mib <n>`, `--status-minutes <n>` and `--behind-proxy`"
                         .into(),
                 );
             }
@@ -573,12 +626,12 @@ fn relay_args(args: &[String]) -> Result<(std::net::SocketAddr, Option<relay::Ke
         return if keep_days.is_some() || max_gib.is_some() {
             Err("`--keep-days` and `--store-max-gib` need `--store <folder>`".into())
         } else {
-            Ok((listen, None, tls))
+            Ok(RelayArgs { listen, keeping: None, tls, limits, access })
         };
     };
     let keep = keep_days.unwrap_or(30).saturating_mul(24 * 3600);
     let max_bytes = max_gib.unwrap_or(8).saturating_mul(1 << 30);
-    Ok((listen, Some(relay::Keeping { dir, keep, max_bytes }), tls))
+    Ok(RelayArgs { listen, keeping: Some(relay::Keeping { dir, keep, max_bytes }), tls, limits, access })
 }
 
 /// `webhook-secret [--delete]`: keeps `serve`'s webhook signing secret, read from stdin, in the

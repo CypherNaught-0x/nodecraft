@@ -2,6 +2,7 @@
 //! `nodecraft_sync::Room` as `nodecraft-cli relay` runs it.
 use super::*;
 use nodecraft_engine::commands::Services;
+use nodecraft_engine::secrets::MemoryStore;
 use nodecraft_nodes::NodeKind;
 use nodecraft_sync::{Frame, Out, Peer, Room};
 use std::collections::HashMap;
@@ -18,6 +19,11 @@ pub(super) fn relay() -> String {
 
 /// [`relay`], and who is in its room.
 fn relay_peers() -> (String, Peers) {
+    relay_refusing(0)
+}
+
+/// [`relay_peers`], turning the first `refusals` connections away for now.
+fn relay_refusing(refusals: usize) -> (String, Peers) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("ws://{}/", listener.local_addr().unwrap());
     let peers: Peers = Arc::new(Mutex::new((Room::new(), HashMap::new())));
@@ -25,19 +31,31 @@ fn relay_peers() -> (String, Peers) {
     std::thread::spawn(move || {
         for (peer, stream) in listener.incoming().enumerate() {
             let peers = Arc::clone(&peers);
-            std::thread::spawn(move || serve(peer as Peer, stream.unwrap(), &peers));
+            std::thread::spawn(move || {
+                let stream = stream.unwrap();
+                if peer < refusals { refuse(stream) } else { serve(peer as Peer, stream, &peers) }
+            });
         }
     });
     (address, room)
 }
 
 fn deliver(outs: Vec<Out>, to: &HashMap<Peer, Sender<Vec<u8>>>) {
-    for out in outs {
-        let (Out::Send(peer, frame) | Out::Close(peer, frame)) = out;
+    for out in outs.into_iter().flat_map(Out::apart) {
+        let (Out::Send(peer, frame) | Out::Close(peer, frame)) = out else { continue };
         if let Some(sender) = to.get(&peer) {
             let _ = sender.send(frame.encode().unwrap());
         }
     }
+}
+
+fn refuse(stream: TcpStream) {
+    let mut socket = tungstenite::accept(stream).unwrap();
+    socket.read().unwrap();
+    let refusal = Frame::RefusedForNow("the relay is full; try again in a moment".into());
+    socket.send(tungstenite::Message::binary(refusal.encode().unwrap())).unwrap();
+    let _ = socket.close(None);
+    while socket.read().is_ok() {}
 }
 
 fn serve(peer: Peer, stream: TcpStream, peers: &Peers) {
@@ -81,13 +99,18 @@ fn serve(peer: Peer, stream: TcpStream, peers: &Peers) {
 
 /// An app that shares live, recording the windows it would open.
 fn app(opened: &Rc<RefCell<Vec<String>>>) -> NodeCraftApp {
+    app_with(opened, Arc::new(MemoryStore::default()))
+}
+
+/// [`app`], keeping the relays' access tokens in `keys`.
+fn app_with(opened: &Rc<RefCell<Vec<String>>>, keys: Arc<dyn SecretStore>) -> NodeCraftApp {
     let opened = Rc::clone(opened);
     let mut services = Services::default();
     let open: OpenWindow = Box::new(move |link| {
         opened.borrow_mut().push(link.to_owned());
         Ok(())
     });
-    let sharing = NodeCraftApp::register_sharing(&mut services, open).unwrap();
+    let sharing = NodeCraftApp::register_sharing(&mut services, open, keys).unwrap();
     let mut app = NodeCraftApp::with_services(services).unwrap();
     app.sharing = Some(sharing);
     app
@@ -167,6 +190,30 @@ fn a_shared_project_reaches_who_joins_and_stopping_keeps_it_there() {
     assert!(opened.borrow().is_empty(), "nothing here opened a window");
     // Stopping again has nothing to stop.
     assert_eq!(joiner.session.dispatch("share.stop", &json!({})).unwrap_err().kind, ErrorKind::Conflict);
+}
+
+/// A relay that is full for a moment doesn't end the sharing: the room and its link stay, and
+/// what was made meanwhile goes in once it has room.
+#[test]
+fn a_relay_that_is_full_for_now_is_tried_again_and_the_link_still_works() {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let (relay, peers) = relay_refusing(1);
+    let mut owner = app(&opened);
+    owner.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Reconnecting…");
+    let State::Reconnecting { why, .. } = &owner.sharing.as_ref().unwrap().live.as_ref().unwrap().state else { panic!("reconnecting") };
+    assert_eq!(why, "the relay is full; try again in a moment");
+    let shared = link(&owner);
+    let note = NodeId::from_bytes([0x5a; 16]);
+    text_note(&mut owner, note);
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    assert_eq!(link(&owner), shared);
+    let mut joiner = app(&opened);
+    joiner.join_live(&egui::Context::default(), &shared).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| {
+        apps[1].session.document().canvases().values().any(|canvas| canvas.nodes().contains_key(&note)) && chip(apps[1]) == "Live"
+    });
+    drop(peers);
 }
 
 fn text_note(app: &mut NodeCraftApp, id: NodeId) {
@@ -350,6 +397,107 @@ fn the_share_panel_keeps_its_layout_idle_and_live_at_both_sizes() {
         assert!(h.query_by_label("Stop sharing").is_some(), "the live panel is showing");
         crate::app::panel_check::check_open_panels(&h, &format!("Share, live, at {size:?}"));
         h.state_mut().session.dispatch("share.stop", &json!({})).unwrap();
+    }
+}
+
+/// A relay that takes a project only from who says `token`; its address.
+fn relay_asking_for(token: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("ws://{}/", listener.local_addr().unwrap());
+    let wanted: AccessToken = token.parse().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut socket = tungstenite::accept(stream.unwrap()).unwrap();
+            let wanted = wanted.clone();
+            std::thread::spawn(move || {
+                let Ok(Frame::Hello { token, .. }) = Frame::decode(&socket.read().unwrap().into_data()) else { panic!("a hello comes first") };
+                if token.expect("whoever shares says whether they have one") != wanted {
+                    let refusal = Frame::Refused("this relay needs an access token to share a project".into());
+                    socket.send(tungstenite::Message::binary(refusal.encode().unwrap())).unwrap();
+                }
+                while socket.read().is_ok() {}
+            });
+        }
+    });
+    address
+}
+
+/// A relay that asks for a token says so; typed in the panel, the token shares the project, is
+/// kept in the keychain for that relay, and is used the next time without being asked for.
+#[test]
+fn a_relay_that_asks_for_a_token_gets_the_one_typed_in_the_panel_and_then_the_kept_one() {
+    use egui_kittest::kittest::Queryable;
+    const TOKEN: &str = "a-word-of-sixteen";
+    let relay = relay_asking_for(TOKEN);
+    let keys = Arc::new(MemoryStore::default());
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let mut owner = app_with(&opened, keys.clone());
+    owner.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Share" && apps[0].notice.is_some());
+    assert!(owner.notice.as_deref().is_some_and(|notice| notice.contains("needs an access token")), "{:?}", owner.notice);
+
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(Vec2::new(1200.0, 800.0))
+        .with_max_steps(60)
+        .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), owner);
+    h.run();
+    // The panel stays open with the relay in it, ready for the token.
+    let field = h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, "Access token");
+    field.focus();
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::PasswordInput, "Access token").type_text(TOKEN);
+    h.run();
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Share").last().unwrap().click();
+    h.run_steps(3);
+    let mut owner = h.into_state();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    let account = Account::server("relay", &relay).unwrap();
+    assert_eq!(keys.get(&account).unwrap().unwrap().expose(), TOKEN);
+    let sharing = owner.sharing.as_ref().unwrap();
+    assert!(sharing.panel.token.is_empty());
+    assert!(!owner.session.dispatch("share.status", &json!({})).unwrap().to_string().contains(TOKEN));
+
+    owner.session.dispatch("share.stop", &json!({})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Share");
+    owner.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+}
+
+#[test]
+fn what_isnt_a_token_is_said_and_stays_to_be_put_right() {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let mut app = app(&opened);
+    app.sharing.as_mut().unwrap().panel.token = "short".into();
+    app.session.dispatch("share.start", &json!({"relay": relay()})).unwrap();
+    app.tick_sharing(&egui::Context::default());
+    assert!(app.notice.as_deref().is_some_and(|notice| notice.contains("16 to 256") && !notice.contains("short")), "{:?}", app.notice);
+    assert_eq!(chip(&app), "Share");
+    assert_eq!(app.sharing.as_ref().unwrap().panel.token, "short");
+}
+
+#[test]
+#[ignore = "manual public-safe capture; SHARE_RENDER_DIR"]
+fn share_token_visual() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::path::PathBuf::from(std::env::var_os("SHARE_RENDER_DIR").unwrap());
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    for (theme, name) in [(crate::theme::ThemeKind::Dark, "share-token-dark.png"), (crate::theme::ThemeKind::Light, "share-token-light.png")] {
+        let mut owner = app(&opened);
+        owner.theme = theme;
+        owner.sharing.as_mut().unwrap().set_relay(Some("ws://relay.example:7342/".into()));
+        let mut h = egui_kittest::Harness::builder()
+            .wgpu()
+            .with_size(Vec2::new(1200.0, 800.0))
+            .with_max_steps(60)
+            .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), owner);
+        crate::theme::apply(&h.ctx, theme);
+        h.run();
+        crate::app::topbar_tests::reveal(&mut h, "Share");
+        h.get_by_label("Share").click();
+        for _ in 0..4 {
+            h.run();
+        }
+        h.render().unwrap().save(dir.join(name)).unwrap();
     }
 }
 
@@ -645,8 +793,8 @@ fn a_peers_edit_waits_for_a_background_save_and_ticks_go_on() {
             opened.borrow_mut().push(link.to_owned());
             Ok(())
         });
-        let sharing = NodeCraftApp::register_sharing(&mut services, open).unwrap();
-        let setup = crate::app::storage::StorageSetup { recovery: dir.path().join("session.journal"), open: None };
+        let sharing = NodeCraftApp::register_sharing(&mut services, open, Arc::new(MemoryStore::default())).unwrap();
+        let setup = crate::app::storage::StorageSetup { recovery: dir.path().join("session.journal"), locks: None, open: None };
         let (mut app, _, stored) = NodeCraftApp::from_storage_setup(services, Some(setup), "").unwrap();
         assert!(stored);
         app.sharing = Some(sharing);
