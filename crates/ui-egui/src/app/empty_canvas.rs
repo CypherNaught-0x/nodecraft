@@ -84,10 +84,13 @@ impl NodeCraftApp {
         }
     }
 
-    /// Opens the quick-add palette in the middle of the canvas.
-    fn open_palette_in_middle(&mut self, viewport: Rect) {
+    /// Opens the quick-add palette in the middle of the canvas. What is chosen goes to the free
+    /// spot nearest there, since this place wasn't pointed at.
+    pub(super) fn open_palette_in_middle(&mut self, viewport: Rect) {
         let at = viewport.center();
-        self.palette = Some(Palette::new(self.view.to_world(viewport.min, at), at));
+        let mut palette = Palette::new(self.view.to_world(viewport.min, at), at);
+        palette.anywhere = true;
+        self.palette = Some(palette);
         self.turn_into = None;
     }
 

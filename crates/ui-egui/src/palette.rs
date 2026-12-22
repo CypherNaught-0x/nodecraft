@@ -381,6 +381,8 @@ pub fn remember(ctx: &egui::Context, target: &Target) {
 pub struct Palette {
     /// World position new nodes go to.
     pub world: Pos2,
+    /// Opened from a button rather than at the pointer: `world` is only where to look for room.
+    pub anywhere: bool,
     /// Screen position it was opened at: the popup's top-left when there's room below.
     pub screen: Pos2,
     pub query: String,
@@ -422,7 +424,7 @@ impl Palette {
     }
 
     pub fn new(world: Pos2, screen: Pos2) -> Self {
-        Self { world, screen, query: String::new(), highlighted: 0, focus: true, scroll: 0.0, chrome: None }
+        Self { world, anywhere: false, screen, query: String::new(), highlighted: 0, focus: true, scroll: 0.0, chrome: None }
     }
 
     /// One frame of the popup: ↑/↓ move, ↵ chooses, Escape or a click elsewhere closes. Choosing

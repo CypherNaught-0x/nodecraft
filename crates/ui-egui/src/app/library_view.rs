@@ -527,7 +527,6 @@ impl NodeCraftApp {
         fields.insert("id".into(), json!(id));
         fields.insert("pos".into(), pos);
         self.centered_command(command, &mut params, id)?;
-        self.selection.only(id);
         Ok(())
     }
 }

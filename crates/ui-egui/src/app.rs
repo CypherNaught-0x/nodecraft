@@ -365,6 +365,7 @@ mod file_dialogs;
 mod floating_bounds;
 #[cfg(not(target_arch = "wasm32"))]
 mod folder_import;
+mod free_spot;
 mod generate;
 mod host;
 mod image_tools;
@@ -2919,7 +2920,7 @@ impl NodeCraftApp {
                 // Recent remembers a choice only once it has run (#1121).
                 palette::Outcome::Chosen(palette::Target::Kind(kind)) => {
                     let revision = self.session.revision();
-                    self.create_node(&kind, open.world);
+                    self.create_node(&kind, open.world, open.anywhere);
                     if self.session.revision() != revision {
                         palette::remember(ui.ctx(), &palette::Target::Kind(kind));
                     }
@@ -3176,7 +3177,7 @@ impl NodeCraftApp {
         let kind = kind.to_owned();
         ui.input_mut(|i| i.events.retain(|event| !matches!(event, egui::Event::Key { key: k, modifiers: m, .. } if *k == key && *m == modifiers)));
         let at = ui.input(|i| i.pointer.hover_pos()).filter(|p| viewport.contains(*p)).unwrap_or(viewport.center());
-        self.create_node(&kind, self.view.to_world(viewport.min, at));
+        self.create_node(&kind, self.view.to_world(viewport.min, at), false);
         ui.ctx().request_repaint();
     }
 
@@ -3508,8 +3509,9 @@ impl NodeCraftApp {
         Ok((size, anchor))
     }
 
-    /// Create a node of `kind` centred on `world`, select it, and report failures as a notice.
-    fn create_node(&mut self, kind: &str, world: Pos2) {
+    /// Create a node of `kind` centred on `world`, or with `anywhere` at the free spot nearest to
+    /// it, select it, and report failures as a notice.
+    fn create_node(&mut self, kind: &str, world: Pos2, anywhere: bool) {
         let t = self.theme.tokens();
         let pos = nodecraft_graph::Position { x: world.x - t.card_width * 0.5, y: world.y - t.card_min_height * 0.5 };
         let seed = (kind, self.session.revision(), pos.x.to_bits(), pos.y.to_bits());
@@ -3525,11 +3527,15 @@ impl NodeCraftApp {
                 return;
             }
         };
+        let world = if anywhere { self.free_spot(world, size) } else { world };
         let pos = nodecraft_graph::Position { x: world.x - size.x * 0.5, y: world.y - size.y * 0.5 };
         match self.session.dispatch("node.create", &json!({"canvas": self.canvas, "id": id, "kind": kind, "pos": pos})) {
             Ok(_) => {
                 self.notice = None;
                 self.selection.only(id);
+                if anywhere {
+                    self.bring_into_view(&[id]);
+                }
             }
             Err(error) => self.notice = self.notices.error(error.message),
         }

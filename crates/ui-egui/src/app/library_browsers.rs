@@ -1113,7 +1113,6 @@ impl NodeCraftApp {
     /// Every ticked entry as a source card with `library.attach`, in a grid centred in the view,
     /// selected; the ticks of the open tab are cleared.
     fn browse_attach(&mut self, t: &Tokens, items: Vec<serde_json::Value>) -> Result<(), Error> {
-        let centre = self.browse_centre(t)?;
         let mut fresh: Vec<NodeId> = Vec::with_capacity(items.len());
         for index in 0..items.len() {
             let id = ids::node_id(self.session.document(), ("library-attach", self.session.revision(), index))
@@ -1124,9 +1123,10 @@ impl NodeCraftApp {
         let step = t.card_width + t.card_padding * 4.0;
         let columns = nodecraft_engine::library_attach_cmds::columns(items.len());
         let rows = items.len().div_ceil(columns);
-        let at = Pos2::new(centre.x - step * columns as f32 * 0.5, centre.y - step * rows as f32 * 0.5);
+        let at = self.free_corner(Vec2::new(step * columns as f32, step * rows as f32))?;
         let params = json!({"canvas": self.canvas, "items": items, "ids": fresh, "at": {"x": at.x, "y": at.y}, "step": step});
         self.session.dispatch("library.attach", &params)?;
+        self.bring_into_view(&fresh);
         self.selection.replace(fresh.into_iter().collect());
         self.library.browsers.clear_picks();
         Ok(())
@@ -1144,15 +1144,16 @@ impl NodeCraftApp {
 
     /// A source card holding `asset`, centred in the view and selected, with `node.add`.
     fn browse_insert_asset(&mut self, t: &Tokens, asset: AssetRef, kind: &str, param: &str) -> Result<(), Error> {
-        let centre = self.browse_centre(t)?;
         let id = ids::node_id(self.session.document(), ("library-asset", self.session.revision(), asset.hash))
             .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate a node id; try again."))?;
         let supplied: nodecraft_types::ParamValues = [(param.to_owned(), Value::Media(asset))].into_iter().collect();
         let mut node = self.session.kinds().get(kind)?.instantiate_instance(id, BTreeMap::new(), &supplied)?;
         let size = payload_rect(&self.session, &node, t).size();
-        node.pos = nodecraft_graph::Position { x: centre.x - size.x * 0.5, y: centre.y - size.y * 0.5 };
+        let corner = self.free_corner(size)?;
+        node.pos = nodecraft_graph::Position { x: corner.x, y: corner.y };
         self.session.dispatch("node.add", &json!({"canvas": self.canvas, "node": node}))?;
         self.selection.only(id);
+        self.bring_into_view(&[id]);
         Ok(())
     }
 
@@ -1166,7 +1167,6 @@ impl NodeCraftApp {
             params["item"] = json!(item);
         }
         self.centered_command("history.extract", &mut params, id)?;
-        self.selection.only(id);
         Ok(())
     }
 }

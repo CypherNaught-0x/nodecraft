@@ -501,7 +501,6 @@ impl NodeCraftApp {
             params["as"] = json!(free);
         }
         self.centered_command("element.place", &mut params, id)?;
-        self.selection.only(id);
         Ok(())
     }
 }

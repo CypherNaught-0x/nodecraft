@@ -789,11 +789,7 @@ impl NodeCraftApp {
             self.start_results_save(None);
         }
         if import_folder {
-            // The new card goes in the middle of the canvas.
-            let viewport = self.viewport;
-            let world = self.view.to_world(viewport.min, viewport.center());
-            let at = nodecraft_graph::Position { x: world.x - t.card_width * 0.5, y: world.y - t.card_min_height * 0.5 };
-            self.pick_folder(super::folder_import::Target::New(at));
+            self.pick_folder(super::folder_import::Target::Middle);
         }
         if let Some(id) = action {
             self.begin_file(id, ui.ctx());
