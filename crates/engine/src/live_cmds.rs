@@ -10,7 +10,7 @@
 //! host that can't share (the CLI, the browser for now) doesn't provide it, and the commands
 //! say so.
 
-use crate::collab::{JoinLink, MAX_RELAY_BYTES, relay_address};
+use crate::collab::{JoinLink, MAX_RELAY_BYTES, relay_to_share};
 use crate::commands::{CommandSpec, Context, Effect, params};
 use nodecraft_types::{Error, ErrorKind};
 use serde::Deserialize;
@@ -44,14 +44,14 @@ fn host(c: &Context<'_>) -> Result<(), Error> {
 
 fn enabled_start(c: &Context<'_>, value: &Value) -> Result<(), Error> {
     if let Some(relay) = params::<StartParams>(value)?.relay {
-        relay_address(&relay)?;
+        relay_to_share(&relay)?;
     }
     host(c)
 }
 
 fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     enabled_start(c, value)?;
-    let relay = params::<StartParams>(value)?.relay.map(|relay| relay_address(&relay)).transpose()?;
+    let relay = params::<StartParams>(value)?.relay.map(|relay| relay_to_share(&relay)).transpose()?;
     Ok(Effect::Service { capability: LIVE_SERVICE, request: json!({"op": "start", "relay": relay}) })
 }
 
@@ -88,14 +88,14 @@ fn schema(required: &[&str], properties: Value) -> Value {
 fn start_schema() -> Value {
     schema(
         &[],
-        json!({"relay": {"type": ["string", "null"], "maxLength": MAX_RELAY_BYTES, "pattern": "^\\s*ws://", "description": "The relay to share through; absent for the one in settings."}}),
+        json!({"relay": {"type": ["string", "null"], "maxLength": MAX_RELAY_BYTES, "pattern": "^\\s*(wss?://)?[^\\s:/@]", "description": "The relay to share through: wss://relay.example, or ws:// for one on this machine or the local network. Without its start it is wss://, or ws:// for an address on the local network. Absent for the one in settings."}}),
     )
 }
 
 fn join_schema() -> Value {
     schema(
         &["link"],
-        json!({"link": {"type": "string", "maxLength": MAX_RELAY_BYTES + 80, "description": "A join link: ws://relay/#room=… or ws://relay/#link=…"}}),
+        json!({"link": {"type": "string", "maxLength": MAX_RELAY_BYTES + 80, "description": "A join link: wss://relay/#room=… or wss://relay/#link=…, or the same with ws://"}}),
     )
 }
 
@@ -111,7 +111,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: start_schema,
-            params_doc: "{relay?} -> {sharing: true}. Shares this project live in a new room on `relay` (a ws:// address), or on `[share] relay` in settings. Others join with the join link, which the app shows on request and never returns here. A relay may ask for an access token: the one kept in the keychain for it is used (`keys.set` with the account `relay:<host>[:<port>]`, or the Share panel). Refused while this session is shared or joined already. Human only.",
+            params_doc: "{relay?} -> {sharing: true}. Shares this project live in a new room on `relay` (a wss:// address, or ws:// for one on this machine or the local network), or on `[share] relay` in settings. Others join with the join link, which the app shows on request and never returns here. A relay may ask for an access token: the one kept in the keychain for it is used (`keys.set` with the account `relay:<host>[:<port>]`, or the Share panel). Refused while this session is shared or joined already. Human only.",
             enabled: enabled_start,
             run: run_start,
         },
@@ -141,7 +141,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: plain_schema,
-            params_doc: "{} -> {state: off|connecting|catching_up|waiting|live|reconnecting, role?, waiting_for_assets?, asset_bytes_received?, asset_bytes_total?, unusable_assets?}. How this session's live sharing is going. Never holds the join link. Read-only.",
+            params_doc: "{} -> {state: off|connecting|catching_up|waiting|live|reconnecting, role?, waiting_for_assets?, asset_bytes_received?, asset_bytes_total?, unusable_assets?, needs_newer?: {parts, read_only}, encrypted?}. How this session's live sharing is going. `needs_newer` counts what a newer NodeCraft made that this one can't read (the room keeps it), and says whether this session may only read because of it. `encrypted` is false when what goes through the relay can be read on its way: a ws:// relay beyond the local network. Never holds the join link. Read-only.",
             enabled: enabled_plain,
             run: run_status,
         },

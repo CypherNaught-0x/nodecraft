@@ -116,6 +116,18 @@ fn app_with(opened: &Rc<RefCell<Vec<String>>>, keys: Arc<dyn SecretStore>) -> No
     app
 }
 
+/// `builder`, drawing for real when `NODECRAFT_SHOTS` names a folder for [`shot`].
+fn shots<State>(builder: egui_kittest::HarnessBuilder<State>) -> egui_kittest::HarnessBuilder<State> {
+    if std::env::var_os("NODECRAFT_SHOTS").is_some() { builder.wgpu() } else { builder }
+}
+
+/// Saves what `h` shows as `name`, for a person to look at, when `NODECRAFT_SHOTS` is set.
+fn shot<State>(h: &mut egui_kittest::Harness<'_, State>, name: &str) {
+    if let Some(dir) = std::env::var_os("NODECRAFT_SHOTS") {
+        h.render().unwrap().save(std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+    }
+}
+
 fn chip(app: &NodeCraftApp) -> String {
     app.sharing.as_ref().unwrap().chip()
 }
@@ -744,30 +756,61 @@ fn a_large_project_comes_in_without_a_frame_over_budget() {
     );
 }
 
+/// The desktop reaches a `wss://` relay as it does a `ws://` one (#1067), and an address without
+/// its start is a secure one; what a relay carries in the open is said.
 #[test]
-fn the_desktop_refuses_a_wss_relay_when_asked() {
+fn the_desktop_shares_through_wss_and_says_when_a_relay_is_in_the_open() {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let ctx = egui::Context::default();
+    // Port 9 takes no connections: only the address counts here.
+    for (relay, link_start, encrypted) in [
+        ("wss://127.0.0.1:9/", "wss://127.0.0.1:9/#", true),
+        ("127.0.0.1:9", "ws://127.0.0.1:9#", true),
+        ("relay.invalid", "wss://relay.invalid#", true),
+        ("ws://relay.invalid", "ws://relay.invalid#", false),
+    ] {
+        let mut app = app(&opened);
+        app.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+        app.tick_sharing(&ctx);
+        assert!(link(&app).starts_with(link_start), "{relay}");
+        assert_eq!(app.session.dispatch("share.status", &json!({})).unwrap()["encrypted"], encrypted, "{relay}");
+    }
+    let mut app = app(&opened);
+    let link = format!("wss://relay.example/#room={}", "ab".repeat(32));
+    app.session.dispatch("share.join", &json!({"link": link})).unwrap();
+    app.tick_sharing(&ctx);
+    assert_eq!(*opened.borrow(), [link]);
+}
+
+#[test]
+fn the_share_panel_warns_about_a_relay_in_the_open() {
+    use egui_kittest::{Harness, kittest::Queryable};
     let opened = Rc::new(RefCell::new(Vec::new()));
     let mut app = app(&opened);
-    let refused = app.session.dispatch("share.start", &json!({"relay": "wss://relay.example/"})).unwrap_err();
-    assert_eq!(refused.kind, ErrorKind::Unsupported);
-    assert_eq!(app.session.dispatch("share.status", &json!({})).unwrap()["state"], "off");
-    let link = format!("wss://relay.example/#room={}", "ab".repeat(32));
-    assert_eq!(app.session.dispatch("share.join", &json!({"link": link})).unwrap_err().kind, ErrorKind::Unsupported);
-    app.tick_sharing(&egui::Context::default());
-    assert!(opened.borrow().is_empty(), "no window is opened for a relay it can't reach");
+    app.sharing.as_mut().unwrap().panel.open = true;
+    let mut h = shots(Harness::builder().with_size(egui::vec2(1100.0, 760.0))).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    let mut warned = |relay: &str| {
+        h.state_mut().sharing.as_mut().unwrap().panel.relay = relay.into();
+        h.run_steps(3);
+        if relay.starts_with("ws://relay") {
+            shot(&mut h, "share-relay-in-the-open");
+        }
+        h.query_by_label_contains("isn't encrypted").is_some()
+    };
+    assert!(!warned("") && !warned("wss://relay.example") && !warned("relay.example") && !warned("ws://192.168.1.4:7070"));
+    assert!(warned("ws://relay.example:7070"));
 }
 
 #[test]
 fn an_https_page_reaches_wss_or_this_machine() {
     for relay in ["wss://relay.example/", "ws://localhost:7070/", "ws://127.0.0.1:7070/", "ws://[::1]:7070/", "ws://app.localhost/"] {
-        assert!(can_reach(relay, true, true).is_ok(), "{relay}");
+        assert!(can_reach(relay, true).is_ok(), "{relay}");
     }
     for relay in ["ws://relay.example:7070/", "ws://localhost.example/", "ws://128.0.0.1/"] {
-        assert_eq!(can_reach(relay, true, true).unwrap_err().kind, ErrorKind::Unsupported, "{relay}");
-        assert!(can_reach(relay, true, false).is_ok(), "{relay}");
+        assert_eq!(can_reach(relay, true).unwrap_err().kind, ErrorKind::Unsupported, "{relay}");
+        assert!(can_reach(relay, false).is_ok(), "{relay}");
     }
-    assert!(can_reach("wss://relay.example/", false, false).is_err());
-    assert!(can_reach("ws://relay.example/", false, false).is_ok());
+    assert!(can_reach("wss://relay.example/", false).is_ok());
 }
 
 /// A peer's edit that arrives while a background save writes (#367) waits for the save instead

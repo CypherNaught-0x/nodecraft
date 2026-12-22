@@ -24,7 +24,7 @@
 //! result.
 use super::*;
 use nodecraft_engine::access::Access;
-use nodecraft_engine::collab::{Collab, JoinLink, Key, LINKS_SERVICE, Links, Taken, joining, relay_address};
+use nodecraft_engine::collab::{Collab, JoinLink, Key, LINKS_SERVICE, Links, Taken, joining, on_this_machine, relay_to_share, sent_in_the_open};
 use nodecraft_engine::live_cmds::LIVE_SERVICE;
 use nodecraft_engine::secrets::{Account, Secret, SecretStore};
 use nodecraft_engine::session::DocumentLineage;
@@ -44,6 +44,8 @@ mod connection;
 mod presence;
 #[cfg(not(target_arch = "wasm32"))]
 mod spool;
+#[cfg(not(target_arch = "wasm32"))]
+mod tls;
 #[cfg(target_arch = "wasm32")]
 use browser as connection;
 mod worker;
@@ -284,6 +286,8 @@ impl Sharing {
             "asset_bytes_total": total,
             "unusable_assets": live.status.unusable_assets,
             "people": people,
+            "needs_newer": live.status.needs_newer.said().map(|_| json!({"parts": live.status.needs_newer.parts, "read_only": live.status.needs_newer.read_only})),
+            "encrypted": !sent_in_the_open(live.link.relay()),
         })
     }
 }
@@ -310,7 +314,7 @@ fn ask(shared: &Rc<RefCell<Shared>>, request: &serde_json::Value) -> Result<serd
                     .clone()
                     .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "no relay to share through: give one, or set `[share] relay` in settings"))?,
             };
-            let relay = relay_address(&relay)?;
+            let relay = relay_to_share(&relay)?;
             reachable(&relay)?;
             shared.live = true;
             shared.status = json!({"state": "connecting"});
@@ -351,37 +355,21 @@ fn access(keys: &dyn SecretStore, relay: &str, typed: Option<(AccessToken, Strin
     }
 }
 
-/// Whether this build can reach `relay`, told when asked rather than after: the desktop has no
-/// TLS, so no `wss://`; a page served over https may open only `wss://`, or `ws://` to this
-/// machine.
+/// Whether this build can reach `relay`, told when asked rather than after: a page served over
+/// https may open only `wss://`, or `ws://` to this machine. The desktop reaches both.
 fn reachable(relay: &str) -> Result<(), Error> {
     #[cfg(not(target_arch = "wasm32"))]
-    let (browser, secure_page) = (false, false);
+    let secure_page = false;
     #[cfg(target_arch = "wasm32")]
-    let (browser, secure_page) = (true, web_sys::window().and_then(|w| w.location().protocol().ok()).is_some_and(|p| p == "https:"));
-    can_reach(relay, browser, secure_page)
+    let secure_page = web_sys::window().and_then(|w| w.location().protocol().ok()).is_some_and(|p| p == "https:");
+    can_reach(relay, secure_page)
 }
 
-fn can_reach(relay: &str, browser: bool, secure_page: bool) -> Result<(), Error> {
-    if !browser && relay.starts_with("wss://") {
-        return Err(Error::new(ErrorKind::Unsupported, "the desktop app can't reach a relay over wss:// yet; use a ws:// address"));
-    }
-    if browser && secure_page && !relay.starts_with("wss://") && !on_this_machine(relay) {
+fn can_reach(relay: &str, secure_page: bool) -> Result<(), Error> {
+    if secure_page && !relay.starts_with("wss://") && !on_this_machine(relay) {
         return Err(Error::new(ErrorKind::Unsupported, "this page is served over https, so it can only reach a relay over wss://"));
     }
     Ok(())
-}
-
-/// Whether `relay` is a `ws://` address on this machine, which browsers let an https page open.
-fn on_this_machine(relay: &str) -> bool {
-    let Some(rest) = relay.strip_prefix("ws://") else { return false };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => authority.split(':').next().unwrap_or_default(),
-    };
-    let host = host.to_ascii_lowercase();
-    host == "localhost" || host.ends_with(".localhost") || host == "::1" || host.split('.').next() == Some("127")
 }
 
 /// Seconds since 1970, by this machine's clock: when share links run out.
@@ -730,9 +718,6 @@ impl Live {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-const RELAY_HINT: &str = "ws://relay.example:7070";
-#[cfg(target_arch = "wasm32")]
 const RELAY_HINT: &str = "wss://relay.example";
 #[cfg(not(target_arch = "wasm32"))]
 const JOIN_LABEL: &str = "Join a shared project in a new window";
@@ -755,6 +740,17 @@ fn account_bound(ui: &mut egui::Ui, t: &Tokens, handles: nodecraft_engine::soul_
     );
 }
 
+/// Said wherever a relay is named that others on the way could listen to.
+const IN_THE_OPEN: &str =
+    "This relay isn't encrypted and isn't on your local network: people on the way could read the project and the access token. Use a wss:// address if it has one.";
+
+/// Warns that `relay` carries the project in the open, when it does.
+fn open_warning(ui: &mut egui::Ui, t: &Tokens, relay: &str) {
+    if relay_to_share(relay).is_ok_and(|relay| sent_in_the_open(&relay)) {
+        ui.label(egui::RichText::new(IN_THE_OPEN).color(t.stale));
+    }
+}
+
 /// Nothing shared: share through a relay, or join with a link.
 fn idle(ui: &mut egui::Ui, t: &Tokens, panel: &mut Panel, command: &mut Option<(&'static str, serde_json::Value)>) {
     ui.label(egui::RichText::new("Share this project with others through a relay. Everyone with the join link can edit it.").color(t.text_muted));
@@ -762,6 +758,7 @@ fn idle(ui: &mut egui::Ui, t: &Tokens, panel: &mut Panel, command: &mut Option<(
         ui.label("Relay");
         ui.add(egui::TextEdit::singleline(&mut panel.relay).hint_text(RELAY_HINT).desired_width(t.minimap_height * 1.5));
     });
+    open_warning(ui, t, &panel.relay);
     ui.horizontal(|ui| {
         let label = ui.label("Access token");
         ui.add(egui::TextEdit::singleline(&mut panel.token).password(true).hint_text("Only if the relay asks for one").desired_width(t.minimap_height * 1.5))
@@ -796,6 +793,8 @@ fn shared(ui: &mut egui::Ui, t: &Tokens, live: &Live, role: Option<Role>, panel:
     };
     ui.label(state);
     let role = match role {
+        // Said below, with why.
+        Some(Role::Owner | Role::Edit | Role::Comment) if live.status.needs_newer.read_only => "You can look at this project, not change it.",
         Some(Role::Owner) => "You share this project: you edit it and manage its links.",
         Some(Role::Edit) => "You can edit this project.",
         Some(Role::Comment) => "You can read this project and discuss it.",
@@ -803,6 +802,10 @@ fn shared(ui: &mut egui::Ui, t: &Tokens, live: &Live, role: Option<Role>, panel:
         None => "Waiting for the relay to say what you may do.",
     };
     ui.label(egui::RichText::new(role).color(t.text_muted));
+    open_warning(ui, t, live.link.relay());
+    if let Some(newer) = live.status.needs_newer.said() {
+        ui.label(egui::RichText::new(newer).color(t.stale));
+    }
     if matches!(live.link.key(), Key::Room(_)) {
         ui.separator();
         ui.label(egui::RichText::new("Anyone with the join link can open and edit this project.").color(t.text_muted));

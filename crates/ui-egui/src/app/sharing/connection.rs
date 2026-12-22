@@ -17,6 +17,7 @@ use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
 use super::Event;
+use super::tls::{self, Trust};
 
 /// The longest wait between tries.
 pub(super) const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -27,6 +28,8 @@ const STEADY: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a read waits before the thread looks for frames to send.
 const POLL: Duration = Duration::from_millis(15);
+/// Said when the relay takes longer than [`CONNECT_TIMEOUT`].
+pub(super) const LATE: &str = "the relay didn't answer in time";
 /// Bytes of frames waiting for the app; past this the thread stops reading until the app catches
 /// up, so a flooding relay can't fill memory.
 const INBOX_BYTES: usize = 2 * MAX_FRAME_BYTES;
@@ -72,17 +75,13 @@ pub(super) struct Connection {
 }
 
 impl Connection {
-    /// Connects to `relay` (a checked `ws://` address; `wss://` is refused); `wake` asks for a frame when something
-    /// comes in.
+    /// Connects to `relay` (a checked `ws://` or `wss://` address); `wake` asks for a frame when
+    /// something comes in.
     pub(super) fn open(relay: String, wake: impl Fn() + Send + Sync + 'static) -> Result<Self, Error> {
-        Self::open_with(relay, wake, Keepalive::default())
+        Self::open_with(relay, wake, Keepalive::default(), Trust::System)
     }
 
-    pub(super) fn open_with(relay: String, wake: impl Fn() + Send + Sync + 'static, keepalive: Keepalive) -> Result<Self, Error> {
-        // The browser reaches one through its own TLS; the desktop speaks plain WebSocket only.
-        if relay.starts_with("wss://") {
-            return Err(Error::new(ErrorKind::Unsupported, "the desktop app can't reach a relay over wss:// yet; use a ws:// address"));
-        }
+    pub(super) fn open_with(relay: String, wake: impl Fn() + Send + Sync + 'static, keepalive: Keepalive, trust: Trust) -> Result<Self, Error> {
         let (out, outbox) = channel();
         let (inbox, events) = channel();
         let queued = Arc::new(AtomicUsize::new(0));
@@ -91,7 +90,7 @@ impl Connection {
         let thread_wake = Arc::clone(&wake);
         std::thread::Builder::new()
             .name("nodecraft-share".into())
-            .spawn(move || run(&relay, &outbox, &inbox, &*thread_wake, keepalive))
+            .spawn(move || run(&relay, &outbox, &inbox, &*thread_wake, keepalive, &trust))
             .map_err(|e| Error::new(ErrorKind::Unsupported, format!("can't start the sharing connection: {e}")))?;
         Ok(Self { out, events, queued, wake })
     }
@@ -156,11 +155,11 @@ enum End {
     LetGo,
 }
 
-fn run(relay: &str, outbox: &Receiver<Out>, inbox: &Inbox, wake: &dyn Fn(), keepalive: Keepalive) {
+fn run(relay: &str, outbox: &Receiver<Out>, inbox: &Inbox, wake: &dyn Fn(), keepalive: Keepalive, trust: &Trust) {
     let mut n = 0u64;
     let mut backoff = FIRST_BACKOFF;
     loop {
-        let why = match connect(relay) {
+        let why = match connect(relay, trust) {
             Ok(mut socket) => {
                 n = n.saturating_add(1);
                 let opened = Instant::now();
@@ -285,6 +284,8 @@ fn carry(socket: &mut Socket, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wak
 /// The stream to the relay, noting when anything last came over it, and how much since the last
 /// whole frame.
 struct Watched {
+    stream: Box<dyn tls::Secure>,
+    /// The socket under it, for its timeouts.
     tcp: TcpStream,
     heard: Instant,
     unfinished: usize,
@@ -292,7 +293,7 @@ struct Watched {
 
 impl Read for Watched {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let read = self.tcp.read(buffer)?;
+        let read = self.stream.read(buffer)?;
         if read > 0 {
             self.heard = Instant::now();
             self.unfinished = self.unfinished.saturating_add(read);
@@ -303,11 +304,11 @@ impl Read for Watched {
 
 impl Write for Watched {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-        self.tcp.write(buffer)
+        self.stream.write(buffer)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.tcp.flush()
+        self.stream.flush()
     }
 }
 
@@ -315,32 +316,42 @@ fn config() -> WebSocketConfig {
     WebSocketConfig::default().max_message_size(Some(MAX_FRAME_BYTES)).max_frame_size(Some(MAX_FRAME_BYTES))
 }
 
-fn connect(relay: &str) -> Result<Socket, String> {
+fn connect(relay: &str, trust: &Trust) -> Result<Socket, String> {
     let request = relay.into_client_request().map_err(|_| "the relay address isn't one NodeCraft can reach".to_string())?;
     let uri = request.uri();
+    let secure = uri.scheme_str() == Some("wss");
     let host = uri.host().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
-    let port = uri.port_u16().unwrap_or(80);
+    let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
     let addresses = (host.as_str(), port).to_socket_addrs().map_err(|_| "the relay's host can't be found".to_string())?;
     let mut last = "the relay's host has no address".to_string();
     for address in addresses {
-        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
-            Ok(stream) => {
-                let _ = stream.set_nodelay(true);
-                stream.set_read_timeout(Some(CONNECT_TIMEOUT)).map_err(|e| e.to_string())?;
-                stream.set_write_timeout(Some(CONNECT_TIMEOUT)).map_err(|e| e.to_string())?;
-                match tungstenite::client::client_with_config(request.clone(), Watched { tcp: stream, heard: Instant::now(), unfinished: 0 }, Some(config())) {
-                    Ok((socket, _)) => {
-                        socket.get_ref().tcp.set_read_timeout(Some(POLL)).map_err(|e| e.to_string())?;
-                        return Ok(socket);
-                    }
-                    Err(tungstenite::HandshakeError::Failure(e)) => last = said(&e),
-                    Err(tungstenite::HandshakeError::Interrupted(_)) => last = "the relay didn't answer in time".to_string(),
+        let opened = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).map_err(|e| io_said(&e)).and_then(|tcp| open_stream(&host, tcp, secure, trust));
+        match opened {
+            Ok(stream) => match tungstenite::client::client_with_config(request.clone(), stream, Some(config())) {
+                Ok((socket, _)) => {
+                    socket.get_ref().tcp.set_read_timeout(Some(POLL)).map_err(|e| io_said(&e))?;
+                    return Ok(socket);
                 }
-            }
-            Err(e) => last = io_said(&e),
+                Err(tungstenite::HandshakeError::Failure(e)) => last = said(&e),
+                Err(tungstenite::HandshakeError::Interrupted(_)) => last = LATE.to_string(),
+            },
+            Err(why) => last = why,
         }
     }
     Err(last)
+}
+
+/// `tcp` as the WebSocket goes over it: in TLS when the address says so, never less.
+fn open_stream(host: &str, tcp: TcpStream, secure: bool, trust: &Trust) -> Result<Watched, String> {
+    let _ = tcp.set_nodelay(true);
+    let ready = || {
+        tcp.set_read_timeout(Some(CONNECT_TIMEOUT))?;
+        tcp.set_write_timeout(Some(CONNECT_TIMEOUT))?;
+        tcp.try_clone()
+    };
+    let under = ready().map_err(|e| io_said(&e))?;
+    let stream = if secure { tls::secure(host, tcp, trust)? } else { Box::new(tcp) };
+    Ok(Watched { stream, tcp: under, heard: Instant::now(), unfinished: 0 })
 }
 
 /// Why a connection failed, in words that hold no address or frame.
@@ -357,7 +368,7 @@ fn said(error: &tungstenite::Error) -> String {
 fn io_said(error: &std::io::Error) -> String {
     match error.kind() {
         IoKind::ConnectionRefused => "the relay isn't accepting connections".into(),
-        IoKind::TimedOut | IoKind::WouldBlock => "the relay didn't answer in time".into(),
+        IoKind::TimedOut | IoKind::WouldBlock => LATE.into(),
         IoKind::ConnectionReset | IoKind::ConnectionAborted | IoKind::BrokenPipe | IoKind::UnexpectedEof => "the connection to the relay was lost".into(),
         _ => "the relay can't be reached".into(),
     }
@@ -450,7 +461,7 @@ mod tests {
             while !matches!(socket.read(), Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::Protocol(_)) | Ok(Message::Close(_))) {}
         });
         let keepalive = Keepalive { ping: Duration::from_millis(200), silent: Duration::from_secs(5) };
-        let connection = Connection::open_with(relay, || {}, keepalive).unwrap();
+        let connection = Connection::open_with(relay, || {}, keepalive, Trust::System).unwrap();
         let mut events = Events(&connection, Default::default());
         let small = events.until(|e| matches!(e, Event::Frame(bytes) if bytes == &vec![29; 4000]));
         assert!(!small.contains(&Event::Arriving), "a small frame isn't one that takes long");
@@ -476,7 +487,7 @@ mod tests {
             drop(socket);
         });
         let keepalive = Keepalive { ping: Duration::from_millis(100), silent: Duration::from_millis(400) };
-        let connection = Connection::open_with(relay, || {}, keepalive).unwrap();
+        let connection = Connection::open_with(relay, || {}, keepalive, Trust::System).unwrap();
         let seen = Events(&connection, Default::default()).until(|e| matches!(e, Event::Dropped { .. }));
         assert_eq!(seen.first(), Some(&Event::Connected(1)));
         assert!(matches!(seen.last(), Some(Event::Dropped { why, .. }) if why == "the relay stopped answering"), "{seen:?}");
@@ -507,7 +518,7 @@ mod tests {
             while socket.read().is_ok() {}
         });
         let keepalive = Keepalive { ping: Duration::from_millis(100), silent: Duration::from_millis(450) };
-        let connection = Connection::open_with(relay, || {}, keepalive).unwrap();
+        let connection = Connection::open_with(relay, || {}, keepalive, Trust::System).unwrap();
         let mut events = Events(&connection, Default::default());
         events.until(|e| *e == Event::Connected(1));
         connection.send(1, vec![0; 32 << 20]);
@@ -543,6 +554,114 @@ mod tests {
         }
         drop(connection);
         server.join().unwrap();
+    }
+
+    /// A `wss://` relay is reached over TLS, both ways and with large frames, when its certificate
+    /// is one this computer trusts and names the address; otherwise nothing is sent to it. The
+    /// certificate is made for the test, so no key is kept in the repository; without `openssl`
+    /// the test says so and passes. Not on Windows, where the test's relay would need another
+    /// kind of key.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_wss_relay_is_reached_only_with_a_certificate_to_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        std::fs::write(at("leaf.ext"), "basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n").unwrap();
+        let openssl = |args: &[&str]| std::process::Command::new("openssl").args(args).output();
+        let steps: [&[&str]; 3] = [
+            &["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=NodeCraft test CA", "-keyout", &at("ca.key"), "-out", &at("ca.pem")],
+            &["req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-keyout", &at("key.pem"), "-out", &at("leaf.csr")],
+            &[
+                "x509", "-req", "-in", &at("leaf.csr"), "-CA", &at("ca.pem"), "-CAkey", &at("ca.key"), "-CAcreateserial", "-days", "1", "-extfile", &at("leaf.ext"), "-out",
+                &at("cert.pem"),
+            ],
+        ];
+        for step in steps {
+            let Ok(made) = openssl(step) else {
+                eprintln!("skipped: no openssl to make a test certificate");
+                return;
+            };
+            assert!(made.status.success(), "{step:?}");
+        }
+        let (cert, key, ca) = (std::fs::read(at("cert.pem")).unwrap(), std::fs::read(at("key.pem")).unwrap(), std::fs::read(at("ca.pem")).unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let served = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Some(tls) = accept_tls(&cert, &key, stream.unwrap()) else { continue };
+                let Ok(mut socket) = tungstenite::accept_with_config(tls, Some(config())) else { continue };
+                served.fetch_add(1, Ordering::AcqRel);
+                while let Ok(message) = socket.read() {
+                    if let Message::Binary(bytes) = message
+                        && socket.send(Message::binary(bytes)).is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        });
+        let connect = |host: &str, trust| Connection::open_with(format!("wss://{host}:{port}/"), || {}, Keepalive::default(), trust).unwrap();
+        // One no authority this computer trusts signed, and one for another address.
+        for (host, trust) in [("localhost", Trust::System), ("127.0.0.1", Trust::Only(ca.clone()))] {
+            let connection = connect(host, trust);
+            let seen = Events(&connection, Default::default()).until(|e| matches!(e, Event::Dropped { .. }));
+            assert!(matches!(&seen[..], [Event::Dropped { why, .. }] if why.contains("certificate")), "{seen:?}");
+        }
+        assert_eq!(asked.load(Ordering::Acquire), 0, "no request reached a relay that wasn't trusted");
+        let connection = connect("localhost", Trust::Only(ca));
+        let mut events = Events(&connection, Default::default());
+        assert_eq!(events.until(|e| matches!(e, Event::Connected(_) | Event::Dropped { .. })), [Event::Connected(1)]);
+        let large: Vec<u8> = (0..(3u32 << 20)).map(|n| (n % 251) as u8).collect();
+        connection.send(1, large.clone());
+        connection.send(1, vec![7]);
+        let seen = events.until(|e| *e == Event::Frame(vec![7]));
+        assert!(seen == [Event::Frame(large), Event::Frame(vec![7])], "what came back isn't what was sent");
+    }
+
+    /// The test relay's end of TLS, from a PEM certificate and key.
+    #[cfg(target_os = "macos")]
+    fn accept_tls(cert: &[u8], key: &[u8], tcp: TcpStream) -> Option<impl Read + Write> {
+        let identity = native_tls::Identity::from_pkcs8(cert, key).unwrap();
+        native_tls::TlsAcceptor::new(identity).unwrap().accept(tcp).ok()
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn accept_tls(cert: &[u8], key: &[u8], mut tcp: TcpStream) -> Option<impl Read + Write> {
+        use rustls::pki_types::pem::PemObject;
+        let chain = rustls::pki_types::CertificateDer::pem_slice_iter(cert).collect::<Result<_, _>>().unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, rustls::pki_types::PrivateKeyDer::from_pem_slice(key).unwrap())
+            .unwrap();
+        let mut connection = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+        while connection.is_handshaking() {
+            connection.complete_io(&mut tcp).ok()?;
+        }
+        Some(rustls::StreamOwned::new(connection, tcp))
+    }
+
+    /// A relay that takes the connection and then says nothing holds no one for long, and a
+    /// `wss://` address is never tried without TLS.
+    #[test]
+    fn a_relay_without_tls_is_no_wss_relay() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay = format!("wss://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut first = [0; 1];
+            stream.read_exact(&mut first).unwrap();
+            // What a plain relay says to it.
+            stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").unwrap();
+            first[0]
+        });
+        let connection = Connection::open(relay, || {}).unwrap();
+        let seen = Events(&connection, Default::default()).until(|e| matches!(e, Event::Dropped { .. }));
+        assert!(matches!(&seen[..], [Event::Dropped { why, .. }] if why.contains("secure connection")), "{seen:?}");
+        assert_eq!(server.join().unwrap(), 22, "it began a TLS handshake, not a request");
     }
 
     #[test]

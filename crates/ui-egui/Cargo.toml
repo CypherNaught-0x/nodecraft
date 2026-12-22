@@ -58,11 +58,20 @@ cpal = "=0.18.2"
 # Installing updates (#540): the zipped macOS app bundle (ditto deflates it) and the release keys.
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 ed25519-dalek = { workspace = true }
-# The connection to a live-sharing relay (#698), on its own thread.
+# The connection to a live-sharing relay (#698), on its own thread. Its TLS (#1067) is below.
 tungstenite = { workspace = true }
 # How much room the temporary folder has for assets coming in to a live-sharing session (#842): std
 # has no safe call for it, so this small crate wraps statvfs/GetDiskFreeSpaceEx. Pinned exactly.
 fs4 = { version = "=1.1.0", default-features = false, features = ["sync"] }
+
+# A relay over `wss://` (#1067), with the TLS the providers' HTTPS links already: the operating
+# system's on Windows and macOS, rustls with aws-lc and the system's certificates elsewhere.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+native-tls = "0.2.18"
+[target.'cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))'.dependencies]
+rustls = { version = "0.23.46", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Browser drops (#319): a dropped file's size before reading it, and the read on the browser's queue.
 # Provider keys in the origin's `localStorage` (#118). Project files (#118): the file pickers,
