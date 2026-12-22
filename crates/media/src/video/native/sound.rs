@@ -41,13 +41,15 @@ impl Context {
         self.can_decode(asset, cancel, deadline)?;
         let expected = expected_samples(asset.metadata.duration_us, rate);
         // A little over what its length says, for sounds that run long; refused beyond.
-        let cap = usize::try_from(expected.saturating_add(rate).saturating_mul(2)).map_err(|_| VideoError::Limit)?;
+        let shift = silent_samples(asset.metadata.lead, rate);
+        let left_out = if shift < 0 { shift.unsigned_abs() } else { 0 };
+        let cap = usize::try_from(expected.saturating_add(left_out).saturating_add(rate).saturating_mul(2)).map_err(|_| VideoError::Limit)?;
         let path = self.pin_path(&asset.pin)?;
         let args = waveform_args(asset.demuxer, &asset.metadata, &path, rate);
         let tool = self.config.tools.ffmpeg.clone();
         let bytes = self.run(&tool, &args, None, cap, cancel, deadline)?;
         check_deadline(deadline)?;
-        peaks(&bytes, buckets, expected)
+        peaks(&bytes, buckets, expected, shift)
     }
 
     fn pcm(&mut self, asset: &AudioAsset, start_us: u64, length_us: u64, frames: usize, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<PcmChunk> {
@@ -58,14 +60,19 @@ impl Context {
         }
         self.can_decode(asset, cancel, deadline)?;
         let bytes = frames.checked_mul(PCM_FRAME_BYTES).ok_or(VideoError::Limit)?;
+        let part = placed(asset.metadata.lead, start_us, length_us);
+        if part.length_us == 0 {
+            return Ok(PcmChunk::new(start_us, pcm_samples(&[], frames, frames)?));
+        }
+        let silent = usize::try_from(expected_samples(part.silence_us, u64::from(PCM_RATE))).map_err(|_| VideoError::Limit)?;
         // A few frames of slack: resampling may round up.
         let cap = bytes.checked_add(64 * PCM_FRAME_BYTES).ok_or(VideoError::Limit)?;
         let path = self.pin_path(&asset.pin)?;
-        let args = pcm_args(asset.demuxer, &asset.metadata, &path, start_us, length_us);
+        let args = pcm_args(asset.demuxer, &asset.metadata, &path, part.from_us, part.length_us);
         let tool = self.config.tools.ffmpeg.clone();
         let out = self.run(&tool, &args, None, cap, cancel, deadline)?;
         check_deadline(deadline)?;
-        Ok(PcmChunk::new(start_us, pcm_samples(&out, frames)?))
+        Ok(PcmChunk::new(start_us, pcm_samples(&out, silent, frames)?))
     }
 
     /// Refuses a sound the configured ffmpeg can't open or decode.
@@ -119,6 +126,27 @@ pub(super) fn pcm_frames(length_us: u64) -> Result<usize> {
     usize::try_from(frames).map_err(|_| VideoError::Limit)
 }
 
+/// What to read of a sound for a stretch of its own clock: silence first, then `length_us` of the
+/// file's sound from `from_us` into it.
+#[derive(Debug, PartialEq, Eq)]
+struct Part {
+    silence_us: u64,
+    from_us: u64,
+    length_us: u64,
+}
+/// Where the stretch of `length_us` from `start_us` is in a sound that starts `lead` after its clock.
+fn placed(lead: i64, start_us: u64, length_us: u64) -> Part {
+    let early = u64::try_from(lead).unwrap_or(0);
+    let silence_us = early.saturating_sub(start_us).min(length_us);
+    let from_us = if lead < 0 { start_us.saturating_add(lead.unsigned_abs()) } else { start_us.saturating_sub(early) };
+    Part { silence_us, from_us, length_us: length_us.saturating_sub(silence_us) }
+}
+/// How many samples at `rate` of silence a sound starts with, or of its own to leave out (negative).
+fn silent_samples(lead: i64, rate: u64) -> i64 {
+    let samples = i64::try_from(expected_samples(lead.unsigned_abs(), rate)).unwrap_or(i64::MAX);
+    if lead < 0 { samples.saturating_neg() } else { samples }
+}
+
 /// Where `start_us` into the sound is, in seconds from the file's start.
 fn seek(m: &AudioMetadata, start_us: u64) -> String {
     let offset = u64::try_from(m.stream_start.saturating_sub(m.format_start)).unwrap_or(0);
@@ -164,16 +192,18 @@ pub(super) fn pcm_args(demuxer: &'static str, m: &AudioMetadata, path: &Path, st
 }
 
 /// The peak of each of `buckets` slices of mono s16le `bytes`, laid over at least
-/// `expected` samples: a sound that decodes short leaves its last slices silent.
-pub(super) fn peaks(bytes: &[u8], buckets: usize, expected: u64) -> Result<Waveform> {
+/// `expected` samples: a sound that decodes short leaves its last slices silent. The first sample
+/// goes `shift` samples in, and those that would go before the start are left out.
+pub(super) fn peaks(bytes: &[u8], buckets: usize, expected: u64, shift: i64) -> Result<Waveform> {
     if buckets == 0 || buckets > MAX_WAVEFORM_BUCKETS {
         return Err(VideoError::Invalid);
     }
     let mut peaks = vec![0u8; buckets];
     let count = u64::try_from(bytes.len() / 2).map_err(|_| VideoError::Limit)?;
-    let total = count.max(expected).max(1);
+    let total = count.saturating_add_signed(shift).max(expected).max(1);
     let slices = u64::try_from(buckets).map_err(|_| VideoError::Limit)?;
     for (i, sample) in (0u64..).zip(bytes.as_chunks::<2>().0) {
+        let Some(i) = i.checked_add_signed(shift) else { continue };
         let level = loudness(i16::from_le_bytes(*sample));
         let bucket = usize::try_from(u128::from(i).saturating_mul(u128::from(slices)) / u128::from(total)).unwrap_or(usize::MAX);
         if let Some(peak) = peaks.get_mut(bucket) {
@@ -189,12 +219,16 @@ fn loudness(sample: i16) -> u8 {
     u8::try_from((level * 255).div_ceil(32768)).unwrap_or(u8::MAX)
 }
 
-/// The whole frames of s16le stereo `bytes`, no more than `frames` of them.
-pub(super) fn pcm_samples(bytes: &[u8], frames: usize) -> Result<Arc<[i16]>> {
-    let whole = (bytes.len() / PCM_FRAME_BYTES).min(frames);
+/// `silent` frames of silence and then the whole frames of s16le stereo `bytes`, no more than
+/// `frames` in all.
+pub(super) fn pcm_samples(bytes: &[u8], silent: usize, frames: usize) -> Result<Arc<[i16]>> {
+    let silent = silent.min(frames);
+    let whole = (bytes.len() / PCM_FRAME_BYTES).min(frames.saturating_sub(silent));
     let used = bytes.get(..whole.saturating_mul(PCM_FRAME_BYTES)).ok_or(VideoError::Process)?;
+    let quiet = silent.saturating_mul(usize::from(PCM_CHANNELS));
     let mut samples = Vec::new();
-    samples.try_reserve_exact(used.len() / 2).map_err(|_| VideoError::Limit)?;
+    samples.try_reserve_exact(quiet.saturating_add(used.len() / 2)).map_err(|_| VideoError::Limit)?;
+    samples.resize(quiet, 0);
     samples.extend(used.as_chunks::<2>().0.iter().map(|s| i16::from_le_bytes(*s)));
     Ok(Arc::from(samples))
 }

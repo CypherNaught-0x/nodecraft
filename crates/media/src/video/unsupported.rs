@@ -101,6 +101,9 @@ impl VideoService {
     pub fn import_audio(&self, source: Arc<[u8]>) -> std::result::Result<VideoJob<AudioAsset>, (VideoError, Arc<[u8]>)> {
         Err((VideoError::Unsupported, source))
     }
+    pub fn import_soundtrack(&self, source: Arc<[u8]>) -> std::result::Result<VideoJob<AudioAsset>, (VideoError, Arc<[u8]>)> {
+        Err((VideoError::Unsupported, source))
+    }
     pub fn stage_still(&self, rgba: Arc<[u8]>, _: u32, _: u32) -> std::result::Result<VideoJob<StillAsset>, (VideoError, Arc<[u8]>)> {
         Err((VideoError::Unsupported, rgba))
     }

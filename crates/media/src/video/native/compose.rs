@@ -66,6 +66,9 @@ impl Context {
                         && !clip.span.muted
                     {
                         need(format!("decoder={codec}"), format!("Decoder {codec}"));
+                        if timeline::is_delayed(&asset.metadata, &clip.span) {
+                            need("filter=adelay".to_owned(), "all".to_owned());
+                        }
                     }
                 }
                 Source::Audio(asset) => {

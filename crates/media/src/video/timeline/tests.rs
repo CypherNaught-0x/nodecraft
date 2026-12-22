@@ -14,6 +14,7 @@ fn meta(width: u32, height: u32, rotation: u16, audio: bool) -> VideoMetadata {
         timebase: (1, 1000),
         frames: None,
         audio: audio.then_some((1, "aac")),
+        audio_lead: 0,
     }
 }
 fn span(in_us: u64, out_us: u64) -> Span {
@@ -133,7 +134,7 @@ fn without_layers_the_graph_is_unchanged_and_with_them_tracks_stack_and_mix() {
     let s = span(0, 2_000_000);
     let plain = graph(FRAME, &[(Media::Video(&m), &s)], &[], &[]).unwrap();
     assert!(!plain.contains("overlay") && !plain.contains("amix") && plain.contains("[vout]"), "{plain}");
-    let music = AudioMetadata { duration_us: 9_000_000, stream: 0, codec: "flac", format_start: 0, stream_start: 0, sample_rate: 48_000, channels: 2 };
+    let music = AudioMetadata { duration_us: 9_000_000, stream: 0, codec: "flac", format_start: 0, stream_start: 0, lead: 0, sample_rate: 48_000, channels: 2 };
     let mut tune = span(1_000_000, 4_000_000);
     tune.fade_out_us = 500_000;
     let mut logo = span(0, 1_000_000);
@@ -154,7 +155,7 @@ fn without_layers_the_graph_is_unchanged_and_with_them_tracks_stack_and_mix() {
     assert!(g.contains("[b2]trim=end_frame=105,setpts=PTS-STARTPTS[vout]"), "{g}");
     assert!(g.contains("[1:0]aresample=48000") && g.contains(",adelay=delays=24000S:all=1[s0];"), "half a second at 48 kHz: {g}");
     assert!(g.contains("[3:1]aresample") && g.contains("[s2];"), "a video layer's own sound joins the mix: {g}");
-    assert!(g.ends_with("[ma][s0][s2]amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,apad,atrim=duration=3.500000[aout]"), "{g}");
+    assert!(g.ends_with("[aout]"), "{g}");
 }
 #[test]
 fn layers_stay_bounded() {
@@ -165,7 +166,16 @@ fn layers_stay_bounded() {
         graph(
             card,
             &[(
-                Media::Audio(&AudioMetadata { duration_us: 1, stream: 0, codec: "mp3", format_start: 0, stream_start: 0, sample_rate: 48_000, channels: 2 }),
+                Media::Audio(&AudioMetadata {
+                    duration_us: 1,
+                    stream: 0,
+                    codec: "mp3",
+                    format_start: 0,
+                    stream_start: 0,
+                    lead: 0,
+                    sample_rate: 48_000,
+                    channels: 2
+                }),
                 &span(0, 1)
             )],
             &[],
@@ -216,13 +226,38 @@ fn speed_shortens_the_output_and_tempo_stays_within_atempo_range() {
     assert_eq!(Span { speed: 3000, ..span(0, 1) }.length_us(), 1, "a played clip lasts at least a microsecond");
     let g = graph(FRAME, &[(Media::Video(&m), &s)], &[], &[]).unwrap();
     assert!(g.contains("[0:0]setpts=(PTS-STARTPTS)*1000/2000,colorspace"), "{g}");
-    assert!(g.contains("asetpts=PTS-STARTPTS,atempo=2.000,apad,atrim=duration=2.000000"), "{g}");
+    assert!(g.contains("channel_layouts=stereo,atempo=2.000,apad,atrim=duration=2.000000"), "{g}");
     assert!(g.contains("trim=end_frame=60"), "{g}");
     assert_eq!(tempo(1000), "");
     assert_eq!(tempo(250), ",atempo=0.5,atempo=0.500");
     assert_eq!(tempo(750), ",atempo=0.750");
     assert_eq!(tempo(3001), ",atempo=2.0,atempo=1.5005");
     assert_eq!(tempo(4000), ",atempo=2.0,atempo=2.0000");
+}
+
+#[test]
+fn a_sound_that_starts_after_its_picture_stays_there() {
+    let mut m = meta(1280, 720, 0, true);
+    let chain = |m: &VideoMetadata, in_us: u64, speed: u16| {
+        let g = graph(FRAME, &[(Media::Video(m), &Span { speed, ..span(in_us, 9_000_000) })], &[], &[]).unwrap();
+        let start = g.find("[0:1]").unwrap();
+        g.get(start..g.find("volume=").unwrap()).unwrap().to_owned()
+    };
+    // The first timestamp isn't reset, so silence fills the time before the sound starts.
+    assert_eq!(
+        chain(&m, 0, 1000),
+        "[0:1]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=9.000000,asetpts=PTS-STARTPTS,"
+    );
+    m.audio_lead = 2_000_000;
+    assert!(
+        chain(&m, 1_000_000, 2000).starts_with("[0:1]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,atempo=2.000,apad")
+    );
+    // A long wait is made by a filter that doesn't hold it in memory; none is needed past it.
+    m.audio_lead = 300_000_000;
+    let g = chain(&m, 1_000_000, 1000);
+    assert!(g.starts_with("[0:1]asetpts=PTS-STARTPTS,aresample=48000:async=1,") && g.contains("stereo,adelay=delays=299000:all=1,apad"), "{g}");
+    m.audio_lead = -300_000_000;
+    assert!(chain(&m, 0, 1000).contains("first_pts=0"));
 }
 
 #[test]

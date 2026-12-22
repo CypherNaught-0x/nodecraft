@@ -1062,6 +1062,33 @@ fn made(args: &[&str]) -> Arc<[u8]> {
     fs::remove_dir_all(&dir).unwrap();
     Arc::from(bytes)
 }
+/// Two seconds of silence, then a tone until 4 s, under four seconds of picture.
+fn late_sound() -> Arc<[u8]> {
+    made(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "color=red:s=64x48:r=10:d=4",
+        "-itsoffset",
+        "2",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=440:d=2:r=48000",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+    ])
+}
+/// The loudest sample between two times, in seconds, of mono or interleaved 16-bit `samples`.
+fn loudest(samples: &[i16], per_second: f64, from: f64, to: f64) -> u16 {
+    samples.get((from * per_second) as usize..(to * per_second) as usize).unwrap().iter().map(|s| s.unsigned_abs()).max().unwrap()
+}
 fn finished<T>(job: &mut VideoJob<T>) -> Result<T> {
     let deadline = Instant::now() + Duration::from_secs(240);
     loop {
@@ -1070,6 +1097,40 @@ fn finished<T>(job: &mut VideoJob<T>) -> Result<T> {
         }
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(20));
+    }
+}
+fn all_bytes(service: &VideoService, video: &RenderedVideo) -> Arc<[u8]> {
+    let mut bytes = Vec::new();
+    while (bytes.len() as u64) < video.bytes() {
+        let length = usize::try_from((video.bytes() - bytes.len() as u64).min(1024 * 1024)).unwrap();
+        bytes.extend_from_slice(finished(&mut service.read_chunk(video.asset(), bytes.len() as u64, length).unwrap()).unwrap().bytes());
+    }
+    Arc::from(bytes)
+}
+#[test]
+#[ignore = "explicit installed tools only"]
+fn actual_sound_that_starts_late_stays_late_in_a_render_and_on_a_card() {
+    let service = service();
+    let clip = late_sound();
+    let video = finished(&mut service.import(Arc::clone(&clip), ColorPolicy::default()).ok().unwrap()).unwrap();
+    assert!(video.metadata.audio_lead.abs_diff(2_000_000) < 50_000, "{}", video.metadata.audio_lead);
+    // What a card plays, and what a render of the clip from 0.5 s at normal speed holds.
+    let card = finished(&mut service.import_soundtrack(clip).ok().unwrap()).unwrap();
+    assert!(card.metadata.duration_us.abs_diff(4_000_000) < 80_000, "{}", card.metadata.duration_us);
+    let heard = finished(&mut service.pcm(&card, 0, 4_000_000).unwrap()).unwrap();
+    assert!(loudest(heard.samples(), 96_000.0, 0.0, 1.9) < 100, "silent until the sound starts");
+    assert!(loudest(heard.samples(), 96_000.0, 2.1, 3.9) > 1000);
+    let across = finished(&mut service.pcm(&card, 1_900_000, 1_000_000).unwrap()).unwrap();
+    assert_eq!(across.frames(), 48_000);
+    assert!(loudest(across.samples(), 96_000.0, 0.0, 0.05) < 100 && loudest(across.samples(), 96_000.0, 0.2, 0.9) > 1000);
+    for (in_us, speed, tone) in [(0, 1000, 2.0), (500_000, 1000, 1.5), (0, 2000, 1.0)] {
+        let whole = ComposeClip::new(video.clone(), in_us, video.metadata.duration_us).unwrap().with_speed(speed).unwrap();
+        let spec = ComposeSpec::new(64, 48, (10, 1), [0, 0, 0], vec![whole]).unwrap();
+        let render = finished(&mut service.compose(spec).unwrap()).unwrap();
+        let sound = finished(&mut service.import_soundtrack(all_bytes(&service, &render)).ok().unwrap()).unwrap();
+        let heard = finished(&mut service.pcm(&sound, 0, 4_000_000).unwrap()).unwrap();
+        assert!(loudest(heard.samples(), 96_000.0, 0.0, tone - 0.1) < 100, "from {in_us} at {speed}: silent before {tone} s");
+        assert!(loudest(heard.samples(), 96_000.0, tone + 0.1, tone + 0.8) > 1000, "from {in_us} at {speed}: heard after {tone} s");
     }
 }
 #[test]

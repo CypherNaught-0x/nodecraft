@@ -115,7 +115,8 @@ returns the same verified `RenderedVideo` as a render. It shares the single rend
   resampled to the output rate and padded or trimmed to exactly its span. Cuts concatenate;
   transitions use `xfade` at the running length.
 - **Sound.** Only the first AAC, Opus, Vorbis, MP3 or FLAC stream of a clip is used, resampled to
-  48 kHz stereo. A clip with no usable audio, or a muted one, contributes silence, so the output
+  48 kHz stereo. It keeps its place against the picture: a sound that starts late, or stops for a
+  while, is silent there. A clip with no usable audio, or a muted one, contributes silence, so the output
   always has an Opus track. Transitions use `acrossfade`.
 - **Capabilities.** On top of what opening the service checks, compose needs the `xfade`,
   `acrossfade`, `tpad` and `anullsrc` filters, the `libopus` encoder, and a decoder for each audio
@@ -309,7 +310,8 @@ they change nothing in the document and are not commands.
 
 A video with a sound track is heard while its card plays (#1065): the card's sound is decoded
 from the same file, through the sound cards' player, started and stopped with the picture and
-moved back to it when they drift apart by more than 0.3 s. Nothing is read for it while the card
+moved back to it when they drift apart by more than 0.3 s. A track that starts after its picture is
+silent until then. Nothing is read for it while the card
 is still, and a video with no sound track plays silent. As for sound cards, one card is heard at a
 time.
 

@@ -113,7 +113,7 @@ impl Context {
         if size == 0 || size > quota {
             return Err(VideoError::Limit);
         }
-        let metadata = self.probe_audio(&path, "ogg", cancel, deadline)?;
+        let metadata = self.probe_audio(&path, "ogg", probe::parse_audio, cancel, deadline)?;
         if !matches!(metadata.codec, "opus" | "vorbis") {
             return Err(VideoError::Process);
         }

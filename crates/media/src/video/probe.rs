@@ -143,6 +143,7 @@ pub(super) fn parse(bytes: &[u8], policy: ColorPolicy) -> Result<VideoMetadata> 
     if duration <= 0 || duration > 3_600_000_000 {
         return Err(VideoError::Unsupported);
     }
+    let audio = audio(streams);
     let sar = ratio(text(s, "sample_aspect_ratio").unwrap_or("1:1"), ':', 65535)?;
     if s.get("tags").and_then(|v| v.get("rotate")).is_some() {
         return Err(VideoError::Unsupported);
@@ -199,8 +200,20 @@ pub(super) fn parse(bytes: &[u8], policy: ColorPolicy) -> Result<VideoMetadata> 
         stream_start,
         timebase: tb,
         frames: text(s, "nb_read_frames").and_then(|v| v.parse().ok()),
-        audio: audio(streams),
+        audio_lead: audio.map_or(0, |(stream, _)| lead(streams, stream, stream_start)),
+        audio,
     })
+}
+/// How long after `picture_start` the stream with this index starts, in microseconds; 0 when it
+/// doesn't say, or says something impossible.
+fn lead(streams: &[Value], index: u32, picture_start: i128) -> i64 {
+    streams
+        .iter()
+        .find(|s| number(s, "index").is_ok_and(|i| i == u64::from(index)))
+        .and_then(|s| micros(text(s, "start_time")?).ok())
+        .and_then(|start| i64::try_from(start.checked_sub(picture_start)?).ok())
+        .filter(|lead| lead.unsigned_abs() <= MAX_AUDIO_DURATION_US)
+        .unwrap_or(0)
 }
 /// The first audio stream, if its codec is one of the few we decode; any other audio is ignored.
 fn audio(streams: &[Value]) -> Option<(u32, &'static str)> {
@@ -278,9 +291,23 @@ pub(super) fn parse_audio(bytes: &[u8]) -> Result<AudioMetadata> {
         codec,
         format_start,
         stream_start,
+        lead: 0,
         sample_rate: u32::try_from(rate).map_err(|_| VideoError::Limit)?,
         channels: u32::try_from(channels).map_err(|_| VideoError::Limit)?,
     })
+}
+/// [`parse_audio`] for a video's sound track, timed from its picture's first frame: as long as
+/// the sound lasts on that clock, so nothing of it is left when it ends before the picture starts.
+pub(super) fn parse_soundtrack(bytes: &[u8]) -> Result<AudioMetadata> {
+    let mut m = parse_audio(bytes)?;
+    let v: Value = serde_json::from_slice(bytes).map_err(|_| VideoError::InvalidMetadata)?;
+    let streams = v.get("streams").and_then(Value::as_array).ok_or(VideoError::InvalidMetadata)?;
+    let picture = streams.iter().find(|s| text(s, "codec_type") == Some("video")).and_then(|s| micros(text(s, "start_time")?).ok());
+    if let Some(picture) = picture {
+        m.lead = lead(streams, m.stream, picture);
+        m.duration_us = m.duration_us.saturating_add_signed(m.lead).clamp(1, MAX_AUDIO_DURATION_US);
+    }
+    Ok(m)
 }
 /// The bounded input options for a sound file read with `demuxer`.
 pub(super) fn audio_input_args(demuxer: &'static str) -> Vec<std::ffi::OsString> {
@@ -475,6 +502,31 @@ mod tests {
             assert_eq!(turned(0, matrix), Err(VideoError::Unsupported), "{matrix}");
         }
         assert_eq!(turned(90, "0: 0 65536 0\n1: -65536 0 0\n2: 70778880 0 1073741824"), Err(VideoError::InvalidMetadata));
+    }
+    #[test]
+    fn a_sound_track_is_timed_from_its_picture() {
+        let file = |video: serde_json::Value, audio: serde_json::Value| {
+            serde_json::to_vec(&serde_json::json!({
+                "streams": [
+                    {"index": 0, "codec_type": "video", "codec_name": "h264", "start_time": video},
+                    {"index": 1, "codec_type": "audio", "codec_name": "aac", "sample_rate": "48000", "channels": 2, "start_time": audio, "duration": "3.0"},
+                ],
+                "format": {"start_time": "0.0", "duration": "5.0"},
+            }))
+            .unwrap()
+        };
+        let late = file("0.5".into(), "2.0".into());
+        let m = parse_soundtrack(&late).unwrap();
+        assert_eq!((m.lead, m.duration_us), (1_500_000, 4_500_000));
+        let m = parse_audio(&late).unwrap();
+        assert_eq!((m.lead, m.duration_us), (0, 3_000_000), "a sound on its own starts with itself");
+        let m = parse_soundtrack(&file("1.0".into(), "0.0".into())).unwrap();
+        assert_eq!((m.lead, m.duration_us), (-1_000_000, 2_000_000));
+        // Nothing, nonsense or an impossible distance leaves the sound where it is.
+        for video in [serde_json::Value::Null, "x".into(), "-9999999999".into()] {
+            assert_eq!(parse_soundtrack(&file(video, "0.0".into())).unwrap().lead, 0);
+        }
+        assert_eq!(parse_soundtrack(&file("9".into(), "0.0".into())).unwrap().duration_us, 1, "over before the picture starts");
     }
     #[test]
     fn full_range_phone_video_is_accepted_and_known_to_be_full_range() {

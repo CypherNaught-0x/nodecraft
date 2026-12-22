@@ -427,7 +427,12 @@ impl VideoService {
     }
     /// Stage a sound-only file (WAV, Ogg, FLAC, MP3, AAC, M4A, or the sound of a video file).
     pub fn import_audio(&self, source: Arc<[u8]>) -> std::result::Result<VideoJob<AudioAsset>, (VideoError, Arc<[u8]>)> {
-        self.stage(source, |ctx, bytes, c, deadline| ctx.import_audio(bytes, c, deadline))
+        self.stage(source, |ctx, bytes, c, deadline| ctx.import_audio(bytes, probe::parse_audio, c, deadline))
+    }
+    /// Stage the sound of a video file to hear with its picture: its time 0 is the picture's
+    /// first frame, so sound that starts later has silence before it.
+    pub fn import_soundtrack(&self, source: Arc<[u8]>) -> std::result::Result<VideoJob<AudioAsset>, (VideoError, Arc<[u8]>)> {
+        self.stage(source, |ctx, bytes, c, deadline| ctx.import_audio(bytes, probe::parse_soundtrack, c, deadline))
     }
     /// Stage a decoded `width`×`height` RGBA picture to hold on a timeline.
     pub fn stage_still(&self, rgba: Arc<[u8]>, width: u32, height: u32) -> std::result::Result<VideoJob<StillAsset>, (VideoError, Arc<[u8]>)> {
@@ -962,15 +967,22 @@ impl Context {
         check_deadline(deadline)?;
         Ok(VideoAsset { pin, metadata: Arc::new(metadata), hash, mov })
     }
-    fn import_audio(&mut self, source: &[u8], cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<AudioAsset> {
+    fn import_audio(&mut self, source: &[u8], parse: fn(&[u8]) -> Result<AudioMetadata>, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<AudioAsset> {
         let demuxer = crate::sniff(source).and_then(|s| probe::audio_demuxer(s.mime)).ok_or(VideoError::Unsupported)?;
         let (pin, path, hash) = self.write_staged(source, &[], cancel, deadline)?;
-        let metadata = self.probe_audio(&path, demuxer, cancel, deadline)?;
+        let metadata = self.probe_audio(&path, demuxer, parse, cancel, deadline)?;
         check_deadline(deadline)?;
         Ok(AudioAsset { pin, metadata: Arc::new(metadata), hash, demuxer })
     }
     /// The first decodable sound in the file at `path`, read with `demuxer`.
-    fn probe_audio(&mut self, path: &Path, demuxer: &'static str, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<AudioMetadata> {
+    fn probe_audio(
+        &mut self,
+        path: &Path,
+        demuxer: &'static str,
+        parse: fn(&[u8]) -> Result<AudioMetadata>,
+        cancel: &Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<AudioMetadata> {
         let _parse = self.control.budget.reserve(Usage { bytes: 2 * 1024 * 1024, ..Usage::default() })?;
         let mut args = process::args(&["-v", "error", "-max_alloc", "134217728"]);
         args.extend(probe::audio_input_args(demuxer));
@@ -984,7 +996,7 @@ impl Context {
         args.push(path.as_os_str().to_owned());
         let tool = self.config.tools.ffprobe.clone();
         let bytes = self.run(&tool, &args, None, 262144, cancel, deadline)?;
-        probe::parse_audio(&bytes)
+        parse(&bytes)
     }
     /// Copy `source` into a fresh scratch record, hashing `salt` and then the bytes.
     fn write_staged(&mut self, source: &[u8], salt: &[&[u8]], cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<(Arc<Pin>, PathBuf, ContentHash)> {
