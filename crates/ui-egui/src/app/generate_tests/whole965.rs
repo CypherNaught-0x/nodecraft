@@ -90,6 +90,13 @@ fn run_workflow_is_in_the_palette_and_runs_every_generator_through_the_same_quot
     assert!(h.query_by_label_contains("Runs 2 cards:").is_some());
     let accept = h.get_by_label_contains("Run workflow for").accesskit_node().label().unwrap_or_default();
     assert!(accept.contains("0.08"), "both cards are priced: {accept}");
+    let dialog = h.get_by_role(Role::Dialog);
+    let edge = dialog.rect().right() - 33.0;
+    let prices: Vec<_> = ["0.04 USD", "0.08 USD"].map(|price| dialog.query_all_by_label(price).map(|node| node.rect()).collect::<Vec<_>>()).concat();
+    assert_eq!(prices.len(), 3, "each card's price and the total");
+    assert!(prices.iter().all(|rect| (rect.right() - edge).abs() < 1.0), "one edge: {prices:?} at {edge}");
+    let total = dialog.get_by_label("Total").rect();
+    assert!(prices.last().is_some_and(|sum| (sum.center().y - total.center().y).abs() < 1.0 && prices.iter().all(|rect| rect.top() <= sum.top())));
     assert!(runs.lock().unwrap().is_empty());
     press(&mut h, Role::Button, &accept);
     assert_eq!(started(&runs), vec![vec![N, M]], "the confirmed workflow starts exactly the quoted cards");
@@ -152,5 +159,13 @@ fn the_dialog_counts_every_step_past_the_listed_ones_and_says_what_waits_for_a_b
     h.state_mut().run_confirm.as_mut().unwrap().set_quote(&quote);
     h.run();
     assert!(h.query_by_label_contains("Runs 612 steps:").is_some(), "the count is the run's, not the listed page's");
+    // The button says that, not that an unknown part must be accepted: there is none.
+    h.run_steps(4);
+    let start = h.get_by_label_contains("Run changed for");
+    assert!(start.accesskit_node().is_disabled());
+    start.hover();
+    h.run_steps(60);
+    assert!(h.query_by_label("This run has more steps than can be reviewed here").is_some());
+    assert!(h.query_by_label("Accept the unknown part of the price first").is_none());
     assert!(h.query_by_label_contains("700 card(s) after a batch wait for this run's results").is_some());
 }
