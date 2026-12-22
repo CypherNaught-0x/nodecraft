@@ -5,6 +5,7 @@ mod response;
 #[cfg(test)]
 mod tests;
 
+use crate::reason::{About, TAKEN};
 use crate::secrets::Secret;
 use crate::{
     BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission,
@@ -47,7 +48,7 @@ fn malformed(message: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, message)
 }
 fn transport(error: ProviderError) -> ProviderError {
-    crate::reason::lost(error, "Black Forest Labs", "a submitted generation may still run and be billed")
+    crate::reason::lost(error, "Black Forest Labs", TAKEN)
 }
 
 /// Fixed model and origin. Credentials never enter a saved polling handle or output request.
@@ -78,7 +79,7 @@ impl Bfl {
         {
             context.refused();
         }
-        response::check(&reply, &self.key, true)?;
+        response::check(&reply, &self.key, About::Create)?;
         let receipt: response::Receipt = serde_json::from_slice(&reply.body).map_err(|_| malformed("Black Forest Labs returned an invalid task receipt"))?;
         response::task_id(&receipt.id, &self.key)?;
         response::poll_url(&receipt.polling_url, &receipt.id, &self.key)?;
@@ -107,7 +108,7 @@ impl Bfl {
         };
         response::poll_url(url, &handle.remote_id, &self.key)?;
         let reply = self.http.send_no_redirect(self.auth(HttpRequest::get(url))?).await.map_err(transport)?;
-        response::check(&reply, &self.key, false)?;
+        response::check(&reply, &self.key, About::Status)?;
         match response::status(&reply.body, &handle.remote_id, &self.key)? {
             response::Status::Progress(progress) => Ok(progress),
             response::Status::Ready(url) => {

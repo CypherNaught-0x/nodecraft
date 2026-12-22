@@ -7,6 +7,7 @@ mod runtime;
 #[cfg(test)]
 mod tests;
 
+use crate::reason::About;
 use crate::secrets::Secret;
 use crate::{BoxFuture, Completed, ErrorKind, Http, HttpMethod, HttpRequest, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission};
 use std::sync::Arc;
@@ -180,8 +181,8 @@ impl Replicate {
         Ok(())
     }
     /// An API reply's error, with Replicate's own reason when its body gives one.
-    fn check(&self, reply: &crate::HttpResponse) -> Result<(), ProviderError> {
-        response::status(reply, self.limits).map_err(|error| response::explained(error, reply, &self.key))
+    fn check(&self, reply: &crate::HttpResponse, about: About) -> Result<(), ProviderError> {
+        response::status(reply, self.limits).map_err(|error| response::explained(error, reply, &self.key, about))
     }
     async fn reject_accepted(&self, id: &str, mut error: ProviderError) -> ProviderError {
         if self.check_id(id).is_err() {
@@ -227,7 +228,7 @@ impl Replicate {
         if refused && let Some(context) = context {
             context.refused();
         }
-        self.check(&reply).map_err(|mut error| {
+        self.check(&reply, About::Create).map_err(|mut error| {
             if !refused && error.kind != ErrorKind::Timeout {
                 // A timeout says so already.
                 error.message.push_str("; it may have been billed");
@@ -267,7 +268,7 @@ impl Replicate {
         self.check_id(&h.remote_id)?;
         let req = self.authenticate(HttpRequest::get(self.endpoint(&format!("predictions/{}", h.remote_id))).max_response_bytes(self.limits.response_bytes));
         let reply = self.http.send_no_redirect(req).await.map_err(transport)?;
-        self.check(&reply)?;
+        self.check(&reply, About::Status)?;
         let parsed = response::parse(&reply, record, self.limits)?;
         parsed.identity(Some(&h.remote_id), record)?;
         match parsed.status.as_ref() {
@@ -374,7 +375,7 @@ impl Provider for Replicate {
                 ..HttpRequest::get(self.endpoint(&format!("predictions/{}/cancel", h.remote_id))).max_response_bytes(self.limits.response_bytes)
             });
             let reply = self.http.send_no_redirect(req).await.map_err(transport)?;
-            self.check(&reply)?;
+            self.check(&reply, About::Cancel)?;
             let parsed = response::parse(&reply, record, self.limits)?;
             parsed.identity(Some(&h.remote_id), record)?;
             Ok(())

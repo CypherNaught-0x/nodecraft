@@ -347,9 +347,12 @@ fn only_a_documented_refusal_of_the_create_proves_nothing_was_billed() {
     let not_accepted = |reply: Result<HttpResponse, ProviderError>| {
         let t = Transport::new(vec![reply]);
         let scope = SubmitContext::new();
-        assert!(block_on(provider(&t).submit_with_delivery(&x(), &scope)).is_err());
-        scope.finish_error().is_some()
+        let error = block_on(provider(&t).submit_with_delivery(&x(), &scope)).unwrap_err();
+        let refused = scope.finish_error().is_some();
+        assert_eq!(error.message.contains("may have been created and billed"), !refused, "{}", error.message);
+        refused
     };
+    assert!(!not_accepted(refused(302, 1201, "duration is invalid")), "Kling documents no redirect");
     assert!(not_accepted(refused(401, 1004, "token expired")));
     assert!(not_accepted(refused(429, 1102, "balance not enough")));
     assert!(not_accepted(refused(400, 1201, "duration is invalid")));

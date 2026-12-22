@@ -33,8 +33,9 @@ pub(super) fn refused_submit(r: &HttpResponse) -> bool {
     let detail = detail(&r.body);
     detail.is_some() && matches!(r.status, 400 | 401 | 403 | 404 | 422 | 423 | 503) && !reused_key(r.status, detail.as_deref())
 }
-/// A reply that fits the limit, with a failing status turned into an error.
-pub(super) fn check(r: &HttpResponse, l: Limits, leaks: impl Fn(&str) -> bool) -> Result<(), ProviderError> {
+/// A reply that fits the limit, with a failing status turned into an error. `about` is the request
+/// it answers.
+pub(super) fn check(r: &HttpResponse, l: Limits, about: About, leaks: impl Fn(&str) -> bool) -> Result<(), ProviderError> {
     if r.body.len() > l.response_bytes {
         return Err(malformed("Higgsfield reply exceeds the size limit"));
     }
@@ -62,6 +63,7 @@ pub(super) fn check(r: &HttpResponse, l: Limits, leaks: impl Fn(&str) -> bool) -
             (e.kind, None, format!("Higgsfield failed (HTTP {status}): {message}"))
         }
     };
+    let text = about.refused("Higgsfield", r.status, &message).unwrap_or(text);
     let mut error = ProviderError::new(kind, text);
     error.retry_after_ms = r
         .header("retry-after")

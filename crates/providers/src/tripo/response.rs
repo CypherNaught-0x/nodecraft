@@ -39,7 +39,8 @@ pub(super) fn refused_create(r: &HttpResponse) -> bool {
     matches!((r.status, envelope.code), (401, 1002) | (400, 1003 | 1004) | (429, 1007 | 2000) | (403, 2010))
 }
 /// A reply that fits the limit, with a failing status or nonzero code turned into an error.
-pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret) -> Result<(), ProviderError> {
+/// `about` is the request it answers.
+pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret, about: About) -> Result<(), ProviderError> {
     if r.body.len() > l.response_bytes {
         return Err(malformed("Tripo reply exceeds the size limit"));
     }
@@ -49,7 +50,12 @@ pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret) -> Result<(), Pro
         return Ok(());
     }
     let message = said(parsed.as_ref().and_then(|e| e.message.as_deref()), key);
-    let mut error = ProviderError::new(kind(code, r.status), format!("Tripo refused the request (HTTP {}, code {code}): {message}", r.status));
+    let why = if code == 0 { message.clone() } else { crate::reason::because(&format!("code {code}"), &message) };
+    let text = about.refused("Tripo", r.status, &why).unwrap_or_else(|| {
+        let billed = if about == About::Create && !refused_create(r) { "; the task may have been created and billed" } else { "" };
+        format!("Tripo refused the request (HTTP {}, code {code}): {message}{billed}", r.status)
+    });
+    let mut error = ProviderError::new(kind(code, r.status), text);
     error.retry_after_ms = r
         .header("retry-after")
         .filter(|v| v.len() <= 16)

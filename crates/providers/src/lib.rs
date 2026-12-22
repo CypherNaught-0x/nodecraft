@@ -127,12 +127,16 @@ pub use task::{
 #[cfg(test)]
 #[cfg(all(
     feature = "bfl",
+    feature = "comfy-cloud",
     feature = "fal",
     feature = "gemini-video",
+    feature = "higgsfield",
+    feature = "kling",
     feature = "magnific",
     feature = "meshy",
     feature = "replicate",
     feature = "runway",
+    feature = "seedance",
     feature = "seedream",
     feature = "stability",
     feature = "tripo",

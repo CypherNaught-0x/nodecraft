@@ -64,7 +64,8 @@ fn refused(reply: &HttpResponse) -> Option<(ErrorKind, String)> {
     Some((kind, value.errors.join("; ")))
 }
 /// An error for any status but `wanted`, with Stability AI's own reasons when it gave them.
-pub(super) fn status(reply: &HttpResponse, wanted: u16, key: &Secret) -> Result<(), ProviderError> {
+/// `about` is the request the reply answers.
+pub(super) fn status(reply: &HttpResponse, wanted: u16, key: &Secret, about: About) -> Result<(), ProviderError> {
     if reply.status == wanted {
         return Ok(());
     }
@@ -72,11 +73,17 @@ pub(super) fn status(reply: &HttpResponse, wanted: u16, key: &Secret) -> Result<
         Some((kind, errors)) => {
             let what = if kind == ErrorKind::BlockedContent { "Stability AI's content filter refused the request" } else { "Stability AI refused the request" };
             let why = crate::reason::said(&errors, |text| text.contains(key.expose()));
-            ProviderError::new(kind, crate::reason::because(&format!("{what} (HTTP {})", reply.status), &why))
+            let said = about
+                .refused("Stability AI", reply.status, &why)
+                .unwrap_or_else(|| crate::reason::because(&format!("{what} (HTTP {})", reply.status), &why));
+            ProviderError::new(kind, said)
         }
         None => {
             let kind = if (200..300).contains(&reply.status) { ErrorKind::Malformed } else { ProviderError::from_status(reply.status, b"").kind };
-            ProviderError::new(kind, format!("the Stability AI request failed (HTTP {}); it may have been billed", reply.status))
+            let said = about
+                .refused("Stability AI", reply.status, "")
+                .unwrap_or_else(|| format!("the Stability AI request failed (HTTP {}); it may have been billed", reply.status));
+            ProviderError::new(kind, said)
         }
     };
     error.retry_after_ms = reply

@@ -6,6 +6,7 @@ mod request;
 mod response;
 #[cfg(test)]
 mod tests;
+use crate::reason::About;
 use crate::secrets::Secret;
 use crate::{
     BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission,
@@ -68,8 +69,8 @@ fn invalid(s: impl Into<String>) -> ProviderError {
 fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
-fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    crate::reason::lost(e, "Meshy", if paid { "the task may have been created and billed" } else { "" })
+fn transport(e: ProviderError, about: About) -> ProviderError {
+    crate::reason::lost(e, "Meshy", about.lost("the task may have been created and billed"))
 }
 /// A task id as it may appear in a URL path; Meshy documents ids as opaque, so only the
 /// characters a path segment carries safely are accepted.
@@ -93,13 +94,13 @@ impl Meshy {
     pub fn with_limits(key: Secret, http: Arc<dyn Http>, limits: Limits) -> Result<Self, ProviderError> {
         Ok(Self { key, http, limits: limits.validate()? })
     }
-    async fn exchange(&self, request: HttpRequest, paid: bool) -> Result<HttpResponse, ProviderError> {
+    async fn exchange(&self, request: HttpRequest, about: About) -> Result<HttpResponse, ProviderError> {
         let request = request.secret_header("Authorization", format!("Bearer {}", self.key.expose())).max_response_bytes(self.limits.response_bytes);
-        self.http.send_no_redirect(request).await.map_err(|e| transport(e, paid))
+        self.http.send_no_redirect(request).await.map_err(|e| transport(e, about))
     }
-    async fn send(&self, request: HttpRequest, paid: bool) -> Result<HttpResponse, ProviderError> {
-        let reply = self.exchange(request, paid).await?;
-        response::check(&reply, self.limits, &self.key, paid)?;
+    async fn send(&self, request: HttpRequest, about: About) -> Result<HttpResponse, ProviderError> {
+        let reply = self.exchange(request, about).await?;
+        response::check(&reply, self.limits, &self.key, about)?;
         Ok(reply)
     }
     /// The task named by a handle this adapter issued; a forged one never reaches a URL.
@@ -120,20 +121,20 @@ impl Meshy {
         if let Some(context) = context {
             context.paid();
         }
-        let reply = self.exchange(create, true).await?;
+        let reply = self.exchange(create, About::Create).await?;
         if response::refused_create(&reply, self.limits)
             && let Some(context) = context
         {
             context.refused();
         }
-        response::check(&reply, self.limits, &self.key, true)?;
+        response::check(&reply, self.limits, &self.key, About::Create)?;
         let id = response::created(&reply.body, &self.key)?;
         Ok(Submission::Queued(JobHandle { remote_id: id, data: serde_json::json!({"v": 1, "type": prepared.task}) }))
     }
     async fn progress(&self, handle: &JobHandle) -> Result<JobProgress, ProviderError> {
         let task = self.task(handle)?;
         let request = HttpRequest::get(format!("{}/{}", endpoint(task), handle.remote_id)).timeout_ms(30_000);
-        let reply = self.send(request, false).await?;
+        let reply = self.send(request, About::Status).await?;
         match response::status(&reply.body, &handle.remote_id, &self.key)? {
             response::Status::Done(url) => {
                 drop(reply);
@@ -145,7 +146,7 @@ impl Meshy {
     /// The result link is pre-signed on Meshy's storage: fetched without the key.
     async fn download(&self, url: &str) -> Result<Arc<[u8]>, ProviderError> {
         let request = HttpRequest::get(url).max_response_bytes(self.limits.output_bytes).timeout_ms(300_000);
-        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, false))?;
+        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, About::Status))?;
         if !reply.is_success() {
             // Retryable whatever the status: the next poll hands out a fresh link, so a billed
             // model is never given up on a stale one.

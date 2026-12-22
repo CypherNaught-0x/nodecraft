@@ -15,8 +15,9 @@ pub(super) fn refused_create(r: &HttpResponse, l: Limits) -> bool {
         && r.body.len() <= l.response_bytes
         && crate::reason::json(&r.body).is_some_and(|body| crate::reason::text(&body, &["message"]).is_some())
 }
-/// A reply that fits the limit, with a failing status turned into an error.
-pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret, create: bool) -> Result<(), ProviderError> {
+/// A reply that fits the limit, with a failing status turned into an error. `about` is
+/// the request it answers.
+pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret, about: About) -> Result<(), ProviderError> {
     if r.body.len() > l.response_bytes {
         return Err(malformed("Meshy reply exceeds the size limit"));
     }
@@ -26,9 +27,11 @@ pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret, create: bool) -> 
     let kind = ProviderError::from_status(r.status, b"").kind;
     let body = crate::reason::json(&r.body);
     let why = said(body.as_ref().and_then(|b| crate::reason::text(b, &["message"])), key);
-    let billed = if create && !refused_create(r, l) { "; the task may have been created and billed" } else { "" };
-    let what = format!("Meshy refused the request (HTTP {})", r.status);
-    let mut error = ProviderError::new(kind, format!("{}{billed}", crate::reason::because(&what, &why)));
+    let message = about.refused("Meshy", r.status, &why).unwrap_or_else(|| {
+        let billed = if refused_create(r, l) { "" } else { "; the task may have been created and billed" };
+        format!("{}{billed}", crate::reason::because(&format!("Meshy refused the request (HTTP {})", r.status), &why))
+    });
+    let mut error = ProviderError::new(kind, message);
     error.retry_after_ms = r
         .header("retry-after")
         .filter(|v| v.len() <= 16)

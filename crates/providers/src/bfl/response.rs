@@ -84,14 +84,19 @@ fn reason(body: &[u8]) -> Option<String> {
 pub(super) fn refused_create(reply: &HttpResponse) -> bool {
     matches!(reply.status, 400 | 401 | 402 | 403 | 422 | 429) && reply.body.len() <= METADATA_BYTES && reason(&reply.body).is_some()
 }
-pub(super) fn check(reply: &HttpResponse, key: &Secret, create: bool) -> Result<(), ProviderError> {
+/// An API reply's error with Black Forest Labs' own reason, when its body gives one. Only a refused
+/// create says what to do before running again: a task already taken may still run whatever a
+/// status check is told.
+pub(super) fn check(reply: &HttpResponse, key: &Secret, about: About) -> Result<(), ProviderError> {
     if reply.body.len() > METADATA_BYTES {
         return Err(malformed("Black Forest Labs metadata exceeds 64 KiB"));
     }
     if reply.status == 200 {
         return Ok(());
     }
+    let refused = about == About::Create && refused_create(reply);
     let what = match reply.status {
+        _ if !refused => "the Black Forest Labs request failed",
         401 | 403 => "Black Forest Labs refused the key",
         402 => "the Black Forest Labs account is out of credits; add credits, then run again",
         429 => "Black Forest Labs is already running as many tasks as this account may have",
@@ -99,11 +104,11 @@ pub(super) fn check(reply: &HttpResponse, key: &Secret, create: bool) -> Result<
         _ => "the Black Forest Labs request failed",
     };
     let why = crate::reason::said(&reason(&reply.body).unwrap_or_default(), |text| text.contains(key.expose()));
-    let billed = if create && !refused_create(reply) { "; it may have been billed" } else { "" };
-    let mut error = ProviderError::new(
-        ProviderError::from_status(reply.status, b"").kind,
-        format!("{}{billed}", crate::reason::because(&format!("{what} (HTTP {})", reply.status), &why)),
-    );
+    let message = about.refused("Black Forest Labs", reply.status, &why).unwrap_or_else(|| {
+        let billed = if refused { "" } else { "; it may have been billed" };
+        format!("{}{billed}", crate::reason::because(&format!("{what} (HTTP {})", reply.status), &why))
+    });
+    let mut error = ProviderError::new(ProviderError::from_status(reply.status, b"").kind, message);
     error.retry_after_ms = reply
         .header("retry-after")
         .filter(|s| s.len() <= 10)

@@ -2,7 +2,7 @@
 //! "Submission certainty"): a documented refusal clears the paid mark and tells the person what
 //! to change; anything else keeps the job possibly billed. No reply's key or link is shown.
 use crate::secrets::Secret;
-use crate::{BoxFuture, ErrorKind, Http, HttpRequest, HttpResponse, JobInput, Provider, ProviderError, ProviderJob, SubmitContext};
+use crate::{BoxFuture, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobInput, Provider, ProviderError, ProviderJob, SubmitContext};
 use futures::executor::block_on;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -190,6 +190,134 @@ fn any_other_failed_create_may_have_been_billed() {
             assert!(!refused, "{} {status}: {}", case.name, error.message);
             assert!(error.message.contains("billed"), "{} {status}: {}", case.name, error.message);
         }
+    }
+}
+
+/// Answers every request alike.
+struct Same(HttpResponse);
+impl Http for Same {
+    fn send(&self, _: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+        Box::pin(async { Ok(self.0.clone()) })
+    }
+    fn send_no_redirect(&self, _: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+        Box::pin(async { Ok(self.0.clone()) })
+    }
+}
+/// A job the provider already took, for the adapters whose later requests share their words with
+/// the create's.
+struct Taken {
+    service: &'static str,
+    build: Build,
+    handle: JobHandle,
+    /// An error reply's body with `{}` where its message goes.
+    body: Value,
+    /// Whether the adapter can ask the provider to stop a job.
+    stops: bool,
+}
+fn taken() -> Vec<Taken> {
+    let uuid = "7d1b6a3e-2c4f-4b8e-9f10-3a5c7e9b1d24";
+    let handle = |id: &str, data: Value| JobHandle { remote_id: id.into(), data };
+    let polling = "https://api.bfl.ai/v1/get_result?id=task-1";
+    vec![
+        Taken {
+            service: "Black Forest Labs",
+            build: |key, http| Arc::new(crate::bfl::Bfl::new(key, http)),
+            handle: handle("task-1", json!({"v": 1, "polling_url": polling, "width": 64, "height": 64})),
+            body: json!({"detail": "{}"}),
+            stops: false,
+        },
+        Taken {
+            service: "Meshy",
+            build: |key, http| Arc::new(crate::meshy::Meshy::new(key, http)),
+            handle: handle("task-1", json!({"v": 1, "type": crate::meshy::TEXT})),
+            body: json!({"message": "{}"}),
+            stops: false,
+        },
+        Taken {
+            service: "Tripo",
+            build: |key, http| Arc::new(crate::tripo::Tripo::new(key, http)),
+            handle: handle("task-1", json!({"v": 1, "type": crate::tripo::TEXT})),
+            body: json!({"code": 2010, "message": "{}", "suggestion": ""}),
+            stops: false,
+        },
+        Taken {
+            service: "Kling",
+            build: |key, http| Arc::new(crate::kling::Kling::new(key, http)),
+            handle: handle("860120339150405712", json!({"v": 1, "path": "videos/text2video"})),
+            body: json!({"code": 1102, "message": "{}"}),
+            stops: false,
+        },
+        Taken {
+            service: "Seedance",
+            build: |key, http| Arc::new(crate::seedance::Seedance::new(key, http)),
+            handle: handle("cgt-20261023101530-7xk2p", json!({"v": 1, "model": crate::seedance::V2_0})),
+            body: json!({"error": {"code": "AccountOverdueError", "message": "{}"}}),
+            stops: true,
+        },
+        Taken {
+            service: "Stability AI",
+            build: |key, http| Arc::new(crate::stability::Stability::new(key, http)),
+            handle: handle(&"a".repeat(64), json!({"v": 1, "duration": 30})),
+            body: json!({"id": "public", "name": "payment_required", "errors": ["{}"]}),
+            stops: false,
+        },
+        Taken {
+            service: "Replicate",
+            build: |key, http| Arc::new(crate::replicate::Replicate::new(key, http)),
+            handle: handle("prediction-1", json!({"v": 1, "model": crate::replicate::HELLO, "shape": "text", "requested": 1})),
+            body: json!({"title": "Insufficient credit", "detail": "{}"}),
+            stops: true,
+        },
+        Taken {
+            service: "Comfy Cloud",
+            build: |key, http| Arc::new(crate::comfy_cloud::ComfyCloud::new(key, http, Arc::new(|| 0))),
+            handle: handle(uuid, json!({"v": 1})),
+            body: json!({"error": {"code": "insufficient_credits", "message": "{}"}}),
+            stops: true,
+        },
+        Taken {
+            service: "Higgsfield",
+            build: |key, http| Arc::new(crate::higgsfield::Higgsfield::new(key, http)),
+            handle: handle(uuid, json!({"v": 1, "model": crate::higgsfield::SOUL, "count": 1})),
+            body: json!({"detail": "{}"}),
+            stops: true,
+        },
+    ]
+}
+
+/// The provider took the job, so a refused key or empty balance says nothing about the job
+/// itself: "add credits, then run again" would have a person buy it twice.
+#[test]
+fn a_refused_status_check_or_cancel_says_the_job_may_still_run_and_be_billed() {
+    for case in taken() {
+        // Higgsfield's key is an id and a secret.
+        let key = || Secret::new(if case.service == "Higgsfield" { "refusal-fixture-id:refusal-fixture-key-not-real" } else { KEY }).unwrap();
+        let provider = |status: u16, body: Vec<u8>| (case.build)(key(), Arc::new(Same(HttpResponse { status, headers: vec![], body })));
+        for status in [401u16, 402, 403, 429, 500] {
+            for (body, reason) in [(fill(&case.body, "the boat is not yours"), true), (b"<html>no</html>".to_vec(), false)] {
+                let provider = provider(status, body);
+                let name = format!("{} {status} {reason}", case.service);
+                let mut errors = vec![("status check", block_on(provider.poll(&case.handle)).unwrap_err())];
+                if case.stops {
+                    // Seedance reads the task before it stops it.
+                    let what = if case.service == "Seedance" { "" } else { "cancel request" };
+                    errors.push((what, block_on(provider.cancel(&case.handle)).unwrap_err()));
+                }
+                for (what, error) in errors {
+                    let said = &error.message;
+                    assert!(said.starts_with(&format!("the {}", case.service)), "{name}: {said}");
+                    assert!(said.contains(&format!("{what} failed (HTTP {status})")), "{name}: {said}");
+                    assert!(said.ends_with("; a submitted generation may still run and be billed"), "{name}: {said}");
+                    // Stability AI documents one kind of 403, about content.
+                    let unread = !reason || status == 500 || (case.service == "Stability AI" && status == 403);
+                    assert!(unread || said.contains("the boat is not yours"), "{name}: {said}");
+                    assert!(!said.contains("run again") && !said.contains("add credits"), "{name}: {said}");
+                }
+            }
+        }
+        let echoed = provider(401, fill(&case.body, &format!("bad key {KEY}")));
+        let error = block_on(echoed.poll(&case.handle)).unwrap_err();
+        assert!(!error.message.contains(KEY) && error.message.contains("may still run and be billed"), "{}: {}", case.service, error.message);
     }
 }
 

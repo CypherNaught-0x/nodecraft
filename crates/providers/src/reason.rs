@@ -83,6 +83,42 @@ pub(crate) fn lost(error: ProviderError, service: &str, billed: &str) -> Provide
 pub(crate) fn because(what: &str, why: &str) -> String {
     if why.is_empty() { what.to_owned() } else { format!("{what}: {why}") }
 }
+/// What is still true of a job the provider took when a later request about it fails.
+pub(crate) const TAKEN: &str = "a submitted generation may still run and be billed";
+/// What a request is about, which decides what its failure says about money.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum About {
+    /// The paid create.
+    Create,
+    /// How a job the provider already took is doing.
+    Status,
+    /// Stopping a job the provider already took.
+    Cancel,
+    /// Nothing paid: an upload, a list or an estimate.
+    Free,
+}
+impl About {
+    /// What to add when a request is lost and its reply unknown: `create` for a lost create.
+    pub(crate) fn lost(self, create: &'static str) -> &'static str {
+        match self {
+            Self::Create => create,
+            Self::Status | Self::Cancel => TAKEN,
+            Self::Free => "",
+        }
+    }
+    /// What to say when `service` refused a request about a job it already took; `None` for any
+    /// other request. The words for a refused create ("add credits, then run again") would be
+    /// wrong here: the reply is about this request, the job may go on, and running it again could
+    /// buy it twice.
+    pub(crate) fn refused(self, service: &str, status: u16, why: &str) -> Option<String> {
+        let what = match self {
+            Self::Status => "status check",
+            Self::Cancel => "cancel request",
+            Self::Create | Self::Free => return None,
+        };
+        Some(format!("{}; {TAKEN}", because(&format!("the {service} {what} failed (HTTP {status})"), why)))
+    }
+}
 /// An error reply's JSON, when it is small enough to be one.
 pub(crate) fn json(body: &[u8]) -> Option<Value> {
     if body.len() > MAX_BODY { None } else { serde_json::from_slice(body).ok() }
