@@ -182,7 +182,7 @@ fn runway_signed_credit_adjustments_preserve_successful_video_downloads() {
     }
 }
 #[test]
-fn runway_failures_do_not_echo_provider_text_or_claim_unproved_nonbilling() {
+fn runway_failures_withhold_secrets_and_only_documented_refusals_prove_nonbilling() {
     for (status, kind) in [
         (400, ErrorKind::UnsupportedInput),
         (401, ErrorKind::Auth),
@@ -202,7 +202,8 @@ fn runway_failures_do_not_echo_provider_text_or_claim_unproved_nonbilling() {
         assert_eq!(e.kind, kind);
         assert!(!e.message.contains(KEY));
         assert_eq!(e.retry_after_ms, Some(7000));
-        assert!(scope.finish_error().is_none());
+        // The three statuses Runway documents for a create, each with its `error` text.
+        assert_eq!(scope.finish_error().is_some(), matches!(status, 400 | 401 | 429), "{status}");
     }
     for (code, kind) in [
         ("SAFETY.INPUT.TEXT", ErrorKind::BlockedContent),
@@ -217,6 +218,28 @@ fn runway_failures_do_not_echo_provider_text_or_claim_unproved_nonbilling() {
     }
     let p = Runway::new(key(), Wire::new(vec![Err(ProviderError::new(ErrorKind::Network, KEY))]));
     assert!(!block_on(p.submit(&job(GEN4_5))).unwrap_err().message.contains(KEY));
+}
+/// The video was already accepted, so what a later request is told never reads as a refused create.
+#[test]
+fn a_refused_status_check_or_cancel_still_warns_that_the_task_may_be_billed() {
+    for (status, kind) in [(400, ErrorKind::UnsupportedInput), (401, ErrorKind::Auth), (429, ErrorKind::RateLimited)] {
+        let refusal = || reply(status, json!({"error":"the boat is not yours"}));
+        let poll = block_on(Runway::new(key(), Wire::new(vec![refusal()])).poll(&handle())).unwrap_err();
+        let cancel = block_on(Runway::new(key(), Wire::new(vec![task("RUNNING"), refusal()])).cancel(&handle())).unwrap_err();
+        for error in [poll, cancel] {
+            assert_eq!((error.kind, error.retry_after_ms), (kind, Some(7000)));
+            assert_eq!(error.message, format!("Runway request failed (HTTP {status}): the boat is not yours; an accepted task may still run and be billed"));
+        }
+    }
+    let echoed = Wire::new(vec![reply(401, json!({"error":format!("bad key {KEY}")}))]);
+    let error = block_on(Runway::new(key(), echoed).poll(&handle())).unwrap_err();
+    assert!(!error.message.contains(KEY) && error.message.contains("may still run and be billed"), "{}", error.message);
+}
+#[test]
+fn a_lost_runway_request_says_which_server_and_how() {
+    let lost = Err(ProviderError::new(ErrorKind::Network, "can't reach api.dev.runwayml.com"));
+    let error = block_on(Runway::new(key(), Wire::new(vec![lost])).poll(&handle())).unwrap_err();
+    assert_eq!(error.message, "can't reach api.dev.runwayml.com; an accepted task may still run and be billed");
 }
 #[test]
 fn runway_cancel_is_idempotent_and_does_not_delete_an_already_finished_output() {

@@ -345,6 +345,7 @@ fn errors_map_to_shared_kinds_and_only_documented_refusals_clear_the_charge() {
         assert_eq!(error.kind, kind, "HTTP {status} {}", String::from_utf8_lossy(&reply_body));
         assert!(error.message.contains(&status.to_string()), "{}", error.message);
         assert_eq!(scope.finish_error().is_some(), refusal, "HTTP {status} {}: refusal evidence", String::from_utf8_lossy(&reply_body));
+        assert_eq!(error.message.ends_with("; it may have been billed"), !refusal, "{}", error.message);
     }
 }
 

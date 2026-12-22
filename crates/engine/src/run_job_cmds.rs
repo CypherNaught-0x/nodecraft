@@ -131,7 +131,9 @@ pub(crate) fn register(board: &Arc<Mutex<Board>>, services: &mut crate::commands
 fn view(v: &JobView) -> Value {
     let (state, waiting, position, fraction, reason) = match &v.state {
         JobState::Queued => ("queued", false, None, None, None),
-        JobState::Running { waiting, position, fraction, .. } => ("running", *waiting, *position, fraction.filter(|f| f.is_finite()), None),
+        JobState::Running { waiting, position, fraction, .. } => {
+            ("running", *waiting && v.provider.is_some(), *position, fraction.filter(|f| f.is_finite()), None)
+        }
         JobState::Retrying { reason, .. } => ("retrying", false, None, None, Some(reason.clone())),
         JobState::Done => ("done", false, None, None, None),
         JobState::Failed { reason, .. } => ("failed", false, None, None, Some(reason.clone())),
@@ -149,7 +151,10 @@ fn view(v: &JobView) -> Value {
         "waiting_at_provider": waiting,
         "position": position,
         "fraction": fraction,
+        "elapsed_ms": v.timing.elapsed_ms,
+        "typical_ms": v.timing.typical_ms,
         "reason": reason,
+        "detail": v.detail,
         "status": v.status(),
         "sent": v.sent,
         "cancel_requested": v.cancel_requested,
@@ -185,7 +190,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: list_schema,
-            params_doc: "{} -> {jobs: [{run, job, canvas, node, provider, model, estimate, state: queued|running|retrying|done|failed|cancelled, waiting_at_provider, position, fraction, reason, status, sent, cancel_requested, cancel_refused, note, may_be_billed, may_have_been_charged}], max}. The host's jobs as of its last frame, newest last, at most `max` (ended jobs are dropped first, so live ones stay listed); `position` and `fraction` only where the provider says. `sent` false proves nothing reached the provider. `note`: what a finished job left behind (files too large to fetch) and where, else null. `may_be_billed`: it reached the provider and wasn't proven refused, finished or not; count these when tallying spend. `may_have_been_charged`: it ended without a kept result (failed or cancelled) and may still be billed. Read-only.",
+            params_doc: "{} -> {jobs: [{run, job, canvas, node, provider, model, estimate, state: queued|running|retrying|done|failed|cancelled, waiting_at_provider, position, fraction, elapsed_ms, typical_ms, reason, detail, status, sent, cancel_requested, cancel_refused, note, may_be_billed, may_have_been_charged}], max}. The host's jobs as of its last frame, newest last, at most `max` (ended jobs are dropped first, so live ones stay listed); `position` and `fraction` only where the provider says. `elapsed_ms`: how long it has been working, without time in a queue (null while it isn't running, or was followed after a restart). `typical_ms`: how long this model usually takes, from past runs here or else the catalog's hint (null when unknown). `detail`: what the tool a failed local job ran said, in a few lines (else null). `sent` false proves nothing reached the provider. `note`: what a finished job left behind (files too large to fetch) and where, else null. `may_be_billed`: it reached the provider and wasn't proven refused, finished or not; count these when tallying spend. `may_have_been_charged`: it ended without a kept result (failed or cancelled) and may still be billed. Read-only.",
             enabled: enabled_list,
             run: run_list,
         },
@@ -228,6 +233,8 @@ mod tests {
             unrefused_attempt: false,
             preview: None,
             made: None,
+            detail: None,
+            timing: Default::default(),
         }
     }
 
@@ -287,6 +294,25 @@ mod tests {
     }
 
     #[test]
+    fn a_render_waiting_for_another_is_not_listed_as_waiting_at_a_provider() {
+        let mut board = Board::default();
+        let waiting = |message: Option<&str>| JobState::Running {
+            attempt: 1,
+            waiting: true,
+            position: None,
+            fraction: None,
+            message: message.map(str::to_owned),
+            reconnecting: false,
+        };
+        let mut render = job(1, waiting(Some("Waiting for another video to finish rendering")), false);
+        (render.provider, render.model) = (None, None);
+        board.publish(vec![render, job(2, waiting(None), true)]);
+        let listed = board.serve(&json!({"op": "list"})).unwrap();
+        let said: Vec<_> = listed["jobs"].as_array().unwrap().iter().map(|j| (j["waiting_at_provider"].clone(), j["status"].clone())).collect();
+        assert_eq!(said, [(json!(false), json!("Waiting for another video to finish rendering")), (json!(true), json!("Waiting at the provider"))]);
+    }
+
+    #[test]
     fn the_list_is_capped_and_keeps_live_jobs_before_ended_ones() {
         let mut board = Board::default();
         // Ended jobs first, then live ones, more than fit.
@@ -309,9 +335,20 @@ mod tests {
     fn a_running_or_finished_paid_job_may_be_billed() {
         let mut board = Board::default();
         let refused = JobState::Failed { reason: "refused".into(), cause: None };
-        board.publish(vec![job(1, running(), true), job(2, JobState::Done, true), job(3, JobState::Queued, false), job(4, refused, false)]);
+        // The provider took this one, so its filter may have withheld a result it billed.
+        let blocked = JobState::Failed { reason: "blocked".into(), cause: Some(nodecraft_providers::ErrorKind::BlockedContent) };
+        board.publish(vec![
+            job(1, running(), true),
+            job(2, JobState::Done, true),
+            job(3, JobState::Queued, false),
+            job(4, refused, false),
+            job(5, blocked, true),
+        ]);
         let listed = board.serve(&json!({"op": "list"})).unwrap();
         let flags: Vec<_> = listed["jobs"].as_array().unwrap().iter().map(|j| (j["may_be_billed"].clone(), j["may_have_been_charged"].clone())).collect();
-        assert_eq!(flags, [(json!(true), json!(false)), (json!(true), json!(false)), (json!(false), json!(false)), (json!(false), json!(false))]);
+        assert_eq!(
+            flags,
+            [(json!(true), json!(false)), (json!(true), json!(false)), (json!(false), json!(false)), (json!(false), json!(false)), (json!(true), json!(true))]
+        );
     }
 }

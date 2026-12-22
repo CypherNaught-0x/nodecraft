@@ -284,6 +284,12 @@ fn magnific38_secret_header_is_redacted_even_without_explicit_marking() {
 fn magnific38_documented_problem_details_and_malformed_refusals_are_bounded() {
     let body = json!({"problem":{"message":"Validation error","invalid_params":[{"name":"image","field":"image","reason":"Invalid image"}]}});
     assert!(response::refusal(&reply(400, body).unwrap(), Limits::default()));
+    // The same details on their own, as Magnific's reference shows them.
+    let flat = json!({"request_id":"public","message":"Validation error","invalid_params":[{"reason":"Invalid image","field":"image"}]});
+    assert!(response::refusal(&reply(400, flat.clone()).unwrap(), Limits::default()));
+    let error = response::check(&reply(400, flat.clone()).unwrap(), Limits::default(), &key(), true).unwrap_err();
+    assert!(error.message.ends_with("Validation error (image: Invalid image)"), "{}", error.message);
+    assert!(!response::refusal(&reply(401, flat).unwrap(), Limits::default()), "problem details are a 400's");
     for (headers, body) in [
         (vec![], b"{\"message\":\"bad\",\"message\":\"other\"}".to_vec()),
         (vec![("content-type".into(), "text/html".into())], serde_json::to_vec(&json!({"message":"Invalid API key"})).unwrap()),

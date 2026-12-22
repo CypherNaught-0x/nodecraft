@@ -577,7 +577,10 @@ impl LlmClient {
         let streamed = on_text.is_some();
         let (cap, timeout) = self.limits(&req, streamed);
         let path = format!("model/{}/{}", segment(req.model.trim()), if streamed { "converse-stream" } else { "converse" });
-        let mut request = HttpRequest::post_json(self.endpoint.url(&path), &body(&req))?.timeout_ms(timeout).max_response_bytes(cap);
+        let mut request = HttpRequest::post_json(self.endpoint.url(&path), &body(&req))?
+            .timeout_ms(timeout)
+            .idle_timeout_ms(super::STREAM_IDLE_TIMEOUT_MS)
+            .max_response_bytes(cap);
         if streamed {
             request = request.header("Accept", "application/vnd.amazon.eventstream");
         }

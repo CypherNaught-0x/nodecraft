@@ -1645,6 +1645,33 @@ pub fn take_outputs(outputs: &Outputs, job: JobId) -> Vec<(String, Value)> {
     }
 }
 
+/// What a long local action says while it works, for the person watching it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Report {
+    /// How far it is (0 to 1), when it can tell, and what it is doing in a few words.
+    Progress { fraction: Option<f32>, message: String },
+    /// It can't work until something else here is done; says what it waits for.
+    Waiting(String),
+    /// More about why it is about to fail than its error says, such as what a tool it ran said.
+    /// Never holds paths, keys or other private data.
+    Detail(String),
+}
+
+/// How a long action hears that it should stop and says how it is doing.
+#[derive(Clone, Copy)]
+pub struct Watch<'a> {
+    /// Turns true once the run is cancelled.
+    pub cancelled: &'a dyn Fn() -> bool,
+    pub report: &'a dyn Fn(Report),
+}
+
+impl<'a> Watch<'a> {
+    /// One nobody listens to.
+    pub fn quiet(cancelled: &'a dyn Fn() -> bool) -> Self {
+        Self { cancelled, report: &|_| {} }
+    }
+}
+
 /// Runs local actions (#410) for [`SourceRunner`]: the host implements it with access to the
 /// project's assets. An error is a message for the person; it never panics.
 pub trait ActionExecutor: crate::driver::MaybeSendSync {
@@ -1663,6 +1690,11 @@ pub trait ActionExecutor: crate::driver::MaybeSendSync {
         self.execute(action, params, inputs)
     }
 
+    /// [`ActionExecutor::execute_cancellable`] for work long enough to say how it is doing.
+    fn execute_watched(&self, action: &str, params: &nodecraft_types::ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
+        self.execute_cancellable(action, params, inputs, watch.cancelled)
+    }
+
     /// Whether `action` can take minutes (a video render), so it gets a thread of its own rather
     /// than holding one of the runtime's. Natively only: the browser runs every action in place.
     fn long_running(&self, action: &str) -> bool {
@@ -1678,12 +1710,13 @@ async fn execute(
     params: nodecraft_types::ParamValues,
     inputs: Vec<Value>,
     cancel: crate::driver::CancelToken,
+    report: impl Fn(Report) + Send + 'static,
 ) -> Result<Value, String> {
     #[cfg(not(target_arch = "wasm32"))]
     if actions.long_running(&action) {
         let (sender, receiver) = futures::channel::oneshot::channel();
         let spawned = std::thread::Builder::new().name("nodecraft-action".into()).spawn(move || {
-            let _ = sender.send(actions.execute_cancellable(&action, &params, &inputs, &|| cancel.is_cancelled()));
+            let _ = sender.send(actions.execute_watched(&action, &params, &inputs, Watch { cancelled: &|| cancel.is_cancelled(), report: &report }));
         });
         return match spawned {
             // A thread that ends without an answer panicked; its job fails rather than the run.
@@ -1691,7 +1724,7 @@ async fn execute(
             Err(_) => Err("the action's thread couldn't start".into()),
         };
     }
-    actions.execute_cancellable(&action, &params, &inputs, &|| cancel.is_cancelled())
+    actions.execute_watched(&action, &params, &inputs, Watch { cancelled: &|| cancel.is_cancelled(), report: &report })
 }
 
 /// Runs jobs that need no provider: a [`JobSpec::Source`] emits its value, and a
@@ -1702,6 +1735,7 @@ pub struct SourceRunner {
     work: Arc<Mutex<BTreeMap<JobId, JobSpec>>>,
     pub outputs: Outputs,
     actions: Option<Arc<dyn ActionExecutor>>,
+    reports: Option<Arc<dyn Fn(JobId, Report) + Send + Sync>>,
 }
 
 impl SourceRunner {
@@ -1714,6 +1748,12 @@ impl SourceRunner {
         self.actions = Some(actions);
         self
     }
+
+    /// Hands what each long action says while it works to `reports`, on the action's thread.
+    pub fn with_reports(mut self, reports: Arc<dyn Fn(JobId, Report) + Send + Sync>) -> Self {
+        self.reports = Some(reports);
+        self
+    }
 }
 
 impl crate::driver::JobRunner for SourceRunner {
@@ -1721,6 +1761,12 @@ impl crate::driver::JobRunner for SourceRunner {
         let work = self.work.lock().unwrap_or_else(PoisonError::into_inner).remove(&start.job);
         let outputs = self.outputs.clone();
         let actions = self.actions.clone();
+        let (reports, job) = (self.reports.clone(), start.job);
+        let report = move |report| {
+            if let Some(reports) = &reports {
+                reports(job, report);
+            }
+        };
         Box::pin(async move {
             if cancel.is_cancelled() {
                 return Outcome::Cancelled;
@@ -1732,7 +1778,7 @@ impl crate::driver::JobRunner for SourceRunner {
                 },
                 Some(JobSpec::Generate { .. }) => Outcome::Failed { error: format!("{} needs a provider runner", start.job), transient: false },
                 Some(JobSpec::Action { action, params, inputs, output, .. }) => match actions {
-                    Some(actions) => match execute(actions, action, params, inputs, cancel.clone()).await {
+                    Some(actions) => match execute(actions, action, params, inputs, cancel.clone(), report).await {
                         Ok(value) => match outputs.put(start.job, vec![(output, value)]) {
                             Ok(()) => Outcome::Done,
                             Err(error) => Outcome::Failed { error, transient: false },

@@ -73,7 +73,8 @@ impl Http for Transport {
                 assert_eq!(r.method, if n == 1 { nodecraft_providers::HttpMethod::Post } else { nodecraft_providers::HttpMethod::Get });
                 let (model, version) = nodecraft_providers::replicate::SDXL.split_once(':').unwrap();
                 let body = serde_json::to_vec(&serde_json::json!({"id":"fixture-prediction","model":model,"version":version,"status":if n==1 {"starting"}else{"succeeded"},"output":["https://replicate.delivery/expired"]})).unwrap();
-                Box::pin(async move { Ok(HttpResponse { status: if n == 3 { 403 } else { 200 }, headers: vec![], body }) })
+                let status = if r.url.starts_with("https://replicate.delivery/") { 403 } else { 200 };
+                Box::pin(async move { Ok(HttpResponse { status, headers: vec![], body }) })
             }
             Script::Pending => Box::pin(futures::future::pending()),
         }
@@ -267,19 +268,23 @@ fn rejected_create_cancels_once_and_preserves_safe_id_in_driver_failure_after_se
     }
 }
 
+/// The paid prediction is read again for fresh links before the job gives up; it is never made
+/// again.
 #[test]
-fn inaccessible_cdn_link_is_terminal_without_api_key_advice_or_another_create() {
+fn an_inaccessible_cdn_link_is_fetched_again_without_api_key_advice_or_another_create() {
     let t = Arc::new(Transport { script: Script::DownloadAuth, requests: AtomicUsize::new(0) });
     let (r, b, out) = runner(Budgets::default());
     let mut q = registration(t.clone(), Some(Some(money(7))));
     q.job.model = nodecraft_providers::replicate::SDXL.into();
     r.register(JobId(1), q);
-    let (s, events) = drive(r);
+    let (s, events) = drive(r.clone());
+    // As a host does once the job's retries are used up.
+    r.settle(JobId(1));
     let Some(JobState::Failed { error }) = s.state(JobId(1)) else { panic!("failure") };
     assert!(error.contains("output link"));
     assert!(!error.contains("API key"));
-    assert!(!events.iter().any(|e| matches!(e, Event::Retrying { .. })));
-    assert_eq!(t.requests.load(Ordering::SeqCst), 3);
+    // The transport refuses a second create: every later request polls it or fetches its file.
+    assert!(t.requests.load(Ordering::SeqCst) > 3, "{events:?}");
     assert_eq!(out.load(Ordering::SeqCst), 0);
     assert_eq!(b.log.lock().unwrap().entries().map(|e| e.status).collect::<Vec<_>>(), [Charge::Unresolved]);
 }

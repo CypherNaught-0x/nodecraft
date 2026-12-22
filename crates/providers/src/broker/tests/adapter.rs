@@ -189,8 +189,13 @@ fn errors_never_echo_the_credential() {
     let long = reply(500, json!({"error": format!("{}{KEY}", "x".repeat(280))}));
     let error = block_on(broker(template(), Transport::new(vec![long])).submit(&job())).unwrap_err();
     assert!(!error.message.contains(&KEY[..8]), "{}", error.message);
-    let error = block_on(broker(template(), Transport::new(vec![echo(500)])).poll(&handle())).unwrap_err();
-    assert!(!error.message.contains(KEY), "{}", error.message);
+    for status in [401, 402, 500] {
+        let b = broker(template(), Transport::new(vec![echo(status), echo(status)]));
+        for error in [block_on(b.poll(&handle())).unwrap_err(), block_on(b.cancel(&handle())).unwrap_err()] {
+            assert!(!error.message.contains(KEY), "{}", error.message);
+            assert!(error.message.ends_with("; the job may still run and be billed"), "the service has the job: {}", error.message);
+        }
+    }
     let failed = reply(200, json!({"status": "failed", "error": {"message": format!("no: {KEY}")}}));
     let JobProgress::Failed(e) = block_on(broker(template(), Transport::new(vec![failed])).poll(&handle())).unwrap() else { panic!("failed") };
     assert!(!e.message.contains(KEY), "{}", e.message);

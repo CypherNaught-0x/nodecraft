@@ -5,6 +5,7 @@ mod response;
 #[cfg(test)]
 mod tests;
 
+use crate::reason::{About, TAKEN};
 use crate::secrets::Secret;
 use crate::{
     BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission,
@@ -47,7 +48,7 @@ fn malformed(message: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, message)
 }
 fn transport(error: ProviderError) -> ProviderError {
-    ProviderError::new(error.kind, "Black Forest Labs request failed; a submitted generation may still run and be billed")
+    crate::reason::lost(error, "Black Forest Labs", TAKEN)
 }
 
 /// Fixed model and origin. Credentials never enter a saved polling handle or output request.
@@ -73,7 +74,12 @@ impl Bfl {
             context.paid();
         }
         let reply = self.http.send_no_redirect(request).await.map_err(transport)?;
-        response::check(&reply)?;
+        if response::refused_create(&reply)
+            && let Some(context) = context
+        {
+            context.refused();
+        }
+        response::check(&reply, &self.key, About::Create)?;
         let receipt: response::Receipt = serde_json::from_slice(&reply.body).map_err(|_| malformed("Black Forest Labs returned an invalid task receipt"))?;
         response::task_id(&receipt.id, &self.key)?;
         response::poll_url(&receipt.polling_url, &receipt.id, &self.key)?;
@@ -102,7 +108,7 @@ impl Bfl {
         };
         response::poll_url(url, &handle.remote_id, &self.key)?;
         let reply = self.http.send_no_redirect(self.auth(HttpRequest::get(url))?).await.map_err(transport)?;
-        response::check(&reply)?;
+        response::check(&reply, &self.key, About::Status)?;
         match response::status(&reply.body, &handle.remote_id, &self.key)? {
             response::Status::Progress(progress) => Ok(progress),
             response::Status::Ready(url) => {
@@ -134,6 +140,11 @@ impl Bfl {
 impl Provider for Bfl {
     fn id(&self) -> &str {
         "bfl"
+    }
+    /// BFL takes 24 tasks at once from an account, but only 6 of FLUX.1 Kontext [max], and refuses
+    /// more with a 429.
+    fn max_jobs_at_once(&self) -> Option<usize> {
+        Some(6)
     }
     fn retry_ambiguous_submit(&self) -> bool {
         false

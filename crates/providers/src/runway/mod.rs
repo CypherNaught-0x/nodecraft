@@ -68,11 +68,7 @@ fn task_id(id: &str, key: &Secret) -> Result<(), ProviderError> {
     Ok(())
 }
 fn transport(error: ProviderError) -> ProviderError {
-    ProviderError {
-        kind: error.kind,
-        message: "Runway transport failed; an accepted task may still run and be billed".into(),
-        retry_after_ms: error.retry_after_ms.filter(|v| *v <= 3_600_000),
-    }
+    crate::reason::lost(error, "Runway", "an accepted task may still run and be billed")
 }
 
 /// Fixed-origin adapter. Construction reads no keychain and sends nothing.
@@ -108,7 +104,12 @@ impl Runway {
             context.paid();
         }
         let reply = self.send(request).await?;
-        response::check(&reply, self.limits)?;
+        if response::refused_create(&reply, self.limits)
+            && let Some(context) = context
+        {
+            context.refused();
+        }
+        response::check(&reply, self.limits, &self.key, true)?;
         let id = response::created(&reply.body, &self.key)?;
         Ok(Submission::Queued(JobHandle { remote_id: id, data: serde_json::json!({"v":1,"model":job.model,"duration":duration}) }))
     }
@@ -126,7 +127,7 @@ impl Runway {
     async fn task(&self, handle: &JobHandle) -> Result<response::Status, ProviderError> {
         self.handle(handle)?;
         let reply = self.send(HttpRequest::get(format!("{API}/tasks/{}", handle.remote_id)).timeout_ms(30_000)).await?;
-        response::check(&reply, self.limits)?;
+        response::check(&reply, self.limits, &self.key, false)?;
         response::status(&reply.body, &handle.remote_id, &self.key)
     }
     async fn progress(&self, handle: &JobHandle) -> Result<JobProgress, ProviderError> {
@@ -161,7 +162,7 @@ impl Runway {
         if reply.body.len() <= self.limits.response_bytes && matches!(reply.status, 204 | 404) {
             return Ok(());
         }
-        response::check(&reply, self.limits)?;
+        response::check(&reply, self.limits, &self.key, false)?;
         Err(malformed("Runway did not confirm cancellation"))
     }
 }
