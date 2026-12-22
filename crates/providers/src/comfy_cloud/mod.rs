@@ -85,8 +85,7 @@ fn malformed(s: impl Into<String>) -> ProviderError {
 
 /// A transport failure, saying when it may hide a created (billable) job.
 fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    let message = if paid { "Comfy Cloud transport failed; the job may have been created" } else { "Comfy Cloud transport failed" };
-    ProviderError { kind: e.kind, message: message.into(), retry_after_ms: e.retry_after_ms.filter(|ms| *ms <= 3_600_000) }
+    crate::reason::lost(e, "Comfy Cloud", if paid { "the job may have been created" } else { "" })
 }
 
 /// The Comfy Cloud adapter. Constructing it sends nothing.

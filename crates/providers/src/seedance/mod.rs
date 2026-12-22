@@ -64,8 +64,7 @@ fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
 fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    let message = if paid { "Seedance transport failed; the task may have been created and billed once it succeeds" } else { "Seedance transport failed" };
-    ProviderError { kind: e.kind, message: message.into(), retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000) }
+    crate::reason::lost(e, "Seedance", if paid { "the task may have been created and billed once it succeeds" } else { "" })
 }
 /// A task id as ModelArk issues them (`cgt-20250101…-abcd`); anything else is refused before it
 /// reaches a URL.

@@ -64,8 +64,7 @@ fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
 fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    let message = if paid { "Google Cloud transport failed; the video may have been started and billed" } else { "Google Cloud transport failed" };
-    ProviderError { kind: e.kind, message: message.into(), retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000) }
+    crate::reason::lost(e, "Google Cloud", if paid { "the video may have been started and billed" } else { "" })
 }
 
 /// Fixed-origin adapter. Constructing it reads the stored account and sends nothing.

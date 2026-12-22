@@ -59,8 +59,7 @@ fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
 fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    let message = if paid { "Tripo transport failed; the task may have been created and billed" } else { "Tripo transport failed" };
-    ProviderError { kind: e.kind, message: message.into(), retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000) }
+    crate::reason::lost(e, "Tripo", if paid { "the task may have been created and billed" } else { "" })
 }
 /// A task id as Tripo issues them (a UUID); anything else is refused before it reaches a URL.
 fn task_id(s: &str, key: &Secret) -> Result<(), ProviderError> {

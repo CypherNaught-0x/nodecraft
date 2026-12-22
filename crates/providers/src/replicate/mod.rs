@@ -91,11 +91,7 @@ fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
 fn transport(error: ProviderError) -> ProviderError {
-    ProviderError {
-        kind: error.kind,
-        message: "Replicate transport failed; processing or prior billing may be uncertain".into(),
-        retry_after_ms: error.retry_after_ms.filter(|n| *n <= 3_600_000),
-    }
+    crate::reason::lost(error, "Replicate", "processing or prior billing may be uncertain")
 }
 fn reserve<T>(v: &mut Vec<T>, n: usize) -> Result<(), ProviderError> {
     v.try_reserve_exact(n).map_err(|_| malformed("Replicate buffer allocation refused"))

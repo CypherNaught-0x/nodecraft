@@ -494,8 +494,10 @@ The native client gives a server 10 seconds to accept a connection, and a reply 
 minutes between two pieces of it (5 minutes for a chat, whose model may think in silence). Before
 that, only the request's own total timeout applies: a provider that answers synchronously may take
 minutes to send its first byte. A server that can't be reached is reported as such, by its host name
-only, and one that stops halfway as having stopped responding. Neither proves that a paid request
-was not billed. The browser build has the total timeout only.
+only, and one that stops halfway as having stopped responding. Adapters keep those words and add
+that a paid request may still be billed; any other transport error could quote a link, so it is
+shown only as failed. Neither proves that a paid request was not billed. The browser build has the
+total timeout only.
 
 ## Jobs at once
 

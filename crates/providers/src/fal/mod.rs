@@ -115,12 +115,8 @@ fn invalid(s: &'static str) -> ProviderError {
 fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
-fn transport(e: ProviderError) -> ProviderError {
-    ProviderError {
-        kind: e.kind,
-        message: "fal transport failed; prior processing or billing may be uncertain".into(),
-        retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000),
-    }
+fn transport(error: ProviderError) -> ProviderError {
+    crate::reason::lost(error, "fal", "prior processing or billing may be uncertain")
 }
 fn response_bounds(r: &HttpResponse, cap: usize) -> Result<(), ProviderError> {
     if r.body.len() > cap {

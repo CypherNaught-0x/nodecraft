@@ -72,8 +72,7 @@ fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
 fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    let message = if paid { "Gemini transport failed; the video may have been generated and billed" } else { "Gemini transport failed" };
-    ProviderError { kind: e.kind, message: message.into(), retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000) }
+    crate::reason::lost(e, "Gemini", if paid { "the video may have been generated and billed" } else { "" })
 }
 /// A file id as it may appear in a URL path: the Files API names files `files/<id>` with a short
 /// lowercase id, so only the characters a path segment carries safely are accepted.

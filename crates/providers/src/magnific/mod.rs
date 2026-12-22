@@ -24,11 +24,7 @@ fn malformed(message: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, message)
 }
 fn transport(error: ProviderError) -> ProviderError {
-    ProviderError {
-        kind: error.kind,
-        message: "Magnific transport failed; an accepted request may still be running or billed".into(),
-        retry_after_ms: error.retry_after_ms.filter(|n| *n <= 3_600_000),
-    }
+    crate::reason::lost(error, "Magnific", "an accepted request may still be running or billed")
 }
 fn identity(id: &str) -> Result<(), ProviderError> {
     if id.len() != 36 || id.bytes().enumerate().any(|(i, byte)| if matches!(i, 8 | 13 | 18 | 23) { byte != b'-' } else { !byte.is_ascii_hexdigit() }) {

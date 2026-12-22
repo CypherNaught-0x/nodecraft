@@ -69,8 +69,7 @@ fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
 fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    let message = if paid { "Meshy transport failed; the task may have been created and billed" } else { "Meshy transport failed" };
-    ProviderError { kind: e.kind, message: message.into(), retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000) }
+    crate::reason::lost(e, "Meshy", if paid { "the task may have been created and billed" } else { "" })
 }
 /// A task id as it may appear in a URL path; Meshy documents ids as opaque, so only the
 /// characters a path segment carries safely are accepted.

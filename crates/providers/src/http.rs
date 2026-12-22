@@ -22,6 +22,49 @@ const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Redirect hops followed before giving up.
 pub const MAX_REDIRECTS: usize = 5;
 
+/// How an exchange with a server failed, in words that name its host and nothing else of the
+/// request. [`crate::reason::lost`] passes on only these.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Lost {
+    Unreachable,
+    TooSlow,
+    Stalled,
+    Dropped,
+    /// The browser reports a refused cross-origin request (CORS) the same as any other failure,
+    /// and refusing it is what most providers do to a web page (#118).
+    Browser,
+    Failed,
+}
+// Which of these are used depends on the adapters and the client compiled in.
+#[allow(dead_code)]
+impl Lost {
+    pub(crate) const ALL: [Self; 6] = [Self::Unreachable, Self::TooSlow, Self::Stalled, Self::Dropped, Self::Browser, Self::Failed];
+    /// What is said before and after the host.
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Unreachable => ("can't reach ", ""),
+            Self::TooSlow => ("", " took too long to answer"),
+            Self::Stalled => ("", " stopped responding"),
+            Self::Dropped => ("the connection to ", " dropped while reading the reply"),
+            Self::Browser => ("the browser couldn't reach ", "; it may not accept requests from web pages"),
+            Self::Failed => ("the request to ", " failed"),
+        }
+    }
+    pub(crate) fn at(self, host: &str) -> String {
+        let (before, after) = self.words();
+        format!("{before}{host}{after}")
+    }
+    /// Whether `message` is one of these about a plain host, with its port if it has one.
+    pub(crate) fn said(message: &str) -> bool {
+        let plain =
+            |host: &str| (1..=260).contains(&host.len()) && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'));
+        Self::ALL.into_iter().any(|way| {
+            let (before, after) = way.words();
+            message.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).is_some_and(plain)
+        })
+    }
+}
+
 /// Headers that always carry credentials and are dropped when a redirect leaves the origin.
 const ALWAYS_SECRET: &[&str] =
     &["authorization", "proxy-authorization", "cookie", "x-api-key", "api-key", "x-goog-api-key", "xi-api-key", "x-magnific-api-key"];
@@ -450,20 +493,18 @@ mod reqwest_impl {
         let connect = false;
         // A connection that timed out means the same as one refused: the server isn't there.
         let kind = if e.is_timeout() && !connect { ErrorKind::Timeout } else { ErrorKind::Network };
-        let message = if connect {
-            format!("can't reach {host}")
+        let way = if connect {
+            Lost::Unreachable
         } else if e.is_timeout() {
-            format!("{host} took too long to answer")
+            Lost::TooSlow
         } else if e.is_body() || e.is_decode() {
-            format!("the connection to {host} dropped while reading the reply")
+            Lost::Dropped
         } else if cfg!(target_arch = "wasm32") {
-            // The browser reports a refused cross-origin request (CORS) the same as any other
-            // failure, and refusing it is what most providers do to a web page (#118).
-            format!("the browser couldn't reach {host}; it may not accept requests from web pages")
+            Lost::Browser
         } else {
-            format!("the request to {host} failed")
+            Lost::Failed
         };
-        ProviderError::new(kind, message)
+        ProviderError::new(kind, way.at(&host))
     }
 
     /// A server as a person names it: its host, with the port when it isn't the usual one.
@@ -478,7 +519,7 @@ mod reqwest_impl {
         let host = host(response.url());
         match tokio::time::timeout(std::time::Duration::from_millis(idle_ms), response.chunk()).await {
             Ok(chunk) => chunk.map_err(|e| network(&e)),
-            Err(_) => Err(ProviderError::new(ErrorKind::Timeout, format!("{host} stopped responding"))),
+            Err(_) => Err(ProviderError::new(ErrorKind::Timeout, Lost::Stalled.at(&host))),
         }
     }
 

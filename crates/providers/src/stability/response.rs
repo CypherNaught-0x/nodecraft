@@ -3,11 +3,7 @@ use crate::{HttpResponse, Output};
 use serde::Deserialize;
 
 pub(super) fn transport(error: ProviderError) -> ProviderError {
-    ProviderError {
-        kind: error.kind,
-        message: "Stability AI transport failed; prior processing or billing may be uncertain".into(),
-        retry_after_ms: error.retry_after_ms.filter(|n| *n <= 3_600_000),
-    }
+    crate::reason::lost(error, "Stability AI", "prior processing or billing may be uncertain")
 }
 pub(super) fn bounds(reply: &HttpResponse, cap: usize) -> Result<(), ProviderError> {
     let large = || malformed("Stability AI's reply is larger than NodeCraft accepts");

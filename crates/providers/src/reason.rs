@@ -2,6 +2,8 @@
 //!
 //! A provider's words tell a person what to change, but they are untrusted: they may repeat the
 //! key, a signed link or the request. Every adapter passes them through [`said`].
+use crate::ProviderError;
+use crate::http::Lost;
 use serde_json::Value;
 
 /// Shown in place of a message that may hold a credential.
@@ -69,6 +71,14 @@ fn link_start(word: &str) -> Option<usize> {
     let marks = schemes.chain(lower.find("www.").map(|at| (at, at))).chain(query.map(|at| (at, run(at, |c| c.is_ascii()))));
     marks.min().map(|(_, start)| start)
 }
+/// A failed exchange with `service` as an adapter reports it: how the connection failed when the
+/// transport said so in its own words, which name only the host, then `billed`. Any other text
+/// could quote a link or a key, so it is left out.
+pub(crate) fn lost(error: ProviderError, service: &str, billed: &str) -> ProviderError {
+    let what = if Lost::said(&error.message) { error.message } else { format!("{service} transport failed") };
+    let message = if billed.is_empty() { what } else { format!("{what}; {billed}") };
+    ProviderError { kind: error.kind, message, retry_after_ms: error.retry_after_ms.filter(|ms| *ms <= 3_600_000) }
+}
 /// `what`, then the reason when there is one.
 pub(crate) fn because(what: &str, why: &str) -> String {
     if why.is_empty() { what.to_owned() } else { format!("{what}: {why}") }
@@ -114,6 +124,7 @@ pub(crate) fn detail(reply: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ErrorKind;
     use serde_json::json;
 
     #[test]
@@ -173,6 +184,19 @@ mod tests {
         let text = "提示词过长请缩短后重试".repeat(15);
         assert_eq!(said(&text), text);
         assert_eq!(said(&format!("{text}{}", "A".repeat(101))), WITHHELD);
+    }
+
+    #[test]
+    fn a_lost_exchange_names_the_host_but_quotes_nothing_else() {
+        let lost = |message: &str, billed: &str| super::lost(ProviderError::new(ErrorKind::Network, message), "Example", billed).message;
+        for way in Lost::ALL {
+            let said = way.at("api.example.test:8443");
+            assert_eq!(lost(&said, ""), said);
+            assert_eq!(lost(&said, "it may have been billed"), format!("{said}; it may have been billed"));
+        }
+        for hidden in ["key-1234", "can't reach https://a.test/x?token=b", "can't reach a.test/x", "can't reach ", "HTTP client: key-1234"] {
+            assert_eq!(lost(hidden, "it may have been billed"), "Example transport failed; it may have been billed", "{hidden:?}");
+        }
     }
 
     #[test]

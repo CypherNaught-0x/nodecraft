@@ -47,7 +47,7 @@ fn malformed(message: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, message)
 }
 fn transport(error: ProviderError) -> ProviderError {
-    ProviderError::new(error.kind, "Black Forest Labs request failed; a submitted generation may still run and be billed")
+    crate::reason::lost(error, "Black Forest Labs", "a submitted generation may still run and be billed")
 }
 
 /// Fixed model and origin. Credentials never enter a saved polling handle or output request.

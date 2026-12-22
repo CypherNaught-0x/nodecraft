@@ -132,8 +132,7 @@ fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
 fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    let message = if paid { "Higgsfield transport failed; the request may have been accepted and billed" } else { "Higgsfield transport failed" };
-    ProviderError { kind: e.kind, message: message.into(), retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000) }
+    crate::reason::lost(e, "Higgsfield", if paid { "the request may have been accepted and billed" } else { "" })
 }
 /// A request id as Higgsfield issues them (a UUID); anything else is refused before it reaches a URL.
 fn request_id(s: &str) -> Result<(), ProviderError> {

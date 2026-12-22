@@ -120,11 +120,7 @@ impl Seedream {
         if let Some(context) = context {
             context.paid();
         }
-        let reply = self
-            .http
-            .send_no_redirect(req)
-            .await
-            .map_err(|e| ProviderError::new(e.kind, "Seedream transport failed; processing or billing may have occurred"))?;
+        let reply = self.http.send_no_redirect(req).await.map_err(|e| crate::reason::lost(e, "Seedream", "processing or billing may have occurred"))?;
         if reply.body.len() <= self.limits.response_bytes
             && crate::modelark::refused_create(&reply)
             && let Some(context) = context

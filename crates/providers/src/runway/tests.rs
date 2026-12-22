@@ -236,6 +236,12 @@ fn a_refused_status_check_or_cancel_still_warns_that_the_task_may_be_billed() {
     assert!(!error.message.contains(KEY) && error.message.contains("may still run and be billed"), "{}", error.message);
 }
 #[test]
+fn a_lost_runway_request_says_which_server_and_how() {
+    let lost = Err(ProviderError::new(ErrorKind::Network, "can't reach api.dev.runwayml.com"));
+    let error = block_on(Runway::new(key(), Wire::new(vec![lost])).poll(&handle())).unwrap_err();
+    assert_eq!(error.message, "can't reach api.dev.runwayml.com; an accepted task may still run and be billed");
+}
+#[test]
 fn runway_cancel_is_idempotent_and_does_not_delete_an_already_finished_output() {
     for status in [204, 404] {
         let http = Wire::new(vec![task("RUNNING"), reply(status, json!(null))]);

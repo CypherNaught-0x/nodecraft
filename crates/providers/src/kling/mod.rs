@@ -86,8 +86,7 @@ fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
 fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    let message = if paid { "Kling transport failed; the task may have been created and billed" } else { "Kling transport failed" };
-    ProviderError { kind: e.kind, message: message.into(), retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000) }
+    crate::reason::lost(e, "Kling", if paid { "the task may have been created and billed" } else { "" })
 }
 /// A task id as it may appear in a URL path. Kling's ids are long decimal strings; only the
 /// characters a path segment carries safely are accepted.
