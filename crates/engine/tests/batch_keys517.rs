@@ -37,7 +37,7 @@ const BATCH: NodeId = NodeId::from_bytes([1; 16]);
 const PAINTER: NodeId = NodeId::from_bytes([2; 16]);
 const MODEL: &str = "fixture.painter";
 
-fn catalog() -> Catalog {
+fn catalog(pricing: &str) -> Catalog {
     Catalog::from_toml(&format!(
         r#"[[model]]
 id = "{MODEL}"
@@ -47,7 +47,7 @@ label = "Fixture painter"
 description = "Public deterministic test fixture"
 quality = 1
 latency_s = 0
-pricing = {{ type = "per_call", price = "0.01 USD" }}
+pricing = {{ {pricing} }}
 [[model.modes]]
 id = "text-to-image"
 output = "image"
@@ -57,16 +57,41 @@ inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true
     .unwrap()
 }
 
-/// Each task on its own thread; sleeps on a timer thread. Real concurrency, like the app's.
-struct Threads(Instant);
+const PER_CALL: &str = r#"type = "per_call", price = "0.01 USD""#;
+
+/// Each task on its own thread; sleeps on a timer thread. Real concurrency, like the app's, but
+/// no sleep takes longer than 20 ms, so backoffs don't slow the tests.
+struct Threads {
+    started: Instant,
+    /// While `Some`, tasks wait here instead of starting.
+    paused: Mutex<Option<Vec<TaskFuture<()>>>>,
+}
+impl Threads {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { started: Instant::now(), paused: Mutex::default() })
+    }
+    fn pause(&self) {
+        *self.paused.lock().unwrap() = Some(Vec::new());
+    }
+    fn resume(&self) {
+        let waiting = self.paused.lock().unwrap().take().unwrap_or_default();
+        for task in waiting {
+            self.spawn(task);
+        }
+    }
+}
 impl Runtime for Threads {
     fn spawn(&self, task: TaskFuture<()>) {
+        if let Some(waiting) = &mut *self.paused.lock().unwrap() {
+            waiting.push(task);
+            return;
+        }
         std::thread::spawn(move || futures::executor::block_on(task));
     }
     fn sleep(&self, ms: u64) -> TaskFuture<()> {
         let (tx, rx) = futures::channel::oneshot::channel::<()>();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(ms));
+            std::thread::sleep(Duration::from_millis(ms.min(20)));
             let _ = tx.send(());
         });
         Box::pin(async move {
@@ -74,7 +99,7 @@ impl Runtime for Threads {
         })
     }
     fn now_ms(&self) -> u64 {
-        u64::try_from(self.0.elapsed().as_millis()).unwrap_or(u64::MAX)
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 }
 
@@ -95,8 +120,11 @@ enum Mode {
     Hang,
     /// Queues it; every poll is refused, as with a key that was revoked meanwhile.
     LockedOut,
-    /// Queues it; the provider can't be reached for the first dozen polls.
+    /// Queues it; the provider can't be reached for the first forty polls.
     Outage,
+    /// Queues it; the provider made it but can't hand it over, as with a download link that
+    /// expired: every poll fails on its side.
+    Gone,
 }
 
 /// A job the provider holds under its key.
@@ -129,6 +157,13 @@ impl Keeper {
     /// How many jobs it billed: one per new key.
     fn billed(&self) -> usize {
         self.jobs.lock().unwrap().len()
+    }
+    /// How often it was asked about its jobs.
+    fn polls(&self) -> usize {
+        self.jobs.lock().unwrap().values().map(|held| held.polls).sum()
+    }
+    fn forget_polls(&self) {
+        self.jobs.lock().unwrap().values_mut().for_each(|held| held.polls = 0);
     }
     fn sent(&self) -> Vec<String> {
         self.sent.lock().unwrap().clone()
@@ -176,7 +211,7 @@ impl Provider for Keeper {
                     self.hold(&key, &prompt, false);
                     Err(ProviderError::new(ErrorKind::Network, "the connection dropped"))
                 }
-                Mode::SpoilFirstPoll | Mode::SpoilAlways | Mode::Hang | Mode::LockedOut | Mode::Outage => {
+                Mode::SpoilFirstPoll | Mode::SpoilAlways | Mode::Hang | Mode::LockedOut | Mode::Outage | Mode::Gone => {
                     self.hold(&key, &prompt, false);
                     Ok(queued(&key))
                 }
@@ -199,8 +234,11 @@ impl Provider for Keeper {
                     match self.modes.lock().unwrap().get(&held.prompt).copied() {
                         Some(Mode::Hang) => Ok(JobProgress::Running { fraction: None, message: None, partial: None }),
                         Some(Mode::LockedOut) => Err(ProviderError::new(ErrorKind::Auth, "the key was refused")),
-                        Some(Mode::Outage) if held.polls <= 12 => {
+                        Some(Mode::Outage) if held.polls <= 40 => {
                             Err(ProviderError { retry_after_ms: Some(1), ..ProviderError::new(ErrorKind::Network, "no route to host") })
+                        }
+                        Some(Mode::Gone) => {
+                            Err(ProviderError { retry_after_ms: Some(1), ..ProviderError::new(ErrorKind::Server, "the result couldn't be downloaded") })
                         }
                         Some(Mode::SpoilFirstPoll) if held.polls == 1 => Err(ProviderError::new(ErrorKind::Malformed, "the reply can't be read")),
                         Some(Mode::SpoilAlways) => Err(ProviderError::new(ErrorKind::Malformed, "the reply can't be read")),
@@ -225,6 +263,7 @@ struct Fixture {
     keeper: Keeper,
     budget: JobBudget,
     binding: RegisteredProvider,
+    runtime: Arc<Threads>,
 }
 
 /// A batch of two prompts into an image card: one job per prompt.
@@ -237,8 +276,12 @@ fn fixture() -> Fixture {
 
 /// The image card alone, its prompt written on it, on `keeper`.
 fn fixture_on(keeper: &Keeper, prompt: &str) -> Fixture {
+    fixture_priced(keeper, prompt, PER_CALL)
+}
+
+fn fixture_priced(keeper: &Keeper, prompt: &str, pricing: &str) -> Fixture {
     let keeper = keeper.clone();
-    let snapshot = GenerationCatalog::new(RunCatalog::new(catalog()).unwrap()).unwrap();
+    let snapshot = GenerationCatalog::new(RunCatalog::new(catalog(pricing)).unwrap()).unwrap();
     let kinds = snapshot.registry().unwrap();
     let mut project = Project::new(ProjectId::from_bytes([74; 16]), "Batch keys").unwrap();
     Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
@@ -258,16 +301,18 @@ fn fixture_on(keeper: &Keeper, prompt: &str) -> Fixture {
         session: "batch-keys".into(),
         wall_clock_ms: Arc::new(|| 0),
     };
-    let host = RunHost::new(Arc::new(Threads(Instant::now())), budget.clone()).with_retry(RetryPolicy { max_attempts: 1, ..Default::default() });
+    let runtime = Threads::new();
+    let host = RunHost::new(runtime.clone(), budget.clone()).with_retry(RetryPolicy { max_attempts: 1, ..Default::default() });
     let mut services = Services::default();
     host.register(&mut services).unwrap();
+    host.register_resolution(&mut services).unwrap();
     let mut routing = ProviderRouting::new();
     let binding = routing.bind_default(Arc::new(keeper.clone())).unwrap();
     routing.select(PAINTER, "mock", binding.target()).unwrap();
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
     session.set_provider_routing(routing).unwrap();
     host.install(&mut session);
-    Fixture { session, host, keeper, budget, binding }
+    Fixture { session, host, keeper, budget, binding, runtime }
 }
 
 /// Quotes and accepts a run of the painter.
@@ -282,7 +327,7 @@ fn start_nodes(f: &mut Fixture, nodes: &[NodeId]) -> serde_json::Value {
     assert_eq!(q["allowed"], true, "{q}");
     let amounts: serde_json::Map<_, _> = q["totals"].as_object().unwrap().iter().map(|(currency, total)| (currency.clone(), total["micros"].clone())).collect();
     let mut start = request;
-    start["accept"] = json!({"token":q["token"],"partial":q["complete"] != true,"unpriced_jobs":0,"amounts":amounts});
+    start["accept"] = json!({"token":q["token"],"partial":q["complete"] != true,"unpriced_jobs":2,"amounts":amounts});
     f.session.dispatch("run.start", &start).unwrap();
     q
 }
@@ -474,7 +519,7 @@ fn a_card_whose_accepted_job_couldnt_be_followed_fetches_it_when_run_again() {
         let reason = failure(&run(&mut f));
         assert!(reason.contains("Run this card again") && reason.contains("without paying twice"), "{reason}");
         assert_eq!(statuses(&f), [Charge::Unresolved], "it may have been billed");
-        // Still no luck: however often it is tried, the job isn't forgotten.
+        // Still no luck: tried again a few times, the job isn't forgotten.
         for _ in 0..3 {
             failure(&run(&mut f));
         }
@@ -549,17 +594,196 @@ fn a_run_cancelled_before_it_asks_leaves_the_job_to_the_next_one() {
     let mut f = fixture_on(&keeper, "a fox");
     keeper.set("a fox", Mode::LockedOut);
     run(&mut f);
+    // Cancelled before any of the run's tasks started, so the provider is never asked.
+    let polls = keeper.polls();
+    f.runtime.pause();
     start(&mut f);
     f.host.pump(&mut f.session);
     f.host.cancel_all();
+    f.runtime.resume();
     drive(&mut f);
+    assert_eq!((made(&f), keeper.polls()), (0, polls));
     keeper.set("a fox", Mode::Answer);
     run(&mut f);
-    if made(&f) == 0 {
-        // The cancel reached the provider, which stopped the job.
-        run(&mut f);
+    assert_eq!((made(&f), keeper.sent().len(), keeper.billed()), (1, 1, 1), "the job already paid for is fetched");
+    assert_eq!(statuses(&f), [Charge::Actual]);
+}
+
+#[test]
+fn a_cancel_that_reaches_the_provider_ends_the_job_it_followed() {
+    let keeper = Keeper::default();
+    let mut f = fixture_on(&keeper, "a fox");
+    keeper.set("a fox", Mode::LockedOut);
+    run(&mut f);
+    keeper.set("a fox", Mode::Hang);
+    let polls = keeper.polls();
+    start(&mut f);
+    pump_until(&mut f, "the job was never followed", |_| keeper.polls() > polls);
+    f.host.cancel_all();
+    drive(&mut f);
+    assert_eq!((keeper.sent().len(), statuses(&f)), (1, vec![Charge::Unresolved]), "stopped, perhaps billed");
+    // The provider stopped it: there is nothing left to fetch, so the next run is a new job.
+    keeper.set("a fox", Mode::Answer);
+    run(&mut f);
+    assert_eq!((made(&f), keeper.sent().len(), keeper.billed()), (1, 2, 2));
+}
+
+/// Pumps until `done`.
+fn pump_until(f: &mut Fixture, what: &str, done: impl Fn(&Fixture) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done(f) {
+        f.host.pump(&mut f.session);
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(made(&f), 1);
+}
+
+/// Records that the only unresolved charge was never billed, or was billed as estimated.
+fn decide(f: &mut Fixture, outcome: &str) -> Result<serde_json::Value, nodecraft_types::Error> {
+    let page = f.session.dispatch("usage.unresolved", &json!({})).unwrap();
+    assert_eq!(page["total"], 1, "{page}");
+    let charge = &page["charges"][0];
+    let mut decision = json!({"provider": charge["provider"], "key": charge["key"], "token": charge["token"], "outcome": outcome});
+    if outcome == "settled" {
+        decision["currency"] = json!("USD");
+        decision["micros"] = json!(10_000);
+    }
+    f.session.dispatch("usage.resolve_unresolved", &decision)
+}
+
+#[test]
+fn a_charge_whose_result_cant_be_fetched_is_decided_and_its_card_runs_afresh() {
+    use nodecraft_engine::run_journal::MemoryJournal;
+    for (mode, outcome) in [(Mode::Gone, "released"), (Mode::Gone, "settled"), (Mode::LockedOut, "released")] {
+        let (keeper, journal) = (Keeper::default(), MemoryJournal::default());
+        let mut f = fixture_on(&keeper, "a fox");
+        f.host.open_journal(Box::new(journal.clone())).unwrap();
+        keeper.set("a fox", mode);
+        failure(&run(&mut f));
+        let again = failure(&run(&mut f));
+        assert!(again.contains("Charges that may have been billed"), "the second failure says how to get out: {again}");
+        assert_eq!(keeper.sent().len(), 1);
+        // A run that follows it may still settle it, so a decision waits for that.
+        start(&mut f);
+        f.host.pump(&mut f.session);
+        assert_eq!(decide(&mut f, outcome).unwrap_err().kind, nodecraft_types::ErrorKind::Busy);
+        drive(&mut f);
+
+        decide(&mut f, outcome).unwrap();
+        assert!(journal.saved().unwrap().submitted.is_empty(), "the next launch doesn't follow it either");
+        keeper.set("a fox", Mode::Answer);
+        run(&mut f);
+        assert_eq!((made(&f), keeper.sent().len(), keeper.billed()), (1, 2, 2), "{mode:?} {outcome}: a new job");
+        let expected = if outcome == "settled" { vec![Charge::Actual; 2] } else { vec![Charge::Actual] };
+        assert_eq!(statuses(&f), expected);
+        assert!(journal.saved().unwrap().submitted.is_empty());
+    }
+}
+
+#[test]
+fn a_result_that_never_comes_is_asked_for_a_few_times_then_bought_again() {
+    use nodecraft_engine::run_journal::MAX_ANSWERS;
+    let keeper = Keeper::default();
+    let mut f = fixture_on(&keeper, "a fox");
+    keeper.set("a fox", Mode::Gone);
+    for n in 1..MAX_ANSWERS {
+        let reason = failure(&run(&mut f));
+        assert!(reason.contains("Run this card again, unchanged"), "{n}: {reason}");
+    }
+    let last = failure(&run(&mut f));
+    assert!(last.contains("stopped asking") && last.contains("buys a new one"), "{last}");
+    assert_eq!((keeper.sent().len(), statuses(&f)), (1, vec![Charge::Unresolved]), "its charge stays for a person to decide");
+    keeper.set("a fox", Mode::Answer);
+    run(&mut f);
+    assert_eq!((made(&f), keeper.sent().len()), (1, 2));
+    assert_eq!(statuses(&f), [Charge::Unresolved, Charge::Actual]);
+}
+
+/// A launch after a quit or a crash, on what `journal` saved, following what it can.
+fn relaunched(keeper: &Keeper, journal: &nodecraft_engine::run_journal::MemoryJournal, pricing: &str) -> Fixture {
+    let mut f = fixture_priced(keeper, "a fox", pricing);
+    f.host.open_journal(Box::new(journal.clone())).unwrap();
+    let binding = f.binding.clone();
+    f.host.resume(&f.session, &binding);
+    f
+}
+
+/// A session that ended with the fox's job at the provider, as `mode` treats it.
+fn left_behind(keeper: &Keeper, mode: Mode, pricing: &str) -> nodecraft_engine::run_journal::MemoryJournal {
+    let journal = nodecraft_engine::run_journal::MemoryJournal::default();
+    let mut f = fixture_priced(keeper, "a fox", pricing);
+    f.host.open_journal(Box::new(journal.clone())).unwrap();
+    keeper.set("a fox", mode);
+    start(&mut f);
+    pump_until(&mut f, "the job's handle was never saved", |_| journal.saved().is_some_and(|saved| saved.submitted.len() == 1));
+    f.host.shut_down();
+    journal
+}
+
+#[test]
+fn launches_count_towards_giving_up_on_a_result_that_never_comes() {
+    use nodecraft_engine::run_journal::MAX_ANSWERS;
+    let keeper = Keeper::default();
+    let journal = left_behind(&keeper, Mode::Hang, PER_CALL);
+    keeper.set("a fox", Mode::Gone);
+    for n in 1..=MAX_ANSWERS {
+        let mut f = relaunched(&keeper, &journal, PER_CALL);
+        let reason = failure(&drive(&mut f));
+        let kept = journal.saved().unwrap().submitted;
+        if n < MAX_ANSWERS {
+            assert!(reason.contains("run its card again"), "{reason}");
+            assert_eq!(kept.iter().map(|job| job.answered).collect::<Vec<_>>(), [n]);
+        } else {
+            assert!(reason.contains("stopped asking") && kept.is_empty(), "{reason} {kept:?}");
+        }
+        assert_eq!(statuses(&f), [Charge::Unresolved]);
+    }
+    assert_eq!(keeper.sent().len(), 1);
+}
+
+#[test]
+fn a_job_from_the_last_session_is_followed_through_an_outage() {
+    let keeper = Keeper::default();
+    let journal = left_behind(&keeper, Mode::Hang, PER_CALL);
+    // Offline for far longer than the polls a job is given up on after.
+    keeper.forget_polls();
+    keeper.set("a fox", Mode::Outage);
+    let mut f = relaunched(&keeper, &journal, PER_CALL);
+    let notices = drive(&mut f);
+    assert!(!notices.iter().any(|n| matches!(n, RunNotice::Failed { .. })), "{notices:?}");
+    assert!(keeper.polls() > 40);
+    assert_eq!((made(&f), keeper.sent().len(), statuses(&f)), (1, 1, vec![Charge::Actual]), "recorded in this session");
+    assert!(journal.saved().unwrap().submitted.is_empty());
+}
+
+#[test]
+fn a_restored_job_without_a_known_price_is_fetched_by_running_its_card() {
+    let unpriced = r#"type = "by_usage", currency = "USD""#;
+    let keeper = Keeper::default();
+    let journal = left_behind(&keeper, Mode::Hang, unpriced);
+    keeper.set("a fox", Mode::Gone);
+    let mut f = relaunched(&keeper, &journal, unpriced);
+    let reason = failure(&drive(&mut f));
+    assert!(reason.contains("run its card again"), "{reason}");
+    keeper.set("a fox", Mode::Answer);
+    let notices = run(&mut f);
+    assert_eq!((made(&f), keeper.sent().len()), (1, 1), "followed, not sent again: {notices:?}");
+}
+
+#[test]
+fn a_card_isnt_run_while_its_job_from_the_last_session_is_followed() {
+    let keeper = Keeper::default();
+    let journal = left_behind(&keeper, Mode::Hang, PER_CALL);
+    let mut f = relaunched(&keeper, &journal, PER_CALL);
+    start(&mut f);
+    let notices = f.host.pump(&mut f.session);
+    assert!(failure(&notices).contains("still being followed"), "{notices:?}");
+    keeper.set("a fox", Mode::Answer);
+    drive(&mut f);
+    assert_eq!((made(&f), keeper.sent().len(), statuses(&f)), (1, 1, vec![Charge::Actual]), "its result arrived on its own");
+    // Another one can be bought once it has.
+    run(&mut f);
+    assert_eq!((made(&f), keeper.sent().len()), (2, 2));
 }
 
 #[test]

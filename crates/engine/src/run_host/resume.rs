@@ -5,17 +5,18 @@
 //! settles like any other job's, and a finished one's result is recorded on its card when it can
 //! be (see [`super::RunHost::resume`]).
 use super::held::{self, Held, HeldResult};
+use super::unfinished::GIVEN_UP;
 use super::{HELD_NOTE, RunNotice, assets, lock};
 use crate::Session;
 use crate::jobs::{CompletionAccounting, JobBudget, JobPrice, ProviderRunner, QueuedJob, Sent};
 use crate::provider_routing::RegisteredProvider;
 use crate::run_jobs::{JobKey, JobState, JobView, Reports, RunJobs};
-use crate::run_journal::Submitted;
+use crate::run_journal::{MAX_ANSWERS, Submitted};
 use nodecraft_exec::driver::{CancelToken, JobRunner, Runtime};
 use nodecraft_exec::run::ResumeRecipe;
 use nodecraft_exec::scheduler::{JobId, Lane, Outcome, Start};
 use nodecraft_nodes::GenerateOutput;
-use nodecraft_providers::{Completed, ProviderJob, RunUpdate};
+use nodecraft_providers::{Completed, ProviderJob, RunLimits, RunUpdate};
 use nodecraft_types::{CanvasId, NodeId};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -68,7 +69,7 @@ impl Resumes {
     pub(super) fn preparation_hook(&mut self, hook: Option<assets::Hook>) {
         self.preparation.hook = hook;
     }
-    fn runner(&mut self, runtime: &Arc<dyn Runtime>, budget: &JobBudget) -> Arc<ProviderRunner> {
+    fn runner(&mut self, runtime: &Arc<dyn Runtime>, budget: &JobBudget, limits: RunLimits) -> Arc<ProviderRunner> {
         if let Some(runner) = &self.runner {
             return Arc::clone(runner);
         }
@@ -78,7 +79,7 @@ impl Resumes {
         let runner = Arc::new(
             ProviderRunner::new(
                 Arc::clone(runtime),
-                nodecraft_providers::RunLimits::default(),
+                limits,
                 Arc::new(move |job, delivery| {
                     let (delivery, work) = assets::Delivery::new(delivery);
                     lock(&deliveries).deliveries.insert(job, delivery);
@@ -104,16 +105,18 @@ impl Resumes {
         runner
     }
 
-    /// Starts following `entry` on `binding`, its provider.
+    /// Starts following `entry` on `binding`, its provider, for as long as the host's `limits`
+    /// have a run's own jobs followed.
     pub(super) fn start(
         &mut self,
         entry: Submitted,
         binding: &RegisteredProvider,
         runtime: &Arc<dyn Runtime>,
         budget: &JobBudget,
+        limits: RunLimits,
         store: Arc<nodecraft_format::AssetStore>,
     ) -> Result<(), Box<(Submitted, String)>> {
-        let runner = self.runner(runtime, budget);
+        let runner = self.runner(runtime, budget, limits);
         let id = JobId(self.next);
         let lane = match Lane::for_target(binding.target()) {
             Ok(lane) => lane,
@@ -237,6 +240,7 @@ impl Resumes {
             let delivery = lock(&self.mailbox).deliveries.remove(&id);
             let (canvas, node) = (entry.canvas, entry.node);
             let runner = self.runner.clone();
+            let mut entry = entry;
             let forget = || {
                 if let Some(runner) = &runner {
                     runner.forget(id);
@@ -267,18 +271,25 @@ impl Resumes {
                     notices.push(notice);
                     ended.push(Ended::Settled);
                 }
-                (Outcome::Failed { error, transient }, None) if transient || still_there(runner.as_deref(), id) => {
-                    // Its charge stays as it is, and the job is followed again: by a run of its
-                    // card that asks for the same, or next launch.
-                    if !transient {
-                        forget();
+                (Outcome::Failed { error, transient }, None) => {
+                    let left = left(runner.as_deref(), id, transient);
+                    // Its reservation is closed as unresolved, however it goes on: only then can
+                    // a run of its card take the job over, or a person decide its charge.
+                    forget();
+                    if let Left::There { answered } = left {
+                        entry.answered = entry.answered.saturating_add(u32::from(answered));
                     }
-                    let reason = format!(
-                        "couldn't get its result from the provider ({error}); run its card again to try now, or it is followed when NodeCraft next starts"
-                    );
+                    let kept = !matches!(left, Left::Nothing) && entry.answered < MAX_ANSWERS;
+                    let reason = match left {
+                        Left::Nothing => error,
+                        Left::There { .. } if !kept => format!("{error}; {GIVEN_UP}"),
+                        Left::There { .. } => format!(
+                            "couldn't get its result from the provider ({error}); run its card again to try now, or it is followed when NodeCraft next starts"
+                        ),
+                    };
                     self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
                     notices.push(RunNotice::Failed { canvas, node, reason });
-                    ended.push(Ended::Kept(Box::new(entry)));
+                    ended.push(if kept { Ended::Kept(Box::new(entry)) } else { Ended::Settled });
                 }
                 (Outcome::Cancelled, Some(delivery)) => {
                     forget();
@@ -309,12 +320,6 @@ impl Resumes {
                     notices.push(RunNotice::Cancelled { canvas, node });
                     ended.push(Ended::Settled);
                 }
-                (Outcome::Failed { error, .. }, None) => {
-                    forget();
-                    self.jobs.end(id, JobState::Failed { reason: error.clone(), cause: None });
-                    notices.push(RunNotice::Failed { canvas, node, reason: error });
-                    ended.push(Ended::Settled);
-                }
                 (Outcome::Done, None) => {
                     forget();
                     let reason = "the model's result went missing".to_owned();
@@ -329,10 +334,23 @@ impl Resumes {
     }
 }
 
-/// Whether job `id`, which failed here, may still be finished by its provider, which hasn't
-/// answered with something that can't be used.
-fn still_there(runner: Option<&ProviderRunner>, id: JobId) -> bool {
-    runner.and_then(|runner| runner.take_billed(id)).is_some_and(|left| left.handle.is_some() && !left.unusable)
+/// What is left at the provider of a restored job that failed here.
+enum Left {
+    /// It may still be finished there; whether the provider answered when last asked.
+    There { answered: bool },
+    /// Nothing, or something that can't be used.
+    Nothing,
+}
+
+/// What is left of job `id`, whose last attempt failed. Call before the runner forgets it.
+fn left(runner: Option<&ProviderRunner>, id: JobId, transient: bool) -> Left {
+    match runner.and_then(|runner| runner.take_billed(id)) {
+        Some(left) if transient || (left.handle.is_some() && !left.unusable) => Left::There { answered: left.answered },
+        Some(_) => Left::Nothing,
+        // Refused here before its provider was asked (the usage log couldn't take it, say).
+        None if transient || runner.is_some_and(|runner| !runner.is_over(id)) => Left::There { answered: false },
+        None => Left::Nothing,
+    }
 }
 
 fn failed(notice: &RunNotice) -> JobState {

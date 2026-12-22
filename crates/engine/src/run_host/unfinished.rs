@@ -8,13 +8,17 @@
 //! reply was lost on submit) is sent again under its old key, which only a provider that answers
 //! a key it knows with the job it already has allows; the runner says which
 //! ([`crate::jobs::Billed::resend`]).
+//!
+//! Some results can never be fetched: a download link that expired, a key for another account. A
+//! job whose provider answered [`MAX_ANSWERS`] times without giving its result is let go, and a
+//! person who decides its charge lets go of it at once. The card's next run then buys a new one.
 use super::{Active, Shared, lock};
 use crate::Session;
 use crate::jobs::JobBudget;
-use crate::run_journal::Submitted;
+use crate::run_journal::{MAX_ANSWERS, PluginGrant, Submitted};
 use nodecraft_exec::cost::Charge;
 use nodecraft_exec::scheduler::{JobId, JobSpec as Scheduled};
-use nodecraft_types::NodeId;
+use nodecraft_types::{Blake3, CanvasId, NodeId, ProjectId, ProviderTarget};
 
 /// Most of these jobs kept; the oldest goes first. Its charge stays in the usage log.
 const MAX_UNFINISHED: usize = 1024;
@@ -32,27 +36,71 @@ pub(super) struct Unfinished {
 pub(super) enum Left {
     /// The provider accepted it.
     Accepted,
+    /// The same, and it was already asked for again without success. Its charge can be decided.
+    Again,
     /// It may have been accepted; its reply was lost.
     Lost,
+    /// It isn't asked for any more.
+    GivenUp,
 }
 
 impl Left {
     /// `headless`: nothing outlives the run, so there is no running the card again to get it.
     pub(super) fn note(self, headless: bool) -> &'static str {
         match self {
-            Self::Accepted if headless => "the provider may still finish it and charge for it; look for it in your account there before running it again",
+            Self::Accepted | Self::Again if headless => {
+                "the provider may still finish it and charge for it; look for it in your account there before running it again"
+            }
             Self::Lost if headless => "it may have been charged; look for it in your account at the provider before running it again",
             Self::Accepted => "the provider may still finish it. Run this card again, unchanged, to get the result without paying twice",
+            Self::Again => {
+                "the provider may still finish it. Run this card again, unchanged, to try for the result once more, or settle its charge under \"Charges that may have been billed\" and then run the card to buy a new one"
+            }
             Self::Lost => "it may have been charged. Run this card again, unchanged, to get its result without paying twice",
+            Self::GivenUp => GIVEN_UP,
         }
     }
+}
+
+/// What a job that is asked for no longer says.
+pub(super) const GIVEN_UP: &str = "asking for it again didn't bring its result, so NodeCraft stopped asking. It may have been charged; look for it in your account at the provider. Running this card again buys a new one";
+
+/// What a job asked for, and for which card: another that is equal would buy the same thing twice.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Asked {
+    target: ProviderTarget,
+    plugin: Option<PluginGrant>,
+    project: ProjectId,
+    canvas: CanvasId,
+    node: NodeId,
+    digest: Blake3,
+}
+
+impl Asked {
+    /// `None` for free work, which is simply done again, and for a job saved without its request.
+    pub(super) fn of(entry: &Submitted) -> Option<Self> {
+        let digest = entry.request.as_ref().filter(|_| entry.priced)?.digest;
+        let (target, plugin) = (entry.target.clone(), entry.plugin.clone());
+        Some(Self { target, plugin, project: entry.project, canvas: entry.canvas, node: entry.node, digest })
+    }
+}
+
+/// Whether the job of an earlier session that asked for what `job` asks for is still being
+/// followed: its result is on its way, so sending `job` would buy it twice.
+pub(super) fn on_its_way(session: &Session, active: &Active, node: NodeId, job: JobId) -> bool {
+    let Ok(binding) = active.run.binding(job) else { return false };
+    let Some(request) = active.run.job_request(job) else { return false };
+    let target = binding.target().clone();
+    let plugin = session.plugins().provider(target.adapter()).map(|p| PluginGrant::of(&p.stamp));
+    let asked = Asked { target, plugin, project: session.document().id(), canvas: active.canvas, node, digest: request.digest };
+    lock(&active.shared).following.asked.contains(&asked)
 }
 
 impl Unfinished {
     /// A restored job the host stops following for now.
     pub(super) fn restored(entry: Submitted) -> Self {
         let key = entry.sent_key();
-        Self { entry: Submitted { key, generation: 0, launches: 0, ..entry }, saved: true }
+        Self { entry: Submitted { key, generation: 0, ..entry }, saved: true }
     }
 
     /// Whether the provider can be asked for it, rather than sent it again.
@@ -86,7 +134,7 @@ pub(super) fn recall(session: &Session, active: &mut Active, budget: &JobBudget,
     let target = active.run.binding(spec.id).ok()?.target().clone();
     let request = active.run.job_request(spec.id)?;
     let project = session.document().id();
-    let plugin = session.plugins().provider(target.adapter()).map(|p| crate::run_journal::PluginGrant::of(&p.stamp));
+    let plugin = session.plugins().provider(target.adapter()).map(|p| PluginGrant::of(&p.stamp));
     let mut shared = lock(&active.shared);
     shared.unfinished.retain(|job| job.undecided(budget));
     let run = &mut active.run;
@@ -129,23 +177,31 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
         }
         return None;
     };
+    let template = lock(&active.templates).get(&job).cloned()?;
+    let answered = template.answered.saturating_add(u32::from(billed.answered));
+    // An answer that can't be used is asked for once more, and one that brings no result a few
+    // times, not forever: a link that expired never works again.
+    if (billed.unusable && recalled.is_some()) || answered >= MAX_ANSWERS {
+        active.journal_changed = true;
+        return template.priced.then_some(Left::GivenUp);
+    }
     if billed.resend {
         active.run.job_may_be_billed(job, &billed.key);
     }
-    // An answer that can't be used is asked for once more, not forever.
-    if billed.unusable && recalled.is_some() {
-        return None;
-    }
-    let template = lock(&active.templates).get(&job).cloned()?;
     let mut shared = lock(&active.shared);
     let staged = shared.staging.get(&(active.seq, job)).and_then(|entry| entry.staged.clone()).filter(|_| billed.handle.is_none());
-    let left = if billed.handle.is_some() { Left::Accepted } else { Left::Lost };
+    let left = match &billed.handle {
+        // Its charge can be decided only if there is one.
+        Some(_) if recalled.is_some() && template.estimate.is_some() => Left::Again,
+        Some(_) => Left::Accepted,
+        None => Left::Lost,
+    };
     let priced = template.priced;
     if !priced && left == Left::Lost {
         return None;
     }
     let handle = billed.handle.unwrap_or_else(|| template.handle.clone());
-    let mut kept = Unfinished { entry: Submitted { key: billed.key, generation: 0, handle, staged, launches: 0, ..template }, saved: false };
+    let mut kept = Unfinished { entry: Submitted { key: billed.key, generation: 0, handle, staged, answered, ..template }, saved: false };
     kept.saved = priced && kept.followable();
     shared.keep_unfinished(kept);
     drop(shared);

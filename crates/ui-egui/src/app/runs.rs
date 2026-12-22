@@ -1164,6 +1164,7 @@ mod plugin_maker_tests {
             routes: Vec::new(),
             recipe: None,
             launches: 0,
+            answered: 0,
             staged: None,
             plugin: None,
             request: None,

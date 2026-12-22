@@ -81,6 +81,9 @@ fn held_note(headless: bool) -> &'static str {
     if headless { HEADLESS_HELD_NOTE } else { HELD_NOTE }
 }
 
+/// Why a card isn't run while the last session's job for the same thing is still followed.
+const ON_ITS_WAY: &str = "this card's job from the last session is still being followed, so nothing was sent. Its result arrives on its own; to buy another one now, cancel that job in the queue panel first";
+
 /// How long after a failed journal save the next one is tried.
 const SAVE_RETRY_MS: u64 = 5_000;
 /// How often a pump with work in flight compares the usage log with the saved one, for changes
@@ -105,12 +108,14 @@ struct Inbox {
 /// Applies a person's decision to the usage log: tried on a copy and saved in the journal
 /// first, then applied to the live log in place, never replaced, since running jobs hold
 /// reservations tied to its identity. A failed save leaves both as they were. `guard` refuses
-/// the decision under the journal lock, before anything is tried.
+/// the decision under the journal lock, before anything is tried. The kept jobs whose charge it
+/// `decides` are let go of with it: their cards may buy a new one.
 fn keep_decision(
     shared: &Mutex<Shared>,
     log: &Mutex<UsageLog>,
     at_ms: u64,
     guard: impl FnOnce(&Shared) -> Result<(), Error>,
+    decides: impl Fn(&Submitted) -> bool,
     apply: impl Fn(&mut UsageLog, u64) -> Result<serde_json::Value, Error>,
 ) -> Result<serde_json::Value, Error> {
     // The write-ahead's order: the journal, then the log.
@@ -120,13 +125,16 @@ fn keep_decision(
     let mut next = live.clone();
     apply(&mut next, at_ms)?;
     if let Some(store) = &shared.store {
-        let journal = Journal { version: JOURNAL_VERSION, usage: next, submitted: shared.submitted.clone() };
+        let submitted = shared.saved().into_iter().filter(|entry| !decides(entry)).collect();
+        let journal = Journal { version: JOURNAL_VERSION, usage: next, submitted };
         store
             .save(&journal)
             .map_err(|error| Error::new(error.kind, format!("the decision wasn't kept, because the usage log couldn't be saved: {}", error.message)))?;
     }
     let kept = apply(&mut live, at_ms)
         .map_err(|error| Error::new(ErrorKind::Internal, format!("the saved decision couldn't be applied to the live usage log: {}", error.message)))?;
+    shared.submitted.retain(|entry| !decides(entry));
+    shared.unfinished.retain(|job| !decides(&job.entry));
     shared.reconciled = true;
     Ok(kept)
 }
@@ -321,11 +329,14 @@ struct Shared {
 
 /// What may still settle a charge on its own, so a person's decision for an unresolved charge
 /// (#298) is refused meanwhile: a run going, a restored job being followed, and the jobs parked
-/// or kept for a later launch, by `(adapter, instance, sent key)`.
+/// until they can be, by `(adapter, instance, sent key)`. A job kept in case its card runs again
+/// (`unfinished`) settles nothing until then, and may never: deciding its charge lets go of it.
 #[derive(Default)]
 struct Following {
     busy: bool,
     keys: BTreeSet<(String, Option<nodecraft_types::ProviderInstanceId>, String)>,
+    /// What the restored jobs asked for: a run asking for the same waits for them.
+    asked: Vec<unfinished::Asked>,
 }
 
 impl Shared {
@@ -335,16 +346,8 @@ impl Shared {
             return Err(Error::new(ErrorKind::Busy, "runs are in progress and may still settle this charge; decide it once they have finished"));
         }
         let follows = |s: &Submitted| s.target.adapter() == provider && s.target.instance() == instance && s.sent_key() == key;
-        // The provider may still be working on it: a later run that asks for the same follows it
-        // and settles the charge itself.
-        if self.unfinished.iter().any(|job| job.followable() && follows(&job.entry)) {
-            return Err(Error::new(
-                ErrorKind::Conflict,
-                "the provider may still be working on this job; run its card again to settle the charge, or restart NodeCraft to follow it",
-            ));
-        }
         let named = (provider.to_owned(), instance, key.to_owned());
-        if self.following.keys.contains(&named) || self.submitted.iter().chain(self.staging.values()).any(follows) {
+        if self.following.keys.contains(&named) || self.follows(follows) {
             return Err(Error::new(ErrorKind::Conflict, "a saved run still follows this charge; it settles when the run resumes"));
         }
         Ok(())
@@ -352,6 +355,12 @@ impl Shared {
 }
 
 impl Shared {
+    /// Whether a saved job that `names` names is followed, or will be without its card running
+    /// again.
+    fn follows(&self, names: impl Fn(&Submitted) -> bool) -> bool {
+        let kept = |entry: &Submitted| self.unfinished.iter().any(|job| job.entry.target == entry.target && job.entry.sent_key() == entry.sent_key());
+        self.submitted.iter().any(|entry| names(entry) && !kept(entry)) || self.staging.values().any(names)
+    }
     /// What a save made now writes: the jobs as last saved, and every staged one.
     fn saved(&self) -> Vec<Submitted> {
         self.submitted.iter().chain(self.staging.values()).cloned().collect()
@@ -476,7 +485,9 @@ impl RunHost {
             self.held.push(RunNotice::Failed {
                 canvas: entry.canvas,
                 node: entry.node,
-                reason: "it was given up on after a restart, because its project wasn't opened again; it may have been charged".into(),
+                reason: format!(
+                    "it was given up on after {MAX_PARKED_LAUNCHES} launches, because its project wasn't opened again or its provider couldn't be reached; it may have been charged"
+                ),
             });
         }
         // What the journal follows until the next save: a decision kept before then saves these
@@ -516,7 +527,7 @@ impl RunHost {
         self.parked = waiting;
         let source = Arc::new(session.assets().clone());
         for entry in ready {
-            if let Err(refused) = self.resumes.start(entry, binding, &self.runtime, &self.budget, Arc::clone(&source)) {
+            if let Err(refused) = self.resumes.start(entry, binding, &self.runtime, &self.budget, self.limits, Arc::clone(&source)) {
                 let (entry, reason) = *refused;
                 settle_unresolved(&self.budget, &entry);
                 self.held.push(RunNotice::Failed {
@@ -824,7 +835,7 @@ impl RunHost {
         let log = Arc::clone(&self.budget.log);
         let wall_clock_ms = Arc::clone(&self.budget.wall_clock_ms);
         services.register(OWNERSHIP_SERVICE, move |request| {
-            keep_decision(&shared, &log, wall_clock_ms(), |_| Ok(()), |usage, at_ms| ownership_cmds::reconcile(usage, request, at_ms))
+            keep_decision(&shared, &log, wall_clock_ms(), |_| Ok(()), |_| false, |usage, at_ms| ownership_cmds::reconcile(usage, request, at_ms))
         })
     }
 
@@ -846,21 +857,23 @@ impl RunHost {
                 }
                 shared.unfollowed(&provider, instance, &key)
             };
-            keep_decision(&shared, &log, wall_clock_ms(), unfollowed, |usage, at_ms| billing_cmds::resolve(usage, request, at_ms))
+            let decides = |entry: &Submitted| entry.target.adapter() == provider && entry.target.instance() == instance && entry.sent_key() == key;
+            keep_decision(&shared, &log, wall_clock_ms(), unfollowed, decides, |usage, at_ms| billing_cmds::resolve(usage, request, at_ms))
         })?;
         let shared = Arc::clone(&self.journal);
         let log = Arc::clone(&self.budget.log);
         let wall_clock_ms = Arc::clone(&self.budget.wall_clock_ms);
         services.register(RESOLUTION_SERVICE, move |request| {
             let (provider, key) = resolve_cmds::requested_charge(request)?;
+            let decides = |entry: &Submitted| entry.target.adapter() == provider && entry.sent_key() == key;
             // Checked under the same journal lock the decision is saved under.
             let unfollowed = |shared: &Shared| {
-                if shared.submitted.iter().any(|s| s.target.adapter() == provider && s.sent_key() == key) {
+                if shared.follows(decides) {
                     return Err(Error::new(ErrorKind::Conflict, "a saved run still follows this charge; it settles when the run resumes"));
                 }
                 Ok(())
             };
-            keep_decision(&shared, &log, wall_clock_ms(), unfollowed, |usage, at_ms| resolve_cmds::resolve(usage, request, at_ms))
+            keep_decision(&shared, &log, wall_clock_ms(), unfollowed, decides, |usage, at_ms| resolve_cmds::resolve(usage, request, at_ms))
         })
     }
 
@@ -1101,7 +1114,8 @@ impl RunHost {
             .chain(self.runs.iter().flat_map(|active| active.journal.values()))
             .map(|entry| (entry.target.adapter().to_owned(), entry.target.instance(), entry.sent_key()))
             .collect();
-        lock(&self.journal).following = Following { busy, keys };
+        let asked = self.parked.iter().chain(self.resumes.live.values().map(|(entry, _)| entry)).filter_map(unfinished::Asked::of).collect();
+        lock(&self.journal).following = Following { busy, keys, asked };
     }
 
     fn start(&mut self, session: &mut Session, prepared: PreparedRun, notices: &mut Vec<RunNotice>) -> Result<(), Error> {
@@ -1426,7 +1440,11 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
             let node = active.run.owner(*node);
             active.live.insert(spec.id, node);
             active.jobs.live.insert(spec.id, view(node));
+            if unfinished::on_its_way(session, active, node, spec.id) {
+                return Err(ON_ITS_WAY.into());
+            }
             let recalled = unfinished::recall(session, active, budget, node, spec);
+            let (launches, answered) = recalled.as_ref().map_or((0, 0), |job| (job.entry.launches, job.entry.answered));
             let (handle, staged) = recalled
                 .as_ref()
                 .map_or((None, None), |job| (Some(job.entry.handle.clone()).filter(|handle| !handle.remote_id.is_empty()), job.entry.staged.clone()));
@@ -1454,7 +1472,8 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
                 priced: price.is_some(),
                 routes: outputs.clone(),
                 recipe: active.run.resume_recipe(session.kinds(), spec.id),
-                launches: 0,
+                launches,
+                answered,
                 staged: None,
                 plugin: session.plugins().provider(queued.provider.target().adapter()).map(|p| crate::run_journal::PluginGrant::of(&p.stamp)),
                 request: active.run.job_request(spec.id),

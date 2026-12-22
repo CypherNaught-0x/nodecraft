@@ -479,7 +479,8 @@ fn unresolved(ui: &mut egui::Ui, listing: &Value, t: &Tokens, action: &mut Optio
     ui.label(
         "These jobs ended without NodeCraft learning whether your provider billed them (a lost reply, an error after \
          the request was sent), so their estimate still counts toward your budgets. Check each one against your \
-         provider's billing records, then record the amount it billed, or that it never billed it.",
+         provider's billing records, then record the amount it billed, or that it never billed it. NodeCraft then \
+         stops asking for that job's result, so run its card once more first if you still want it.",
     );
     egui::ScrollArea::vertical().id_salt("unresolved_scroll").max_height(t.minimap_height * 2.0).show(ui, |ui| {
         egui::Grid::new("unresolved_charges").num_columns(4).spacing([t.control_gap * 2.0, t.control_gap]).striped(true).show(ui, |ui| {

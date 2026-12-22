@@ -289,6 +289,9 @@ pub struct Billed {
     pub resend: bool,
     /// The provider answered, and its answer can't be used: asking again usually brings the same.
     pub unusable: bool,
+    /// The provider answered at all, rather than being out of reach: a refused key, a result it
+    /// no longer has, a fault of its own.
+    pub answered: bool,
 }
 
 /// Longest idempotency key sent to a provider.
@@ -1256,7 +1259,7 @@ impl JobRunner for ProviderRunner {
                                     failure.error.kind,
                                     ErrorKind::Malformed | ErrorKind::UnsupportedInput | ErrorKind::BlockedContent | ErrorKind::JobFailed
                                 );
-                                s.billed.insert(job_id, Billed { key: key.clone(), handle: left, resend, unusable });
+                                s.billed.insert(job_id, Billed { key: key.clone(), handle: left, resend, unusable, answered: failure.answered });
                                 s.over.remove(&job_id);
                             } else {
                                 s.billed.remove(&job_id);
