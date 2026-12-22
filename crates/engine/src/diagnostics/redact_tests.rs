@@ -121,7 +121,7 @@ fn a_link_keeps_only_its_scheme_and_host() {
         ("https://maria:pa/ss@files.example.com/x", "https://<hidden>/…"),
         ("https://q7Zk2Lm9Xw4T.trycloudflare.example/x", "https://<hidden>/…"),
         ("join wss://relay.example.com/room#Qm7xT2vLr9KpZ4", "join wss://relay.example.com/…"),
-        ("open file:///Users/maria.k/fox.png", "open file:///…"),
+        ("open file:///Users/maria.k/fox.png", "open <path>"),
         ("blob cdn.example.net/maria/fox.png?sv=1&se=2 is gone", "blob <link> is gone"),
         ("www.example.com/maria", "<link>"),
         ("got data:image/png;base64,iVBORw0KGgo=", "got <link>"),
@@ -246,6 +246,7 @@ fn an_account_name_that_looks_random_or_is_cut_by_another_rule_goes_whole() {
     for (text, want) in [
         ("no access for Maria Kowalski1985 here", "no access for <user> here"),
         ("can't open Maria Kowalski1985/Client.ncraft", "can't open <path>"),
+        ("can't open Acme/shoot.Maria Kowalski1985", "can't open <path>"),
         ("write to Maria Kowalski1985@example.com", "write to <email>"),
     ] {
         assert_eq!(spaced.redact(text).as_str(), want, "{text:?}");
@@ -304,6 +305,17 @@ fn a_network_folder_written_with_slashes_goes_whole() {
         ("(//nas/Team Share/Client X", "(<path>"),
         ("can't open ///nas/Team Share/Client X", "can't open <path>"),
         ("folder=//nas/Team Share/Client X", "folder=<path>"),
+        ("can't open //nas.local/Team Share/Client X", "can't open <path>"),
+        ("can't open //192.168.1.5/Team Share/Client X: in use", "can't open <path>: in use"),
+        ("can't open smb://jo:pw@nas/Team Share/Client X: denied", "can't open <path>: denied"),
+        ("can't open FILE://nas/Team Share/Client X", "can't open <path>"),
+        ("can't open file:///Volumes/Team Share/Client X; skipped", "can't open <path>; skipped"),
+        // Joined to what stands before it, which may be a path too.
+        ("can't copy Acme/shoot.obj,//nas/share/shoot.obj", "can't copy <path>"),
+        ("can't copy Acme/shoot.obj,/srv/shoot.obj", "can't copy <path>"),
+        (r"moved Acme\Fox\shoot.obj(C:\Team Share\x)", "moved <path>"),
+        ("moved Acme/Fox/shoot.obj=~/x; 2 files", "moved <path>; 2 files"),
+        ("images,//nas/share/x", "images,<path>"),
         // Not a folder: a link, and two slashes alone.
         ("GET https://api.example.com/v1 failed", "GET https://api.example.com/… failed"),
         ("GET https://api.example.com failed", "GET https://api.example.com failed"),
@@ -403,7 +415,7 @@ proptest::proptest! {
     fn knowing_the_account_name_never_lets_more_through(
         name in "[a-z]{3,7}",
         parts in proptest::collection::vec(
-            proptest::prop_oneof![proptest::strategy::Just("NAME".to_owned()), "[a-z0-9]{1,7}", "[-_./@+ ]", "[-_./@+ ]"],
+            proptest::prop_oneof![proptest::strategy::Just("NAME".to_owned()), "[a-z0-9]{1,7}", "[-_./@+ ]", "[-_./@+,=( ]", proptest::strategy::Just("//".to_owned())],
             1..16,
         ),
     ) {

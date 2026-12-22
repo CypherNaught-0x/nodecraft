@@ -32,6 +32,8 @@ const APP_FOLDER: &str = "<app-folder>";
 /// What NodeCraft makes there and messages name. Anything else may be the person's: they can choose
 /// a folder that holds their projects too. `config.toml` also has copies, such as `config.toml.bak`.
 const APP_FILES: [&str; 6] = ["config.toml", "control", "logs", "plugins", "recovery", "updates"];
+/// Links to a folder: a path like any other, which may hold spaces.
+const FOLDER_LINKS: [&str; 5] = ["file://", "smb://", "afp://", "nfs://", "cifs://"];
 const PATH: &str = "<path>";
 const LINK: &str = "<link>";
 const HIDDEN: &str = "<hidden>";
@@ -147,7 +149,7 @@ impl Redactor {
             // be a file's ending. So each looks at the word both ways.
             let named = |word: &str| self.user.as_deref().filter(|_| word.contains(USER_MARK)).map(|user| word.replace(USER_MARK, user));
             let address = |word: &str| relative_path(word).or_else(|| email(word));
-            let line = words(&line, |word| address(word).or_else(|| named(word).and_then(|word| address(&word))));
+            let line = words(&line, |word| address(word).or_else(|| named(word).and_then(|word| word.split(' ').find_map(address))));
             let in_key = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '=' | '~' | USER_MARK);
             let random = |token: &str| {
                 // `maria85-macbook` is no key: something beside the name has to look like one.
@@ -170,11 +172,15 @@ impl Redactor {
     }
 
     /// `line` with [`PATH`] for every absolute path. A path may hold spaces, so it runs to where
-    /// the message goes on after it: `: ` or `; `, or the end of the line.
+    /// the message goes on after it: `: ` or `; `, or the end of the line. A path that is joined to
+    /// its front, as in `Acme/a.png,/srv/b.png`, goes with it.
     fn without_paths(&self, line: &str) -> String {
         let mut out = String::with_capacity(line.len());
         let mut rest = line;
-        while let Some((before, path)) = self.path_start(rest).and_then(|at| rest.split_at_checked(at)) {
+        while let Some(at) = self.path_start(rest) {
+            let word = word_start(rest, at);
+            let joined = rest.get(word..at).is_some_and(|front| front.contains(is_separator));
+            let Some((before, path)) = rest.split_at_checked(if joined { word } else { at }) else { break };
             out.push_str(before);
             out.push_str(PATH);
             let end = [": ", "; "].iter().filter_map(|mark| path.find(mark)).min().unwrap_or(path.len());
@@ -212,10 +218,13 @@ impl Redactor {
             }
             previous = Some(c);
         }
-        // Folders of people, wherever they stand in a word.
-        let lower = line.to_ascii_lowercase();
-        let people = ["/users/", "/home/", r"\users\"].into_iter().filter_map(|mark| lower.find(mark));
-        let home = self.home.as_deref().and_then(|home| line.find(home));
+        // Folders of people, wherever they stand in a word. One in a later word than `start` changes
+        // nothing, and to look for it each time would take long in a message full of paths.
+        let end = start.and_then(|at| line.get(at..)?.find(' ').map(|space| at.saturating_add(space))).unwrap_or(line.len());
+        let lower = line.get(..end).unwrap_or(line).to_ascii_lowercase();
+        let marks = ["/users/", "/home/", r"\users\"].iter().chain(&FOLDER_LINKS);
+        let people = marks.filter_map(|mark| lower.find(mark));
+        let home = self.home.as_deref().and_then(|home| line.get(..end.saturating_add(home.len())).unwrap_or(line).find(home));
         people.chain(home).map(|at| word_start(line, at)).chain(start).min()
     }
 }
@@ -379,9 +388,14 @@ fn word_start(line: &str, at: usize) -> usize {
 }
 
 /// A word with a link in it: the link's scheme and host stay, and nothing after them. `None` for
-/// any other word.
+/// any other word, and for a folder's, which the path rules take out with the words after it.
 fn link(word: &str) -> Option<String> {
     let lower = word.to_ascii_lowercase();
+    // `//nas.local/Team` looks like a link without its scheme.
+    let network = lower.split_once("//").is_some_and(|(front, _)| !front.contains(|c: char| c.is_alphanumeric() || matches!(c, ':' | '/' | '\\')));
+    if network || FOLDER_LINKS.iter().any(|scheme| lower.contains(scheme)) {
+        return None;
+    }
     let Some((before, after)) = word.split_once("://") else {
         let escaped = lower.contains("%3a%2f%2f") || lower.contains(r":\/\/") || lower.contains("%3a//");
         let query = lower.split_once('?').is_some_and(|(_, query)| query.contains('='));
