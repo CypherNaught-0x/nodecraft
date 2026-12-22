@@ -991,7 +991,8 @@ and the Export to folder card. It stores how an image was made with it, inside a
 name>.recipe.json` beside another image. It is off until the person turns it on, then remembered
 (`[export] include_recipe`), and never changes the project. **Preview recipe…** beside it shows
 exactly what would be stored, in words and as JSON, what was left out, and whether the file already
-holds a workflow ComfyUI saved in it, a recipe or other text, which every export keeps. The switch's
+holds a workflow ComfyUI saved in it, a recipe or other text, which every export keeps. Only PNG
+files are checked for that; for another format the preview says so. The switch's
 hint doesn't promise that every address or key in a prompt is found: the preview is where the person
 checks. After an export the notice says where the recipe went or why there is none; a recipe that
 couldn't be saved makes it a warning, and the image is saved either way. Saving over an image

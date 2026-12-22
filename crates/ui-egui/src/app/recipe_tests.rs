@@ -284,6 +284,15 @@ fn the_preview_says_when_the_file_already_holds_a_comfyui_workflow() {
     h.get_by_label_contains("also holds the workflow ComfyUI saved in it");
     h.get_by_label(MODEL);
     evidence(&mut h, "13-preview-comfy-already");
+
+    // Another format isn't looked into, and the preview doesn't pass it off as clean.
+    let mut h = show(app(&jpeg(), "image/jpeg", true));
+    menu(&mut h);
+    press_top(&mut h, PREVIEW);
+    h.run();
+    h.get_by_label_contains("NodeCraft checks only PNG files for text another program saved in them");
+    h.get_by_label_contains("in a small file beside the image");
+    evidence(&mut h, "14-preview-not-a-png");
 }
 
 #[test]

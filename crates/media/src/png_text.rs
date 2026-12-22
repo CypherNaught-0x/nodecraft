@@ -23,13 +23,18 @@ pub struct PngText {
     pub text: Result<String, MediaError>,
 }
 
+/// Whether the file starts like a PNG.
+pub fn is_png(input: &mut (impl Read + Seek)) -> bool {
+    input.seek(SeekFrom::Start(0)).is_ok() && array::<8>(input) == Some(SIGNATURE)
+}
+
 /// The texts stored in a PNG under `wanted` keywords, each at most `max_text` bytes. Only chunks
 /// before the image data are read, where NodeCraft and ComfyUI both put them; the first chunk
 /// with a keyword wins. Bytes that aren't a PNG hold none. A chunk that can't be used is
 /// reported in its entry, so one damaged text doesn't hide another.
 pub fn png_texts(input: &mut (impl Read + Seek), wanted: &[&str], max_text: usize) -> Result<Vec<PngText>, MediaError> {
     let mut found: Vec<PngText> = Vec::new();
-    if input.seek(SeekFrom::Start(0)).is_err() || array::<8>(input) != Some(SIGNATURE) {
+    if !is_png(input) {
         return Ok(found);
     }
     // Everything kept together stays under the cap too, so many keywords can't multiply it.

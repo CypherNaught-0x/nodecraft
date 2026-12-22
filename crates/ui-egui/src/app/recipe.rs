@@ -475,6 +475,9 @@ fn contents(ui: &mut egui::Ui, name: &str, shown: &Json, t: &Tokens) {
             Some("text") => {
                 "This file also holds text another program saved in it, which can include a prompt. Every export keeps that, with or without a recipe."
             }
+            Some("unchecked") => {
+                "NodeCraft checks only PNG files for text another program saved in them, such as a prompt. This isn\u{2019}t a PNG. If it holds any, every export keeps it, with or without a recipe."
+            }
             _ => "NodeCraft couldn\u{2019}t check what else this file holds. Every export keeps it, with or without a recipe.",
         };
         ui.add(egui::Label::new(already).wrap());

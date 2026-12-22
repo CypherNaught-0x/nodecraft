@@ -77,8 +77,9 @@ fn preview(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let place = if mime == "image/png" { "in_image" } else { "beside_image" };
     // An export copies the stored file, so what another program put in it goes along either way.
     let already: Vec<&str> = match stored(c, &asset.hash, |image| held(image)) {
-        Ok(Held { recipe, workflow, other }) => {
-            [(recipe, "recipe"), (workflow, "comfyui_workflow"), (other, "text")].into_iter().filter_map(|(held, what)| held.then_some(what)).collect()
+        Ok(Held { recipe, workflow, other, unchecked }) => {
+            let said = [(recipe, "recipe"), (workflow, "comfyui_workflow"), (other, "text"), (unchecked, "unchecked")];
+            said.into_iter().filter_map(|(held, what)| held.then_some(what)).collect()
         }
         // Never called clean when it couldn't be looked at.
         Err(_) => vec!["unread"],
@@ -188,7 +189,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: preview_schema,
-            params_doc: "{canvas, id: NodeId, generation, port?, item?} -> {recipe, reason, left_out: [string], stored: in_image|beside_image, bytes, already: [recipe|comfyui_workflow|text|unread]}; exactly what exporting this image with `recipe: true` stores, or why it has none. A recipe holds the app version and, per model call, the card kind, provider, model id and catalog version, the model's own settings, the prompt, and input files by content hash. Account details and unknown settings are never in it; what looks like a key, web address, email address or file path is taken out of the prompt and other free text by its form, so read the preview before publishing. `left_out` says what was recorded with the result and isn't stored. `already` is what the stored file holds itself, which any export keeps, recipe or not: ComfyUI puts its whole workflow into the images it saves; `text` is what another program stored, or what is too large or damaged to use, and `unread` a file that couldn't be looked at. PNG images hold it themselves; another image gets a `<file name>.recipe.json` beside it.",
+            params_doc: "{canvas, id: NodeId, generation, port?, item?} -> {recipe, reason, left_out: [string], stored: in_image|beside_image, bytes, already: [recipe|comfyui_workflow|text|unchecked|unread]}; exactly what exporting this image with `recipe: true` stores, or why it has none. A recipe holds the app version and, per model call, the card kind, provider, model id and catalog version, the model's own settings, the prompt, and input files by content hash. Account details and unknown settings are never in it; what looks like a key, web address, email address or file path is taken out of the prompt and other free text by its form, so read the preview before publishing. `left_out` says what was recorded with the result and isn't stored. `already` is what the stored file holds itself, which any export keeps, recipe or not: ComfyUI puts its whole workflow into the images it saves; `text` is what another program stored, or what is too large or damaged to use, `unchecked` a file that isn't a PNG, where nothing was looked for, and `unread` one that couldn't be looked at. PNG images hold it themselves; another image gets a `<file name>.recipe.json` beside it.",
             enabled: |c, v| preview(c, v).map(|_| ()),
             run: preview,
         },

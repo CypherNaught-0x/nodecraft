@@ -8,7 +8,7 @@
 use crate::generation_catalog::GenerationCatalog;
 use crate::import::MAX_DROP_TEXT_BYTES;
 use nodecraft_graph::{Generation, JobSettings};
-use nodecraft_media::{PngText, png_texts};
+use nodecraft_media::{PngText, is_png, png_texts};
 use nodecraft_nodes::{comfy_workflow, generation::GenerationModel};
 use nodecraft_types::{Blake3, Error, ErrorKind, Integer, Mime, ParamControl, ParamSpec, Unsigned, Value};
 use serde::{Deserialize, Serialize};
@@ -356,10 +356,15 @@ pub(crate) struct Held {
     pub workflow: bool,
     /// Text that is neither, is damaged or is too large to read: some programs put a prompt there.
     pub other: bool,
+    /// The file isn't a PNG, so nothing was looked for: other formats can hold text too.
+    pub unchecked: bool,
 }
 
-/// What the PNG holds under the names NodeCraft, ComfyUI and other image programs use.
+/// What a PNG holds under the names NodeCraft, ComfyUI and other image programs use.
 pub(crate) fn held(png: &mut (impl Read + Seek)) -> Result<Held, Error> {
+    if !is_png(png) {
+        return Ok(Held { unchecked: true, ..Default::default() });
+    }
     let texts =
         png_texts(png, &[KEYWORD, "prompt", "workflow", "parameters"], MAX_DROP_TEXT_BYTES.saturating_mul(2)).map_err(|error| invalid(error.to_string()))?;
     let mut held = Held::default();

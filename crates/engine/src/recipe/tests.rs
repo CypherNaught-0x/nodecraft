@@ -77,6 +77,18 @@ fn jpeg() -> Vec<u8> {
     nodecraft_media::image::DynamicImage::new_rgb8(2, 2).write_to(&mut out, nodecraft_media::image::ImageFormat::Jpeg).unwrap();
     out.into_inner()
 }
+/// A WebP with `text` in its EXIF data, where ComfyUI puts its workflow.
+fn webp(text: &str) -> Vec<u8> {
+    let mut image = std::io::Cursor::new(Vec::new());
+    nodecraft_media::image::DynamicImage::new_rgb8(2, 2).write_to(&mut image, nodecraft_media::image::ImageFormat::WebP).unwrap();
+    let mut body = b"WEBPVP8X\x0a\0\0\0\x08\0\0\0\x01\0\0\x01\0\0".to_vec();
+    body.extend_from_slice(&image.into_inner()[12..]);
+    let text = format!("prompt:{text}{}", if text.len() % 2 == 0 { " " } else { "" });
+    body.extend_from_slice(b"EXIF");
+    body.extend_from_slice(&u32::try_from(text.len()).unwrap().to_le_bytes());
+    body.extend_from_slice(text.as_bytes());
+    [b"RIFF".as_slice(), &u32::try_from(body.len()).unwrap().to_le_bytes(), &body].concat()
+}
 fn text(value: &str) -> Value {
     Value::Text(value.into())
 }
@@ -567,9 +579,13 @@ fn the_preview_says_what_the_stored_file_already_holds() {
         (with_text(&png(18), "prompt", "a red fox, 35mm"), Vec::new(), json!(["text"])),
         (with_text(&png(19), "parameters", "a red fox, Steps: 20"), Vec::new(), json!(["text"])),
         (png(20)[..40].to_vec(), Vec::new(), json!(["unread"])),
+        // Never passed off as clean: another format isn't looked into.
+        (jpeg(), vec![job("a red fox")], json!(["unchecked"])),
+        (webp(WORKFLOW), Vec::new(), json!(["unchecked"])),
     ] {
         let none = settings.is_empty();
-        let mut s = session(result(Value::Media(asset(&image, "image/png")), settings), &[&image], catalog(50));
+        let mime = nodecraft_media::image::guess_format(&image).unwrap().to_mime_type();
+        let mut s = session(result(Value::Media(asset(&image, mime)), settings), &[&image], catalog(50));
         let shown = preview(&mut s);
         assert_eq!((&shown["already"], shown["recipe"].is_null()), (&already, none));
         // It is true: the export keeps the file as it is.

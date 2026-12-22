@@ -58,7 +58,9 @@ or `not_saved`.
 
 ComfyUI writes its own workflow into the PNGs it saves. An export copies stored bytes, so that text
 is still in the file whether or not the recipe is included, as before. The preview says so, for
-every kind of text it finds and also when that text is too large or damaged to rebuild from.
+every kind of text it finds and also when that text is too large or damaged to rebuild from. Other
+formats can hold text too (ComfyUI writes its workflow into a WebP's EXIF data), but only PNG files
+are read, so for the others the preview says that it didn't check.
 
 **Reading is hostile input.** Only chunks before the image data are looked at: 256 at most,
 lengths and checksums checked, with one size cap over all of them that holds for inflated text too,
