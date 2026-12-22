@@ -7,13 +7,16 @@ then failed to write left nothing to recover.
 
 **A save compares the file with what the session last saw.**
 
-- Native storage keeps a baseline per destination: size, times, file identity and BLAKE3 digest, from
-  the open or save that produced it. If the metadata is unchanged, nothing is read. If it moved, the
-  file is hashed, and only different content is a conflict: sync clients touch times without changing
-  bytes. The check runs before the write and again, the same way, immediately before the rename that
-  replaces the file: after the new archive is synced to the disk, which takes seconds for a large one,
-  and before every retry of a rename that found the file locked (Windows). A program that writes in
-  the moment between that look and the rename can still be overwritten; no portable call closes it.
+- Native storage keeps a baseline per destination: size, times, file identity and BLAKE3 digest,
+  from the open or save that produced it. If the metadata is unchanged, nothing is read. If it
+  moved, the file is hashed, and only different content is a conflict: sync clients touch times
+  without changing bytes. A file without a usable modification time (none, or before 1970) is hashed
+  every time, and so is another file that a link in the location leads to now: on Windows, where no
+  inode is compared, its size and time could be equal by chance. The check runs before the write and
+  again, the same way, immediately before the rename that replaces the file: after the new archive
+  is synced to the disk, which takes seconds for a large one, and before every retry of a rename
+  that found the file locked (Windows). A program that writes in the moment between that look and
+  the rename can still be overwritten; no portable call closes it.
 - The refusal is a `Conflict` error that writes nothing, recognised by `is_changed_on_disk`. A caller
   gets past it only with `overwrite: true` on `file.save` or `file.save_as`, for that one save. The
   window asks: save a copy (Enter), save anyway, reload, or cancel.

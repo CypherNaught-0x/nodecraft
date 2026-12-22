@@ -173,7 +173,9 @@ impl RecoveryOffer {
     /// nowhere (untitled) when it never had one or something has changed the file since.
     fn origin(&self) -> Option<(StorageLocation, Option<FileBaseline>)> {
         let (location, saved) = (self.location.as_ref()?, self.saved.as_ref()?);
-        if saved.change == FileChange::Changed || saved.seen.check_metadata(location) == FileChange::Changed {
+        // One without a usable modification time was compared by content; it is that file still.
+        let same = saved.seen.check_metadata(location) != FileChange::Changed || (saved.change == FileChange::Unchanged && saved.seen.still(location));
+        if saved.change == FileChange::Changed || !same {
             return None;
         }
         let baseline = saved.baseline.clone().unwrap_or_else(|| saved.seen.clone());

@@ -1307,6 +1307,20 @@ fn a_file_replaced_while_the_question_is_open_is_not_recovered_over() {
     assert_eq!(std::fs::read(dir.project()).unwrap(), newer);
 }
 
+/// A restored or foreign file can have no usable time: its content is what counts.
+#[test]
+fn work_goes_back_to_an_unchanged_file_from_before_1970() {
+    let dir = Scratch::new("before-1970");
+    crash(&dir, true);
+    set_modified(&dir.project(), std::time::UNIX_EPOCH - std::time::Duration::from_secs(86_400));
+    let mut h = launch(&dir, None);
+    assert!(h.query_by_label("a.ncraft: last saved at an unknown time").is_some());
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    assert_eq!(status(&h).location, Some(StorageLocation::Path(dir.project())));
+    h.state_mut().session.dispatch("file.save", &json!({})).unwrap();
+}
+
 /// A folder from before baselines were recorded has only dates to go by.
 #[test]
 fn copies_without_a_record_of_their_file_go_by_the_dates() {
