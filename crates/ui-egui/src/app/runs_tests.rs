@@ -589,11 +589,17 @@ fn a_comfyui_card_without_a_server_leads_to_where_servers_are_set_up() {
     // As the ComfyUI adapter's own readiness: only it leads to the ComfyUI panel.
     h.state_mut().providers_not_ready(&[("comfyui".into(), Readiness::NotSetUp("add a server".into()))]);
     h.run();
+    // By the name people know, not the adapter's id.
+    assert_eq!(h.state().notice.as_deref(), Some("ComfyUI isn't set up: add a server"));
     click(&mut h, "Open ComfyUI");
     assert!(h.state().comfy_server.open);
     h.state_mut().providers_not_ready(&[("mock".into(), Readiness::Failed("the keychain is locked".into()))]);
     h.run();
     assert!(h.query_by_label("Open API keys").is_none() && h.query_by_label("Open ComfyUI").is_none(), "nowhere useful to go");
+    // Once for a key two adapters share.
+    let key = || Readiness::NeedsKey { account: "openai".into() };
+    h.state_mut().providers_not_ready(&[("openai".into(), key()), ("openai-images".into(), key())]);
+    assert_eq!(h.state().notice.as_deref(), Some("OpenAI needs an API key: add one for “openai” in API keys."));
 }
 
 /// A maker that answers once per message on the returned gate, counting what it built.

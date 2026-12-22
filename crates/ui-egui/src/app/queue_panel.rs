@@ -5,6 +5,7 @@
 //! Above the jobs, paid results a run couldn't keep (#369) wait for a decision: record again,
 //! put on the canvas, or discard. None of these calls the provider again.
 use super::*;
+use nodecraft_engine::provider_names::provider_name;
 use nodecraft_engine::run_host::{HeldAction, HeldView, MAX_HELD};
 use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_hint, failure_label};
 
@@ -125,7 +126,7 @@ impl NodeCraftApp {
                     || "Deleted card".to_owned(),
                     |node| crate::card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor())),
                 );
-                ui.label(title).on_hover_text(format!("{} · {}", view.provider, view.model));
+                ui.label(title).on_hover_text(format!("{} · {}", provider_name(&view.provider), view.model));
                 ui.horizontal(|ui| {
                     ui.add(crate::icons::Icon::Error.image(ui.ctx(), t.icon_size, t).tint(t.danger));
                     ui.label(egui::RichText::new(&view.reason).color(t.danger));

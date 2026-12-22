@@ -229,7 +229,12 @@ pub async fn fetch(env: &HostEnv<'_>, sources: &[String]) -> Result<Fetched, Err
 }
 
 fn not_set_up(adapter: &str) -> impl FnOnce(crate::provider_setup::Readiness) -> Failure + '_ {
-    move |readiness| Failure::NotSetUp(Error::new(ErrorKind::Unsupported, readiness.message(adapter).unwrap_or_else(|| format!("{adapter} isn't set up"))))
+    move |readiness| {
+        Failure::NotSetUp(Error::new(
+            ErrorKind::Unsupported,
+            readiness.message(adapter).unwrap_or_else(|| format!("{} isn't set up", crate::provider_names::provider_name(adapter))),
+        ))
+    }
 }
 
 /// The ComfyUI lists in `wanted`, read from the server's node catalog.

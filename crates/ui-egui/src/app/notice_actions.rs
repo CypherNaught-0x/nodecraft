@@ -61,8 +61,15 @@ impl NodeCraftApp {
 
     /// Says why a run's providers can't run, with the way to the first thing that is missing.
     pub(super) fn providers_not_ready(&mut self, unready: &[(String, Readiness)]) {
-        // Every provider that can't run is named at once, not one per attempt.
-        let text = unready.iter().filter_map(|(slot, ready)| ready.message(provider_setup::slot_adapter(slot))).collect::<Vec<_>>().join(" ");
+        // Every provider that can't run is named at once, not one per attempt; two adapters of one
+        // service that lack the same key say so once.
+        let mut told: Vec<String> = Vec::new();
+        for text in unready.iter().filter_map(|(slot, ready)| ready.message(provider_setup::slot_adapter(slot))) {
+            if !told.contains(&text) {
+                told.push(text);
+            }
+        }
+        let text = told.join(" ");
         let way = unready.iter().find_map(|(slot, ready)| match ready {
             Readiness::NeedsKey { account } => Some(("Open API keys", Target::Keys(account.clone()))),
             Readiness::NotSetUp(_) if provider_setup::slot_adapter(slot) == "comfyui" => Some(("Open ComfyUI", Target::Comfy)),
