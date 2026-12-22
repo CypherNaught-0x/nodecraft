@@ -1,10 +1,11 @@
 ## 2026-12-22 · Strong blurs are computed on a reduced copy
 
-A Gaussian computed tap by tap costs six visits per pixel for every pixel of its strength. At
-strength 64 that is 770 visits a pixel: a 3-megapixel photo went over the operation's work limit,
-so the strongest blurs were refused on ordinary photos, in explicit runs too.
+A Gaussian computed tap by tap costs about twelve visits per pixel for every pixel of its strength
+(two passes of six). At strength 64 that is 770 visits a pixel: a 3-megapixel photo went over the
+operation's work limit, so the strongest blurs were refused on ordinary photos, in explicit runs
+too.
 
-- **Up to strength 4 nothing changes.** The exact Gaussian is cheap there (at most 25 taps a side)
+- **Up to strength 4 nothing changes.** The exact Gaussian is cheap there (at most 25 taps a pass)
   and its results stay byte for byte what they were.
 - **Above it the image is reduced by half the strength, blurred there and enlarged.** Averaging
   down and enlarging are B-splines and the small Gaussian between them is chosen so that the three
