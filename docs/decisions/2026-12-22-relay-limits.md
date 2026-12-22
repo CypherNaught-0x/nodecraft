@@ -25,6 +25,11 @@ and relays of 0.6.0 work with these.
 - **Clients ask for a few assets at a time**: four, and up to 64 while they are small. When
   nothing has come for about twenty seconds, those asked for stop holding up the rest, as nobody
   in the room may have them. This keeps a client within what a relay of 0.6.0 lets wait.
+- **Asking for a lot is no reason to be let go.** An asset the room doesn't keep, coming for someone
+  who has too much waiting already, isn't queued: the relay notes it and asks for it again, four at
+  a time, once that peer has nearly caught up. So what waits stays within the 96 MiB whatever was
+  asked for and however late it was sent, at the price of its sender sending it twice. Edits, and
+  the later parts of an asset, can't be left out: someone too far behind for those is let go.
 - **A quiet peer is asked.** The relay pings, and lets go of a peer it has heard nothing from for
   60 s, bytes of an unfinished message included. The client counts the same way, and doesn't count
   the time it is itself blocked sending.

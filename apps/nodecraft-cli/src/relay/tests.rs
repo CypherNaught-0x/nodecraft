@@ -99,6 +99,46 @@ fn a_guest_asking_for_more_than_may_wait_gets_it_all_on_one_connection() {
     }
 }
 
+/// Media the room has no room for comes from whoever has it. Asked for all in one go, as NodeCraft
+/// 0.6.0 asks, it is more than may wait for a guest who takes it slowly: what doesn't fit comes
+/// later, on the same connection.
+#[test]
+fn a_guest_gets_what_the_room_has_no_room_for_on_one_connection() {
+    let url = relay(Limits { room_bytes: Some(1 << 20), ..Limits::default() });
+    let len = 15 << 20;
+    let count = u8::try_from(MAX_WAITING_BYTES / len + 3).unwrap();
+    let assets: BTreeMap<[u8; 32], Vec<u8>> = (0..count).map(|n| asset(n, len)).collect();
+    let mut left: BTreeSet<[u8; 32]> = assets.keys().copied().collect();
+    let mut owner = hello(&url, 1);
+    assert!(matches!(first(&mut owner), Frame::Step1(_)));
+    let mut guest = hello(&url, 1);
+    say(&mut guest, &Frame::AssetGet(left.iter().copied().collect()));
+    // The guest reads nothing until the owner has sent each of them.
+    let (sent, all_sent) = channel();
+    let answering = thread::spawn(move || {
+        let mut answered = 0;
+        while let Ok(Some(frame)) = next(&mut owner, Duration::from_secs(5)) {
+            let Frame::AssetGet(hashes) = frame else { continue };
+            for hash in hashes {
+                say(&mut owner, &Frame::AssetPut { hash, bytes: assets[&hash].clone() });
+                answered += 1;
+                if answered == assets.len() {
+                    let _ = sent.send(());
+                }
+            }
+        }
+    });
+    all_sent.recv_timeout(Duration::from_secs(60)).unwrap();
+    thread::sleep(Duration::from_millis(500));
+    while !left.is_empty() {
+        let Frame::AssetPut { hash, bytes } = wait_for(&mut guest, "an asset", |frame| matches!(frame, Frame::AssetPut { .. })) else { continue };
+        assert_eq!(bytes.len(), len);
+        assert!(left.remove(&hash), "each comes once");
+    }
+    drop(guest);
+    answering.join().unwrap();
+}
+
 /// An edit goes ahead of the images a guest is still taking.
 #[test]
 fn an_edit_overtakes_the_assets_that_wait() {

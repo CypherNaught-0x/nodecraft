@@ -44,7 +44,8 @@ const MAX_WAITING_PER_ADDRESS: usize = 16;
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
 /// The most bytes waiting for one peer: one frame of the largest size and then some. A peer
 /// that falls further behind is dropped, whatever the number of frames. Assets its room keeps
-/// don't count: they wait as the room's own copy.
+/// don't count: they wait as the room's own copy. Nor is it dropped for others it asked for:
+/// they come later ([`Late`]).
 const MAX_WAITING_BYTES: usize = MAX_FRAME_BYTES + (32 << 20);
 /// The most bytes waiting for every peer together, each copy counted once. Past it, whoever has
 /// the most waiting is dropped, not whoever is sent the next frame.
@@ -52,6 +53,11 @@ const MAX_QUEUED_BYTES: usize = 1 << 30;
 /// A peer's ask for the document waits while more than this is on its way to it, so asking again
 /// and again makes no further copies.
 const CATCH_UP_BELOW: usize = 1 << 20;
+/// How many assets that came while too much waited for their asker are asked for again at once:
+/// this many of the largest fit in what may wait. And how long those are waited for before the
+/// next are asked for.
+const AGAIN_AT_ONCE: usize = 4;
+const AGAIN_WITHIN: Duration = Duration::from_secs(60);
 /// How long a peer may say nothing at all, not even answer a ping, before the relay takes it for
 /// gone.
 const SILENT: Duration = Duration::from_secs(60);
@@ -155,10 +161,23 @@ struct Inbox {
     queue: Arc<Queue>,
 }
 
+/// Assets a peer asked for that the room doesn't keep, and that came while there was no room for
+/// them in its queue. The relay lets go of them and asks for them again, a few at a time, once
+/// the queue is nearly empty: a peer isn't dropped for having asked for a lot.
+#[derive(Default)]
+struct Late {
+    waiting: BTreeSet<[u8; 32]>,
+    /// Asked for again and not come yet, and when.
+    asked: BTreeSet<[u8; 32]>,
+    at: Option<Instant>,
+}
+
 #[derive(Default)]
 struct Rooms {
     rooms: BTreeMap<RoomKey, Room>,
     peers: BTreeMap<Peer, Inbox>,
+    /// The assets that came for a peer while too much waited for it already.
+    late: BTreeMap<Peer, Late>,
     /// Who opened each room in memory, and when.
     opened: BTreeMap<RoomKey, Opened>,
     limits: Arc<Limits>,
@@ -260,6 +279,15 @@ impl Rooms {
             let mut charge = None;
             for peer in peers {
                 let Some(inbox) = self.peers.get(&peer) else { continue };
+                // An asset, or the first part of one: the start of the answer to an ask.
+                let asset = match &*frame {
+                    Frame::AssetPut { hash, .. } | Frame::AssetPart { hash, offset: 0, .. } => Some(*hash),
+                    _ => None,
+                };
+                if let Some((hash, late)) = asset.zip(self.late.get_mut(&peer)) {
+                    late.asked.remove(&hash);
+                    late.waiting.remove(&hash);
+                }
                 if let Frame::AssetPut { hash, .. } = &*frame
                     && self.rooms.get(&inbox.room).is_some_and(|room| room.has_asset(hash))
                 {
@@ -267,7 +295,10 @@ impl Rooms {
                     continue;
                 }
                 if inbox.queue.bytes().saturating_add(cost) > MAX_WAITING_BYTES {
-                    behind.push(peer);
+                    match asset {
+                        Some(hash) => _ = self.late.entry(peer).or_default().waiting.insert(hash),
+                        None => behind.push(peer),
+                    }
                     continue;
                 }
                 let charge = charge.get_or_insert_with(|| self.queued.charge(cost));
@@ -278,6 +309,29 @@ impl Rooms {
             self.put_out(peer);
         }
         self.relieve(MAX_QUEUED_BYTES);
+    }
+
+    /// Asks for some of the assets that came for `peer` when there was no room for them
+    /// ([`Late`]), once there is.
+    fn ask_again(&mut self, peer: Peer) {
+        let waiting = self.waiting_for(peer);
+        let Some(late) = self.late.get_mut(&peer) else { return };
+        if waiting >= CATCH_UP_BELOW || (!late.asked.is_empty() && late.at.is_some_and(|at| at.elapsed() < AGAIN_WITHIN)) {
+            return;
+        }
+        late.asked.clear();
+        while late.asked.len() < AGAIN_AT_ONCE
+            && let Some(hash) = late.waiting.pop_first()
+        {
+            late.asked.insert(hash);
+        }
+        late.at = Some(Instant::now());
+        let hashes: Vec<[u8; 32]> = late.asked.iter().copied().collect();
+        if hashes.is_empty() {
+            self.late.remove(&peer);
+        } else {
+            self.handle(peer, Frame::AssetGet(hashes));
+        }
     }
 
     /// Puts out whoever has the most waiting until no more than `limit` waits in all.
@@ -326,6 +380,7 @@ impl Rooms {
     fn leave(&mut self, peer: Peer) {
         let Some(Inbox { room, queue }) = self.peers.remove(&peer) else { return };
         queue.leave();
+        self.late.remove(&peer);
         if let Some(state) = self.rooms.get_mut(&room) {
             // Whoever was taking an asset from the peer asks the others for the rest.
             let again = state.leave(peer);
@@ -741,7 +796,9 @@ fn serve(mut line: Line, peer: Peer, rooms: &Mutex<Rooms>) {
         // Links run out by the second; each line looks for the others too.
         if swept.elapsed() >= Duration::from_secs(1) {
             swept = Instant::now();
-            lock(rooms).expire();
+            let mut rooms = lock(rooms);
+            rooms.expire();
+            rooms.ask_again(peer);
         }
         let bytes = match line.pass() {
             Heard::Frame(bytes) => bytes,
