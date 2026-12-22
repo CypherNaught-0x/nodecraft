@@ -8,8 +8,8 @@
 //! automatically: a template's idempotency header is the publisher's claim, which the host can't
 //! check, so the job ends with a possible charge recorded and the person decides.
 //!
-//! The template's `limits.concurrency` bounds what it is sent at once twice: the most of one
-//! run's jobs it holds ([`Provider::max_jobs_at_once`], the scheduler lane's cap), and the most
+//! The template's `limits.concurrency` bounds what it is sent at once twice: the most jobs it
+//! holds over every run ([`Provider::max_jobs_at_once`], the scheduler lane's cap), and the most
 //! requests in flight to it from every run and restored job together ([`RequestGate`]).
 
 use std::sync::Arc;
