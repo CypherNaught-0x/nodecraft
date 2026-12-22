@@ -171,8 +171,8 @@ Run it: `cargo run -p nodecraft`. What the window actually does:
   pays for what it reuses (#91). Custom shader cards run their WGSL on the GPU (#90). The Plugins panel checks a
   `.ncraft-plugin` package, installs it disabled and, once granted and enabled, a text-action
   package's actions become cards that stop running when the grant is revoked (#172, #173); in
-  the browser, packages last only for the session and never run (#823). Built-in image actions
-  run on the CPU: the wgpu path for them (#89) is a tested library the app does not use yet.
+  the browser, packages last only for the session and never run (#823). The desktop
+  app runs built-in image actions on the GPU, with the CPU as fallback (#89, #1058).
 - **Black Forest Labs**: desktop Generate image and the CLI use BFL directly (#33, #1060): FLUX.2
   klein 4B and 9B, pro, max and flex text-to-image, quoted by output megapixels from BFL's
   published rates (#1062), and FLUX.1 Kontext pro and max image editing at a published price per
@@ -316,11 +316,10 @@ The near-term order follows the remaining open issues, not an already-finished w
    README, ROADMAP and docs (#374); do not mistake a tested adapter for a working mode in every host.
 2. **Finish reusable delivery**: complete the remaining M5 work and first signed release (#100),
    including provider plugins (#174).
-   M4's open follow-ups sit outside a milestone: the Generate confirmation should say which nodes
-   reuse a cached result (#811), and a superseded live action should be cancelled and its work
-   bounded (#596). Using the wgpu path (#89) for built-in image actions, and a button for result
-   caching on model cards, have no issue yet.
-   For the changing priority order, use the [open milestone issues](https://github.com/CypherNaught-0x/nodecraft/milestones).
+   M4's open follow-ups sit outside a milestone: the Generate confirmation should say which nodes reuse
+   a cached result (#811), and a superseded live action should be cancelled and its work bounded
+   (#596). A button for result caching on model cards has no issue yet. For the changing priority
+   order, use the [open milestone issues](https://github.com/CypherNaught-0x/nodecraft/milestones).
 
 ## Milestone log
 

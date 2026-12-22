@@ -14,7 +14,8 @@
 # build (no wasm-opt, no zip) that rebuilds on change; --skip-build does not apply to it.
 #
 # Every file must fit the per-file cap of common static hosts (MAX_FILE_BYTES, 25 MiB:
-# Cloudflare Pages; GitHub Pages and Netlify allow more). The script fails if one does not.
+# Cloudflare Pages; GitHub Pages and Netlify allow more). The script fails if one does not, and
+# warns from 90% of the cap. packaging/web/package-test.sh checks both.
 
 set -euo pipefail
 # shellcheck source=../env.sh
@@ -34,7 +35,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1; shift ;;
     --serve) SERVE=1; shift ;;
-    -h | --help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -85,12 +86,18 @@ ZIP="$DIST/$BASENAME.zip"
 rm -f "$ZIP"
 
 # Every file under the host cap, or the site can't be deployed as is.
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  size="$(wc -c <"${wasm[0]}" | tr -d ' ')"
+  echo "- Web \`$(basename "${wasm[0]}")\`: $size bytes, $((size * 100 / MAX_FILE_BYTES))% of the $MAX_FILE_BYTES-byte per-file host cap" >>"$GITHUB_STEP_SUMMARY"
+fi
 too_big=0
 while IFS= read -r -d '' f; do
   size="$(wc -c <"$f" | tr -d ' ')"
   if [ "$size" -gt "$MAX_FILE_BYTES" ]; then
     echo "error: ${f#"$SITE"/} is $size bytes, over the $MAX_FILE_BYTES-byte per-file host cap" >&2
     too_big=1
+  elif [ "$size" -ge "$((MAX_FILE_BYTES / 10 * 9))" ]; then
+    warn "${f#"$SITE"/} is $size bytes, $((size * 100 / MAX_FILE_BYTES))% of the $MAX_FILE_BYTES-byte per-file host cap; shrink it before it stops a release"
   fi
 done < <(find "$SITE" -type f -print0)
 if [ "$too_big" = 1 ]; then exit 1; fi

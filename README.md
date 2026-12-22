@@ -212,8 +212,8 @@ and host, and several milestone exit criteria remain open.
   desktop and browser support differ.
 - **Deterministic actions** — colour grading, blur, crop, aspect ratio, split into grid, text
   operations, PDF pages and text — recompute live, with custom actions authored as GPU shaders;
-  video actions run when asked. Built-in image actions run on the CPU today; their tested wgpu
-  path is not yet used by the app.
+  video actions run when asked. The desktop app runs built-in image actions on the GPU and falls
+  back to the CPU (`NODECRAFT_IMAGE_GPU=0` keeps it on the CPU); the CLI and the browser use the CPU.
 - **Editors inside nodes**: a Layer Editor, a Timeline, Mask/Inpaint, and a 3D viewer that captures
   photos, turntables and multi-view sheets.
 - **Reuse**: Batch and Router nodes, Elements, Techniques and app mode have shipped in part; the

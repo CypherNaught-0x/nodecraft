@@ -89,8 +89,10 @@ fn lay_out<'f>(style: &Style<'_>, fonts: &Fonts<'f>) -> Result<(skrifa::FontRef<
     let ascent = f64::from(metrics.ascent);
     let natural = f64::from(metrics.ascent - metrics.descent + metrics.leading);
     let line_height = natural * style.line_spacing;
-    let shaper_data = harfrust::ShaperData::new(&font);
-    let shaper = shaper_data.shaper(&font).instance(None).build();
+    // harfrust reads fonts with an older copy of the font crate than skrifa, with its own types.
+    let shaped_font = harfrust::FontRef::new(font.data().as_bytes()).map_err(|_| bad("font: its tables can't be read"))?;
+    let shaper_data = harfrust::ShaperData::new(&shaped_font);
+    let shaper = shaper_data.shaper(&shaped_font).instance(None).build();
     let mut lines = Vec::new();
     for text in style.text.split('\n') {
         let mut buffer = harfrust::UnicodeBuffer::new();
