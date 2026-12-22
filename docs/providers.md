@@ -113,7 +113,7 @@ to do, and a node routed to it is refused before planning, so no request is sent
 | `google-gemini-images` | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project |
 | `google-gemini-llm` (chat) | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project; optional `[providers] google_cloud_location` (`global` when unset, and recommended; or a region that serves the model, such as `northamerica-northeast1`) |
 | `comfy-cloud` | `comfy-cloud` | — |
-| `comfyui` | `comfyui:<host>:<port>`, or `comfyui:<host>` when the address names no port (optional bearer token) | `[[providers.comfyui]]` entries with `name`, `url` (such as `"http://127.0.0.1:8188"`), optional `max_jobs` (1–16; unset, 4) and optional `allow_insecure_token` ([below](#server-addresses-and-tokens)), and `[providers] comfyui_default` naming one (or the desktop toolbar's ComfyUI panel), and the per-install `install_salt`; an older `comfyui_url` is read as one server |
+| `comfyui` | `comfyui:<host>:<port>`, or `comfyui:<host>` when the address names no port (optional bearer token) | `[[providers.comfyui]]` entries with `name`, `url` (such as `"http://127.0.0.1:8188"`), optional `max_jobs` (1–16; unset, 4), optional `allow_insecure_token` ([below](#server-addresses-and-tokens)) and optional `send_comfy_key` ([below](#comfyui-partner-nodes)), and `[providers] comfyui_default` naming one (or the desktop toolbar's ComfyUI panel), and the per-install `install_salt`; an older `comfyui_url` is read as one server |
 
 ### Server addresses and tokens
 
@@ -1843,6 +1843,37 @@ as for every other request; a private certificate authority works once it is in 
 certificate store. The server's token is sent only after that check. A proxy that doesn't pass
 WebSocket upgrades on leaves runs to polling, which reports the queue and the result but no
 fraction, node name or picture.
+
+## ComfyUI partner nodes
+
+Partner nodes are ComfyUI's paid nodes: they run on a model maker's service and spend the credits
+of a Comfy account. ComfyUI's own window signs in for them; a workflow sent by another program
+needs the account's API key. To run them on a server of yours from the desktop app or
+`nodecraft-cli`:
+
+1. Save the key as **comfy-cloud** in API keys (the same one Comfy Cloud uses).
+2. In the **ComfyUI servers** panel turn on **Send my Comfy key for partner nodes** for that
+   server, or set `send_comfy_key = true` in its `[[providers.comfyui]]` entry.
+
+- **Who can read it.** Whoever runs the server can read the key, and some older ComfyUI versions
+  also list it in their queue and history for everyone who can open the server. Turn it on only
+  for servers you trust. It is off for every server until you do, and changing the address in the
+  panel turns it off again.
+- **Where it goes.** Only in the `extra_data.api_key_comfy_org` of a prompt whose workflow holds a
+  partner node (`api_node` in the server's node list). It is never sent over plain HTTP outside
+  this machine or a private IP address, even where the server's own token may be, and never
+  follows a redirect. If the server repeats it in an error, it is taken out. The browser app never
+  sends it.
+- **What it costs.** NodeCraft can't tell the price, so the run shows its cost as unknown and
+  needs your agreement; a finite budget refuses it. If the server reports a partner node that the
+  quote didn't know about, the run stops before anything is uploaded or queued: check the server
+  in the panel, or import the workflow again, and the next quote says so.
+- **Never paid twice by itself.** A partner run that fails is not tried again automatically, even
+  where another would be (out of memory, say). When the server's answer to the prompt is lost,
+  NodeCraft asks the server whether it has the prompt and follows it if so; if not, the run fails
+  and says that credits may have been spent.
+- **Without the key**, such a workflow is sent as before, and the server refuses its partner nodes
+  unless it has a key of its own. The error then says what to turn on.
 
 ## Comfy Cloud workflows
 

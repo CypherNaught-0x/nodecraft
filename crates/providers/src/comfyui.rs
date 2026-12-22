@@ -26,11 +26,15 @@
 //! ([`ComfyProvider::with_progress`]), the server's WebSocket is opened before a prompt is queued
 //! and a running prompt also reports how far it is, which node runs and, when the run shows
 //! them, a preview picture of what it is making ([`progress`]).
+//!
+//! **Partner nodes** spend a Comfy account's credits. With [`ComfyProvider::with_partner_nodes`]
+//! the account's key goes along with a workflow that holds one ([`partner`]).
 
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub(crate) mod output_selection;
+pub mod partner;
 pub mod progress;
 pub(crate) mod template;
 pub(crate) mod upload;
@@ -62,6 +66,8 @@ const MAX_ATTEMPT_IDS: u32 = 16;
 const DOWNLOAD_TIMEOUT_MS: u64 = 10 * 60 * 1000;
 /// `/queue` lists every pending prompt's workflow; on a busy server it is large.
 const MAX_QUEUE_BYTES: usize = 64 * 1024 * 1024;
+/// Validation errors list every node.
+const MAX_PROMPT_REPLY_BYTES: usize = 4 * 1024 * 1024;
 /// `/system_stats` is a few lines per device.
 const MAX_STATS_BYTES: usize = 4 * 1024 * 1024;
 
@@ -78,6 +84,7 @@ pub struct ComfyProvider {
     now_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
     catalog: Mutex<Option<(u64, Arc<NodeCatalog>)>>,
     live: Option<progress::Live>,
+    partners: partner::PartnerNodes,
 }
 
 impl std::fmt::Debug for ComfyProvider {
@@ -154,6 +161,7 @@ impl ComfyProvider {
             now_ms,
             catalog: Mutex::new(None),
             live: None,
+            partners: partner::PartnerNodes::Off,
         })
     }
 
@@ -169,6 +177,12 @@ impl ComfyProvider {
         self
     }
 
+    /// Whether a workflow's partner nodes are paid for with the person's Comfy key ([`partner`]).
+    pub fn with_partner_nodes(mut self, partners: partner::PartnerNodes) -> Self {
+        self.partners = partners;
+        self
+    }
+
     /// Opens the progress socket if there is none. Best effort: a failure only means no fraction.
     async fn connect_progress(&self) {
         let Some(live) = &self.live else { return };
@@ -176,8 +190,14 @@ impl ComfyProvider {
         live.connect(url.to_string(), self.server.websocket_headers(), (self.now_ms)()).await;
     }
 
-    /// Sends a comfy-crate request. Its headers are sent as given, the auth header as a secret.
+    /// Sends a comfy-crate request.
     async fn send(&self, request: comfy::Request, max_bytes: usize, timeout_ms: Option<u64>) -> Result<HttpResponse, ProviderError> {
+        self.http.send(self.http_request(request, max_bytes, timeout_ms)).await
+    }
+
+    /// A comfy-crate request as the transport takes it: its headers as given, the auth header as
+    /// a secret.
+    fn http_request(&self, request: comfy::Request, max_bytes: usize, timeout_ms: Option<u64>) -> HttpRequest {
         let method = match request.method {
             comfy::Method::Get => HttpMethod::Get,
             comfy::Method::Post => HttpMethod::Post,
@@ -202,7 +222,7 @@ impl ComfyProvider {
                 http = http.header(name, value);
             }
         }
-        self.http.send(http).await
+        http
     }
 
     async fn send_ok(&self, request: comfy::Request, max_bytes: usize) -> Result<HttpResponse, ProviderError> {
@@ -233,7 +253,8 @@ impl ComfyProvider {
     /// against the server *before* anything is uploaded; then media inputs are uploaded and set.
     /// Errors that a fresher catalog could fix (missing nodes, values not available) are marked
     /// `true`, so the caller refetches `/object_info` only for those.
-    async fn prepare(&self, job: &ProviderJob, catalog: &NodeCatalog) -> Result<ApiWorkflow, (ProviderError, bool)> {
+    /// `charged`: the person was told that the run costs money.
+    async fn prepare(&self, job: &ProviderJob, catalog: &NodeCatalog, charged: bool) -> Result<ApiWorkflow, (ProviderError, bool)> {
         let plain = |e: ProviderError| (e, false);
         let from_catalog = |e: ComfyError| {
             let stale = matches!(e, ComfyError::MissingNodes(_) | ComfyError::InvalidInput { .. } | ComfyError::InvalidWorkflow(_));
@@ -293,6 +314,7 @@ impl ComfyProvider {
             uploads.push((node, name, loader, bytes));
         }
         workflow.check(catalog).into_result().map_err(from_catalog)?;
+        self.partners.check(&workflow, catalog, charged).map_err(plain)?;
         // Every input is checked before any is uploaded: a refused run leaves nothing on the server.
         let mut checked_uploads = Vec::with_capacity(uploads.len());
         for (node, name, loader, bytes) in uploads {
@@ -326,7 +348,7 @@ impl ComfyProvider {
 
     async fn history(&self, prompt_id: &str) -> Result<Option<HistoryEntry>, ProviderError> {
         let response = self.send_ok(self.server.history(prompt_id).map_err(comfy_error)?, 64 * 1024 * 1024).await?;
-        HistoryEntry::parse(&response.body, prompt_id).map_err(comfy_error)
+        HistoryEntry::parse(&self.partners.scrub_body(response.body), prompt_id).map_err(comfy_error)
     }
 
     /// The server's health check (#9): its versions, devices and free VRAM.
@@ -449,21 +471,24 @@ impl ComfyProvider {
         Err(ProviderError::new(ErrorKind::UnsupportedInput, "this job failed on the server too many times"))
     }
 
-    /// Queues `job` once (see the module's notes); `previews` asks for pictures while it runs.
-    async fn queue(&self, job: &ProviderJob, previews: bool) -> Result<Submission, ProviderError> {
+    /// Queues `job` once (see the module's notes); `previews` asks for pictures while it runs, and
+    /// `charged` says that the person was told it costs money.
+    async fn queue(&self, job: &ProviderJob, previews: bool, charged: bool) -> Result<Submission, ProviderError> {
         let data = output_selection::save(Value::Null, job)?;
         let (prompt_id, already) = self.choose_prompt_id(&job.idempotency_key).await?;
         if already {
+            // What it holds isn't read again here: with a key it may have spent credits.
+            let data = if self.partners.key().is_some() { partner::mark(data) } else { data };
             return Ok(Submission::Queued(JobHandle { data, ..handle_for(&prompt_id) }));
         }
         let mut catalog = self.catalog().await?;
-        let workflow = match self.prepare(job, &catalog).await {
+        let workflow = match self.prepare(job, &catalog, charged).await {
             Ok(w) => w,
             // Maybe nodes or models were installed since the catalog was fetched: refetch once.
             Err((_, true)) => {
                 self.invalidate_catalog();
                 catalog = self.catalog().await?;
-                self.prepare(job, &catalog).await.map_err(|(e, _)| e)?
+                self.prepare(job, &catalog, charged).await.map_err(|(e, _)| e)?
             }
             Err((e, false)) => return Err(e),
         };
@@ -478,13 +503,62 @@ impl ComfyProvider {
             // Servers make no previews unless they were started with a method or are asked here.
             request.extra_data.insert(PREVIEW_METHOD.into(), Value::String("auto".into()));
         }
-        let response = self.send(self.server.prompt(&request).map_err(comfy_error)?, 4 * 1024 * 1024, None).await?;
-        let queued = comfy::parse_prompt_response(response.status, &response.body).map_err(comfy_error)?;
+        let key = self.partners.key().filter(|_| partner::first(&request.workflow, &catalog).is_some());
+        let (queued_id, data) = match key {
+            Some(key) => (self.send_with_key(&mut request, key, &prompt_id).await?, partner::mark(data)),
+            None => {
+                let response = self.send(self.server.prompt(&request).map_err(comfy_error)?, MAX_PROMPT_REPLY_BYTES, None).await?;
+                (comfy::parse_prompt_response(response.status, &response.body).map_err(comfy_error)?.prompt_id, data)
+            }
+        };
         if let Some(live) = &self.live {
-            live.track(&queued.prompt_id, &request.workflow, pictures);
+            live.track(&queued_id, &request.workflow, pictures);
         }
         // Older servers ignore a client-chosen id: follow the one they assigned.
-        Ok(Submission::Queued(JobHandle { data, ..handle_for(&queued.prompt_id) }))
+        Ok(Submission::Queued(JobHandle { data, ..handle_for(&queued_id) }))
+    }
+
+    /// Queues a workflow with partner nodes, the Comfy key along with it, and returns its prompt
+    /// id. The key follows no redirect. An answer that doesn't say whether the prompt was queued
+    /// isn't tried again, which could pay twice: the server is asked whether it has the prompt.
+    async fn send_with_key(&self, request: &mut PromptRequest, key: &crate::secrets::Secret, prompt_id: &str) -> Result<String, ProviderError> {
+        request.extra_data.insert(partner::KEY_FIELD.into(), Value::String(key.expose().to_owned()));
+        let http = self.server.prompt(request).map(|prompt| self.http_request(prompt, MAX_PROMPT_REPLY_BYTES, None)).map_err(comfy_error);
+        request.extra_data.remove(partner::KEY_FIELD);
+        let unclear = match self.http.send_no_redirect(http?).await {
+            Ok(reply) => {
+                let body = self.partners.scrub_body(reply.body);
+                match comfy::parse_prompt_response(reply.status, &body).map_err(comfy_error) {
+                    Ok(queued) => return Ok(queued.prompt_id),
+                    Err(_) if (300..400).contains(&reply.status) => {
+                        return Err(ProviderError::new(
+                            ErrorKind::UnsupportedInput,
+                            "the server answered with another address, and your Comfy key isn't sent on to one; nothing was run. Use the address it redirects to",
+                        ));
+                    }
+                    // Refused: nothing was queued.
+                    Err(error) if (400..500).contains(&reply.status) => return Err(error),
+                    Err(error) => error,
+                }
+            }
+            Err(error) => error,
+        };
+        match self.locate(prompt_id).await {
+            Ok(Known::Pending(_) | Known::Running | Known::Finished(_)) => Ok(prompt_id.to_owned()),
+            Ok(Known::Unknown) | Err(_) => Err(partner::lost(&unclear)),
+        }
+    }
+
+    /// A finished prompt's failure as the job reports it: never tried again when it may have
+    /// spent credits, and saying how to pay when a partner node had no key.
+    fn failure(&self, error: ProviderError, entry: &HistoryEntry, spent: bool) -> ProviderError {
+        if spent {
+            return partner::final_failure(error);
+        }
+        let catalog = self.catalog.lock().unwrap_or_else(PoisonError::into_inner);
+        let partner = entry.error.is_some()
+            && entry.error_node.as_ref().zip(catalog.as_ref()).is_some_and(|((_, class), (_, list))| list.get(class).is_some_and(|info| info.api_node));
+        if partner && matches!(self.partners, partner::PartnerNodes::Off) { partner::hint(error) } else { error }
     }
 }
 
@@ -613,12 +687,12 @@ impl Provider for ComfyProvider {
     }
 
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
-        Box::pin(self.queue(job, false))
+        Box::pin(async move { self.queue(job, false, false).await.map_err(|e| self.partners.scrub(e)) })
     }
 
     fn submit_with_delivery<'a>(&'a self, job: &'a ProviderJob, context: &'a crate::SubmitContext) -> BoxFuture<'a, Result<Submission, ProviderError>> {
         context.unknown();
-        Box::pin(self.queue(job, context.wants_previews()))
+        Box::pin(async move { self.queue(job, context.wants_previews(), context.charge_accepted()).await.map_err(|e| self.partners.scrub(e)) })
     }
 
     fn poll<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
@@ -648,7 +722,7 @@ impl Provider for ComfyProvider {
                     output_selection::arrange(&mut entry.outputs, order.as_deref(), |(id, _)| id.as_str());
                     match finished(&entry) {
                         Ok(files) => Ok(JobProgress::Done(self.download(&files).await?)),
-                        Err(e) => Ok(JobProgress::Failed(e)),
+                        Err(e) => Ok(JobProgress::Failed(self.partners.scrub(self.failure(e, &entry, partner::marked(&handle.data))))),
                     }
                 }
                 // Not queued, running or in history: the server restarted (history is in memory).

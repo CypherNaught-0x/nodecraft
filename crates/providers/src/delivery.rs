@@ -34,6 +34,8 @@ pub struct SubmitContext {
     /// The latest preview of a result still arriving and not yet reported, when the runner asked
     /// for them (#671). A newer one replaces it.
     preview: Option<Mutex<Option<crate::Output>>>,
+    /// The person was told, and agreed, that this job costs money.
+    charged: bool,
 }
 
 /// Most bytes of streamed text one submit reports; the rest of a longer answer arrives only with
@@ -97,11 +99,11 @@ pub(crate) struct SubmitNotAccepted;
 
 impl SubmitContext {
     pub(crate) fn new() -> Self {
-        Self { state: Arc::default(), poll_deadline_ms: None, text: None, stager: None, preview: None }
+        Self { state: Arc::default(), poll_deadline_ms: None, text: None, stager: None, preview: None, charged: false }
     }
     /// A context that collects a text answer as it streams, for [`Self::take_text`].
     pub(crate) fn streaming_text() -> Self {
-        Self { state: Arc::default(), poll_deadline_ms: None, text: Some(Mutex::default()), stager: None, preview: None }
+        Self { state: Arc::default(), poll_deadline_ms: None, text: Some(Mutex::default()), stager: None, preview: None, charged: false }
     }
     /// The host's local polling duration, for adapters that also support server lifetime limits.
     /// Server creation and local polling start at different instants.
@@ -126,6 +128,16 @@ impl SubmitContext {
             return Err(ProviderError::new(crate::ErrorKind::UnsupportedInput, "the request is too large to save before sending it, so it wasn't sent"));
         }
         stager(staged).map_err(|reason| ProviderError::new(crate::ErrorKind::UnsupportedInput, reason))
+    }
+    /// Says whether the person agreed to a run that costs money, at a known price or not.
+    pub(crate) fn with_charge(mut self, accepted: bool) -> Self {
+        self.charged = accepted;
+        self
+    }
+    /// Whether the person was told that this job costs money. An adapter that finds out only now
+    /// that a job would spend some must refuse it when this is false.
+    pub(crate) fn charge_accepted(&self) -> bool {
+        self.charged
     }
     /// Collects previews of a result while it arrives, for [`Self::take_preview`], when `on`.
     pub(crate) fn with_previews(mut self, on: bool) -> Self {

@@ -1,0 +1,232 @@
+use super::super::ComfyProvider;
+use super::*;
+use crate::http::{Http, HttpMethod, HttpRequest, HttpResponse};
+use crate::provider::{BoxFuture, JobProgress, Provider, ProviderJob, Submission};
+use futures::executor::block_on;
+use std::sync::{Arc, Mutex};
+
+const KEY: &str = "comfyui-fixture/not-a-real-key";
+const OBJECT_INFO: &str = r#"{
+  "PartnerImage": {"input": {"required": {"prompt": ["STRING", {}]}}, "output": ["IMAGE"], "api_node": true},
+  "LoadImage": {"input": {"required": {"image": [["example.png"], {"image_upload": true}]}}, "output": ["IMAGE"]},
+  "SaveImage": {"input": {"required": {"images": ["IMAGE", {}]}}, "output": [], "output_node": true}
+}"#;
+
+/// What `/prompt` answers.
+#[derive(Clone)]
+enum Answer {
+    Queued,
+    Status(u16, String),
+    Lost,
+}
+
+/// A server that records its requests, and which of them would have followed a redirect.
+struct Server {
+    seen: Mutex<Vec<(HttpRequest, bool)>>,
+    prompt: Mutex<Answer>,
+    /// Whether the server took the last prompt, whatever it answered.
+    listed: bool,
+    /// The history entry of any prompt, once one was sent.
+    history: Option<Value>,
+}
+
+impl Server {
+    fn new(prompt: Answer, listed: bool, history: Option<Value>) -> Arc<Self> {
+        Arc::new(Self { seen: Mutex::default(), prompt: Mutex::new(prompt), listed, history })
+    }
+    fn prompts(&self) -> Vec<(Value, bool)> {
+        let seen = self.seen.lock().unwrap();
+        seen.iter().filter(|(r, _)| r.url.ends_with("/prompt")).map(|(r, follows)| (serde_json::from_slice(&r.body).unwrap(), *follows)).collect()
+    }
+    /// Whether the key is in anything but a `/prompt` body.
+    fn leaked(&self) -> bool {
+        let holds = |text: &str| text.contains(KEY);
+        self.seen.lock().unwrap().iter().any(|(r, _)| {
+            let body = !r.url.ends_with("/prompt") && holds(&String::from_utf8_lossy(&r.body));
+            holds(&r.url) || r.headers.iter().any(|(_, v)| holds(v)) || body
+        })
+    }
+    fn answer(&self, request: HttpRequest, follows: bool) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+        let path = request.url.split(":8188").nth(1).unwrap_or_default().to_owned();
+        let sent = self.prompts().last().and_then(|(body, _)| body["prompt_id"].as_str().map(str::to_owned));
+        let ok = |body: Value| Ok(HttpResponse { status: 200, headers: vec![], body: body.to_string().into_bytes() });
+        let reply = match path.as_str() {
+            "/object_info" => Ok(HttpResponse { status: 200, headers: vec![], body: OBJECT_INFO.into() }),
+            "/queue" if request.method == HttpMethod::Get => {
+                let running: Vec<Value> = sent.filter(|_| self.listed && self.history.is_none()).map(|id| json!([0, id])).into_iter().collect();
+                ok(json!({"queue_running": running, "queue_pending": []}))
+            }
+            "/upload/image" => ok(json!({"name": "stored.png", "subfolder": "", "type": "input"})),
+            "/prompt" => match self.prompt.lock().unwrap().clone() {
+                Answer::Queued => {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    ok(json!({"prompt_id": body["prompt_id"], "number": 1, "node_errors": {}}))
+                }
+                Answer::Status(status, body) => {
+                    Ok(HttpResponse { status, headers: vec![("location".into(), "http://elsewhere.example/prompt".into())], body: body.into_bytes() })
+                }
+                Answer::Lost => Err(ProviderError::new(ErrorKind::Network, "the connection was closed")),
+            },
+            _ => ok(match (sent, &self.history) {
+                (Some(id), Some(entry)) => json!({id: entry}),
+                _ => json!({}),
+            }),
+        };
+        self.seen.lock().unwrap().push((request, follows));
+        Box::pin(async move { reply })
+    }
+}
+
+impl Http for Server {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+        self.answer(request, true)
+    }
+    fn send_no_redirect(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+        self.answer(request, false)
+    }
+}
+
+fn provider(server: &Arc<Server>, partners: PartnerNodes) -> ComfyProvider {
+    ComfyProvider::new("http://127.0.0.1:8188", None, "salt", server.clone(), Arc::new(|| 0)).unwrap().with_partner_nodes(partners)
+}
+
+fn with_key() -> PartnerNodes {
+    PartnerNodes::Key(Secret::new(KEY).unwrap())
+}
+
+fn job(partner: bool) -> ProviderJob {
+    let picture = if partner {
+        json!({"class_type": "PartnerImage", "inputs": {"prompt": "a fox"}})
+    } else {
+        json!({"class_type": "LoadImage", "inputs": {"image": "example.png"}})
+    };
+    let workflow = json!({"1": picture, "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}}});
+    ProviderJob {
+        model: "workflow".into(),
+        params: json!({"workflow": workflow}).as_object().cloned().unwrap(),
+        inputs: vec![],
+        idempotency_key: "run:1".into(),
+    }
+}
+
+fn submit(p: &ComfyProvider, job: &ProviderJob, charged: bool) -> Result<crate::JobHandle, ProviderError> {
+    match block_on(p.submit_with_delivery(job, &crate::SubmitContext::new().with_charge(charged)))? {
+        Submission::Queued(handle) => Ok(handle),
+        Submission::Finished(_) => panic!("ComfyUI jobs are queued"),
+    }
+}
+
+#[test]
+fn the_key_goes_only_with_a_workflow_that_holds_a_partner_node() {
+    let server = Server::new(Answer::Queued, true, None);
+    let p = provider(&server, with_key());
+    assert!(!format!("{:?} {p:?}", p.partners).contains(KEY));
+    submit(&p, &job(true), true).unwrap();
+    submit(&p, &ProviderJob { idempotency_key: "run:2".into(), ..job(false) }, true).unwrap();
+    let prompts = server.prompts();
+    assert_eq!(prompts[0].0["extra_data"], json!({KEY_FIELD: KEY}));
+    assert!(!prompts[0].1, "it follows no redirect");
+    assert_eq!(prompts[1].0.get("extra_data"), None, "a workflow of the server's own nodes gets no key");
+    assert_eq!(prompts.len(), 2);
+    assert!(!server.leaked());
+
+    // Not turned on for this server: the workflow goes as it is.
+    let server = Server::new(Answer::Queued, true, None);
+    submit(&provider(&server, PartnerNodes::Off), &job(true), true).unwrap();
+    assert_eq!(server.prompts()[0].0.get("extra_data"), None);
+}
+
+#[test]
+fn a_run_quoted_as_free_never_spends_credits() {
+    for (partners, charged, says) in
+        [(with_key(), false, "quoted as free"), (PartnerNodes::Unavailable("no Comfy key is stored".into()), true, "no Comfy key is stored")]
+    {
+        let server = Server::new(Answer::Queued, true, None);
+        let p = provider(&server, partners);
+        let mut paid = job(true);
+        paid.params["workflow"]["3"] = json!({"class_type": "LoadImage", "inputs": {"image": "example.png"}});
+        paid.params["workflow"]["4"] = json!({"class_type": "SaveImage", "inputs": {"images": ["3", 0]}});
+        paid.inputs = vec![crate::JobInput::Media { role: "3.image".into(), mime: "image/png".into(), bytes: Arc::from(&b"\x89PNG\r\n\x1a\nimage"[..]) }];
+        let error = submit(&p, &paid, charged).unwrap_err();
+        assert!(error.message.contains(says) && error.message.contains("node 1 (PartnerImage)"), "{error}");
+        assert!(!error.is_transient());
+        assert!(server.seen.lock().unwrap().iter().all(|(r, _)| r.method == HttpMethod::Get), "nothing was uploaded or queued");
+        // The server's own nodes aren't held up.
+        submit(&p, &ProviderJob { idempotency_key: "run:2".into(), ..job(false) }, false).unwrap();
+    }
+}
+
+/// A lost or unreadable answer is never answered by sending again: the server is asked whether it
+/// has the prompt.
+#[test]
+fn a_lost_answer_is_looked_up_and_never_sent_again() {
+    for answer in [Answer::Lost, Answer::Status(502, "bad gateway".into()), Answer::Status(200, "<html>".into())] {
+        let server = Server::new(answer.clone(), true, None);
+        let handle = submit(&provider(&server, with_key()), &job(true), true).unwrap();
+        assert_eq!(server.prompts()[0].0["prompt_id"], handle.remote_id.as_str(), "the prompt it took is followed");
+        assert!(marked(&handle.data));
+
+        let server = Server::new(answer, false, None);
+        let error = submit(&provider(&server, with_key()), &job(true), true).unwrap_err();
+        assert!(!error.is_transient(), "{error}");
+        assert!(error.message.contains("may still run and spend comfy.org credits"), "{error}");
+        assert_eq!(server.prompts().len(), 1);
+    }
+}
+
+#[test]
+fn a_redirect_or_refusal_queues_nothing_and_never_shows_the_key() {
+    let server = Server::new(Answer::Status(307, String::new()), false, None);
+    let error = submit(&provider(&server, with_key()), &job(true), true).unwrap_err();
+    assert!(error.message.contains("Comfy key isn't sent on") && !error.is_transient(), "{error}");
+    assert_eq!(server.prompts().len(), 1);
+
+    let escaped = KEY.replace('/', "\\/");
+    for body in [
+        format!(r#"{{"error": {{"type": "x", "message": "bad key {escaped}", "details": "{KEY}"}}, "node_errors": {{}}}}"#),
+        format!("{}{KEY} was refused", "x".repeat(280)),
+    ] {
+        let server = Server::new(Answer::Status(400, body), false, None);
+        let error = submit(&provider(&server, with_key()), &job(true), true).unwrap_err();
+        assert!(!error.message.contains("comfyui-fix"), "not even its start: {error}");
+    }
+}
+
+/// The history entry of a prompt that failed at its partner node with `message`.
+fn failed(message: &str) -> Value {
+    let detail = json!({"node_id": "1", "node_type": "PartnerImage", "exception_message": message, "exception_type": "RuntimeError"});
+    json!({"outputs": {}, "status": {"status_str": "error", "completed": false, "messages": [["execution_error", detail]]}})
+}
+
+#[test]
+fn a_failed_partner_run_is_not_run_again_by_itself() {
+    let outcome = |partners: PartnerNodes, message: &str| {
+        let server = Server::new(Answer::Queued, true, Some(failed(message)));
+        let p = provider(&server, partners);
+        let handle = submit(&p, &job(true), true).unwrap();
+        // Handles are saved with the project: the key must not be in them.
+        assert!(!format!("{handle:?}").contains(KEY) && !handle.data.to_string().contains(KEY));
+        let JobProgress::Failed(error) = block_on(p.poll(&handle)).unwrap() else { panic!("it failed") };
+        error
+    };
+    let memory = "CUDA out of memory";
+    let error = outcome(with_key(), memory);
+    assert_eq!(error.kind, ErrorKind::JobFailed, "{error}");
+    assert!(error.message.contains(memory) && error.message.contains("may have spent comfy.org credits"), "{error}");
+    assert!(!outcome(with_key(), &format!("401 for {KEY}")).message.contains(KEY));
+
+    // Without the key nothing was spent; the person is told how to pay.
+    let error = outcome(PartnerNodes::Off, "Unauthorized");
+    assert!(error.message.contains("Unauthorized") && error.message.contains("Send my Comfy key for partner nodes"), "{error}");
+    assert!(outcome(PartnerNodes::Off, memory).is_transient(), "a run that spent nothing may be tried again");
+}
+
+/// Submitting again a job the server already has follows it, and still counts it as paid.
+#[test]
+fn a_prompt_the_server_already_has_is_followed_as_paid() {
+    let server = Server::new(Answer::Queued, true, None);
+    let p = provider(&server, with_key());
+    let first = submit(&p, &job(true), true).unwrap();
+    let again = submit(&p, &job(true), true).unwrap();
+    assert_eq!((first.remote_id == again.remote_id, marked(&again.data), server.prompts().len()), (true, true, 1));
+}

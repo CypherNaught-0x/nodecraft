@@ -235,10 +235,39 @@ fn comfyui_server(env: &HostEnv<'_>, server: &crate::settings::ComfyServer) -> R
     let auth = stored.map(|key| ("Authorization".to_owned(), format!("Bearer {}", key.expose())));
     let provider =
         nodecraft_providers::comfyui::ComfyProvider::new(url, auth, &env.settings.install_salt, env.http.clone(), env.now_ms.clone()).map_err(adapter_error)?;
+    let provider = provider.with_partner_nodes(partner_nodes(env, server, &parsed));
     Ok(match &env.progress {
         Some(feeds) => provider.with_progress(feeds.clone()),
         None => provider,
     })
+}
+
+/// Whether `server`'s partner nodes are paid for with the person's Comfy key. When that was turned
+/// on but can't be done, only workflows that hold such a node are refused; the rest of the server
+/// works.
+fn partner_nodes(
+    env: &HostEnv<'_>,
+    server: &crate::settings::ComfyServer,
+    address: &nodecraft_providers::base_url::ServerUrl,
+) -> nodecraft_providers::comfyui::partner::PartnerNodes {
+    use nodecraft_providers::comfyui::partner::PartnerNodes;
+    if !server.send_comfy_key {
+        return PartnerNodes::Off;
+    }
+    let unavailable = |why: &str| PartnerNodes::Unavailable(why.to_owned());
+    if cfg!(target_arch = "wasm32") {
+        return unavailable("the browser can't send your Comfy key to a ComfyUI server safely; run it in the desktop app");
+    }
+    // Never in the clear, whatever was allowed for the server's own token.
+    if !address.may_send_key() {
+        return unavailable("your Comfy key isn't sent over plain http:// outside your network. Use an https:// address for this server");
+    }
+    match needs_key(env.keys, "comfy-cloud") {
+        Ok(key) => PartnerNodes::Key(key),
+        Err(Readiness::NeedsKey { .. }) => unavailable("no Comfy key is stored. Add one for “comfy-cloud” in API keys"),
+        Err(Readiness::Failed(why) | Readiness::NotSetUp(why)) => PartnerNodes::Unavailable(format!("your Comfy key can't be read: {why}")),
+        Err(Readiness::Ready) => unavailable("your Comfy key can't be read"),
+    }
 }
 
 /// The Higgsfield adapter from its stored key. Runs and the restyle preset fetch (#179) both

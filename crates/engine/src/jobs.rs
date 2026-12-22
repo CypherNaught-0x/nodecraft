@@ -1203,6 +1203,7 @@ impl JobRunner for ProviderRunner {
                     return Outcome::Failed { error: reason, transient: false };
                 }
                 let provider = queued.provider.provider();
+                let limits = RunLimits { charged: queued.charged_price().is_some(), ..limits };
                 let result = match (handle, &staged) {
                     (Some(handle), _) => nodecraft_providers::resume(provider.as_ref(), &handle, &signal, &clock, limits, record).await,
                     (None, Some(staged)) => nodecraft_providers::replay(provider.as_ref(), &queued.job, staged, &signal, &clock, limits, record).await,

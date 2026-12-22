@@ -39,6 +39,9 @@ pub struct RunLimits {
     /// Off by default: each preview is a copy of what arrived, so only a host that shows them
     /// needs it.
     pub stream_previews: bool,
+    /// The run that sends the job was quoted as costing money, at a known price or not. Off by
+    /// default: an adapter that finds a job would spend money the quote didn't mention refuses it.
+    pub charged: bool,
 }
 
 impl Default for RunLimits {
@@ -50,6 +53,7 @@ impl Default for RunLimits {
             max_poll_errors: 5,
             stream_text: false,
             stream_previews: false,
+            charged: false,
         }
     }
 }
@@ -175,7 +179,7 @@ async fn send(
         return Err(RunFailure::before_submit(ProviderError::new(ErrorKind::Cancelled, "cancelled before it started")));
     }
     let context = if limits.stream_text { crate::SubmitContext::streaming_text() } else { crate::SubmitContext::new() };
-    let context = context.with_previews(limits.stream_previews).with_poll_deadline(limits.deadline_ms);
+    let context = context.with_previews(limits.stream_previews).with_poll_deadline(limits.deadline_ms).with_charge(limits.charged);
     let (context, job, staged) = match sending {
         Sending::Fresh(job, stager) => (context.with_stager(stager), job, None),
         Sending::Replay(job, staged) => (context, job, Some(staged)),
