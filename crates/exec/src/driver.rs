@@ -272,6 +272,7 @@ impl Driver {
             // Once closed, the command stream cannot make progress or resume paused work.
             let command = async { if open { commands.next().await } else { futures::future::pending().await } };
             futures::pin_mut!(command);
+            let mut slot_freed = Box::pin(scheduler.slot_freed().fuse());
             futures::select! {
                 done = done_rx.next() => {
                     if let Some((job, outcome)) = done {
@@ -313,6 +314,8 @@ impl Driver {
                     }
                 },
                 () = (&mut wake).fuse() => {}
+                // A job on a lane other runs share may start now.
+                () = slot_freed => {}
             }
         }
     }

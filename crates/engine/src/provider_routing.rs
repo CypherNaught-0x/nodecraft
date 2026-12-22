@@ -14,7 +14,7 @@ struct Binding {
     target: ProviderTarget,
     provider: Arc<dyn Provider>,
     serial: [u8; 32],
-    /// Most of a run's jobs sent to this target at once; `None` keeps the scheduler's default.
+    /// Most jobs sent to this target at once; `None` keeps the scheduler's default.
     limit: Option<usize>,
     /// Hosted execution is paid even when the logical ComfyUI catalog model is local/free.
     metered_comfy: bool,
@@ -26,7 +26,7 @@ struct Binding {
 fn custom_endpoint(provider: &dyn Provider) -> Option<[u8; 32]> {
     provider.custom_base_url().map(|url| *blake3::Hasher::new().update(b"nodecraft.custom-endpoint.v1\0").update(url.as_bytes()).finalize().as_bytes())
 }
-/// The adapter's own cap on a run's jobs at once, such as a plugin template's (#174).
+/// The adapter's own cap on jobs at once, such as a plugin template's (#174).
 fn own_limit(provider: &dyn Provider) -> Option<usize> {
     provider.max_jobs_at_once().map(|n| n.max(1))
 }
@@ -48,7 +48,7 @@ impl RegisteredProvider {
         let limit = own_limit(provider.as_ref());
         Ok(Self(Arc::new(Binding { target, provider, serial, limit, metered_comfy, custom_endpoint })))
     }
-    /// A named instance that runs at most `limit` of a run's jobs at once (#864), such as a
+    /// A named instance that runs at most `limit` jobs at once (#864), such as a
     /// ComfyUI server with one GPU. An adapter that sets its own cap keeps the lower of the two.
     pub fn named_with_limit(provider: Arc<dyn Provider>, instance: ProviderInstanceId, limit: Option<usize>) -> Result<Self, Error> {
         let target = ProviderTarget::new(provider.id(), Some(instance))?;
@@ -68,7 +68,7 @@ impl RegisteredProvider {
     pub(crate) fn custom_endpoint(&self) -> Option<&[u8; 32]> {
         self.0.custom_endpoint.as_ref()
     }
-    /// Most of a run's jobs sent to this target at once, when it sets its own.
+    /// Most jobs sent to this target at once, when it sets its own.
     pub fn limit(&self) -> Option<usize> {
         self.0.limit
     }
@@ -141,7 +141,7 @@ impl ProviderRouting {
     pub fn bind_named(&mut self, provider: Arc<dyn Provider>, instance: ProviderInstanceId) -> Result<RegisteredProvider, Error> {
         self.bind(RegisteredProvider::named(provider, instance)?)
     }
-    /// [`Self::bind_named`] with a cap on the jobs a run sends it at once.
+    /// [`Self::bind_named`] with a cap on the jobs it is sent at once.
     pub fn bind_named_with_limit(
         &mut self,
         provider: Arc<dyn Provider>,

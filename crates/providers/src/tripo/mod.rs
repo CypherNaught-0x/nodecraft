@@ -160,6 +160,10 @@ impl Provider for Tripo {
     fn id(&self) -> &str {
         "tripo"
     }
+    /// Tripo takes 10 models at once from an account, but only 5 of its P1 model, and refuses more.
+    fn max_jobs_at_once(&self) -> Option<usize> {
+        Some(5)
+    }
     fn retry_ambiguous_submit(&self) -> bool {
         false
     }

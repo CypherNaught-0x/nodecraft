@@ -265,6 +265,8 @@ pub struct RunHost {
     /// Handles of jobs that may have been billed though they failed, for a later run that sends
     /// them again (#517).
     kept_handles: Arc<Mutex<crate::jobs::KeptHandles>>,
+    /// Jobs running on providers and servers with their own cap, over every run.
+    lanes: nodecraft_exec::lanes::SharedLanes,
     /// Paid results that couldn't be kept, waiting for a decision (#369).
     results: Arc<Mutex<held::Held>>,
     /// The jobs `run.jobs` lists and the cancels `run.cancel` asked for (#167).
@@ -368,6 +370,7 @@ impl RunHost {
             save_failed: None,
             checked_at: 0,
             kept_handles: Arc::default(),
+            lanes: nodecraft_exec::lanes::SharedLanes::default(),
             results,
             job_board: Arc::default(),
             held_preparation: assets::Actions::default(),
@@ -1011,7 +1014,7 @@ impl RunHost {
         let options = RunOptions { id, first_job: 1, limits: self.run_limits, retry: self.retry };
         let (run, progress) = session.authorize_prepared_run(prepared, options)?;
         let canvas = run.canvas_id();
-        // Per run: a server's cap on jobs at once holds within each run (#864).
+        // A provider's or server's own cap on jobs at once is counted over every run.
         let lane_limits = run.lane_limits().unwrap_or_default();
         let mailbox: Arc<Mutex<Mailbox>> = Arc::default();
         let preparation = assets::Scope::default();
@@ -1063,7 +1066,7 @@ impl RunHost {
         let routed = crate::plugin_runtime::Routed { local: actions.clone(), plugins: plugins.clone() };
         let sources = SourceRunner::default().with_actions(Arc::new(routed));
         let runner = Arc::new(Either { provider: Arc::new(provider), sources, local: Mutex::default() });
-        let (driver, handle) = driver(Scheduler::new(lane_limits));
+        let (driver, handle) = driver(Scheduler::sharing(lane_limits, &self.lanes));
         let mut active = Active {
             seq,
             canvas,

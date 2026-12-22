@@ -734,3 +734,37 @@ fn a_batch_item_that_ends_early_is_the_only_one_run_again() {
     assert_eq!(texts.len(), 2);
     assert_eq!(f.mock.requests().len(), 3, "the finished prompt is never sent again");
 }
+
+/// A provider's own cap counts jobs over every run, and a run waiting for a slot gets the next
+/// one, however long the batch before it is.
+#[test]
+fn a_providers_cap_on_jobs_at_once_holds_over_two_runs() {
+    let mut slow = MockModel::new(MockOutput::Text);
+    slow.polls = u32::MAX;
+    let mut f = fixture(MockProvider::new("mock", [("mock-text".to_owned(), slow)]));
+    let cards = more_writers(&mut f, 4);
+    let mut routing = ProviderRouting::new();
+    let instance = nodecraft_types::ProviderInstanceId::from_bytes([9; 16]);
+    let binding = routing.bind_named_with_limit(Arc::new(f.mock.clone()), instance, Some(2)).unwrap();
+    for id in &cards {
+        routing.select(*id, "mock", binding.target()).unwrap();
+    }
+    f.session.set_provider_routing(routing).unwrap();
+    let (batch, short) = (&cards[..3], cards[3]);
+    start_request(&mut f, json!({"canvas":C,"mode":"selected","nodes":[SOURCE, batch[0], batch[1], batch[2]]}));
+    pump_until(&mut f, "the batch filled the provider", |f| f.mock.requests().len() == 2);
+    start_request(&mut f, json!({"canvas":C,"mode":"selected","nodes":[SOURCE, short]}));
+    pump_until(&mut f, "the short run waits", |f| f.host.jobs().iter().any(|v| v.node == short && v.state == JobState::Queued));
+    // Long enough for a job that ignored the cap to be sent.
+    let until = Instant::now() + Duration::from_millis(100);
+    pump_until(&mut f, "a moment", |_| Instant::now() >= until);
+    assert_eq!(f.mock.requests().len(), 2, "{:?}", f.host.jobs());
+    let running = f.host.jobs().into_iter().find(|v| batch.contains(&v.node) && v.sent).unwrap();
+    f.host.cancel(running.key).unwrap();
+    pump_until(&mut f, "the short run got the free slot", |f| f.mock.requests().len() == 3 && job(&f.host, short).sent);
+    let waiting = f.host.jobs().into_iter().filter(|v| batch.contains(&v.node) && v.state == JobState::Queued).count();
+    assert_eq!(waiting, 1, "the batch's last card still waits: {:?}", f.host.jobs());
+    f.host.cancel_all();
+    drive(&mut f);
+    assert_eq!(f.mock.requests().len(), 3);
+}

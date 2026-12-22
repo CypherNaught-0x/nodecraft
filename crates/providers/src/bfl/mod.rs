@@ -135,6 +135,11 @@ impl Provider for Bfl {
     fn id(&self) -> &str {
         "bfl"
     }
+    /// BFL takes 24 tasks at once from an account, but only 6 of FLUX.1 Kontext [max], and refuses
+    /// more with a 429.
+    fn max_jobs_at_once(&self) -> Option<usize> {
+        Some(6)
+    }
     fn retry_ambiguous_submit(&self) -> bool {
         false
     }

@@ -158,6 +158,10 @@ impl Provider for Meshy {
     fn id(&self) -> &str {
         "meshy"
     }
+    /// Meshy's Pro plan takes 10 tasks at once, the least of its paid plans, and refuses more.
+    fn max_jobs_at_once(&self) -> Option<usize> {
+        Some(10)
+    }
     fn retry_ambiguous_submit(&self) -> bool {
         false
     }
