@@ -3563,6 +3563,7 @@ dependencies = [
  "wasm-bindgen-test",
  "web-time",
  "windows-version",
+ "yrs",
  "zip",
 ]
 
@@ -3787,6 +3788,7 @@ dependencies = [
  "js-sys",
  "libc",
  "log",
+ "native-tls",
  "nodecraft-actions",
  "nodecraft-catalog",
  "nodecraft-engine",
@@ -3804,6 +3806,8 @@ dependencies = [
  "nodecraft-testkit",
  "nodecraft-types",
  "rfd",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "tempfile",

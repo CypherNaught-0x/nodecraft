@@ -20,7 +20,7 @@ fn commands_publish_one_edit_under_their_own_id_and_restore_it_with_undo_redo() 
             args["region"] = json!([0.0, 0.0, 0.5, 0.5]);
         }
         assert!(s.enabled(command, &args).is_ok());
-        assert_eq!(s.impact(command, &args).unwrap(), Impact::Edit);
+        assert!(matches!(s.impact(command, &args).unwrap(), Impact::Edit(_)));
         assert_eq!(s.document(), &before);
         assert_eq!(s.assets().len(), media);
         assert_eq!(s.revision(), revision);
@@ -200,7 +200,7 @@ fn unreadable_pdf_contents_are_only_opened_on_dispatch_and_leave_no_partial_edit
     let assets = s.assets().len();
     for command in ["document.extract_page", "document.extract_text"] {
         assert!(s.enabled(command, &params(1)).is_ok());
-        assert_eq!(s.impact(command, &params(1)).unwrap(), Impact::Edit);
+        assert!(matches!(s.impact(command, &params(1)).unwrap(), Impact::Edit(_)));
         assert!(s.dispatch(command, &params(1)).is_err());
         assert_eq!(s.document(), &before);
         assert_eq!(s.revision(), revision);

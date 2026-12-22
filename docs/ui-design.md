@@ -570,8 +570,10 @@ the canvas takes the rest of the window. Its left edge drags it between `agent_m
 points) and `agent_max_fraction` (half) of the window, so a small window keeps half its width for
 the canvas (#1115); the sidebar never goes below its minimum. Its header shows the mode (Assist/Auto) and Clear, then a muted line
 with the model and what auto mode has accepted of its budget; notices use `danger`. Steps waiting
-for approval show what they would do (read, change the project, run and its price) with Approve
-and Decline; Esc or Cancel stops the agent while it works.
+for approval say in words what they would do, a line each: cards by name, values before and after,
+files, what a run runs and its price. Lines that remove or replace something come first, in
+`danger`; all parameters are under Details. Several steps are approved together or one at a time
+(Approve all, Approve next), or declined ([decision](decisions/2026-12-22-agent-approval-words.md)). Esc or Cancel stops the agent while it works.
 
 ## Local text action previews
 
@@ -643,7 +645,10 @@ button; **Change budgets…** shows only when a budget refuses the run.
 **Tag filter** opens the tag panel below the row, and closes it again. While a filter is active the
 entry shows the match count beside its label and in its accessible name ("Tag filter (3
 matches)"). Sharing status is
-available on Share's tooltip and collaborator avatars are in its panel. See the
+available on Share's tooltip and collaborator avatars are in its panel. For a project that was
+shared before, the panel offers Resume sharing beside New room, or says why this isn't the file to
+go back with. The end of a joined session, and
+closing its window, ask in a centred question whether to keep a copy. See the
 [layout and ownership decision](decisions/2026-10-27-unified-top-bar.md) and the
 [small-window decision](decisions/2026-11-08-small-window-layout.md).
 

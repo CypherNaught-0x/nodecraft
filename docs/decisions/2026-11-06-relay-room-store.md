@@ -41,7 +41,7 @@ to whatever later keeps rooms open with nobody in them; this is it.
   that aren't rooms are left alone.
 - **Cost.** A changed room is encoded whole under the relay's lock and rewritten whole, at most
   every 5 s; a very large, busy room costs every other room that pause. Incremental writes are
-  left for when that shows up.
+  left for when that shows up (since done: [the store's log](2026-12-22-relay-store-log.md)).
 - **Rooms come back on demand.** The relay reads only each room's links at start. A room's
   document and media are read when someone joins it, by its id or through one of its links,
   without holding the other rooms. An empty room leaves memory once the store has all of it.

@@ -22,6 +22,6 @@ pub use agent::{
     Agent, Config, MAX_ASK_BYTES, MAX_CALLS_PER_REPLY, MAX_CONVERSATION_BYTES, MAX_MESSAGES, MAX_RESULT_BYTES, MAX_ROUNDS, MAX_STEPS, MAX_SUMMARY_CHARS, Mode,
     Next, Status, Ticket, Toolbox,
 };
-pub use nodecraft_engine::impact::{Impact, RunImpact};
+pub use nodecraft_engine::impact::{Effects, Impact, Line, RunImpact};
 pub use prompt::{Focus, FocusNode, MAX_FOCUS_NODES};
 pub use timeline::{Step, StepKind, ToolStatus, ToolStep};

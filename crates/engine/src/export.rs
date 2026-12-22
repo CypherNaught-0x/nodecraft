@@ -1,6 +1,6 @@
 //! Writes one asset's bytes (`history.export`, #557), a timeline interchange archive
-//! (`timeline.export_interchange`, #166) or a deck's slides (`deck.export`, #692) to a file the
-//! caller names: never over an existing file unless asked, staged so a failed write leaves
+//! (`timeline.export_interchange`, #166), a deck's slides (`deck.export`, #692) or a copy of the
+//! project (`file.save_copy`) to a file the caller names: never over an existing file unless asked, staged so a failed write leaves
 //! nothing behind.
 use nodecraft_format::AssetStore;
 use nodecraft_format::interchange::Bundle;
@@ -18,6 +18,8 @@ pub enum Exported {
     Timeline(Box<crate::interchange_job::Recipe>),
     /// A deck's slides drawn as a PNG or a PDF (`deck.export`, #692).
     Slides(Box<crate::deck_export::SlidesExport>),
+    /// The project with its media, as a project file (`file.save_copy`).
+    Project(Box<nodecraft_graph::Project>),
     /// A deck's slides, each drawn as a PNG of its own in the folder the path names, called
     /// `name` and a number (`deck.export_images`).
     SlideImages { slides: Box<crate::deck_export::SlidesExport>, name: String },
@@ -138,6 +140,7 @@ fn write_controlled(
         return Err(io_error(std::io::ErrorKind::AlreadyExists));
     }
     let cancel = control.map(|control| control.cancel.clone()).unwrap_or_default();
+    let wait = if control.is_some() { Wait::worker(&cancel) } else { Wait::caller(&cancel) };
     let timeline;
     let what = if let Exported::Timeline(recipe) = what {
         recipe.check(assets)?;
@@ -152,7 +155,7 @@ fn write_controlled(
     let lease = if control.is_some()
         && let Exported::Asset(asset) = what
     {
-        Some(Wait::worker(&cancel).read(|| assets.open_export_verified(asset, &cancel, &StreamMetrics::default()))?)
+        Some(wait.read(|| assets.open_export_verified(asset, &cancel, &StreamMetrics::default()))?)
     } else {
         None
     };
@@ -164,7 +167,7 @@ fn write_controlled(
         Exported::Bundle(bundle) => {
             bundle.check_assets(assets)?;
         }
-        Exported::Slides(_) => {}
+        Exported::Slides(_) | Exported::Project(_) => {}
         Exported::Timeline(_) | Exported::SlideImages { .. } => return Err(unprepared()),
     }
     // Slides are drawn before the file appears, so a slide that can't be drawn leaves nothing.
@@ -172,9 +175,14 @@ fn write_controlled(
         Exported::Slides(slides) => {
             let total = u32::try_from(slides.slides.len()).unwrap_or(u32::MAX);
             let step = |drawn: usize| control.map_or(Ok(()), |control| control.drawing(u32::try_from(drawn).unwrap_or(u32::MAX), total, 0, 0));
-            Some(crate::deck_export::render(assets, slides, &if control.is_some() { Wait::worker(&cancel) } else { Wait::caller(&cancel) }, &step)?)
+            Some(crate::deck_export::render(assets, slides, &wait, &step)?)
         }
-        Exported::Asset(_) | Exported::Bundle(_) | Exported::Timeline(_) | Exported::SlideImages { .. } => None,
+        Exported::Asset(_) | Exported::Bundle(_) | Exported::Timeline(_) | Exported::SlideImages { .. } | Exported::Project(_) => None,
+    };
+    // The archive is prepared, and all its media checked, before the file appears.
+    let archive = match what {
+        Exported::Project(project) => Some(wait.read(|| archive(project, assets, &cancel))?),
+        _ => None,
     };
     if let Some(control) = control {
         control.phase(crate::export_job::ExportPhase::Writing)?;
@@ -202,6 +210,9 @@ fn write_controlled(
                     .map(|()| bytes.len() as u64)
                     .map_err(|_| Error::new(ErrorKind::Internal, "the file couldn't be written"))
             }
+            Exported::Project(_) => {
+                archive.as_ref().ok_or_else(unprepared).and_then(|plan| plan.write_to(&mut out, &cancel, &StreamMetrics::default()).map(|()| plan.byte_len()))
+            }
             Exported::Timeline(_) | Exported::SlideImages { .. } => Err(unprepared()),
         };
         if copied.is_ok()
@@ -228,6 +239,20 @@ fn write_controlled(
             (None, Ok(_)) => io_error(error.kind()),
         }),
     }
+}
+
+/// `project` with the media it uses as a project file, prepared as the session's storage can: a
+/// session without any (a joined window) holds everything in memory.
+#[cfg(not(target_arch = "wasm32"))]
+fn archive(
+    project: &nodecraft_graph::Project,
+    assets: &AssetStore,
+    cancel: &nodecraft_format::asset_source::TransferCancel,
+) -> Result<nodecraft_format::ArchivePlan, Error> {
+    use nodecraft_format::StorageCapability::{SmallV1, StreamingV2};
+    let snapshot = nodecraft_format::Snapshot { project: project.clone(), assets: assets.clone(), epoch: 0 };
+    let capability = if assets.context().supports_large_assets() { StreamingV2 } else { SmallV1 };
+    nodecraft_format::ArchivePlan::prepare(&snapshot, capability, cancel, &nodecraft_format::asset_source::StreamMetrics::default())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

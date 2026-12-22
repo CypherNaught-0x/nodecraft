@@ -49,6 +49,9 @@ pub enum Fetched {
     ClearCache,
 }
 
+/// The public keys the official index is signed with, one hex-encoded Ed25519 key per line.
+const INDEX_KEYS: &str = include_str!("../../../../packaging/template-index-key.pub");
+
 /// Where templates are read from: the configured templates repository. Commands never take a
 /// URL; only the host builds a source, and only over HTTPS (or, for tests and debug builds, a
 /// loopback fixture server).
@@ -59,9 +62,12 @@ pub struct Source {
     keys: Vec<ed25519_dalek::VerifyingKey>,
 }
 impl Source {
-    /// The official repository. It publishes no index signing key yet (see the #954 decision).
+    /// The official repository. Its index must be signed once `packaging/template-index-key.pub`
+    /// holds a key; until then it is trusted for where it comes from.
     pub fn official() -> Self {
-        Self { base: ORIGIN.to_owned(), timeout_ms: TIMEOUT_MS, keys: Vec::new() }
+        // A malformed line in the committed file is a build mistake the tests catch.
+        let keys = crate::update_install::parse_keys(INDEX_KEYS).unwrap_or_default();
+        Self { base: ORIGIN.to_owned(), timeout_ms: TIMEOUT_MS, keys }
     }
     /// A local fixture server, `http://127.0.0.1:<port>/`: integration tests and debug builds.
     pub fn loopback(base: &str) -> Result<Self, Error> {
@@ -88,7 +94,7 @@ impl Source {
     pub(super) fn signed(&self) -> bool {
         !self.keys.is_empty()
     }
-    /// The keys the index must be signed with (none for the official repository today).
+    /// The keys the index must be signed with; none when it needn't be.
     pub fn keys(&self) -> &[ed25519_dalek::VerifyingKey] {
         &self.keys
     }
@@ -249,4 +255,13 @@ pub fn specs() -> Vec<CommandSpec> {
     ];
     specs.extend(super::update::specs());
     specs
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every line of the committed file is a key this build can use, so none is dropped quietly.
+    #[test]
+    fn the_official_index_keys_are_well_formed() {
+        assert_eq!(super::Source::official().keys(), crate::update_install::parse_keys(super::INDEX_KEYS).unwrap());
+    }
 }

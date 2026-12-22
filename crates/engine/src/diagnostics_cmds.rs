@@ -123,7 +123,8 @@ mod tests {
         assert_eq!(session.dispatch(OPEN_FOLDER, &json!({})).unwrap(), json!({"opened": true, "request": {}}));
         assert_eq!((session.document().clone(), session.revision(), session.can_undo()), before);
         // An agent that asks before it acts asks before it reads the log.
-        assert_eq!(session.impact(REPORT, &json!({})).unwrap(), Impact::Host);
+        let Impact::Host(effects) = session.impact(REPORT, &json!({})).unwrap() else { panic!("asks first") };
+        assert_eq!(effects.lines.len(), 1, "and says what it reads: {effects:?}");
         assert_eq!(session.impact("perf.report", &json!({})).unwrap(), Impact::Read);
     }
 }

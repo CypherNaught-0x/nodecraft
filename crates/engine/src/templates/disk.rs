@@ -372,7 +372,7 @@ pub fn load(store: &dyn TemplateCacheStore, keys: &[ed25519_dalek::VerifyingKey]
         }
     }
     if let Some(index) = stored.index {
-        let signed = keys.is_empty() || stored.signature.as_deref().is_some_and(|signature| super::update::signature_valid(keys, &index, signature));
+        let signed = keys.is_empty() || stored.signature.as_deref().is_some_and(|signature| super::update::signed_serial(keys, &index, signature).is_some());
         if !signed {
             loaded.problems.push("The cached template index isn't signed by a trusted key; it was ignored".into());
         } else if parse_index(&index).is_err() {
@@ -416,8 +416,8 @@ pub fn adopt(session: &mut Session, loaded: Loaded) -> Vec<String> {
     let restored = catalog::update(session, |catalog| {
         let mut problems = Vec::new();
         let mut gone = Vec::new();
-        if let Some((index, _)) = &loaded.index
-            && catalog.install_index(index).is_err()
+        if let Some((index, signature)) = &loaded.index
+            && catalog.install_signed_index(index, signature.as_deref()).is_err()
         {
             problems.push("The cached template index contradicts the bundled templates; it was ignored".into());
         }
