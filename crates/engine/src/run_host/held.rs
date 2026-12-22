@@ -52,6 +52,14 @@ pub(super) const INTERRUPTED: &str = "NodeCraft stopped before the rest of its s
 /// thousands.
 const MAX_JOINED_NOTICES: usize = 1000;
 
+/// Adds `more` to what is `said`, once, while that isn't too long.
+fn join(said: &mut Option<String>, more: Option<String>, between: &str) {
+    *said = match (said.take(), more) {
+        (Some(said), Some(more)) if said.len() < MAX_JOINED_NOTICES && !said.contains(&more) => Some(format!("{said}{between}{more}")),
+        (said, more) => said.or(more),
+    };
+}
+
 /// What a held result is waiting to have done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeldAction {
@@ -120,12 +128,25 @@ impl HeldResult {
         self.recipe = None;
         self.completed.usage = nodecraft_providers::Usage::default();
         self.completed.outputs.extend(other.completed.outputs);
-        // What one job left at the provider is as missing as what another did.
-        self.completed.notice = match (self.completed.notice.take(), other.completed.notice) {
-            (Some(said), Some(more)) if said.len() < MAX_JOINED_NOTICES && !said.contains(&more) => Some(format!("{said}. {more}")),
-            (said, more) => said.or(more),
-        };
+        // What one job's result lacks is as missing as what another's does.
+        join(&mut self.completed.cut_short, other.completed.cut_short, "; ");
+        join(&mut self.completed.notice, other.completed.notice, ". ");
+        // A spare's reason says what it lacks after why it is held, which is the same for all.
+        let lacks = other.reason.strip_prefix(INTERRUPTED).unwrap_or(&other.reason).trim_start_matches("; ").to_owned();
+        let mut reason = Some(std::mem::take(&mut self.reason)).filter(|reason| !reason.is_empty());
+        join(&mut reason, Some(lacks).filter(|lacks| !lacks.is_empty()), "; ");
+        self.reason = reason.unwrap_or_default();
         self.sent.extend(other.sent);
+    }
+
+    /// Moves what its provider didn't deliver into its reason, whatever else that says: the reason
+    /// is all that is shown, and all that is saved of it.
+    fn say_what_is_missing(&mut self) {
+        for missing in [self.completed.cut_short.take(), self.completed.notice.take()].into_iter().flatten() {
+            if !self.reason.contains(&missing) {
+                self.reason = format!("{}; {missing}", self.reason);
+            }
+        }
     }
 
     fn record(&self) -> HeldRecord {
@@ -376,7 +397,8 @@ fn write_later(held: &Mutex<Held>, what: For, result: Arc<HeldResult>) -> bool {
 
 /// Saves `result`, a finished job's of a step that isn't done yet, so a quit or a crash before
 /// the step ends doesn't lose it. Never listed; [`Held::drop_spares`] lets it go.
-pub(super) fn spare(held: &Mutex<Held>, key: SpareKey, result: HeldResult, room: Room) {
+pub(super) fn spare(held: &Mutex<Held>, key: SpareKey, mut result: HeldResult, room: Room) {
+    result.say_what_is_missing();
     let what = For::Spare(key, room);
     {
         let mut held = lock(held);
@@ -464,9 +486,7 @@ pub(super) fn hold(held: &Mutex<Held>, result: HeldResult) -> u64 {
 /// [`hold`]s a result put together from the jobs of `spares`, whose records go once it has its
 /// own: whatever happens in between, the result is on disk once at least.
 pub(super) fn hold_spared(held: &Mutex<Held>, mut result: HeldResult, spares: Vec<SpareKey>) -> u64 {
-    for missing in [result.completed.cut_short.take(), result.completed.notice.take()].into_iter().flatten() {
-        result.reason = format!("{}; {missing}", result.reason);
-    }
+    result.say_what_is_missing();
     if result
         .completed
         .outputs
@@ -928,5 +948,71 @@ mod tests {
         held.release(paid);
         assert_eq!((held.stored, held.spared), (2 * quarter, 0));
         assert!(held.reserve(quarter, Room::Quarter).is_some());
+    }
+
+    struct Inline;
+    impl Runtime for Inline {
+        fn spawn(&self, task: nodecraft_exec::driver::TaskFuture<()>) {
+            futures::executor::block_on(task);
+        }
+        fn sleep(&self, _: u64) -> nodecraft_exec::driver::TaskFuture<()> {
+            Box::pin(async {})
+        }
+        fn now_ms(&self) -> u64 {
+            0
+        }
+    }
+
+    /// Job `job`'s text, a part of a step's result.
+    fn part(job: u64, cut_short: Option<&str>, notice: Option<&str>) -> HeldResult {
+        let id = |byte| [byte; 16];
+        let completed = Completed::new(vec![nodecraft_providers::Output::Text(format!("text {job}"))]);
+        HeldResult {
+            project: ProjectId::from_bytes(id(1)),
+            canvas: CanvasId::from_bytes(id(2)),
+            node: NodeId::from_bytes(id(3)),
+            provider: "p".into(),
+            model: "m".into(),
+            reason: INTERRUPTED.into(),
+            completed: Completed { cut_short: cut_short.map(str::to_owned), notice: notice.map(str::to_owned), ..completed },
+            routes: Vec::new(),
+            recipe: None,
+            part: Some(HeldPart { run: "r".into(), step: NodeId::from_bytes(id(3)), job }),
+            sent: vec![format!("nodecraft:{job}")],
+        }
+    }
+
+    /// A step of several jobs, some of whose results lack something: held or put back together at
+    /// the next launch, it says all of it, each once.
+    #[test]
+    fn a_result_of_several_jobs_says_what_each_of_them_lacks() {
+        let parts = || {
+            [
+                part(1, None, None),
+                part(2, Some("the speech stops early"), None),
+                part(3, None, Some("1 file was left behind")),
+                part(4, Some("the speech stops early"), None),
+            ]
+        };
+        let lacks = "; the speech stops early; 1 file was left behind";
+        let whole = parts().into_iter().map(|part| HeldResult { reason: String::new(), part: None, ..part }).reduce(|mut whole, part| {
+            whole.merge(part);
+            whole
+        });
+        let held = new(Arc::new(Inline));
+        hold(&held, HeldResult { reason: "its step failed".into(), ..whole.unwrap() });
+        let reasons = |held: &Mutex<Held>| lock(held).views().into_iter().map(|view| (view.outputs, view.reason)).collect::<Vec<_>>();
+        assert_eq!(reasons(&held), [(4, format!("its step failed{lacks}"))]);
+
+        // NodeCraft stops before the step is done: the spares are all that is left.
+        let store = crate::held_store::MemoryHeld::default();
+        let stopped = new(Arc::new(Inline));
+        lock(&stopped).open(Box::new(store.clone())).unwrap();
+        for (job, part) in (1..).zip(parts()) {
+            spare(&stopped, (1, JobId(job)), part, Room::All);
+        }
+        let next = new(Arc::new(Inline));
+        lock(&next).open(Box::new(store)).unwrap();
+        assert_eq!(reasons(&next), [(4, format!("{INTERRUPTED}{lacks}"))]);
     }
 }
