@@ -145,6 +145,20 @@ fn a_running_jobs_picture_shows_under_its_card_and_changes_nothing_else() {
     assert!(node(h.state()).history.is_empty(), "a cancelled job leaves the card as it was");
 }
 
+/// The status line's stop button stays clear of the picture under it, and stops the card.
+#[test]
+fn a_card_with_a_picture_can_still_be_stopped() {
+    let mut h = scene(Harness::builder(), vec![sketch(1)], u32::MAX);
+    generate(&mut h);
+    frames_until(&mut h, is_shown);
+    let tile = h.get_by_role_and_label(Role::Image, LABEL).rect();
+    let stop = h.get_by_role_and_label(Role::Button, super::queue_panel::STOP).rect();
+    assert!(!tile.contains(stop.center()), "{stop:?} over {tile:?}");
+    press(&mut h, Role::Button, super::queue_panel::STOP);
+    frames_until(&mut h, |h| !is_shown(h) && !h.state().runs.as_ref().unwrap().is_busy());
+    assert_eq!(h.state().runs.as_ref().unwrap().stopped(C, N), Some(false), "stopped after it was sent");
+}
+
 #[test]
 fn the_picture_gives_way_to_the_result() {
     let mut h = scene(Harness::builder(), vec![sketch(2)], 200);
