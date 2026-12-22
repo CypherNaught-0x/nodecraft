@@ -431,7 +431,8 @@ mod tests {
                     let manifest: toml::Table = toml::from_str(&fs::read_to_string(package.join("Cargo.toml")).unwrap()).unwrap();
                     let target = manifest["test"].as_array().unwrap().iter().find(|t| t["name"].as_str() == Some(name));
                     let target = target.unwrap_or_else(|| panic!("{} has no [[test]] named {name}", suite.package));
-                    let main = fs::read_to_string(package.join(target["path"].as_str().unwrap())).unwrap();
+                    // Git may check the file out with Windows line endings.
+                    let main = fs::read_to_string(package.join(target["path"].as_str().unwrap())).unwrap().replace("\r\n", "\n");
                     let [module] = path[..] else { panic!("{}: expected module::test", suite.filter) };
                     assert!(main.contains(&format!("#[path = \"{module}.rs\"]\nmod {module};")), "{name} of {} has no module {module}", suite.package);
                     package.join("tests").join(format!("{module}.rs"))
