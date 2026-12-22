@@ -564,6 +564,12 @@ fn template(id: &str) -> (Session, Value) {
     let plugin_old =
         if id.starts_with("plugins.") && !matches!(id, "plugins.result" | "plugins.forget") { Some(plugins::register(&mut session)) } else { None };
     let pending = if matches!(id, "plugins.result" | "plugins.forget") { Some(plugins::register_results(&mut session)) } else { None };
+    if id == "app.open_log_folder" {
+        let log = nodecraft_engine::diagnostics::Diagnostics::default();
+        log.keep_files(Some(&export_destination()));
+        nodecraft_engine::diagnostics_cmds::install(&mut session, log);
+        session.register_host_service(nodecraft_engine::diagnostics_cmds::SERVICE, |_| Ok(json!({"opened": true}))).unwrap();
+    }
     if id.starts_with("view.ui_scale.") {
         nodecraft_engine::ui_scale_cmds::install(&mut session, Default::default()).unwrap();
     }
@@ -707,6 +713,7 @@ fn template(id: &str) -> (Session, Value) {
             json!({"comfyui_url":"http://127.0.0.1:8188","litellm_url":"https://proxy.example","base_urls":{"openai":"http://127.0.0.1:4000/v1"}})
         }
         // The updates service isn't registered here: the check must be refused cleanly.
+        "app.diagnostics" | "app.open_log_folder" => json!({}),
         "app.check_updates" | "app.update_status" | "app.install_update" | "app.restart_to_update" => json!({}),
         // No MCP server host here either (#116): refused cleanly, never started.
         "automation.mcp_server_set" => json!({"enabled": true}),
@@ -1073,6 +1080,8 @@ fn typed_template_panic_hunt() {
                             | "comfy.models.list"
                             | "comfy.models.preview"
                             | "app.check_updates"
+                            | "app.diagnostics"
+                            | "app.open_log_folder"
                             | "app.update_status"
                             | "app.install_update"
                             | "app.restart_to_update"

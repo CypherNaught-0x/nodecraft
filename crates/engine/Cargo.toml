@@ -31,6 +31,8 @@ nodecraft-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
+# The desktop log (rec-6) is the logger behind the `log` macros every crate uses.
+log.workspace = true
 nodecraft-media = { workspace = true, features = ["pdf"] }
 # Action nodes run their operations locally (#410).
 nodecraft-actions.workspace = true
@@ -59,6 +61,11 @@ nodecraft-template-data.workspace = true
 tempfile.workspace = true
 # Timeline renders (#109) run the ffmpeg the settings name; browsers have no video service.
 nodecraft-media = { workspace = true, features = ["video"] }
+
+[target.'cfg(windows)'.dependencies]
+# Which Windows this is, for the diagnostics report (rec-6). Microsoft's own small crate around the
+# system call, so there is no unsafe code here.
+windows-version = "=0.1.7"
 
 # The browser build carries the bundled templates compressed (build.rs, src/templates/packed.rs).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -95,6 +102,8 @@ yrs = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # Real native Reqwest/Driver fixtures need an entered reactor, not the virtual test runtime.
 tokio = { workspace = true, features = ["rt", "macros", "time", "net"] }
+# Its helper crates don't build for the browser tests (`cargo xtask browser`).
+proptest.workspace = true
 
 # Integration tests: one binary, tests/it.rs, plus the ones that must run as their own binary.
 [[test]]
@@ -105,6 +114,11 @@ path = "tests/it.rs"
 [[test]]
 name = "browser_plugins_wasm"
 path = "tests/browser_plugins_wasm.rs"
+
+# Installs the process's logger and panic hook (rec-6).
+[[test]]
+name = "desktop_log"
+path = "tests/desktop_log.rs"
 
 [[test]]
 name = "panic_hunt"

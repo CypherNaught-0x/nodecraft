@@ -44,6 +44,8 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("app.check_updates", "Looks for a newer NodeCraft release"),
     ("app.install_update", "Downloads and checks the newer release"),
     ("app.restart_to_update", "Restarts into the downloaded release"),
+    ("app.diagnostics", "Shows version, system and recent warnings to copy"),
+    ("app.open_log_folder", "Shows NodeCraft's log in its folder"),
     ("app.update_status", "This version and the last update check"),
     ("automation.mcp_server_status", "Whether the built-in MCP server is running"),
     ("comfy.models.list", "Models the ComfyUI server can load"),

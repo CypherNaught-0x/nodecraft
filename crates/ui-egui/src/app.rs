@@ -354,6 +354,7 @@ mod copy_result;
 mod deck_editor;
 mod deck_presenter;
 mod deck_thumbnails;
+mod diagnostics;
 mod drop;
 mod element_library_view;
 mod elements;
@@ -652,6 +653,10 @@ pub struct NodeCraftApp {
     project_storage: project_storage::ProjectStoragePanel,
     /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
     pub automation: automation::AutomationPanel,
+    diagnostics: diagnostics::DiagnosticsPanel,
+    /// The log this process writes (rec-6), once the host handed it over.
+    #[cfg(not(target_arch = "wasm32"))]
+    log: Option<nodecraft_engine::diagnostics::Diagnostics>,
     budget_caps: nodecraft_engine::settings::BudgetSettings,
     browser_providers: Option<browser_providers::BrowserProviders>,
     /// Answers from the keychain thread (the app's `keys.store` service).
@@ -970,6 +975,10 @@ impl NodeCraftApp {
     pub fn set_media_tools(&mut self, tools: Option<(&std::path::Path, &std::path::Path)>) {
         self.videos.configure(tools);
         self.audios.configure(tools);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(log) = &self.log {
+            log.set_ffmpeg(tools.map(|(ffmpeg, _)| ffmpeg));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(runs) = self.runs.as_mut() {
             runs.set_video_tools(tools);
@@ -1373,6 +1382,9 @@ impl NodeCraftApp {
             budgets: crate::budgets::BudgetsPanel::default(),
             project_storage: Default::default(),
             automation: automation::AutomationPanel::default(),
+            diagnostics: diagnostics::DiagnosticsPanel::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            log: None,
             budget_caps: nodecraft_engine::settings::BudgetSettings::default(),
             browser_providers: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -2995,6 +3007,7 @@ impl NodeCraftApp {
         self.budgets_panel(ui.ctx(), t);
         self.project_storage_panel(ui.ctx(), t);
         self.automation_panel(ui.ctx(), t);
+        self.diagnostics_panel(ui.ctx(), t);
         self.queue_panel(ui.ctx(), t);
         self.batch_review_window(ui.ctx(), t);
         self.share_panel(ui.ctx(), t);
@@ -3914,6 +3927,8 @@ impl eframe::App for NodeCraftApp {
             };
             updates.relaunch(project.as_deref());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.close_log();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

@@ -212,6 +212,13 @@ impl Impact {
     }
 }
 
+/// What the report on this computer and the log tells its reader.
+pub(crate) fn reading_diagnostics() -> Effects {
+    let mut said = Gather::default();
+    said.line("Tells the agent's model what computer this is, NodeCraft's latest warnings, and how the session before ended".into(), false);
+    said.done()
+}
+
 /// What the host is asked for, in words.
 fn asked(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Effects {
     let mut said = Gather::default();

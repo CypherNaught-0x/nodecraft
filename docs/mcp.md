@@ -361,6 +361,13 @@ the person started stands (#540). Agents can't download or install updates: `app
 and `app.restart_to_update` are not MCP tools, so replacing the app and restarting it stays the
 person's choice. The standalone CLI and the browser build report the check unavailable.
 
+**Diagnostics:** `app.diagnostics` returns what a bug report needs (rec-6): `text` for people, and the
+same as fields: version, system, graphics card, FFmpeg, the latest warnings and how the session
+before ended (of several, one that crashed). Keys, prompts, links and file paths are left out of the log it reads before anything
+is written. The headless CLI collects no warnings, so its report says that and `warnings` is null. `app.open_log_folder`
+opens the system's file manager, so it is human-only. The in-canvas agent asks before it reads the
+report in Assist mode, since it goes to the model's provider.
+
 **Limits:** messages are at most 4 MiB. The engine accepts at most 1 MiB of decoded command parameters, and clients may escape non-ASCII text.
 A longer line is skipped with an error reply instead of being buffered. Messages must be UTF-8
 JSON-RPC 2.0. Batches aren't accepted, since MCP removed them in 2025-06-18.

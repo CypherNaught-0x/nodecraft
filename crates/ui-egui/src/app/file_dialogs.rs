@@ -807,7 +807,10 @@ impl NodeCraftApp {
         let mut save_copy = false;
         let mut focus_owner = false;
         let mut storage = false;
+        let mut diagnostics = false;
+        let mut log_folder = false;
         if self.files.menu_open {
+            let log_blocked = self.log_folder_blocked();
             let unavailable = self.file_unavailable_message();
             let owner_busy = self.storage_owner_blocked();
             let focus_enabled = owner_busy && self.session.enabled("file.focus_owner", &json!({})).is_ok();
@@ -900,6 +903,10 @@ impl NodeCraftApp {
                     .clicked();
                 ui.separator();
                 storage = super::topbar::storage_item(ui, t).clicked();
+                diagnostics = super::topbar::menu_item(ui, crate::icons::Icon::Info, "Copy diagnostics…", None, None, t)
+                    .on_hover_text("Shows what a bug report needs, for you to read and copy")
+                    .clicked();
+                log_folder = super::topbar::menu_item(ui, crate::icons::Icon::Open, "Open log folder", None, log_blocked.as_deref(), t).clicked();
             });
             if !open {
                 self.files.menu_open = false;
@@ -911,8 +918,9 @@ impl NodeCraftApp {
                 Err(error) => self.notice = self.notices.error(error.message),
             }
         }
-        let owns = was_open || self.files.menu_open || action.is_some() || recent.is_some() || import_folder || save_results || save_copy || storage;
-        if action.is_some() || recent.is_some() || import_folder || save_results || save_copy || focus_owner || storage {
+        let chosen = action.is_some() || recent.is_some() || import_folder || save_results || save_copy || storage || diagnostics || log_folder;
+        let owns = was_open || self.files.menu_open || chosen;
+        if chosen || focus_owner {
             self.files.menu_open = false;
         }
         if save_copy {
@@ -920,6 +928,12 @@ impl NodeCraftApp {
         }
         if storage {
             self.project_storage.open();
+        }
+        if diagnostics {
+            self.open_diagnostics();
+        }
+        if log_folder {
+            self.open_log_folder();
         }
         if save_results {
             self.start_results_save(None);

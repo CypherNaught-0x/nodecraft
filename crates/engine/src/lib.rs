@@ -33,6 +33,10 @@ pub mod custom_endpoints;
 pub mod deck_cmds;
 pub mod deck_export;
 pub mod describe_cmds;
+/// Only the desktop writes a log; the browser build shares the report.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub mod diagnostics;
+pub mod diagnostics_cmds;
 pub mod document_cmds;
 pub mod edge_cmds;
 pub mod element_bundle;

@@ -1219,7 +1219,13 @@ impl Session {
         let spec = *self.registry.get(id)?;
         let effect = Self::describe(&spec, &self.context(Phase::Dispatch), params)?;
         let names = crate::impact::Namer { document: &self.document, kinds: &self.kinds };
-        let impact = crate::impact::Impact::of(&effect, params, &names)?;
+        // The log says what happened on this computer. It only reads, but the in-canvas agent, which
+        // sends what it reads to its model, asks first where it asks at all.
+        let impact = if id == crate::diagnostics_cmds::REPORT {
+            crate::impact::Impact::Host(crate::impact::reading_diagnostics())
+        } else {
+            crate::impact::Impact::of(&effect, params, &names)?
+        };
         // As dispatch: only pure reads go past an open.
         if let Some(refusal) = self.refusing()
             && !matches!(

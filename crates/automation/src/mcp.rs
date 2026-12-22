@@ -180,6 +180,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "providers.settings_get",
     "app.check_updates",
     "app.update_status",
+    // What a bug report needs, with keys, prompts, links and paths left out (rec-6); read-only.
+    "app.diagnostics",
     // Where the desktop app's built-in server listens; never its token (#116).
     "automation.mcp_server_status",
     // The window's interface size (#1107): view state of this installation, never the document
@@ -367,6 +369,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
 /// unresolved charge cost, or that it was never billed (#298). `plugins.*` changes read package files and
 /// decide what extends the app (#172): a person's decision, like installing software.
 pub const HUMAN_ONLY: &[&str] = &[
+    // It opens a window of the system's file manager (rec-6).
+    "app.open_log_folder",
     // It drops undo steps, which are the person's way back from what an agent did.
     "project.remove_unused_media",
     // Moving OS focus belongs to the person; the narrow desktop owner channel uses dispatch.
