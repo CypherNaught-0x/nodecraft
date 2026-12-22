@@ -295,6 +295,37 @@ fn on_sheet(prompts: &[&str]) -> Harness<'static, NodeCraftApp> {
     h
 }
 
+/// A sheet drew its own list of panels, and Automation was missing from it: the entry looked open
+/// and showed nothing until a canvas was open again.
+#[test]
+fn every_top_bar_panel_opens_on_a_sheet() {
+    use super::topbar::Entry;
+    let mut h = on_sheet(&["A red square"]);
+    super::automation::tests::install_fake(h.state_mut());
+    h.run();
+    let ctx = h.ctx.clone();
+    let mut opened = Vec::new();
+    let controls = h.state_mut().topbar_controls(&ctx);
+    for control in controls {
+        // These open a menu, a part of the canvas or the technique form, not a panel.
+        if !control.enabled || matches!(control.entry, Entry::File | Entry::Tags | Entry::OpenApp | Entry::Search | Entry::Comments) {
+            continue;
+        }
+        let label = control.entry.label();
+        let shown = |h: &Harness<'static, NodeCraftApp>| crate::floating::shown(&h.ctx).len();
+        let before = shown(&h);
+        super::topbar_tests::reveal(&mut h, label);
+        h.get_all_by_role_and_label(Role::Button, label).next().unwrap().click();
+        h.run();
+        assert_eq!(shown(&h), before + 1, "{label} opens its panel");
+        super::topbar_tests::reveal(&mut h, label);
+        h.get_all_by_role_and_label(Role::Button, label).next().unwrap().click();
+        h.run();
+        opened.push(label);
+    }
+    assert!(opened.contains(&"Automation") && opened.contains(&"Budgets") && opened.contains(&"API keys"), "{opened:?}");
+}
+
 #[test]
 fn undoing_the_sheet_that_is_open_goes_back_to_the_canvas() {
     let mut h = scene(&[]);

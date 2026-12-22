@@ -434,22 +434,12 @@ impl NodeCraftApp {
             self.drop_files(ui, viewport, t);
         }
         self.show_notices(ui, viewport, t);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.show_update_banner(ui, viewport, t);
         self.text_focused = canvas::text_input_focused(ui.ctx());
         self.last_text_focus = self.text_focused.then(|| ui.ctx().memory(|m| m.focused())).flatten();
         self.publish_floating_bounds(ui.ctx());
-        self.keys_panel(ui.ctx(), t);
-        self.queue_panel(ui.ctx(), t);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.ownership_panel(ui.ctx(), t);
-        self.sheets_panel(ui.ctx(), t);
-        self.techniques_panel(ui.ctx(), t);
-        self.elements_panel(ui.ctx(), t);
-        self.budgets_panel(ui.ctx(), t);
-        self.plugin_panel.show(ui.ctx(), &mut self.session, t);
-        self.browser_providers_panel(ui.ctx(), t);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.comfy_server_panel(ui.ctx(), t);
-        self.share_panel(ui.ctx(), t);
+        self.shared_panels(ui.ctx(), t);
     }
 
     /// The document keys a sheet keeps: save and open, and undo and redo outside a text field.

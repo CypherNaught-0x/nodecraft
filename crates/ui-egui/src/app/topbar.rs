@@ -164,9 +164,9 @@ const TAIL: u8 = 3;
 /// The group of File and Tag filter, at the row's left end (#1123).
 const LEAD: u8 = 4;
 
-struct Control {
-    entry: Entry,
-    enabled: bool,
+pub(super) struct Control {
+    pub(super) entry: Entry,
+    pub(super) enabled: bool,
     active: bool,
     badge: Option<String>,
     hint: String,
@@ -305,7 +305,7 @@ impl NodeCraftApp {
         })
     }
 
-    fn topbar_controls(&mut self, ctx: &egui::Context) -> Vec<Control> {
+    pub(super) fn topbar_controls(&mut self, ctx: &egui::Context) -> Vec<Control> {
         use Entry::*;
         let sheet = self.on_sheet();
         let search = self.search_context_scoped(ctx, Some(popup_id()));

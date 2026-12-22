@@ -2945,22 +2945,9 @@ impl NodeCraftApp {
         self.text_focused = canvas::text_input_focused(ui.ctx());
         self.last_text_focus = self.text_focused.then(|| ui.ctx().memory(|m| m.focused())).flatten();
         self.publish_floating_bounds(ui.ctx());
-        self.keys_panel(ui.ctx(), t);
-        self.plugin_panel.show(ui.ctx(), &mut self.session, t);
-        self.browser_providers_panel(ui.ctx(), t);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.comfy_server_panel(ui.ctx(), t);
+        self.shared_panels(ui.ctx(), t);
         self.comfy_mapping_window(ui.ctx(), t);
-        self.budgets_panel(ui.ctx(), t);
-        self.automation_panel(ui.ctx(), t);
-        self.queue_panel(ui.ctx(), t);
         self.batch_review_window(ui.ctx(), t);
-        self.share_panel(ui.ctx(), t);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.ownership_panel(ui.ctx(), t);
-        self.sheets_panel(ui.ctx(), t);
-        self.techniques_panel(ui.ctx(), t);
-        self.elements_panel(ui.ctx(), t);
         self.shader_editor_window(ui.ctx(), t);
         // Floating UI must lay out before final quick-add admission, including a Window's first
         // sizing pass. Keep Keys rendering/polling exactly once, in its existing place.
@@ -2975,6 +2962,26 @@ impl NodeCraftApp {
             self.quick_add(ui, viewport, minimap_press.unwrap_or_default(), model_blocks, bulk_blocks);
         }
         ui.ctx().options_mut(|o| o.input_options.surrender_focus_on = surrender_focus_on);
+    }
+
+    /// Every panel the top bar opens, on a canvas and on a sheet alike. Only the windows that
+    /// edit a card of the open canvas are drawn elsewhere.
+    fn shared_panels(&mut self, ctx: &egui::Context, t: &Tokens) {
+        self.keys_panel(ctx, t);
+        self.plugin_panel.show(ctx, &mut self.session, t);
+        self.browser_providers_panel(ctx, t);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.comfy_server_panel(ctx, t);
+        self.budgets_panel(ctx, t);
+        self.automation_panel(ctx, t);
+        self.queue_panel(ctx, t);
+        self.share_panel(ctx, t);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.ownership_panel(ctx, t);
+        self.sheets_panel(ctx, t);
+        self.techniques_panel(ctx, t);
+        self.elements_panel(ctx, t);
+        self.shortcuts_panel(ctx, t);
     }
 
     /// Hosts embedding floating Windows must lay them out before this app's final admission.

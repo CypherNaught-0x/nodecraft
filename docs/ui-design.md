@@ -616,7 +616,8 @@ keeps, before Search and Comments, and lists only what moved, with the same icon
 order. File, Search and Comments stay in the row down to the desktop's smallest window (640 points) while the agent sidebar is closed; with it open there, Search and Comments move into More too. It scrolls in short viewports; keyboard focus follows visual order and skips disabled
 entries. More yields to active text editors and canvas gestures; pressing a disabled entry while a
 text editor has the focus leaves the focus there. Format selection keeps a slot at the row's left
-while several cards are selected.
+while several cards are selected. A sheet shows the same row, and every entry opens the same panel
+there as over a canvas.
 
 **File** opens the File menu below it (below More once File has moved there): Open…, Open
 recent ▸ (the recent projects, each with Remove, then Clear recent projects), Save, Save as…,
