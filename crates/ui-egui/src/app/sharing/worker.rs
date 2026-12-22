@@ -110,8 +110,9 @@ pub(super) enum Keeper {}
 pub(super) struct Report {
     /// The connection opened or dropped, in order.
     pub(super) events: Vec<Event>,
-    /// The answer to a turn.
-    pub(super) plan: Option<Plan>,
+    /// The answers to turns, in order: one turn may be handed over before the last is answered,
+    /// and only the first plan holds what came from the others.
+    pub(super) plans: Vec<Plan>,
     pub(super) status: Status,
     /// Something to tell the person.
     pub(super) notices: Vec<String>,
@@ -351,7 +352,7 @@ impl Worker {
 }
 
 impl Worker {
-    /// Hands the thread `turn`. Its answer comes as a report's plan.
+    /// Hands the thread `turn`. Its answer comes as one of a report's plans.
     pub(super) fn turn(&self, turn: Turn) -> Result<(), String> {
         self.ask(Ask::Turn(turn))
     }
@@ -567,7 +568,7 @@ impl Thread {
                 let (out, plan) = collab.plan(&View { revision: turn.revision, document, has: &has })?;
                 let frames = collab.frames(out, &turn.assets);
                 self.send(frames)?;
-                report.plan = Some(plan);
+                report.plans.push(plan);
                 // After the plan, which lets go of what no card uses any more (#880).
                 let progressed = self.seal(collab, &turn.assets);
                 // Asks not answered this turn are, the next, and so is what a seal brought.
@@ -725,12 +726,22 @@ mod tests {
         fn tick(&mut self) {
             let Some(worker) = &self.worker else { return };
             for report in worker.reports().unwrap() {
-                self.connected |= report.events.iter().any(|event| matches!(event, Event::Connected(_)));
-                assert!(report.ended.is_none(), "{:?}", report.ended);
-                self.dirty |= report.dirty;
-                self.status = report.status;
-                let Some(plan) = report.plan else { continue };
-                self.in_flight = false;
+                self.take(report);
+            }
+            self.joining &= self.status.project_id.is_none();
+            if self.connected && !self.joining && !self.in_flight && (self.dirty || self.sent != Some(self.session.revision())) {
+                self.turn();
+            }
+        }
+
+        fn take(&mut self, report: Report) {
+            let Some(worker) = &self.worker else { return };
+            self.connected |= report.events.iter().any(|event| matches!(event, Event::Connected(_)));
+            assert!(report.ended.is_none(), "{:?}", report.ended);
+            self.dirty |= report.dirty;
+            self.status = report.status;
+            for plan in report.plans {
+                self.in_flight &= self.sent != Some(plan.base());
                 match plan.take(&mut self.session).unwrap() {
                     Taken::Nothing => {}
                     Taken::Stale => {
@@ -745,15 +756,16 @@ mod tests {
                     }
                 }
             }
-            self.joining &= self.status.project_id.is_none();
+        }
+
+        fn turn(&mut self) {
+            let Some(worker) = &self.worker else { return };
             let revision = self.session.revision();
-            if self.connected && !self.joining && !self.in_flight && (self.dirty || self.sent != Some(revision)) {
-                let document = (self.sent != Some(revision)).then(|| self.session.document().clone());
-                worker.turn(Turn { revision, document, assets: self.session.assets().clone() }).unwrap();
-                self.sent = Some(revision);
-                self.in_flight = true;
-                self.dirty = false;
-            }
+            let document = (self.sent != Some(revision)).then(|| self.session.document().clone());
+            worker.turn(Turn { revision, document, assets: self.session.assets().clone() }).unwrap();
+            self.sent = Some(revision);
+            self.in_flight = true;
+            self.dirty = false;
         }
     }
 
@@ -913,6 +925,64 @@ mod tests {
         drop(worker);
         begin.send(()).unwrap();
         assert_eq!(keeps.recv_timeout(Duration::from_secs(60)).unwrap(), file);
+    }
+
+    fn card(n: u8) -> Change {
+        Change::AddNode { canvas: canvas(), node: Node::new(NodeId::from_bytes([n; 16]), "text") }
+    }
+
+    /// A save hands over the document being saved while the turn before it is unanswered, and the
+    /// thread may do both at once. Only the first plan holds what someone else did: were just the
+    /// last one reported, their change would stay out of sight, and out of the saved file.
+    #[test]
+    fn two_turns_done_at_once_lose_nothing_someone_else_did() {
+        let mut project = Project::new(ProjectId::from_bytes([1; 16]), "Shared").unwrap();
+        Changeset::new(vec![Change::AddCanvas { canvas: Canvas::new(canvas(), "Main") }]).apply(&mut project).unwrap();
+        let session = Session::new(project).unwrap();
+        let mut collab = Collab::share(&session, room()).unwrap();
+        // Someone else adds card 1 to the document as this side shared it.
+        let sent = collab.receive(Frame::Step1(vec![0])).unwrap();
+        let Some(Frame::Step2(document)) = sent.into_iter().next() else { panic!("no document") };
+        let mut other = nodecraft_sync::Mirror::join();
+        other.receive(&document).unwrap();
+        let mut theirs = other.materialize().unwrap().unwrap().project;
+        other.adopt(&theirs);
+        Changeset::new(vec![card(1)]).apply(&mut theirs).unwrap();
+        let update = other.publish(&theirs).unwrap().unwrap();
+        collab.receive(Frame::Update(update)).unwrap();
+
+        // A relay that never answers, so nothing but the turns is there to do.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (begin, waits) = channel::<()>();
+        let make = move || {
+            let _ = waits.recv();
+            Ok(collab)
+        };
+        let worker = Worker::spawn(format!("ws://{}/", listener.local_addr().unwrap()), make, None, || {}).unwrap();
+        let mut side =
+            Side { worker: Some(worker), session, sent: None, in_flight: false, connected: true, dirty: false, joining: false, status: Status::default() };
+        side.turn();
+        let first = side.session.revision();
+        side.session.apply_remote(Changeset::new(vec![card(2)])).unwrap();
+        side.turn();
+        let second = side.session.revision();
+        begin.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let report = loop {
+            assert!(Instant::now() < deadline, "the turns were never answered");
+            let reports = side.worker.as_ref().unwrap().reports().unwrap();
+            if let Some(report) = reports.into_iter().find(|report| !report.plans.is_empty()) {
+                break report;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let plans: Vec<_> = report.plans.iter().map(|plan| (plan.base(), plan.settles())).collect();
+        assert_eq!(plans, [(first, true), (second, false)], "every plan, in order");
+        side.take(report);
+        assert!(!side.in_flight, "both turns are answered");
+        let both = |session: &Session| [1, 2].iter().all(|n| session.document().canvases()[&canvas()].nodes().contains_key(&NodeId::from_bytes([*n; 16])));
+        until(&mut [&mut side], "their card beside the one made here", |sides| both(&sides[0].session));
     }
 
     #[test]

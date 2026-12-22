@@ -737,7 +737,7 @@ impl NodeCraftApp {
             if let Some(notice) = report.notices.into_iter().last() {
                 self.notice = self.notices.warning(notice);
             }
-            plans.extend(report.plan);
+            plans.extend(report.plans);
         }
         desk.role = live.status.role;
         let frames = desk.links.take();
