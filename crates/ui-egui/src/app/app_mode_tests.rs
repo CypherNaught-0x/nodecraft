@@ -23,7 +23,12 @@ fn with_app() -> Harness<'static, NodeCraftApp> {
     swap(harness())
 }
 
-fn swap(mut h: Harness<'static, NodeCraftApp>) -> Harness<'static, NodeCraftApp> {
+fn swap(h: Harness<'static, NodeCraftApp>) -> Harness<'static, NodeCraftApp> {
+    exposing(h, json!([{"node": SWAP, "param": "find", "name": "Find"}]))
+}
+
+/// [`swap`] with these settings on its form.
+fn exposing(mut h: Harness<'static, NodeCraftApp>, params: serde_json::Value) -> Harness<'static, NodeCraftApp> {
     let app = h.state_mut();
     let canvas = app.canvas;
     add(app, TEXT, "source.text", &[("text", "a cat")]);
@@ -38,7 +43,7 @@ fn swap(mut h: Harness<'static, NodeCraftApp>) -> Harness<'static, NodeCraftApp>
     }
     let publish = json!({"canvas": canvas, "published": V1, "seed": NodeId::from_bytes([40; 16]), "technique": TechniqueId::from_bytes([0x7e; 16]),
         "name": "Swap", "inputs": [{"node": TEXT, "name": "Brief"}, {"node": IMAGE, "name": "Photo"}], "outputs": [{"node": SWAP, "name": "Swapped"}, {"node": FLIP, "name": "Flipped"}],
-        "params": [{"node": SWAP, "param": "find", "name": "Find"}]});
+        "params": params});
     app.session.dispatch("technique.publish", &publish).unwrap();
     app.session.dispatch("technique.place", &json!({"canvas": canvas, "version": V1, "id": PLACED, "pos": {"x": 260.0, "y": -110.0}})).unwrap();
     h.run();
@@ -192,6 +197,23 @@ fn escape_in_a_field_leaves_the_field_and_not_the_form() {
     h.key_press(egui::Key::Escape);
     h.run();
     assert!(h.state().app_mode.is_none(), "a second Escape, with no field focused, closes the form");
+}
+
+/// The same for an open menu: Escape closes the menu, and the form stays.
+#[test]
+fn escape_in_an_open_menu_closes_the_menu_and_not_the_form() {
+    let mut h = exposing(harness(), json!([{"node": FLIP, "param": "axis", "name": "Axis"}]));
+    open(&mut h);
+    h.query_all_by_role(egui::accesskit::Role::ComboBox).last().unwrap().click();
+    h.run();
+    assert!(egui::Popup::is_any_open(&h.ctx), "the menu is open");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert!(h.state().app_mode.is_some(), "Escape only closes the menu");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().app_mode.is_none());
 }
 
 #[test]
