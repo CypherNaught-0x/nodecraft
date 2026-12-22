@@ -342,10 +342,11 @@ fn failed(notice: &RunNotice) -> JobState {
 /// the card is still there. A result that can't be recorded, its project's included when that
 /// isn't open, is held (#369); a held result is retried or placed only once its project is open.
 fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, held: &Mutex<Held>) -> RunNotice {
-    let assets::Delivery { completion: delivery, prepared, .. } = delivery;
+    let assets::Delivery { completion: mut delivery, prepared, .. } = delivery;
     let (canvas, node) = (entry.canvas, entry.node);
     let outcome = match &entry.recipe {
         _ if session.document().id() != entry.project => Err("it finished after a restart, but its project isn't open, so it wasn't recorded".into()),
+        _ if delivery.completed.cut_short.is_some() => Err(delivery.completed.cut_short.take().unwrap_or_default()),
         Some(recipe) => record_prepared(session, canvas, node, &entry.routes, recipe, &delivery.completed, prepared),
         None => Err("it finished after a restart, but its step needs other jobs' results too, so it wasn't recorded".into()),
     };

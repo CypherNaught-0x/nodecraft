@@ -223,9 +223,9 @@ fn openai_audio39_auth_and_quota_refusals_do_not_retry_in_the_actual_host() {
     }
 }
 
-/// OpenAI's Realtime API saying one short text aloud.
+/// OpenAI's Realtime API saying one short text aloud, or stopping early when `1` says so.
 #[derive(Clone, Default)]
-struct Speaks(Arc<Mutex<Vec<serde_json::Value>>>);
+struct Speaks(Arc<Mutex<Vec<serde_json::Value>>>, bool);
 struct Line(Speaks, usize);
 impl Sockets for Speaks {
     fn open(&self, _: String, _: Vec<(String, String)>) -> BoxFuture<'static, Result<Box<dyn Socket>, ProviderError>> {
@@ -243,7 +243,7 @@ impl Socket for Line {
             json!({"type": "session.created"}),
             json!({"type": "session.updated"}),
             json!({"type": "response.output_audio.delta", "delta": "AAABAAIA"}),
-            json!({"type": "response.done", "response": {"status": "completed", "usage": {
+            json!({"type": "response.done", "response": {"status": if self.0.1 { "incomplete" } else { "completed" }, "usage": {
                 "input_tokens": 100, "output_tokens": 200, "output_token_details": {"audio_tokens": 200}}}}),
         ];
         let event = events[self.1].to_string();
@@ -275,4 +275,67 @@ fn openai_realtime_speech_records_audio_and_charges_what_it_reports() {
     // 100 text tokens at 0.60 USD and 200 audio tokens at 20 USD per million.
     let log = budget.log.lock().unwrap();
     assert_eq!(log.entries().map(|entry| entry.cost).collect::<Vec<_>>(), [nodecraft_types::Money::new(nodecraft_types::Currency::USD, 4_060)]);
+}
+
+/// Starts a run of the card and pumps it to its end.
+fn speak(session: &mut Session, host: &mut RunHost) -> Vec<RunNotice> {
+    let mut request = json!({"canvas": C, "mode": "selected", "nodes": [CARD]});
+    let quote = session.dispatch("run.quote", &request).unwrap();
+    request["accept"] = json!({"token": quote["token"], "amounts": {"USD": 94_000}, "partial": false, "unpriced_jobs": 0});
+    session.dispatch("run.start", &request).unwrap();
+    finish(session, host)
+}
+
+const STOPPED: &str = "the speech stops before the text ends: OpenAI reached the most it speaks in one go; split the text into shorter ones";
+
+#[test]
+fn openai_realtime_speech_cut_short_is_held_and_charged_what_it_reports() {
+    let adapter = OpenAiAudio::new(Secret::new("fixture-not-real").unwrap(), Arc::new(Transport { reply: Reply::Lost, requests: Mutex::default() }))
+        .with_sockets(Arc::new(Speaks(Arc::default(), true)));
+    let params: nodecraft_types::ParamValues =
+        [("model".into(), Value::Text("openai-audio.realtime-mini".into())), ("prompt".into(), Value::Text("A paper boat.".into()))].into();
+    let (mut session, mut host, budget) = open(AUDIO_KIND, params, adapter);
+    let notices = speak(&mut session, &mut host);
+    let reason = notices.iter().find_map(|notice| match notice {
+        RunNotice::Failed { reason, .. } => Some(reason.as_str()),
+        _ => None,
+    });
+    assert!(reason.is_some_and(|reason| reason.starts_with(STOPPED) && reason.contains("the paid result is held")), "{notices:?}");
+    let history = |session: &Session| session.document().canvases()[&C].nodes()[&CARD].history.clone();
+    assert!(history(&session).is_empty(), "it doesn't pass for a whole reading");
+    let held = host.held_results();
+    let [result] = held.as_slice() else { panic!("{held:?}") };
+    assert_eq!((result.reason.as_str(), result.outputs, result.retry), (STOPPED, 1, true));
+    // The reported 0.00406 USD, not the 0.094 USD that was reserved.
+    let charged = || budget.log.lock().unwrap().entries().map(|entry| entry.cost.micros).collect::<Vec<_>>();
+    assert_eq!(charged(), [4_060]);
+    // Keeping it anyway is the person's choice, and costs nothing.
+    session.dispatch("run.held_retry", &json!({"id": result.id})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !host.held_results().is_empty() {
+        host.pump(&mut session);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(matches!(history(&session).last().unwrap().outputs.as_slice(), [Value::Media(a)] if a.mime.essence() == "audio/wav"));
+    assert_eq!(charged(), [4_060]);
+}
+
+#[test]
+fn a_host_without_a_queue_records_speech_cut_short_and_says_so() {
+    let adapter = OpenAiAudio::new(Secret::new("fixture-not-real").unwrap(), Arc::new(Transport { reply: Reply::Lost, requests: Mutex::default() }))
+        .with_sockets(Arc::new(Speaks(Arc::default(), true)));
+    let params: nodecraft_types::ParamValues =
+        [("model".into(), Value::Text("openai-audio.realtime-mini".into())), ("prompt".into(), Value::Text("A paper boat.".into()))].into();
+    let (mut session, host, _) = open(AUDIO_KIND, params, adapter);
+    let mut host = host.with_cut_short_recorded();
+    let notices = speak(&mut session, &mut host);
+    assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: CARD }), "{notices:?}");
+    assert!(notices.contains(&RunNotice::CutShort { canvas: C, node: CARD, reason: STOPPED.into() }), "{notices:?}");
+    assert!(host.held_results().is_empty());
+}
+
+#[test]
+fn the_largest_speech_file_is_one_the_run_host_takes() {
+    const { assert!(nodecraft_providers::openai_audio::realtime::MAX_FILE_BYTES <= nodecraft_engine::generate::MAX_INLINE_OUTPUT_BYTES) };
 }

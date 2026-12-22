@@ -278,5 +278,5 @@ pub fn parse(reply: &HttpResponse) -> Result<Completed, ProviderError> {
         return Err(malformed("Gemini returned no answer about the video"));
     }
     let usage = parsed.usage.and_then(|raw| serde_json::from_str::<Tokens>(raw.get()).ok()).map_or_else(Usage::default, |t| t.usage());
-    Ok(Completed { outputs: vec![Output::Text(answer)], usage })
+    Ok(Completed { outputs: vec![Output::Text(answer)], usage, cut_short: None })
 }

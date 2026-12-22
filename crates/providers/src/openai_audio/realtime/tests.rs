@@ -187,16 +187,16 @@ fn anything_unclear_after_the_request_may_have_been_billed() {
     for (what, sockets, kind) in [
         ("lost request", script(unanswered), ErrorKind::Network),
         ("unknown refusal", script(unknown), ErrorKind::Server),
-        ("lost speech", speaking(vec![delta(&[1, 2]), lost()]), ErrorKind::Network),
-        ("rate limit after audio", speaking(vec![delta(&[1, 2]), failed("rate_limit_exceeded", Value::Null)]), ErrorKind::RateLimited),
+        ("lost before any sound", speaking(vec![lost()]), ErrorKind::Network),
         ("rate limit with usage", speaking(vec![failed("rate_limit_exceeded", usage())]), ErrorKind::RateLimited),
         ("server failure", speaking(vec![failed("server_error", Value::Null)]), ErrorKind::Server),
+        ("cut off", speaking(vec![ended(json!({"status": "incomplete", "status_details": {"reason": "max_output_tokens"}}))]), ErrorKind::JobFailed),
+        // Sound the filter stopped is not handed on.
         (
-            "cut off",
-            speaking(vec![delta(&[1, 2]), ended(json!({"status": "incomplete", "status_details": {"reason": "max_output_tokens"}}))]),
-            ErrorKind::JobFailed,
+            "filtered",
+            speaking(vec![delta(&[1, 2]), ended(json!({"status": "incomplete", "status_details": {"reason": "content_filter"}}))]),
+            ErrorKind::BlockedContent,
         ),
-        ("filtered", speaking(vec![ended(json!({"status": "incomplete", "status_details": {"reason": "content_filter"}}))]), ErrorKind::BlockedContent),
         ("cancelled", speaking(vec![ended(json!({"status": "cancelled"}))]), ErrorKind::JobFailed),
         ("silence", speaking(vec![ended(json!({"status": "completed"}))]), ErrorKind::Malformed),
         ("half a sample", speaking(vec![delta(&[1]), ended(json!({"status": "completed"}))]), ErrorKind::Malformed),
@@ -210,6 +210,101 @@ fn anything_unclear_after_the_request_may_have_been_billed() {
         assert!(!free, "{what}");
         assert!(error.message.ends_with("; it may have been billed"), "{what}: {}", error.message);
     }
+}
+
+#[test]
+fn sound_already_paid_for_is_kept_when_the_speech_ends_early() {
+    let failure = |kind: ErrorKind, message: &str| Err(ProviderError::new(kind, message));
+    let failed = json!({"status": "failed", "status_details": {"error": {"code": "rate_limit_exceeded"}}});
+    let limit = json!({"status": "incomplete", "status_details": {"reason": "max_output_tokens"}, "usage": usage()});
+    let reported = Some(Money::new(Currency::USD, 4_135));
+    for (what, end, why, cost) in [
+        ("token limit", ended(limit), "OpenAI reached the most it speaks in one go; split the text into shorter ones", reported),
+        ("cancelled", ended(json!({"status": "cancelled", "usage": usage()})), "OpenAI stopped the speech", reported),
+        ("failed", ended(failed), "OpenAI refused the speech", None),
+        ("lost", failure(ErrorKind::Network, "The connection to OpenAI was lost"), "The connection to OpenAI was lost", None),
+        (
+            "too slow",
+            failure(ErrorKind::Timeout, "The connection to OpenAI took longer than an hour"),
+            "The connection to OpenAI took longer than an hour",
+            None,
+        ),
+        ("no result", Ok(json!({"type": "response.done"})), "OpenAI ended the speech without a result", None),
+        ("bad audio", Ok(json!({"type": "response.output_audio.delta", "delta": "%%"})), "OpenAI sent speech that can't be read", None),
+    ] {
+        // The last sample is only half there.
+        let (result, _, free) = run(&job("Hello", json!({})), speaking(vec![delta(&[1, 2, 3, 4]), delta(&[5]), end]));
+        let done = result.unwrap_or_else(|error| panic!("{what}: {error:?}"));
+        let [Output::Bytes { mime, bytes }] = done.outputs.as_slice() else { panic!("{what}: one file") };
+        assert_eq!((mime.as_str(), &bytes[40..44], &bytes[44..]), ("audio/wav", &4u32.to_le_bytes()[..], &[1, 2, 3, 4][..]), "{what}");
+        assert_eq!(done.cut_short, Some(format!("the speech stops before the text ends: {why}")), "{what}");
+        assert_eq!(done.usage.cost, cost, "{what}: what OpenAI reports, or else the quoted most");
+        assert!(!free, "{what}");
+    }
+}
+
+/// Text events ready to send, built once each: an hour of sound is too long to render every time.
+struct Long {
+    events: VecDeque<Arc<str>>,
+}
+impl Socket for Long {
+    fn send(&mut self, _: String) -> BoxFuture<'_, Result<(), ProviderError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn receive(&mut self) -> BoxFuture<'_, Result<String, ProviderError>> {
+        let next = self.events.pop_front().unwrap();
+        Box::pin(async move { Ok(next.to_string()) })
+    }
+}
+struct LongServer(Mutex<Option<Long>>);
+impl Sockets for LongServer {
+    fn open(&self, _: String, _: Vec<(String, String)>) -> BoxFuture<'static, Result<Box<dyn Socket>, ProviderError>> {
+        let line = self.0.lock().unwrap().take().unwrap();
+        Box::pin(async move { Ok(Box::new(line) as Box<dyn Socket>) })
+    }
+}
+
+#[test]
+fn the_longest_text_at_the_slowest_speed_is_kept_whole() {
+    // 4,096 Chinese characters take about 14 minutes to read aloud, and four times that at 0.25.
+    let seconds = 14 * 60 * 4;
+    let chunk = 120;
+    let sound = delta(&vec![7u8; chunk * BYTES_PER_SECOND as usize]).unwrap().to_string();
+    let sound: Arc<str> = sound.into();
+    let mut events: VecDeque<Arc<str>> = ready().into_iter().map(|event| event.unwrap().to_string().into()).collect();
+    events.extend(std::iter::repeat_n(sound, seconds / chunk));
+    events.push_back(ended(json!({"status": "completed", "usage": usage()})).unwrap().to_string().into());
+    let provider = OpenAiAudio::new(Secret::new(KEY).unwrap(), Arc::new(NoHttp)).with_sockets(Arc::new(LongServer(Mutex::new(Some(Long { events })))));
+    let text = "雪".repeat(4096);
+    let Submission::Finished(done) = block_on(provider.submit(&job(&text, json!({"speed": 0.25})))).unwrap() else { panic!("speech is synchronous") };
+    let [Output::Bytes { bytes, .. }] = done.outputs.as_slice() else { panic!("one file") };
+    assert_eq!((bytes.len(), done.cut_short), (WAV_HEADER_BYTES + seconds * BYTES_PER_SECOND as usize, None));
+}
+
+#[test]
+fn a_file_has_room_for_all_a_request_can_make() {
+    let short = Some(SHORT_TEXT_BYTES);
+    // 4,096 and 32,000 tokens at 20 a second, 48,000 bytes a second.
+    assert_eq!(largest_file_bytes(short, 1.0), 9_830_400 + 44);
+    assert_eq!(largest_file_bytes(short, 0.25), 39_321_600 + 44);
+    assert_eq!(largest_file_bytes(Some(SHORT_TEXT_BYTES + 1), 1.0), 76_800_000 + 44);
+    assert_eq!(largest_file_bytes(None, 1.0), largest_file_bytes(Some(4096), 1.0));
+    // Below this speed, only the very longest readings reach the cap, and what fits is kept.
+    assert!(largest_file_bytes(None, 0.3) < MAX_FILE_BYTES as u64);
+    for speed in [0.25, 0.0, -1.0, f64::NAN] {
+        assert_eq!(largest_file_bytes(None, speed), MAX_FILE_BYTES as u64, "{speed}");
+    }
+}
+
+#[test]
+fn a_reading_past_the_largest_file_keeps_what_fits() {
+    let mut speech = Recording::new(WAV_HEADER_BYTES + 6);
+    speech.add(&[1, 2, 3, 4]).unwrap();
+    let error = speech.add(&[5, 6, 7, 8]).unwrap_err();
+    let done = speech.cut_short(error, None).unwrap();
+    let [Output::Bytes { bytes, .. }] = done.outputs.as_slice() else { panic!("one file") };
+    assert_eq!(bytes[44..], [1, 2, 3, 4, 5, 6]);
+    assert_eq!(done.cut_short.unwrap(), "the speech stops before the text ends: OpenAI's speech is longer than NodeCraft keeps; shorten the text");
 }
 
 #[test]

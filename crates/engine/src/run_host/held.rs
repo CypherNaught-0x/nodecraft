@@ -5,6 +5,9 @@
 //! these calls the provider again or charges again. A fanned or multi-job step's results are held
 //! as one, outputs in job order, and can only be placed or discarded (#611).
 //!
+//! A result its provider cut short (part of a long reading, say) is held the same way, so it is
+//! kept without passing for a whole one.
+//!
 //! With a store ([`crate::run_host::RunHost::open_held`], #614) each held result is also saved as
 //! one record, removed once it is placed, recorded or discarded, so it survives a restart; one
 //! that doesn't fit the store's byte cap, or can't be written, is held in memory only and says so.

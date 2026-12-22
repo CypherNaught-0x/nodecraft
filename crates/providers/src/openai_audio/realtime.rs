@@ -17,7 +17,7 @@ pub(super) const VOICES: &[&str] = &["alloy", "ash", "ballad", "coral", "echo", 
 const SAMPLE_RATE: u32 = 24_000;
 /// A session answers with a few dozen kinds of event, most of them deltas; one that sends more
 /// than this many isn't making the speech asked for.
-const MAX_EVENTS: usize = 200_000;
+const MAX_EVENTS: usize = 1_000_000;
 /// The most output tokens a request may ask to be held to, other than the model's own limit.
 const MAX_TOKENS: u32 = 4096;
 
@@ -25,6 +25,25 @@ const MAX_TOKENS: u32 = 4096;
 /// minutes of audio: several times what reading that much text aloud takes. The catalog's lower
 /// price bound applies to exactly these texts.
 pub const SHORT_TEXT_BYTES: usize = 1000;
+/// The most output tokens the model makes in one response, whatever is asked for.
+const MODEL_TOKENS: u32 = 32_000;
+/// Audio tokens in a second of speech, before `speed` stretches or shortens it.
+const TOKENS_PER_SECOND: u32 = 20;
+/// Bytes of a second of 16-bit mono sound at [`SAMPLE_RATE`].
+const BYTES_PER_SECOND: u32 = 2 * SAMPLE_RATE;
+const WAV_HEADER_BYTES: usize = 44;
+/// The largest WAV file kept: the most the run host takes as one result, an hour and a half of
+/// sound. Only a text read for over 23 minutes and then slowed to about a quarter is longer.
+pub const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
+
+/// The largest file reading a text of `text_bytes` UTF-8 bytes at `speed` can make: every token
+/// the request allows, spoken. `None` stands for a text not known yet.
+pub fn largest_file_bytes(text_bytes: Option<usize>, speed: f64) -> u64 {
+    let tokens = if text_bytes.is_some_and(|bytes| bytes <= SHORT_TEXT_BYTES) { MAX_TOKENS } else { MODEL_TOKENS };
+    let bytes = f64::from(tokens) / f64::from(TOKENS_PER_SECOND) * f64::from(BYTES_PER_SECOND) / speed;
+    let most = MAX_FILE_BYTES as u64;
+    if bytes.is_finite() && bytes >= 0.0 { (bytes.ceil() as u64).saturating_add(WAV_HEADER_BYTES as u64).min(most) } else { most }
+}
 
 struct Speech<'a> {
     text: &'a str,
@@ -123,74 +142,85 @@ impl OpenAiAudio {
         Err(malformed("OpenAI didn't start the speech session"))
     }
 
-    /// Reads the response bought: its audio until it is done, and what it cost.
+    /// Reads the response bought: its audio until it is done, and what it cost. Audio already
+    /// received is never dropped because the rest didn't come.
     async fn collect(&self, socket: &mut dyn Socket, context: Option<&SubmitContext>) -> Result<Completed, ProviderError> {
-        let mut pcm: Vec<u8> = Vec::new();
+        let mut speech = Recording::new(MAX_FILE_BYTES);
+        match self.listen(socket, &mut speech).await {
+            Heard::Ended(response) => self.finish(response.as_ref(), speech, context),
+            Heard::Refused(error) => {
+                if let Some(context) = context {
+                    context.refused();
+                }
+                Err(error)
+            }
+            Heard::Broken(error) => speech.cut_short(error, None),
+        }
+    }
+
+    /// Adds the response's audio to `speech` until the response ends or can't be followed further.
+    async fn listen(&self, socket: &mut dyn Socket, speech: &mut Recording) -> Heard {
         let mut started = false;
         for _ in 0..MAX_EVENTS {
-            let message = parse(&socket.receive().await.map_err(billed)?).map_err(billed)?;
+            let message = match socket.receive().await.and_then(|text| parse(&text)) {
+                Ok(message) => message,
+                Err(error) => return Heard::Broken(error),
+            };
             match message.get("type").and_then(Value::as_str) {
                 Some("response.created") => started = true,
                 Some("response.output_audio.delta") => {
                     started = true;
-                    let delta = message.get("delta").and_then(Value::as_str).ok_or_else(|| billed(malformed("OpenAI sent speech without audio")))?;
-                    let bytes =
-                        base64::engine::general_purpose::STANDARD.decode(delta).map_err(|_| billed(malformed("OpenAI sent speech that can't be read")))?;
-                    if pcm.len().saturating_add(bytes.len()) > OUTPUT_BYTES {
-                        return Err(billed(malformed("OpenAI's speech is longer than NodeCraft keeps; shorten the text")));
+                    let Some(delta) = message.get("delta").and_then(Value::as_str) else {
+                        return Heard::Broken(malformed("OpenAI sent speech without audio"));
+                    };
+                    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(delta) else {
+                        return Heard::Broken(malformed("OpenAI sent speech that can't be read"));
+                    };
+                    if let Err(error) = speech.add(&bytes) {
+                        return Heard::Broken(error);
                     }
-                    pcm.try_reserve(bytes.len()).map_err(|_| billed(malformed("there isn't enough memory for OpenAI's speech")))?;
-                    pcm.extend_from_slice(&bytes);
                 }
                 // The request itself was refused: no response exists, so nothing was bought.
                 Some("error") if !started => {
                     let (error, documented) = self.refusal(message.get("error"));
-                    if !documented {
-                        return Err(billed(error));
-                    }
-                    if let Some(context) = context {
-                        context.refused();
-                    }
-                    return Err(error);
+                    return if documented { Heard::Refused(error) } else { Heard::Broken(error) };
                 }
-                Some("response.done") => return self.finish(message.get("response"), pcm, context),
+                Some("response.done") => return Heard::Ended(message.get("response").cloned()),
                 // Most errors leave the session running, so the response's own end decides.
                 _ => {}
             }
         }
-        Err(billed(malformed("OpenAI's speech never ended")))
+        Heard::Broken(malformed("OpenAI's speech never ended"))
     }
 
-    fn finish(&self, response: Option<&Value>, pcm: Vec<u8>, context: Option<&SubmitContext>) -> Result<Completed, ProviderError> {
-        let response = response.ok_or_else(|| billed(malformed("OpenAI ended the speech without a result")))?;
+    fn finish(&self, response: Option<&Value>, speech: Recording, context: Option<&SubmitContext>) -> Result<Completed, ProviderError> {
+        let Some(response) = response else {
+            return speech.cut_short(malformed("OpenAI ended the speech without a result"), None);
+        };
         let cost = response.get("usage").and_then(cost);
         let details = response.get("status_details");
         let reason = details.and_then(|details| details.get("reason")).and_then(Value::as_str);
         match response.get("status").and_then(Value::as_str) {
-            Some("completed") => {}
+            Some("completed") => speech.finished(cost, None).ok_or_else(|| billed(malformed("OpenAI's speech has no audio"))),
             Some("incomplete") if reason == Some("content_filter") => {
-                return Err(billed(ProviderError::new(ErrorKind::BlockedContent, "OpenAI's content filter stopped the speech")));
+                Err(billed(ProviderError::new(ErrorKind::BlockedContent, "OpenAI's content filter stopped the speech")))
             }
-            Some("incomplete") => return Err(billed(ProviderError::new(ErrorKind::JobFailed, "OpenAI cut the speech off before its end; shorten the text"))),
+            Some("incomplete") => speech
+                .cut_short(ProviderError::new(ErrorKind::JobFailed, "OpenAI reached the most it speaks in one go; split the text into shorter ones"), cost),
             Some("failed") => {
                 let (error, documented) = self.refusal(details.and_then(|details| details.get("error")));
                 // A quota or rate refusal that made nothing and counted nothing was never bought.
-                let nothing = pcm.is_empty() && cost.is_none_or(|cost| cost.micros == 0) && matches!(error.kind, ErrorKind::RateLimited | ErrorKind::Budget);
+                let nothing = speech.is_empty() && cost.is_none_or(|cost| cost.micros == 0) && matches!(error.kind, ErrorKind::RateLimited | ErrorKind::Budget);
                 if !(documented && nothing) {
-                    return Err(billed(error));
+                    return speech.cut_short(error, cost);
                 }
                 if let Some(context) = context {
                     context.refused();
                 }
-                return Err(error);
+                Err(error)
             }
-            _ => return Err(billed(ProviderError::new(ErrorKind::JobFailed, "OpenAI stopped the speech"))),
+            _ => speech.cut_short(ProviderError::new(ErrorKind::JobFailed, "OpenAI stopped the speech"), cost),
         }
-        if pcm.is_empty() || !pcm.len().is_multiple_of(2) {
-            return Err(billed(malformed("OpenAI's speech has no audio")));
-        }
-        let bytes = wav(&pcm).ok_or_else(|| billed(malformed("OpenAI's speech couldn't be saved as a WAV file")))?;
-        Ok(Completed { outputs: vec![Output::Bytes { mime: "audio/wav".into(), bytes: Arc::from(bytes) }], usage: Usage { cost, ..Usage::default() } })
     }
 
     /// An `error` event or a failed response's error, and whether it is one of the documented
@@ -237,26 +267,84 @@ fn cost(usage: &Value) -> Option<Money> {
     Some(Money::new(Currency::USD, billionths.div_ceil(1000)))
 }
 
-/// 16-bit mono PCM as a WAV file.
-fn wav(pcm: &[u8]) -> Option<Vec<u8>> {
-    let size = u32::try_from(pcm.len()).ok()?;
-    let mut file = Vec::new();
-    file.try_reserve_exact(pcm.len().checked_add(44)?).ok()?;
-    file.extend_from_slice(b"RIFF");
-    file.extend_from_slice(&size.checked_add(36)?.to_le_bytes());
-    file.extend_from_slice(b"WAVEfmt ");
-    file.extend_from_slice(&16u32.to_le_bytes());
+/// How following a response ended.
+enum Heard {
+    /// `response.done`, with its `response`.
+    Ended(Option<Value>),
+    /// OpenAI refused the request before it made anything.
+    Refused(ProviderError),
+    /// Nothing more can be read, though the speech may have been bought.
+    Broken(ProviderError),
+}
+
+/// The speech received so far: a WAV file whose header is filled in at the end.
+struct Recording {
+    file: Vec<u8>,
+    /// Most bytes the file may have.
+    most: usize,
+}
+
+impl Recording {
+    fn new(most: usize) -> Self {
+        Self { file: vec![0; WAV_HEADER_BYTES], most }
+    }
+
+    /// Whether it lacks even one sample.
+    fn is_empty(&self) -> bool {
+        self.file.len() < WAV_HEADER_BYTES.saturating_add(2)
+    }
+
+    /// Adds sound, as much of it as fits; an error when some didn't.
+    fn add(&mut self, pcm: &[u8]) -> Result<(), ProviderError> {
+        let room = self.most.saturating_sub(self.file.len());
+        let fits = pcm.get(..room).unwrap_or(pcm);
+        self.file.try_reserve(fits.len()).map_err(|_| malformed("there isn't enough memory for OpenAI's speech"))?;
+        self.file.extend_from_slice(fits);
+        if fits.len() < pcm.len() { Err(malformed("OpenAI's speech is longer than NodeCraft keeps; shorten the text")) } else { Ok(()) }
+    }
+
+    /// The speech as a result, or `None` without any sound.
+    fn finished(mut self, cost: Option<Money>, cut_short: Option<String>) -> Option<Completed> {
+        if self.is_empty() {
+            return None;
+        }
+        // A connection may end between a sample's two bytes.
+        let sound = self.file.len().checked_sub(WAV_HEADER_BYTES)? / 2 * 2;
+        self.file.truncate(WAV_HEADER_BYTES.checked_add(sound)?);
+        self.file.get_mut(..WAV_HEADER_BYTES)?.copy_from_slice(&wav_header(sound)?);
+        let outputs = vec![Output::Bytes { mime: "audio/wav".into(), bytes: Arc::from(self.file) }];
+        Some(Completed { outputs, usage: Usage { cost, ..Usage::default() }, cut_short })
+    }
+
+    /// What was paid for before `error` ended it, marked as cut short; the error itself when no
+    /// sound came, or when OpenAI withheld it.
+    fn cut_short(self, error: ProviderError, cost: Option<Money>) -> Result<Completed, ProviderError> {
+        if error.kind == ErrorKind::BlockedContent {
+            return Err(billed(error));
+        }
+        let why = format!("the speech stops before the text ends: {}", error.message);
+        self.finished(cost, Some(why)).ok_or_else(|| billed(error))
+    }
+}
+
+/// The header of a WAV file with `sound` bytes of 16-bit mono sound.
+fn wav_header(sound: usize) -> Option<[u8; WAV_HEADER_BYTES]> {
+    let size = u32::try_from(sound).ok()?;
+    let mut header = Vec::with_capacity(WAV_HEADER_BYTES);
+    header.extend_from_slice(b"RIFF");
+    header.extend_from_slice(&size.checked_add(36)?.to_le_bytes());
+    header.extend_from_slice(b"WAVEfmt ");
+    header.extend_from_slice(&16u32.to_le_bytes());
     // PCM, one channel.
-    file.extend_from_slice(&1u16.to_le_bytes());
-    file.extend_from_slice(&1u16.to_le_bytes());
-    file.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    file.extend_from_slice(&SAMPLE_RATE.checked_mul(2)?.to_le_bytes());
-    file.extend_from_slice(&2u16.to_le_bytes());
-    file.extend_from_slice(&16u16.to_le_bytes());
-    file.extend_from_slice(b"data");
-    file.extend_from_slice(&size.to_le_bytes());
-    file.extend_from_slice(pcm);
-    Some(file)
+    header.extend_from_slice(&1u16.to_le_bytes());
+    header.extend_from_slice(&1u16.to_le_bytes());
+    header.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    header.extend_from_slice(&BYTES_PER_SECOND.to_le_bytes());
+    header.extend_from_slice(&2u16.to_le_bytes());
+    header.extend_from_slice(&16u16.to_le_bytes());
+    header.extend_from_slice(b"data");
+    header.extend_from_slice(&size.to_le_bytes());
+    header.try_into().ok()
 }
 
 #[cfg(test)]

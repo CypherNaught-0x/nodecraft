@@ -475,6 +475,26 @@ fn a_failed_run_is_shown_on_its_card_with_the_reason() {
 }
 
 #[test]
+fn a_result_cut_short_waits_in_the_queue_and_says_why() {
+    // As long as the real reason, which must not push the buttons out of the window.
+    let reason = "the speech stops before the text ends: OpenAI reached the most it speaks in one go; split the text into shorter ones";
+    let mut h = scene(making(image(MockModel { cut_short: Some(reason), ..MockModel::new(MockOutput::Image) })));
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.held().len() == 1));
+    assert!(node(h.state()).history.is_empty(), "half a result doesn't pass for a whole one");
+    open_queue(&mut h);
+    h.get_by_label("1 paid result isn't on its card");
+    h.run();
+    h.get_by_label(reason);
+    for button in ["Put on canvas", "Discard"] {
+        assert!(h.ctx.content_rect().contains_rect(h.get_by_role_and_label(Role::Button, button).rect()), "{button} stays in the window");
+    }
+    shot(&mut h, "speech-cut-short-held");
+}
+
+#[test]
 fn a_provider_without_its_key_says_what_to_do_and_asks_again_next_time() {
     let asked = Arc::new(Mutex::new(0u32));
     let count = asked.clone();

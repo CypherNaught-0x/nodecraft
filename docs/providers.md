@@ -2032,6 +2032,13 @@ limited to 4,096 characters.
 - Opening the session costs nothing; the job counts as paid from the moment a response is asked
   for. A refusal that made nothing releases the charge; anything lost after that point is kept as
   possibly billed and never sent again by itself.
+- Sound that already arrived is kept when the speech ends early: the connection is lost, OpenAI
+  reaches its token limit or a rate limit, an hour passes, or the file reaches 256 MiB (about an
+  hour and a half). The desktop app holds the partial WAV in the queue panel and says why, where it
+  can be put on its card or the canvas or discarded; nothing after the card runs on half a reading.
+  `nodecraft-cli` has no queue to hold it in, so it records the audio and reports the step as
+  `cut_short`. The charge is the tokens OpenAI reported, or the quoted most when it reported none.
+  Speech OpenAI's content filter stops is not kept.
 - The quote is the most a run can cost: up to 0.094 USD for a text of at most 1,000 bytes, up to
   0.67 USD for a longer one or one made earlier in the same run. The finished run is charged the
   tokens OpenAI reports, at the

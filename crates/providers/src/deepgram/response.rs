@@ -78,5 +78,5 @@ pub(super) fn parse(reply: HttpResponse, key: &Secret) -> Result<Completed, Prov
         return Err(malformed());
     }
     // Silence legitimately yields empty text. The API does not return a monetary receipt.
-    Ok(Completed { outputs: vec![Output::Text(alternative.transcript.clone())], usage: Usage::default() })
+    Ok(Completed { outputs: vec![Output::Text(alternative.transcript.clone())], usage: Usage::default(), cut_short: None })
 }

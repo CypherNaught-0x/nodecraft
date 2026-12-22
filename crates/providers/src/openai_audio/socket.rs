@@ -42,9 +42,11 @@ pub mod native {
     /// Most of a refused handshake's reply that is read for its reason.
     const MAX_REFUSAL_BYTES: usize = 64 * 1024;
     const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-    /// Longest silence between messages, and longest a whole session lasts.
+    /// Longest silence between messages.
     const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-    const SESSION: Duration = Duration::from_secs(600);
+    /// Longest a whole session lasts: as long as OpenAI keeps one open. The longest readings are
+    /// over an hour of sound, and OpenAI doesn't say how fast it sends them.
+    const SESSION: Duration = Duration::from_secs(60 * 60);
 
     /// TLS sockets checked against the system's certificates. Each runs on its own thread, so a
     /// slow server never blocks the run's task.
@@ -142,7 +144,7 @@ pub mod native {
     fn read<S: Read + Write>(socket: &mut WebSocket<S>, started: Instant) -> Result<String, ProviderError> {
         loop {
             if started.elapsed() >= SESSION {
-                return Err(failed(ErrorKind::Timeout, "took longer than ten minutes"));
+                return Err(failed(ErrorKind::Timeout, "took longer than an hour"));
             }
             match socket.read() {
                 Ok(Message::Text(text)) => return Ok(text.as_str().to_owned()),

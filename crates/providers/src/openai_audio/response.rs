@@ -37,7 +37,11 @@ pub(super) fn parse(reply: HttpResponse, model: &str, key: &Secret) -> Result<Co
         if nodecraft_media::sniff(&reply.body).map(|s| s.mime) != Some("audio/mpeg") {
             return Err(malformed("OpenAI speech did not return MP3 audio"));
         }
-        return Ok(Completed { outputs: vec![Output::Bytes { mime: "audio/mpeg".into(), bytes: Arc::from(reply.body) }], usage: Usage::default() });
+        return Ok(Completed {
+            outputs: vec![Output::Bytes { mime: "audio/mpeg".into(), bytes: Arc::from(reply.body) }],
+            usage: Usage::default(),
+            cut_short: None,
+        });
     }
     #[derive(Deserialize)]
     struct Transcript {
@@ -58,5 +62,5 @@ pub(super) fn parse(reply: HttpResponse, model: &str, key: &Secret) -> Result<Co
         (seconds.is_finite() && seconds >= 0.0 && micros.is_finite() && micros >= 0.0 && micros < u64::MAX as f64)
             .then(|| Money::new(Currency::USD, micros as u64))
     });
-    Ok(Completed { outputs: vec![Output::Text(result.text)], usage: Usage { cost, ..Usage::default() } })
+    Ok(Completed { outputs: vec![Output::Text(result.text)], usage: Usage { cost, ..Usage::default() }, cut_short: None })
 }

@@ -541,7 +541,9 @@ impl Worker {
         }
         let steps = runner.run_within(session, canvas, &[id], &quote, Consent { spend: true }, deadline).map_err(|e| (e, Some(quote.clone())))?;
         let failed = steps.iter().any(|step| step["status"] != "recorded");
-        let outputs = if failed { Vec::new() } else { outputs(session, canvas, id, &job.names).map_err(|e| (e, Some(quote.clone())))? };
+        // A result cut short is still what was paid for: it is given, and the run says why it failed.
+        let made = steps.iter().all(|step| step["status"] == "recorded" || step["status"] == "cut_short");
+        let outputs = if !made { Vec::new() } else { outputs(session, canvas, id, &job.names).map_err(|e| (e, Some(quote.clone())))? };
         Ok(Done { quote, steps, outputs, failed })
     }
 

@@ -17,6 +17,15 @@
 - **Texts of up to 1,000 bytes are held to 4,096 output tokens**, over three minutes of audio, so
   their most possible price is small. Longer ones use the model's own limit: cutting a paid reading
   off in the middle would be worse than a high upper bound.
+- **Limits come from what a request can make.** At the slowest speed the longest accepted
+  text can take nearly an hour to read, so a session may take an hour and a file 256 MiB, the most the run engine
+  takes for one result. Reaching either keeps what arrived.
+- **Half a paid reading is kept, and never passes for a whole one.** `Completed.cut_short` carries
+  the reason. The run host holds such a result beside the other held results (#369), so a person
+  decides whether it is good enough and no later paid step runs on it. The command line and the HTTP
+  server have no held results to come back to, so they record it, report `cut_short` and end the
+  run as failed. The alternative, failing the job, threw away sound that was already charged.
+- **Speech stopped by the content filter is not handed on**, whatever arrived before it.
 - **TLS as everywhere else.** The socket uses the platform's TLS and certificates, as the HTTP
   transport does: native-tls on Windows and macOS, rustls with the platform verifier on Linux. All
   three crates were already in the dependency tree. It does not use an HTTP proxy.
