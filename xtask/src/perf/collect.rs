@@ -297,7 +297,11 @@ pub fn collect(root: &Path, args: &[&str]) -> Result<u8, String> {
     for spec in SUITES {
         let (suite, filter, name) = (spec.id, spec.filter, spec.artifact());
         let mut build = crate::cargo(root);
-        build.args(["test", "--release", "--no-run", "--message-format=json", "--target", &target, "-p", spec.package]).args(spec.target_args());
+        // `json-render-diagnostics`: artifacts as JSON on stdout, compiler errors readable on stderr,
+        // which is the log the weekly job prints when a step fails.
+        build
+            .args(["test", "--release", "--no-run", "--message-format=json-render-diagnostics", "--target", &target, "-p", spec.package])
+            .args(spec.target_args());
         run(build, root, &dir, &format!("build-{suite}"), 1800)?;
         let path = dir.join(format!("build-{suite}.stdout"));
         if fs::metadata(&path).map_err(|_| "build log missing")?.len() > 16 * 1024 * 1024 {
