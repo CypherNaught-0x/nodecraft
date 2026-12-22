@@ -31,15 +31,15 @@ impl Field<'_> {
     /// A line of text.
     pub fn text(self, ui: &mut Ui, t: &Tokens, value: &mut String) -> Response {
         self.labelled(ui, t, |ui| {
-            let mut edit = egui::TextEdit::singleline(value).desired_width(f32::INFINITY);
+            let id = self.id.unwrap_or_else(|| ui.make_persistent_id(("field", self.label)));
+            // "No cap USD" would say nothing: the unit belongs to a number.
+            let unit = self.unit.filter(|_| self.empty.is_none() || !value.is_empty() || ui.memory(|memory| memory.has_focus(id)));
+            let mut edit = egui::TextEdit::singleline(value).id(id).desired_width(f32::INFINITY);
             if let Some(empty) = self.empty {
                 edit = edit.hint_text(empty);
             }
-            if let Some(unit) = self.unit {
+            if let Some(unit) = unit {
                 edit = edit.suffix(Role::Hint.text(unit, t.text_muted));
-            }
-            if let Some(id) = self.id {
-                edit = edit.id(id);
             }
             if let Some(limit) = self.limit {
                 edit = edit.char_limit(limit);

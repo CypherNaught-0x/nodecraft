@@ -246,6 +246,29 @@ fn a_field_is_named_by_its_label_and_says_what_is_wrong() {
     h.get_by_label("Whole picture");
 }
 
+/// "No cap USD" would say nothing: the unit is there with a number, and while one is typed.
+#[test]
+fn an_empty_field_says_what_that_means_without_a_unit() {
+    let mut h = small(String::new(), |ui, t, cap| {
+        Field { label: "Session", empty: Some("No cap"), unit: Some("USD"), ..Default::default() }.text(ui, t, cap);
+    });
+    let shows = |h: &Harness<'_, String>, wanted: &str| {
+        h.output().shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == wanted))
+    };
+    assert!(shows(&h, "No cap") && !shows(&h, "USD"));
+    let field = h.get_by_role_and_label(Kind::TextInput, "Session").rect();
+    h.get_by_role_and_label(Kind::TextInput, "Session").focus();
+    h.run();
+    assert!(shows(&h, "USD"));
+    h.get_by_role_and_label(Kind::TextInput, "Session").type_text("5");
+    h.run();
+    h.state_mut().push('0');
+    h.run();
+    assert_eq!(h.state(), "50", "typing went on in the same field");
+    assert!(shows(&h, "USD") && !shows(&h, "No cap"));
+    assert_eq!(h.get_by_role_and_label(Kind::TextInput, "Session").rect(), field);
+}
+
 /// A screen reader hears of the mistake too, and finds the words for it.
 #[test]
 fn a_mistake_is_marked_on_the_field_itself() {

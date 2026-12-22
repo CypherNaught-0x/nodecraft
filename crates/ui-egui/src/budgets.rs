@@ -70,7 +70,7 @@ impl BudgetsPanel {
                     hint: Some(hint),
                     error: notice.as_deref().filter(|_| wrong == Some(at)),
                     unit: Some("USD"),
-                    empty: Some("no cap"),
+                    empty: Some("No cap"),
                     limit: Some(MAX_FIELD_CHARS),
                     ..Default::default()
                 };

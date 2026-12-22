@@ -38,13 +38,20 @@ fn amount(bytes: u64) -> String {
     format!("{} {}", number.strip_suffix(".0").unwrap_or(&number), UNITS.get(unit).copied().unwrap_or("TiB"))
 }
 
-/// One limit: what is used of it in words, over a bar in the warning colour once nearly full.
+/// One limit: what is used of it in words, over a bar; a warning once nearly full.
 fn meter(ui: &mut egui::Ui, text: String, meter: Meter, t: &Tokens) {
-    let color = if meter.nearly_full() { t.stale } else { t.text };
-    ui.label(egui::RichText::new(text).color(color));
-    let bar = egui::ProgressBar::new(meter.percent() as f32 / 100.0).fill(t.text).desired_height(t.control_gap);
-    let bar = if meter.nearly_full() { bar.fill(t.stale) } else { bar };
-    ui.add(bar).on_hover_text(format!("{}% full", meter.percent()));
+    if meter.nearly_full() {
+        crate::feedback::remark(ui, t, crate::feedback::Tone::Warning, text);
+    } else {
+        ui.label(egui::RichText::new(text).color(t.text));
+    }
+    let fill = match meter.percent() {
+        // egui draws the least it can as a dot, which would say that something is used.
+        0 => egui::Color32::TRANSPARENT,
+        _ if meter.nearly_full() => t.stale,
+        _ => t.text,
+    };
+    ui.add(egui::ProgressBar::new(meter.percent() as f32 / 100.0).fill(fill).desired_height(t.control_gap)).on_hover_text(format!("{}% full", meter.percent()));
     ui.add_space(t.control_gap / 2.0);
 }
 
@@ -89,7 +96,7 @@ impl NodeCraftApp {
             .show(ctx, |ui| match &used {
                 Ok(used) => remove = body(ui, panel, used, unused, running, t),
                 Err(error) => {
-                    ui.label(egui::RichText::new(&error.message).color(t.danger));
+                    crate::feedback::inline_error(ui, t, &error.message);
                 }
             });
         self.project_storage.open = open;
@@ -155,7 +162,7 @@ fn body(ui: &mut egui::Ui, panel: &mut ProjectStoragePanel, used: &StorageUse, (
             ui.label(egui::RichText::new(done).color(t.text_muted));
         }
         Some(Err(why)) => {
-            ui.label(egui::RichText::new(why).color(t.danger));
+            crate::feedback::inline_error(ui, t, why);
         }
         None => {}
     }
