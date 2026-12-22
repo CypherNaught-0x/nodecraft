@@ -1,5 +1,4 @@
 use super::*;
-use nodecraft_actions::layers::{Fonts, string_report};
 
 static LATO: &[u8] = include_bytes!("../../../../../assets/fonts/Lato-Regular.ttf");
 
@@ -65,6 +64,7 @@ fn shared_characters_take_the_language_of_the_text_around_them() {
 #[cfg(target_os = "macos")]
 #[test]
 fn this_mac_draws_the_scripts_lato_lacks() {
+    use nodecraft_actions::layers::{Fonts, string_report};
     let texts = [
         ("Arabic", "\u{645}\u{631}\u{62d}\u{628}\u{627}"),
         ("Hebrew", "\u{5e9}\u{5dc}\u{5d5}\u{5dd}"),
