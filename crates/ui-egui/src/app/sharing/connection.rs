@@ -39,6 +39,10 @@ const FRAME_COST: usize = 64;
 const READ_BURST: usize = 16;
 /// Bytes of frames sent in one pass before the thread reads again.
 const SEND_BURST: usize = 4 << 20;
+/// The most given to the socket at once. Windows takes a write of any size whole, long before it has
+/// gone out: a large frame would count as sent, and the relay as silent for as long as it is on its
+/// way. In pieces, a write waits until nearly all before it has gone.
+const PIECE: usize = 256 << 10;
 /// How much of a frame that isn't whole yet makes it a large one, whose coming the app is told of:
 /// more than what the relay sends by itself (who is where), so that isn't taken for media.
 const LARGE: usize = 64 << 10;
@@ -303,7 +307,7 @@ impl Read for Watched {
 
 impl Write for Watched {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-        self.tcp.write(buffer)
+        self.tcp.write(buffer.get(..PIECE).unwrap_or(buffer))
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -446,8 +450,9 @@ mod tests {
                 let _ = socket.read();
                 std::thread::sleep(Duration::from_millis(100));
             }
-            // Until the client is done with it. It may leave a pong unread, and then Windows resets
-            // the connection: every read after that fails, and none of them says it is closed.
+            // Until the client is done with it. A pong it leaves unread, or that comes after it has
+            // gone, resets the connection. On Windows every read fails from then on, and none says
+            // that the connection is closed.
             loop {
                 match socket.read() {
                     Ok(Message::Close(_)) => break,
@@ -491,6 +496,22 @@ mod tests {
         server.join().unwrap();
     }
 
+    /// However much there is to send, the socket gets it in pieces, so that sending takes as long
+    /// as it takes.
+    #[test]
+    fn a_large_frame_is_written_in_pieces() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut relay, _) = listener.accept().unwrap();
+        let reader = std::thread::spawn(move || std::io::copy(&mut relay, &mut std::io::sink()).unwrap());
+        let mut watched = Watched { tcp, heard: Instant::now(), unfinished: 0 };
+        let first = watched.write(&vec![0; 4 * PIECE]).unwrap();
+        assert!((1..=PIECE).contains(&first), "{first} bytes at once");
+        assert_eq!(watched.write(&[0; 10]).unwrap(), 10);
+        drop(watched);
+        assert_eq!(reader.join().unwrap(), first as u64 + 10);
+    }
+
     /// A relay that takes longer over one large frame than the thread waits for an answer is
     /// slow, not gone.
     #[test]
@@ -502,7 +523,7 @@ mod tests {
             let config = WebSocketConfig::default().max_message_size(None).max_frame_size(None);
             let mut socket = tungstenite::accept_with_config(stream, Some(config)).unwrap();
             // Twice as long as the thread waits for an answer to a ping.
-            std::thread::sleep(Duration::from_millis(900));
+            std::thread::sleep(Duration::from_millis(3000));
             loop {
                 match socket.read() {
                     Ok(Message::Binary(bytes)) if bytes.len() > 1 << 20 => break,
@@ -514,7 +535,7 @@ mod tests {
             // Reads on, so pings are answered, until the app lets go.
             while socket.read().is_ok() {}
         });
-        let keepalive = Keepalive { ping: Duration::from_millis(100), silent: Duration::from_millis(450) };
+        let keepalive = Keepalive { ping: Duration::from_millis(300), silent: Duration::from_millis(1500) };
         let connection = Connection::open_with(relay, || {}, keepalive).unwrap();
         let mut events = Events(&connection, Default::default());
         events.until(|e| *e == Event::Connected(1));
