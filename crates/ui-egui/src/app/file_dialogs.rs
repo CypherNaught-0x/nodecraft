@@ -16,10 +16,16 @@ type Picker = Box<dyn FnMut(bool) -> Result<PickFuture, String>>;
 struct Stamp {
     session: Arc<()>,
     revision: u64,
+    document: nodecraft_engine::session::DocumentLineage,
 }
 impl Stamp {
     fn capture(app: &NodeCraftApp) -> Self {
-        Self { session: app.session.view_identity(), revision: app.session.revision() }
+        Self { session: app.session.view_identity(), revision: app.session.revision(), document: app.session.document_lineage() }
+    }
+    /// Whether the project is still the one it was captured from, later edits (a colleague's, a
+    /// finished run's) included. Enough for a save, which writes the project as it is then.
+    fn same_document(&self, app: &NodeCraftApp) -> bool {
+        Arc::ptr_eq(&self.session, &app.session.view_identity()) && app.session.is_current_document(&self.document)
     }
     fn matches(&self, app: &NodeCraftApp) -> bool {
         Arc::ptr_eq(&self.session, &app.session.view_identity())
@@ -60,9 +66,6 @@ struct Changed {
     /// The location a Save As named, which was that same file.
     save_as: Option<PathBuf>,
     then_open: Option<PathBuf>,
-    /// The document asked about: the answers hold for its later edits (a colleague's, a finished
-    /// run's), but not for another one opened meanwhile.
-    document: nodecraft_engine::session::DocumentLineage,
 }
 enum ChangedAnswer {
     SaveCopy,
@@ -486,7 +489,7 @@ impl NodeCraftApp {
         {
             // Asked even if the project was edited meanwhile: the save didn't happen either way.
             // What was to open next is dropped then, as after any save the project outran.
-            let changed = Changed { file, save_as: saved_path, then_open: then_open.filter(|_| unchanged), document: self.session.document_lineage() };
+            let changed = Changed { file, save_as: saved_path, then_open: then_open.filter(|_| unchanged) };
             self.files.pending = Some(Pending { stamp: Stamp::capture(self), phase: Phase::Changed(changed) });
             return;
         }
@@ -621,15 +624,21 @@ impl NodeCraftApp {
                     }
                 };
                 progressed = true;
-                if let Some(path) = path {
-                    if !pending.stamp.matches(self) {
-                        self.notice = self.notices.warning("The project changed while the file picker was open. Choose the file again.");
-                    } else if let Phase::Picking { purpose, .. } = pending.phase {
-                        match purpose {
-                            Purpose::Open => self.choose_open(path, pending.stamp),
-                            Purpose::Save { then_open } => {
-                                self.start_file_save(Some(path), then_open, pending.stamp, false);
-                            }
+                if let Some(path) = path
+                    && let Phase::Picking { purpose, .. } = pending.phase
+                {
+                    match purpose {
+                        Purpose::Open if pending.stamp.matches(self) => self.choose_open(path, pending.stamp),
+                        Purpose::Open => {
+                            self.notice = self.notices.warning("The project changed while the file picker was open. Choose the file again.");
+                        }
+                        // The file gets the project as it is now, edits since the picker opened included.
+                        Purpose::Save { then_open } if pending.stamp.same_document(self) => {
+                            let stamp = Stamp::capture(self);
+                            self.start_file_save(Some(path), then_open, stamp, false);
+                        }
+                        Purpose::Save { .. } => {
+                            self.notice = self.notices.warning("Another project was opened while the file picker was open, so nothing was saved.");
                         }
                     }
                 }
@@ -664,8 +673,7 @@ impl NodeCraftApp {
                 self.file_progress(ctx);
             }
             Phase::Changed(changed) => {
-                let same_session = Arc::ptr_eq(&pending.stamp.session, &self.session.view_identity());
-                if !same_session || !self.session.is_current_document(&changed.document) {
+                if !pending.stamp.same_document(self) {
                     self.notice = self.notices.warning("Another project was opened while NodeCraft asked how to save this one, so nothing was saved.");
                 } else {
                     let edited = pending.stamp.revision != self.session.revision();

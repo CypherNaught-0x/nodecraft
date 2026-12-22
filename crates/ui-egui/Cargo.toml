@@ -26,7 +26,7 @@ nodecraft-plugin-store.workspace = true
 nodecraft-sync.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-egui = { workspace = true, features = ["default_fonts"] }
+egui = { workspace = true }
 # Embedded control icons only: SVG loader, with no file, HTTP, image-codec or system-font loaders.
 egui_extras.workspace = true
 eframe = { workspace = true, features = ["wgpu", "accesskit"] }
@@ -40,6 +40,8 @@ nodecraft-exec = { workspace = true }
 nodecraft-providers = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The browser unpacks these fonts from compressed copies instead (src/web_fonts.rs).
+egui = { workspace = true, features = ["default_fonts"] }
 # Native async sheets/portals stay at the UI layer and on its main thread (#407).
 rfd = "=0.17.2"
 # Copied images (#319): egui-winit only hands the app clipboard text. Pinned to the version
@@ -73,6 +75,7 @@ chrono = { version = "=0.4.46", default-features = false, features = ["clock", "
 # Live sharing (#699): the page's `WebSocket` to the relay, and `web-time`'s clock (egui's own),
 # since `std`'s isn't there. Video cards (#1069): a `<video>` element decodes and plays them, and
 # a canvas takes its frames into the card.
+flate2 = { workspace = true } # src/web_fonts.rs
 wasm-bindgen-futures = "0.4.79"
 web-time = "1.1.0"
 js-sys = "0.3.106"
@@ -128,6 +131,7 @@ web-sys = { version = "0.3.106", features = [
 libc = "0.2.190"
 
 [dev-dependencies]
+epaint_default_fonts = { workspace = true }
 # Generate-from-card tests run a quoted run against the mock provider (#83); never a real one.
 nodecraft-testkit = { workspace = true }
 nodecraft-provider-testkit = { workspace = true }
@@ -140,3 +144,8 @@ egui_kittest = { workspace = true, features = ["wgpu"] }
 # The staged-update tests hash their payloads like the signed feed does (#567).
 blake3.workspace = true
 tempfile.workspace = true
+
+# Compresses the fonts for the browser build; nothing on other targets.
+[build-dependencies]
+epaint_default_fonts = { workspace = true }
+flate2 = { workspace = true }

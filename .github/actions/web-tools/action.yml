@@ -1,0 +1,36 @@
+name: web build tools
+description: >-
+  The pinned tools packaging/web/package.sh needs: trunk, wasm-bindgen at the version in Cargo.lock
+  and wasm-opt. Shared by the release and the nightly size check, so the size the nightly reports is
+  the size a release would have. The caller checks out first.
+
+runs:
+  using: composite
+  steps:
+    - name: Rust (rust-toolchain.toml)
+      shell: bash
+      run: rustup toolchain install --no-self-update
+    - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      with:
+        key: release-web
+    - name: Install trunk and wasm-bindgen (the version in Cargo.lock)
+      shell: bash
+      env:
+        TRUNK_VERSION: 0.21.14
+      run: |
+        wbg="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[" ]/, "", $3); print $3; exit }' Cargo.lock)"
+        cargo install --locked trunk --version "$TRUNK_VERSION"
+        cargo install --locked wasm-bindgen-cli --version "$wbg"
+    - name: Install wasm-opt (checksum-verified)
+      shell: bash
+      env:
+        BINARYEN_VERSION: "133"
+        BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+      run: |
+        tarball="binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+        cd "$RUNNER_TEMP"
+        curl -fsSLO "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/$tarball"
+        echo "$BINARYEN_SHA256  $tarball" | sha256sum -c -
+        tar -xzf "$tarball"
+        sudo install -m755 "binaryen-version_${BINARYEN_VERSION}/bin/wasm-opt" /usr/local/bin/wasm-opt
+        wasm-opt --version

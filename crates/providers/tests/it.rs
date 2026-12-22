@@ -8,6 +8,8 @@ mod azure_openai;
 mod bedrock;
 #[path = "gemini_record_shapes.rs"]
 mod gemini_record_shapes;
+#[path = "hostile_json.rs"]
+mod hostile_json;
 #[path = "live_bfl.rs"]
 mod live_bfl;
 #[path = "live_fal.rs"]

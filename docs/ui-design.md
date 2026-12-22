@@ -202,21 +202,31 @@ width stays fixed and long rows truncate. Use default clears the stored override
 same undoable parameter edit, including when the old value is no longer listed. Unknown lists
 keep the editable text control and Refresh guidance. Reset is disabled without a stored override.
 
-The model picker (**Change model…**) groups catalog models by provider. After the catalog's
-ComfyUI cards it shows a section headed **From ComfyUI server "name"** (#970). That section
-lists what the default server's last read reports, by type: checkpoints, LoRAs, VAEs, text
-encoders, diffusion models and upscalers. Only Generate image cards show it. The heading says the list comes
-from the server, not the catalog, and **Refresh server models** reads the server again. The open
-picker rebuilds the section, keeping the search text, when a read lands or the default server
-changes; a list that can't be read says why in the heading row, in the `danger` colour. Entries
-the app can't run stay in the list, disabled, with the reason on the row. A runnable entry whose
-fit is a guess shows its warning instead of the workflow it runs through. The arrow keys and
-Enter reach server rows as well as catalog models. A
-checkpoint on the card that the server doesn't list shows as **Missing on the server**, in the
-`stale` token colour, and is never swapped for another. Choosing a checkpoint goes through the
-usual review step, and the review names the checkpoint. **Imported ComfyUI workflows** lists the
-document's image workflow cards by title. Choosing one places a copy beside the card, `card_width +
-layout_gap` to its right, and leaves the card itself unchanged.
+The model picker (**Change model…**) groups catalog models by provider, each group shaded
+(`canvas_bg`, which differs from the panel in both themes) with a `control_gap` after it. It
+opens `model_picker_height` tall the first time, then at the size it was left, and its list
+takes the window's height. **Selectable only**, on each time the picker opens, hides what can't
+be chosen for the card: catalog models, server entries and imported workflows alike. A line
+above the list says how many choices it hides; turning it off shows them disabled, with the
+reason. The toggle sits beside the search and the explanatory lines scroll with the list, so a
+small window keeps room for all three. The highlighted row, which Enter chooses, is scrolled into view
+when the picker opens and after an arrow key, a search or the toggle.
+
+After the catalog's ComfyUI cards it shows a section headed **From ComfyUI server "name"**
+(#970). That section lists what the default server's last read reports, by type: checkpoints,
+LoRAs, VAEs, text encoders, diffusion models and upscalers. Only Generate image cards show it.
+The heading says the list comes from the server, not the catalog, and **Refresh server models**
+reads the server again. The open picker rebuilds the section, keeping the search text,
+**Selectable only** and the highlighted choice, when a read lands or the default server
+changes; a list that can't be read says why in the heading row, in the `danger` colour. With
+**Selectable only** off, entries the app can't run are listed, disabled, with the reason on the
+row. A runnable entry whose fit is a guess shows its warning instead of the workflow it runs
+through. The arrow keys and Enter reach server rows as well as catalog models. A checkpoint on
+the card that the server doesn't list shows as **Missing on the server**, in the `stale` token
+colour, whatever the filter, and is never swapped for another. Choosing a checkpoint goes
+through the usual review step, and the review names the checkpoint. **Imported ComfyUI
+workflows** lists the document's image workflow cards by title. Choosing one places a copy
+beside the card, `card_width + layout_gap` to its right, and leaves the card itself unchanged.
 
 Router connection menus keep their upstream output shape: a list stays a list through a chain
 of Routers, and several incoming values offer only consumers that accept a collection. A Router

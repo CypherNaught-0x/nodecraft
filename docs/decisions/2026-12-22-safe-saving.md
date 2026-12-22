@@ -7,18 +7,24 @@ then failed to write left nothing to recover.
 
 **A save compares the file with what the session last saw.**
 
-- Native storage keeps a baseline per destination: size, times, file identity and BLAKE3 digest, from
-  the open or save that produced it. If the metadata is unchanged, nothing is read. If it moved, the
-  file is hashed, and only different content is a conflict: sync clients touch times without changing
-  bytes. The check runs before the write and again, the same way, just before the file is replaced. A
-  program that writes in the moment between that and the rename can still be overwritten.
+- Native storage keeps a baseline per destination: size, times, file identity and BLAKE3 digest,
+  from the open or save that produced it. If the metadata is unchanged, nothing is read. If it
+  moved, the file is hashed, and only different content is a conflict: sync clients touch times
+  without changing bytes. A file without a usable modification time (none, or before 1970) is hashed
+  every time, and so is another file that a link in the location leads to now: on Windows, where no
+  inode is compared, its size and time could be equal by chance. The check runs before the write and
+  again, the same way, immediately before the rename that replaces the file: after the new archive
+  is synced to the disk, which takes seconds for a large one, and before every retry of a rename
+  that found the file locked (Windows). A program that writes in the moment between that look and
+  the rename can still be overwritten; no portable call closes it.
 - The refusal is a `Conflict` error that writes nothing, recognised by `is_changed_on_disk`. A caller
   gets past it only with `overwrite: true` on `file.save` or `file.save_as`, for that one save. The
   window asks: save a copy (Enter), save anyway, reload, or cancel.
 - The project's own file is the one its location leads to. When a link in that location now leads to
   another file, saving is a conflict unless that file holds the same bytes: nobody chose it.
 - The question is about the project as it is when answered, so an edit that arrives from someone
-  sharing it doesn't take the question away. Opening another project does.
+  sharing it doesn't take the question away. Opening another project does. The same goes for the file
+  picker of any save: the file gets the project as it is once a place is chosen.
 - A deleted file isn't a conflict: saving writes it again. Save As to a *different* existing file is
   unchanged; the picker asks there, and a programmatic caller named that path.
 
@@ -35,7 +41,8 @@ its recorded ancestors"; the rest of that record stands.
   behind by a failed or interrupted write can't send this work to the earlier project's file, or
   release that project's copies. (The project's id wouldn't do: a Save As copy shares it.) The work is recovered untitled
   then, and the question says the file isn't known. A failed write is tried again after 1 second,
-  then less often, up to once a minute.
+  then less often, up to once a minute. It also empties the record from before: two project files
+  with the same bytes have the same checkpoint, so that record would still vouch for the other one.
 - `.origin` is written before `.location` and is the authority on the file. `.location` alone is
   believed only where there is no `.origin`, as in a folder from an earlier version.
 - Saving recovered work removes every recorded ancestor that still matches. Discarding removes only
@@ -46,9 +53,13 @@ its recorded ancestors"; the rest of that record stands.
   session's own; an earlier one is recovered untitled.
 - The question gives the date of both versions and never calls an older copy last time's work. For
   work that was never saved, the second answer is "Discard these changes", since there is no last
-  save. The same goes for work whose file is gone. Once a last save has failed to open, the question
-  offers discarding as a third answer, so a file that never opens can't hold every launch. A kept
-  copy has the modification time of the journal it was made from.
+  save. The same goes for work whose file isn't there now. That may only mean a disconnected drive,
+  so the question says so instead of claiming there is no saved version, and it looks at the file
+  again every 2 seconds, on a thread of its own, and follows what it finds. "Discard these changes"
+  stands apart at the far end, so it never takes the place of an answer that has just gone away
+  under the pointer. Once a last save has failed to open, the question offers discarding as a third
+  answer, so a file that never opens can't hold every launch. A kept copy has the modification time
+  of the journal it was made from.
 
 **The question holds the session.** `Session::hold_for_recovery` refuses everything but reads, as
 `Busy`, on the one path every surface dispatches through. The window lifts it to carry out the answer

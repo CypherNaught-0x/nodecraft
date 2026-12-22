@@ -252,10 +252,12 @@ pub(crate) mod native {
     struct Checked {
         baseline: Option<FileBaseline>,
         seen: FileBaseline,
+        /// This is another file than the one the baseline was taken from, so it is always read.
+        moved: bool,
     }
     impl Checked {
         /// Confirms that the file still holds what it did, reading it only when its metadata has
-        /// moved, and again if that moves while it is read.
+        /// moved (or has no usable modification time), and again if that moves while it is read.
         fn confirm(&mut self, path: &Path, cancel: &TransferCancel) -> Result<(), Error> {
             const ATTEMPTS: usize = 3;
             for _ in 0..ATTEMPTS {
@@ -264,9 +266,16 @@ pub(crate) mod native {
                 }
                 // Taken first, so a change during the check differs from it.
                 self.seen = FileBaseline::of_metadata(path);
-                let held = self.baseline.as_ref().map_or(Ok(FileChange::Changed), |baseline| baseline.check(path, cancel))?;
+                let held = match &self.baseline {
+                    Some(baseline) if self.moved => baseline.check_content(path, cancel)?,
+                    Some(baseline) => baseline.check(path, cancel)?,
+                    None => FileChange::Changed,
+                };
                 if held == FileChange::Changed {
                     return Err(changed_on_disk());
+                }
+                if self.seen.still(path) {
+                    return Ok(());
                 }
             }
             Err(changed_on_disk())
@@ -400,12 +409,13 @@ pub(crate) mod native {
                 return Ok(None);
             }
             // As if last seen absent: whatever is there now is compared with the baseline.
-            let mut checked = Checked { baseline, seen: FileBaseline::default() };
+            let mut checked = Checked { baseline, seen: FileBaseline::default(), moved };
             checked.confirm(&candidate.path, cancel)?;
             Ok(Some(checked))
         }
-        /// The last look before the rename, after the archive is written: a large save takes long
-        /// enough for a sync client to deliver a newer file. What is left is the rename itself.
+        /// The last look, right before each attempt at the rename: writing and syncing a large
+        /// archive, or waiting for a locked file, takes long enough for a sync client to deliver a
+        /// newer one. What is left is the moment between this look and the rename.
         fn still_unchanged(checked: Option<&mut Checked>, path: &Path, cancel: &TransferCancel) -> Result<(), Error> {
             checked.map_or(Ok(()), |checked| checked.confirm(path, cancel))
         }
@@ -497,10 +507,15 @@ pub(crate) mod native {
             let candidate = self.destinations.save_candidate(location, &self.recovery, &self.lock)?;
             let mut checked = self.unchanged(&candidate, cancel)?;
             workspace
-                .publish_file(&operation, &candidate.path, plan.byte_len(), false, &ready, |writer| {
-                    plan.write_to(writer, cancel, metrics)?;
-                    Self::still_unchanged(checked.as_mut(), &candidate.path, cancel)
-                })
+                .publish_file(
+                    &operation,
+                    &candidate.path,
+                    plan.byte_len(),
+                    false,
+                    &ready,
+                    &mut |path| Self::still_unchanged(checked.as_mut(), path, cancel),
+                    |writer| plan.write_to(writer, cancel, metrics),
+                )
                 .map_err(|failure| failure.error)?;
             let mut candidate = self.destinations.published(candidate);
             candidate.baseline = Self::wrote(&ready, plan.digest().hash);
@@ -577,10 +592,15 @@ pub(crate) mod native {
             let cancel = TransferCancel::default();
             let mut checked = self.unchanged(&candidate, &cancel)?;
             workspace
-                .publish_file(&operation, &candidate.path, archive.len() as u64, false, &ready, |file| {
-                    file.write_all(archive).map_err(|_| io_error("cannot save project; check permissions and free space"))?;
-                    Self::still_unchanged(checked.as_mut(), &candidate.path, &cancel)
-                })
+                .publish_file(
+                    &operation,
+                    &candidate.path,
+                    archive.len() as u64,
+                    false,
+                    &ready,
+                    &mut |path| Self::still_unchanged(checked.as_mut(), path, &cancel),
+                    |file| file.write_all(archive).map_err(|_| io_error("cannot save project; check permissions and free space")),
+                )
                 .map_err(|failure| failure.error)?;
             let mut candidate = self.destinations.published(candidate);
             candidate.baseline = Self::wrote(&ready, crate::hash(archive));
@@ -739,7 +759,7 @@ pub(crate) mod native {
             let touch = |seconds| File::options().write(true).open(&path).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
             std::fs::write(&path, b"one").unwrap();
             let baseline = FileBaseline::new(&std::fs::metadata(&path).unwrap(), crate::hash(b"one"));
-            let mut checked = Checked { baseline: Some(baseline), seen: FileBaseline::default() };
+            let mut checked = Checked { baseline: Some(baseline), seen: FileBaseline::default(), moved: false };
             checked.confirm(&path, &cancel).unwrap();
             touch(1);
             checked.confirm(&path, &cancel).unwrap();
@@ -755,6 +775,48 @@ pub(crate) mod native {
             checked.confirm(&path, &cancel).unwrap();
             std::fs::write(&path, b"new").unwrap();
             assert!(crate::is_changed_on_disk(&checked.confirm(&path, &cancel).unwrap_err()));
+        }
+        /// Without a usable modification time the content decides, every time.
+        #[test]
+        fn a_file_from_before_1970_can_be_saved_until_its_content_changes() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("a.ncraft");
+            let location = StorageLocation::Path(path.clone());
+            let long_ago = std::time::UNIX_EPOCH - Duration::from_secs(86_400);
+            let write = |bytes: &[u8]| {
+                std::fs::write(&path, bytes).unwrap();
+                File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
+            };
+            write(b"one");
+            let mut storage = NativeStorage::new(dir.path().join("recovery")).unwrap();
+            storage.load(&location).unwrap();
+            storage.save(&location, b"mine").unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+            write(b"one");
+            storage.load(&location).unwrap();
+            write(b"two");
+            assert!(crate::is_changed_on_disk(&storage.save(&location, b"mine").unwrap_err()));
+            assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        }
+        /// A link in the location now leads to another file whose size and time are those recorded,
+        /// which is all Windows has to go by.
+        #[cfg(unix)]
+        #[test]
+        fn a_moved_link_to_a_file_with_the_same_metadata_is_read_before_it_is_replaced() {
+            use std::os::unix::fs::symlink;
+            let dir = tempfile::tempdir().unwrap();
+            let (v1, v2) = (dir.path().join("v1.ncraft"), dir.path().join("v2.ncraft"));
+            std::fs::write(&v1, b"one").unwrap();
+            std::fs::write(&v2, b"two").unwrap();
+            let link = dir.path().join("a.ncraft");
+            symlink(&v1, &link).unwrap();
+            let location = StorageLocation::Path(link.clone());
+            let mut storage = NativeStorage::new(dir.path().join("recovery")).unwrap();
+            storage.expect_baseline(&location, Some(FileBaseline::new(&std::fs::metadata(&v2).unwrap(), crate::hash(b"one"))));
+            std::fs::remove_file(&link).unwrap();
+            symlink(&v2, &link).unwrap();
+            assert!(crate::is_changed_on_disk(&storage.save(&location, b"mine").unwrap_err()));
+            assert_eq!(std::fs::read(&v2).unwrap(), b"two");
         }
         #[test]
         fn many_appends_share_one_explicit_durability_boundary() {

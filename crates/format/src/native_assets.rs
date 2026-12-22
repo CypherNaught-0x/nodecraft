@@ -152,7 +152,8 @@ impl NativeAssetWorkspace {
         Ok(())
     }
     /// Serialize output under this workspace's one staging allowance. The readable
-    /// owner and all cleanup bookkeeping exist before craft-atomic can rename.
+    /// owner and all cleanup bookkeeping exist before craft-atomic can rename. `confirm` has the
+    /// last word before each attempt to replace the file at `path`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn publish_file(
         &self,
@@ -161,6 +162,7 @@ impl NativeAssetWorkspace {
         length: u64,
         private: bool,
         ready: &Arc<crate::native_atomic::AtomicFile>,
+        confirm: &mut crate::native_atomic::Confirm<'_>,
         write: impl FnOnce(&mut dyn std::io::Write) -> Result<(), Error>,
     ) -> Result<(), crate::native_atomic::AtomicFailure> {
         operation.check(&self.0.quota).and_then(|()| self.cleanup()).map_err(|error| crate::native_atomic::AtomicFailure { error, cleanup_complete: true })?;
@@ -174,12 +176,12 @@ impl NativeAssetWorkspace {
                 .map_err(|_| crate::native_atomic::AtomicFailure { error: error("test atomic fault lock is unavailable"), cleanup_complete: true })?
                 .take();
             if let Some(limit) = fault {
-                return crate::native_atomic::publish(&self.0.quota, &self.0.cleanup, operation, path, length, private, ready, |writer| {
+                return crate::native_atomic::publish(&self.0.quota, &self.0.cleanup, operation, path, length, private, ready, confirm, |writer| {
                     write(&mut AtomicWriteFault { writer, limit, written: &self.0.atomic_written })
                 });
             }
         }
-        crate::native_atomic::publish(&self.0.quota, &self.0.cleanup, operation, path, length, private, ready, write)
+        crate::native_atomic::publish(&self.0.quota, &self.0.cleanup, operation, path, length, private, ready, confirm, write)
     }
     /// Freeze a source into owned bytes before granting an immutable lease. Hashes describe
     /// the exact staged content; optional expected digest/CRC are checked before publication.

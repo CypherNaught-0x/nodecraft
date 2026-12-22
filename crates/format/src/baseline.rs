@@ -71,7 +71,8 @@ mod native {
             Self { bytes: metadata.len(), modified, inode }
         }
         /// Whether a file with this stamp needn't be read again. A file whose modification time is
-        /// unknown always is.
+        /// unknown (or before 1970) always is: [`FileBaseline::still`] then serves only to tell
+        /// that it didn't change while it was read.
         fn proves(&self, now: &Self) -> bool {
             self.modified.is_some() && self == now
         }
@@ -92,14 +93,17 @@ mod native {
         /// doesn't already settle it. A file that is there but can't be read counts as changed.
         pub fn check(&self, path: &Path, cancel: &TransferCancel) -> Result<FileChange, Error> {
             cancel.check()?;
+            if self.check_metadata(path) == FileChange::Unchanged { Ok(FileChange::Unchanged) } else { self.check_content(path, cancel) }
+        }
+        /// As [`Self::check`], but always reading the file: for one that isn't the file this was
+        /// taken from, whose equal size and time say nothing about its content.
+        pub(crate) fn check_content(&self, path: &Path, cancel: &TransferCancel) -> Result<FileChange, Error> {
+            cancel.check()?;
             let metadata = match std::fs::metadata(path) {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == IoKind::NotFound => return Ok(FileChange::Missing),
                 Err(_) => return Ok(FileChange::Changed),
             };
-            if self.stamp.proves(&Stamp::of(&metadata)) {
-                return Ok(FileChange::Unchanged);
-            }
             let Some(digest) = self.digest else { return Ok(FileChange::Changed) };
             if !metadata.is_file() || metadata.len() != self.stamp.bytes {
                 return Ok(FileChange::Changed);
@@ -135,11 +139,18 @@ mod native {
                 _ => FileChange::Changed,
             }
         }
+        /// Whether the file at `path` has exactly the metadata recorded here (or still isn't there),
+        /// an unknown modification time included. Tells whether a file just compared by content has
+        /// moved since; on its own it doesn't prove one unchanged, as [`Self::check`] does.
+        pub fn still(&self, path: &Path) -> bool {
+            Self::of_metadata(path).stamp == self.stamp
+        }
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::time::Duration;
 
         fn baseline(path: &Path) -> FileBaseline {
             FileBaseline::new(&std::fs::metadata(path).unwrap(), crate::hash(&std::fs::read(path).unwrap()))
@@ -180,6 +191,37 @@ mod native {
             let cancel = TransferCancel::default();
             cancel.cancel();
             assert!(TransferCancel::is_cancellation(&seen.check(&path, &cancel).unwrap_err()));
+        }
+
+        /// Another file of the same size and time, where no inode tells them apart (Windows).
+        #[test]
+        fn equal_metadata_of_another_file_is_no_proof_of_its_content() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("a.ncraft");
+            let cancel = TransferCancel::default();
+            std::fs::write(&path, b"two").unwrap();
+            let seen = FileBaseline::new(&std::fs::metadata(&path).unwrap(), crate::hash(b"one"));
+            assert_eq!(seen.check(&path, &cancel).unwrap(), FileChange::Unchanged, "taken for the same file");
+            assert_eq!(seen.check_content(&path, &cancel).unwrap(), FileChange::Changed);
+            assert_eq!(baseline(&path).check_content(&path, &cancel).unwrap(), FileChange::Unchanged);
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(seen.check_content(&path, &cancel).unwrap(), FileChange::Missing);
+        }
+
+        #[test]
+        fn a_file_from_before_1970_is_read_and_compared() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("a.ncraft");
+            let cancel = TransferCancel::default();
+            std::fs::write(&path, b"one").unwrap();
+            File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH - Duration::from_secs(86_400)).unwrap();
+            let seen = baseline(&path);
+            assert_eq!(seen.stamp.modified, None, "the fixture has no usable time");
+            assert_eq!(seen.check_metadata(&path), FileChange::Changed, "metadata alone can't tell");
+            assert_eq!(seen.check(&path, &cancel).unwrap(), FileChange::Unchanged);
+            assert!(seen.still(&path));
+            std::fs::write(&path, b"two").unwrap();
+            assert!(!seen.still(&path));
         }
 
         #[test]

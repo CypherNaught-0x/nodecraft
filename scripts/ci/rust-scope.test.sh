@@ -45,6 +45,7 @@ repo() {
     put "$d" CLAUDE.md '@AGENTS.md'
     put "$d" ATTRIBUTION.md '# Attribution'
     put "$d" docs/development.md '# Development'
+    put "$d" docs/model-comparison.md '| Model |'
     put "$d" docs/decisions/2026-10-18-example.md '# Decision'
     put "$d" LICENSE-MIT 'MIT'
     put "$d" LICENSE-APACHE 'Apache'
@@ -247,6 +248,7 @@ check "a composite action" true "$r" .github/actions/rust-leg/action.yml
 check "CODEOWNERS names who approves the CI files" true "$r" .github/CODEOWNERS
 check "dependabot config" true "$r" .github/dependabot.yml
 check "a packaging script" true "$r" packaging/icons.sh
+check "the model table is compiled into a test" true "$r" docs/model-comparison.md
 check "prose plus one .rs builds" true "$r" README.md crates/engine/src/lib.rs
 # Markdown outside a listed prose root is not prose, so a new docs folder cannot whitelist itself.
 put "$r" notes/architecture.md '# Notes'
@@ -417,6 +419,37 @@ else
     report "is_prose is still a function to test" ok missing
 fi
 
+# Prose the build reads anyway. A Rust file that `include_str!`s a page makes that page a test input,
+# so skipping the legs for it would let a broken page reach main with green checks. Found by looking
+# rather than from a list: every `include_*!` naming a path the gate would skip fails here.
+eval "$(sed -n '/^is_whitelisted()/,/^}/p' "$gate")"
+if declare -F is_whitelisted >/dev/null && declare -F is_prose >/dev/null; then
+    root=$here/../..
+    included=0
+    unread=
+    # `git grep` prints `file:match`; the path in the macro is relative to that file's directory, and
+    # every step up is a leading `../`, so what is left after them is the path from some ancestor.
+    while IFS= read -r hit; do
+        file=${hit%%:*}
+        rel=${hit#*\"}
+        rel=${rel%%\"*}
+        dir=$(dirname "$file")
+        while [ "${rel#../}" != "$rel" ]; do
+            rel=${rel#../}
+            dir=$(dirname "$dir")
+        done
+        [ "$dir" = . ] && target=$rel || target=$dir/$rel
+        [ -f "$root/$target" ] || continue
+        included=$((included + 1))
+        is_whitelisted "$target" && unread="$unread $target(read by $file)"
+    done < <(git -C "$root" grep -oE 'include_(str|bytes)!\([[:space:]]*"[^"]+"' -- '*.rs')
+    report "no file a build includes may skip it" ok "${unread:-ok}" "$included included files checked"
+    report "  and the search still finds the model table" 1 \
+        "$(git -C "$root" grep -lE 'include_str!\("(\.\./)+docs/model-comparison\.md"' -- '*.rs' | wc -l | tr -d ' ')"
+else
+    report "is_whitelisted is still a function to test" ok missing
+fi
+
 # --- The wiring this safety depends on, asserted rather than commented. ---
 # Every rule above is only worth anything if .github/workflows/ci.yml keeps four properties, and a
 # later edit could break each one without touching this file. They are grep-level on purpose: a full
@@ -537,6 +570,10 @@ if [ -f "$w" ]; then
     # And there are three legs to check, not one: assert the count, or the per-job loop above could
     # be quietly verifying a single job while two legs went unwatched.
     report "  three legs use the shared action" 3 "$(grep -c 'uses: \./\.github/actions/rust-leg' "$w")"
+    # 7. Every commit on main gets a run of its own. One group for the branch would drop the waiting
+    #    run whenever a newer push arrives, so a red main could not be blamed on one commit.
+    report "each commit on main has its own concurrency group" 1 \
+        "$(grep -cF "group: ci-\${{ github.event_name == 'pull_request' && github.ref || github.sha }}" "$w")"
 else
     report "the workflow to check wiring against is present" ok missing "$w"
 fi

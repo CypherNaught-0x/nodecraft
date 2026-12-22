@@ -319,7 +319,7 @@ impl SharedJournal {
             .compare_exchange(PENDING, IN_FLIGHT, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| io_error("checkpoint publication plan is already used, failed or in flight"))?;
         let mut claim = PublicationClaim { publication, rollback: FAILED };
-        match workspace.publish_file(&stage, &self.recovery, publication.bytes, true, &publication.generation.file, write) {
+        match workspace.publish_file(&stage, &self.recovery, publication.bytes, true, &publication.generation.file, &mut |_| Ok(()), write) {
             Ok(()) => {
                 // Every field and handle already exists. Poison cannot turn an actual
                 // rename into an error; later fallible operations still refuse poison.

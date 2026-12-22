@@ -55,16 +55,23 @@ struct State {
     reservation: Option<DiskReservation>,
     permit: Option<CleanupPermit>,
     cleanup_complete: bool,
+    /// Why `confirm` refused the rename.
+    refused: Option<Error>,
 }
+/// The last word before a file is replaced: called with the file about to be renamed over, after
+/// the staged bytes are synced and again before every retry of a rename that found it locked.
+pub(crate) type Confirm<'a> = dyn FnMut(&Path) -> Result<(), Error> + 'a;
 struct Observer<'a> {
     quota: &'a DiskQuota,
     table: &'a Arc<CleanupTable>,
     ready: &'a Arc<AtomicFile>,
     state: RefCell<State>,
     backend: &'a dyn AtomicFs,
+    confirm: RefCell<&'a mut Confirm<'a>>,
 }
 /// Preparation and future destination ownership must precede this call. The result means
 /// actual rename publication; directory sync failure retains craft-atomic's success semantics.
+/// An error from `confirm` leaves the destination alone and is the one returned.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn publish(
     quota: &DiskQuota,
@@ -74,9 +81,10 @@ pub(crate) fn publish(
     length: u64,
     private: bool,
     ready: &Arc<AtomicFile>,
+    confirm: &mut Confirm<'_>,
     write: impl FnOnce(&mut dyn io::Write) -> Result<(), Error>,
 ) -> Result<(), AtomicFailure> {
-    publish_with(quota, table, operation, path, length, private, ready, &ReadWriteFs, write)
+    publish_with(quota, table, operation, path, length, private, ready, (&ReadWriteFs, craft_atomic::RenameRetry::platform()), confirm, write)
 }
 #[allow(clippy::too_many_arguments)]
 fn publish_with(
@@ -87,7 +95,8 @@ fn publish_with(
     length: u64,
     private: bool,
     ready: &Arc<AtomicFile>,
-    backend: &dyn AtomicFs,
+    (backend, retry): (&dyn AtomicFs, craft_atomic::RenameRetry),
+    confirm: &mut Confirm<'_>,
     write: impl FnOnce(&mut dyn io::Write) -> Result<(), Error>,
 ) -> Result<(), AtomicFailure> {
     let clean_error = |error| AtomicFailure { error, cleanup_complete: true };
@@ -97,15 +106,15 @@ fn publish_with(
         return Err(clean_error(error("atomic file publication is single-use")));
     }
     let reservation = quota.reserve(DiskPool::Staging, length).map_err(clean_error)?;
-    let observer =
-        Observer { quota, table, ready, state: RefCell::new(State { reservation: Some(reservation), permit: None, cleanup_complete: true }), backend };
+    let state = State { reservation: Some(reservation), permit: None, cleanup_complete: true, refused: None };
+    let observer = Observer { quota, table, ready, state: RefCell::new(state), backend, confirm: RefCell::new(confirm) };
     let mut write_error = None;
     let options = craft_atomic::WriteOptions::default().with_new_file_permissions(if private {
         NewFilePermissions::Private
     } else {
         NewFilePermissions::PlatformDefault
     });
-    let result = options.atomic_write_with_custom(&observer, craft_atomic::RenameRetry::platform(), path, |file| {
+    let result = options.atomic_write_with_custom(&observer, retry, path, |file| {
         let mut bounded = LimitedWriter { file, left: length };
         let written = write(&mut bounded).and_then(|()| if bounded.left == 0 { Ok(()) } else { Err(error("atomic output did not fill its admitted extent")) });
         written.map_err(|error| {
@@ -126,7 +135,7 @@ fn publish_with(
     }
     let _ = result;
     Err(AtomicFailure {
-        error: write_error.unwrap_or_else(|| error("cannot publish file; check permissions and free space")),
+        error: write_error.or(state.refused).unwrap_or_else(|| error("cannot publish file; check permissions and free space")),
         cleanup_complete: state.cleanup_complete,
     })
 }
@@ -183,12 +192,19 @@ impl AtomicFs for Observer<'_> {
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         let mut state = self.state.try_borrow_mut().map_err(|_| io::Error::other("atomic ownership is already borrowed"))?;
+        let state = &mut *state;
         let permit = state.permit.as_mut().ok_or_else(|| io::Error::other("atomic output owns no temporary"))?;
         if permit.path().map_err(|_| io::Error::other("atomic path ownership is unavailable"))? != from {
             return Err(io::Error::other("atomic rename is outside owned temporary"));
         }
         if self.ready.file.lock().map_err(|_| io::Error::other("atomic readable handle is unavailable"))?.is_none() {
             return Err(io::Error::other("atomic readable handle was not prepared"));
+        }
+        let mut confirm = self.confirm.try_borrow_mut().map_err(|_| io::Error::other("atomic confirmation is already borrowed"))?;
+        if let Err(refused) = confirm(to) {
+            state.refused = Some(refused);
+            // Not a kind that means a passing lock, which would be tried again.
+            return Err(io::Error::other("atomic replacement was refused"));
         }
         self.backend.rename(from, to)?;
         permit.mark_renamed();
@@ -282,6 +298,7 @@ mod tests {
     use super::*;
     use std::io::{Read, Seek, SeekFrom};
     use std::sync::atomic::AtomicU64;
+    const ONCE: craft_atomic::RenameRetry = craft_atomic::RenameRetry { attempts: 0, first_delay_ms: 0 };
     struct Backend {
         fail_sync: bool,
         fail_rename: bool,
@@ -338,9 +355,11 @@ mod tests {
         let operation = quota.stage_operation().unwrap();
         let mut fs = backend();
         fs.fail_dir = true;
-        publish_with(&quota, &table, &operation, &path, 3, true, &ready, &fs, |file| file.write_all(b"new").map_err(|_| error("test write")))
-            .map_err(|failure| failure.error)
-            .unwrap();
+        publish_with(&quota, &table, &operation, &path, 3, true, &ready, (&fs, ONCE), &mut |_| Ok(()), |file| {
+            file.write_all(b"new").map_err(|_| error("test write"))
+        })
+        .map_err(|failure| failure.error)
+        .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert_eq!(quota.usage().unwrap(), baseline);
         std::fs::remove_file(&path).unwrap();
@@ -353,7 +372,10 @@ mod tests {
             })
             .unwrap();
         assert_eq!(bytes, b"new");
-        assert!(publish(&quota, &table, &operation, &path, 3, true, &ready, |file| file.write_all(b"bad").map_err(|_| error("test write"))).is_err());
+        assert!(
+            publish(&quota, &table, &operation, &path, 3, true, &ready, &mut |_| Ok(()), |file| file.write_all(b"bad").map_err(|_| error("test write")))
+                .is_err()
+        );
         assert!(!path.exists());
         drop(ready);
         assert_eq!(quota.backing_count().unwrap(), 0);
@@ -372,7 +394,7 @@ mod tests {
             let mut fs = backend();
             fs.fail_sync = mode == 0;
             fs.fail_rename = mode == 1;
-            let result = publish_with(&quota, &table, &operation, &path, 3, true, &ready, &fs, |file| {
+            let result = publish_with(&quota, &table, &operation, &path, 3, true, &ready, (&fs, ONCE), &mut |_| Ok(()), |file| {
                 let bytes = if mode == 2 {
                     b"too long".as_slice()
                 } else if mode == 3 {
@@ -389,9 +411,11 @@ mod tests {
             assert!(!ready.published.load(Ordering::Acquire));
             assert!(ready.file.lock().unwrap().is_none());
             // A fully cleaned failed attempt can reuse the pre-reserved readable backing.
-            publish_with(&quota, &table, &operation, &path, 3, true, &ready, &backend(), |file| file.write_all(b"new").map_err(|_| error("test write")))
-                .map_err(|failure| failure.error)
-                .unwrap();
+            publish_with(&quota, &table, &operation, &path, 3, true, &ready, (&backend(), ONCE), &mut |_| Ok(()), |file| {
+                file.write_all(b"new").map_err(|_| error("test write"))
+            })
+            .map_err(|failure| failure.error)
+            .unwrap();
             assert_eq!(std::fs::read(path).unwrap(), b"new");
         }
     }
@@ -409,9 +433,11 @@ mod tests {
         let operation = quota.stage_operation().unwrap();
         let mut fs = backend();
         fs.fail_rename = true;
-        let failure = publish_with(&quota, &table, &operation, &path, 3, true, &ready, &fs, |file| file.write_all(b"new").map_err(|_| error("test write")))
-            .err()
-            .unwrap();
+        let failure = publish_with(&quota, &table, &operation, &path, 3, true, &ready, (&fs, ONCE), &mut |_| Ok(()), |file| {
+            file.write_all(b"new").map_err(|_| error("test write"))
+        })
+        .err()
+        .unwrap();
         assert!(!failure.cleanup_complete);
         assert_eq!(quota.usage().unwrap().staging, 3);
         assert_eq!(quota.cleanup_retained_bytes().unwrap(), 3);
@@ -432,10 +458,77 @@ mod tests {
         let operation = quota.stage_operation().unwrap();
         let fs = backend();
         fs.collisions.store(7, Ordering::Relaxed);
-        publish_with(&quota, &table, &operation, &path, 3, true, &ready, &fs, |file| file.write_all(b"new").map_err(|_| error("test write")))
-            .map_err(|failure| failure.error)
-            .unwrap();
+        publish_with(&quota, &table, &operation, &path, 3, true, &ready, (&fs, ONCE), &mut |_| Ok(()), |file| {
+            file.write_all(b"new").map_err(|_| error("test write"))
+        })
+        .map_err(|failure| failure.error)
+        .unwrap();
         assert_eq!(quota.usage().unwrap(), baseline);
         assert_eq!(std::fs::read(path).unwrap(), b"new");
+    }
+    /// Another program's newer version arrives while the staged file is synced, or while the
+    /// destination is locked against the first rename.
+    struct Newer<'a> {
+        path: &'a Path,
+        during_sync: bool,
+        renames: AtomicU64,
+    }
+    impl AtomicFs for Newer<'_> {
+        fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+            ReadWriteFs.create_new(path, permissions)
+        }
+        fn sync(&self, file: &File) -> io::Result<()> {
+            ReadWriteFs.sync(file)?;
+            if self.during_sync { std::fs::write(self.path, b"newer") } else { Ok(()) }
+        }
+        fn rename(&self, a: &Path, b: &Path) -> io::Result<()> {
+            if self.renames.fetch_add(1, Ordering::Relaxed) == 0 && !self.during_sync {
+                std::fs::write(self.path, b"newer")?;
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            ReadWriteFs.rename(a, b)
+        }
+        fn hard_link(&self, a: &Path, b: &Path) -> io::Result<()> {
+            ReadWriteFs.hard_link(a, b)
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            ReadWriteFs.remove(path)
+        }
+        fn sync_dir(&self, path: &Path) -> io::Result<()> {
+            ReadWriteFs.sync_dir(path)
+        }
+        fn set_permissions(&self, file: &File, permissions: Permissions) -> io::Result<()> {
+            ReadWriteFs.set_permissions(file, permissions)
+        }
+    }
+    #[test]
+    fn a_newer_version_that_arrives_during_the_sync_or_a_locked_rename_is_never_replaced() {
+        for during_sync in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("destination");
+            std::fs::write(&path, b"old").unwrap();
+            let quota = DiskQuota::default();
+            let table = CleanupTable::new(&quota).unwrap();
+            let baseline = quota.usage().unwrap();
+            let ready = AtomicFile::prepare(&quota).unwrap();
+            let operation = quota.stage_operation().unwrap();
+            let fs = Newer { path: &path, during_sync, renames: AtomicU64::new(0) };
+            let retry = craft_atomic::RenameRetry { attempts: 7, first_delay_ms: 0 };
+            let mut looks = 0;
+            let mut confirm = |target: &Path| {
+                looks += 1;
+                if std::fs::read(target).unwrap() == b"old" { Ok(()) } else { Err(crate::baseline::changed_on_disk()) }
+            };
+            let failure = publish_with(&quota, &table, &operation, &path, 3, true, &ready, (&fs, retry), &mut confirm, |file| {
+                file.write_all(b"new").map_err(|_| error("test write"))
+            })
+            .expect_err("the newer version must stop the save");
+            assert!(crate::is_changed_on_disk(&failure.error), "{}", failure.error.message);
+            assert_eq!(std::fs::read(&path).unwrap(), b"newer");
+            assert_eq!(looks, if during_sync { 1 } else { 2 }, "looked at before every attempt, and a refusal isn't tried again");
+            assert!(failure.cleanup_complete);
+            assert_eq!(quota.usage().unwrap(), baseline);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nothing staged stays behind");
+        }
     }
 }
