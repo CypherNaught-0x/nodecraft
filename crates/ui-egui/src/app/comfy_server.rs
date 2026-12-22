@@ -117,7 +117,7 @@ impl NodeCraftApp {
                             // What was allowed for one address isn't for another.
                             row.insecure &= !address.changed();
                         });
-                        insecure_token(ui, t, row.url.trim(), &mut row.insecure);
+                        super::server_token::insecure_token(ui, t, row.url.trim(), &mut row.insecure);
                     }
                     ui.horizontal(|ui| {
                         let label = ui.label("Jobs at once");
@@ -421,16 +421,6 @@ fn server_from(name: &str, url: &str, jobs: &str) -> Result<ComfyServer, Error> 
         },
     };
     Ok(ComfyServer { max_jobs, ..ComfyServer::new(name, &url) })
-}
-
-/// Says so when the token for `url` would cross the network unencrypted, with the choice to send
-/// it anyway.
-pub(super) fn insecure_token(ui: &mut egui::Ui, t: &Tokens, url: &str, allow: &mut bool) {
-    if !comfy_workflow_cmds::token_in_clear(url) {
-        return;
-    }
-    ui.label(egui::RichText::new("This address isn't encrypted, and isn't a private IP address. A token would be readable on the network.").color(t.stale));
-    ui.checkbox(allow, "Send the token anyway").on_hover_text("Without this, NodeCraft doesn't use this server while it has a token in API keys");
 }
 
 /// What the last check of a server found; `nodes` is the default's node list.

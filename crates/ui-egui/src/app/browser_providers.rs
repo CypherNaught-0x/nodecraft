@@ -70,7 +70,7 @@ impl BrowserProviders {
             let label = ui.label("ComfyUI server");
             let address = ui.add(egui::TextEdit::singleline(&mut self.comfyui).id(egui::Id::new("browser_comfyui_url")).char_limit(2048).hint_text("http://127.0.0.1:8188")).labelled_by(label.id);
             self.comfyui_insecure &= !address.changed();
-            super::comfy_server::insecure_token(ui, t, self.comfyui.trim(), &mut self.comfyui_insecure);
+            super::server_token::insecure_token(ui, t, self.comfyui.trim(), &mut self.comfyui_insecure);
             let label = ui.label("LiteLLM server");
             ui.add(egui::TextEdit::singleline(&mut self.litellm).id(egui::Id::new("browser_litellm_url")).char_limit(2048).hint_text("http://127.0.0.1:4000")).labelled_by(label.id);
             ui.label("Use the LiteLLM proxy's root address, without /v1. Its optional virtual key uses the litellm account in API keys.");
