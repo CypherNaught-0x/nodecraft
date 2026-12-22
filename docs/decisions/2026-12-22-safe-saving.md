@@ -16,7 +16,10 @@ then failed to write left nothing to recover.
   again, the same way, immediately before the rename that replaces the file: after the new archive
   is synced to the disk, which takes seconds for a large one, and before every retry of a rename
   that found the file locked (Windows). A program that writes in the moment between that look and
-  the rename can still be overwritten; no portable call closes it.
+  the rename can still be overwritten; no portable call closes it. So can one that writes just as
+  many bytes in the same tick of the system's clock (up to some 16 ms) as this window's own write or
+  read: reading the whole file at every look would close that, and leave far more time before the
+  rename.
 - The refusal is a `Conflict` error that writes nothing, recognised by `is_changed_on_disk`. A caller
   gets past it only with `overwrite: true` on `file.save` or `file.save_as`, for that one save. The
   window asks: save a copy (Enter), save anyway, reload, or cancel.
