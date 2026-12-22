@@ -775,7 +775,7 @@ fn a_held_result_is_not_paid_for_again_to_continue() {
         let mut h = chain_running(making(mock.clone()));
         frames_until(&mut h, failed);
         open_queue(&mut h);
-        h.get_by_label("1 paid result isn't on its card");
+        h.get_by_label("1 result isn't on its card");
         assert!(h.query_by_label(super::generate::CONTINUE).is_none(), "it waits for a decision");
         shoot(&mut h, "queue-held-cut-short.png");
         decide(&mut h, command);
@@ -942,7 +942,7 @@ fn a_result_cut_short_waits_in_the_queue_and_says_why() {
     frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.held().len() == 1));
     assert!(node(h.state()).history.is_empty(), "half a result doesn't pass for a whole one");
     open_queue(&mut h);
-    h.get_by_label("1 paid result isn't on its card");
+    h.get_by_label("1 result isn't on its card");
     h.run();
     h.get_by_label(reason);
     for button in ["Put on canvas", "Discard"] {

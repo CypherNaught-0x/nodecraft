@@ -293,7 +293,7 @@ impl JobView {
             JobState::Queued => "Queued".into(),
             JobState::Running { .. } if self.cancel_refused => "Cancel refused; still running (may be billed)".into(),
             JobState::Running { .. } if self.cancel_requested => "Cancelling…".into(),
-            JobState::Running { reconnecting: true, .. } => "Connection lost, retrying".into(),
+            JobState::Running { reconnecting: true, .. } => "Couldn't check on it, retrying".into(),
             // A local job says what it is doing or waiting for in its own words, how far it is
             // included.
             JobState::Running { message: Some(message), .. } if self.provider.is_none() => message.clone(),

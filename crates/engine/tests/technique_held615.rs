@@ -390,3 +390,29 @@ fn a_branch_that_finishes_after_another_failed_is_held() {
     pump_until(&mut f, "discarding never settled", |f| f.host.held_results().is_empty());
     assert_eq!(f.canned.requests(), 2);
 }
+
+/// A technique's paid inner step that finished survives quitting while a later one runs.
+#[test]
+fn quitting_with_a_technique_half_done_keeps_its_finished_step() {
+    use nodecraft_engine::held_store::{HeldStore, MemoryHeld};
+    let store = MemoryHeld::default();
+    let mut f = fixture();
+    f.host.open_held(Box::new(store.clone())).unwrap();
+    f.host.open_journal(Box::<nodecraft_engine::run_journal::MemoryJournal>::default()).unwrap();
+    *f.canned.stuck.lock().unwrap() = Some("draft".into());
+    start(&mut f);
+    pump_until(&mut f, "the writer's result was never saved", |f| f.canned.requests() == 2 && !store.list().unwrap().records.is_empty());
+    f.host.shut_down();
+    drop(f);
+
+    let mut f = fixture();
+    f.host.open_held(Box::new(store.clone())).unwrap();
+    let held = f.host.held_results();
+    let [view] = held.as_slice() else { panic!("the writer's result: {held:?}") };
+    assert!(view.node == PLACED && view.saved, "{view:?}");
+    f.session.dispatch("run.held_place", &json!({"id": view.id})).unwrap();
+    pump_until(&mut f, "placing never settled", |f| f.host.held_results().is_empty());
+    assert_eq!(placed(&f), vec!["draft: Describe the moon".to_owned()]);
+    assert_eq!(f.canned.requests(), 0);
+    assert!(store.list().unwrap().records.is_empty());
+}

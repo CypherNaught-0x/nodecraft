@@ -2,7 +2,7 @@
 
 `nodecraft-cli` runs the same engine commands, planner, provider adapters and result recording
 as the canvas. Project inputs remain unchanged. `--json` returns machine-readable reports;
-errors go to stderr and a failed run/batch exits nonzero. See `nodecraft-cli --help` for all commands.
+errors go to stderr. See [Reports and exit codes](#reports-and-exit-codes), and `nodecraft-cli --help` for all commands.
 
 ## Run and quote
 
@@ -59,6 +59,41 @@ one quote). It submits no generation. Check the report's `allowed`, `complete` a
 Stopping the process cannot retract a provider request already accepted; it may still be billed.
 There is no automatic replay of an interrupted CLI run or retry of an uncertain submission.
 
+## Reports and exit codes
+
+A command exits with `0` when everything it was asked for was done, and `1` otherwise. For `run`
+and `batch`, `status` in the `--json` report says how it went, for the run or for each row:
+
+| `status` | Meaning | Exit code |
+|---|---|---|
+| `done` | Every card has its result, and every file was written. | 0 |
+| `partial` | Something was made, but not everything, or not everything is where it belongs: a card failed, a batch has missing items, a charge couldn't be recorded, a file couldn't be written, or a paid result is in `held`. | 1 |
+| `timed_out` | A batch row passed `--run-timeout`. What had finished is reported and written all the same. | 1 |
+| `failed` | Nothing was made. | 1 |
+| `skipped` | A batch row that didn't start, because an earlier one wasn't `done`. | 1 |
+
+A command refused before it starts (a bad option, a missing key, no `--yes`) prints its error on
+stderr, exits with `1` and writes no report.
+
+A `run` report, and each batch row that started, also has:
+
+- `quote`: what was agreed to.
+- `steps`: `node`, `status` and, when something went wrong, `reason`. A status is `recorded`,
+  `reused`, `failed`, `cancelled`, `unaccounted` (it has its result, but its charge couldn't be
+  recorded) or `unfinished` (it didn't stop in time, so the provider may still finish it and
+  charge for it). A batch that finished in part is both `recorded` and `failed` or `cancelled`.
+- `results`: each file written (`node`, `port`, `item`, `path`, `bytes`), each one that wasn't
+  (`"status": "failed"` and its `reason`), and texts.
+- `held`: paid results that couldn't go on their cards, for example because the model returned
+  something the card can't take, or because a later step of their technique failed. Each has its
+  `node`, `provider`, `model`, `reason` and `outputs`. An output has the `path` of its file,
+  `<card>-held-<n>.<ext>` in the output folder; texts and links are also in the report. Without
+  `--out` there is nowhere to put a file: it is marked `"status": "not_kept"`. **Pass `--out`
+  whenever a run costs money.**
+
+Check your account at the provider before running an `unfinished` card, or one that may have been
+charged, again: a new command is a new job.
+
 ## CSV batches
 
 ```csv
@@ -87,18 +122,19 @@ after binding validation.
 Every row's bindings are validated and media bytes frozen before any provider setup. Then all
 rows are quoted and aggregate limits/consent checked before generation. Ordinary batch targets
 include cached cards too, so a row matching the saved inputs still returns reused outputs. Each row uses a fresh
-document on a shared runner and usage budget, so results and parameters cannot leak between
-rows. Quotes are refreshed before each row runs. `--max-cost CUR=amount` limits each row per
+document and a runner of its own on one shared usage budget, so results and parameters cannot
+leak between rows, not even from a job that outlives its row's timeout. Quotes are refreshed before each row runs. `--max-cost CUR=amount` limits each row per
 currency (repeat for more currencies); `--max-total CUR=amount` caps the whole batch. Limits
 refuse unknown prices, excess totals or unlisted currencies rather than treating them as zero.
 `--yes` remains required for paid work even when a limit is supplied.
 
 Actual batches require `--out`; `--quote` needs no output folder and creates no row folders.
 A unique `batch-<id>` directory contains `row-000001`, `row-000002`, etc.; all row directories
-are created before the first generation. A failed row stops subsequent rows unless
+are created before the first generation. A row that isn't `done` stops subsequent rows unless
 `--keep-going` is passed. Timeouts (default 3,600 seconds, range 1–604,800) request cancellation
-and allow up to 30 seconds to settle. Reports preserve each row's result/failure/skipped status;
-possibly billed or unaccounted results are not reported as successful.
+and allow up to 30 seconds to settle; what the row had finished by then is written to its folder
+and reported with `timed_out`. Reports preserve each row's status, steps and files; possibly
+billed or unaccounted results are not reported as successful.
 
 A paid result its provider cut short, such as speech that stops before the text ends, is recorded and
 exported like any other; its step is listed twice, as `recorded` and as `cut_short` with the reason,

@@ -98,12 +98,18 @@ impl Runtime for Reactor {
 }
 
 /// A ComfyUI that finishes every prompt at once, saving `images` files; keeps what was queued.
+#[derive(Default)]
 struct Fake {
     images: usize,
     /// A file whose download is refused as too large.
     oversized: Option<&'static str>,
     /// The second prompt runs, but its history can't be read.
     unreadable: AtomicBool,
+    /// The node that adds noise is a partner's, paid with credits.
+    paid: bool,
+    /// The connection drops while a prompt is sent, before it arrives; what was sent.
+    drops: AtomicBool,
+    dropped: Mutex<Vec<serde_json::Value>>,
     prompts: Mutex<Vec<serde_json::Value>>,
 }
 impl Http for Fake {
@@ -114,12 +120,17 @@ impl Http for Fake {
             return Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::TooLarge, "over the limit")) });
         }
         let body = match path.split('?').next().unwrap_or_default() {
+            "/object_info" if self.paid => OBJECT_INFO.replace(r#""ImageAddNoise": {"#, r#""ImageAddNoise": {"api_node": true, "#).into_bytes(),
             "/object_info" => OBJECT_INFO.as_bytes().to_vec(),
             "/queue" => br#"{"queue_running":[],"queue_pending":[]}"#.to_vec(),
             "/upload/image" => br#"{"name":"stored.png","subfolder":"in","type":"input"}"#.to_vec(),
             "/view" => nodecraft_media::encode_png(4, 4, &[90; 64], &Default::default()).unwrap(),
             "/prompt" => {
                 let sent: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+                if self.drops.load(Ordering::SeqCst) {
+                    self.dropped.lock().unwrap().push(sent);
+                    return Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::Network, "the connection dropped")) });
+                }
                 let id = sent["prompt_id"].clone();
                 self.prompts.lock().unwrap().push(sent);
                 json!({"prompt_id": id, "number": 1, "node_errors": {}}).to_string().into_bytes()
@@ -268,12 +279,19 @@ impl Studio {
 
     /// Quotes and starts a run of `node`.
     fn start(&mut self, node: NodeId) {
+        let quote = self.start_quoted(node);
+        assert!(quote["allowed"] == true && quote["complete"] == true, "a card on your own server is free: {quote}");
+    }
+
+    /// The same for a card that may cost something nobody can say in advance; its quote.
+    fn start_quoted(&mut self, node: NodeId) -> serde_json::Value {
         let request = json!({"canvas": C, "mode": "selected", "nodes": [node]});
         let quote = self.session.dispatch("run.quote", &request).unwrap();
-        assert!(quote["allowed"] == true && quote["complete"] == true, "a card on your own server is free: {quote}");
         let mut start = request;
-        start["accept"] = json!({"token": quote["token"], "partial": false, "unpriced_jobs": 0, "amounts": {}});
+        start["accept"] =
+            json!({"token": quote["token"], "partial": quote["complete"] == false, "unpriced_jobs": usize::from(quote["complete"] == false), "amounts": {}});
         self.session.dispatch("run.start", &start).unwrap();
+        quote
     }
 
     /// Waits for every run that was started; none may fail.
@@ -314,7 +332,7 @@ fn fake(images: usize, workflow: &str) -> (Studio, Arc<Fake>) {
 }
 
 fn faking(images: usize, oversized: Option<&'static str>, workflow: &str) -> (Studio, Arc<Fake>) {
-    let server = Arc::new(Fake { images, oversized, unreadable: AtomicBool::new(false), prompts: Mutex::default() });
+    let server = Arc::new(Fake { images, oversized, ..Fake::default() });
     (studio("http://127.0.0.1:8188", server.clone(), workflow), server)
 }
 
@@ -524,6 +542,47 @@ fn a_batch_item_recovered_from_the_server_keeps_its_seed() {
             studio.finish();
             assert_eq!(sent(2), [13, 14].into(), "the recovered item used up no number");
         }
+    }
+}
+
+/// A paid card alone keeps no partial result: running it again asks for the job it left at the
+/// server, and the seed sent and recorded is that job's, not the one the new run chose.
+#[test]
+fn a_paid_result_recovered_from_the_server_keeps_its_seed() {
+    for mode in ["randomize", "increment"] {
+        let server = Arc::new(Fake { images: 1, paid: true, ..Fake::default() });
+        let mut studio = studio("http://127.0.0.1:8188", server.clone(), NOISE);
+        studio.set_mode(mode);
+        let quote = studio.start_quoted(CARD);
+        assert_eq!(quote["complete"], false, "it spends credits: {quote}");
+        studio.finish();
+        server.unreadable.store(true, Ordering::SeqCst);
+        studio.start_quoted(CARD);
+        let notices = studio.settle();
+        assert!(notices.iter().any(|n| matches!(n, RunNotice::Failed { .. })), "{mode}: {notices:?}");
+        server.unreadable.store(false, Ordering::SeqCst);
+        studio.start_quoted(CARD);
+        studio.finish();
+
+        let sent: Vec<_> = server.prompts.lock().unwrap().iter().map(|sent| sent["prompt"]["2"]["inputs"]["seed"].as_u64().unwrap()).collect();
+        assert_eq!(sent.len(), 2, "{mode}: not bought again");
+        assert_eq!(studio.card().history.len(), 2, "{mode}");
+        assert_eq!(studio.used_seed().0, sent[1], "{mode}: the seed that made it");
+        studio.start_quoted(CARD);
+        studio.finish();
+        let next = server.prompts.lock().unwrap()[2]["prompt"]["2"]["inputs"]["seed"].as_u64().unwrap();
+        assert!(!sent.contains(&next), "{mode}: {next} after {sent:?}");
+
+        // One that never arrived goes out again as it was: the same prompt, under the same id.
+        server.drops.store(true, Ordering::SeqCst);
+        studio.start_quoted(CARD);
+        studio.settle();
+        server.drops.store(false, Ordering::SeqCst);
+        studio.start_quoted(CARD);
+        studio.finish();
+        let (dropped, arrived) = (server.dropped.lock().unwrap()[0].clone(), server.prompts.lock().unwrap()[3].clone());
+        assert_eq!((&arrived["prompt_id"], &arrived["prompt"]), (&dropped["prompt_id"], &dropped["prompt"]), "{mode}");
+        assert_eq!(json!(studio.used_seed().0), arrived["prompt"]["2"]["inputs"]["seed"], "{mode}");
     }
 }
 

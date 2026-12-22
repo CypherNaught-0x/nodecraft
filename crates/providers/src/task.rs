@@ -29,8 +29,16 @@ pub struct RunLimits {
     pub queue_deadline_ms: u64,
     /// Cap on the poll interval the provider may ask for.
     pub max_poll_interval_ms: u64,
-    /// Consecutive transient poll failures tolerated (each retried after backoff).
+    /// Consecutive transient poll failures tolerated (each retried after backoff). Failures that
+    /// say nothing about the job don't count while `outlast_outages` is set.
     pub max_poll_errors: u32,
+    /// Keep polling an accepted job through lost connections, timeouts, rate limits and an
+    /// overloaded provider, however many in a row, until the deadline: the provider works on (and
+    /// bills) it whether or not we are online, and asking again sends nothing. For a provider
+    /// without a deadline, until nothing was heard of the job for `deadline_ms`.
+    /// Off by default: a host that follows paid jobs turns it on.
+    /// Once a cancel was refused it no longer applies.
+    pub outlast_outages: bool,
     /// Ask providers that answer in text to stream it, reported as [`RunUpdate::Text`] (#504).
     /// Off by default: only a host that shows the answer as it arrives needs it.
     pub stream_text: bool,
@@ -51,6 +59,7 @@ impl Default for RunLimits {
             queue_deadline_ms: DEFAULT_QUEUE_DEADLINE_MS,
             max_poll_interval_ms: 30_000,
             max_poll_errors: 5,
+            outlast_outages: false,
             stream_text: false,
             stream_previews: false,
             charged: false,
@@ -95,15 +104,31 @@ pub struct RunFailure {
     /// `false` alone does not mean unbilled: a returned `handle` independently proves acceptance
     /// and possible billing, even when submission itself is no longer uncertain.
     pub uncertain: bool,
+    /// The provider confirmed it stopped the job (cancelled, or past the deadline): there is no
+    /// result left to fetch.
+    pub stopped: bool,
+    /// The provider answered the last time it was asked, so its answer is about the job or the
+    /// account. False when it couldn't be reached or put the request off (a rate limit, an
+    /// overload), which says nothing about either.
+    pub answered: bool,
 }
 
 impl RunFailure {
     fn before_submit(error: ProviderError) -> Self {
-        Self { error, handle: None, finished: false, uncertain: false }
+        Self { error, handle: None, finished: false, uncertain: false, stopped: false, answered: false }
     }
 
     fn submit_failed(error: ProviderError, proven: bool) -> Self {
-        Self { error, handle: None, finished: false, uncertain: !proven }
+        // Stopped here meanwhile, it has no answer at all.
+        let answered = !says_nothing(&error) && error.kind != ErrorKind::Cancelled;
+        Self { error, handle: None, finished: false, uncertain: !proven, stopped: false, answered }
+    }
+
+    /// The handle of a job the provider may still finish, or has finished: following it later
+    /// fetches the result without paying again. `None` once the provider said the job failed, that
+    /// it stopped it, or that there is no such job.
+    pub fn unfinished(&self) -> Option<&JobHandle> {
+        self.handle.as_ref().filter(|_| !self.finished && !self.stopped && self.error.kind != ErrorKind::NotFound)
     }
 
     /// Diagnostic transience only. A caller must also check uncertainty, any resumable handle,
@@ -245,13 +270,17 @@ pub async fn resume(
     limits: RunLimits,
     mut on_update: impl FnMut(RunUpdate),
 ) -> Result<Completed, RunFailure> {
-    let fail = |error: ProviderError| RunFailure { error, handle: Some(handle.clone()), finished: false, uncertain: false };
+    let fail =
+        |error: ProviderError, answered: bool| RunFailure { error, handle: Some(handle.clone()), finished: false, uncertain: false, stopped: false, answered };
     let started = clock.now_ms();
     let running_limit = provider.job_deadline_ms(limits.deadline_ms);
     // When the provider first said the job runs: time in its queue isn't time the job took.
     let mut running_since: Option<u64> = None;
     let mut poll_errors: u32 = 0;
     let mut refused = false;
+    let mut answered = false;
+    // When the provider last said something about the job.
+    let mut heard = started;
     let max_interval = limits.max_poll_interval_ms.max(1);
     let mut interval = provider.poll_interval_ms(&JobProgress::Queued { position: None }).clamp(1, max_interval);
     loop {
@@ -265,7 +294,8 @@ pub async fn resume(
             let note = stop(provider, handle, clock).await;
             let what = if running_since.is_some() { "no result after running for" } else { "it hadn't started after" };
             let seconds = now.saturating_sub(running_since.unwrap_or(started)) / 1000;
-            return Err(fail(ProviderError::new(ErrorKind::Expired, format!("{what} {seconds} s{note}"))));
+            let expired = ProviderError::new(ErrorKind::Expired, format!("{what} {seconds} s{note}"));
+            return Err(RunFailure { stopped: note.is_empty(), ..fail(expired, answered) });
         }
         // Wait for the next poll, then poll; cancellation interrupts either.
         let wait = interval.min(left).max(1);
@@ -278,7 +308,7 @@ pub async fn resume(
         let Some(polled) = polled else {
             let note = stop(provider, handle, clock).await;
             if note.is_empty() {
-                return Err(fail(ProviderError::new(ErrorKind::Cancelled, "cancelled")));
+                return Err(RunFailure { stopped: true, ..fail(ProviderError::new(ErrorKind::Cancelled, "cancelled"), answered) });
             }
             // It may still run and be billed: keep polling, so a result it is billed for arrives.
             refused = true;
@@ -292,24 +322,46 @@ pub async fn resume(
                 }
                 return Ok(done);
             }
-            Ok(JobProgress::Failed(e)) => return Err(RunFailure { error: e, handle: Some(handle.clone()), finished: true, uncertain: false }),
+            Ok(JobProgress::Failed(e)) => return Err(RunFailure { finished: true, ..fail(e, true) }),
             Ok(progress) => {
+                answered = true;
                 poll_errors = 0;
+                heard = clock.now_ms();
                 if matches!(progress, JobProgress::Running { .. }) && running_since.is_none() {
                     running_since = Some(clock.now_ms());
                 }
                 interval = provider.poll_interval_ms(&progress).clamp(1, max_interval);
                 on_update(RunUpdate::Progress(progress));
             }
-            Err(e) if e.is_transient() && poll_errors < limits.max_poll_errors => {
-                poll_errors += 1;
+            // Offline, or a provider that puts every request off, says nothing about the job: wait
+            // it out.
+            Err(e)
+                if e.is_transient()
+                    && (poll_errors < limits.max_poll_errors
+                        || limits.outlast_outages
+                            && !refused
+                            && says_nothing(&e)
+                            // A job without a deadline would be asked about for ever.
+                            && (running_limit.is_some() || clock.now_ms().saturating_sub(heard) < limits.deadline_ms)) =>
+            {
+                answered = !says_nothing(&e);
+                poll_errors = poll_errors.saturating_add(1);
                 let backoff = e.retry_after_ms.unwrap_or(1000u64.saturating_mul(1 << poll_errors.min(5)));
                 interval = backoff.clamp(1, max_interval);
                 on_update(RunUpdate::PollRetry(e));
             }
-            Err(e) => return Err(fail(e)),
+            Err(e) => {
+                let answered = !says_nothing(&e);
+                return Err(fail(e, answered));
+            }
         }
     }
+}
+
+/// Whether a request failed for a reason that says nothing about the job it was about: the provider
+/// couldn't be reached, or it put the request off (too many requests, an overload).
+fn says_nothing(error: &ProviderError) -> bool {
+    matches!(error.kind, ErrorKind::Network | ErrorKind::Timeout | ErrorKind::RateLimited | ErrorKind::Busy)
 }
 
 /// Runs `work` unless `cancel` fires first (`None`).
@@ -535,11 +587,73 @@ mod tests {
         let p = Scripted::new((0..10).map(|_| net()).collect());
         let f = run(&p, &Flag::default(), RunLimits::default(), &mut Vec::new()).unwrap_err();
         assert_eq!(f.error.kind, ErrorKind::Network);
-        assert_eq!(f.handle.map(|h| h.remote_id).as_deref(), Some("k1"), "a retry must resume this job, not submit again");
+        assert_eq!(f.unfinished().map(|h| h.remote_id.as_str()), Some("k1"), "a retry must resume this job, not submit again");
         assert_eq!(p.submits.load(Ordering::SeqCst), 1, "polling never resubmits");
 
         let p = Scripted::new(vec![Err(ProviderError::new(ErrorKind::BlockedContent, "nope"))]);
         assert_eq!(run(&p, &Flag::default(), RunLimits::default(), &mut Vec::new()).unwrap_err().error.kind, ErrorKind::BlockedContent);
+    }
+
+    #[test]
+    fn an_accepted_job_is_followed_through_an_outage_until_its_deadline() {
+        let net = || Err(ProviderError::new(ErrorKind::Network, "offline"));
+        let mut polls: Vec<_> = (0..20).map(|_| net()).collect();
+        polls.push(Ok(JobProgress::Done(Completed::new(vec![Output::Text("made meanwhile".into())]))));
+        let p = Scripted::new(polls);
+        let patient = RunLimits { outlast_outages: true, ..RunLimits::default() };
+        let done = run(&p, &Flag::default(), patient, &mut Vec::new()).unwrap();
+        assert_eq!(done.outputs, vec![Output::Text("made meanwhile".into())]);
+        assert!(p.clock.now_ms() < 12 * 60 * 1000, "asked every 30 s at most: {} ms", p.clock.now_ms());
+
+        // Still offline at the deadline: the provider can't be asked to stop it, so its handle
+        // still leads to a result. It never got to say whether the job runs, so that is the queue's.
+        let offline = Scripted { cancel_result: Err(ProviderError::new(ErrorKind::Network, "offline")), ..Scripted::new((0..500).map(|_| net()).collect()) };
+        let brief = RunLimits { queue_deadline_ms: patient.deadline_ms, ..patient };
+        let f = run(&offline, &Flag::default(), brief, &mut Vec::new()).unwrap_err();
+        assert_eq!(f.error.kind, ErrorKind::Expired);
+        assert!(f.unfinished().is_some() && !f.is_transient(), "{f:?}");
+        assert!(!f.answered, "the provider never said anything about it");
+
+        // Otherwise it gives up after `max_poll_errors`, its handle kept.
+        let p = Scripted::new((0..10).map(|_| net()).collect());
+        let f = run(&p, &Flag::default(), RunLimits::default(), &mut Vec::new()).unwrap_err();
+        assert!(f.error.kind == ErrorKind::Network && f.unfinished().is_some());
+    }
+
+    #[test]
+    fn a_provider_that_puts_requests_off_is_waited_out_and_gave_no_answer_about_the_job() {
+        for kind in [ErrorKind::Busy, ErrorKind::RateLimited] {
+            let off = || Err(ProviderError::new(kind, "later"));
+            let mut polls: Vec<_> = (0..20).map(|_| off()).collect();
+            polls.push(Ok(JobProgress::Done(Completed::new(vec![Output::Text("made meanwhile".into())]))));
+            let patient = RunLimits { outlast_outages: true, ..RunLimits::default() };
+            let done = run(&Scripted::new(polls), &Flag::default(), patient, &mut Vec::new());
+            assert!(done.is_ok(), "{kind:?}: {done:?}");
+
+            // Not waited out: it gives up, and that isn't the provider's word on the job.
+            let p = Scripted::new((0..10).map(|_| off()).collect());
+            let f = run(&p, &Flag::default(), RunLimits::default(), &mut Vec::new()).unwrap_err();
+            assert!(f.error.kind == kind && f.unfinished().is_some() && !f.answered, "{f:?}");
+        }
+        // A fault of the provider's own is an answer: it isn't waited for until the deadline.
+        let p = Scripted::new((0..10).map(|_| Err(ProviderError::new(ErrorKind::Server, "broken"))).collect());
+        let patient = RunLimits { outlast_outages: true, ..RunLimits::default() };
+        let f = run(&p, &Flag::default(), patient, &mut Vec::new()).unwrap_err();
+        assert!(f.error.kind == ErrorKind::Server && f.answered, "{f:?}");
+    }
+
+    #[test]
+    fn a_job_the_provider_stopped_failed_or_doesnt_know_has_nothing_left_to_fetch() {
+        let limits = RunLimits { deadline_ms: 10_000, max_poll_interval_ms: 1_000, ..RunLimits::default() };
+        let f = run(&Scripted::new(vec![]), &Flag::default(), limits, &mut Vec::new()).unwrap_err();
+        assert!(f.stopped && f.unfinished().is_none(), "stopped at the deadline: {f:?}");
+        let failed = Scripted::new(vec![Ok(JobProgress::Failed(ProviderError::new(ErrorKind::JobFailed, "no")))]);
+        assert!(run(&failed, &Flag::default(), limits, &mut Vec::new()).unwrap_err().unfinished().is_none());
+        let gone = Scripted::new(vec![Err(ProviderError::new(ErrorKind::NotFound, "no such job"))]);
+        assert!(run(&gone, &Flag::default(), limits, &mut Vec::new()).unwrap_err().unfinished().is_none());
+        let unread = Scripted::new(vec![Err(ProviderError::new(ErrorKind::Auth, "the key was revoked"))]);
+        let f = run(&unread, &Flag::default(), limits, &mut Vec::new()).unwrap_err();
+        assert!(f.unfinished().is_some() && f.answered, "{f:?}");
     }
 
     /// Fails every submit with `0`.
@@ -818,6 +932,26 @@ mod tests {
         .unwrap_err();
         assert_eq!(f.error.kind, ErrorKind::Cancelled);
         assert!(p.0.cancelled.load(Ordering::SeqCst));
+
+        // A server that went away for good: a paid job on it is waited for, but not for ever.
+        let gone = (0..500).map(|_| Err(ProviderError::new(ErrorKind::Network, "refused"))).collect();
+        let p = long(gone);
+        let clock = p.0.clock.clone();
+        let patient = RunLimits { outlast_outages: true, ..RunLimits::default() };
+        let (flag, mut heard) = (Flag::default(), 0);
+        let f = block_on(run_to_completion(&p, &job(), &flag, clock.as_ref(), patient, |update| {
+            if matches!(update, RunUpdate::Progress(_)) {
+                heard = clock.now_ms();
+            }
+            // Ends a test that would wait for ever.
+            if clock.now_ms() > 10 * DEFAULT_JOB_DEADLINE_MS {
+                flag.0.store(true, Ordering::SeqCst);
+            }
+        }))
+        .unwrap_err();
+        assert!(f.error.kind == ErrorKind::Network && f.unfinished().is_some() && !f.answered, "its result may still be fetched: {f:?}");
+        let waited = clock.now_ms() - heard;
+        assert!((DEFAULT_JOB_DEADLINE_MS..DEFAULT_JOB_DEADLINE_MS + 120_000).contains(&waited), "{waited}");
     }
 
     #[test]

@@ -65,8 +65,10 @@ a token over the charge as reviewed; `usage.resolve_unresolved` (human only) rec
 `settled` at the billed amount or `released` because it was never billed, with an optional
 note of what was checked. A changed charge is refused as stale, a decided one is not offered
 again, and `dry_run: true` reports the totals afterwards. The run host refuses a decision while
-any run is waiting or going, while a restored job is followed, and for a charge a parked, kept or
-saved job still follows, since a retry under its key would settle it itself. The decision is
+any run is waiting or going, while a restored job is followed, and for the charge of a job that
+waits for its project or provider to be followed, since that would settle it itself. A job that
+is only kept in case its card runs again doesn't hold the decision up: deciding its charge lets go
+of the job, and the card's next run buys a new one. The decision is
 saved in the run journal before the live log keeps it. The newest 10,000 decisions are kept as
 immutable `billing_resolutions` audit records; a log without any stays readable by older
 NodeCraft. In the desktop app the same review panel lists them under "Charges that may have
@@ -200,3 +202,11 @@ charges again. The run host's write-ahead refuses every new job, before it is se
 `MAX_HELD` results wait. The write-ahead runs for every job that has no provider handle yet,
 priced or not. A fanned step's jobs are held together as one result when the step can't be
 recorded (#611).
+
+A finished job whose step is still going has its result saved too, unlisted, until the step is
+recorded or held (`docs/decisions/2026-12-22-paid-results-survive.md`). A job that failed here
+although its provider accepted it keeps its unresolved charge, and its handle: the next run of its
+card that asks for the same, or the next launch, follows it and settles that same charge. When the
+provider has answered five times without giving the result (an expired link, a refused key; not a
+rate limit or an overload, which say nothing about the job), the job is let go and its charge stays
+unresolved for a person to decide.

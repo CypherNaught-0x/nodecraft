@@ -6,7 +6,12 @@
 //! hang on a prompt. Jobs run on a small tokio runtime, as the app's do, and the CLI waits for
 //! them. Results are exported with `history.export` and never replace a file; the project file
 //! itself is left unchanged.
-use std::collections::BTreeMap;
+//!
+//! Nothing that was paid for goes with the process while it can be written: a run past its deadline
+//! still returns what finished ([`Ran`]), and a paid result that couldn't go on its card is written
+//! beside the others ([`keep`]).
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,7 +19,7 @@ use std::time::{Duration, Instant};
 use nodecraft_engine::Session;
 use nodecraft_engine::commands::Services;
 use nodecraft_engine::jobs::JobBudget;
-use nodecraft_engine::run_host::{RunHost, RunNotice};
+use nodecraft_engine::run_host::{HeldOutputs, RunHost, RunNotice};
 use nodecraft_engine::run_jobs::JobKey;
 use nodecraft_exec::cost::{Budgets, UsageLog};
 use nodecraft_exec::driver::{Runtime, TaskFuture};
@@ -23,8 +28,8 @@ use serde_json::{Value, json};
 
 /// How often the CLI collects what the run did.
 const PUMP_EVERY: Duration = Duration::from_millis(20);
-/// Results of one list output exported at most, as the app's menu offers.
-const MAX_ITEMS: usize = 64;
+/// Results of one list output exported at most: several variations of a full batch.
+pub const MAX_ITEMS: usize = 4096;
 /// Characters of a card's title kept in an exported file's name.
 const MAX_TITLE: usize = 40;
 /// Numbered names tried for one result when its name is taken (`-2` up to this).
@@ -61,11 +66,15 @@ impl Drop for Timer {
     }
 }
 
-/// Steps whose results lack something are still recorded; each says what is missing from it.
+/// Steps whose results lack something are still recorded; each says what is missing from it, after
+/// why its charge couldn't be recorded, if that failed.
 fn tell_partial(steps: &mut [Value], partial: &[(NodeId, String)]) {
     for (node, reason) in partial {
-        for step in steps.iter_mut().filter(|step| step["node"] == json!(node) && step["status"] == "recorded") {
-            step["reason"] = json!(reason);
+        for step in steps.iter_mut().filter(|step| step["node"] == json!(node) && matches!(step["status"].as_str(), Some("recorded" | "unaccounted"))) {
+            step["reason"] = match step["reason"].as_str() {
+                Some(said) => json!(format!("{said}; {reason}")),
+                None => json!(reason),
+            };
         }
     }
 }
@@ -86,7 +95,49 @@ pub struct Spend {
 }
 
 /// Once a run's deadline passes and it is cancelled, how long its jobs are given to stop.
-const CANCEL_GRACE: Duration = Duration::from_secs(30);
+pub const CANCEL_GRACE: Duration = Duration::from_secs(30);
+
+/// Why a run past its deadline didn't end as asked.
+pub const TIMED_OUT: &str =
+    "the run took longer than it may and was cancelled; what finished is kept, and jobs a provider had already accepted may still be charged";
+
+/// What a run did.
+pub struct Ran {
+    /// Each step's outcome: `node`, `status` and why. `unfinished` means its job wouldn't stop in
+    /// time, so the provider may still finish it and charge for it.
+    pub steps: Vec<Value>,
+    /// Paid results that couldn't go on their cards, for [`keep`].
+    pub held: Vec<HeldOutputs>,
+    /// Its deadline passed before everything was done.
+    pub timed_out: bool,
+}
+
+impl Ran {
+    /// The cards with a result: one whose charge couldn't be recorded has its result all the
+    /// same, and a reused one was given it.
+    pub fn made(&self) -> Vec<NodeId> {
+        let kept = self.steps.iter().filter(|step| matches!(step["status"].as_str(), Some("recorded" | "unaccounted" | "reused")));
+        kept.filter_map(|step| step["node"].as_str()?.parse().ok()).collect::<BTreeSet<NodeId>>().into_iter().collect()
+    }
+
+    /// How it went, with `results` exported: `done`; `timed_out`; `partial` when something was
+    /// made but not everything, or not everything is where it belongs; or `failed`.
+    pub fn status(&self, results: &[Value]) -> &'static str {
+        if self.timed_out {
+            "timed_out"
+        } else if self.held.is_empty() && self.all_recorded() && !results.iter().any(|result| result["status"] == "failed") {
+            "done"
+        } else if self.held.is_empty() && self.made().is_empty() {
+            "failed"
+        } else {
+            "partial"
+        }
+    }
+
+    fn all_recorded(&self) -> bool {
+        self.steps.iter().all(|step| matches!(step["status"].as_str(), Some("recorded" | "reused")))
+    }
+}
 
 /// The run host and the runtime its jobs run on.
 pub struct Runner {
@@ -94,6 +145,8 @@ pub struct Runner {
     tokio: Option<tokio::runtime::Runtime>,
     /// Told how much of a sound has arrived while it streams (#1070).
     progress: Option<Progress>,
+    /// [`CANCEL_GRACE`], unless a test can't wait that long.
+    grace: Duration,
 }
 
 /// Where a runner says how much of a sound has arrived: one line at a time.
@@ -161,8 +214,8 @@ impl Runner {
             }),
         };
         // Held results end with the CLI, so one cut short is kept with the others and said to be.
-        let host = RunHost::new(runtime, budget).with_previews(previews).with_cut_short_recorded();
-        Ok(Self { host, tokio: Some(tokio), progress: None })
+        let host = RunHost::new(runtime, budget).with_previews(previews).headless().with_cut_short_recorded();
+        Ok(Self { host, tokio: Some(tokio), progress: None, grace: CANCEL_GRACE })
     }
 
     /// Dispatches the shared estimate command and waits for its own terminal host notice.
@@ -220,12 +273,18 @@ impl Runner {
             },
         );
         host.register_estimates(services)?;
-        Ok(Self { host, tokio: None, progress: None })
+        Ok(Self { host, tokio: None, progress: None, grace: CANCEL_GRACE })
     }
 
     /// Hands the run host's budget state to `session`; call after the providers are routed.
     pub fn install(&self, session: &mut Session) {
         self.host.install(session);
+    }
+
+    /// Gives jobs `grace` to stop once the deadline passed, instead of [`CANCEL_GRACE`].
+    pub fn with_grace(mut self, grace: Duration) -> Self {
+        self.grace = grace;
+        self
     }
 
     /// Fresh command services for another isolated row, on this runner's budget/runtime.
@@ -251,12 +310,18 @@ impl Runner {
     /// Runs `targets` with their stale upstream (every stale card when empty) once `quote`'s
     /// price is agreed to, and waits until the run ends. Returns each step's outcome; a step whose
     /// provider cut its result short is listed as `recorded` and again as `cut_short`.
+    #[cfg(test)]
     pub fn run(&mut self, session: &mut Session, canvas: CanvasId, targets: &[NodeId], quote: &Value, consent: Consent) -> Result<Vec<Value>, Error> {
-        self.run_within(session, canvas, targets, quote, consent, None)
+        self.run_within(session, canvas, targets, quote, consent, None).map(|ran| ran.steps)
     }
 
-    /// [`Self::run`], cancelled once `deadline` passes: then its jobs are given
-    /// [`CANCEL_GRACE`] to stop, and it fails as timed out.
+    /// Runs `targets` with their stale upstream (every stale card when empty) once `quote`'s
+    /// price is agreed to, and waits until the run ends. Once `deadline` passes it is cancelled
+    /// and its jobs are given [`CANCEL_GRACE`] to stop; what had finished is returned all the
+    /// same. An error means nothing was run.
+    ///
+    /// A runner whose run didn't stop in time is done: it follows and sends nothing more, so the
+    /// next run needs another, on the same [`Spend`].
     pub fn run_within(
         &mut self,
         session: &mut Session,
@@ -265,7 +330,7 @@ impl Runner {
         quote: &Value,
         consent: Consent,
         deadline: Option<Instant>,
-    ) -> Result<Vec<Value>, Error> {
+    ) -> Result<Ran, Error> {
         let accept = accept(quote, consent)?;
         let params = if targets.is_empty() {
             json!({"canvas": canvas, "mode": "all_stale", "accept": accept})
@@ -280,8 +345,6 @@ impl Runner {
         let mut finished = false;
         let mut cancelled: Option<Instant> = None;
         let mut told: BTreeMap<JobKey, (usize, Instant)> = BTreeMap::new();
-        let timed_out =
-            || Error::new(ErrorKind::Timeout, "the run took longer than it may and was cancelled; jobs a provider had already accepted may still be charged");
         loop {
             for notice in self.host.pump(session) {
                 match notice {
@@ -298,15 +361,17 @@ impl Runner {
                     RunNotice::Cancelled { node, .. } | RunNotice::Stopped { node, .. } => steps.push(json!({"node": node, "status": "cancelled"})),
                     RunNotice::Unaccounted { node, reason, .. } => steps.push(json!({"node": node, "status": "unaccounted", "reason": reason})),
                     // Cancelling at the deadline refuses a run still waiting to start.
-                    RunNotice::Refused { .. } if cancelled.is_some() => return Err(timed_out()),
+                    RunNotice::Refused { .. } if cancelled.is_some() => return Ok(self.ended(steps, &partial, true)),
                     RunNotice::Refused { reason } => return Err(Error::new(ErrorKind::Conflict, format!("the run didn't start: {reason}"))),
                     // The rest of this batch is still read, so no outcome is lost.
                     RunNotice::Finished { canvas: done } => finished |= done == canvas,
                 }
             }
             if finished || !self.host.is_busy() {
-                tell_partial(&mut steps, &partial);
-                return if cancelled.is_some() { Err(timed_out()) } else { Ok(steps) };
+                let mut ran = self.ended(steps, &partial, false);
+                // Everything may have finished all the same, cancelled too late.
+                ran.timed_out = cancelled.is_some() && (ran.steps.is_empty() || !ran.all_recorded());
+                return Ok(ran);
             }
             self.tell_progress(canvas, &mut told);
             let now = Instant::now();
@@ -315,7 +380,11 @@ impl Runner {
                     self.host.cancel_all();
                     cancelled = Some(now);
                 }
-                (_, Some(at)) if now.saturating_duration_since(at) >= CANCEL_GRACE => return Err(timed_out()),
+                (_, Some(at)) if now.saturating_duration_since(at) >= self.grace => {
+                    let reason = "it didn't stop in time; the provider may still finish it and charge for it";
+                    steps.extend(self.host.stop_following().into_iter().map(|(_, node)| json!({"node": node, "status": "unfinished", "reason": reason})));
+                    return Ok(self.ended(steps, &partial, true));
+                }
                 _ => {}
             }
             std::thread::sleep(PUMP_EVERY);
@@ -324,6 +393,17 @@ impl Runner {
 }
 
 impl Runner {
+    /// What the run did, with the paid results it couldn't put on their cards: the host lets go of
+    /// them, so they never stop a later run.
+    fn ended(&mut self, mut steps: Vec<Value>, partial: &[(NodeId, String)], timed_out: bool) -> Ran {
+        tell_partial(&mut steps, partial);
+        let held = self.host.held_outputs();
+        for result in &held {
+            self.host.let_go_held(result.id);
+        }
+        Ran { steps, held, timed_out }
+    }
+
     /// Says how much of each sound on `canvas` has arrived, when it grew and the job wasn't
     /// told about in the last [`PROGRESS_EVERY`]. `told` holds what each job was last told.
     fn tell_progress(&mut self, canvas: CanvasId, told: &mut BTreeMap<JobKey, (usize, Instant)>) {
@@ -431,7 +511,7 @@ pub fn export(session: &mut Session, canvas: CanvasId, nodes: &[NodeId], out: &P
                     planned.push((*id, generation.id, port.name.clone(), None, name(&stem, &port.name, None), extension(asset.mime.essence())))
                 }
                 Output::List(items) => {
-                    let media = nodecraft_engine::history_cmds::list_items(items, !generation.items.is_empty()).take(MAX_ITEMS).enumerate();
+                    let media: Vec<_> = nodecraft_engine::history_cmds::list_items(items, !generation.items.is_empty()).enumerate().take(MAX_ITEMS).collect();
                     for (item, value) in media {
                         if let Output::Media(asset) = value {
                             planned.push((
@@ -476,6 +556,77 @@ pub fn export(session: &mut Session, canvas: CanvasId, nodes: &[NodeId], out: &P
     }
     written.extend(texts);
     Ok(written)
+}
+
+/// Keeps the paid results that couldn't go on their cards: writes each output to a file of its own
+/// in `out`, never replacing one, and says why it isn't on its card. Texts and links are in the
+/// report as well. Without a folder there is nowhere to put a file, which the report says.
+pub fn keep(session: &Session, canvas: CanvasId, held: &[HeldOutputs], out: Option<&Path>) -> Vec<Value> {
+    use nodecraft_providers::Output as Made;
+    let graph = session.document().canvases().get(&canvas);
+    let mut numbers: BTreeMap<NodeId, usize> = BTreeMap::new();
+    let mut kept = Vec::new();
+    for result in held {
+        let stem = match graph.and_then(|graph| graph.nodes().get(&result.node)) {
+            Some(node) => stem(&node.title, &node.kind, result.node),
+            None => stem("", "card", result.node),
+        };
+        let mut outputs = Vec::new();
+        for output in &result.outputs {
+            let number = numbers.entry(result.node).or_default();
+            *number = number.saturating_add(1);
+            let (mut entry, extension, bytes): (Value, &str, &[u8]) = match output {
+                Made::Text(text) => (json!({"text": text}), "txt", text.as_bytes()),
+                Made::Url { url, mime } => (json!({"url": url, "mime": mime}), "url.txt", url.as_bytes()),
+                Made::Bytes { mime, bytes } => (json!({"mime": mime}), extension(essence(mime)), bytes),
+            };
+            match out.map(|out| write_new(out, &format!("{stem}-held-{number}"), extension, bytes)) {
+                Some(Ok(path)) => {
+                    entry["path"] = json!(path);
+                    entry["bytes"] = json!(bytes.len());
+                }
+                Some(Err(error)) => {
+                    entry["status"] = json!("failed");
+                    entry["reason"] = json!(error.message);
+                }
+                None if matches!(output, Made::Bytes { .. }) => {
+                    entry["status"] = json!("not_kept");
+                    entry["reason"] = json!("there was nowhere to write it; give `--out <folder>` to keep files");
+                }
+                None => {}
+            }
+            outputs.push(entry);
+        }
+        kept.push(json!({"node": result.node, "provider": result.provider, "model": result.model, "reason": result.reason, "outputs": outputs}));
+    }
+    kept
+}
+
+/// A media type without its parameters.
+fn essence(mime: &str) -> &str {
+    mime.split(';').next().unwrap_or(mime).trim()
+}
+
+/// Writes `bytes` to a new file in `out` called `name`, numbered if that is taken.
+fn write_new(out: &Path, name: &str, extension: &str, bytes: &[u8]) -> Result<PathBuf, Error> {
+    let failed = |error: std::io::Error| Error::new(ErrorKind::Internal, format!("the file couldn't be written: {}", error.kind()));
+    for taken in 1..=MAX_TAKEN {
+        let numbered = if taken == 1 { String::new() } else { format!("-{taken}") };
+        let path = out.join(format!("{name}{numbered}.{extension}"));
+        let mut file = match std::fs::File::create_new(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(failed(error)),
+        };
+        if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+            drop(file);
+            // Half a file would look like a result.
+            let _ = std::fs::remove_file(&path);
+            return Err(failed(error));
+        }
+        return Ok(path);
+    }
+    Err(Error::new(ErrorKind::Conflict, "every name for this result is taken"))
 }
 
 /// A file name's start for a card: its title (or kind) made safe, and its id's first characters
@@ -547,6 +698,29 @@ pub fn report_text(report: &Value) -> String {
         } else if let Some(text) = result["text"].as_str() {
             out.push_str(&format!("{}:\n{text}\n", result["node"].as_str().unwrap_or_default()));
         }
+    }
+    for held in report["held"].as_array().into_iter().flatten() {
+        let node = held["node"].as_str().unwrap_or_default();
+        out.push_str(&format!("{node}: a paid result isn't on its card: {}\n", held["reason"].as_str().unwrap_or_default()));
+        for output in held["outputs"].as_array().into_iter().flatten() {
+            if let Some(path) = output["path"].as_str() {
+                out.push_str(&format!("wrote {path}\n"));
+                continue;
+            }
+            if let Some(reason) = output["reason"].as_str() {
+                out.push_str(&format!("{node}: not kept: {reason}\n"));
+            }
+            for key in ["text", "url"] {
+                if let Some(text) = output[key].as_str() {
+                    out.push_str(&format!("{node}:\n{text}\n"));
+                }
+            }
+        }
+    }
+    match report["status"].as_str() {
+        Some("timed_out") => out.push_str(&format!("Timed out: {TIMED_OUT}.\n")),
+        Some("partial") => out.push_str("Only part of the run finished; see above.\n"),
+        _ => {}
     }
     if out.is_empty() {
         out.push_str("Nothing needed running.\n");

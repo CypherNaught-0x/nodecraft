@@ -1206,6 +1206,21 @@ impl AuthorizedRun {
     pub fn job_may_be_billed(&mut self, job: nodecraft_exec::scheduler::JobId, key: &str) {
         self.run.job_may_be_billed(job, key)
     }
+    /// Sends `job` as an earlier run's that asked for the same; see
+    /// [`nodecraft_exec::run::Run::job_again`]. Call before [`Self::queued_job`].
+    pub fn job_again(&mut self, job: nodecraft_exec::scheduler::JobId, key: &str, drawn: &nodecraft_types::ParamValues) -> bool {
+        self.run.job_again(job, key, drawn)
+    }
+    /// Sends `job` under a key of its own; see [`nodecraft_exec::run::Run::job_afresh`]. Call
+    /// before [`Self::queued_job`].
+    pub fn job_afresh(&mut self, job: nodecraft_exec::scheduler::JobId) -> Option<String> {
+        self.run.job_afresh(job)
+    }
+    /// `job` ends without its provider having said anything about it; see
+    /// [`nodecraft_exec::run::Run::job_unanswered`]. Call before [`Self::job_failed`].
+    pub fn job_unanswered(&mut self, job: nodecraft_exec::scheduler::JobId) {
+        self.run.job_unanswered(job)
+    }
     pub fn job_failed(&mut self, kinds: &nodecraft_nodes::Registry, job: nodecraft_exec::scheduler::JobId, reason: &str) -> nodecraft_exec::run::Progress {
         self.run.job_failed(kinds, job, reason)
     }
