@@ -13,8 +13,38 @@ open unsigned builds) above the generated changelog.
 2. Merge `main` into the `release` branch and push. The workflow builds a **draft** release.
 3. Check the draft's artifacts, then publish it (publishing creates the tag `vX.Y.Z`).
 
+Only the `release` branch drafts a release, and only when the version, update key, macOS, Windows,
+Linux and Flatpak jobs all succeeded. The web build is a preview: if it fails, the draft is made
+without it and says so in the run's summary; fix it and re-run the failed jobs, or publish without
+it. Before anything is uploaded, each package starts and reports the version being released: the app
+and the CLI on macOS and Windows x64, and the .deb and the AppImage on a clean Ubuntu 22.04 with
+nothing but the package's own dependencies.
+
 A test build without signing: Actions › Release › Run workflow, on any branch other than
-`release`, optionally with a version override.
+`release`, optionally with a version override. Its artifacts stay on the run; it never creates or
+changes a draft, and it uses the `release-test` environment, which holds no secrets (GitHub creates
+it on first use).
+
+## Owner checklist
+
+Repository settings only the owner can change. Until the first three are done, releases still
+build: the app tells people about a new version and links its notes, and can't install it.
+
+1. **Restrict the `release` environment to the `release` branch** (Settings › Environments ›
+   release › Deployment branches and tags) before storing any secret in it. Without that rule,
+   anyone who can push a branch can read the secrets from a changed workflow.
+2. **Create the update key**: `cargo xtask update-key <file outside the repository>`. Commit the
+   public key it adds to `packaging/update-key.pub`, and in the same change take the "can't install
+   updates yet" note out of [`install.md`](install.md#updates).
+3. **Store the private key**:
+   `gh secret set NODECRAFT_UPDATE_SIGNING_KEY --env release < <file>`, keep a copy somewhere safe
+   offline, and delete the file. If the key is lost, people have to install a version with a new one
+   by hand. Do steps 2 and 3 before the same release: with only one half the release stops in the
+   *Update signing key* job, which says what is missing. Copies released before the key stay
+   without in-app updates.
+4. **Turn on Dependabot alerts** (Settings › Code security) so that an advisory also reaches you as
+   an alert. The *Dependencies* workflow checks every day regardless.
+5. **Certificates** (#100): the Apple and Windows secrets below.
 
 ## Signing
 
@@ -30,16 +60,27 @@ on its step; without them the scripts print a warning and the release still buil
   and executables are unsigned.
 
 - Update feed (#540): `NODECRAFT_UPDATE_SIGNING_KEY`, the Ed25519 key `cargo xtask update-feed`
-  signs `nodecraft-update.json` with. Without it the release has no feed and the app only links
-  its release notes. Create it once with `cargo xtask update-key <file outside the repo>`, which
-  adds the public key to `packaging/update-key.pub` (commit that), then
-  `gh secret set NODECRAFT_UPDATE_SIGNING_KEY --env release < <file>` and delete the file. To
-  rotate, add the new key, ship a release carrying both public keys, then switch the secret; drop
-  the old public key only once nobody runs a version that lacks the new one.
+  signs `nodecraft-update.json` with; the [owner checklist](#owner-checklist) creates it. Without
+  either half the release has no feed and the app only links its release notes. The *Update signing
+  key* job stops a release that has only one half, or two that don't belong together (`cargo xtask
+  update-key --check` runs the same check). To rotate, add the new key, ship a release carrying both
+  public keys, then switch the secret; drop the old public key only once nobody runs a version that
+  lacks the new one.
 
 Unsigned builds show a first-launch warning; [`install.md`](install.md) explains how users get past
 it, and every release's notes link there. When signing lands (#100), drop the warning from
 `packaging/release-notes.md` and `install.md`.
+
+## Packaging checks
+
+The *Packaging lint* workflow runs on every change to `packaging/`: shellcheck, the scripts' own
+tests, and a comparison of the two Flatpak manifests. The nightly workflow builds the web package,
+so its size (below) shows up before a release needs it.
+
+No file of the web package may exceed 25 MiB, the per-file cap of common static hosts
+(`packaging/web/package.sh`, which warns from 90%). The `.wasm` is the one that comes near it. What
+keeps it down, and what to try next, is in
+[the decision record](decisions/2026-12-22-web-build-size.md).
 
 ## Artifacts
 

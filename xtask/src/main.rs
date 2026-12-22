@@ -47,8 +47,9 @@ commands:
                   NODECRAFT_SHARED_TARGET). Use `shared --clean` to remove an owned cache.
   version [set X.Y.Z[-pre]]
                   print the workspace version, or set it (Cargo.toml + Cargo.lock)
-  update-key <secret file>
-                  make an update signing key pair: the public key goes in packaging/update-key.pub
+  update-key <secret file> | --check
+                  make an update signing key pair: the public key goes in packaging/update-key.pub.
+                  `update-key --check` fails when a release has only one half of the pair
   update-feed <artifact folder> <version>
                   write and sign the release's update feed (NODECRAFT_UPDATE_SIGNING_KEY)
 
