@@ -727,6 +727,42 @@ fn a_charge_whose_result_cant_be_fetched_is_decided_and_its_card_runs_afresh() {
 }
 
 #[test]
+fn a_batch_item_whose_charge_was_decided_runs_afresh() {
+    use nodecraft_engine::run_journal::MemoryJournal;
+    // Decided after its first failure, when the partial result has the item's key, or its second.
+    for (mode, failures, outcome) in [
+        (Mode::Gone, 1, "settled"),
+        (Mode::Gone, 1, "released"),
+        (Mode::Gone, 2, "settled"),
+        (Mode::LoseReply, 1, "settled"),
+        (Mode::LoseReply, 1, "released"),
+    ] {
+        let case = format!("{mode:?}, {outcome} after {failures}");
+        let journal = MemoryJournal::default();
+        let mut f = fixture();
+        f.host.open_journal(Box::new(journal.clone())).unwrap();
+        f.keeper.set("an owl", mode);
+        run(&mut f);
+        let (_, keys) = missing_owl(&f);
+        let [key] = keys.as_slice() else { panic!("{case}: the owl's key is kept: {keys:?}") };
+        for _ in 1..failures {
+            run(&mut f);
+        }
+        let sent = f.keeper.sent().len();
+
+        decide(&mut f, outcome).unwrap();
+        assert!(journal.saved().unwrap().submitted.is_empty(), "{case}");
+        f.keeper.set("an owl", Mode::Answer);
+        run(&mut f);
+        assert!(active(&f).incomplete.is_none(), "{case}: a new job completes the result");
+        assert_eq!((f.keeper.sent().len(), f.keeper.billed()), (sent + 1, 3), "{case}: only the owl is bought again");
+        assert_ne!(f.keeper.sent().last(), Some(key), "{case}: the decided job isn't asked for");
+        let expected = if outcome == "settled" { 3 } else { 2 };
+        assert_eq!(statuses(&f), vec![Charge::Actual; expected], "{case}: the new job has a charge of its own");
+    }
+}
+
+#[test]
 fn a_result_that_never_comes_is_asked_for_a_few_times_then_bought_again() {
     use nodecraft_engine::run_journal::MAX_ANSWERS;
     let keeper = Keeper::default();

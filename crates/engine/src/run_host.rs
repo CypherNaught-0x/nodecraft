@@ -1444,6 +1444,9 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
                 return Err(ON_ITS_WAY.into());
             }
             let recalled = unfinished::recall(session, active, budget, node, spec);
+            if recalled.is_none() {
+                unfinished::leave_decided(active, budget, spec);
+            }
             let (launches, answered) = recalled.as_ref().map_or((0, 0), |job| (job.entry.launches, job.entry.answered));
             let (handle, staged) = recalled
                 .as_ref()

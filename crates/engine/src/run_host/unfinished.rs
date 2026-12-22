@@ -11,7 +11,8 @@
 //!
 //! Some results can never be fetched: a download link that expired, a key for another account. A
 //! job whose provider answered [`MAX_ANSWERS`] times without giving its result is let go, and a
-//! person who decides its charge lets go of it at once. The card's next run then buys a new one.
+//! person who decides its charge lets go of it at once. The card's next run then buys a new one,
+//! for a batch item too, although its partial result still has the old key ([`leave_decided`]).
 use super::{Active, Shared, lock};
 use crate::Session;
 use crate::jobs::JobBudget;
@@ -124,6 +125,17 @@ impl Shared {
             self.unfinished.remove(0);
         }
         self.unfinished.push(job);
+    }
+}
+
+/// Gives `spec` a key of its own when a partial result kept the key of a job whose charge a person
+/// decided: that job isn't asked for any more, so its item is bought again like a card alone.
+pub(super) fn leave_decided(active: &mut Active, budget: &JobBudget, spec: &mut Scheduled) {
+    let Ok(binding) = active.run.binding(spec.id) else { return };
+    if lock(&budget.log).is_decided(binding.target(), &spec.idempotency_key)
+        && let Some(key) = active.run.job_afresh(spec.id)
+    {
+        spec.idempotency_key = key;
     }
 }
 

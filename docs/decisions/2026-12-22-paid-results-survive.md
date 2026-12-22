@@ -52,7 +52,9 @@ Amends the records on partial batches (2026-10-20, #480 and #517), resumed runs 
   - This replaces the per-session list of 256 handles that only batches used, and #517's rule that
     a job a key-ignoring provider had accepted was bought again.
   - A person can decide the charge of a kept job whenever nothing is following it. That lets go of
-    the job, in the journal too, so its card's next run buys a new one. Refusing the decision for
+    the job, in the journal too, so its card's next run buys a new one. That holds for a batch
+    item as well: its partial result still has the key the job went under, but a key with a
+    recorded decision isn't sent again, and the item gets one of its own. Refusing the decision for
     as long as a job was kept, as #298 did for handles kept in memory, would hold a charge whose
     result can never be fetched against the budgets for good.
 - **A card isn't run again while its job from the last session is being followed.** A run that asks

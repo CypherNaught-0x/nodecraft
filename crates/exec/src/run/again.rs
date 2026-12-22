@@ -51,6 +51,14 @@ impl Run {
         Some(JobRequest { digest: Blake3::from_bytes(*hasher.finalize().as_bytes()), drawn })
     }
 
+    /// Sends `job` under a key of its own rather than the one a partial result kept with its item,
+    /// for a host that knows the old job is settled. Returns the new key; `None`, changing
+    /// nothing, when it has no kept key. Call before the job is queued.
+    pub fn job_afresh(&mut self, job: JobId) -> Option<String> {
+        self.jobs.get_mut(&job).filter(|state| !state.done)?.key.take()?;
+        Some(self.key(job))
+    }
+
     /// Sends `job` as an earlier run's that asked for the same: under `key`, with the seeds that
     /// one drew, which its result then records. Call before the job is queued. False, changing
     /// nothing, when it asks for other seeds or another job of the run already has that key.
