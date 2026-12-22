@@ -38,9 +38,9 @@ fn unavoidable_halo_and_stage_inventory_are_admitted_before_pack() {
     let limits = ImageLimits::default();
     let caps = wgpu::Limits::default();
     let source = make_source(17, 263);
-    let request = ImageRequest::Blur { options: Blur::Gaussian { sigma: 64. } };
+    let request = ImageRequest::Blur { options: Blur::Gaussian { sigma: 4. } };
     let p = request.prepare(ImageInputs::single(&source), limits).unwrap();
-    let minimum = StripePlan::new(263, 1, 192).unwrap().float_bytes(17).unwrap();
+    let minimum = StripePlan::new(263, 1, 12).unwrap().float_bytes(17).unwrap();
     let small = ImageLimits { working_bytes: p.reference_working_bytes().unwrap() + minimum - 1, ..limits };
     let p = request.prepare(ImageInputs::single(&source), small).unwrap();
     assert!(select(&p, &caps, 128).is_err());
@@ -60,4 +60,23 @@ fn unavoidable_halo_and_stage_inventory_are_admitted_before_pack() {
     let small = ImageLimits { working_bytes: 8 * 1024 * 1024, ..limits };
     let p = request.prepare(ImageInputs::single(&source), small).unwrap();
     assert!(select(&p, &caps, 1).is_err());
+}
+
+#[test]
+fn a_wide_blur_reserves_its_reduced_copy_and_needs_no_stripes() {
+    let limits = ImageLimits::default();
+    let caps = wgpu::Limits::default();
+    let source = make_source(170, 263);
+    let request = ImageRequest::Blur { options: Blur::Gaussian { sigma: 64. } };
+    let p = request.prepare(ImageInputs::single(&source), limits).unwrap();
+    let r = select(&p, &caps, 128).unwrap();
+    let wide = p.wide_blur().unwrap();
+    assert!(r.stripes.is_none());
+    assert_eq!((r.stages, r.float_bytes), (4, u64::from(wide.width) * u64::from(wide.height) * 32));
+    let packed = pack(&p, &r).unwrap();
+    assert_eq!(packed.stages.iter().map(|s| (s[0], s[5])).collect::<Vec<_>>(), [(10, wide.height), (11, wide.height), (12, wide.height), (13, 263)]);
+    assert_eq!(packed.params[33..36], [wide.factor, wide.width, wide.height]);
+    let small = ImageLimits { working_bytes: p.reference_working_bytes().unwrap() + r.extra_bytes - 1, ..limits };
+    let p = request.prepare(ImageInputs::single(&source), small).unwrap();
+    assert!(select(&p, &caps, 128).is_err());
 }

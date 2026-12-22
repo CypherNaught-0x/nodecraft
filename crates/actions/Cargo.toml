@@ -18,6 +18,8 @@ serde_json = { workspace = true }
 regex = { workspace = true }
 regex-syntax = { workspace = true }
 harfrust = { workspace = true }
+unicode-bidi = { workspace = true }
+unicode-segmentation = { workspace = true }
 skrifa = { workspace = true }
 vello_cpu = { workspace = true }
 

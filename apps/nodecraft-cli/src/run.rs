@@ -151,7 +151,8 @@ impl Runner {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
             }),
         };
-        let host = RunHost::new(runtime, budget).with_previews(previews);
+        // Held results end with the CLI, so one cut short is kept with the others and said to be.
+        let host = RunHost::new(runtime, budget).with_previews(previews).with_cut_short_recorded();
         Ok(Self { host, tokio: Some(tokio), progress: None })
     }
 
@@ -239,7 +240,8 @@ impl Runner {
     }
 
     /// Runs `targets` with their stale upstream (every stale card when empty) once `quote`'s
-    /// price is agreed to, and waits until the run ends. Returns each step's outcome.
+    /// price is agreed to, and waits until the run ends. Returns each step's outcome; a step whose
+    /// provider cut its result short is listed as `recorded` and again as `cut_short`.
     pub fn run(&mut self, session: &mut Session, canvas: CanvasId, targets: &[NodeId], quote: &Value, consent: Consent) -> Result<Vec<Value>, Error> {
         self.run_within(session, canvas, targets, quote, consent, None)
     }
@@ -281,6 +283,7 @@ impl Runner {
                     | RunNotice::NotEstimated { .. } => {}
                     RunNotice::Recorded { node, .. } => steps.push(json!({"node": node, "status": "recorded"})),
                     RunNotice::Failed { node, reason, .. } => steps.push(json!({"node": node, "status": "failed", "reason": reason})),
+                    RunNotice::CutShort { node, reason, .. } => steps.push(json!({"node": node, "status": "cut_short", "reason": reason})),
                     RunNotice::Cancelled { node, .. } => steps.push(json!({"node": node, "status": "cancelled"})),
                     RunNotice::Unaccounted { node, reason, .. } => steps.push(json!({"node": node, "status": "unaccounted", "reason": reason})),
                     // Cancelling at the deadline refuses a run still waiting to start.
@@ -345,8 +348,12 @@ fn accept(quote: &Value, consent: Consent) -> Result<Value, Error> {
     let refused = |message: String| Error::new(ErrorKind::Budget, message);
     let token = quote["token"].as_str().ok_or_else(|| Error::new(ErrorKind::Internal, "the quote has no token"))?;
     if quote["allowed"].as_bool() != Some(true) {
-        let reasons: Vec<&str> = ["blocked", "blocks"].iter().flat_map(|key| quote[*key].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
-        return Err(refused(format!("the run isn't allowed: {}", reasons.join("; "))));
+        let mut reasons: Vec<&str> =
+            ["blocked", "blocks"].iter().flat_map(|key| quote[*key].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
+        // Only a full project is in the way: no budget can help.
+        let kind = if reasons.is_empty() && quote["no_room"].is_string() { ErrorKind::Conflict } else { ErrorKind::Budget };
+        reasons.extend(quote["no_room"].as_str());
+        return Err(Error::new(kind, format!("the run isn't allowed: {}", reasons.join("; "))));
     }
     let steps = quote["steps"].as_array().map_or(&[][..], Vec::as_slice);
     if quote["steps_total"].as_u64().is_some_and(|total| u64::try_from(steps.len()).is_ok_and(|n| n != total)) {

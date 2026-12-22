@@ -57,6 +57,14 @@ pub fn fonts(node: &Node) -> Vec<(&str, &AssetRef)> {
         .collect()
 }
 
+/// The fonts `node` holds as an action's parameter; None when it holds none. Only the readable
+/// ones: a run draws text naming any other as Lato.
+pub(crate) fn fonts_param(node: &Node) -> Option<Value> {
+    let held = fonts(node);
+    let pairs = held.into_iter().map(|(name, font)| Value::List(vec![Value::Text(name.into()), Value::Media(font.clone())]));
+    Some(Value::List(pairs.collect())).filter(|pairs| !matches!(pairs, Value::List(pairs) if pairs.is_empty()))
+}
+
 fn edge(name: &str, label: &str) -> ParamSpec {
     ParamSpec {
         name: name.into(),
@@ -120,11 +128,8 @@ impl NodeKind for LayersKind {
     fn plan(&self, ctx: &PlanCtx<'_>) -> Result<Vec<JobSpec>, Error> {
         let mut params = self.validate_instance(ctx.node, true)?.into_visible_values();
         params.insert(SPEC_PARAM.into(), Value::Text(stored(ctx.node)?.into()));
-        // The readable fonts only; a run draws text naming any other as Lato.
-        let held = fonts(ctx.node);
-        if !held.is_empty() {
-            let pairs = held.into_iter().map(|(name, font)| Value::List(vec![Value::Text(name.into()), Value::Media(font.clone())])).collect();
-            params.insert(FONTS_PARAM.into(), Value::List(pairs));
+        if let Some(fonts) = fonts_param(ctx.node) {
+            params.insert(FONTS_PARAM.into(), fonts);
         }
         let mut inputs = Vec::new();
         let mut sources = Vec::new();

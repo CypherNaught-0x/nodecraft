@@ -38,6 +38,12 @@ struct Mailbox {
     submitted: Vec<(JobId, nodecraft_providers::JobHandle)>,
 }
 
+impl assets::Deliveries for Mailbox {
+    fn deliveries(&mut self) -> &mut BTreeMap<JobId, assets::Delivery> {
+        &mut self.deliveries
+    }
+}
+
 /// Restored jobs being followed.
 pub(super) struct Resumes {
     runner: Option<Arc<ProviderRunner>>,
@@ -82,15 +88,8 @@ impl Resumes {
                 Arc::clone(runtime),
                 nodecraft_providers::RunLimits::default(),
                 Arc::new(move |job, delivery| {
-                    let (delivery, work) = assets::Delivery::new(delivery);
+                    let delivery = assets::Delivery::new(delivery, job, &prepare);
                     lock(&deliveries).deliveries.insert(job, delivery);
-                    if let Some(completed) = work {
-                        let prepared = prepare.prepare(job, &completed);
-                        if let Some(delivery) = lock(&deliveries).deliveries.get_mut(&job) {
-                            delivery.prepared = Some(prepared);
-                            delivery.preparing = false;
-                        }
-                    }
                 }),
                 Arc::new(move |job, sent: Sent<'_>, update: RunUpdate| {
                     let mut mailbox = lock(&reports);
@@ -114,6 +113,7 @@ impl Resumes {
         runtime: &Arc<dyn Runtime>,
         budget: &JobBudget,
         store: Arc<nodecraft_format::AssetStore>,
+        up_to: bool,
     ) -> Result<(), Box<(Submitted, String)>> {
         let runner = self.runner(runtime, budget);
         let id = JobId(self.next);
@@ -144,6 +144,7 @@ impl Resumes {
             provider: Some(entry.target.adapter().to_owned()),
             model: Some(entry.model.clone()),
             estimate: entry.estimate,
+            up_to: up_to && entry.estimate.is_some(),
             state: JobState::Queued,
             sent: true,
             cancel_requested: false,
@@ -154,6 +155,7 @@ impl Resumes {
             unrefused_attempt: false,
             preview: None,
             made: None,
+            detail: None,
             timing: Default::default(),
         };
         self.jobs.live.insert(id, view);
@@ -162,6 +164,7 @@ impl Resumes {
         self.live.insert(id, (entry, cancel.clone()));
         let mailbox = Arc::clone(&self.mailbox);
         let clock = Arc::clone(runtime);
+        let preparation = self.preparation.worker();
         runtime.spawn(Box::pin(async move {
             let mut start = start;
             let mut wait = BACKOFF_MS;
@@ -178,6 +181,7 @@ impl Resumes {
                     outcome => break outcome,
                 }
             };
+            assets::prepare_delivery(Arc::clone(&mailbox), id, preparation).await;
             lock(&mailbox).outcomes.push((id, outcome));
         }));
         Ok(())
@@ -342,10 +346,11 @@ fn failed(notice: &RunNotice) -> JobState {
 /// the card is still there. A result that can't be recorded, its project's included when that
 /// isn't open, is held (#369); a held result is retried or placed only once its project is open.
 fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, held: &Mutex<Held>) -> RunNotice {
-    let assets::Delivery { completion: delivery, prepared, .. } = delivery;
+    let assets::Delivery { completion: mut delivery, prepared, .. } = delivery;
     let (canvas, node) = (entry.canvas, entry.node);
     let outcome = match &entry.recipe {
         _ if session.document().id() != entry.project => Err("it finished after a restart, but its project isn't open, so it wasn't recorded".into()),
+        _ if delivery.completed.cut_short.is_some() => Err(delivery.completed.cut_short.take().unwrap_or_default()),
         Some(recipe) => record_prepared(session, canvas, node, &entry.routes, recipe, &delivery.completed, prepared),
         None => Err("it finished after a restart, but its step needs other jobs' results too, so it wasn't recorded".into()),
     };

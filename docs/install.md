@@ -178,7 +178,8 @@ keys are kept):
 | Linux | `$XDG_CONFIG_HOME/nodecraft` (usually `~/.config/nodecraft`); Flatpak: `~/.var/app/io.github.cyphernaught0x.nodecraft/config/nodecraft` |
 
 Set `NODECRAFT_CONFIG_DIR` to use another folder, or to an empty value to keep settings in memory
-only. A `portable.txt` next to the executable (next to `NodeCraft.app` on macOS) turns on portable
+only. A window with its own folder doesn't know which projects your other windows have open; saving
+still refuses to replace a file that changed since it was opened. A `portable.txt` next to the executable (next to `NodeCraft.app` on macOS) turns on portable
 mode on any platform. A damaged file is renamed aside and the defaults are used; an invalid value
 resets its section to the defaults, and the next save writes them over it.
 
@@ -214,6 +215,10 @@ name are left out before a line is written. This works by the shape of the text 
 much rather than too little, but no rule finds everything: read the text before you share it.
 Of paths in NodeCraft's settings folder, those of its own files stay readable, as
 `<app-folder>/recovery/…`; anything else in that folder is left out like any other path.
+
+NodeCraft tidies these folders itself, in the background. Lock files for projects that aren't open go
+after a day, as do temporary files from a write that a crash cut off. Copies of unsaved work
+(`recovery/session.journal.unrecovered-*`) stay until you recover and save them, or discard them.
 
 ## Optional FFmpeg tools
 

@@ -142,13 +142,24 @@ together they land.
 Other workflows cover what the legs leave out:
 
 - **Nightly** runs `panic_hunt`, the GPU parity tests on a software Vulkan driver, and the web
-  package with its size limit. Run it by hand on a branch that touches any of them.
+  package with its size limit. It then
+  [starts that package in headless Chrome](#starting-the-packaged-browser-app) and checks that
+  unsaved work is offered back after a crash, which no pull request check does. Run it by hand on a
+  branch that touches any of them, the browser app (`apps/nodecraft-web`) or its recovery storage
+  (`crates/ui-egui/src/app/web_journal/`).
 - **Dependencies** checks `Cargo.lock` against `deny.toml` with
   [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (advisories, licences, sources), when a
   manifest or the lockfile changes and once a day. Locally: `cargo deny check`. An advisory needs an
   update, or an entry in `deny.toml` that says why it doesn't apply.
 - **Packaging lint** checks the scripts in `packaging/`.
 - **Performance** collects the [performance workloads](performance.md) once a week.
+
+## Text and this computer's fonts
+
+Text draws with the font it names, then the bundled Lato, then, in the desktop app and the CLI, this
+computer's own fonts ([decision](decisions/2026-12-22-text-falls-back-to-system-fonts.md)).
+`NODECRAFT_SYSTEM_FONTS=0` leaves the last out, which shows what another computer without them would
+draw. Tests never turn them on.
 
 ## Image actions on the GPU
 
@@ -274,7 +285,8 @@ rather than reusing an old recorder-only nanosecond estimate.
 | `cargo xtask layers` | print the crate → layer table and fail on layering violations |
 | `cargo xtask wasm` | `cargo check --target wasm32-unknown-unknown` for every layered crate and the `nodecraft-web` app |
 | `cargo xtask browser` | the browser tests (#1038), compiled to wasm32 and run in headless Chrome by `wasm-bindgen-test-runner`; needs `cargo install wasm-bindgen-cli --version <Cargo.lock's wasm-bindgen> --locked` and a `chromedriver` matching the installed Chrome (on `PATH`, or `CHROMEDRIVER`). CI's Linux leg runs it |
-| `cargo xtask catalog-check` | validate `assets/catalog/*.toml` and that each file is built in (`docs/catalog.md`); also part of `cargo test` |
+| `cargo xtask web-boot [SITE] [--shots DIR]` | start the packaged browser app in headless Chrome and fail if it doesn't come up ([below](#starting-the-packaged-browser-app)); needs Chrome, no WebDriver. The nightly and release workflows run it |
+| `cargo xtask catalog-check` | validate `assets/catalog/*.toml` and that each file is built in (`docs/catalog.md`), and warn about prices last checked more than 90 days ago; also part of `cargo test` |
 | `cargo xtask decisions` | check `docs/decisions/`: dated record files with matching headings, and no entries in `docs/decisions.md`; also part of the `layers` step of `ci` |
 | `cargo xtask ci` | all of the above plus fmt, clippy and tests; stops at the first failure |
 | `cargo xtask ci --quick [--base REF]` | fmt, clippy, layers and the changed packages' tests without the slow ones ([Quick and full](#quick-and-full)) |
@@ -518,3 +530,25 @@ compiling in can't pass unseen. Without a matching `chromedriver`, run the runne
 under the target directory, built by
 `cargo test -p nodecraft-engine --target wasm32-unknown-unknown --test browser_plugins_wasm --no-run`)
 and open the address it prints in any browser: the page shows each test's result.
+
+### Starting the packaged browser app
+
+A browser build that compiles can still panic at start or draw nothing, and there no guard catches a
+panic. So after `packaging/web/package.sh`:
+
+```sh
+cargo xtask web-boot                          # the site package.sh just built
+cargo xtask web-boot path/to/site --shots out # another one, keeping pictures of each step
+```
+
+It serves the site from this machine and opens it in headless Chrome with a throwaway profile. The
+check fails when the page doesn't finish loading, says the app stopped, stays blank, or puts an error
+in its console. Then it adds a card with the pointer and the keyboard, waits until the edit is in
+IndexedDB, kills the tab's process and loads the page again: the app has to offer the work back.
+
+Chrome is found where it is normally installed, or through `CHROME`. It draws WebGL in software and
+resolves no host name, so the check does the same on every machine and reaches no provider. A console
+*error* is a failure, so log what a person can go on working with as a warning.
+
+`cargo test -p xtask --bin xtask web_boot -- --ignored` tries the check on small pages that fail in
+each of these ways.

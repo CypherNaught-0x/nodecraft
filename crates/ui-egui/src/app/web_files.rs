@@ -403,6 +403,7 @@ impl NodeCraftApp {
         ];
         let anchor = self.topbar.file.unwrap_or_else(|| self.topbar_rect());
         let mut chosen = None;
+        let mut storage = false;
         let mut open = self.web_files.menu_open;
         let mut diagnostics = false;
         super::topbar::file_popup(ui.ctx(), anchor, &mut open, t, |ui| {
@@ -412,10 +413,14 @@ impl NodeCraftApp {
                 }
             }
             ui.separator();
+            storage = super::topbar::storage_item(ui, t).clicked();
             diagnostics = super::topbar::menu_item(ui, crate::icons::Icon::Info, "Copy diagnostics…", None, None, t).clicked();
         });
-        self.web_files.menu_open = open && chosen.is_none() && !diagnostics;
-        let owns = was_open || self.web_files.menu_open || chosen.is_some() || diagnostics;
+        self.web_files.menu_open = open && chosen.is_none() && !storage && !diagnostics;
+        let owns = was_open || self.web_files.menu_open || chosen.is_some() || storage || diagnostics;
+        if storage {
+            self.project_storage.open();
+        }
         if diagnostics {
             self.open_diagnostics();
         }

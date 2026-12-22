@@ -74,16 +74,11 @@ pub(super) fn check(r: &HttpResponse, key: &Secret, about: About) -> Result<(), 
         let why = if code.is_empty() { message.clone() } else { crate::reason::because(&code, &message) };
         let text = about.refused("Comfy Cloud", r.status, &why).unwrap_or_else(|| {
             let billed = if about == About::Create && !refused_create(r) { "; the job may have been created and billed" } else { "" };
-            format!("Comfy Cloud refused the request (HTTP {}{label}): {message}{billed}", r.status)
+            format!("{}{billed}", crate::reason::because(&format!("Comfy Cloud refused the request (HTTP {}{label})", r.status), &message))
         });
         ProviderError::new(kind(&code, r.status), text)
     };
-    out.retry_after_ms = r
-        .header("retry-after")
-        .filter(|v| v.len() <= 16)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .filter(|ms| *ms <= 3_600_000);
+    out.retry_after_ms = crate::common::retry_after(r);
     Err(out)
 }
 

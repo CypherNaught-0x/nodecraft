@@ -64,6 +64,9 @@ pub(super) struct Live {
     /// Takes rounds in the frame even where threads exist, as the browser does (tests).
     #[cfg(test)]
     pub(super) in_frame: bool,
+    /// Less work than a round is given, for tests.
+    #[cfg(test)]
+    pub(super) work_limit: Option<usize>,
     /// The canvas and revision last looked at.
     checked: Option<(CanvasId, u64)>,
     /// Nodes that failed, with the input hash they failed with: not retried (or reported
@@ -97,6 +100,8 @@ impl Default for Live {
             budget: FRAME_BUDGET,
             #[cfg(test)]
             in_frame: false,
+            #[cfg(test)]
+            work_limit: None,
             checked: None,
             failed: BTreeMap::new(),
             errors: Default::default(),
@@ -367,6 +372,11 @@ impl NodeCraftApp {
     /// the frames that follow.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::needless_return))]
     fn live_spawn(&mut self, ctx: &egui::Context, job: LiveJob) {
+        #[cfg(test)]
+        let job = match self.live.work_limit {
+            Some(units) => job.with_work_limit(units),
+            None => job,
+        };
         let owner = self.session.document_lineage();
         self.live.owner = Some(owner.clone());
         self.live.scope = Some(LiveScope {

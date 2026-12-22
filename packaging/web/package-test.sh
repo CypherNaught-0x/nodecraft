@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks the size limits of packaging/web/package.sh on a stand-in site, with no build and in a
-# temporary folder (CI: .github/workflows/packaging-lint.yml).
+# Checks packaging/web/package.sh in a temporary folder: its size limits on a stand-in site, and the
+# compiler flags it hands to a stand-in trunk. Builds nothing (CI: .github/workflows/packaging-lint.yml).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TMP="$(mktemp -d)"
@@ -37,3 +37,46 @@ try 100001
 [ "$status" = 1 ] || fail "an oversized file passed (exit $status): $out"
 [ ! -f "$ZIP" ] || fail "an oversized site left a zip behind"
 echo "web package size limits ok"
+
+# What the build would get. The stand-ins come first in PATH, so no real build runs.
+mkdir -p "$TMP/bin" "$TMP/cargo/registry/src/index"
+cat >"$TMP/bin/trunk" <<'EOF'
+#!/usr/bin/env bash
+printf '%s' "$CARGO_ENCODED_RUSTFLAGS" | tr '\037' '\n' >"$TRUNK_FLAGS"
+while [ "$1" != --dist ]; do shift; done
+mkdir -p "$2"
+echo '<!doctype html>' >"$2/index.html"
+head -c 1000 /dev/zero >"$2/app_bg.wasm"
+EOF
+cat >"$TMP/bin/wasm-opt" <<'EOF'
+#!/usr/bin/env bash
+while [ "$1" != -o ]; do shift; done
+cp "$3" "$2"
+EOF
+chmod +x "$TMP/bin/trunk" "$TMP/bin/wasm-opt"
+export PATH="$TMP/bin:$PATH" CARGO_HOME="$TMP/cargo" TRUNK_FLAGS="$TMP/flags"
+REMAPS="--remap-path-prefix=$TMP/cargo/=
+--remap-path-prefix=$TMP/cargo/registry/src/index/="
+
+# flags <expected, one per line> [VAR=value...]: package with those variables set.
+flags() {
+  local want="$1" got
+  shift
+  out="$(env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "$@" "$HERE/package.sh" 2>&1)" || fail "packaging with $* failed: $out"
+  got="$(cat "$TRUNK_FLAGS")"
+  [ "$got" = "$want" ] || fail "with $* the build got these flags:
+$got
+instead of:
+$want"
+}
+
+flags "$REMAPS"
+flags "$REMAPS" RUSTFLAGS="  "
+flags "-Cdebuginfo=0
+--cfg
+*
+$REMAPS" RUSTFLAGS=$' -Cdebuginfo=0  --cfg\t*\n '
+flags "--cfg
+a b
+$REMAPS" RUSTFLAGS=-ignored CARGO_ENCODED_RUSTFLAGS=$'--cfg\037a b'
+echo "web package compiler flags ok"

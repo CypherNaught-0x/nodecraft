@@ -7,11 +7,15 @@
 //!
 //! Layer and allowed dependencies: `docs/architecture.md`, enforced by `cargo xtask layers`.
 
+pub mod date;
 pub mod model;
+#[cfg(any(target_arch = "wasm32", test))]
+mod packed;
 pub mod pricing;
 pub mod select;
 
-pub use model::{InputRole, ModeSpec, ModelDescriptor};
+pub use date::Date;
+pub use model::{InputRole, ModeSpec, ModelDescriptor, Retirement};
 pub use pricing::{LongPrompt, Price, Pricing, TokenRates, Unit};
 pub use select::{Choice, Effort, MAX_MULTIPLE, Rejected, Request, Selection};
 
@@ -79,6 +83,9 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("kling.toml", include_str!("../../../assets/catalog/kling.toml")),
 ];
 
+/// Days after which a price should be compared with its source again.
+pub const PRICE_CHECK_DAYS: u64 = 90;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -101,6 +108,13 @@ impl Catalog {
         Ok(catalog)
     }
     /// The catalog shipped with this build.
+    #[cfg(target_arch = "wasm32")]
+    pub fn builtin() -> Result<Self, Error> {
+        packed::builtin()
+    }
+
+    /// The catalog shipped with this build.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn builtin() -> Result<Self, Error> {
         let mut catalog = Self::default();
         for (name, text) in BUILTIN {
@@ -153,6 +167,30 @@ impl Catalog {
     /// The models cards offer: every model but those with `cards = false`.
     pub fn card_models(&self) -> impl Iterator<Item = &ModelDescriptor> {
         self.models.values().filter(|model| model.cards)
+    }
+
+    /// What a person is told about a model its provider switches off, before and after the day:
+    /// what happens when, and which model to use instead. `None` when no date is announced.
+    pub fn retirement_notice(&self, model: &ModelDescriptor, today: Date) -> Option<String> {
+        let retires = model.retires.as_ref()?;
+        let instead = retires.replacement.as_deref().map(|id| self.get(id).map_or(id, |model| model.label.as_str()));
+        let (label, on) = (&model.label, retires.on);
+        Some(match (model.retired(today), instead) {
+            (true, Some(instead)) => format!("{label} was switched off by its provider on {on}. Switch to {instead}."),
+            (true, None) => format!("{label} was switched off by its provider on {on}. Choose another model."),
+            (false, Some(instead)) => format!("{label} stops working on {on}. Switch to {instead} before then."),
+            (false, None) => format!("{label} stops working on {on}. Choose another model before then."),
+        })
+    }
+
+    /// Priced models whose price nobody has compared with its source for more than
+    /// [`PRICE_CHECK_DAYS`] days, with the days since: the longest unchecked first. A price
+    /// without a date is left out; the shipped catalog has none (its tests say so).
+    pub fn unchecked_prices(&self, today: Date) -> Vec<(&ModelDescriptor, u64)> {
+        let age = |model: &ModelDescriptor| model.price_checked.map(|checked| today.days_after(checked));
+        let mut old: Vec<_> = self.models().filter_map(|model| age(model).filter(|days| *days > PRICE_CHECK_DAYS).map(|days| (model, days))).collect();
+        old.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
+        old
     }
 
     pub fn len(&self) -> usize {

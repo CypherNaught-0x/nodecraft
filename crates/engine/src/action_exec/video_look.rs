@@ -4,6 +4,8 @@
 //! (but Duplicate): browsers have no video service.
 use super::video::thousandths;
 use super::{LocalActions, number, word};
+use nodecraft_actions::layers::{BUILTIN_FONT, caption};
+use nodecraft_exec::run::Watch;
 use nodecraft_nodes::video_look::{DUPLICATE, FILTER, GRADE, KEY, MAX_COPIES, WATERMARK};
 use nodecraft_types::{ParamValues, Value};
 
@@ -118,9 +120,12 @@ fn job(action: &str, params: &ParamValues, inputs: usize) -> Result<Job, String>
                     if text.is_empty() {
                         return Err("type the watermark's text first".into());
                     }
-                    if text.len() > nodecraft_actions::layers::caption::MAX_CAPTION_TEXT {
+                    if text.len() > caption::MAX_CAPTION_TEXT {
                         return Err("the watermark's text is too long".into());
                     }
+                    // Before the video is read or rendered, which can take minutes.
+                    caption::check(text, BUILTIN_FONT, &super::layers::drawable(&[]))
+                        .map_err(|e| format!("the watermark can't be drawn: {e}; change the text, or use a picture as the watermark"))?;
                     Mark::Text { text: text.to_owned(), size: per_mille(params, "text_size", 1.0, 30.0)?, color: rgba(params, "text_color")? }
                 }
                 "image" => {
@@ -194,47 +199,47 @@ fn placed(picture: (u32, u32), frame: (u32, u32), width: u16, spot: (u8, u8), ma
 }
 
 impl LocalActions {
-    pub(super) fn video_look(&self, action: &str, params: &ParamValues, inputs: &[Value], cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
+    pub(super) fn video_look(&self, action: &str, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
         match job(action, params, inputs.len())? {
             Job::Duplicate(copies) => {
                 let video = inputs.first().ok_or("connect a video first")?;
                 Ok(Value::List(vec![video.clone(); copies]))
             }
-            job => self.render_look(job, params, inputs, cancelled),
+            job => self.render_look(job, params, inputs, watch),
         }
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 impl LocalActions {
-    fn render_look(&self, _: Job, _: &ParamValues, _: &[Value], _: &dyn Fn() -> bool) -> Result<Value, String> {
+    fn render_look(&self, _: Job, _: &ParamValues, _: &[Value], _: Watch<'_>) -> Result<Value, String> {
         Err("editing videos needs the desktop app".into())
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use super::super::timeline::native::{closed, message, service, wait};
+    use super::super::timeline::native::{service, staged};
     use super::super::video::{frame_for, quality};
-    use super::{Effect, Job, LocalActions, Mark, corner, placed};
+    use super::{Effect, Job, LocalActions, Mark, Watch, corner, placed};
     use nodecraft_media::video::{self as media, ComposeCaption, ComposeClip, ComposeSpec, Look, Placement, StillAsset, VideoError, VideoService};
     use nodecraft_types::{ParamValues, Value};
     use std::sync::Arc;
 
-    fn still(service: &VideoService, rgba: &[u8], (width, height): (u32, u32), cancelled: &dyn Fn() -> bool) -> Result<StillAsset, String> {
-        let job = service.stage_still(Arc::from(rgba), width, height).map_err(|(error, _)| match error {
-            VideoError::Invalid => "the connected picture is larger than 8192 pixels a side".to_owned(),
-            other => message(closed(other)),
-        })?;
-        wait(job, cancelled).map_err(message)
+    fn still(service: &VideoService, rgba: &[u8], (width, height): (u32, u32), watch: Watch<'_>) -> Result<StillAsset, String> {
+        let job = service.stage_still(Arc::from(rgba), width, height).map_err(|(error, _)| error);
+        if matches!(job, Err(VideoError::Invalid)) {
+            return Err("the connected picture is larger than 8192 pixels a side".to_owned());
+        }
+        staged(job, watch)
     }
 
     impl LocalActions {
-        pub(super) fn render_look(&self, job: Job, params: &ParamValues, inputs: &[Value], cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
+        pub(super) fn render_look(&self, job: Job, params: &ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
             let quality = quality(params)?;
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to edit videos")?;
-            let service = service(tools, cancelled)?;
-            let video = self.import_video(&service, inputs.first(), "connect a video first", cancelled)?;
+            let service = service(tools, watch.cancelled)?;
+            let video = self.import_video(&service, inputs.first(), "connect a video first", watch)?;
             let m = video.metadata();
             let length = m.duration_us;
             let (size, fps) = frame_for(m.width, m.height, m.sar, m.rotation, m.frame_rate);
@@ -260,12 +265,12 @@ mod native {
                     let back = match inputs.get(1) {
                         Some(value) => {
                             let picture = self.raster(Some(value)).map_err(|e| e.replace("the input image", "the connected picture"))?;
-                            still(&service, picture.pixels(), (picture.width(), picture.height()), cancelled)?
+                            still(&service, picture.pixels(), (picture.width(), picture.height()), watch)?
                         }
                         None => {
                             background = behind;
                             let [r, g, b] = behind;
-                            still(&service, &[r, g, b, 255].repeat(16 * 16), (16, 16), cancelled)?
+                            still(&service, &[r, g, b, 255].repeat(16 * 16), (16, 16), watch)?
                         }
                     };
                     main.push(ComposeClip::still(back, length).map_err(|_| "the video has no length".to_owned())?);
@@ -281,8 +286,7 @@ mod native {
                             let shape = (picture.width(), picture.height());
                             let (pos_x, pos_y, scale) = placed(shape, size, width, spot, margin);
                             let placement = Placement { pos_x, pos_y, scale, opacity, ..Placement::IDENTITY };
-                            let clip =
-                                ComposeClip::still(still(&service, picture.pixels(), shape, cancelled)?, length).and_then(|c| c.with_placement(placement));
+                            let clip = ComposeClip::still(still(&service, picture.pixels(), shape, watch)?, length).and_then(|c| c.with_placement(placement));
                             layers.push((clip.map_err(|_| "the mark can't be placed".to_owned())?, 0));
                         }
                         Mark::Text { text, size: tall, color } => {
@@ -300,12 +304,13 @@ mod native {
                                 color: [r, g, b, alpha],
                                 stroke: None,
                             };
-                            let drawn = draw::caption(&style, size.0, size.1, nodecraft_actions::image::ImageLimits::default())
-                                .map_err(|e| format!("the watermark can't be drawn: {e}"))?;
+                            let drawn =
+                                draw::caption(&style, &super::super::layers::drawable(&[]), size.0, size.1, nodecraft_actions::image::ImageLimits::default())
+                                    .map_err(|e| format!("the watermark can't be drawn: {e}"))?;
                             if let Some(drawn) = drawn {
                                 let shape = (drawn.raster.width(), drawn.raster.height());
                                 let (x, y) = (corner(spot.0, shape.0, size.0, margin), corner(spot.1, shape.1, size.1, margin));
-                                let mark = still(&service, drawn.raster.pixels(), shape, cancelled)?;
+                                let mark = still(&service, drawn.raster.pixels(), shape, watch)?;
                                 captions.push(ComposeCaption::new(mark, x, y, 0, length).map_err(|_| "the watermark can't be placed".to_owned())?);
                             }
                         }
@@ -321,7 +326,7 @@ mod native {
                     _ => "the video is shorter than one frame".to_owned(),
                 })?
                 .with_quality(quality);
-            self.render(&service, spec, size, cancelled)
+            self.render(&service, spec, size, watch)
         }
     }
 }

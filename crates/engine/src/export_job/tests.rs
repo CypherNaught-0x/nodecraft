@@ -42,7 +42,7 @@ fn a_queued_export_pins_its_bytes_and_retains_the_terminal_receipt() {
     assert_eq!(std::fs::read(&path).unwrap(), b"verified public export");
     let status = exports.status().unwrap();
     assert_eq!(status.id, id);
-    assert_eq!(status.result, Some(ExportResult::Exported { bytes: 22 }));
+    assert_eq!(status.result, Some(ExportResult::Exported { bytes: 22, details: Default::default() }));
     assert_eq!(exports.status(), Some(status));
 }
 

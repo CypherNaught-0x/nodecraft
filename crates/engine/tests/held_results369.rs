@@ -281,6 +281,50 @@ fn a_result_that_fits_its_card_is_recorded_and_nothing_is_held() {
     assert!(listed(&mut f).is_empty());
 }
 
+/// A run whose images can't fit in the project is refused before the provider hears of it, not
+/// after they were paid for; what runs in progress still bring counts as taken.
+#[test]
+fn a_run_whose_media_has_no_room_is_refused_before_it_is_sent() {
+    let mut f = fixture();
+    f.canned.answer(vec![image()]);
+    f.canned.gated.store(true, Ordering::SeqCst);
+    let variations = |f: &mut Fixture, count: u32| f.session.dispatch("node.variations_set", &json!({"canvas": C, "id": PAINTER, "count": count})).unwrap();
+    let fill = |f: &mut Fixture| {
+        for n in 0..1020u32 {
+            f.session.import_asset(&n.to_le_bytes()).unwrap();
+        }
+    };
+    let request = |node: NodeId| json!({"canvas":C,"mode":"selected","nodes":[node]});
+    variations(&mut f, 5);
+    fill(&mut f);
+
+    let quote = f.session.dispatch("run.quote", &request(PAINTER)).unwrap();
+    assert_eq!(quote["allowed"], false);
+    let why = "This run makes 5 media files and this project has room for 4 more. Delete media or results you don't need, then use Remove unused media in Project storage.";
+    assert_eq!((&quote["blocks"], &quote["no_room"]), (&json!([]), &json!(why)), "no budget is in the way");
+    let mut start_anyway = request(PAINTER);
+    start_anyway["accept"] = json!({"token":quote["token"],"partial":false,"unpriced_jobs":0,"amounts":{"USD":quote["totals"]["USD"]["micros"]}});
+    let refused = f.session.dispatch("run.start", &start_anyway).unwrap_err();
+    assert_eq!((refused.kind, refused.message.as_str()), (nodecraft_types::ErrorKind::Conflict, why));
+    drive(&mut f);
+    assert_eq!(f.canned.requests(), 0);
+    // Text takes no room.
+    assert_eq!(f.session.dispatch("run.quote", &request(WRITER)).unwrap()["allowed"], true);
+
+    variations(&mut f, 4);
+    fill(&mut f);
+    start(&mut f, PAINTER);
+    let quote = f.session.dispatch("run.quote", &request(PAINTER)).unwrap();
+    assert_eq!(quote["allowed"], false, "{quote}");
+    assert!(quote["no_room"].as_str().unwrap().contains("no room for more, counting the runs in progress. When they have finished, delete"), "{quote}");
+    f.canned.gated.store(false, Ordering::SeqCst);
+    drive(&mut f);
+    assert_eq!((f.canned.requests(), history(&f, PAINTER).len()), (4, 4));
+    // They have arrived, as one file since they are the same image, and are counted once.
+    let quote = f.session.dispatch("run.quote", &request(PAINTER)).unwrap();
+    assert!(quote["no_room"].as_str().unwrap().contains("this project has room for 3 more. "), "{quote}");
+}
+
 #[test]
 fn several_images_are_recorded_as_one_list() {
     let mut f = fixture();

@@ -12,7 +12,6 @@ description = "NodeCraft: session, command registry, undo stack, event bus and s
 workspace = true
 
 [dependencies]
-nodecraft-template-data.workspace = true
 nodecraft-exec = { workspace = true }
 nodecraft-catalog = { workspace = true }
 # Plugin data packages (#172): the store behind the plugin.* commands.
@@ -43,6 +42,8 @@ ed25519-dalek = { workspace = true }
 # Fallible live execution identities; Web Crypto on wasm, OS entropy natively.
 getrandom = { version = "=0.3.4", features = ["wasm_js"] }
 serde_path_to_error.workspace = true
+# Today's date (when a model retires) on the web too, where std's clock panics.
+web-time = "=1.1.0"
 # Element bundles (#765): one library entry and its images in a stored ZIP.
 zip.workspace = true
 
@@ -50,8 +51,12 @@ zip.workspace = true
 # platform wrappers come from small audited crates). Native only: the browser has no keychain.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 keyring = { version = "=4.2.0", default-features = false, features = ["v1"] }
+# This computer's fonts, for characters a card's fonts and Lato lack.
+fontdb.workspace = true
 # The run journal (#508) is replaced atomically, so a crash mid-save keeps the last one.
 craft-atomic.workspace = true
+# The bundled templates (#952); the browser unpacks its own copy.
+nodecraft-template-data.workspace = true
 # One bounded private verification workspace per process-wide background export slot.
 tempfile.workspace = true
 # Timeline renders (#109) run the ffmpeg the settings name; browsers have no video service.
@@ -62,12 +67,21 @@ nodecraft-media = { workspace = true, features = ["video"] }
 # system call, so there is no unsafe code here.
 windows-version = "=0.1.7"
 
+# The browser build carries the bundled templates compressed (build.rs, src/templates/packed.rs).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+flate2 = { workspace = true }
+
+[build-dependencies]
+flate2 = { workspace = true }
+nodecraft-template-data.workspace = true
+
 # Safe, pinned descriptor-relative filesystem calls for folder-authorized exports (#98).
 # rustix is audited and hides platform unsafe; NodeCraft code contains no unsafe.
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "=1.1.6", features = ["fs", "std"] }
 
 [dev-dependencies]
+flate2 = { workspace = true }
 # Guard against allocations proportional to input-derived nested Timeline results.
 allocation-counter = "=0.8.1"
 nodecraft-media = { workspace = true, features = ["fixtures"] }

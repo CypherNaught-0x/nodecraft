@@ -34,7 +34,7 @@ const ADDED: nodecraft_types::NodeId = nodecraft_types::NodeId::from_bytes([80; 
 /// A launch as the desktop app does it: storage over the folder's journal, the startup question
 /// if there is one, and a first frame.
 fn launch(dir: &Scratch, open: Option<PathBuf>) -> Harness<'static, NodeCraftApp> {
-    let (session, canvas, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: dir.journal(), open }).unwrap();
+    let (session, canvas, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: dir.journal(), locks: None, open }).unwrap();
     let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
     app.attach_recovery(dir.journal(), kept);
     let mut h = Harness::builder().with_size(egui::Vec2::new(1000.0, 700.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
@@ -261,7 +261,7 @@ fn render_recovery_review_evidence() {
     std::fs::create_dir_all(&folder).unwrap();
     let dir = Scratch::new("evidence");
     crash(&dir, true);
-    let (session, canvas, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: dir.journal(), open: None }).unwrap();
+    let (session, canvas, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: dir.journal(), locks: None, open: None }).unwrap();
     let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
     app.attach_recovery(dir.journal(), kept);
     let mut h = Harness::builder().wgpu().with_size(egui::Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
@@ -425,7 +425,7 @@ fn full_kept_slots_refuse_before_replacing_the_newest_live_journal() {
     for n in 1..=storage::MAX_KEPT {
         std::fs::write(dir.0.join(format!("session.journal.unrecovered-{n}")), format!("old retained {n}")).unwrap();
     }
-    let result = NodeCraftApp::storage_session(StorageSetup { recovery: dir.journal(), open: None });
+    let result = NodeCraftApp::storage_session(StorageSetup { recovery: dir.journal(), locks: None, open: None });
     let error = result.err().expect("full retention must not silently checkpoint over the newest work");
     assert!(error.message.contains("recovery folder") && error.message.contains("unrecovered"), "the refusal says how to free a slot: {}", error.message);
     assert_eq!(std::fs::read(dir.journal()).unwrap(), live);
@@ -1070,7 +1070,7 @@ fn a_late_cancel_reports_the_open_that_finished_and_only_then_drops_the_copy() {
 fn a_last_save_result_for_a_replaced_session_touches_neither_the_copy_nor_the_new_session() {
     let Held367 { dir, mut h, gate, copy, bytes, .. } = start_from_last_save_held("last-save-replaced367");
     // The host swaps the session between frames; the old one's open is still held.
-    let (session, _, _, _) = NodeCraftApp::storage_session(StorageSetup { recovery: dir.0.join("other.journal"), open: None }).unwrap();
+    let (session, _, _, _) = NodeCraftApp::storage_session(StorageSetup { recovery: dir.0.join("other.journal"), locks: None, open: None }).unwrap();
     h.state_mut().session = session;
     let replaced = h.state().session.document().clone();
     h.step();
@@ -1118,7 +1118,8 @@ fn startup_open_and_a_recovery_offer_ask_only_once_the_open_has_settled() {
     let dir = Scratch::new("startup-and-offer367");
     crash(&dir, true);
     // Relaunch naming the project on the command line, with the open held.
-    let (session, canvas, kept, open) = NodeCraftApp::storage_session(StorageSetup { recovery: dir.journal(), open: Some(dir.project()) }).unwrap();
+    let (session, canvas, kept, open) =
+        NodeCraftApp::storage_session(StorageSetup { recovery: dir.journal(), locks: None, open: Some(dir.project()) }).unwrap();
     let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
     app.files.startup = open;
     app.attach_recovery(dir.journal(), kept);
@@ -1526,7 +1527,7 @@ fn render_recovery_question_evidence() {
     let output = PathBuf::from(std::env::var_os("NODECRAFT_REVIEW_EVIDENCE").unwrap());
     std::fs::create_dir_all(&output).unwrap();
     let render = |dir: &Scratch, name: &str, theme| {
-        let (session, canvas, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: dir.journal(), open: None }).unwrap();
+        let (session, canvas, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: dir.journal(), locks: None, open: None }).unwrap();
         let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
         app.attach_recovery(dir.journal(), kept);
         let mut h = Harness::builder().wgpu().with_size(egui::Vec2::new(1000.0, 700.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);

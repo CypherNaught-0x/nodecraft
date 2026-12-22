@@ -174,11 +174,14 @@ in [`AGENTS.md`](AGENTS.md#quality-gates). The full gate is `cargo xtask ci`; wh
    feature. It implements `Provider` (`submit`, `poll`, `cancel`), maps errors onto the shared
    error kinds (blocked content, unsupported input, busy, timeout, budget, auth, network), uses
    idempotency keys where the API supports them, caps download sizes, and sends API keys only
-   through `HttpRequest::secret_header` so they never follow a redirect to another host.
+   through `HttpRequest::secret_header` so they never follow a redirect to another host. Use
+   `crates/providers/src/common.rs` for `Retry-After`, choices, counts, data URIs and fetching the
+   finished file, and `reason.rs` for anything the provider said.
    Add the feature to `all-adapters` in `crates/providers/Cargo.toml`: CI, `cargo xtask ci` and the
    engine build with that list, and a test fails if an adapter is missing from it.
 3. **Tests:** fixture-based contract tests for submit, progress, success, every error kind and
-   cancellation. Add one opt-in live smoke test.
+   cancellation, and a row in `crates/providers/src/conformance_tests.rs`. Add one opt-in live smoke
+   test.
 4. **Docs:** add a row to `docs/providers.md` covering auth setup, supported modes and known
    limits.
 

@@ -47,6 +47,7 @@ description = "Public deterministic test fixture"
 quality = 1
 latency_s = 0
 pricing = {{ type = "per_call", price = "0.01 USD" }}
+up_to = true
 [[model.modes]]
 id = "text-to-text"
 output = "text"
@@ -221,6 +222,8 @@ fn a_job_cut_off_by_a_kill_is_followed_after_restart_charged_once_and_recorded()
     assert!(!second.host.has_waiting());
     assert!(second.host.is_busy());
     assert_eq!(second.host.running().into_iter().collect::<Vec<_>>(), [(C, WRITER)]);
+    let followed: Vec<_> = second.host.jobs().iter().map(|job| (job.estimate.map(|m| m.micros), job.up_to)).collect();
+    assert_eq!(followed, [(Some(10_000), true)], "its price is still the most it can cost");
     let notices = pump_until(&mut second, "the resumed job never ended", |f| !f.host.is_busy());
     assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: WRITER }), "{notices:?}");
     assert_eq!(mock.requests().len(), 1, "followed, never sent again");

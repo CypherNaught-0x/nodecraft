@@ -94,6 +94,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "file.save",
     "file.save_as",
     "file.cancel",
+    // Read-only: whether the project is nearly full.
+    "project.storage",
     // Read-only, names no path: how a background save or open the agent asked for went (#367).
     "file.status",
     "node.add",
@@ -324,6 +326,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "timeline.caption_add",
     "timeline.caption_update",
     "timeline.caption_remove",
+    "timeline.font_add",
+    "timeline.font_remove",
     // Elements only add and wire cards; the sheet card runs (and is quoted) through run.start.
     "element.create",
     "element.sheet",
@@ -367,6 +371,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
 pub const HUMAN_ONLY: &[&str] = &[
     // It opens a window of the system's file manager (rec-6).
     "app.open_log_folder",
+    // It drops undo steps, which are the person's way back from what an agent did.
+    "project.remove_unused_media",
     // Moving OS focus belongs to the person; the narrow desktop owner channel uses dispatch.
     "file.focus_owner",
     // The library is shared by every project and outside undo, so only a person changes it.
@@ -420,6 +426,7 @@ pub const HUMAN_ONLY: &[&str] = &[
     // What lands on the person's clipboard is what they paste next: theirs to put there (#831).
     "history.copy",
     "deck.export",
+    "deck.export_images",
     // Writing result files into a folder is a person's decision, for the same reason `file.save`
     // is: the destination is outside the project and outside undo (#98).
     "export.local_run",

@@ -171,6 +171,10 @@ pub fn prepare(c: &Context<'_>, selection: &Selection) -> Result<PreparedSwap, E
         .map(|node| node.kind.as_str())
         .ok_or_else(|| Error::new(ErrorKind::NotFound, "selected node does not exist"))?;
     let destination = catalog.model(kind, &selection.model).ok_or_else(|| Error::new(ErrorKind::Unsupported, "destination model is unavailable"))?;
+    let models = c.resources.require::<crate::run_cmds::RunCatalog>()?.catalog();
+    if let Some(definition) = models.get(&selection.model).filter(|definition| definition.retired(crate::calendar::today(c.resources))) {
+        return Err(Error::new(ErrorKind::Unsupported, crate::calendar::notice(c.resources, models, definition).unwrap_or_default()));
+    }
     destination.parameters.validate()?;
     let limit = crate::session::MAX_HISTORY_BYTES;
     // A serialized destination contract conservatively includes every possible default.

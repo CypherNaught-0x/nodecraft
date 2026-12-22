@@ -802,6 +802,7 @@ impl NodeCraftApp {
         let mut import_folder = false;
         let mut save_results = false;
         let mut focus_owner = false;
+        let mut storage = false;
         let mut diagnostics = false;
         let mut log_folder = false;
         if self.files.menu_open {
@@ -894,6 +895,7 @@ impl NodeCraftApp {
                     .on_disabled_hover_text("A folder is being imported")
                     .clicked();
                 ui.separator();
+                storage = super::topbar::storage_item(ui, t).clicked();
                 diagnostics = super::topbar::menu_item(ui, crate::icons::Icon::Info, "Copy diagnostics…", None, None, t)
                     .on_hover_text("Shows what a bug report needs, for you to read and copy")
                     .clicked();
@@ -909,9 +911,13 @@ impl NodeCraftApp {
                 Err(error) => self.notice = self.notices.error(error.message),
             }
         }
-        let owns = was_open || self.files.menu_open || action.is_some() || recent.is_some() || import_folder || save_results || diagnostics || log_folder;
-        if action.is_some() || recent.is_some() || import_folder || save_results || focus_owner || diagnostics || log_folder {
+        let owns =
+            was_open || self.files.menu_open || action.is_some() || recent.is_some() || import_folder || save_results || storage || diagnostics || log_folder;
+        if action.is_some() || recent.is_some() || import_folder || save_results || focus_owner || storage || diagnostics || log_folder {
             self.files.menu_open = false;
+        }
+        if storage {
+            self.project_storage.open();
         }
         if diagnostics {
             self.open_diagnostics();

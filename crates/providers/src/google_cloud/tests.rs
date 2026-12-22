@@ -48,7 +48,7 @@ pub(super) fn key_file() -> Value {
     })
 }
 /// The keychain value for the fixture account.
-pub(super) fn stored() -> Secret {
+pub(crate) fn stored() -> Secret {
     compact(&serde_json::to_string_pretty(&key_file()).unwrap()).unwrap()
 }
 pub(super) fn fixed_clock(now: u64) -> Clock {

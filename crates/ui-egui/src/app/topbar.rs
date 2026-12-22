@@ -255,6 +255,8 @@ impl Control {
             .image_tint_follows_text_color(true)
             .min_size(Vec2::new(0.0, t.navigation_toolbar_height));
         if let Some(badge) = &self.badge {
+            // File's badge is a warning; the others count.
+            let color = if self.entry == Entry::File { t.stale } else { color };
             button = button.right_text(egui::RichText::new(badge).color(color));
         }
         let response = ui.add_enabled(self.enabled, button);
@@ -263,6 +265,8 @@ impl Control {
             crate::shortcut::with_shortcut(ui.ctx(), "Search", "Command+F")
         } else if self.entry == Entry::Queue {
             self.badge.as_ref().map_or_else(|| self.entry.label().to_owned(), |badge| format!("Queue ({badge})"))
+        } else if self.entry == Entry::File {
+            self.badge.as_ref().map_or_else(|| self.entry.label().to_owned(), |badge| format!("File (storage {badge})"))
         } else if self.entry == Entry::Tags {
             self.badge.as_ref().map_or_else(|| self.entry.label().to_owned(), |badge| format!("Tag filter ({badge} matches)"))
         } else {
@@ -290,6 +294,11 @@ pub(super) fn menu_item(ui: &mut egui::Ui, icon: crate::icons::Icon, label: &str
         Some(why) => response.on_disabled_hover_text(why),
         None => response,
     }
+}
+
+/// The File menu's entry for the Project storage panel.
+pub(super) fn storage_item(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
+    menu_item(ui, Icon::Info, "Project storage…", None, None, t).on_hover_text("How full this project is, and removing media nothing uses")
 }
 
 impl NodeCraftApp {
@@ -320,10 +329,16 @@ impl NodeCraftApp {
             (self.recovery.is_none() && self.files.idle() && self.model_choice.is_none() && !self.model_frame_owned, self.files.menu_open());
         #[cfg(target_arch = "wasm32")]
         let (file_enabled, file_open) = (!self.web_files.blocking() && self.model_choice.is_none() && !self.model_frame_owned, self.web_files.menu_open);
+        let storage = self.storage_nearly_full();
+        let storage_badge = storage.map(|percent| format!("{percent}% full"));
+        let file_hint = storage.map_or_else(
+            || "Open, save and import projects; finish a save or open first".to_owned(),
+            |percent| format!("This project's storage is {percent}% full. Choose Project storage… in this menu to see what makes room."),
+        );
         let tags = self.tag_context_scoped(ctx, Some(popup_id()));
         let tag_badge = tags.active.then(|| tags.matches.to_string());
         let mut entries = vec![
-            (File, file_enabled, file_open, None, "Open, save and import projects; finish a save or open first".to_owned()),
+            (File, file_enabled, file_open, storage_badge, file_hint),
             (
                 Tags,
                 !sheet && tags.viewport_available && !tags.blocked,
