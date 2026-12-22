@@ -97,12 +97,16 @@ struct SaveAs {
     location: String,
     #[serde(default)]
     background: bool,
+    #[serde(default)]
+    overwrite: bool,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Save {
     #[serde(default)]
     background: bool,
+    #[serde(default)]
+    overwrite: bool,
 }
 
 fn available(c: &Context<'_>) -> Result<(), Error> {
@@ -131,7 +135,7 @@ fn cancel(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 fn save(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
-    let background = if value.is_null() { false } else { params::<Save>(value)?.background };
+    let p = if value.is_null() { Save::default() } else { params::<Save>(value)? };
     available(c)?;
     if c.file.read_only {
         return Err(Error::new(ErrorKind::Conflict, "source is read-only; use Save As to a writable destination"));
@@ -140,13 +144,13 @@ fn save(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
         return Err(Error::new(ErrorKind::Conflict, "untitled project needs file.save_as with an explicit location"));
     }
     nodecraft_format::validate_current_project(c.document)?;
-    Ok(Effect::Save { location: None, background })
+    Ok(Effect::Save { location: None, background: p.background, overwrite: p.overwrite })
 }
 fn save_as(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     let p: SaveAs = params(value)?;
     available(c)?;
     nodecraft_format::validate_current_project(c.document)?;
-    Ok(Effect::Save { location: Some(StorageLocation::from_command(p.location)?), background: p.background })
+    Ok(Effect::Save { location: Some(StorageLocation::from_command(p.location)?), background: p.background, overwrite: p.overwrite })
 }
 fn enabled_open(c: &Context<'_>, v: &Value) -> Result<(), Error> {
     open(c, v).map(|_| ())
@@ -226,7 +230,7 @@ pub fn specs() -> Vec<CommandSpec> {
             input_schema: save_schema,
             label: "Save project",
             shortcut: Some("Command+S"),
-            params_doc: "{background?: bool}; save to the current location. Returns {saved: true, recovery_ready: bool, read_only: bool}. With background, a host that writes off its UI thread returns {saved: false, saving: true} at once and finishes the save before any later edit.",
+            params_doc: "{background?: bool, overwrite?: bool}; save to the current location. Returns {saved: true, recovery_ready: bool, read_only: bool}. When something else changed the project's file since it was opened or last saved, writes nothing and fails with a conflict that says so; overwrite: true replaces the file anyway. With background, a host that writes off its UI thread returns {saved: false, saving: true} at once and finishes the save before any later edit.",
             enabled: enabled_save,
             run: save,
         },
@@ -236,7 +240,7 @@ pub fn specs() -> Vec<CommandSpec> {
             input_schema: save_as_schema,
             label: "Save project as",
             shortcut: Some("Command+Shift+S"),
-            params_doc: "{location: string, background?: bool}; UTF8 filesystem path on native, storage key on web. Preserves the project's identity, so Save As copies share its project spending total and saved-job association. Returns {saved: true, recovery_ready: bool, read_only: bool}; background as for file.save.",
+            params_doc: "{location: string, background?: bool, overwrite?: bool}; UTF8 filesystem path on native, storage key on web. Preserves the project's identity, so Save As copies share its project spending total and saved-job association. Returns {saved: true, recovery_ready: bool, read_only: bool}; background as for file.save, and overwrite as there when location is the project's own file. Another file at location is replaced without asking.",
             enabled: enabled_save_as,
             run: save_as,
         },
@@ -248,20 +252,20 @@ fn location_schema() -> Value {
 }
 fn open_schema() -> Value {
     serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","required":["location"],"properties":{
-    "location":location_schema(),"discard_dirty":{"type":"boolean","default":false},"background":background_schema()},"additionalProperties":false})
+    "location":location_schema(),"discard_dirty":{"type":"boolean","default":false},"background":flag_schema()},"additionalProperties":false})
 }
 fn cancel_schema() -> Value {
     serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema", "anyOf":[{"type":"null"},
         {"type":"object","properties":{},"additionalProperties":false}]})
 }
-fn background_schema() -> Value {
+fn flag_schema() -> Value {
     serde_json::json!({"type":"boolean","default":false})
 }
 fn save_schema() -> Value {
     serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema", "anyOf":[{"type":"null"},
-        {"type":"object","properties":{"background":background_schema()},"additionalProperties":false}]})
+        {"type":"object","properties":{"background":flag_schema(),"overwrite":flag_schema()},"additionalProperties":false}]})
 }
 fn save_as_schema() -> Value {
     serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","required":["location"],"properties":{
-    "location":location_schema(),"background":background_schema()},"additionalProperties":false})
+    "location":location_schema(),"background":flag_schema(),"overwrite":flag_schema()},"additionalProperties":false})
 }

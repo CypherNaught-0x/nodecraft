@@ -178,6 +178,9 @@ fn opening() -> Error {
 }
 /// Why a change is refused while the host holds the session for storage (#1053).
 const KEEPING_ASIDE: &str = "NodeCraft is still keeping the last session's unsaved work safe; try again once it finishes, which the window shows";
+/// Why a change is refused while the host asks what to do with recovered work.
+const ASKING_ABOUT_RECOVERY: &str =
+    "NodeCraft's window is asking whether to recover unsaved work, so nothing was done; answer that question in the window, then try again";
 
 /// Refusal for a change that would wait for a background save, from a caller that must not
 /// block (#367): the control channel, MCP and the agent dispatch on the UI thread.
@@ -218,6 +221,11 @@ pub struct Session {
     /// Set by the host while it makes storage safe to take over (#1053): every change is
     /// refused as `Busy` until [`Self::attach_storage`] or the host lifts it.
     storage_hold: bool,
+    /// Set by the host while it asks what to do with recovered work: the answer may replace this
+    /// document, so nothing may change it, or run from it, meanwhile.
+    recovery_hold: bool,
+    /// The revision the current document was adopted at ([`Self::untouched`]).
+    adopted_revision: u64,
     /// The outcome of a background save that an edit waited for, until the host polls it.
     settled: Option<Result<Value, Error>>,
     status_revision: u64,
@@ -280,6 +288,8 @@ impl Session {
             pending: None,
             never_wait: false,
             storage_hold: false,
+            recovery_hold: false,
+            adopted_revision: 0,
             settled: None,
             status_revision: 0,
             admission_identity: identity,
@@ -617,9 +627,7 @@ impl Session {
     /// `file.cancel`) instead of blocking the caller for as long as the disk takes; one that has
     /// finished is settled at once, as here.
     pub(crate) fn settle_for_edit(&mut self) -> Result<(), Error> {
-        if self.storage_hold {
-            return Err(Error::new(ErrorKind::Busy, KEEPING_ASIDE));
-        }
+        self.not_held()?;
         match &self.pending {
             None => Ok(()),
             Some(pending @ (PendingFile::Open(_) | PendingFile::Recover(_))) => Err(pending.replacing().unwrap_or_else(opening)),
@@ -654,6 +662,7 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = pending.revision;
+        self.adopted_revision = pending.revision;
         // Adoption, not dispatch, replaces the lineage: a background open may still fail.
         self.file_lifecycle.replaced(Arc::clone(&pending.identity));
         self.publish(pending.revision, "file.open", pending.next, pending.identity);
@@ -725,6 +734,48 @@ impl Session {
             self.status_revision = self.status_revision.saturating_add(1);
         }
     }
+    /// Host lifecycle boundary: while `held`, the host is asking what to do with recovered work.
+    /// Every change, run, save and open, from any surface, is refused as `Busy` saying so; reads
+    /// still answer. The host lifts it to carry out the answer.
+    pub fn hold_for_recovery(&mut self, held: bool) {
+        if self.recovery_hold != held {
+            self.recovery_hold = held;
+            self.status_revision = self.status_revision.saturating_add(1);
+        }
+    }
+    fn not_held(&self) -> Result<(), Error> {
+        if self.storage_hold {
+            Err(Error::new(ErrorKind::Busy, KEEPING_ASIDE))
+        } else if self.recovery_hold {
+            Err(Error::new(ErrorKind::Busy, ASKING_ABOUT_RECOVERY))
+        } else {
+            Ok(())
+        }
+    }
+    /// Why nothing but a read may run now: the document is being replaced, or may be by the
+    /// answer to a question the host is asking.
+    fn refusing(&self) -> Option<Error> {
+        self.pending.as_ref().and_then(PendingFile::replacing).or_else(|| self.not_held().err())
+    }
+    /// Whether nobody has changed this document since it was opened, recovered, joined or started:
+    /// no edit here, and none that arrived from someone sharing it, which leaves no undo step.
+    /// For a joiner that includes cards that came after the rest, once their images had arrived.
+    /// An edit that was undone still counts, since it can be redone.
+    pub fn untouched(&self) -> bool {
+        self.revision == self.adopted_revision && !self.can_undo() && !self.can_redo()
+    }
+    /// What this project's file held when it was last read or written, for the host to keep
+    /// beside the recovery journal ([`Self::recover_from`]). `None` while untitled, and where the
+    /// storage can't tell.
+    pub fn file_baseline(&self) -> Option<&nodecraft_format::FileBaseline> {
+        self.persistence.as_ref().and_then(crate::persistence::Persistence::baseline)
+    }
+    /// The checkpoint this session's recovery journal continues from
+    /// ([`nodecraft_format::journal::Recovered::checkpoint`]): a host's records beside the journal
+    /// name it, so they are never taken for another journal's. `None` without storage.
+    pub fn recovery_checkpoint(&self) -> Option<nodecraft_types::Blake3> {
+        self.persistence.as_ref().map(crate::persistence::Persistence::checkpoint)
+    }
     /// Host observation of this adopted document; not inferred from ids, paths or revisions.
     pub fn document_lineage(&self) -> DocumentLineage {
         self.file_lifecycle.current()
@@ -747,7 +798,7 @@ impl Session {
     /// Refused once this session has edits of its own: they'd be lost. Runs inline; see
     /// [`Self::recover_in_background`] for the host's window.
     pub fn recover(&mut self, snapshot: Snapshot, location: Option<StorageLocation>) -> Result<(), Error> {
-        match self.begin_recover(snapshot, location, false)? {
+        match self.begin_recover(snapshot, location.map(|location| (location, None)), false)? {
             crate::persistence::Started::Done(()) => Ok(()),
             crate::persistence::Started::Started => Err(Error::new(ErrorKind::Internal, "an inline recovery was left running")),
         }
@@ -762,8 +813,15 @@ impl Session {
     /// its journal. Nothing here touches the copy the work was recovered from: the host keeps it
     /// until the recovered work is saved.
     pub fn recover_in_background(&mut self, snapshot: Snapshot, location: Option<StorageLocation>) -> Result<Value, Error> {
+        self.recover_from(snapshot, location.map(|location| (location, None)))
+    }
+    /// [`Self::recover_in_background`] with what the earlier session last saw of its file
+    /// ([`Self::file_baseline`]): a save then refuses to replace the file if something else has
+    /// changed it since, as it would have in that session. Without it the file is taken as it is
+    /// now.
+    pub fn recover_from(&mut self, snapshot: Snapshot, origin: Option<(StorageLocation, Option<nodecraft_format::FileBaseline>)>) -> Result<Value, Error> {
         let before = self.file_status();
-        let started = self.begin_recover(snapshot, location, true);
+        let started = self.begin_recover(snapshot, origin, true);
         if self.file_status() != before {
             self.status_revision = self.status_revision.saturating_add(1);
         }
@@ -772,9 +830,14 @@ impl Session {
             crate::persistence::Started::Started => serde_json::json!({"recovered":false,"recovering":true}),
         })
     }
-    fn begin_recover(&mut self, snapshot: Snapshot, location: Option<StorageLocation>, background: bool) -> Result<crate::persistence::Started<()>, Error> {
+    fn begin_recover(
+        &mut self,
+        snapshot: Snapshot,
+        origin: Option<(StorageLocation, Option<nodecraft_format::FileBaseline>)>,
+        background: bool,
+    ) -> Result<crate::persistence::Started<()>, Error> {
         self.settle_for_edit()?;
-        if self.can_undo() || self.can_redo() {
+        if !self.untouched() {
             return Err(Error::new(ErrorKind::Conflict, "recovering would discard this session's changes"));
         }
         if !self.file_status().available {
@@ -789,7 +852,7 @@ impl Session {
         let context = self.assets.context().clone();
         let before = self.file_status();
         let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
-        let started = storage.recover(snapshot, location, context, runner.as_deref())?;
+        let started = storage.recover(snapshot, origin, context, runner.as_deref())?;
         Ok(match started {
             crate::persistence::Started::Done(document) => {
                 self.restored(document, pending);
@@ -814,6 +877,7 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = pending.revision;
+        self.adopted_revision = pending.revision;
         self.file_lifecycle.replaced(Arc::clone(&pending.identity));
         self.publish(pending.revision, "file.recover", pending.next, pending.identity);
         serde_json::json!({"recovered":true,"read_only":false})
@@ -824,7 +888,7 @@ impl Session {
     /// open (`share.adopt`, a synthetic lifecycle event id, not a registered command). Refused once this session has edits of its own: they'd be lost.
     pub fn adopt_joined(&mut self, project: Project) -> Result<(), Error> {
         self.settle_for_edit()?;
-        if self.can_undo() || self.can_redo() {
+        if !self.untouched() {
             return Err(Error::new(ErrorKind::Conflict, "joining would discard this session's changes"));
         }
         self.replace_untouched(Snapshot { project, assets: AssetStore::default(), epoch: 0 })
@@ -876,6 +940,7 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = revision;
+        self.adopted_revision = revision;
         self.file_lifecycle.replaced(Arc::clone(&identity));
         self.publish(revision, "share.adopt", next, identity);
         if self.file_status() != before {
@@ -1036,9 +1101,7 @@ impl Session {
                 | Effect::Elements { .. }
                 | Effect::Assets { .. } => Ok(()),
                 // Dispatch refuses everything else until the open (or recovery) settles.
-                _ if self.pending.as_ref().is_some_and(|pending| pending.replacing().is_some()) => {
-                    Err(self.pending.as_ref().and_then(PendingFile::replacing).unwrap_or_else(opening))
-                }
+                _ if let Some(refusal) = self.refusing() => Err(refusal),
                 effect @ (Effect::Edit { .. } | Effect::Undo | Effect::Redo) => self.prepare(effect).map(|_| ()),
                 // Images still in the library are checked when they are copied in.
                 Effect::Place { media, changes, result, .. } if media.iter().all(|hash| self.assets.contains(hash)) => {
@@ -1083,7 +1146,7 @@ impl Session {
         let effect = Self::describe(&spec, &self.context(Phase::Dispatch), params)?;
         let impact = crate::impact::Impact::of(&effect)?;
         // As dispatch: only pure reads go past an open.
-        if let Some(refusal) = self.pending.as_ref().and_then(PendingFile::replacing)
+        if let Some(refusal) = self.refusing()
             && !matches!(
                 effect,
                 Effect::None { .. }
@@ -1159,6 +1222,7 @@ impl Session {
     /// save that has finished, and refuses as [`Self::dispatch_without_waiting`] does while one
     /// is still writing. Nothing else is checked here.
     pub fn settle_without_waiting(&mut self) -> Result<(), Error> {
+        self.not_held()?;
         if !matches!(self.pending, Some(PendingFile::Save(_))) {
             return Ok(());
         }
@@ -1272,8 +1336,9 @@ impl Session {
             ),
         };
         // A run would start on the project being replaced, so only pure reads, and the Elements
-        // library (which never touches the project), go past an open.
-        if let Some(refusal) = self.pending.as_ref().and_then(PendingFile::replacing)
+        // library (which never touches the project), go past an open. The same goes while the host
+        // holds the session for storage or a recovery question.
+        if let Some(refusal) = self.refusing()
             && !matches!(
                 effect,
                 Effect::None { .. }
@@ -1288,9 +1353,6 @@ impl Session {
             )
         {
             return Err(refusal);
-        }
-        if !reads && self.storage_hold {
-            return Err(Error::new(ErrorKind::Busy, KEEPING_ASIDE));
         }
         if !reads && self.pending.is_some() {
             // The save's outcome can change what this command may do: decide again after it.
@@ -1417,12 +1479,13 @@ impl Session {
                 validate_json(&result)?;
                 return Ok(result);
             }
-            Effect::Save { location, background } => {
+            Effect::Save { location, background, overwrite } => {
                 let next = self.execution.next()?;
                 let roots = self.retained_assets()?;
                 let runner = if background { self.save_runner.clone() } else { None };
+                let target = crate::persistence::SaveTarget { location, overwrite };
                 let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
-                let saving = storage.save(&self.document, &self.assets, &roots, self.state, location, runner.as_deref())?;
+                let saving = storage.save(&self.document, &self.assets, &roots, self.state, target, runner.as_deref())?;
                 let pending = PendingSave { roots, next };
                 let read_only = self.file_status().read_only;
                 return Ok(match saving {

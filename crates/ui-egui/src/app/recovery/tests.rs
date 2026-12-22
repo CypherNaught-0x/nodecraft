@@ -79,7 +79,7 @@ fn has_added(h: &Harness<'static, NodeCraftApp>) -> bool {
 }
 
 fn asked(h: &Harness<'static, NodeCraftApp>) -> bool {
-    h.query_by_label("Recover unsaved work?").is_some()
+    h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Recover unsaved work?").is_some()
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn recovered_work_not_yet_saved_survives_a_quit_and_is_offered_again() {
         })
         .collect();
     assert!(!others.is_empty());
-    h.get_by_label("Start from last save").click();
+    h.get_by_label("Discard these changes").click();
     settle(&mut h);
     assert!(!selected.exists());
     for (path, bytes) in others {
@@ -174,7 +174,8 @@ fn start_from_last_save_opens_that_file_and_says_so() {
     let dir = Scratch::new("discard-untitled");
     crash(&dir, false);
     let mut h = launch(&dir, None);
-    h.get_by_label("Start from last save").click();
+    assert!(h.query_by_label("Start from last save").is_none(), "there is no last save");
+    h.get_by_label("Discard these changes").click();
     settle(&mut h);
     assert!(!has_added(&h));
     assert_eq!(h.state().notice.as_deref(), Some("The selected unsaved recovery copy was discarded."));
@@ -329,7 +330,9 @@ fn mixed_project_crashes(dir: &Scratch) -> (PathBuf, Vec<u8>, nodecraft_graph::P
     assert!(asked(&h));
     let a_copy = h.state().recovery.as_ref().unwrap().kept.clone();
     let a_bytes = std::fs::read(&a_copy).unwrap();
-    // The control/MCP path dispatches directly against Session, even with the UI offer pending.
+    // The question refuses other surfaces' commands now; without it (an older version's folder),
+    // they reached the session behind it.
+    h.state_mut().session.hold_for_recovery(false);
     h.state_mut().session.dispatch("file.open", &json!({"location":b.to_str().unwrap(),"discard_dirty":true})).unwrap();
     add_node(&mut h);
     let expected_b = h.state().session.document().clone();
@@ -504,6 +507,8 @@ fn same_uuid_and_path_divergent_copies_are_not_implicit_ancestors() {
     let older = h.state().recovery.as_ref().unwrap().kept.clone();
     let original = std::fs::read(&older).unwrap();
     let old_project = h.state().recovery.as_ref().unwrap().found.as_ref().unwrap().snapshot.project.clone();
+    // As an older version's folder would have it: its question let other surfaces edit behind it.
+    h.state_mut().session.hold_for_recovery(false);
     h.state_mut().session.dispatch("file.open", &json!({"location":dir.project().to_str().unwrap(),"discard_dirty":true})).unwrap();
     let canvas = h.state().canvas;
     h.state_mut()
@@ -577,6 +582,202 @@ fn failed_last_save_open_keeps_the_exact_selected_copy() {
     assert_eq!(std::fs::read(copy).unwrap(), bytes);
     assert_eq!(h.state().session.document(), &doc);
     assert!(h.state().notice.as_ref().unwrap().contains("kept"));
+    // Asked again, it no longer offers a last save that isn't there.
+    assert!(asked(&h));
+    assert!(h.query_by_label("Start from last save").is_none());
+    h.get_by_label("Discard these changes");
+}
+
+/// The project's file was moved or deleted since: there is no last save, so the second answer
+/// discards, and says so.
+#[test]
+fn work_whose_file_is_gone_can_be_discarded() {
+    let dir = Scratch::new("file-gone");
+    crash(&dir, true);
+    std::fs::remove_file(dir.project()).unwrap();
+    let mut h = launch(&dir, None);
+    assert!(h.query_by_label_contains("a.ncraft: not there now.").is_some());
+    assert!(h.query_by_label_contains("saving it writes the file again").is_some());
+    assert!(h.query_by_label("Start from last save").is_none(), "it could only fail");
+    let before = h.state().session.document().clone();
+    h.get_by_label("Discard these changes").click();
+    settle(&mut h);
+    assert!(!asked(&h));
+    assert_eq!(dir.kept_files(), 0);
+    assert_eq!(h.state().session.document(), &before);
+    assert_eq!(h.state().notice.as_deref(), Some("The selected unsaved recovery copy was discarded."));
+    assert!(!dir.project().exists());
+    drop(h);
+    // Or recovered, and its file written again.
+    crash(&dir, true);
+    std::fs::remove_file(dir.project()).unwrap();
+    let mut h = launch(&dir, None);
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    h.state_mut().session.dispatch("file.save", &json!({})).unwrap();
+    assert!(dir.project().exists());
+}
+
+/// Steps frames until the question says `text`: its file is looked at on another thread.
+fn until_said(h: &mut Harness<'static, NodeCraftApp>, text: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.query_by_label_contains(text).is_none() {
+        assert!(std::time::Instant::now() < deadline, "the question never said {text:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    h.run();
+}
+
+/// Follows the file closely from here on.
+fn watch_closely(h: &mut Harness<'static, NodeCraftApp>) {
+    let ctx = h.ctx.clone();
+    let offer = h.state_mut().recovery.as_mut().unwrap();
+    offer.watch = None;
+    offer.look_again(std::time::Duration::from_millis(20), &ctx);
+}
+
+/// The file goes away while "Start from last save" is held down: the answer that deletes the work
+/// doesn't take its place under the pointer.
+#[test]
+fn an_answer_that_goes_away_under_the_pointer_never_becomes_discarding() {
+    let dir = Scratch::new("swapped-answer");
+    crash(&dir, true);
+    let mut h = launch(&dir, None);
+    let start = h.get_by_label("Start from last save").rect();
+    let button = |pressed| egui::Event::PointerButton { pos: start.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.event(egui::Event::PointerMoved(start.center()));
+    h.event(button(true));
+    h.step();
+    std::fs::remove_file(dir.project()).unwrap();
+    watch_closely(&mut h);
+    until_said(&mut h, "a.ncraft: not there now");
+    let discard = h.get_by_label("Discard these changes").rect();
+    assert!(discard.left() > start.right(), "{discard:?} and {start:?}");
+    h.event(button(false));
+    h.run();
+    assert!(asked(&h), "nothing was answered");
+    assert_eq!(dir.kept_files(), 1);
+}
+
+/// A file on a disconnected drive isn't there, which doesn't mean there is no saved version; the
+/// question follows it while it is open.
+#[test]
+fn a_file_whose_drive_is_disconnected_is_found_again_while_the_question_is_open() {
+    let dir = Scratch::new("drive");
+    crash(&dir, true);
+    let away = dir.0.join("away.ncraft");
+    std::fs::rename(dir.project(), &away).unwrap();
+    let mut h = launch(&dir, None);
+    assert!(h.query_by_label_contains("a drive or server that is disconnected").is_some());
+    assert!(h.query_by_label_contains("no saved version").is_none(), "there may well be one");
+    assert!(h.query_by_label("Start from last save").is_none());
+    watch_closely(&mut h);
+    std::fs::rename(&away, dir.project()).unwrap();
+    until_said(&mut h, "a.ncraft: last saved");
+    assert!(h.query_by_label_contains("isn't the version").is_none(), "it is the same file, by its content");
+    assert!(h.query_by_label("Discard these changes").is_none());
+    h.get_by_label("Start from last save");
+    // Disconnected again, and back with someone else's version.
+    std::fs::rename(dir.project(), &away).unwrap();
+    until_said(&mut h, "a.ncraft: not there now");
+    let newer = someone_elses_version();
+    std::fs::write(dir.project(), &newer).unwrap();
+    until_said(&mut h, "it isn't the version this work was made from");
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    assert!(has_added(&h));
+    assert_eq!(status(&h).location, None, "untitled");
+    assert_eq!(std::fs::read(dir.project()).unwrap(), newer);
+}
+
+/// A last save that is there but doesn't open must not leave Recover as the only way on.
+#[test]
+fn work_whose_last_save_does_not_open_can_be_discarded() {
+    let dir = Scratch::new("file-broken");
+    crash(&dir, true);
+    std::fs::write(dir.project(), b"not a NodeCraft project").unwrap();
+    let mut h = launch(&dir, None);
+    assert!(h.query_by_label("Discard these changes").is_none(), "not before it has been tried");
+    h.get_by_label("Start from last save").click();
+    settle(&mut h);
+    assert!(asked(&h));
+    h.get_by_label("Start from last save");
+    h.get_by_label("Discard these changes").click();
+    settle(&mut h);
+    assert!(!asked(&h));
+    assert_eq!(dir.kept_files(), 0);
+    assert_eq!(std::fs::read(dir.project()).unwrap(), b"not a NodeCraft project");
+}
+
+/// When what this session has open can't be recorded beside its journal, the earlier project's
+/// record must not send this work to that project's file, nor give up that project's own copy.
+#[test]
+fn work_whose_file_was_not_recorded_never_goes_to_the_file_recorded_before() {
+    use nodecraft_graph::{Canvas, Change, Project};
+    use nodecraft_types::{CanvasId, ProjectId};
+    // Whether the other project is another file of the same project (a Save As copy) or not.
+    for same_id in [false, true] {
+        for (blocked, known) in [(&["origin", "location"][..], false), (&["origin"][..], false), (&["location"][..], true)] {
+            let dir = Scratch::new("unrecorded");
+            crash(&dir, true);
+            let a = std::fs::read(dir.project()).unwrap();
+            let id = if same_id { nodecraft_format::decode(&a).unwrap().project.id() } else { ProjectId::from_bytes([99; 16]) };
+            let mut other = Project::new(id, "Project B").unwrap();
+            Change::AddCanvas { canvas: Canvas::new(CanvasId::from_bytes([1; 16]), "Canvas B") }.apply(&mut other).unwrap();
+            let b = dir.0.join("b.ncraft");
+            std::fs::write(&b, nodecraft_format::encode(&Snapshot { project: other, assets: Default::default(), epoch: 0 }).unwrap()).unwrap();
+            // A's unsaved work is recovered, so the record names its copy as this work's ancestor.
+            let mut h = launch(&dir, None);
+            let a_copy = h.state().recovery.as_ref().unwrap().kept.clone();
+            let a_bytes = std::fs::read(&a_copy).unwrap();
+            h.get_by_label("Recover").click();
+            settle(&mut h);
+            for record in blocked {
+                std::fs::create_dir(dir.0.join(format!("session.journal.{record}.new"))).unwrap();
+            }
+            h.state_mut().session.dispatch("file.open", &json!({"location": b.to_str().unwrap(), "discard_dirty": true})).unwrap();
+            h.run();
+            add_node(&mut h);
+            drop(h); // B crashes.
+            let mut h = launch(&dir, None);
+            assert_eq!(h.query_by_label_contains("couldn't record which file").is_some(), !known, "{blocked:?}");
+            h.get_by_label("Recover").click();
+            settle(&mut h);
+            assert!(has_added(&h));
+            assert_eq!(status(&h).location, known.then(|| StorageLocation::Path(b.clone())), "{blocked:?}");
+            let saved = if known { b } else { dir.0.join("c.ncraft") };
+            h.state_mut().session.dispatch("file.save_as", &json!({"location": saved.to_str().unwrap()})).unwrap();
+            h.run();
+            assert_eq!(std::fs::read(dir.project()).unwrap(), a, "a.ncraft is untouched");
+            assert_eq!(std::fs::read(&a_copy).unwrap(), a_bytes, "and so is the only copy of its unsaved work");
+            assert_eq!(dir.kept_files(), 1);
+        }
+    }
+}
+
+/// The same with a copy of the project file: its bytes, and so its checkpoint, are the original's.
+#[test]
+fn work_on_an_identical_copy_whose_file_was_not_recorded_never_goes_to_the_original() {
+    let dir = Scratch::new("unrecorded-identical");
+    let mut h = launch(&dir, None);
+    h.state_mut().session.dispatch("file.save_as", &json!({"location": dir.project().to_str().unwrap()})).unwrap();
+    h.run();
+    let a = std::fs::read(dir.project()).unwrap();
+    let b = dir.0.join("b.ncraft");
+    std::fs::write(&b, &a).unwrap();
+    std::fs::create_dir(dir.0.join("session.journal.origin.new")).unwrap();
+    h.state_mut().session.dispatch("file.open", &json!({"location": b.to_str().unwrap()})).unwrap();
+    h.run();
+    add_node(&mut h);
+    drop(h); // The crash.
+    let mut h = launch(&dir, None);
+    assert!(h.query_by_label_contains("couldn't record which file").is_some());
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    assert!(has_added(&h));
+    assert_eq!(status(&h).location, None, "untitled, not a.ncraft");
+    assert_eq!(std::fs::read(dir.project()).unwrap(), a);
 }
 
 #[test]
@@ -589,6 +790,8 @@ fn pending_offer_never_overwrites_an_intervening_unsaved_recovery() {
     let mut replacement = Snapshot { project: h.state().session.document().clone(), assets: h.state().session.assets().clone(), epoch: 0 };
     nodecraft_graph::Change::SetProjectTitle { title: "Intervening unsaved work".into() }.apply(&mut replacement.project).unwrap();
     let expected = replacement.project.clone();
+    // The hold keeps other surfaces out; whatever still got past it is not overwritten either.
+    h.state_mut().session.hold_for_recovery(false);
     h.state_mut().session.recover(replacement, None).unwrap();
     h.get_by_label("Start from last save").click();
     settle(&mut h);
@@ -1101,4 +1304,263 @@ fn render_recover367_evidence() {
     held.release();
     settle(&mut h);
     h.render().unwrap().save(output.join("recovering-cancelled-asks-again.png")).unwrap();
+}
+
+/// The dialog's text for a time, as [`super::super::when`] writes it.
+fn shown(at: std::time::SystemTime) -> String {
+    crate::app::when::date(at).unwrap()
+}
+fn set_modified(path: &Path, at: std::time::SystemTime) {
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+}
+/// Another version of the project, as another machine or program would leave it at the same path.
+fn someone_elses_version() -> Vec<u8> {
+    use nodecraft_graph::{Canvas, Change, Project};
+    use nodecraft_types::{CanvasId, ProjectId};
+    let mut project = Project::new(ProjectId::from_bytes([42; 16]), "Newer").unwrap();
+    Change::AddCanvas { canvas: Canvas::new(CanvasId::from_bytes([1; 16]), "Canvas") }.apply(&mut project).unwrap();
+    nodecraft_format::encode(&Snapshot { project, assets: Default::default(), epoch: 0 }).unwrap()
+}
+fn status(h: &Harness<'static, NodeCraftApp>) -> nodecraft_engine::file_cmds::FileStatus {
+    h.state().session.file_status()
+}
+
+/// documents-2: recovering, crashing again and saving resolves every copy the saved work came
+/// from, so none of them is offered back over it later.
+#[test]
+fn saving_work_recovered_twice_leaves_no_older_copy_to_offer() {
+    let dir = Scratch::new("ancestors");
+    crash(&dir, true);
+    let mut h = launch(&dir, None);
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    let canvas = h.state().canvas;
+    let more = nodecraft_types::NodeId::from_bytes([81; 16]);
+    h.state_mut().session.dispatch("node.create", &json!({"canvas": canvas, "id": more, "kind": "source.text", "pos": {"x": 0.0, "y": 400.0}})).unwrap();
+    h.run();
+    drop(h); // The second crash.
+    let mut h = launch(&dir, None);
+    assert_eq!(dir.kept_files(), 2);
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    assert_eq!(status(&h).location, Some(StorageLocation::Path(dir.project())), "the file is still what the work was made from");
+    h.state_mut().session.dispatch("file.save", &json!({})).unwrap();
+    h.run();
+    assert_eq!(dir.kept_files(), 0, "the saved work holds both");
+    let saved = std::fs::read(dir.project()).unwrap();
+    h.state_mut().close_storage();
+    drop(h);
+    let h = launch(&dir, None);
+    assert!(!asked(&h), "nothing older is offered back over it");
+    assert_eq!(std::fs::read(dir.project()).unwrap(), saved);
+    let left: Vec<_> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.contains("unrecovered") && !n.ends_with(".lock"))
+        .collect();
+    assert!(left.is_empty(), "no records stay behind: {left:?}");
+}
+
+/// documents-2: when the project's file moved on, the question says so with both dates, and
+/// recovering can't put the older work over the newer file.
+#[test]
+fn work_made_from_an_older_version_of_its_file_is_recovered_untitled() {
+    let dir = Scratch::new("newer-file");
+    crash(&dir, true);
+    let newer = someone_elses_version();
+    std::fs::write(dir.project(), &newer).unwrap();
+    let (worked, written) =
+        (std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000), std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_790_100_000));
+    set_modified(&dir.journal(), worked);
+    set_modified(&dir.project(), written);
+    let mut h = launch(&dir, None);
+    assert!(h.query_by_label(&format!("Unsaved work: last changed {}", shown(worked))).is_some(), "the copy keeps the time of the last edit");
+    assert!(h.query_by_label(&format!("a.ncraft: last saved {}, and it isn't the version this work was made from", shown(written))).is_some());
+    assert!(h.query_by_label_contains("can't replace a.ncraft").is_some());
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    assert!(has_added(&h), "the work is back");
+    assert_eq!(status(&h).location, None, "untitled, so Save asks where");
+    assert!(h.state().notice.as_deref().unwrap().contains("a.ncraft has changed since, and saving this work can't replace it"), "{:?}", h.state().notice);
+    h.state_mut().session.dispatch("file.save_as", &json!({"location": dir.0.join("mine.ncraft").to_str().unwrap()})).unwrap();
+    h.run();
+    assert_eq!(std::fs::read(dir.project()).unwrap(), newer);
+    assert_eq!(dir.kept_files(), 0);
+}
+
+/// The same when the file changes while the question is open.
+#[test]
+fn a_file_replaced_while_the_question_is_open_is_not_recovered_over() {
+    let dir = Scratch::new("changed-behind");
+    crash(&dir, true);
+    let mut h = launch(&dir, None);
+    assert!(h.query_by_label_contains("as a.ncraft, unsaved").is_some());
+    let newer = someone_elses_version();
+    std::fs::write(dir.project(), &newer).unwrap();
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    assert!(has_added(&h));
+    assert_eq!(status(&h).location, None);
+    assert_eq!(std::fs::read(dir.project()).unwrap(), newer);
+}
+
+/// A restored or foreign file can have no usable time: its content is what counts.
+#[test]
+fn work_goes_back_to_an_unchanged_file_from_before_1970() {
+    let dir = Scratch::new("before-1970");
+    crash(&dir, true);
+    set_modified(&dir.project(), std::time::UNIX_EPOCH - std::time::Duration::from_secs(86_400));
+    let mut h = launch(&dir, None);
+    assert!(h.query_by_label("a.ncraft: last saved at an unknown time").is_some());
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    assert_eq!(status(&h).location, Some(StorageLocation::Path(dir.project())));
+    h.state_mut().session.dispatch("file.save", &json!({})).unwrap();
+}
+
+/// A folder from before baselines were recorded has only dates to go by.
+#[test]
+fn copies_without_a_record_of_their_file_go_by_the_dates() {
+    for (test, newer, last_session) in [("dates-newer", true, true), ("dates-older", false, true), ("dates-earlier", false, false)] {
+        let dir = Scratch::new(test);
+        crash(&dir, true);
+        for record in origin::records(&dir.journal()).iter().filter(|record| record.extension().is_some_and(|e| e == "origin")) {
+            std::fs::remove_file(record).unwrap();
+        }
+        let worked = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
+        set_modified(&dir.journal(), worked);
+        let offset = std::time::Duration::from_secs(3600);
+        set_modified(&dir.project(), if newer { worked + offset } else { worked - offset });
+        if !last_session {
+            // Left unanswered once, so it is no longer the last session's.
+            let mut h = launch(&dir, None);
+            h.state_mut().close_storage();
+        }
+        let mut h = launch(&dir, None);
+        h.get_by_label("Recover").click();
+        settle(&mut h);
+        let expected = (!newer && last_session).then(|| StorageLocation::Path(dir.project()));
+        assert_eq!(status(&h).location, expected, "{test}");
+    }
+}
+
+#[test]
+fn an_older_copy_is_not_called_last_times_work() {
+    let dir = Scratch::new("older-copy");
+    crash(&dir, false);
+    let mut h = launch(&dir, None);
+    assert!(h.query_by_label_contains("last time").is_some());
+    h.state_mut().close_storage();
+    drop(h);
+    let h = launch(&dir, None);
+    assert!(h.query_by_label_contains("An older recovery copy is still here.").is_some());
+    assert!(h.query_by_label_contains("last time").is_none());
+}
+
+#[test]
+fn work_never_saved_says_so_and_its_second_answer_says_what_it_does() {
+    let dir = Scratch::new("never-saved");
+    crash(&dir, false);
+    let h = launch(&dir, None);
+    assert!(h.query_by_label("Saved version: none, this project was never saved to a file").is_some());
+    assert!(h.query_by_label_contains("Unsaved work: last changed ").is_some());
+    assert!(h.query_by_label("Discard these changes").is_some());
+    assert!(h.query_by_label("Start from last save").is_none());
+}
+
+/// The control channel, MCP and the canvas agent all dispatch on this session.
+#[test]
+fn commands_from_other_surfaces_are_refused_while_the_question_is_open() {
+    let dir = Scratch::new("held");
+    crash(&dir, true);
+    let mut h = launch(&dir, None);
+    let canvas = h.state().canvas;
+    let node = json!({"canvas": canvas, "id": nodecraft_types::NodeId::from_bytes([81; 16]), "kind": "source.text", "pos": {"x": 0.0, "y": 400.0}});
+    let before = h.state().session.document().clone();
+    for (id, params) in [("node.create", node.clone()), ("file.open", json!({"location": dir.project().to_str().unwrap(), "discard_dirty": true}))] {
+        let error = h.state_mut().session.dispatch_without_waiting(id, &params).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Busy, "{id}");
+        assert!(error.message.contains("asking whether to recover unsaved work"), "{}", error.message);
+        h.run();
+    }
+    assert_eq!(h.state().session.document(), &before);
+    h.state_mut().session.dispatch("file.status", &json!({})).unwrap();
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    h.state_mut().session.dispatch_without_waiting("node.create", &node).unwrap();
+    assert!(has_added(&h));
+}
+
+#[test]
+fn enter_recovers_and_escape_answers_nothing() {
+    let dir = Scratch::new("answer-keys");
+    crash(&dir, false);
+    let mut h = launch(&dir, None);
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(asked(&h), "there is nothing to cancel");
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    assert!(has_added(&h));
+}
+
+#[test]
+fn an_unreadable_copy_can_be_shown_and_deleted() {
+    let dir = Scratch::new("delete-unreadable");
+    std::fs::write(dir.journal(), b"not a journal at all").unwrap();
+    let mut h = launch(&dir, None);
+    h.get_by_label("Show in folder").click();
+    h.run();
+    assert!(h.query_by_label_contains("can't be replayed").is_some(), "the question waits meanwhile");
+    assert_eq!(dir.kept_files(), 1);
+    h.get_by_label("Delete").click();
+    h.run();
+    assert_eq!(dir.kept_files(), 0);
+    assert!(h.state().recovery.is_none());
+    assert!(h.state().notice.as_deref().unwrap().starts_with("Deleted session.journal.unrecovered-1"));
+}
+
+#[test]
+#[ignore = "writes review screenshots to NODECRAFT_REVIEW_EVIDENCE"]
+fn render_recovery_question_evidence() {
+    let output = PathBuf::from(std::env::var_os("NODECRAFT_REVIEW_EVIDENCE").unwrap());
+    std::fs::create_dir_all(&output).unwrap();
+    let render = |dir: &Scratch, name: &str, theme| {
+        let (session, canvas, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: dir.journal(), open: None }).unwrap();
+        let mut app = NodeCraftApp::from_session(session, canvas).unwrap();
+        app.attach_recovery(dir.journal(), kept);
+        let mut h = Harness::builder().wgpu().with_size(egui::Vec2::new(1000.0, 700.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        crate::theme::apply(&h.ctx, theme);
+        h.run();
+        h.render().unwrap().save(output.join(name)).unwrap();
+        h
+    };
+    let dark = crate::theme::ThemeKind::Dark;
+    let dir = Scratch::new("question-evidence");
+    crash(&dir, true);
+    drop(render(&dir, "recovery-file-unchanged.png", dark));
+    let dir = Scratch::new("question-evidence-newer");
+    crash(&dir, true);
+    std::fs::write(dir.project(), someone_elses_version()).unwrap();
+    let mut h = render(&dir, "recovery-file-newer.png", dark);
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    h.render().unwrap().save(output.join("recovered-untitled.png")).unwrap();
+    let dir = Scratch::new("question-evidence-untitled");
+    crash(&dir, false);
+    drop(render(&dir, "recovery-never-saved.png", dark));
+    let dir = Scratch::new("question-evidence-gone");
+    crash(&dir, true);
+    std::fs::remove_file(dir.project()).unwrap();
+    drop(render(&dir, "recovery-file-gone.png", dark));
+    let dir = Scratch::new("question-evidence-broken");
+    crash(&dir, true);
+    std::fs::write(dir.project(), b"not a NodeCraft project").unwrap();
+    let mut h = render(&dir, "recovery-file-broken.png", dark);
+    h.get_by_label("Start from last save").click();
+    settle(&mut h);
+    h.render().unwrap().save(output.join("recovery-last-save-failed.png")).unwrap();
+    let dir = Scratch::new("question-evidence-unreadable");
+    std::fs::write(dir.journal(), b"not a journal at all").unwrap();
+    drop(render(&dir, "recovery-unreadable.png", dark));
 }

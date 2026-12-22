@@ -423,6 +423,8 @@ mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 mod recovery;
 mod result_save967;
+#[cfg(not(target_arch = "wasm32"))]
+mod reveal;
 mod reverse_wiring;
 mod runs;
 mod search;
@@ -461,6 +463,9 @@ pub(crate) use export::card_unavailable as card_export_unavailable;
 pub(crate) use web_files::pick_package;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod web_journal;
+/// Local dates for questions that compare two versions of the person's work.
+#[cfg(not(target_arch = "wasm32"))]
+mod when;
 
 pub struct NodeCraftApp {
     pub theme: ThemeKind,
@@ -554,9 +559,9 @@ pub struct NodeCraftApp {
     /// This session's recovery journal, beside which the open project file is recorded.
     #[cfg(not(target_arch = "wasm32"))]
     recovery_journal: Option<std::path::PathBuf>,
-    /// The project file last recorded there (`None` until the first record).
+    /// What was last recorded there about the open project file.
     #[cfg(not(target_arch = "wasm32"))]
-    recorded_location: Option<Option<std::path::PathBuf>>,
+    recorded_origin: recovery::origin::Recording,
     /// The window title last sent, so it is only sent when it changes.
     title: String,
     /// Image previews on cards (#386).
@@ -1303,7 +1308,7 @@ impl NodeCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             recovery_journal: None,
             #[cfg(not(target_arch = "wasm32"))]
-            recorded_location: None,
+            recorded_origin: Default::default(),
             title: String::new(),
             previews: crate::preview::Previews::default(),
             videos: crate::video::Videos::default(),
@@ -1452,7 +1457,7 @@ impl NodeCraftApp {
             self.poll_save(ui.ctx());
             let t = *self.theme.tokens();
             self.recovery_dialog(ui.ctx(), &t);
-            self.track_recovery();
+            self.track_recovery(ui.ctx());
             // Not while the startup question is open: its answer may replace the document.
             if !self.recovery_deciding() {
                 self.live_recompute(ui.ctx());

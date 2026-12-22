@@ -465,7 +465,7 @@ impl NodeCraftApp {
     /// the browser has no other window to open it in.
     #[cfg(target_arch = "wasm32")]
     fn join_here(&mut self, ctx: &egui::Context, link: JoinLink) -> Result<(), Error> {
-        if self.session.can_undo() || self.session.can_redo() || self.web_unsaved() {
+        if !self.session.untouched() || self.web_unsaved() {
             return Err(Error::new(ErrorKind::Conflict, "this tab has changes of its own; save them, or join in a new tab"));
         }
         self.join_live(ctx, &link.reveal())
