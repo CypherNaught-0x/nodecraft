@@ -88,6 +88,11 @@ impl Share {
             return None;
         }
         *used.taken.entry(self.id).or_insert(0) += 1;
+        // Others may have been held back only because this one had fewer: let them look again.
+        let ahead = used.waiting.contains(&self.id) && used.waiting.len() > 1;
+        let wakers = if ahead { counts.changed() } else { Vec::new() };
+        drop(counts);
+        wake(wakers);
         Some(Permit { lanes: self.lanes.clone(), id: self.id, lane: lane.into() })
     }
 
@@ -216,6 +221,24 @@ mod tests {
         drop(gone);
         assert_ne!(busy.version(), before, "the other run is woken");
         assert!(busy.take("p", 2).is_some());
+    }
+
+    #[test]
+    fn a_run_held_back_by_one_with_fewer_slots_is_woken_when_that_one_catches_up() {
+        let shared = SharedLanes::default();
+        let (long, first, second) = (shared.join(), shared.join(), shared.join());
+        let held: Vec<_> = (0..3).map(|_| long.take("p", 4).unwrap()).collect();
+        let _own = first.take("p", 4).unwrap();
+        first.wait_for(&lanes(&["p"]));
+        second.wait_for(&lanes(&["p"]));
+        drop(held);
+        let before = first.version();
+        assert!(first.take("p", 4).is_none(), "the other run has none yet");
+        let _slots = [second.take("p", 4).unwrap(), second.take("p", 4).unwrap()];
+        assert!(second.take("p", 4).is_none());
+        second.wait_for(&lanes(&["p"]));
+        assert_ne!(first.version(), before, "a slot is free and it is its turn");
+        assert!(first.take("p", 4).is_some());
     }
 
     #[test]
