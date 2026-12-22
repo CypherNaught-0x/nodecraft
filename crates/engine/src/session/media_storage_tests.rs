@@ -94,3 +94,48 @@ fn media_only_redo_keeps_is_unused_too() {
     assert!(!session.can_redo());
     assert_eq!(session.storage_use().unwrap().files.used, 0);
 }
+
+/// A background export or grid split reads media on a thread of its own, and the storage may be
+/// in its hands at any moment. Refused, the command has dropped nothing.
+#[test]
+fn removing_unused_media_drops_no_undo_step_when_a_reader_gets_in_its_way() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = on_disk(dir.path());
+    let store = session.assets().clone();
+    let stop = AtomicBool::new(false);
+    /// Ends the reader however the test ends.
+    struct Stop<'a>(&'a AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    std::thread::scope(|scope| {
+        let _stop = Stop(&stop);
+        scope.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                let _ = store.collect_garbage();
+                std::thread::yield_now();
+            }
+        });
+        for n in 0..60u32 {
+            let hash = loop {
+                match session.import_asset(&n.to_le_bytes()) {
+                    Ok(hash) => break hash,
+                    Err(error) => assert_eq!(error.kind, ErrorKind::Busy),
+                }
+            };
+            let mut unused = Node::new(node(1), "text");
+            unused.params.insert("file".into(), Wire::Media(AssetRef { hash, mime: "text/plain".parse().unwrap(), meta: MediaMeta::default() }));
+            session.dispatch("node.add", &json!({"canvas": C, "node": unused})).unwrap();
+            session.dispatch("node.remove", &json!({"canvas": C, "id": node(1)})).unwrap();
+            let steps = session.undo.entries.len();
+            while let Err(error) = session.dispatch("project.remove_unused_media", &json!({"confirm": true})) {
+                assert_eq!(error.kind, ErrorKind::Busy);
+                assert_eq!(session.undo.entries.len(), steps, "round {n}: undo steps are gone although it was refused");
+            }
+            assert_eq!(session.undo.entries.len(), 0);
+        }
+    });
+}

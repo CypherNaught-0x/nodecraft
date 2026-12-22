@@ -55,7 +55,10 @@ pub(crate) fn bytes(assets: &nodecraft_format::AssetStore, font: &AssetRef) -> R
     if read.byte_len() > u64::try_from(MAX_FONT_BYTES).unwrap_or(u64::MAX) {
         return Err(too_large());
     }
-    let bytes = read.read_verified(&Default::default(), &Default::default()).map_err(|_| invalid("the font can't be read"))?;
+    let bytes = read.read_verified(&Default::default(), &Default::default()).map_err(|error| match error {
+        nodecraft_format::PreviewReadError::Busy => crate::export::storage_busy(),
+        _ => invalid("the font can't be read"),
+    })?;
     if bytes.len() > MAX_FONT_BYTES {
         return Err(too_large());
     }

@@ -124,11 +124,56 @@ fn list(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: NodeParams = params(value)?;
     let node = editor(c, p.canvas, p.id)?;
     let frame = frame(c, node)?;
-    let layers = listed(c, p.canvas, node)?;
-    let layers = serde_json::to_value(&layers.layers).map_err(|_| invalid("the layers can't be listed"))?;
+    let shown = listed(c, p.canvas, node)?;
+    let layers = serde_json::to_value(&shown.layers).map_err(|_| invalid("the layers can't be listed"))?;
     let inputs: Vec<Json> = inputs(c, p.canvas, p.id)?.into_iter().map(|(origin, image)| json!({"origin": origin, "image": image})).collect();
     let fonts = fonts::listed(node);
-    Ok(Effect::None { result: json!({"width": frame.width, "height": frame.height, "layers": layers, "inputs": inputs, "fonts": fonts}) })
+    let mut result = json!({"width": frame.width, "height": frame.height, "layers": layers, "inputs": inputs, "fonts": fonts});
+    let (missing, borrowed) = beyond_own_fonts(c, node, &shown);
+    if let Some(result) = result.as_object_mut() {
+        for (name, entries) in [("missing_characters", missing), ("borrowed_fonts", borrowed)] {
+            if !entries.is_empty() {
+                result.insert(name.into(), entries.into());
+            }
+        }
+    }
+    Ok(Effect::None { result })
+}
+
+/// For each text layer that shows, the characters no font here has, which its picture leaves out,
+/// and this computer's fonts it borrows for others.
+fn beyond_own_fonts(c: &Context<'_>, node: &Node, shown: &Layers) -> (Vec<Json>, Vec<Json>) {
+    // Lato has every ASCII character, so most text needs no font read at all.
+    let texts: Vec<(&Layer, &str)> = shown
+        .layers
+        .iter()
+        .filter(|layer| layer.visible && layer.opacity > 0.0)
+        .filter_map(|layer| match &layer.content {
+            Content::Text { text, font, .. } if !text.is_ascii() => Some((layer, font.as_str())),
+            _ => None,
+        })
+        .collect();
+    if texts.is_empty() {
+        return Default::default();
+    }
+    let held: Vec<(String, Vec<u8>)> = fonts::held(node)
+        .into_iter()
+        .filter(|(name, _)| texts.iter().any(|(_, font)| layers::same_name(font, name)))
+        .filter_map(|(name, asset)| Some((name, fonts::bytes(c.assets, &asset).ok()?)))
+        .collect();
+    let fonts = crate::action_exec::layers::drawable(&held);
+    let (mut missing, mut borrowed) = (Vec::new(), Vec::new());
+    for (layer, _) in texts {
+        // A font too damaged to look through fails the run, which says so.
+        let report = layers::text_report(layer, &fonts).unwrap_or_default();
+        if !report.missing.is_empty() {
+            missing.push(json!({"layer": layer.id, "characters": report.missing}));
+        }
+        if !report.fallback.is_empty() {
+            borrowed.push(json!({"layer": layer.id, "fonts": report.fallback}));
+        }
+    }
+    (missing, borrowed)
 }
 
 #[derive(Deserialize)]
@@ -421,7 +466,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: list_schema,
-            params_doc: "{canvas, id: Layer Editor NodeId} -> {width, height, layers, inputs, fonts}; the node's frame size and every layer, bottom first: the stored ones and an automatic one for each wired image no stored layer names (content kind \"source\", fitted to the frame). x and y are the layer's centre in frame pixels; rotation is in degrees, clockwise. inputs lists each wired image in input order as {origin, image}: the node it comes from and the image it shows now (null until that node has a result); a source layer shows the nth input from its origin. fonts lists the fonts the node holds as {name, font}, in the order added (see layers.font_add).",
+            params_doc: "{canvas, id: Layer Editor NodeId} -> {width, height, layers, inputs, fonts, missing_characters?: [{layer, characters: [text]}], borrowed_fonts?: [{layer, fonts: [name]}]}; the node's frame size and every layer, bottom first: the stored ones and an automatic one for each wired image no stored layer names (content kind \"source\", fitted to the frame). x and y are the layer's centre in frame pixels; rotation is in degrees, clockwise. inputs lists each wired image in input order as {origin, image}: the node it comes from and the image it shows now (null until that node has a result); a source layer shows the nth input from its origin. fonts lists the fonts the node holds as {name, font}, in the order added (see layers.font_add). missing_characters lists the characters of each visible text layer that no font here has: the card's picture has spaces in their place, and running it doesn't fail or say so, so check here first. borrowed_fonts lists those that draw some characters with this computer's own fonts, which may look different on another; add a font to the node to make them the same everywhere.",
             enabled: always,
             run: list,
         },

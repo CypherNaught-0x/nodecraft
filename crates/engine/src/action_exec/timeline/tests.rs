@@ -82,6 +82,77 @@ fn a_timeline_without_tools_or_clips_says_what_to_do() {
     assert!(actions.staged_videos().is_empty());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_caption_no_font_can_draw_is_refused_before_anything_is_rendered() {
+    let actions = LocalActions::new(AssetStore::default());
+    let video = Value::Media(AssetRef { hash: Blake3::from_bytes([7; 32]), mime: "video/mp4".parse().unwrap(), meta: MediaMeta::default() });
+    let run = |text: &str, enabled: bool| {
+        let clips = serde_json::json!({"clips": [], "captions": [
+            {"id": "one", "text": "Hello \u{416}\u{e9}", "start_us": 0, "end_us": 1000},
+            {"id": "two", "text": text, "start_us": 0, "end_us": 1000, "enabled": enabled},
+        ]});
+        actions.execute(nodecraft_nodes::timeline::ID, &planned(&clips.to_string(), &["n1"]), std::slice::from_ref(&video)).unwrap_err()
+    };
+    let refused = run("Hi \u{3053}\u{3093}", true);
+    assert!(refused.contains("caption 2") && refused.contains("\u{3053}") && refused.contains("U+3093") && refused.contains("add a font"), "{refused}");
+    // Said before the missing ffmpeg is, so before any of its work.
+    assert!(!refused.contains("[media]"), "{refused}");
+    for fine in [run("Hi \u{3053}\u{3093}", false), run("Hi", true)] {
+        assert!(fine.contains("[media]"), "{fine}");
+    }
+}
+
+/// `font`, a Lato, with a character map of its own that has only \u{3053} and \u{3093}.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn with_kana(font: &[u8]) -> Vec<u8> {
+    let mut cmap: Vec<u8> = [0u16, 1, 3, 10].iter().flat_map(|v| v.to_be_bytes()).collect();
+    cmap.extend(12u32.to_be_bytes());
+    cmap.extend([12u16, 0].iter().flat_map(|v| v.to_be_bytes()));
+    // Any two glyphs with something in them do.
+    cmap.extend([40u32, 0, 2, 0x3053, 0x3053, 40, 0x3093, 0x3093, 41].iter().flat_map(|v| v.to_be_bytes()));
+    let mut font = font.to_vec();
+    let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    let record = (0..tables).map(|i| 12 + 16 * i).find(|at| &font[*at..*at + 4] == b"cmap").unwrap();
+    let start = u32::try_from(font.len()).unwrap();
+    font[record + 8..record + 12].copy_from_slice(&start.to_be_bytes());
+    font[record + 12..record + 16].copy_from_slice(&u32::try_from(cmap.len()).unwrap().to_be_bytes());
+    font.extend(cmap);
+    assert!(["\u{3053}", "\u{3093}"].iter().all(|c| nodecraft_actions::layers::font_draws(&font, 0, c)));
+    font
+}
+
+/// The node's own plan is what runs, so this fails if the plan drops the fonts the card holds or
+/// the render doesn't draw with them.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn captions_render_with_the_fonts_the_card_holds() {
+    use nodecraft_nodes::{InputValue, JobSpec, PlanCtx};
+    let mut assets = AssetStore::default();
+    let hash = assets.insert(&with_kana(include_bytes!("../../../../../assets/fonts/Lato-Regular.ttf"))).unwrap();
+    let actions = LocalActions::new(assets);
+    let kinds = Registry::builtins().unwrap();
+    let kind = kinds.get(nodecraft_nodes::timeline::ID).unwrap();
+    let mut node = kind.instantiate_instance(NodeId::from_bytes([1; 16]), Default::default(), &Default::default()).unwrap();
+    let captions = serde_json::json!({"clips": [], "captions": [{"id": "one", "text": "\u{3053}\u{3093}", "font": "Kana", "start_us": 0, "end_us": 1000}]});
+    node.config.insert(nodecraft_nodes::timeline::CONFIG.into(), Value::Text(captions.to_string()));
+    let video = Value::Media(AssetRef { hash: Blake3::from_bytes([7; 32]), mime: "video/mp4".parse().unwrap(), meta: MediaMeta::default() });
+    let run = |node: &nodecraft_graph::Node| {
+        let port = &node.inputs[0];
+        let input = InputValue { port: port.name.clone(), port_type: port.port_type, value: video.clone(), origins: vec![NodeId::from_bytes([2; 16])] };
+        let jobs = kind.plan(&PlanCtx { node, inputs: &[input], targets: &nodecraft_types::EMPTY_TARGET_SELECTION }).unwrap();
+        let [JobSpec::Action { action, params, inputs, .. }] = jobs.as_slice() else { panic!("{jobs:?}") };
+        actions.execute(action, params, inputs).unwrap_err()
+    };
+    let refused = run(&node);
+    assert!(refused.contains("caption 1") && refused.contains("U+3053"), "{refused}");
+    let font = Value::Media(AssetRef { hash, mime: "font/ttf".parse().unwrap(), meta: MediaMeta::default() });
+    node.config.insert(nodecraft_nodes::layers::FONTS_CONFIG.into(), Value::List(vec![Value::List(vec![Value::Text("Kana".into()), font])]));
+    // Past the captions: the next thing it needs is ffmpeg.
+    let drawn = run(&node);
+    assert!(drawn.contains("[media]"), "{drawn}");
+}
+
 /// A small test-pattern MP4 with a tone, made by the ffmpeg under test.
 #[cfg(not(target_arch = "wasm32"))]
 fn clip(ffmpeg: &std::path::Path, seconds: u32) -> Vec<u8> {

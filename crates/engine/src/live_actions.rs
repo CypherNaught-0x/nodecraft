@@ -15,6 +15,7 @@
 //! the full-size round follows when the slider is released and the value is recorded.
 use crate::Session;
 use crate::action_exec::LocalActions;
+use crate::action_exec::control::LIVE_WORK_UNITS;
 use crate::plugin_runtime::{PluginAction, PluginSnapshot, Routed};
 use crate::session::DocumentLineage;
 use nodecraft_exec::planner::{Planned, RunMode, RunPlan, Step, plan_expanded, ready_alone_expanded};
@@ -59,6 +60,8 @@ pub struct LiveJob {
     assets: AssetStore,
     /// For a drag preview: the edge input images are scaled down to. Never recorded.
     preview: Option<u32>,
+    /// The work the round may do; see `action_exec::control`.
+    units: usize,
     /// The kinds it was planned with, and the granted plugins' actions (#173).
     kinds: Arc<Registry>,
     plugins: Option<Arc<PluginSnapshot>>,
@@ -69,6 +72,12 @@ impl LiveJob {
     /// Take this before starting a worker, so closing also cancels a round not started yet.
     pub fn cancel_handle(&self) -> LiveCancel {
         self.cancel.clone()
+    }
+
+    /// Lowers the work the round may do, so a test can reach the limit without doing it all.
+    pub fn with_work_limit(mut self, units: usize) -> Self {
+        self.units = self.units.min(units);
+        self
     }
 
     /// Whether this is a drag preview, shown but never recorded.
@@ -270,6 +279,7 @@ fn plan(
             live: live.clone(),
             assets: AssetStore::default(),
             preview: None,
+            units: LIVE_WORK_UNITS,
             kinds: session.kinds_shared(),
             plugins: None,
             cancel: LiveCancel::default(),
@@ -307,6 +317,7 @@ fn plan(
         live,
         assets: session.assets().clone(),
         preview: None,
+        units: LIVE_WORK_UNITS,
         kinds: session.kinds_shared(),
         plugins,
         cancel: LiveCancel::default(),
@@ -493,7 +504,7 @@ impl LiveRound {
                 Some(edge) => LocalActions::new(assets).with_preview_edge(edge),
                 None => LocalActions::new(assets),
             })
-            .with_live_control(Arc::clone(&job.cancel.0), crate::action_exec::control::LIVE_WORK_UNITS),
+            .with_live_control(Arc::clone(&job.cancel.0), job.units),
         );
         let actions = Routed { local: local.clone(), plugins: job.plugins.clone() };
         Ok(Some(Box::new(Stepping {

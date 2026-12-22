@@ -213,6 +213,20 @@ fn deck693_export_draws_imported_outlines_in_png_and_pdf_and_undo_restores_fallb
 }
 
 #[test]
+fn an_export_names_the_characters_it_left_out() {
+    let mut s = session();
+    let dir = tempfile::tempdir().unwrap();
+    let export = |s: &mut Session, text: &str, name: &str| {
+        s.dispatch("deck.layer_update", &json!({"canvas": CANVAS, "id": DECK, "slide": "one", "layer": "title", "set": {"content": {"text": text}}})).unwrap();
+        s.dispatch("deck.export", &params(&dir.path().join(name), json!({"format": "png", "slide": "one"}))).unwrap()
+    };
+    let out = export(&mut s, "Hi \u{3053}\u{3093}\u{3053}", "gaps.png");
+    assert_eq!(out["missing_characters"], json!([{"slide": "one", "layer": "title", "characters": ["\u{3053}", "\u{3093}"]}]));
+    let out = export(&mut s, "Hi \u{416}\u{e9}", "whole.png");
+    assert!(out.get("missing_characters").is_none(), "{out}");
+}
+
+#[test]
 fn deck693_export_reports_each_visible_font_fallback_separately_from_missing_images() {
     let mut s = session();
     request_lito(&mut s);
@@ -273,6 +287,295 @@ fn deck693_export_falls_back_for_oversized_indexed_fonts_before_reading() {
         missing: vec![],
         fonts: vec![("Lito".into(), AssetRef { hash, mime: "font/ttf".parse().unwrap(), meta: Default::default() })],
     };
-    let rendered = super::render(&assets, &what).unwrap();
+    let rendered = super::render(&assets, &what, &crate::export::Wait::worker(&Default::default()), &|_| Ok(())).unwrap();
     assert_eq!(rendered.font_fallbacks, vec![("one".into(), "title".into(), "Lito".into())]);
+}
+
+/// Keeps an export job until the test runs it.
+#[derive(Default)]
+struct Held(std::sync::Mutex<Option<crate::save_runner::SaveJob>>);
+impl crate::save_runner::SaveRunner for Held {
+    fn spawn(&self, job: crate::save_runner::SaveJob) -> Result<(), crate::save_runner::SaveJob> {
+        *self.0.lock().unwrap() = Some(job);
+        Ok(())
+    }
+}
+
+/// `background` draws on the export worker and answers with a receipt; the finished status says
+/// what the foreground command would have. A cancel before the drawing starts writes nothing.
+#[test]
+fn a_background_export_draws_on_the_worker_and_reports_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session();
+    let foreground = s.dispatch("deck.export", &params(&dir.path().join("now.pdf"), json!({"format": "pdf"}))).unwrap();
+
+    let path = dir.path().join("deck.pdf");
+    let asked = params(&path, json!({"format": "pdf", "background": true}));
+    assert_eq!(s.dispatch("deck.export", &asked).unwrap_err().kind, ErrorKind::Unsupported, "it needs an export runner");
+    let runner = std::sync::Arc::new(Held::default());
+    s.set_export_runner(runner.clone());
+    let reply = s.dispatch("deck.export", &asked).unwrap();
+    let id = reply["pending"].as_u64().unwrap();
+    assert!(!path.exists());
+    let job = runner.0.lock().unwrap().take().unwrap();
+    job.run();
+    let status = s.dispatch("export.status", &json!({})).unwrap()["export"].clone();
+    assert_eq!((status["id"].as_u64(), &status["phase"]), (Some(id), &json!("completed")));
+    let mut expected = foreground.clone();
+    expected["state"] = json!("exported");
+    assert_eq!(status["result"], expected, "slides and missing travel with the receipt");
+    assert_eq!(status["progress"]["completed"], json!(2), "both slides were counted");
+    assert_eq!(std::fs::read(&path).unwrap(), std::fs::read(dir.path().join("now.pdf")).unwrap());
+
+    let cancelled = dir.path().join("cancelled.pdf");
+    let reply = s.dispatch("deck.export", &params(&cancelled, json!({"format": "pdf", "background": true}))).unwrap();
+    s.dispatch("export.cancel", &json!({"id": reply["pending"]})).unwrap();
+    let job = runner.0.lock().unwrap().take().unwrap();
+    job.run();
+    assert_eq!(s.dispatch("export.status", &json!({})).unwrap()["export"]["result"], json!({"state": "cancelled"}));
+    assert!(!cancelled.exists());
+}
+
+/// A cancel that arrives while slides are drawn stops at the next one.
+#[test]
+fn drawing_stops_between_slides_once_cancelled() {
+    use nodecraft_format::asset_source::TransferCancel;
+    let s = session();
+    let mut captured = None;
+    let p = params(std::path::Path::new("/tmp/unused.pdf"), json!({"format": "pdf"}));
+    let context = s.context(crate::commands::Phase::Dispatch);
+    if let crate::commands::Effect::Export { what: crate::export::Exported::Slides(what), .. } = super::export(&context, &p).unwrap() {
+        captured = Some(what);
+    }
+    let what = captured.unwrap();
+    let cancel = TransferCancel::default();
+    let drawn = std::cell::RefCell::new(Vec::new());
+    let step = |at: usize| {
+        drawn.borrow_mut().push(at);
+        if at == 1 {
+            cancel.cancel();
+        }
+        cancel.check()
+    };
+    let stopped = super::render(s.assets(), &what, &crate::export::Wait::worker(&cancel), &step).err().unwrap();
+    assert!(TransferCancel::is_cancellation(&stopped), "{stopped:?}");
+    assert_eq!(*drawn.borrow(), [0, 1], "the second slide is never drawn");
+}
+
+fn images(folder: &std::path::Path, extra: Json) -> Json {
+    let mut p = json!({"canvas": CANVAS, "id": DECK, "folder": folder, "name": "Talk"});
+    if let (Json::Object(p), Json::Object(extra)) = (&mut p, extra) {
+        p.extend(extra);
+    }
+    p
+}
+
+/// One job holds every slide as it was when the export was asked for: slides changed or removed
+/// while earlier ones are drawn are written as they were.
+#[test]
+fn images_are_all_of_the_deck_as_it_was_asked_for() {
+    let mut s = session();
+    let before = tempfile::tempdir().unwrap();
+    let out = s.dispatch("deck.export_images", &images(before.path(), json!({}))).unwrap();
+    assert_eq!(out["files"], json!([{"slide": "one", "file": "Talk-1.png"}, {"slide": "two", "file": "Talk-2.png"}]));
+    assert_eq!((&out["slides"], out.get("failed")), (&json!(2), None));
+    assert_eq!(out["missing"], json!([{"slide": "one", "layer": "gone"}, {"slide": "two", "layer": "lost"}]));
+    let read = |dir: &tempfile::TempDir, name: &str| std::fs::read(dir.path().join(name)).unwrap();
+    assert_eq!(out["bytes"], json!(read(&before, "Talk-1.png").len() + read(&before, "Talk-2.png").len()));
+    // Each is the picture deck.export draws of it.
+    let single = before.path().join("one.png");
+    s.dispatch("deck.export", &params(&single, json!({"format": "png", "slide": "one"}))).unwrap();
+    assert_eq!(std::fs::read(&single).unwrap(), read(&before, "Talk-1.png"));
+
+    let runner = std::sync::Arc::new(Held::default());
+    s.set_export_runner(runner.clone());
+    let after = tempfile::tempdir().unwrap();
+    s.dispatch("deck.export_images", &images(after.path(), json!({"background": true}))).unwrap();
+    s.dispatch("deck.slide_remove", &json!({"canvas": CANVAS, "id": DECK, "slide": "two"})).unwrap();
+    s.dispatch("deck.layer_update", &json!({"canvas": CANVAS, "id": DECK, "slide": "one", "layer": "title", "set": {"content": {"text": "Changed"}}})).unwrap();
+    s.dispatch("node.param_set", &json!({"canvas": CANVAS, "id": DECK, "name": "width", "value": {"type": "unsigned", "value": "300"}})).unwrap();
+    let job = runner.0.lock().unwrap().take().unwrap();
+    job.run();
+    let status = s.dispatch("export.status", &json!({})).unwrap()["export"].clone();
+    let mut expected = out.clone();
+    expected["state"] = json!("exported");
+    assert_eq!(status["result"], expected);
+    assert_eq!(status["progress"], json!({"completed": 2, "total": 2, "written": 2, "failed": 0}));
+    for name in ["Talk-1.png", "Talk-2.png"] {
+        assert_eq!(read(&after, name), read(&before, name), "{name}");
+    }
+}
+
+#[test]
+fn images_never_replace_a_file_and_go_on_past_a_slide_that_cannot_be_drawn() {
+    let mut s = session();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("Talk-1.png"), b"mine").unwrap();
+    let out = s.dispatch("deck.export_images", &images(dir.path(), json!({"slides": ["two", "one"]}))).unwrap();
+    assert_eq!(out["files"], json!([{"slide": "two", "file": "Talk-2.png"}, {"slide": "one", "file": "Talk-3.png"}]), "in the order asked for");
+    assert_eq!(std::fs::read(dir.path().join("Talk-1.png")).unwrap(), b"mine");
+
+    let context = s.context(crate::commands::Phase::Dispatch);
+    let asked = images(dir.path(), json!({}));
+    let crate::commands::Effect::Export { what: crate::export::Exported::SlideImages { slides: mut what, .. }, .. } =
+        super::export_images(&context, &asked).unwrap()
+    else {
+        panic!("slide images")
+    };
+    // A layer the compositor refuses, which no command would store.
+    what.slides[0].1.layers[0].width = f64::NAN;
+    let out = super::write_images(s.assets(), &what, "Bad", dir.path(), None).unwrap();
+    assert_eq!(out["files"], json!([{"slide": "two", "file": "Bad-1.png"}]));
+    assert_eq!((&out["failed"][0]["slide"], &out["failed"][0]["number"]), (&json!("one"), &json!(1)));
+    assert_eq!(out["missing"], json!([{"slide": "two", "layer": "lost"}]), "only what is in the files written");
+    // With nothing written the reason is the error.
+    what.slides.truncate(1);
+    assert_eq!(super::write_images(s.assets(), &what, "None", dir.path(), None).unwrap_err().kind, ErrorKind::InvalidInput);
+}
+
+#[test]
+fn an_image_export_is_refused_or_cancelled_without_a_file() {
+    let mut s = session();
+    let dir = tempfile::tempdir().unwrap();
+    let mut refused = |p: Json| s.dispatch("deck.export_images", &p).unwrap_err().kind;
+    assert_eq!(refused(images(std::path::Path::new("relative"), json!({}))), ErrorKind::InvalidInput);
+    assert_eq!(refused(images(&dir.path().join("gone"), json!({}))), ErrorKind::NotFound);
+    assert_eq!(refused(images(dir.path(), json!({"slides": ["one", "nope"]}))), ErrorKind::NotFound);
+    assert_eq!(refused(images(dir.path(), json!({"slides": []}))), ErrorKind::InvalidInput);
+    for name in ["", " ", "../up", "a/b", "a\\b", ".hidden", "a:b", "a\n", &"x".repeat(201)] {
+        assert_eq!(refused(images(dir.path(), json!({"name": name}))), ErrorKind::InvalidInput, "{name:?}");
+    }
+    let runner = std::sync::Arc::new(Held::default());
+    s.set_export_runner(runner.clone());
+    let reply = s.dispatch("deck.export_images", &images(dir.path(), json!({"background": true}))).unwrap();
+    s.dispatch("export.cancel", &json!({"id": reply["pending"]})).unwrap();
+    let job = runner.0.lock().unwrap().take().unwrap();
+    job.run();
+    assert_eq!(s.dispatch("export.status", &json!({})).unwrap()["export"]["result"], json!({"state": "cancelled"}));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+/// The deck's slides, captured as `deck.export_images` does.
+fn captured(s: &Session) -> super::SlidesExport {
+    let context = s.context(crate::commands::Phase::Dispatch);
+    let asked = images(std::path::Path::new("/tmp"), json!({}));
+    let crate::commands::Effect::Export { what: crate::export::Exported::SlideImages { slides, .. }, .. } = super::export_images(&context, &asked).unwrap()
+    else {
+        panic!("slide images")
+    };
+    *slides
+}
+
+/// A cancel between a slide's encoding and the next slide: a file is written only if the cancel
+/// came too late to stop it, and the status counts every file that is in the folder.
+#[test]
+fn a_cancelled_image_export_counts_every_file_it_leaves() {
+    use nodecraft_format::asset_source::TransferCancel;
+    let s = session();
+    let what = captured(&s);
+    // (slide, whether the cancel comes as its file is written, not as it is encoded) and the
+    // files left.
+    for (slide, writing, left) in [(1, false, 0), (1, true, 1), (2, false, 1), (2, true, 2)] {
+        let dir = tempfile::tempdir().unwrap();
+        let control = crate::export_job::Control::new(1);
+        let (encoded, written) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let encode = |page: &nodecraft_media::PageImage| {
+            encoded.set(encoded.get() + 1);
+            if !writing && encoded.get() == slide {
+                control.request_cancel().unwrap();
+            }
+            super::png(page)
+        };
+        let write = |path: &std::path::Path, bytes: &[u8]| {
+            written.set(written.get() + 1);
+            if writing && written.get() == slide {
+                control.request_cancel().unwrap();
+            }
+            craft_atomic::write_new(path, bytes)
+        };
+        let stopped = super::write_images_with(s.assets(), &what, "Talk", dir.path(), Some(&control), &encode, &write).unwrap_err();
+        assert!(TransferCancel::is_cancellation(&stopped), "{stopped:?}");
+        let progress = control.status().progress.unwrap();
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(files, left, "slide {slide}, writing {writing}");
+        assert_eq!((progress.written as usize, progress.completed as usize, progress.total), (files, files, 2), "slide {slide}, writing {writing}");
+    }
+}
+
+/// A slide that failed is counted too when the cancel comes with it.
+#[test]
+fn a_cancelled_image_export_counts_the_slides_that_failed() {
+    let s = session();
+    let what = captured(&s);
+    let dir = tempfile::tempdir().unwrap();
+    let control = crate::export_job::Control::new(1);
+    let full = |_: &std::path::Path, _: &[u8]| {
+        control.request_cancel().unwrap();
+        Err(std::io::ErrorKind::StorageFull.into())
+    };
+    super::write_images_with(s.assets(), &what, "Talk", dir.path(), Some(&control), &super::png, &full).unwrap_err();
+    let progress = control.status().progress.unwrap();
+    assert_eq!((progress.written, progress.failed, progress.completed), (0, 1, 1));
+}
+
+/// [`session`] kept in `dir`, without the source whose image isn't in the project.
+fn on_disk(dir: &std::path::Path) -> Session {
+    let mut s = session();
+    s.dispatch("node.remove", &json!({"canvas": CANVAS, "id": LOST})).unwrap();
+    let snapshot = nodecraft_format::Snapshot { project: s.document().clone(), assets: s.assets().clone(), epoch: 0 };
+    let s = Session::with_storage(snapshot, Box::new(nodecraft_format::NativeStorage::new(dir.join("recovery")).unwrap())).unwrap();
+    let picture = nodecraft_types::Blake3::from_bytes(*blake3::hash(&blue()).as_bytes());
+    assert!(s.assets().get(&picture).is_none(), "the picture is on disk");
+    s
+}
+
+/// Storage in use by a large import says nothing about the deck's pictures and fonts, so an
+/// export waits for it: it used to draw empty boxes and Lato, in files it called written.
+#[test]
+fn slides_are_drawn_whole_while_a_large_import_uses_the_storage() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = on_disk(dir.path());
+    let runner = std::sync::Arc::new(Held::default());
+    s.set_export_runner(runner.clone());
+    let assets = s.assets().clone();
+    let export = |s: &mut Session, name: &str, busy: Option<Duration>| {
+        let folder = dir.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        s.dispatch("deck.export_images", &images(&folder, json!({"slides": ["one"], "background": true}))).unwrap();
+        let job = runner.0.lock().unwrap().take().unwrap();
+        match busy {
+            Some(until) => crate::export::busy::while_busy(&assets, Some(until), || job.run()),
+            None => job.run(),
+        };
+        (s.dispatch("export.status", &json!({})).unwrap()["export"]["result"].clone(), std::fs::read(folder.join("Talk-1.png")).unwrap())
+    };
+    // The picture alone, then with a font, which is read first.
+    for font in ["", "-lito"] {
+        if !font.is_empty() {
+            crate::deck_cmds::fonts::import(&mut s, CANVAS, DECK, &small_lito(), None).unwrap();
+            request_lito(&mut s);
+        }
+        let free = export(&mut s, &format!("free{font}"), None);
+        assert_eq!((&free.0["missing"], free.0.get("font_fallbacks")), (&json!([{"slide": "one", "layer": "gone"}]), None));
+        let busy = export(&mut s, &format!("busy{font}"), Some(Duration::from_millis(300)));
+        assert_eq!(busy.0, free.0, "the same report");
+        assert!(busy.1 == free.1, "the same picture");
+    }
+}
+
+/// A picture that stays out of reach fails the slide; it isn't drawn without it.
+#[test]
+fn storage_that_stays_busy_fails_the_export_and_says_so() {
+    use crate::export::Wait;
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let s = on_disk(dir.path());
+    let context = s.context(crate::commands::Phase::Dispatch);
+    let p = params(std::path::Path::new("/tmp/unused.pdf"), json!({"format": "pdf"}));
+    let crate::commands::Effect::Export { what: crate::export::Exported::Slides(what), .. } = super::export(&context, &p).unwrap() else { panic!() };
+    let cancel = Default::default();
+    let wait = Wait { cancel: &cancel, patience: Duration::from_millis(50) };
+    let error = crate::export::busy::while_busy(s.assets(), None, || super::render(s.assets(), &what, &wait, &|_| Ok(())).err().unwrap());
+    assert_eq!(error, crate::export::storage_busy());
 }

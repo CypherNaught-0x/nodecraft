@@ -366,6 +366,7 @@ fn deck693_visual() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn deck693_export_controls_report_fallbacks_for_files_and_folders() {
+    let _serial = super::export_tests::EXPORT_TESTS.lock().unwrap();
     let mut h = headless(crate::theme::ThemeKind::Dark);
     let canvas = h.state().canvas;
     h.state_mut().session.dispatch("deck.slide_add", &json!({"canvas": canvas, "id": DECK, "slide": {"id": "empty", "layers": []}})).unwrap();
@@ -377,6 +378,7 @@ fn deck693_export_controls_report_fallbacks_for_files_and_folders() {
         h.run();
         h.get_by_label(item).click();
         h.run_steps(3);
+        super::export_tests::finish(&mut h);
         assert!(
             h.state().notice.as_deref().is_some_and(|notice| notice.contains("2 text layers used Lato because their fonts were unavailable.")),
             "{:?}",
