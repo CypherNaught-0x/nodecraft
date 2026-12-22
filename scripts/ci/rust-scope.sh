@@ -74,6 +74,10 @@ is_whitelisted() {
         return 1
         ;;
     esac
+    # Documentation that is also a test input: nodecraft-catalog compiles this table into a test that
+    # compares it with the built-in catalog. rust-scope.test.sh finds every such file by the
+    # `include_str!` that reads it, so a new one fails there until it is listed here.
+    case $1 in docs/model-comparison.md) return 1 ;; esac
     is_prose "$1" && return 0
     # The claim bot: Node, with its own always-on job, and it reads no file in this repository. The
     # rest of scripts/ is deliberately NOT whitelisted even though only scripts/claim exists today,

@@ -166,6 +166,7 @@ if has appimage; then
   fi
 fi
 
-"$STAGE/usr/bin/nodecraft-cli" --version
+expect_version nodecraft-cli "$STAGE/usr/bin/nodecraft-cli" --version
+expect_version nodecraft "$STAGE/usr/bin/nodecraft" --version
 echo "==> done"
 ls -lh "$DIST"

@@ -60,3 +60,19 @@ copy_docs() {
 sha256() {
   if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
+
+# expect_version <binary name> <command…>: run a packaged binary's `--version` and fail unless it
+# starts and names this build's version. What it prints is `<name> <version> (<commit>, <date>)`.
+expect_version() {
+  local name="$1" out
+  shift
+  if ! out="$("$@")"; then
+    echo "error: $name did not start: $*" >&2
+    return 1
+  fi
+  printf '%s\n' "$out"
+  case "$out" in
+    *"$name $VERSION ("*) ;;
+    *) echo "error: expected $name $VERSION, got: $out" >&2; return 1 ;;
+  esac
+}
