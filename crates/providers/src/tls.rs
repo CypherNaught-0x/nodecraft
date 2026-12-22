@@ -1,36 +1,37 @@
-//! TLS for a `wss://` progress socket, with the stack this crate's HTTPS already uses on each
-//! platform (rustls with aws-lc on Linux and other Unix, the operating system's own on Windows
-//! and macOS) and the same trust: the computer's certificate store, checked against the host.
+//! TLS for the `wss://` sockets (ComfyUI's progress, OpenAI's Realtime API), with the stack this
+//! crate's HTTPS already uses on each platform (rustls with aws-lc on Linux and other Unix, the
+//! operating system's own on Windows and macOS) and the same trust: the computer's certificate
+//! store, checked against the host.
 //! The tests build the rustls half on every platform, so it can be checked on a Mac too.
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 
 /// A connection to the server, plain or secure.
-pub(super) enum Stream {
+pub(crate) enum Stream {
     Plain(TcpStream),
     Tls(Box<dyn Secured>),
 }
 
 /// A socket with TLS over it.
-pub(super) trait Secured: Read + Write + Send {
+pub(crate) trait Secured: Read + Write + Send {
     /// The socket under it.
     fn tcp(&self) -> &TcpStream;
 }
 
 /// Shakes hands with a host on a socket, under its timeouts; one more certificate (DER) to trust
 /// is for tests.
-pub(super) type Secure = fn(&str, TcpStream, Option<&[u8]>) -> Option<Box<dyn Secured>>;
+pub(crate) type Secure = fn(&str, TcpStream, Option<&[u8]>) -> Option<Box<dyn Secured>>;
 
 /// The stack this platform's builds ship with. `None` when the handshake fails, or the
 /// certificate isn't trusted or is for another host.
 #[cfg(any(windows, target_os = "macos"))]
-pub(super) const SHIPPED: Secure = with_system::connect;
+pub(crate) const SHIPPED: Secure = with_system::connect;
 #[cfg(not(any(windows, target_os = "macos")))]
-pub(super) const SHIPPED: Secure = with_rustls::connect;
+pub(crate) const SHIPPED: Secure = with_rustls::connect;
 
 impl Stream {
     /// The socket under it.
-    pub(super) fn tcp(&self) -> &TcpStream {
+    pub(crate) fn tcp(&self) -> &TcpStream {
         match self {
             Self::Plain(tcp) => tcp,
             Self::Tls(tls) => tls.tcp(),
@@ -69,7 +70,7 @@ impl Write for Stream {
 }
 
 #[cfg(any(test, not(any(windows, target_os = "macos"))))]
-pub(super) mod with_rustls {
+pub(crate) mod with_rustls {
     use super::Secured;
     // The cryptography under it: aws-lc where NodeCraft ships with rustls. Elsewhere only the
     // tests build this, with ring, which needs no further tools to build.
@@ -110,7 +111,7 @@ pub(super) mod with_rustls {
 
 /// The operating system's own TLS.
 #[cfg(any(windows, target_os = "macos"))]
-pub(super) mod with_system {
+pub(crate) mod with_system {
     use super::Secured;
     use std::net::TcpStream;
 

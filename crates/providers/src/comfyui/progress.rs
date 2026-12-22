@@ -276,17 +276,14 @@ impl Live {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-mod tls;
-
 /// Sockets over TCP, with TLS for `wss://`, opened on a short-lived thread so the run's task never
 /// blocks. A server whose certificate isn't trusted gets no socket, and so no header: its runs
 /// report progress by polling, if its HTTPS works at all.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native {
-    use super::tls::{self, Secure, Stream};
     use super::{Feed, Feeds, MAX_PICTURE_BYTES};
     use crate::provider::BoxFuture;
+    use crate::tls::{self, Secure, Stream};
     use crate::{ErrorKind, ProviderError};
     use std::io::ErrorKind as IoKind;
     use std::net::{TcpStream, ToSocketAddrs};
@@ -465,6 +462,8 @@ pub mod native {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    use crate::tls;
     use futures::executor::block_on;
 
     /// A socket that hands out scripted messages; `None` in the script loses the connection.

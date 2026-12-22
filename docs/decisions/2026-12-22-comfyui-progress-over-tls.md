@@ -1,7 +1,8 @@
 ## 2026-12-22 · ComfyUI progress over wss:// uses the platform's TLS
 
 `tungstenite` has no TLS here, so an `https://` ComfyUI server reported progress by polling only.
-The adapter now makes the TLS connection itself and hands it to `tungstenite`.
+The adapter now makes the TLS connection itself and hands it to `tungstenite`. The code is
+`crates/providers/src/tls.rs`, which OpenAI's Realtime speech uses for its `wss://` socket too.
 
 **The stack is reqwest's.** native-tls on Windows and macOS, rustls with aws-lc and the platform
 verifier elsewhere: both were already in the tree at these versions, so nothing new ships, and a
