@@ -412,9 +412,13 @@ fn downloads_respect_redirect_rules_and_caps() {
     let error = block_on(limited(http.clone()).poll(&handle())).unwrap_err();
     assert_eq!(error.kind, ErrorKind::TooLarge);
     assert!(error.message.contains("a.png") && error.message.contains("64 bytes") && error.message.contains("Comfy Cloud account"), "{error}");
+    // Nothing was kept, but the job ran: its own error says it may have been billed.
+    assert!(error.message.ends_with("; the job has finished and may have been billed"), "{error}");
     assert_eq!(http.requests().len(), 1);
     let http = Transport::new(vec![job_reply("succeeded", one(OUT)), file(b"<html>login</html>")]);
-    assert_eq!(block_on(provider(http).poll(&handle())).unwrap_err().kind, ErrorKind::JobFailed);
+    let error = block_on(provider(http).poll(&handle())).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::JobFailed);
+    assert!(error.message.ends_with("; the job has finished and may have been billed"), "{error}");
     let http = Transport::new(vec![job_reply("succeeded", json!({"outputs": [{"name": "l", "type": "latent", "id": OUT}]}))]);
     assert_eq!(block_on(provider(http).poll(&handle())).unwrap_err().kind, ErrorKind::JobFailed);
     let http = Transport::new(vec![job_reply("succeeded", json!({}))]);

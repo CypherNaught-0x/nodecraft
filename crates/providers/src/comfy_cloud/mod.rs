@@ -85,6 +85,9 @@ fn malformed(s: impl Into<String>) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
 
+/// What is added to an error about the result of a job that succeeded.
+const FINISHED: &str = "; the job has finished and may have been billed";
+
 /// A transport failure, saying when it may hide a created (billable) job.
 fn transport(e: ProviderError, about: About) -> ProviderError {
     crate::reason::lost(e, "Comfy Cloud", about.lost("the job may have been created"))
@@ -261,11 +264,12 @@ impl ComfyCloud {
             }
         }
         if results.is_empty() {
-            if let Some(error) = left.error() {
-                return Err(error);
-            }
-            let names: Vec<String> = skipped.iter().take(5).cloned().collect();
-            return Err(ProviderError::new(ErrorKind::JobFailed, format!("the workflow saved no files NodeCraft can use (skipped: {})", names.join(", "))));
+            let mut error = left.error().unwrap_or_else(|| {
+                let names: Vec<String> = skipped.iter().take(5).cloned().collect();
+                ProviderError::new(ErrorKind::JobFailed, format!("the workflow saved no files NodeCraft can use (skipped: {})", names.join(", ")))
+            });
+            error.message.push_str(FINISHED);
+            return Err(error);
         }
         Ok(Completed { notice: left.notice(), ..Completed::new(results) })
     }
@@ -284,10 +288,7 @@ impl ComfyCloud {
                 let signed = self.http.send_no_redirect(signed).await.map_err(|e| transport(e, About::Status))?;
                 if !signed.is_success() {
                     // Signed links expire; the next poll mints fresh ones, so a paid result isn't given up.
-                    let mut error = ProviderError::new(
-                        ErrorKind::Server,
-                        format!("a Comfy Cloud output download failed (HTTP {}); the job has finished and may have been billed", signed.status),
-                    );
+                    let mut error = ProviderError::new(ErrorKind::Server, format!("a Comfy Cloud output download failed (HTTP {}){FINISHED}", signed.status));
                     error.retry_after_ms = ProviderError::from_status(signed.status, b"").retry_after_ms;
                     return Err(error);
                 }
@@ -296,7 +297,7 @@ impl ComfyCloud {
             // Comfy's own answer: a revoked key, an expired asset or blocked content says so.
             _ => {
                 response::check(&reply, &self.key, About::Free).map_err(|mut error| {
-                    error.message.push_str("; the job has finished and may have been billed");
+                    error.message.push_str(FINISHED);
                     error
                 })?;
                 reply
