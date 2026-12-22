@@ -675,8 +675,10 @@ impl RunHost {
     /// Ends a restored job that was stopped before the provider was known to have it, without
     /// sending it again. It may have been sent before the restart, so its charge stays unresolved,
     /// and it is kept until a person decides that charge, whether or not its price is known: running
-    /// its card again asks for it under its old key instead of buying another. It is shown once.
-    fn give_up_stopped(&mut self, entry: Submitted, up_to: bool) {
+    /// its card again asks for it under its old key instead of buying another. It is shown once. It
+    /// was looked at and kept on purpose, so the launches it has waited start over.
+    fn give_up_stopped(&mut self, mut entry: Submitted, up_to: bool) {
+        entry.launches = 0;
         self.journal_changed = true;
         settle_unresolved(&self.budget, &entry);
         if !entry.ended {

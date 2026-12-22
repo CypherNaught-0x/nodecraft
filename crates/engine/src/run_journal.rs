@@ -74,7 +74,8 @@ pub struct Submitted {
     /// several jobs), which is followed to its end so its charge settles, but not recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<ResumeRecipe>,
-    /// Launches it has come back at without ending (see [`MAX_PARKED_LAUNCHES`]).
+    /// Launches it has come back at without ending (see [`MAX_PARKED_LAUNCHES`]). A stopped request
+    /// that a launch looked at, and kept for its card's next run, counts from there again.
     #[serde(default)]
     pub launches: u32,
     /// How often its provider was asked for the result, answered, and gave none (see

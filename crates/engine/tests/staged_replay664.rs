@@ -401,6 +401,40 @@ fn a_stopped_request_is_kept(unpriced: bool) {
     assert!(journal.saved().unwrap().submitted.is_empty(), "settled, so it is let go");
 }
 
+/// A person who doesn't run the card again keeps what may be paid for, however often NodeCraft is
+/// started. Only launches in a row that never open its project count towards giving up on it.
+#[test]
+fn a_stopped_request_outlives_any_number_of_launches_that_look_at_it() {
+    use nodecraft_engine::run_journal::MAX_PARKED_LAUNCHES;
+    for unpriced in [false, true] {
+        let transport = Arc::new(Transport { unpriced, ..Transport::default() });
+        let journal = MemoryJournal::default();
+        let project = kill_mid_send(&transport, &journal);
+        let mut saved = journal.saved().unwrap();
+        saved.submitted.iter_mut().for_each(|entry| entry.stopped = true);
+        journal.save(&saved).unwrap();
+        // The launch number, and whether the project is opened at it.
+        let looked_at = (1..=MAX_PARKED_LAUNCHES + 2).map(|n| (n, true));
+        for (n, opened) in looked_at.chain((1..=MAX_PARKED_LAUNCHES).map(|n| (n, false))) {
+            let mut next = launch(&transport, &journal, Some(project.clone()));
+            if opened {
+                let binding = next.binding.clone();
+                next.host.resume(&next.session, &binding);
+            }
+            let notices = next.host.pump(&mut next.session);
+            assert!(!notices.iter().any(|notice| matches!(notice, RunNotice::Failed { .. })), "launch {n}, opened: {opened}: {notices:?}");
+            let kept = journal.saved().unwrap().submitted;
+            assert!(matches!(kept.as_slice(), [kept] if kept.stopped && kept.staged.is_some()), "launch {n}, opened: {opened}: {kept:?}");
+        }
+        assert_eq!(transport.submits().len(), 1, "never sent again by itself");
+
+        let mut last = launch(&transport, &journal, Some(project));
+        let notices = last.host.pump(&mut last.session);
+        let gone = notices.iter().any(|notice| matches!(notice, RunNotice::Failed { reason, .. } if reason.contains("its project wasn't opened again")));
+        assert!(gone && journal.saved().unwrap().submitted.is_empty(), "given up on, and it says why: {notices:?}");
+    }
+}
+
 /// A request whose reply was lost is kept, and its card run again and stopped before it was sent
 /// again: the stop is remembered with it, so the next launch doesn't send it by itself.
 #[test]
