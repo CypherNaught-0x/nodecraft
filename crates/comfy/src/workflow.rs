@@ -685,10 +685,17 @@ impl<'a> Widgets<'a> {
         Self { node, positional, consumed: 0, has_upload, upload_marker_checked: false }
     }
 
-    /// Whether the editor saved a value for `name`: always for the kinds it edits as a widget, and
-    /// for others when it says the input is one.
+    /// Whether the editor saved a value for `name`: always for the kinds it edits as a widget. For
+    /// the others the node's own list of inputs says whether it is a widget or a socket; only a
+    /// type NodeCraft doesn't know that isn't listed is judged by the server's description.
     fn saves(&self, spec: &InputSpec, name: &str) -> bool {
-        spec.is_widget() || (matches!(spec.kind, InputKind::Link(_) | InputKind::Custom { .. }) && self.node.inputs.iter().any(|i| i.widget && i.name == name))
+        match &spec.kind {
+            InputKind::Link(_) | InputKind::Custom { .. } => {
+                let mut listed = self.node.inputs.iter().filter(|i| i.name == name).peekable();
+                if listed.peek().is_some() { listed.any(|i| i.widget) } else { spec.is_widget() }
+            }
+            _ => spec.is_widget(),
+        }
     }
 
     /// The value saved for `name` and its "control after generate" mode.

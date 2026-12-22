@@ -9,7 +9,9 @@ under the names the API format uses (`resize_type.width`, `images.image0`, `lora
 and conversion, checks, discovery, mapping and submission all work on that list. No node class is
 named in the code. An input name may therefore hold dots; a node id may not, so
 `<node>.<input>` still splits at the first dot. An input type NodeCraft doesn't know is passed
-through as a connection, never guessed at.
+through as a connection, never guessed at. Whether an editor (UI) file saved a value for such an
+input is read from the node's own list of inputs, which marks widgets; a default on the server's
+description alone doesn't make a socket a widget.
 
 **Seed modes belong to the workflow card.** This supersedes "Seeds are not re-randomised per run"
 in [2026-10-23 · workflow card](2026-10-23-comfy-workflow-card.md). A mapped seed may carry a mode

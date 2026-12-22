@@ -448,6 +448,8 @@ fn parse_input(class: &str, name: &str, spec: &OValue, required: bool) -> Option
         from.and_then(|o| o.get(k)).and_then(OValue::scalar).as_ref().and_then(whole_number).and_then(|n| usize::try_from(n).ok())
     };
     let flag = |k: &str| opt(k).is_some_and(|v| *v == OValue::Bool(true));
+    // Custom nodes give optional sockets a default of null, which is no value to start from.
+    let has_default = opt("default").is_some_and(|d| *d != OValue::Null);
     let strings = |v: &OValue| v.as_array().map(|a| a.iter().filter_map(scalar_text).collect::<Vec<_>>()).unwrap_or_default();
     let base = |t: &str| {
         Some(match t {
@@ -496,11 +498,11 @@ fn parse_input(class: &str, name: &str, spec: &OValue, required: bool) -> Option
             DYNAMIC_GROUP => {
                 InputKind::DynamicGroup { row: parse_sections(class, opt("template")), min: count("min", opts).unwrap_or(0), max: count("max", opts) }
             }
-            other if other.starts_with("COMFY_") => InputKind::Custom { ty: "*".into(), widget: opt("default").is_some() },
+            other if other.starts_with("COMFY_") => InputKind::Custom { ty: "*".into(), widget: has_default },
             other => match base(other).or_else(|| opt("widgetType").and_then(OValue::as_str).and_then(base)) {
                 Some(kind) => kind,
                 // A type with an editor of its own: it has a starting value or names its widget.
-                None if opt("default").is_some() || opt("widgetType").is_some() => InputKind::Custom { ty: other.to_owned(), widget: true },
+                None if has_default || opt("widgetType").is_some() => InputKind::Custom { ty: other.to_owned(), widget: true },
                 None => InputKind::Link(other.to_owned()),
             },
         },

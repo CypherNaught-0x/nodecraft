@@ -147,6 +147,32 @@ fn ui_lists_are_wrapped_empty_values_left_out_and_primitives_sent_as_values() {
     assert!(conversion.workflow.check(&catalog()).is_ok(), "{:?}", conversion.workflow.check(&catalog()));
 }
 
+/// Custom nodes give optional sockets a default. The editor saves no value for a socket, so the
+/// values after it stay with their own inputs, wired or not.
+#[test]
+fn a_socket_with_a_default_takes_no_saved_value() {
+    for default in ["null", "0", "\"none\""] {
+        let info = format!(
+            r#"{{"N": {{"input": {{"required": {{"a": ["INT", {{}}], "mask": ["MASK", {{"default": {default}}}], "b": ["INT", {{}}], "c": ["INT", {{}}]}}}},
+                "output": ["MASK"], "output_node": true}}}}"#
+        );
+        let catalog = NodeCatalog::parse(info.as_bytes()).unwrap().0;
+        for link in [json!(null), json!(1)] {
+            let ui = json!({"nodes": [
+                {"id": 1, "type": "N", "outputs": [{"type": "MASK", "links": [1]}], "inputs": [{"name": "mask", "type": "MASK", "link": null}], "widgets_values": [1, 2, 3]},
+                {"id": 9, "type": "N", "inputs": [{"name": "mask", "type": "MASK", "link": link}], "widgets_values": [10, 20, 30]}
+            ], "links": [[1, 1, 0, 9, 0, "MASK"]]});
+            let conversion = ApiWorkflow::convert(&serde_json::to_vec(&ui).unwrap(), Some(&catalog)).unwrap();
+            let mut expected = json!({"a": 10, "b": 20, "c": 30});
+            if !link.is_null() {
+                expected["mask"] = json!(["1", 0]);
+            }
+            assert_eq!(json_inputs(&conversion), expected, "default {default}, link {link}");
+            assert!(conversion.warnings.is_empty(), "{:?}", conversion.warnings);
+        }
+    }
+}
+
 #[test]
 fn a_bypassed_node_passes_on_an_input_that_takes_several_types() {
     let ui = json!({"nodes": [
