@@ -3534,6 +3534,7 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "keyring",
+ "log",
  "nodecraft-actions",
  "nodecraft-catalog",
  "nodecraft-comfy",
@@ -3550,6 +3551,7 @@ dependencies = [
  "nodecraft-sync",
  "nodecraft-template-data",
  "nodecraft-types",
+ "proptest",
  "roxmltree 0.20.0",
  "rustix 1.1.6",
  "serde",
@@ -3560,6 +3562,8 @@ dependencies = [
  "url",
  "wasm-bindgen-test",
  "web-time",
+ "windows-version",
+ "yrs",
  "zip",
 ]
 
@@ -3787,6 +3791,7 @@ dependencies = [
  "js-sys",
  "libc",
  "log",
+ "native-tls",
  "nodecraft-actions",
  "nodecraft-catalog",
  "nodecraft-engine",
@@ -3804,6 +3809,8 @@ dependencies = [
  "nodecraft-testkit",
  "nodecraft-types",
  "rfd",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "tempfile",
@@ -7349,6 +7356,15 @@ name = "windows-threading"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
+dependencies = [
+ "windows-link",
+]
+
+[[package]]
+name = "windows-version"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4060a1da109b9d0326b7262c8e12c84df67cc0dbc9e33cf49e01ccc2eb63631"
 dependencies = [
  "windows-link",
 ]

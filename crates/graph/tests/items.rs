@@ -1,6 +1,6 @@
 //! Fanned results (#92): a generation tagged with the batch items it was made from.
 use nodecraft_graph::{Canvas, Change, Changeset, Generation, Incomplete, ItemKey, MAX_ITEM_AXES, MAX_SENT_KEY, Missing, MissingItem, Node, Project, SentKey};
-use nodecraft_types::{CanvasId, GenerationId, ItemId, NodeId, ProjectId, Value};
+use nodecraft_types::{CanvasId, GenerationId, ItemId, NodeId, ProjectId, Unsigned, Value};
 
 const C: CanvasId = CanvasId::from_bytes([1; 16]);
 const N: NodeId = NodeId::from_bytes([2; 16]);
@@ -87,7 +87,7 @@ fn a_partial_result_names_some_of_its_items_once_each_in_order() {
 fn a_failed_item_keeps_the_keys_its_jobs_went_under() {
     let partial = |why: Missing, keys: Vec<(u32, String)>| {
         let items = vec![vec![key(1, 1)], vec![key(1, 2)]];
-        let keys = keys.into_iter().map(|(job, key)| SentKey { job, key }).collect();
+        let keys = keys.into_iter().map(|(job, key)| SentKey { job, key, seeds: Default::default() }).collect();
         let missing = vec![MissingItem { keys, ..MissingItem::new(1, why) }];
         Generation { incomplete: Some(Incomplete { missing }), ..fanned(items, vec![list(2)]) }
     };
@@ -100,6 +100,16 @@ fn a_failed_item_keeps_the_keys_its_jobs_went_under() {
     // An item without keys writes no field, so files stay as older builds wrote them.
     let none = serde_json::to_string(&record(partial(Missing::Failed, vec![])).unwrap()).unwrap();
     assert!(!none.contains("\"keys\""), "{none}");
+    assert!(!json.contains("\"seeds\""), "nor does a key without seeds: {json}");
+    let seeded = |name: &str, value: Value| {
+        let mut generation = partial(Missing::Failed, vec![sent(0)]);
+        generation.incomplete.as_mut().unwrap().missing[0].keys[0].seeds.insert(name.into(), value);
+        record(generation)
+    };
+    let project = seeded("seed", Value::Unsigned(Unsigned(u64::MAX))).unwrap();
+    assert_eq!(serde_json::from_str::<Project>(&serde_json::to_string(&project).unwrap()).unwrap(), project);
+    assert!(seeded("seed", Value::Text("7".into())).is_err());
+    assert!(seeded(&"s".repeat(257), Value::Unsigned(Unsigned(7))).is_err());
 
     // Only a failed item's, in job order, once each, each a short visible key of NodeCraft's.
     let long = (0, format!("nodecraft:{}", "a".repeat(MAX_SENT_KEY)));

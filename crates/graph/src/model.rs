@@ -130,7 +130,15 @@ pub struct SentKey {
     pub job: u32,
     /// Opaque ASCII, at most [`MAX_SENT_KEY`] long: nothing about the account or the provider.
     pub key: String,
+    /// The numbers the run chose for the job's seeds, by parameter name as its settings would
+    /// record them. The provider may answer with the result they made, so the job is sent with
+    /// them again. Empty when the run chose none, or in a file from before they were kept.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seeds: ParamValues,
 }
+
+/// Most seed numbers kept with one [`SentKey`].
+pub const MAX_SENT_SEEDS: usize = 256;
 
 /// The longest idempotency key a job is sent under.
 pub const MAX_SENT_KEY: usize = 64;

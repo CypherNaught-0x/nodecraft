@@ -18,7 +18,7 @@ fn snapshot(used: u64) -> Snapshot {
         .unwrap();
     let (_, document) = Mirror::share(&project).unwrap();
     let bytes = b"pixels".to_vec();
-    Snapshot { document, links: vec![([9; 32], grant(Role::View, "Ana", None))], assets: vec![asset(bytes)], used }
+    Snapshot { document: Document::Whole(document), links: vec![([9; 32], grant(Role::View, "Ana", None))], assets: vec![asset(bytes)], used }
 }
 
 #[test]
@@ -44,6 +44,138 @@ fn a_kept_room_comes_back_after_the_store_is_opened_again() {
     assert_eq!(restored.assets().count(), 1);
     let out = restored.join_link(1, [9; 32], 200);
     assert!(out.iter().any(|o| matches!(o, nodecraft_sync::Out::Send(1, Frame::Welcome { role: Role::View, .. }))), "{out:?}");
+}
+
+/// A document of `cards` cards with long texts, and the update each later card adds.
+fn growing(cards: u8) -> (Vec<u8>, impl FnMut() -> Document) {
+    let canvas = nodecraft_types::CanvasId::from_bytes([2; 16]);
+    let mut project = nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([1; 16]), "Kept").unwrap();
+    nodecraft_graph::Change::AddCanvas { canvas: nodecraft_graph::Canvas::new(canvas, "Main") }.apply(&mut project).unwrap();
+    let add = move |project: &mut nodecraft_graph::Project, n: u8| {
+        let mut node = nodecraft_graph::Node::new(nodecraft_types::NodeId::from_bytes([n; 16]), "text");
+        node.title = format!("Card {n} {}", "long ".repeat(100));
+        nodecraft_graph::Change::AddNode { canvas, node }.apply(project).unwrap();
+    };
+    for n in 1..=cards {
+        add(&mut project, n);
+    }
+    let (mut mirror, document) = Mirror::share(&project).unwrap();
+    let mut n = cards;
+    (document, move || {
+        n += 1;
+        add(&mut project, n);
+        Document::More(vec![Arc::new(Frame::Update(mirror.publish(&project).unwrap().unwrap()))])
+    })
+}
+
+fn cards(room: &Room) -> usize {
+    let mut mirror = Mirror::join();
+    mirror.receive(&room.document().unwrap()).unwrap();
+    mirror.materialize().unwrap().unwrap().project.canvases().values().map(|canvas| canvas.nodes().len()).sum()
+}
+
+fn saved(document: Document, used: u64) -> Snapshot {
+    Snapshot { document, links: vec![([9; 32], grant(Role::View, "Ana", None))], assets: Vec::new(), used }
+}
+
+/// An edit to a large room adds the edit to what is on disk and leaves the rest as it is; the
+/// room comes back with both, and with what a relay stopped while it wrote had finished.
+#[test]
+fn an_edit_costs_the_store_no_more_than_the_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path(), u64::MAX, 1 << 30, 0).unwrap();
+    let (document, mut edit) = growing(100);
+    let whole = byte_len(&document);
+    store.save([1; 32], saved(Document::Whole(document), 0), &BTreeSet::new()).unwrap();
+    let folder = dir.path().join(hex(&[1; 32]));
+    let len = |name: &str| fs::metadata(folder.join(name)).map_or(0, |meta| meta.len());
+    let written = fs::read(folder.join("room")).unwrap();
+    for n in 1..=3 {
+        store.save([1; 32], saved(edit(), n), &BTreeSet::new()).unwrap();
+    }
+    assert_eq!(fs::read(folder.join("room")).unwrap(), written, "the document isn't written again");
+    assert!(len("log") < whole / 10, "{} of {whole}", len("log"));
+    assert_eq!(store.held().1, len("room") + len("log"));
+    // Nothing new, but a use: the log stays as it is.
+    let log = len("log");
+    store.save([1; 32], saved(Document::More(Vec::new()), 9), &BTreeSet::new()).unwrap();
+    assert_eq!(len("log"), log);
+    assert_eq!(cards(&store.load(&[1; 32]).unwrap()), 103);
+
+    // Stopped half way through the fourth edit: the three before it come back, and later edits
+    // go where the half one was.
+    store.save([1; 32], saved(edit(), 10), &BTreeSet::new()).unwrap();
+    drop(store);
+    let torn = len("log") - 5;
+    fs::OpenOptions::new().write(true).open(folder.join("log")).unwrap().set_len(torn).unwrap();
+    let mut store = Store::open(dir.path(), u64::MAX, 1 << 30, 10).unwrap();
+    // Before it was read, only the whole document may be saved: where the log ends isn't known.
+    assert_eq!(store.save([1; 32], saved(edit(), 11), &BTreeSet::new()), Err(NotKept::Io));
+    assert_eq!(cards(&store.load(&[1; 32]).unwrap()), 103);
+    let (document, mut edit) = growing(110);
+    store.save([1; 32], saved(Document::More(vec![Arc::new(Frame::Update(document))]), 11), &BTreeSet::new()).unwrap();
+    store.save([1; 32], saved(edit(), 12), &BTreeSet::new()).unwrap();
+    drop(store);
+    let mut store = Store::open(dir.path(), u64::MAX, 1 << 30, 12).unwrap();
+    assert_eq!(cards(&store.load(&[1; 32]).unwrap()), 111);
+}
+
+/// A log that has grown large goes into the document, away from the store; what is on disk is the
+/// same room, however far it got.
+#[test]
+fn a_long_log_is_folded_into_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path(), u64::MAX, 1 << 30, 0).unwrap();
+    let (document, mut edit) = growing(10);
+    // A room new to the store begins with its log alone.
+    let first = Document::More(vec![Arc::new(Frame::Update(document))]);
+    store.save([1; 32], saved(first, 0), &BTreeSet::new()).unwrap();
+    store.save([1; 32], saved(edit(), 1), &BTreeSet::new()).unwrap();
+    assert!(store.to_fold(&[1; 32]).is_none(), "a short one stays");
+    let folder = dir.path().join(hex(&[1; 32]));
+    assert!(!folder.join("room").exists());
+    store.rooms.get_mut(&[1; 32]).unwrap().fold_past = 1;
+
+    // One that can't be folded grows on, to twice its size before the next try.
+    store.folded(&[1; 32], None);
+    assert!(store.to_fold(&[1; 32]).is_none());
+    store.rooms.get_mut(&[1; 32]).unwrap().fold_past = 1;
+
+    let log = fs::read(folder.join("log")).unwrap();
+    let folded = store.to_fold(&[1; 32]).unwrap().run();
+    assert!(folded.is_some());
+    store.folded(&[1; 32], folded);
+    assert!(folder.join("room").exists() && !folder.join("log").exists());
+    assert_eq!(store.held().1, fs::metadata(folder.join("room")).unwrap().len());
+    // The relay stopped between the two: the old log over the new document changes nothing.
+    fs::write(folder.join("log"), log).unwrap();
+    drop(store);
+    let mut store = Store::open(dir.path(), u64::MAX, 1 << 30, 1).unwrap();
+    assert_eq!(cards(&store.load(&[1; 32]).unwrap()), 11);
+    store.save([1; 32], saved(edit(), 2), &BTreeSet::new()).unwrap();
+    assert_eq!(cards(&store.load(&[1; 32]).unwrap()), 12);
+}
+
+/// Whatever a log holds, reading it neither panics nor gives more than was written.
+#[test]
+fn a_garbled_log_reads_back_up_to_where_it_is_garbled() {
+    let part = log_part(&[Arc::new(Frame::Update(vec![1, 2, 3])), Arc::new(Frame::Update(vec![4]))]);
+    let (updates, rest) = next_part(&part).unwrap();
+    assert_eq!((updates, rest.len()), (vec![vec![1, 2, 3], vec![4]], 0));
+    assert!(log_part(&[]).is_empty() && next_part(&[]).is_none());
+    for end in 0..part.len() {
+        assert!(next_part(&part[..end]).is_none(), "cut at {end}");
+        let mut garbled = part.clone();
+        garbled[end] ^= 0x80;
+        assert!(next_part(&garbled).is_none(), "changed at {end}");
+    }
+    // A part that is what its hash says, with lengths that don't add up.
+    for body in [&[9, 0, 0, 0, 1][..], &[1, 0][..], &[0xff; 6][..]] {
+        let mut lying = u64::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+        lying.extend_from_slice(blake3::hash(body).as_bytes());
+        lying.extend_from_slice(body);
+        assert!(next_part(&lying).is_none());
+    }
 }
 
 #[test]

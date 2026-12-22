@@ -8,6 +8,7 @@ mod decisions;
 mod layers;
 mod perf;
 mod shared_target;
+mod template_sign;
 mod test_layout;
 mod test_step;
 mod update_feed;
@@ -58,6 +59,11 @@ commands:
                   `update-key --check` fails when a release has only one half of the pair
   update-feed <artifact folder> <version>
                   write and sign the release's update feed (NODECRAFT_UPDATE_SIGNING_KEY)
+  template-key <secret file>
+                  make a signing key pair for the workflow-template index: the public key goes in
+                  packaging/template-index-key.pub
+  template-sign <index.json>
+                  sign the templates repository's index beside it (NODECRAFT_TEMPLATES_SIGNING_KEY)
 
 NODECRAFT_SHARED_TARGET=<absolute dir> makes ci, wasm, catalog-check, slow-tests and shared
 build in one directory shared by every checkout: one build at a time, and the workspace
@@ -104,7 +110,7 @@ fn main() -> ExitCode {
         }
         Some(
             command @ ("layers" | "wasm" | "browser" | "ci" | "catalog-check" | "decisions" | "slow-tests" | "version" | "web-boot" | "update-key"
-            | "update-feed"),
+            | "update-feed" | "template-key" | "template-sign"),
         ) => root().and_then(|root| {
             eprintln!("xtask workspace: {}", root.display());
             match command {
@@ -118,6 +124,8 @@ fn main() -> ExitCode {
                 "slow-tests" => test_step::slow_tests(&root, &rest),
                 "update-key" => update_feed::key(&root, &rest),
                 "update-feed" => update_feed::feed(&root, &rest),
+                "template-key" => template_sign::key(&root, &rest),
+                "template-sign" => template_sign::sign(&root, &rest),
                 _ => version::run(&root, &rest),
             }
         }),

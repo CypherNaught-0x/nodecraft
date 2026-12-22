@@ -23,6 +23,7 @@ mod response;
 #[cfg(test)]
 mod tests;
 
+use crate::oversize::LeftBehind;
 use crate::reason::About;
 use crate::secrets::Secret;
 use crate::{
@@ -83,6 +84,9 @@ fn invalid(s: impl Into<String>) -> ProviderError {
 fn malformed(s: impl Into<String>) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
+
+/// What is added to an error about the result of a job that succeeded.
+const FINISHED: &str = "; the job has finished and may have been billed";
 
 /// A transport failure, saying when it may hide a created (billable) job.
 fn transport(e: ProviderError, about: About) -> ProviderError {
@@ -214,20 +218,21 @@ impl ComfyCloud {
             response::State::Failed(error) => Ok(JobProgress::Failed(error)),
             response::State::Succeeded(mut outputs) => {
                 crate::comfyui::output_selection::arrange(&mut outputs, order.as_deref(), |o| o.node_id.as_str());
-                Ok(JobProgress::Done(Completed::new(self.download(&outputs).await?)))
+                Ok(JobProgress::Done(self.download(&outputs).await?))
             }
         }
     }
 
     /// Downloads a finished job's files within the caps. Files NodeCraft can't show (latents) are
-    /// skipped; a job with nothing usable fails.
-    async fn download(&self, outputs: &[response::JobOutput]) -> Result<Vec<Output>, ProviderError> {
-        if outputs.len() > self.limits.output_files {
-            return Err(invalid(format!("the job saved {} files; at most {} are fetched", outputs.len(), self.limits.output_files)));
-        }
+    /// skipped, and what is too large or past the number of files is left at Comfy Cloud, which the
+    /// result's notice says: the job was paid for, so what fits is kept. A job with nothing usable
+    /// fails.
+    async fn download(&self, outputs: &[response::JobOutput]) -> Result<Completed, ProviderError> {
         let mut results = Vec::new();
         let mut skipped = Vec::new();
+        let mut left = LeftBehind::new(self.limits.output_bytes.min(self.limits.total_output_bytes), self.limits.output_files, "your Comfy Cloud account");
         let mut total = 0usize;
+        let mut fetched = 0usize;
         for output in outputs {
             if output.kind == "latent" {
                 skipped.push(output.name.clone());
@@ -235,9 +240,21 @@ impl ComfyCloud {
             }
             let cap = self.limits.output_bytes.min(self.limits.total_output_bytes.saturating_sub(total));
             if output.size_bytes.is_some_and(|size| usize::try_from(size).map_or(true, |size| size > cap)) {
-                return Err(malformed("a Comfy Cloud output exceeds the download limit"));
+                left.add(&output.name);
+                continue;
             }
-            let bytes = self.content(&output.id, cap).await?;
+            if fetched >= self.limits.output_files {
+                left.add_extra(&output.name);
+                continue;
+            }
+            fetched = fetched.saturating_add(1);
+            let bytes = match self.content(&output.id, cap).await {
+                Err(error) if error.kind == ErrorKind::TooLarge => {
+                    left.add(&output.name);
+                    continue;
+                }
+                other => other?,
+            };
             total = total.saturating_add(bytes.len());
             match nodecraft_media::sniff(&bytes) {
                 Some(s) if nodecraft_media::is_undecoded_image(s.mime) => skipped.push(output.name.clone()),
@@ -247,10 +264,15 @@ impl ComfyCloud {
             }
         }
         if results.is_empty() {
-            let names: Vec<String> = skipped.iter().take(5).cloned().collect();
-            return Err(ProviderError::new(ErrorKind::JobFailed, format!("the workflow saved no files NodeCraft can use (skipped: {})", names.join(", "))));
+            let mut error = left.error().unwrap_or_else(|| {
+                let names: Vec<String> = skipped.iter().take(5).cloned().collect();
+                ProviderError::new(ErrorKind::JobFailed, format!("the workflow saved no files NodeCraft can use (skipped: {})", names.join(", ")))
+            });
+            // First, not last: the names after it can be long, and the job list cuts a long reason.
+            error.message = format!("the job has finished and may have been billed, but {}", error.message);
+            return Err(error);
         }
-        Ok(results)
+        Ok(Completed { notice: left.notice(), ..Completed::new(results) })
     }
 
     /// An asset's bytes. Comfy answers with a redirect to a signed storage URL, fetched without the
@@ -264,20 +286,20 @@ impl ComfyCloud {
                 let location = response::signed_location(&reply, &self.key)?;
                 drop(reply);
                 let signed = HttpRequest::get(location).max_response_bytes(cap).timeout_ms(600_000);
-                let failed = |status| format!("a Comfy Cloud output download failed (HTTP {status}); the job has finished and may have been billed");
+                let failed = |status| format!("a Comfy Cloud output download failed (HTTP {status}){FINISHED}");
                 crate::common::download(self.http.as_ref(), signed, |e| transport(e, About::Status), failed).await?
             }
             // Comfy's own answer: a revoked key, an expired asset or blocked content says so.
             _ => {
                 response::check(&reply, &self.key, About::Free).map_err(|mut error| {
-                    error.message.push_str("; the job has finished and may have been billed");
+                    error.message.push_str(FINISHED);
                     error
                 })?;
                 reply
             }
         };
         if reply.body.len() > cap {
-            return Err(malformed("a Comfy Cloud output exceeds the download limit"));
+            return Err(ProviderError::new(ErrorKind::TooLarge, "a Comfy Cloud output exceeds the download limit"));
         }
         if let Some(announced) = reply.header("content-length").and_then(|v| v.trim().parse::<usize>().ok())
             && reply.header("content-encoding").is_none()

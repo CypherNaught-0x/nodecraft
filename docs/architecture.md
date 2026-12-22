@@ -889,11 +889,16 @@ passes that on, and the app draws the others over the canvas. Presence never ent
 ([decision](decisions/2026-10-23-presence.md)).
 `nodecraft-cli relay [--listen <addr>] [--store <folder>]` hosts the rooms; with a store it keeps
 each room, its links and its media on disk, bounded and expired, so they survive a restart
-([decision](decisions/2026-11-06-relay-room-store.md)). What waits for each peer is bounded and
+([decision](decisions/2026-11-06-relay-room-store.md)), saving what changed rather than the whole
+room ([decision](decisions/2026-12-22-relay-store-log.md)). What waits for each peer is bounded and
 paced, quiet peers are pinged, and an operator can limit addresses or ask for a token to open a
 room ([decision](decisions/2026-12-22-relay-limits.md)). Nothing in the library crates touches a
 socket; the host passes frames. See the [decision](decisions/2026-10-22-crdt-sync.md) for the
 entry schema, the protocol and the limits.
+A window that shared a project can go back into its room, also after a restart
+(`share.resume`, [decision](decisions/2026-12-22-resume-sharing.md)); one that joined can keep a copy
+(`file.save_copy`, [decision](decisions/2026-12-22-keep-a-copy.md)). What a newer version wrote is
+kept by older ones ([decision](decisions/2026-12-22-shared-document-versions.md)).
 Desktop transfers for assets over 16 MiB are paced by the receiver and spooled to temporary
 files. Browser peers keep assets within their memory cap. See
 [large shared assets](decisions/2026-10-23-large-shared-assets.md).

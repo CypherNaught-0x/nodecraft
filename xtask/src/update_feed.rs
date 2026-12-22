@@ -38,24 +38,7 @@ pub fn key(root: &Path, rest: &[&str]) -> Result<(), String> {
         return Ok(());
     }
     let secret = Path::new(secret);
-    let mut seed = [0u8; 32];
-    getrandom::fill(&mut seed).map_err(|e| format!("no randomness for a key: {e}"))?;
-    let signing = SigningKey::from_bytes(&seed);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(secret).map_err(|e| format!("{}: {e} (it must not exist yet)", secret.display()))?;
-    std::io::Write::write_all(&mut file, format!("{}\n", hex(&seed)).as_bytes()).map_err(|e| format!("{}: {e}", secret.display()))?;
-    let public = hex(signing.verifying_key().as_bytes());
-    let keys = root.join(PUBLIC_KEYS);
-    let mut text = std::fs::read_to_string(&keys).map_err(|e| format!("{PUBLIC_KEYS}: {e}"))?;
-    if !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text.push_str(&public);
-    text.push('\n');
-    std::fs::write(&keys, text).map_err(|e| format!("{PUBLIC_KEYS}: {e}"))?;
+    let public = new_pair(root, &Pair { public: PUBLIC_KEYS, secret: SECRET_ENV }, secret)?;
     println!("public key {public} added to {PUBLIC_KEYS}; commit it.");
     println!("private key written to {}. Store it as the release secret, then delete the file:", secret.display());
     println!("  gh secret set {SECRET_ENV} --env release < {}", secret.display());
@@ -63,11 +46,52 @@ pub fn key(root: &Path, rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// Where a signing key's two halves live.
+pub struct Pair {
+    /// The committed file of public keys.
+    pub public: &'static str,
+    /// The secret holding the private key.
+    pub secret: &'static str,
+}
+
+/// Makes a key pair: the private key goes in the new file `secret`, the public one, returned as
+/// hex, is added to `pair`'s file.
+pub fn new_pair(root: &Path, pair: &Pair, secret: &Path) -> Result<String, String> {
+    let keys = root.join(pair.public);
+    let mut text = std::fs::read_to_string(&keys).map_err(|e| format!("{}: {e}", pair.public))?;
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).map_err(|e| format!("no randomness for a key: {e}"))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(secret).map_err(|e| format!("{}: {e} (it must not exist yet)", secret.display()))?;
+    std::io::Write::write_all(&mut file, format!("{}\n", hex(&seed)).as_bytes()).map_err(|e| format!("{}: {e}", secret.display()))?;
+    let public = hex(SigningKey::from_bytes(&seed).verifying_key().as_bytes());
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&public);
+    text.push('\n');
+    std::fs::write(&keys, text).map_err(|e| format!("{}: {e}", pair.public))?;
+    Ok(public)
+}
+
+/// The keys in the committed file `public`, as written.
+pub fn public_keys(root: &Path, public: &str) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(root.join(public)).map_err(|e| format!("{public}: {e}"))?;
+    Ok(key_lines(&text).map(str::to_owned).collect())
+}
+
+fn key_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
 /// What a release built now can say about updates: the two halves of the key must both be there and
 /// belong together, or both be missing. With only one, the app would claim it can install updates
 /// no release provides, or a release would carry a feed every installed copy refuses.
 fn check(public: &str, secret: &str) -> Result<&'static str, String> {
-    let keys: Vec<&str> = public.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).collect();
+    let keys: Vec<&str> = key_lines(public).collect();
     let secret = secret.trim();
     match (keys.is_empty(), secret.is_empty()) {
         (true, true) => Ok("No update key: this release has no update feed, and the app links its release notes instead of installing."),
@@ -78,7 +102,7 @@ fn check(public: &str, secret: &str) -> Result<&'static str, String> {
             "{SECRET_ENV} is set but {PUBLIC_KEYS} has no key, so no copy of the app would accept the feed. Commit the public key first (docs/releasing.md)."
         )),
         (false, false) => {
-            let public = hex(signing_key(secret)?.verifying_key().as_bytes());
+            let public = hex(signing_key(secret, SECRET_ENV)?.verifying_key().as_bytes());
             if keys.iter().any(|key| key.eq_ignore_ascii_case(&public)) {
                 Ok("The update signing key matches: this release gets a signed update feed.")
             } else {
@@ -88,8 +112,9 @@ fn check(public: &str, secret: &str) -> Result<&'static str, String> {
     }
 }
 
-fn signing_key(secret: &str) -> Result<SigningKey, String> {
-    let seed: [u8; 32] = unhex(secret.trim()).and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| format!("{SECRET_ENV} isn't 64 hex digits"))?;
+/// The private key in `secret`, the value of the variable `name`.
+pub fn signing_key(secret: &str, name: &str) -> Result<SigningKey, String> {
+    let seed: [u8; 32] = unhex(secret.trim()).and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| format!("{name} isn't 64 hex digits"))?;
     Ok(SigningKey::from_bytes(&seed))
 }
 
@@ -99,7 +124,7 @@ pub fn feed(root: &Path, rest: &[&str]) -> Result<(), String> {
     };
     crate::version::validate(version)?;
     let secret = std::env::var(SECRET_ENV).map_err(|_| format!("{SECRET_ENV} is not set"))?;
-    let signing = signing_key(&secret)?;
+    let signing = signing_key(&secret, SECRET_ENV)?;
     // A feed the app can't verify would only fail on people's machines: refuse it here.
     check(&std::fs::read_to_string(root.join(PUBLIC_KEYS)).map_err(|e| format!("{PUBLIC_KEYS}: {e}"))?, &secret)?;
     let dir = Path::new(dir);
@@ -139,7 +164,7 @@ fn sign(key: &SigningKey, feed: &[u8]) -> String {
     hex(&key.sign(&message).to_bytes())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

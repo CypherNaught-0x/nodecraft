@@ -14,14 +14,14 @@ use std::time::Instant;
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;
 
-use nodecraft_engine::collab::{Collab, Plan, View};
+use nodecraft_engine::collab::{Collab, NeedsNewer, Plan, View};
 use nodecraft_format::AssetStore;
 #[cfg(not(target_arch = "wasm32"))]
 use nodecraft_format::SealedAsset;
 #[cfg(target_arch = "wasm32")]
 use nodecraft_format::asset_source::TransferCancel;
 use nodecraft_graph::Project;
-use nodecraft_sync::{Frame, Person, Presence, Role};
+use nodecraft_sync::{Agreed, Frame, Person, Presence, Role};
 use nodecraft_types::{Blake3, Error, ErrorKind, ProjectId};
 
 use super::Event;
@@ -51,9 +51,17 @@ enum Ask {
         hash: Blake3,
         result: Result<SealedAsset, Error>,
     },
-    /// The window let go: the thread ends, and the connection with it.
+    /// The project was saved, as this file: what it and the room agree on is kept for the next
+    /// time.
     #[cfg(not(target_arch = "wasm32"))]
-    Stop,
+    Keep(Blake3),
+    /// The room's share links as they are now ([`Links::kept`]), to be kept likewise.
+    #[cfg(not(target_arch = "wasm32"))]
+    Links(serde_json::Value),
+    /// The window let go: the thread does what it was asked before, and ends, and the connection
+    /// with it. Whether the window waits for what was agreed ([`Finishing`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    Stop(bool),
 }
 
 /// The session as the thread settles it.
@@ -77,15 +85,34 @@ pub(super) struct Status {
     pub(super) project_id: Option<ProjectId>,
     /// The others who have said where they are.
     pub(super) people: Vec<Person>,
+    pub(super) needs_newer: NeedsNewer,
 }
+
+/// What to keep of a shared project for the next time.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) enum Keep {
+    /// The room, with its share links.
+    Room(serde_json::Value),
+    /// What was agreed, and the file that goes on from it.
+    Agreed(Agreed, Blake3),
+}
+
+/// Keeps it: called on the thread, as the disk and the keychain may take a while.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) type Keeper = Box<dyn FnMut(Keep) + Send>;
+
+/// The browser keeps nothing past the page.
+#[cfg(target_arch = "wasm32")]
+pub(super) enum Keeper {}
 
 /// What the thread tells the window.
 #[derive(Default)]
 pub(super) struct Report {
     /// The connection opened or dropped, in order.
     pub(super) events: Vec<Event>,
-    /// The answer to a turn.
-    pub(super) plan: Option<Plan>,
+    /// The answers to turns, in order: one turn may be handed over before the last is answered,
+    /// and only the first plan holds what came from the others.
+    pub(super) plans: Vec<Plan>,
     pub(super) status: Status,
     /// Something to tell the person.
     pub(super) notices: Vec<String>,
@@ -95,23 +122,74 @@ pub(super) struct Report {
     pub(super) dirty: bool,
     /// Someone moved, came or went: only what is drawn changes.
     pub(super) moved: bool,
+    /// The relay took the session into its room: it answered with more than a refusal.
+    pub(super) entered: bool,
+    /// Once it ended, or the window that asked let go: what the session and the room agreed on.
+    pub(super) agreed: Option<Agreed>,
 }
 
 /// The window's end. Dropping it ends the thread, and with it the connection.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct Worker {
     asks: Sender<Ask>,
-    reports: Receiver<Report>,
+    /// Gone only once [`Self::finish`] took it.
+    reports: Option<Receiver<Report>>,
+}
+
+/// What the session and the room agreed on when the window let go, on its way from the thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct Finishing(Receiver<Report>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Finishing {
+    /// `None` while it is on its way; then what came of it, once.
+    pub(super) fn poll(&mut self) -> Option<Option<Agreed>> {
+        loop {
+            match self.0.try_recv() {
+                Ok(Report { agreed: Some(agreed), .. }) => return Some(Some(agreed)),
+                Ok(_) => {}
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => return Some(None),
+            }
+        }
+    }
+
+    /// As [`Self::poll`], waiting for it until `deadline`.
+    pub(super) fn wait(self, deadline: Instant) -> Option<Agreed> {
+        loop {
+            match self.0.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Report { agreed: Some(agreed), .. }) => return Some(agreed),
+                Ok(_) => {}
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+/// In the browser it is there at once.
+#[cfg(target_arch = "wasm32")]
+pub(super) struct Finishing(Option<Agreed>);
+
+#[cfg(target_arch = "wasm32")]
+impl Finishing {
+    pub(super) fn poll(&mut self) -> Option<Option<Agreed>> {
+        Some(self.0.take())
+    }
+
+    pub(super) fn wait(self, _deadline: Instant) -> Option<Agreed> {
+        self.0
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Worker {
     /// Connects to `relay` and takes part in its room through the [`Collab`] `make` makes on the
-    /// thread (sharing a large project takes a while too); `wake` asks for a frame when there is
-    /// something to report.
+    /// thread (sharing a large project takes a while too), keeping it for the next time with
+    /// `keeper`; `wake` asks for a frame when there is something to report.
     pub(super) fn spawn(
         relay: String,
         make: impl FnOnce() -> Result<Collab, Error> + Send + 'static,
+        keeper: Option<Keeper>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, Error> {
         let (asks, inbox) = channel();
@@ -126,21 +204,22 @@ impl Worker {
         std::thread::Builder::new()
             .name("nodecraft-share-merge".into())
             .spawn(move || match make() {
-                Ok(collab) => run(Thread { connection, n: None, document: None, sealed }, collab, &inbox, &outbox, &*wake),
+                Ok(collab) => run(Thread { connection, n: None, document: None, sealed, keeper }, collab, &inbox, &outbox, &*wake),
                 Err(error) => {
                     let _ = outbox.send(Report { ended: Some(error.message), ..Report::default() });
                     wake();
                 }
             })
             .map_err(|e| Error::new(ErrorKind::Unsupported, format!("can't start live sharing: {e}")))?;
-        Ok(Self { asks, reports })
+        Ok(Self { asks, reports: Some(reports) })
     }
 
     /// What the thread reported since the last call; an error if it has ended unasked.
     pub(super) fn reports(&self) -> Result<Vec<Report>, String> {
         let mut reports = Vec::new();
+        let Some(inbox) = &self.reports else { return Err(gone()) };
         loop {
-            match self.reports.try_recv() {
+            match inbox.try_recv() {
                 Ok(report) => reports.push(report),
                 Err(TryRecvError::Empty) => return Ok(reports),
                 // The thread ends by itself only after reporting why.
@@ -148,6 +227,22 @@ impl Worker {
                 Err(TryRecvError::Disconnected) => return Ok(reports),
             }
         }
+    }
+
+    /// Keeps what the session, just saved as `file`, and the room agree on for the next time.
+    pub(super) fn keep(&self, file: Blake3) -> Result<(), String> {
+        self.ask(Ask::Keep(file))
+    }
+
+    /// Keeps the room for the next time, with `links`.
+    pub(super) fn keep_room(&self, links: serde_json::Value) -> Result<(), String> {
+        self.ask(Ask::Links(links))
+    }
+
+    /// Lets go of the thread, which finishes what it was asked and then says what was agreed.
+    pub(super) fn finish(mut self) -> Option<Finishing> {
+        let _ = self.asks.send(Ask::Stop(true));
+        self.reports.take().map(Finishing)
     }
 
     fn ask(&self, ask: Ask) -> Result<(), String> {
@@ -160,7 +255,7 @@ impl Drop for Worker {
     fn drop(&mut self) {
         // The thread lets go of its Collab, which stops a seal under way (#855). The thread may
         // have ended already.
-        let _ = self.asks.send(Ask::Stop);
+        let _ = self.asks.send(Ask::Stop(false));
     }
 }
 
@@ -190,7 +285,12 @@ struct Inline {
 impl Worker {
     /// Connects to `relay` and takes part in its room through the [`Collab`] `make` makes in the
     /// next frame; `wake` asks for a frame when there is something to do.
-    pub(super) fn spawn(relay: String, make: impl FnOnce() -> Result<Collab, Error> + 'static, wake: impl Fn() + Send + Sync + 'static) -> Result<Self, Error> {
+    pub(super) fn spawn(
+        relay: String,
+        make: impl FnOnce() -> Result<Collab, Error> + 'static,
+        _keeper: Option<Keeper>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, Error> {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let nudge = Arc::clone(&wake);
         let connection = Connection::open(relay, move || nudge())?;
@@ -234,6 +334,12 @@ impl Worker {
         Ok(report.into_iter().collect())
     }
 
+    /// Lets go of the room; what was agreed is there at once.
+    pub(super) fn finish(self) -> Option<Finishing> {
+        let agreed = self.inline.into_inner().running.and_then(|(_, collab)| collab.agreed().ok().flatten());
+        Some(Finishing(agreed))
+    }
+
     fn ask(&self, ask: Ask) -> Result<(), String> {
         let mut inline = self.inline.try_borrow_mut().map_err(|_| gone())?;
         if inline.ended {
@@ -246,7 +352,7 @@ impl Worker {
 }
 
 impl Worker {
-    /// Hands the thread `turn`. Its answer comes as a report's plan.
+    /// Hands the thread `turn`. Its answer comes as one of a report's plans.
     pub(super) fn turn(&self, turn: Turn) -> Result<(), String> {
         self.ask(Ask::Turn(turn))
     }
@@ -304,8 +410,18 @@ fn run(mut thread: Thread, mut collab: Collab, inbox: &Receiver<Ask>, outbox: &S
                 Err(_) => return,
             },
         };
-        let asks: Vec<Ask> = std::iter::once(first).chain(inbox.try_iter().take(BATCH - 1)).collect();
-        if asks.iter().any(|ask| matches!(ask, Ask::Stop)) {
+        let mut asks: Vec<Ask> = std::iter::once(first).chain(inbox.try_iter().take(BATCH - 1)).collect();
+        // What was asked before the window let go is done first: it may have just saved.
+        let stop = asks.iter().position(|ask| matches!(ask, Ask::Stop(_)));
+        if let Some(at) = stop {
+            let answer = asks.drain(at..).any(|ask| matches!(ask, Ask::Stop(true)));
+            // What is to be kept for the next time is, even if nobody waits for it.
+            if answer || asks.iter().any(|ask| matches!(ask, Ask::Keep(_) | Ask::Links(_))) {
+                work(&mut thread, &mut collab, asks);
+            }
+            if answer {
+                let _ = outbox.send(Report { agreed: collab.agreed().ok().flatten(), ..Report::default() });
+            }
             return;
         }
         let (report, ended) = work(&mut thread, &mut collab, asks);
@@ -338,8 +454,12 @@ fn work(thread: &mut Thread, collab: &mut Collab, asks: Vec<Ask>) -> (Option<Rep
         Ok(status) => report.status = status,
         Err(error) => report.ended = report.ended.or(Some(error.message)),
     }
+    if ended {
+        report.agreed = collab.agreed().ok().flatten();
+    }
     report.notices.extend(collab.take_refusal().map(|why| format!("The relay didn't take a change to a discussion: {why}")));
     report.notices.extend(collab.take_clash());
+    report.notices.extend(collab.take_needs_newer());
     // A wake that brought nothing needn't wake the window.
     let news = !quiet || report.dirty || report.moved || !report.events.is_empty() || report.ended.is_some() || !report.notices.is_empty();
     (news.then_some(report), ended)
@@ -354,6 +474,9 @@ struct Thread {
     /// Where a seal says what came of it.
     #[cfg(not(target_arch = "wasm32"))]
     sealed: Sender<Ask>,
+    /// Keeps the room for the next time; none for one joined from here.
+    #[cfg(not(target_arch = "wasm32"))]
+    keeper: Option<Keeper>,
 }
 
 impl Thread {
@@ -376,6 +499,7 @@ impl Thread {
                             // Where the others are changes nothing to settle.
                             let moved = matches!(frame, Frame::Person(_) | Frame::Gone(_));
                             let replies = collab.receive(frame)?;
+                            report.entered = true;
                             self.send(replies)?;
                             if moved {
                                 report.moved = true;
@@ -409,7 +533,21 @@ impl Thread {
             }
             // Handled before it gets here.
             #[cfg(not(target_arch = "wasm32"))]
-            Ask::Stop => {}
+            Ask::Stop(_) => {}
+            #[cfg(not(target_arch = "wasm32"))]
+            Ask::Keep(file) => {
+                if let Some(keeper) = &mut self.keeper
+                    && let Some(agreed) = collab.agreed()?
+                {
+                    keeper(Keep::Agreed(agreed, file));
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Ask::Links(links) => {
+                if let Some(keeper) = &mut self.keeper {
+                    keeper(Keep::Room(links));
+                }
+            }
             // The next turn takes it in, and starts the next seal.
             #[cfg(not(target_arch = "wasm32"))]
             Ask::Sealed { hash, result } => report.dirty |= collab.sealed(hash, result),
@@ -430,7 +568,7 @@ impl Thread {
                 let (out, plan) = collab.plan(&View { revision: turn.revision, document, has: &has })?;
                 let frames = collab.frames(out, &turn.assets);
                 self.send(frames)?;
-                report.plan = Some(plan);
+                report.plans.push(plan);
                 // After the plan, which lets go of what no card uses any more (#880).
                 let progressed = self.seal(collab, &turn.assets);
                 // Asks not answered this turn are, the next, and so is what a seal brought.
@@ -518,6 +656,7 @@ fn status(collab: &mut Collab) -> Result<Status, Error> {
         caught_up: collab.caught_up(),
         project_id: collab.project_id()?,
         people: collab.people().cloned().collect(),
+        needs_newer: collab.needs_newer(),
     })
 }
 
@@ -580,19 +719,29 @@ mod tests {
 
     impl Side {
         fn new(relay: &str, collab: Collab, session: Session, joining: bool) -> Self {
-            let worker = Worker::spawn(relay.to_owned(), move || Ok(collab), || {}).unwrap();
+            let worker = Worker::spawn(relay.to_owned(), move || Ok(collab), None, || {}).unwrap();
             Self { worker: Some(worker), session, sent: None, in_flight: false, connected: false, dirty: false, joining, status: Status::default() }
         }
 
         fn tick(&mut self) {
             let Some(worker) = &self.worker else { return };
             for report in worker.reports().unwrap() {
-                self.connected |= report.events.iter().any(|event| matches!(event, Event::Connected(_)));
-                assert!(report.ended.is_none(), "{:?}", report.ended);
-                self.dirty |= report.dirty;
-                self.status = report.status;
-                let Some(plan) = report.plan else { continue };
-                self.in_flight = false;
+                self.take(report);
+            }
+            self.joining &= self.status.project_id.is_none();
+            if self.connected && !self.joining && !self.in_flight && (self.dirty || self.sent != Some(self.session.revision())) {
+                self.turn();
+            }
+        }
+
+        fn take(&mut self, report: Report) {
+            let Some(worker) = &self.worker else { return };
+            self.connected |= report.events.iter().any(|event| matches!(event, Event::Connected(_)));
+            assert!(report.ended.is_none(), "{:?}", report.ended);
+            self.dirty |= report.dirty;
+            self.status = report.status;
+            for plan in report.plans {
+                self.in_flight &= self.sent != Some(plan.base());
                 match plan.take(&mut self.session).unwrap() {
                     Taken::Nothing => {}
                     Taken::Stale => {
@@ -607,15 +756,16 @@ mod tests {
                     }
                 }
             }
-            self.joining &= self.status.project_id.is_none();
+        }
+
+        fn turn(&mut self) {
+            let Some(worker) = &self.worker else { return };
             let revision = self.session.revision();
-            if self.connected && !self.joining && !self.in_flight && (self.dirty || self.sent != Some(revision)) {
-                let document = (self.sent != Some(revision)).then(|| self.session.document().clone());
-                worker.turn(Turn { revision, document, assets: self.session.assets().clone() }).unwrap();
-                self.sent = Some(revision);
-                self.in_flight = true;
-                self.dirty = false;
-            }
+            let document = (self.sent != Some(revision)).then(|| self.session.document().clone());
+            worker.turn(Turn { revision, document, assets: self.session.assets().clone() }).unwrap();
+            self.sent = Some(revision);
+            self.in_flight = true;
+            self.dirty = false;
         }
     }
 
@@ -749,6 +899,90 @@ mod tests {
             assert!(Instant::now() < deadline, "the seal went on");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// What was saved a moment before the window let go is kept, though nobody waits for it, as when
+    /// another project is opened right after a save.
+    #[test]
+    fn a_save_kept_just_before_letting_go_is_still_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (session, _) = sharer(dir.path());
+        let collab = Collab::share(&session, room()).unwrap();
+        let (begin, waits) = channel::<()>();
+        let (kept, keeps) = channel();
+        let keeper: Keeper = Box::new(move |keep| {
+            if let Keep::Agreed(_, file) = keep {
+                let _ = kept.send(file);
+            }
+        });
+        let make = move || {
+            let _ = waits.recv();
+            Ok(collab)
+        };
+        let worker = Worker::spawn(super::super::tests::relay(), make, Some(keeper), || {}).unwrap();
+        let file = Blake3::from_bytes([7; 32]);
+        worker.keep(file).unwrap();
+        drop(worker);
+        begin.send(()).unwrap();
+        assert_eq!(keeps.recv_timeout(Duration::from_secs(60)).unwrap(), file);
+    }
+
+    fn card(n: u8) -> Change {
+        Change::AddNode { canvas: canvas(), node: Node::new(NodeId::from_bytes([n; 16]), "text") }
+    }
+
+    /// A save hands over the document being saved while the turn before it is unanswered, and the
+    /// thread may do both at once. Only the first plan holds what someone else did: were just the
+    /// last one reported, their change would stay out of sight, and out of the saved file.
+    #[test]
+    fn two_turns_done_at_once_lose_nothing_someone_else_did() {
+        let mut project = Project::new(ProjectId::from_bytes([1; 16]), "Shared").unwrap();
+        Changeset::new(vec![Change::AddCanvas { canvas: Canvas::new(canvas(), "Main") }]).apply(&mut project).unwrap();
+        let session = Session::new(project).unwrap();
+        let mut collab = Collab::share(&session, room()).unwrap();
+        // Someone else adds card 1 to the document as this side shared it.
+        let sent = collab.receive(Frame::Step1(vec![0])).unwrap();
+        let Some(Frame::Step2(document)) = sent.into_iter().next() else { panic!("no document") };
+        let mut other = nodecraft_sync::Mirror::join();
+        other.receive(&document).unwrap();
+        let mut theirs = other.materialize().unwrap().unwrap().project;
+        other.adopt(&theirs);
+        Changeset::new(vec![card(1)]).apply(&mut theirs).unwrap();
+        let update = other.publish(&theirs).unwrap().unwrap();
+        collab.receive(Frame::Update(update)).unwrap();
+
+        // A relay that never answers, so nothing but the turns is there to do.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (begin, waits) = channel::<()>();
+        let make = move || {
+            let _ = waits.recv();
+            Ok(collab)
+        };
+        let worker = Worker::spawn(format!("ws://{}/", listener.local_addr().unwrap()), make, None, || {}).unwrap();
+        let mut side =
+            Side { worker: Some(worker), session, sent: None, in_flight: false, connected: true, dirty: false, joining: false, status: Status::default() };
+        side.turn();
+        let first = side.session.revision();
+        side.session.apply_remote(Changeset::new(vec![card(2)])).unwrap();
+        side.turn();
+        let second = side.session.revision();
+        begin.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let report = loop {
+            assert!(Instant::now() < deadline, "the turns were never answered");
+            let reports = side.worker.as_ref().unwrap().reports().unwrap();
+            if let Some(report) = reports.into_iter().find(|report| !report.plans.is_empty()) {
+                break report;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let plans: Vec<_> = report.plans.iter().map(|plan| (plan.base(), plan.settles())).collect();
+        assert_eq!(plans, [(first, true), (second, false)], "every plan, in order");
+        side.take(report);
+        assert!(!side.in_flight, "both turns are answered");
+        let both = |session: &Session| [1, 2].iter().all(|n| session.document().canvases()[&canvas()].nodes().contains_key(&NodeId::from_bytes([*n; 16])));
+        until(&mut [&mut side], "their card beside the one made here", |sides| both(&sides[0].session));
     }
 
     #[test]

@@ -579,6 +579,28 @@ fn a_result_that_fits_beside_the_active_one_only_without_its_settings_is_recorde
     assert!(record_changes(C, &node, Generation { outputs, ..result }).is_err());
 }
 
+#[test]
+fn a_partial_result_too_large_with_its_lost_jobs_seeds_is_recorded_with_their_keys_alone() {
+    let seeds: ParamValues = (0..MAX_SENT_SEEDS).map(|n| (format!("{n:0>256}"), Value::Unsigned(Unsigned(7)))).collect();
+    let missing = (1..200).map(|item| {
+        let keys = vec![SentKey { job: 0, key: format!("nodecraft:{item}"), seeds: seeds.clone() }];
+        MissingItem { keys, ..MissingItem::new(item, Missing::Failed) }
+    });
+    let item = |n: u8| nodecraft_graph::ItemKey { batch: id(9), item: nodecraft_types::ItemId::from_bytes([n; 16]) };
+    let made = Value::List(std::iter::once(Value::Text("paid for".into())).chain((1..200).map(|_| Value::List(Vec::new()))).collect());
+    let large = Generation {
+        items: (0..200).map(|n| vec![item(n)]).collect(),
+        incomplete: Some(Incomplete { missing: missing.collect() }),
+        ..Generation::new(GenerationId::from_bytes([1; 16]), vec![made])
+    };
+    assert!(large.validate().is_err(), "too large as it is");
+    let kept = super::recordable(large.clone()).unwrap();
+    assert_eq!(kept.outputs, large.outputs, "the paid item is kept");
+    let keys: Vec<_> = kept.incomplete.iter().flat_map(|incomplete| &incomplete.missing).flat_map(|item| &item.keys).collect();
+    assert_eq!(keys.len(), 199);
+    assert!(keys.iter().all(|sent| sent.seeds.is_empty() && sent.key.starts_with("nodecraft:")));
+}
+
 /// List in, list out: one job per item (so an empty list plans no jobs).
 struct Each(NodeDescriptor);
 impl NodeKind for Each {

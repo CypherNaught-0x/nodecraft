@@ -2,12 +2,13 @@
 //! with Ctrl/Cmd+/. The person's message goes to the agent with what they have selected (and the
 //! nodes they mention with @); the agent works through the same tools as the MCP server, over the
 //! window's live session, so each step shows on the canvas as it happens and is undoable. In
-//! assist mode changes and runs wait for Approve; in auto mode runs go ahead within the budget in
+//! assist mode changes and runs wait for Approve, each saying in words what it would do to which
+//! cards and files, and what it may cost; in auto mode runs go ahead within the budget in
 //! `[agent]` settings. Esc cancels whatever is in progress.
 //!
 //! The panel holds the [`Agent`] and its worker thread; the shell draws it and passes the app in,
 //! so it never holds the app across frames.
-use nodecraft_agent::{Agent, Config, Focus, FocusNode, Impact, Mode, Next, Status, Step, StepKind, ToolStatus};
+use nodecraft_agent::{Agent, Config, Effects, Focus, FocusNode, Impact, Mode, Next, Status, Step, StepKind, ToolStatus, ToolStep};
 use nodecraft_engine::settings::{AgentEndpoint, AgentMode, AgentSettings};
 use nodecraft_types::{Currency, NodeId};
 use nodecraft_ui_egui::NodeCraftApp;
@@ -30,7 +31,10 @@ const MAX_NAME_CHARS: usize = 40;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
     Ask,
+    /// Approve every step that waits.
     Approve,
+    /// Approve the first step that waits; the next then asks for itself.
+    ApproveNext,
     Decline,
     Cancel,
     Mode(Mode),
@@ -228,10 +232,14 @@ impl AgentPanel {
                 Intent::Cancel => self.agent.cancel(),
                 // Approved steps would be refused as busy while a file operation runs: the
                 // approval stays to be given once it has finished (#367).
-                Intent::Approve if app.session.file_status().operation.is_some() || app.keeping_aside() => {}
-                Intent::Approve | Intent::Decline => {
+                Intent::Approve | Intent::ApproveNext if app.session.file_status().operation.is_some() || app.keeping_aside() => {}
+                Intent::Approve | Intent::ApproveNext | Intent::Decline => {
                     let mut tools = LiveTools { commands: crate::control::LiveCommands { app: &mut *app, ctx, roots: None }, new_id: &mut *self.new_id };
-                    let next = if intent == Intent::Approve { self.agent.approve(&mut tools) } else { self.agent.decline(&mut tools) };
+                    let next = match intent {
+                        Intent::Approve => self.agent.approve(&mut tools),
+                        Intent::ApproveNext => self.agent.approve_next(&mut tools),
+                        _ => self.agent.decline(&mut tools),
+                    };
                     self.follow(next);
                 }
                 Intent::Mode(mode) => {
@@ -414,15 +422,32 @@ impl AgentPanel {
         let t = app.theme.tokens();
         match status {
             Status::Waiting => {
-                ui.label(egui::RichText::new("The agent wants to go ahead with the steps marked for approval.").color(t.text));
-                ui.horizontal(|ui| {
+                let planned: Vec<&ToolStep> = self
+                    .agent
+                    .timeline()
+                    .filter_map(|step| match &step.kind {
+                        StepKind::Tool(tool) if tool.status == ToolStatus::Planned => Some(tool),
+                        _ => None,
+                    })
+                    .collect();
+                ui.label(egui::RichText::new(waiting_text(&planned)).color(t.text));
+                ui.horizontal_wrapped(|ui| {
                     let busy = app.session.file_status().operation.is_some() || app.keeping_aside();
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Approve"))
-                        .on_disabled_hover_text("Available once the project has finished saving or opening")
-                        .clicked()
-                    {
-                        intents.push(Intent::Approve);
+                    let mut approve = |ui: &mut egui::Ui, label: String, hint: &str, intent: Intent| {
+                        if ui
+                            .add_enabled(!busy, egui::Button::new(label))
+                            .on_hover_text(hint)
+                            .on_disabled_hover_text("Available once the project has finished saving or opening")
+                            .clicked()
+                        {
+                            intents.push(intent);
+                        }
+                    };
+                    if planned.len() > 1 {
+                        approve(ui, "Approve next".into(), "Run the first step that waits; the others ask again", Intent::ApproveNext);
+                        approve(ui, format!("Approve all {}", planned.len()), "Run every step as it is described above", Intent::Approve);
+                    } else {
+                        approve(ui, "Approve".into(), "Run the step as it is described above", Intent::Approve);
                     }
                     if ui.button("Decline").clicked() {
                         intents.push(Intent::Decline);
@@ -507,12 +532,31 @@ fn step_row(ui: &mut egui::Ui, step: &Step, t: &nodecraft_ui_egui::theme::Tokens
             };
             let what = tool.impact.as_ref().map(impact_text).unwrap_or_default();
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new(format!("▸ {}", tool.label)).strong().color(t.text)).on_hover_text(&tool.input);
+                ui.label(egui::RichText::new(format!("▸ {}", tool.label)).strong().color(t.text));
                 if !what.is_empty() {
                     ui.label(egui::RichText::new(what).color(t.text_muted).size(t.label_size));
                 }
             });
+            // What an approval agrees to is in sight; afterwards it is there to look up.
+            if tool.status == ToolStatus::Planned {
+                match &tool.impact {
+                    Some(impact) => effect_lines(ui, impact, t),
+                    None => {
+                        let why = "What it would do shows once the steps before it have run. It asks again then.";
+                        ui.label(egui::RichText::new(why).color(t.text_muted).size(t.label_size));
+                    }
+                }
+            }
             ui.label(egui::RichText::new(status).color(colour).size(t.label_size));
+            let id = egui::Id::new(("nodecraft-agent-step", step.id));
+            egui::CollapsingHeader::new(egui::RichText::new("Details").size(t.label_size)).id_salt(id).show(ui, |ui| {
+                if let Some(impact) = tool.impact.as_ref().filter(|_| tool.status != ToolStatus::Planned) {
+                    effect_lines(ui, impact, t);
+                }
+                egui::ScrollArea::vertical().id_salt(id.with("input")).max_height(t.comments_height).show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(&tool.input).monospace().size(t.label_size).color(t.text_muted)).wrap());
+                });
+            });
         }
         StepKind::Error(why) => {
             ui.label(egui::RichText::new(why).color(t.danger));
@@ -523,12 +567,59 @@ fn step_row(ui: &mut egui::Ui, step: &Step, t: &nodecraft_ui_egui::theme::Tokens
     }
 }
 
+/// What the person is asked to agree to: how many steps, whether any takes something away, and
+/// what they may cost together.
+fn waiting_text(planned: &[&ToolStep]) -> String {
+    let mut out = if planned.len() == 1 { "A step waits for your approval".to_owned() } else { format!("{} steps wait for your approval", planned.len()) };
+    let mut cost = 0u64;
+    let (mut runs, mut unknown, mut removes) = (false, false, false);
+    for step in planned {
+        match &step.impact {
+            Some(Impact::Run(run)) => {
+                runs = true;
+                cost = cost.saturating_add(run.ceiling.get(&Currency::USD).copied().unwrap_or(0));
+                unknown |= run.partial || run.unpriced_jobs > 0 || run.ceiling.keys().any(|currency| *currency != Currency::USD);
+            }
+            Some(Impact::Edit(effects) | Impact::Host(effects)) => removes |= effects.lines.iter().any(|line| line.removes),
+            Some(Impact::Read) => {}
+            // Not known until the steps before it have run; it asks again then.
+            None => {}
+        }
+    }
+    if runs {
+        out.push_str(&format!(", and may cost up to {}", usd(cost)));
+        if unknown {
+            out.push_str(" plus a part whose price is unknown");
+        }
+    }
+    out.push('.');
+    if removes {
+        out.push_str(" Some of it removes or replaces something.");
+    }
+    out
+}
+
+/// What a step would do, a line each; what it takes away stands out.
+fn effect_lines(ui: &mut egui::Ui, impact: &Impact, t: &nodecraft_ui_egui::theme::Tokens) {
+    let effects: &Effects = match impact {
+        Impact::Read => return,
+        Impact::Edit(effects) | Impact::Host(effects) => effects,
+        Impact::Run(run) => &run.effects,
+    };
+    for line in &effects.lines {
+        ui.label(egui::RichText::new(&line.text).color(if line.removes { t.danger } else { t.text }).size(t.label_size));
+    }
+    if effects.more > 0 {
+        ui.label(egui::RichText::new(format!("and {} more changes", effects.more)).color(t.text).size(t.label_size));
+    }
+}
+
 /// What a step would do, in a few words.
 fn impact_text(impact: &Impact) -> String {
     match impact {
         Impact::Read => "reads".into(),
-        Impact::Edit => "changes the project".into(),
-        Impact::Host => "asks the app".into(),
+        Impact::Edit(_) => "changes the project".into(),
+        Impact::Host(_) => "asks the app".into(),
         Impact::Run(run) => {
             let mut out = match run.ceiling.get(&Currency::USD) {
                 Some(micros) => format!("runs, up to {}", usd(*micros)),

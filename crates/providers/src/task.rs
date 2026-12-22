@@ -10,16 +10,23 @@ use crate::provider::{BoxFuture, CancelSignal, Clock, Completed, JobProgress, Pr
 use crate::{ErrorKind, JobHandle, ProviderError};
 use std::sync::Arc;
 
-/// How long a job may take overall before it counts as expired.
+/// How long a job may run before it counts as expired.
 pub const DEFAULT_JOB_DEADLINE_MS: u64 = 60 * 60 * 1000;
+/// How long a job may wait in the provider's queue before it counts as expired.
+pub const DEFAULT_QUEUE_DEADLINE_MS: u64 = 6 * 60 * 60 * 1000;
 /// How long asking the provider to cancel may take before we stop waiting for it.
 const CANCEL_TIMEOUT_MS: u64 = 15_000;
 
 /// Limits for [`run_to_completion`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunLimits {
-    /// Give up (as `ErrorKind::Expired`) once this much real time has passed since polling began.
+    /// Give up (as `ErrorKind::Expired`) this much real time after the provider first reported
+    /// the job running. A provider may set its own ([`Provider::job_deadline_ms`]).
     pub deadline_ms: u64,
+    /// Give up this much real time after polling began on a job that never got to run. A
+    /// provider that never says a job is running is held to this one, or to `deadline_ms` when
+    /// that is longer.
+    pub queue_deadline_ms: u64,
     /// Cap on the poll interval the provider may ask for.
     pub max_poll_interval_ms: u64,
     /// Consecutive transient poll failures tolerated (each retried after backoff).
@@ -36,7 +43,14 @@ pub struct RunLimits {
 
 impl Default for RunLimits {
     fn default() -> Self {
-        Self { deadline_ms: DEFAULT_JOB_DEADLINE_MS, max_poll_interval_ms: 30_000, max_poll_errors: 5, stream_text: false, stream_previews: false }
+        Self {
+            deadline_ms: DEFAULT_JOB_DEADLINE_MS,
+            queue_deadline_ms: DEFAULT_QUEUE_DEADLINE_MS,
+            max_poll_interval_ms: 30_000,
+            max_poll_errors: 5,
+            stream_text: false,
+            stream_previews: false,
+        }
     }
 }
 
@@ -58,6 +72,8 @@ pub enum RunUpdate {
     /// [`crate::MAX_TEXT_DELTA`] bytes, and [`crate::MAX_STREAMED_TEXT`] over the whole submit.
     /// The pieces are for showing; the whole answer still arrives as the result.
     Text(String),
+    /// The job succeeded, but its result needs a word: [`Completed::notice`].
+    Note(String),
 }
 
 /// A failed run. When `handle` is set the job reached the provider (and may be billed, or still
@@ -193,7 +209,12 @@ async fn send(
             }
             return Err(RunFailure::submit_failed(e, proven));
         }
-        Some(Ok(Submission::Finished(done))) => return Ok(done),
+        Some(Ok(Submission::Finished(done))) => {
+            if let Some(notice) = &done.notice {
+                on_update(RunUpdate::Note(notice.clone()));
+            }
+            return Ok(done);
+        }
         Some(Ok(Submission::Queued(handle))) => handle,
     };
     on_update(RunUpdate::Submitted(handle.clone()));
@@ -222,18 +243,28 @@ pub async fn resume(
 ) -> Result<Completed, RunFailure> {
     let fail = |error: ProviderError| RunFailure { error, handle: Some(handle.clone()), finished: false, uncertain: false };
     let started = clock.now_ms();
+    let running_limit = provider.job_deadline_ms(limits.deadline_ms);
+    // When the provider first said the job runs: time in its queue isn't time the job took.
+    let mut running_since: Option<u64> = None;
     let mut poll_errors: u32 = 0;
     let mut refused = false;
     let max_interval = limits.max_poll_interval_ms.max(1);
     let mut interval = provider.poll_interval_ms(&JobProgress::Queued { position: None }).clamp(1, max_interval);
     loop {
-        let elapsed = clock.now_ms().saturating_sub(started);
-        if elapsed >= limits.deadline_ms {
+        let now = clock.now_ms();
+        let left = match (running_limit, running_since) {
+            (None, _) => u64::MAX,
+            (Some(limit), Some(since)) => limit.saturating_sub(now.saturating_sub(since)),
+            (Some(limit), None) => limits.queue_deadline_ms.max(limit).saturating_sub(now.saturating_sub(started)),
+        };
+        if left == 0 {
             let note = stop(provider, handle, clock).await;
-            return Err(fail(ProviderError::new(ErrorKind::Expired, format!("no result after {} s{note}", elapsed / 1000))));
+            let what = if running_since.is_some() { "no result after running for" } else { "it hadn't started after" };
+            let seconds = now.saturating_sub(running_since.unwrap_or(started)) / 1000;
+            return Err(fail(ProviderError::new(ErrorKind::Expired, format!("{what} {seconds} s{note}"))));
         }
         // Wait for the next poll, then poll; cancellation interrupts either.
-        let wait = interval.min(limits.deadline_ms.saturating_sub(elapsed)).max(1);
+        let wait = interval.min(left).max(1);
         let next = async {
             clock.sleep(wait).await;
             provider.poll(handle).await
@@ -251,10 +282,18 @@ pub async fn resume(
             continue;
         };
         match polled {
-            Ok(JobProgress::Done(done)) => return Ok(done),
+            Ok(JobProgress::Done(done)) => {
+                if let Some(notice) = &done.notice {
+                    on_update(RunUpdate::Note(notice.clone()));
+                }
+                return Ok(done);
+            }
             Ok(JobProgress::Failed(e)) => return Err(RunFailure { error: e, handle: Some(handle.clone()), finished: true, uncertain: false }),
             Ok(progress) => {
                 poll_errors = 0;
+                if matches!(progress, JobProgress::Running { .. }) && running_since.is_none() {
+                    running_since = Some(clock.now_ms());
+                }
                 interval = provider.poll_interval_ms(&progress).clamp(1, max_interval);
                 on_update(RunUpdate::Progress(progress));
             }
@@ -694,12 +733,96 @@ mod tests {
     fn the_deadline_counts_real_time_and_is_not_retried() {
         // Each poll takes 4 s of clock time: wall time, not the sum of sleeps, ends the run.
         let p = Scripted { poll_ms: 4_000, ..Scripted::new(vec![]) };
-        let limits = RunLimits { deadline_ms: 10_000, max_poll_interval_ms: 1_000, ..RunLimits::default() };
+        let limits = RunLimits { deadline_ms: 10_000, queue_deadline_ms: 10_000, max_poll_interval_ms: 1_000, ..RunLimits::default() };
         let f = run(&p, &Flag::default(), limits, &mut Vec::new()).unwrap_err();
         assert_eq!(f.error.kind, ErrorKind::Expired);
         assert!(!f.is_transient(), "an expired job may still be running: never resubmit it");
         assert!(p.cancelled.load(Ordering::SeqCst));
         assert!(p.clock.now_ms() < 30_000, "real time ended it (sum-of-sleeps would poll for ~50 s): {}", p.clock.now_ms());
+    }
+
+    fn queued() -> Result<JobProgress, ProviderError> {
+        Ok(JobProgress::Queued { position: Some(3) })
+    }
+    fn done() -> Result<JobProgress, ProviderError> {
+        Ok(JobProgress::Done(Completed::new(vec![Output::Text("made".into())])))
+    }
+
+    #[test]
+    fn waiting_in_the_queue_does_not_use_up_the_time_a_job_may_run() {
+        let limits = RunLimits { deadline_ms: 10_000, queue_deadline_ms: 100_000, max_poll_interval_ms: 1_000, ..RunLimits::default() };
+        // Ten 4 s polls in the queue, then two running: far past the deadline since the submit.
+        let polls = (0..10).map(|_| queued()).chain([running(0.5), running(0.5), done()]).collect();
+        let p = Scripted { poll_ms: 4_000, ..Scripted::new(polls) };
+        run(&p, &Flag::default(), limits, &mut Vec::new()).unwrap();
+        assert!(!p.cancelled.load(Ordering::SeqCst));
+        assert!(p.clock.now_ms() > 40_000);
+        // Once it runs, the deadline counts; going back to the queue doesn't reset it.
+        let polls = (0..5).map(|_| queued()).chain((0..20).flat_map(|_| [running(0.5), queued()])).collect();
+        let p = Scripted { poll_ms: 4_000, ..Scripted::new(polls) };
+        let f = run(&p, &Flag::default(), limits, &mut Vec::new()).unwrap_err();
+        assert_eq!(f.error.kind, ErrorKind::Expired);
+        assert!(f.error.message.contains("running for"), "{f}");
+        assert!(p.cancelled.load(Ordering::SeqCst) && p.clock.now_ms() < 60_000, "{}", p.clock.now_ms());
+        // One that never starts ends too, later.
+        let p = Scripted { poll_ms: 4_000, ..Scripted::new(vec![]) };
+        let f = run(&p, &Flag::default(), limits, &mut Vec::new()).unwrap_err();
+        assert!(f.error.message.contains("hadn't started"), "{f}");
+        assert!(p.clock.now_ms() >= 100_000, "{}", p.clock.now_ms());
+    }
+
+    #[test]
+    fn a_provider_without_a_deadline_runs_as_long_as_it_takes_but_can_still_be_cancelled() {
+        /// Runs on the user's own machine.
+        struct Own(Scripted);
+        impl Provider for Own {
+            fn id(&self) -> &str {
+                "own"
+            }
+            fn job_deadline_ms(&self, _: u64) -> Option<u64> {
+                None
+            }
+            fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+                self.0.submit(job)
+            }
+            fn poll<'a>(&'a self, h: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
+                self.0.poll(h)
+            }
+            fn cancel<'a>(&'a self, h: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+                self.0.cancel(h)
+            }
+        }
+        let long = |mut last: Vec<Result<JobProgress, ProviderError>>| {
+            let mut polls: Vec<_> = (0..5).map(|_| queued()).chain((0..20).map(|_| running(0.5))).collect();
+            polls.append(&mut last);
+            Own(Scripted { poll_ms: 10 * 60 * 1000, ..Scripted::new(polls) })
+        };
+        let p = long(vec![done()]);
+        let clock = p.0.clock.clone();
+        block_on(run_to_completion(&p, &job(), &Flag::default(), clock.as_ref(), RunLimits::default(), |_| {})).unwrap();
+        assert!(!p.0.cancelled.load(Ordering::SeqCst));
+        assert!(clock.now_ms() > 3 * DEFAULT_JOB_DEADLINE_MS, "{}", clock.now_ms());
+
+        let p = long(vec![running(0.5)]);
+        let clock = p.0.clock.clone();
+        let flag = Flag::default();
+        let f = block_on(run_to_completion(&p, &job(), &flag, clock.as_ref(), RunLimits::default(), |_| {
+            if clock.now_ms() > 2 * DEFAULT_JOB_DEADLINE_MS {
+                flag.0.store(true, Ordering::SeqCst);
+            }
+        }))
+        .unwrap_err();
+        assert_eq!(f.error.kind, ErrorKind::Cancelled);
+        assert!(p.0.cancelled.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_result_with_a_notice_reports_it() {
+        let partial = Completed { notice: Some("1 file stayed behind".into()), ..Completed::new(vec![Output::Text("made".into())]) };
+        let p = Scripted::new(vec![running(0.5), Ok(JobProgress::Done(partial))]);
+        let mut updates = Vec::new();
+        run(&p, &Flag::default(), RunLimits::default(), &mut updates).unwrap();
+        assert_eq!(updates.last(), Some(&RunUpdate::Note("1 file stayed behind".into())));
     }
 
     struct FakeHttp(HttpResponse);

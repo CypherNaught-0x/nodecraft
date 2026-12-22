@@ -151,6 +151,12 @@ fn sent_keys(missing: &crate::MissingItem) -> Result<(), Error> {
     if missing.why != crate::Missing::Failed || missing.keys.len() > MAX_JOBS_PER_ITEM || !ascending || !well_formed {
         return Err(invalid("a missing item's sent keys are short ASCII keys of a failed item's jobs, once each, in order"));
     }
+    for sent in &missing.keys {
+        let whole = |value: &Value| matches!(value, Value::Unsigned(_) | Value::Integer(_));
+        if sent.seeds.len() > crate::MAX_SENT_SEEDS || !sent.seeds.iter().all(|(name, value)| name.len() <= 256 && whole(value)) {
+            return Err(invalid("the seeds kept with a sent key are whole numbers, by parameter name"));
+        }
+    }
     Ok(())
 }
 

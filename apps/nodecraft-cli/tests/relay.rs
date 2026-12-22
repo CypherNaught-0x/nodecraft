@@ -510,6 +510,42 @@ fn fresh(n: u8) -> Session {
     Session::new(project).unwrap()
 }
 
+/// An edit in a kept room adds to the room's log: a large project isn't written again for every
+/// edit. All of it comes back after the relay is killed.
+#[test]
+fn an_edit_in_a_kept_room_is_added_to_its_log() {
+    let store = tempfile::tempdir().unwrap();
+    let path = store.path().to_str().unwrap().to_owned();
+    let mut relay = relay_with(&["--store", &path]);
+    let session = fresh(1);
+    let mut people = vec![Person::connect(&relay, Collab::share(&session, room()).unwrap(), Some(session))];
+    let read = |file: &str| {
+        let dir = std::fs::read_dir(store.path()).ok()?.flatten().find(|entry| entry.path().is_dir())?;
+        std::fs::read(dir.path().join(file)).ok().filter(|bytes| !bytes.is_empty())
+    };
+    let wait = |people: &mut Vec<Person>, what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            people[0].turn();
+        }
+    };
+    add(&mut people[0], 5);
+    wait(&mut people, "the relay never kept the first edit", &|| read("log").is_some() || read("room").is_some());
+    let (document, first) = (read("room"), read("log").unwrap_or_default());
+    add(&mut people[0], 6);
+    wait(&mut people, "the relay never kept the second edit", &|| read("log").is_some_and(|log| log.len() > first.len()));
+    assert!(read("log").unwrap().starts_with(&first), "what the log held stays");
+    assert_eq!(read("room"), document, "the document isn't written again");
+    relay.child.kill().unwrap();
+    relay.child.wait().unwrap();
+    people.clear();
+
+    let relay = relay_with(&["--store", &path]);
+    let mut people = vec![Person::connect(&relay, Collab::join(room()), None)];
+    until(&mut people, |p| same(p, 2));
+}
+
 /// Whoever was given a share link knows what the relay knows it by. That doesn't let them have
 /// it open a room of their own while the one it belongs to is only in the store.
 #[test]

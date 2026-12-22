@@ -114,6 +114,20 @@ fn a_failed_step_is_reported_not_raised() {
     assert!(report_text(&json!({"steps": steps})).contains("failed"));
 }
 
+/// A result that lacks a file is kept, and the report says so beside it.
+#[test]
+fn a_recorded_step_says_what_is_missing_from_it() {
+    let other = NodeId::from_bytes([94; 16]);
+    let mut steps =
+        vec![json!({"node": N, "status": "recorded"}), json!({"node": other, "status": "recorded"}), json!({"node": N, "status": "failed", "reason": "no"})];
+    tell_partial(&mut steps, &[(N, "one file was too large".into())]);
+    assert_eq!(steps[0], json!({"node": N, "status": "recorded", "reason": "one file was too large"}));
+    assert_eq!(steps[1], json!({"node": other, "status": "recorded"}));
+    assert_eq!(steps[2]["reason"], "no", "a failure keeps its own reason");
+    let text = report_text(&json!({"quote": {}, "steps": steps, "results": []}));
+    assert!(text.contains("recorded: one file was too large"), "{text}");
+}
+
 #[test]
 fn a_result_cut_short_is_kept_and_reported_as_such() {
     let reason = "the mock stopped before the end";

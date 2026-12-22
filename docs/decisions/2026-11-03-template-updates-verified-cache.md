@@ -34,7 +34,8 @@ nothing and only suggest trust that isn't there. The trust model is therefore:
   index must gain a monotonic `serial` (a new `schema_version`), covered by the signature, and the
   client must refuse an index whose serial is lower than the cached one's. Today the official source
   is unsigned, so trust already rests on HTTPS to the fixed repository and this adds nothing to
-  exploit.
+  exploit. Since done, with the serial in the signature file:
+  [the signed index](2026-12-22-signed-template-index.md).
 
 **Bounds.** The index is at most 128 KiB and 128 entries, each archive at most 2 MiB, every request
 times out after 10 s, and one `templates.update` downloads at most 16 changed archives (the rest are

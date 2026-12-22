@@ -210,6 +210,10 @@ impl NodeCraftApp {
             return Some(Box::pin(async move { future.await.map(|folder| folder.path().to_path_buf()) }));
         }
         let dialog = match std::path::Path::new(name).extension().and_then(|extension| extension.to_str()) {
+            Some("ncraft") => {
+                let future = dialog.add_filter("NodeCraft project", &["ncraft"]).set_title("Save a copy of the project").set_file_name(name).save_file();
+                return Some(Box::pin(async move { future.await.map(|file| file.path().to_path_buf()) }));
+            }
             Some(extension) => dialog.add_filter("Result", &[extension]),
             None => dialog,
         };

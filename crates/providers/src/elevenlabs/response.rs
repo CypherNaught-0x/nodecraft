@@ -93,7 +93,7 @@ pub(super) fn parse(r: HttpResponse, l: Limits, key: &Secret, characters: Option
         return Err(malformed("ElevenLabs reply isn't MP3 audio"));
     }
     let usage = Usage { billable_units: characters.and_then(|n| n.checked_mul(1_000_000)).and_then(BillableUnits::from_millionths), ..Usage::default() };
-    Ok(Completed { outputs: vec![Output::Bytes { mime: "audio/mpeg".into(), bytes: Arc::from(r.body) }], usage, cut_short: None })
+    Ok(Completed { outputs: vec![Output::Bytes { mime: "audio/mpeg".into(), bytes: Arc::from(r.body) }], usage, notice: None, cut_short: None })
 }
 
 /// One page of the voice list: its voices, the entries that didn't read as one, and the token of

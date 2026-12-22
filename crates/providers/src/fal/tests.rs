@@ -644,6 +644,18 @@ fn identity_only_receipts_cleanup_local_routes_and_report_actual_outcome() {
     assert_eq!(t.requests.lock().unwrap()[1].url, format!("{ORIGIN}/fal-ai/flux/requests/r_1/cancel"));
 }
 
+/// The transport stops reading a reply past its cap, which says as little about the cancel as one
+/// that can't be parsed.
+#[test]
+fn an_oversized_cancel_reply_is_reported_as_unreadable() {
+    let mut r = receipt(FLUX);
+    r.as_object_mut().unwrap().remove("cancel_url");
+    let t = Transport::new(vec![reply(r)]);
+    t.replies.lock().unwrap().push_back(Err(ProviderError::new(ErrorKind::TooLarge, "the reply is larger than 1 bytes")));
+    let error = block_on(Fal::new(key(), t).submit(&job(FLUX))).unwrap_err();
+    assert!(error.message.contains("cancel outcome failed_response_validation; billing remains uncertain"), "{}", error.message);
+}
+
 #[test]
 fn cancellation_refuses_malformed_or_contradictory_status_and_preserves_http_errors() {
     for (code, body) in [

@@ -35,6 +35,8 @@ pub(super) struct Work {
     recipes: crate::app::recipe::Tally,
     single_name: String,
     cancel_requested: bool,
+    /// It is a copy of the project, as of this revision (`file.save_copy`).
+    copy_of: Option<u64>,
     /// Sources drawn as empty boxes, text layers drawn with another font, and those with
     /// characters no font has, in the files written (`deck.export`).
     boxes: usize,
@@ -60,6 +62,7 @@ impl Work {
             recipes: Default::default(),
             single_name: short_name(&path),
             cancel_requested: false,
+            copy_of: (command == "file.save_copy").then(|| app.session.revision()),
             boxes: 0,
             fonts: 0,
             gaps: 0,
@@ -80,6 +83,7 @@ impl Work {
             recipes: Default::default(),
             single_name: String::new(),
             cancel_requested: false,
+            copy_of: None,
             boxes: 0,
             fonts: 0,
             gaps: 0,
@@ -177,6 +181,7 @@ impl Work {
         let text = match &self.failed {
             Some(why) if self.folder.is_none() || (self.together && self.written == 0) => why.clone(),
             Some(why) => format!("Exported {} of {} files; {why}", self.written, self.total),
+            None if self.copy_of.is_some() => format!("Saved a copy as {}.", self.single_name),
             None if self.folder.is_none() => format!("Exported {}.", self.single_name),
             None => format!("Exported {} files.", self.written),
         };
@@ -223,7 +228,13 @@ impl NodeCraftApp {
             work.files.clear();
         }
         let Some(mut item) = work.files.pop_front() else {
-            self.notify(work.notice_kind(), work.notice());
+            let (kind, mut notice) = (work.notice_kind(), work.notice());
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(revision) = work.copy_of.filter(|_| kind == NoticeKind::Success) {
+                notice.push_str(&self.copy_lacks());
+                self.copy_kept(ctx, revision);
+            }
+            self.notify(kind, notice);
             return;
         };
         let name = if let Some(folder) = work.folder.as_ref().filter(|_| !work.together) {
@@ -241,6 +252,7 @@ impl NodeCraftApp {
         }
         match self.session.dispatch(item.command, &item.params) {
             Ok(reply) => {
+                work.copy_of = work.copy_of.map(|_| self.session.revision());
                 if let Some(id) = reply.get("pending").and_then(Json::as_u64) {
                     if let Some(watch) = self.session.export_watch().filter(|watch| watch.status().id == id) {
                         work.current = Some(Current { id, watch, item, name });
@@ -386,6 +398,7 @@ mod tests {
             recipes: Default::default(),
             single_name: String::new(),
             cancel_requested: false,
+            copy_of: None,
             boxes: 0,
             fonts: 0,
             gaps: 0,

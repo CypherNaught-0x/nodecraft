@@ -192,6 +192,10 @@ impl Recorder {
     fn accepts(&self, metric: Metric) -> bool {
         self.enabled && (metric != Metric::Presentation || self.presentation.is_some())
     }
+    /// What draws the window, if the host said.
+    pub fn renderer(&self) -> Option<&str> {
+        self.renderer.as_deref()
+    }
     /// What the host draws with, for the report (e.g. "Apple M2 (Metal)"); at most 128 chars.
     pub fn set_renderer(&mut self, renderer: Option<String>) {
         self.renderer = renderer.map(|name| name.chars().filter(|c| !c.is_control()).take(128).collect());
