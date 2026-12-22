@@ -6,8 +6,9 @@ made the next edit copy all of the project's media, a new file was read four tim
 recovery journal, and a paid result was copied and synced between two frames. The limits themselves
 appeared only as refusals, some of them after a model had been paid.
 
-**Packing a few at a time, beside the editor.** When backing files run low (24 of 32), the
-recovery worker packs them. Only files of similar size are joined, and a large pack is left alone until
+**Packing a few at a time, beside the editor.** Once 24 of the 32
+backing files are in use and two seconds have passed without a new one, a thread of its own packs
+them. Only files of similar size are joined, and a large pack is left alone until
 what would join it is about as large, so each byte is rewritten a few times over a session and not at
 every pack. It holds neither the operation lock nor the staging gate while it copies. Only an import
 that finds 30 files in use still packs by itself, first.
@@ -18,9 +19,10 @@ busy. The pump only adopts receipts. This covers model results of any size and t
 videos local actions make. A small result whose sealing fails is still taken in by the pump: a full
 disk must not lose what was paid for.
 
-**An appended file is read once.** The journal frame's header has the hash the store already knows,
-and the copy is hashed as it is written. A frame that is cut off before its hash is a torn tail, as
-before.
+**An appended file is read once.** A journal frame starts with the hash of its body, which took a pass
+over the media of its own. The body is now hashed as it is written and the hash filled in after
+it. Until then it is zero, which no body hashes to, so a frame cut off anywhere is a torn tail, as
+before, and the format is unchanged.
 
 **Room is checked before paying.** `run.quote` refuses a run whose media would not fit, counting
 what runs in progress still bring. It knows how many files a run makes at least but not how
