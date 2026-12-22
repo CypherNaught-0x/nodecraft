@@ -487,6 +487,21 @@ fn a_peer_that_reads_slowly_gets_large_frames_byte_for_byte_over_tls() {
     a_slow_reader_gets_it_all(move |socket| tls.accept(socket).unwrap(), connect);
 }
 
+/// The handshake may take long; a pass may not, not even the first.
+#[test]
+fn a_line_reads_briefly_from_its_first_pass() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    let client = thread::spawn(move || connect(&url));
+    let (tcp, _) = listener.accept().unwrap();
+    tcp.set_read_timeout(Some(HELLO_WITHIN)).unwrap();
+    let same = tcp.try_clone().unwrap();
+    let socket = tungstenite::accept(Watched::new(Stream::Plain(Socket::new(tcp)), Meter::default())).unwrap();
+    let _line = Line::new(socket, Arc::new(Queue::default()), SILENT);
+    assert!(same.read_timeout().unwrap().unwrap() < Duration::from_millis(100));
+    drop(client.join().unwrap());
+}
+
 /// Once writes are to say at once what they took, one that says it would have to wait took
 /// nothing: exactly what the others said is what comes. Reads go on waiting.
 #[test]

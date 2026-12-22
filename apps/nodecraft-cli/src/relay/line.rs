@@ -288,6 +288,8 @@ impl Line {
         // What a peer doesn't take now goes on in the next pass.
         socket.get_mut().socket().write_at_once(true);
         let _ = socket.get_mut().socket().tcp().set_nodelay(true);
+        // The handshake's timeout is far too long for anything a pass does.
+        let _ = socket.get_mut().socket().tcp().set_read_timeout(Some(POLL));
         Self { socket, queue, sending: None, stalled: None, pinged: Instant::now(), silent, given: false }
     }
 
