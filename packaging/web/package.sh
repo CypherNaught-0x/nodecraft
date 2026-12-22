@@ -49,7 +49,27 @@ if [ "$SERVE" = 1 ]; then
   exit 0
 fi
 
+# Panic messages name their source file, a thousand of them below cargo's own folders: 80 kB of the
+# .wasm, and the home folder of whoever built it. Cut to `<crate>-<version>/src/...`.
+short_source_paths() {
+  local cargo_home="${CARGO_HOME:-$HOME/.cargo}" dir flags="" word words=()
+  # cargo reads this one with a separator that paths can't hold, and then ignores RUSTFLAGS. It
+  # passes an empty flag on to rustc, which fails, so spaces around RUSTFLAGS have to go.
+  if [ -n "${CARGO_ENCODED_RUSTFLAGS+set}" ]; then
+    flags="$CARGO_ENCODED_RUSTFLAGS"
+  else
+    read -r -d '' -a words <<<"${RUSTFLAGS:-}" || true
+    for word in ${words[@]+"${words[@]}"}; do flags="$flags${flags:+$'\037'}$word"; done
+  fi
+  # Where several match, rustc takes the last.
+  for dir in "$cargo_home" "$cargo_home"/registry/src/* "$cargo_home"/git/checkouts/*; do
+    if [ -d "$dir" ]; then flags="$flags${flags:+$'\037'}--remap-path-prefix=$dir/="; fi
+  done
+  export CARGO_ENCODED_RUSTFLAGS="$flags"
+}
+
 if [ "$SKIP_BUILD" = 0 ]; then
+  short_source_paths
   rm -rf "$SITE"
   # A relative public URL lets the site live under any path (a project page, a subfolder).
   (cd "$HERE" && trunk build --offline --locked --release --dist "$SITE" --public-url ./)
