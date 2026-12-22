@@ -941,7 +941,9 @@ fn actual_compose_places_turns_and_speeds_up_clips() {
     let frame = wait(&mut job).unwrap();
     let at = |x: usize, y: usize| frame.pixels().get((y * 64 + x) * 4..(y * 64 + x) * 4 + 3).unwrap().iter().map(|v| u32::from(*v)).sum::<u32>();
     assert!(at(2, 4) < 40 && at(61, 2) < 40 && at(16, 44) < 40, "around the card and the square is background");
-    assert!(at(16, 24) > 60, "the card shows in the left half: {}", at(16, 24));
+    // One pixel of the card can be nearly black: what shows is that the card as a whole isn't.
+    let card = (14..34).flat_map(|y| (2..30).map(move |x| (x, y))).map(|(x, y)| at(x, y)).sum::<u32>() / (20 * 28);
+    assert!(card > 150, "the card shows in the left half: {card} on average");
     assert!(at(48, 24) > 250 && at(48, 24) < 600, "the square is half see-through: {}", at(48, 24));
     drop(job);
     drop(video);
