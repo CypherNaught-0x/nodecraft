@@ -26,8 +26,10 @@ pub mod native {
     use super::{MAX_MESSAGE_BYTES, Socket, Sockets};
     use crate::{BoxFuture, ErrorKind, ProviderError};
     use futures::channel::oneshot;
+    use std::cell::RefCell;
     use std::io::{Read, Write};
     use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+    use std::rc::Rc;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
     use tungstenite::client::IntoClientRequest;
@@ -155,7 +157,7 @@ pub mod native {
         }
     }
 
-    fn connect(url: &str, headers: &[(String, String)]) -> Opened<tls::Stream> {
+    fn connect(url: &str, headers: &[(String, String)]) -> Opened<Kept<tls::Stream>> {
         let unusable = || failed(ErrorKind::UnsupportedInput, "couldn't be set up");
         let mut request = url.into_client_request().map_err(|_| unusable())?;
         if request.uri().scheme_str() != Some("wss") {
@@ -181,14 +183,50 @@ pub mod native {
         Ok((shake(request, stream)?, closer))
     }
 
+    /// A stream that can still be read after the WebSocket client gave up on it.
+    struct Kept<S>(Rc<RefCell<S>>);
+
+    impl<S: Read> Read for Kept<S> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.0.try_borrow_mut().map_err(std::io::Error::other)?.read(buffer)
+        }
+    }
+
+    impl<S: Write> Write for Kept<S> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.try_borrow_mut().map_err(std::io::Error::other)?.write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.try_borrow_mut().map_err(std::io::Error::other)?.flush()
+        }
+    }
+
+    /// Reads the rest of a refusal's `length` bytes: the WebSocket client only hands on what came
+    /// together with its headers, and the reason decides whether trying again can help.
+    fn read_rest(stream: &mut impl Read, body: &mut Vec<u8>, length: usize) {
+        let started = Instant::now();
+        let mut chunk = [0u8; 4096];
+        while body.len() < length.min(MAX_REFUSAL_BYTES) && started.elapsed() < CONNECT_TIMEOUT {
+            match stream.read(&mut chunk) {
+                Ok(read) if read > 0 => body.extend_from_slice(chunk.get(..read).unwrap_or_default()),
+                _ => return,
+            }
+        }
+    }
+
     /// The WebSocket handshake; a server that refuses it says why in an HTTP reply.
-    fn shake<S: Read + Write>(request: Request, stream: S) -> Result<WebSocket<S>, ProviderError> {
+    fn shake<S: Read + Write>(request: Request, stream: S) -> Result<WebSocket<Kept<S>>, ProviderError> {
         let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE_BYTES)).max_frame_size(Some(MAX_MESSAGE_BYTES));
-        match tungstenite::client::client_with_config(request, stream, Some(config)) {
+        let stream = Rc::new(RefCell::new(stream));
+        match tungstenite::client::client_with_config(request, Kept(Rc::clone(&stream)), Some(config)) {
             Ok((socket, _)) => Ok(socket),
             Err(HandshakeError::Failure(tungstenite::Error::Http(reply))) => {
-                let body = reply.body().as_deref().unwrap_or_default();
-                let body = body.get(..MAX_REFUSAL_BYTES).unwrap_or(body).to_vec();
+                let mut body = reply.body().clone().unwrap_or_default();
+                let length = reply.headers().get("content-length").and_then(|length| length.to_str().ok()?.trim().parse().ok());
+                if let (Some(length), Ok(mut stream)) = (length, stream.try_borrow_mut()) {
+                    read_rest(&mut *stream, &mut body, length);
+                }
+                body.truncate(MAX_REFUSAL_BYTES);
                 Err(crate::openai_audio::response::refused(&crate::HttpResponse { status: reply.status().as_u16(), headers: Vec::new(), body }))
             }
             Err(_) => Err(failed(ErrorKind::Network, "couldn't be opened")),

@@ -70,7 +70,10 @@ fn a_refused_handshake_says_what_kind_of_refusal_it_was() {
                 let n = tcp.read(&mut chunk).unwrap();
                 seen.extend_from_slice(&chunk[..n]);
             }
-            write!(tcp, "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            write!(tcp, "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+            // The reason comes in a packet of its own.
+            std::thread::sleep(Duration::from_millis(50));
+            tcp.write_all(body.as_bytes()).unwrap();
         })
         .err()
         .unwrap()
