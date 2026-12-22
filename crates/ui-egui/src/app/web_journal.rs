@@ -427,6 +427,8 @@ impl NodeCraftApp {
                 Poll::Pending => recovery.scan = Some(scan),
                 Poll::Ready(Ok(scanned)) => {
                     if let Some(offer) = &scanned.offer {
+                        // `cargo xtask web-boot` waits for this line.
+                        log::info!("recovery: asking about unsaved work ({} changes)", offer.found.as_ref().map_or(0, |found| found.changes));
                         recovery.reserved.push(offer.slot.clone());
                     }
                     recovery.offer = scanned.offer;

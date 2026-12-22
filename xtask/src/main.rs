@@ -1,6 +1,6 @@
 //! Workspace tooling: `cargo xtask <command>`.
 //!
-//! Pure Rust (std + serde_json). External tools (`cargo`) are invoked through
+//! Pure Rust. External tools (`cargo`) are invoked through
 //! `std::process::Command`.
 
 mod browser;
@@ -12,6 +12,7 @@ mod test_layout;
 mod test_step;
 mod update_feed;
 mod version;
+mod web_boot;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -30,6 +31,10 @@ commands:
   wasm            cargo check --target wasm32-unknown-unknown for the wasm-safe crates
   browser         run the browser tests compiled to wasm32 in a headless browser (needs
                   wasm-bindgen-test-runner at Cargo.lock's wasm-bindgen version, and chromedriver)
+  web-boot [SITE] [--shots DIR]
+                  start the packaged browser app (packaging/web/package.sh; SITE is another build's
+                  folder) in headless Chrome, and fail if it reports an error, stays blank or loses
+                  unsaved work in a crash. --shots keeps pictures. Needs Chrome (or CHROME)
   catalog-check   validate assets/catalog/*.toml and that each file is built in (docs/catalog.md)
   decisions       check docs/decisions/: one dated file per decision, none in decisions.md
   ci [--quick [--base REF]]
@@ -96,23 +101,25 @@ fn main() -> ExitCode {
                 }
             };
         }
-        Some(command @ ("layers" | "wasm" | "browser" | "ci" | "catalog-check" | "decisions" | "slow-tests" | "version" | "update-key" | "update-feed")) => {
-            root().and_then(|root| {
-                eprintln!("xtask workspace: {}", root.display());
-                match command {
-                    "layers" => cmd_layers(&root),
-                    "wasm" => cmd_wasm(&root),
-                    "browser" => browser::run(&root),
-                    "ci" => cmd_ci(&root, &rest),
-                    "catalog-check" => cmd_catalog_check(&root),
-                    "decisions" => decisions::check(&root),
-                    "slow-tests" => test_step::slow_tests(&root, &rest),
-                    "update-key" => update_feed::key(&root, &rest),
-                    "update-feed" => update_feed::feed(&root, &rest),
-                    _ => version::run(&root, &rest),
-                }
-            })
-        }
+        Some(
+            command @ ("layers" | "wasm" | "browser" | "ci" | "catalog-check" | "decisions" | "slow-tests" | "version" | "web-boot" | "update-key"
+            | "update-feed"),
+        ) => root().and_then(|root| {
+            eprintln!("xtask workspace: {}", root.display());
+            match command {
+                "layers" => cmd_layers(&root),
+                "wasm" => cmd_wasm(&root),
+                "browser" => browser::run(&root),
+                "web-boot" => web_boot::run(&root, &rest),
+                "ci" => cmd_ci(&root, &rest),
+                "catalog-check" => cmd_catalog_check(&root),
+                "decisions" => decisions::check(&root),
+                "slow-tests" => test_step::slow_tests(&root, &rest),
+                "update-key" => update_feed::key(&root, &rest),
+                "update-feed" => update_feed::feed(&root, &rest),
+                _ => version::run(&root, &rest),
+            }
+        }),
         Some("-h" | "--help" | "help") | None => {
             print!("{USAGE}");
             Ok(())

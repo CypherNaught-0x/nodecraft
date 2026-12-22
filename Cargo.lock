@@ -7478,12 +7478,15 @@ checksum = "9440ea3e5aeabb0ac63af70daf835274065238cdd0cec83418f417eae38bacee"
 name = "xtask"
 version = "0.6.0"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "ed25519-dalek",
  "getrandom 0.3.4",
+ "image",
  "serde_json",
  "tempfile",
  "toml",
+ "tungstenite",
 ]
 
 [[package]]
