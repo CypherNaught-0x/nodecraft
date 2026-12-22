@@ -178,6 +178,9 @@ fn opening() -> Error {
 }
 /// Why a change is refused while the host holds the session for storage (#1053).
 const KEEPING_ASIDE: &str = "NodeCraft is still keeping the last session's unsaved work safe; try again once it finishes, which the window shows";
+/// Why a change is refused while the host asks what to do with recovered work.
+const ASKING_ABOUT_RECOVERY: &str =
+    "NodeCraft's window is asking whether to recover unsaved work, so nothing was done; answer that question in the window, then try again";
 
 /// Refusal for a change that would wait for a background save, from a caller that must not
 /// block (#367): the control channel, MCP and the agent dispatch on the UI thread.
@@ -218,6 +221,9 @@ pub struct Session {
     /// Set by the host while it makes storage safe to take over (#1053): every change is
     /// refused as `Busy` until [`Self::attach_storage`] or the host lifts it.
     storage_hold: bool,
+    /// Set by the host while it asks what to do with recovered work: the answer may replace this
+    /// document, so nothing may change it, or run from it, meanwhile.
+    recovery_hold: bool,
     /// The revision the current document was adopted at ([`Self::untouched`]).
     adopted_revision: u64,
     /// The outcome of a background save that an edit waited for, until the host polls it.
@@ -282,6 +288,7 @@ impl Session {
             pending: None,
             never_wait: false,
             storage_hold: false,
+            recovery_hold: false,
             adopted_revision: 0,
             settled: None,
             status_revision: 0,
@@ -620,9 +627,7 @@ impl Session {
     /// `file.cancel`) instead of blocking the caller for as long as the disk takes; one that has
     /// finished is settled at once, as here.
     pub(crate) fn settle_for_edit(&mut self) -> Result<(), Error> {
-        if self.storage_hold {
-            return Err(Error::new(ErrorKind::Busy, KEEPING_ASIDE));
-        }
+        self.not_held()?;
         match &self.pending {
             None => Ok(()),
             Some(pending @ (PendingFile::Open(_) | PendingFile::Recover(_))) => Err(pending.replacing().unwrap_or_else(opening)),
@@ -728,6 +733,29 @@ impl Session {
             self.storage_hold = held;
             self.status_revision = self.status_revision.saturating_add(1);
         }
+    }
+    /// Host lifecycle boundary: while `held`, the host is asking what to do with recovered work.
+    /// Every change, run, save and open, from any surface, is refused as `Busy` saying so; reads
+    /// still answer. The host lifts it to carry out the answer.
+    pub fn hold_for_recovery(&mut self, held: bool) {
+        if self.recovery_hold != held {
+            self.recovery_hold = held;
+            self.status_revision = self.status_revision.saturating_add(1);
+        }
+    }
+    fn not_held(&self) -> Result<(), Error> {
+        if self.storage_hold {
+            Err(Error::new(ErrorKind::Busy, KEEPING_ASIDE))
+        } else if self.recovery_hold {
+            Err(Error::new(ErrorKind::Busy, ASKING_ABOUT_RECOVERY))
+        } else {
+            Ok(())
+        }
+    }
+    /// Why nothing but a read may run now: the document is being replaced, or may be by the
+    /// answer to a question the host is asking.
+    fn refusing(&self) -> Option<Error> {
+        self.pending.as_ref().and_then(PendingFile::replacing).or_else(|| self.not_held().err())
     }
     /// Whether nobody has changed this document since it was opened, recovered or started: no
     /// edit here, and none that arrived from someone sharing it, which leaves no undo step. An
@@ -1067,9 +1095,7 @@ impl Session {
                 | Effect::Elements { .. }
                 | Effect::Assets { .. } => Ok(()),
                 // Dispatch refuses everything else until the open (or recovery) settles.
-                _ if self.pending.as_ref().is_some_and(|pending| pending.replacing().is_some()) => {
-                    Err(self.pending.as_ref().and_then(PendingFile::replacing).unwrap_or_else(opening))
-                }
+                _ if let Some(refusal) = self.refusing() => Err(refusal),
                 effect @ (Effect::Edit { .. } | Effect::Undo | Effect::Redo) => self.prepare(effect).map(|_| ()),
                 // Images still in the library are checked when they are copied in.
                 Effect::Place { media, changes, result, .. } if media.iter().all(|hash| self.assets.contains(hash)) => {
@@ -1114,7 +1140,7 @@ impl Session {
         let effect = Self::describe(&spec, &self.context(Phase::Dispatch), params)?;
         let impact = crate::impact::Impact::of(&effect)?;
         // As dispatch: only pure reads go past an open.
-        if let Some(refusal) = self.pending.as_ref().and_then(PendingFile::replacing)
+        if let Some(refusal) = self.refusing()
             && !matches!(
                 effect,
                 Effect::None { .. }
@@ -1190,6 +1216,7 @@ impl Session {
     /// save that has finished, and refuses as [`Self::dispatch_without_waiting`] does while one
     /// is still writing. Nothing else is checked here.
     pub fn settle_without_waiting(&mut self) -> Result<(), Error> {
+        self.not_held()?;
         if !matches!(self.pending, Some(PendingFile::Save(_))) {
             return Ok(());
         }
@@ -1303,8 +1330,9 @@ impl Session {
             ),
         };
         // A run would start on the project being replaced, so only pure reads, and the Elements
-        // library (which never touches the project), go past an open.
-        if let Some(refusal) = self.pending.as_ref().and_then(PendingFile::replacing)
+        // library (which never touches the project), go past an open. The same goes while the host
+        // holds the session for storage or a recovery question.
+        if let Some(refusal) = self.refusing()
             && !matches!(
                 effect,
                 Effect::None { .. }
@@ -1319,9 +1347,6 @@ impl Session {
             )
         {
             return Err(refusal);
-        }
-        if !reads && self.storage_hold {
-            return Err(Error::new(ErrorKind::Busy, KEEPING_ASIDE));
         }
         if !reads && self.pending.is_some() {
             // The save's outcome can change what this command may do: decide again after it.
