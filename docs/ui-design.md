@@ -365,7 +365,12 @@ Unknown kinds and failed instance/schema admission use the complete painted plac
 remains navigable. Invalid payloads or unavailable/nonfinite geometry disable Fit all; Fit selected
 requires valid geometry for every selected node. This navigation fallback does not provide
 authoritative layout geometry. Empty sets and invalid/tiny viewports cannot fit.
-Fit reserves space above the overlay and clamps zoom to 10%–400%. When widely spread nodes cannot
+Fit reserves the space the application row covers at the top, the minimap overlay's strip and the
+"+ Add node" button, so fitted cards are never under floating chrome; a window too short for that
+gives back the row's space first. A canvas opens at 100% with its cards in the middle, moved down
+when the topmost one would sit under the row and there is room below. Placing from the Techniques,
+Elements and library panels, and pasting without a pointer, use the same uncovered middle. Fit
+clamps zoom to 10%–400%. When widely spread nodes cannot
 all fit at 10%, it centers them at minimum zoom and reports that limitation.
 
 Minimap gestures own the pointer through release even outside the map, with a frozen transform

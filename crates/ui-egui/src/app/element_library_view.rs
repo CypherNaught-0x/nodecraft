@@ -482,7 +482,7 @@ impl NodeCraftApp {
     /// Places the library's `name` in the middle of the view, under a free name when an Element
     /// here has it already, and selects it.
     fn place_element(&mut self, t: &Tokens, name: &str) -> Result<(), Error> {
-        let usable = self.navigation.usable(self.viewport, t);
+        let usable = self.usable_canvas(t);
         let centre = self.view.to_world(self.viewport.min, usable.center());
         if !canvas::valid_rect(usable) || !centre.is_finite() {
             return Err(Error::new(ErrorKind::Conflict, "There is no canvas space to place it in."));

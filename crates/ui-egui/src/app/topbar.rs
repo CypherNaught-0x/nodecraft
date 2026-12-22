@@ -295,10 +295,12 @@ pub(super) fn menu_item(ui: &mut egui::Ui, icon: crate::icons::Icon, label: &str
 impl NodeCraftApp {
     pub(super) fn topbar_rect(&self) -> Rect {
         self.topbar.rect.unwrap_or_else(|| {
+            // Not drawn yet: the row's height is its controls' inside its padding and stroke.
             let t = self.theme.tokens();
+            let height = t.navigation_toolbar_height + 2.0 * (t.navigation_gap + t.handle_stroke);
             Rect::from_min_size(
                 self.viewport.right_top() + Vec2::new(-t.navigation_margin - t.search_button_width, t.navigation_margin),
-                Vec2::new(t.search_button_width, t.navigation_toolbar_height),
+                Vec2::new(t.search_button_width, height),
             )
         })
     }

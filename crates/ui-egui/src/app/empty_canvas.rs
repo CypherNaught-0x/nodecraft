@@ -58,6 +58,7 @@ impl NodeCraftApp {
     /// and the providers flag the cards read.
     pub(super) fn empty_canvas(&mut self, ui: &egui::Ui, viewport: Rect, blocked: bool, t: &Tokens) {
         // Programmatic and test windows without guidance pay nothing; the cards then assume ready.
+        self.add_node_rect = None;
         if !self.guidance {
             return;
         }
@@ -94,7 +95,7 @@ impl NodeCraftApp {
     /// the canvas's lower-left corner that opens the quick-add palette in the middle.
     fn add_node_button(&mut self, ctx: &egui::Context, viewport: Rect, blocked: bool, t: &Tokens) {
         let mut add = false;
-        egui::Area::new(egui::Id::new("nodecraft.add_node"))
+        let button = egui::Area::new(egui::Id::new("nodecraft.add_node"))
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::LEFT_BOTTOM)
             .fixed_pos(viewport.left_bottom() + Vec2::new(t.card_padding, -t.card_padding))
@@ -113,6 +114,7 @@ impl NodeCraftApp {
                             .clicked();
                     });
             });
+        self.add_node_rect = Some(button.response.rect);
         if add {
             self.open_palette_in_middle(viewport);
         }

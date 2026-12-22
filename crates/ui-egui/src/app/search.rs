@@ -213,10 +213,7 @@ impl NodeCraftApp {
             return;
         };
         let mut next = self.view;
-        if let Some(result) = next.fit(usable, bounds, padding) {
-            // CanvasView::fit uses its viewport's top-left as origin; the real canvas origin
-            // stays unchanged when reserving a top strip for the search overlay.
-            next.pan += usable.min - self.viewport.min;
+        if let Some(result) = next.fit(self.viewport.min, usable, bounds, padding) {
             if self.view.zoom.is_finite() && self.view.zoom >= canvas::MIN_ZOOM && self.view.zoom <= next.zoom {
                 // A fitting card only needs the smallest translation into the unobscured area.
                 let screen = self.view.rect_to_screen(self.viewport.min, bounds);

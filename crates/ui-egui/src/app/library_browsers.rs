@@ -1133,7 +1133,7 @@ impl NodeCraftApp {
 
     /// The middle of the usable view, in canvas coordinates.
     pub(super) fn browse_centre(&self, t: &Tokens) -> Result<Pos2, Error> {
-        let usable = self.navigation.usable(self.viewport, t);
+        let usable = self.usable_canvas(t);
         let centre = self.view.to_world(self.viewport.min, usable.center());
         if !canvas::valid_rect(usable) || !centre.is_finite() {
             return Err(Error::new(ErrorKind::Conflict, "There is no canvas space to place it in."));

@@ -93,7 +93,9 @@ impl CanvasView {
     }
     /// Fit world bounds with screen-space padding. The result reports when MIN_ZOOM prevents
     /// containment; it is a centered best effort then, never a promise to fit arbitrary extents.
-    pub fn fit(&mut self, viewport: Rect, bounds: Rect, padding: f32) -> Option<FitResult> {
+    /// `viewport` is the part of the canvas to fit into, which may start below `origin`, the
+    /// canvas's own top left corner.
+    pub fn fit(&mut self, origin: Pos2, viewport: Rect, bounds: Rect, padding: f32) -> Option<FitResult> {
         if !valid_rect(viewport) || !valid_rect(bounds) || !padding.is_finite() || padding < 0.0 {
             return None;
         }
@@ -110,6 +112,10 @@ impl CanvasView {
         let mut next = *self;
         next.zoom = zoom;
         if !next.center_on(viewport, center.first().copied().unwrap_or(0.0), center.get(1).copied().unwrap_or(0.0)) {
+            return None;
+        }
+        next.pan += viewport.min - origin;
+        if !next.pan.is_finite() {
             return None;
         }
         *self = next;
@@ -386,7 +392,7 @@ mod fit_tests {
             for bounds in [Rect::from_min_max(Pos2::new(-800.0, -50.0), Pos2::new(1200.0, 450.0)), Rect::from_min_max(Pos2::new(1.0, 1.0), Pos2::new(1.0, 1.0))]
             {
                 let mut view = CanvasView::default();
-                let result = view.fit(viewport, bounds, 24.0).unwrap();
+                let result = view.fit(viewport.min, viewport, bounds, 24.0).unwrap();
                 assert!(!result.clamped);
                 let screen = view.rect_to_screen(viewport.min, bounds);
                 assert!(viewport.shrink(23.9).contains_rect(screen), "{screen:?} {viewport:?}");
@@ -394,9 +400,17 @@ mod fit_tests {
                 assert!((MIN_ZOOM..=MAX_ZOOM).contains(&view.zoom));
             }
         }
+        // Fitting into part of the canvas centres in that part, not at the canvas's corner.
+        let (canvas, part) = (Pos2::new(23.0, 41.0), Rect::from_min_max(Pos2::new(23.0, 120.0), Pos2::new(900.0, 600.0)));
+        let bounds = Rect::from_min_max(Pos2::new(-800.0, -50.0), Pos2::new(1200.0, 450.0));
+        let mut view = CanvasView::default();
+        view.fit(canvas, part, bounds, 24.0).unwrap();
+        let screen = view.rect_to_screen(canvas, bounds);
+        assert!(part.shrink(23.9).contains_rect(screen), "{screen:?} {part:?}");
+        assert!((screen.center() - part.center()).length() < 0.01);
         let mut view = CanvasView::default();
         let huge = Rect::from_min_max(Pos2::new(-f32::MAX, -f32::MAX), Pos2::new(f32::MAX, f32::MAX));
-        assert!(view.fit(Rect::from_min_size(Pos2::ZERO, Vec2::splat(500.0)), huge, 20.0).unwrap().clamped);
+        assert!(view.fit(Pos2::ZERO, Rect::from_min_size(Pos2::ZERO, Vec2::splat(500.0)), huge, 20.0).unwrap().clamped);
         assert_eq!(view.zoom, MIN_ZOOM);
         assert!(view.pan.is_finite());
     }
@@ -408,7 +422,7 @@ mod fit_tests {
         {
             let mut view = CanvasView::default();
             let old = view;
-            assert!(view.fit(viewport, bounds, padding).is_none());
+            assert!(view.fit(viewport.min, viewport, bounds, padding).is_none());
             assert_eq!(view, old);
         }
         let mut view = CanvasView::default();

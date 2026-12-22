@@ -623,6 +623,8 @@ pub struct NodeCraftApp {
     cache_clock: u64,
     next_gesture: u64,
     centred: bool,
+    /// Where the "+ Add node" button was last drawn, while it is.
+    add_node_rect: Option<Rect>,
     /// Media cards draw their prompt overlays (#321). `H` hides them for a clean board. View
     /// state only: it is never a document edit, a changeset or a saved setting, so a hidden
     /// overlay leaves `session.revision()` and undo/redo exactly as they were.
@@ -1343,6 +1345,7 @@ impl NodeCraftApp {
             cache_clock: 0,
             next_gesture: 0,
             centred: false,
+            add_node_rect: None,
             prompt_overlays: true,
             keys: crate::keys::KeysPanel::default(),
             plugin_panel: crate::plugins::PluginsPanel::default(),
@@ -1402,7 +1405,7 @@ impl NodeCraftApp {
     }
     pub fn home(&mut self) -> Pos2 {
         self.navigation.geometry.refresh(&mut self.session, self.canvas, self.theme);
-        self.navigation.geometry.rects.values().copied().reduce(|a, b| a.union(b)).map_or(Pos2::ZERO, |r| r.center())
+        self.navigation.geometry.rects.values().copied().reduce(|a, b| a.union(b)).map_or(Pos2::ZERO, |cards| self.home_clear_of_row(cards))
     }
     /// One frame of the canvas, timed for performance capture when it's running (#151).
     pub fn show(&mut self, ui: &mut egui::Ui) {
@@ -3255,7 +3258,7 @@ impl NodeCraftApp {
         clipboard::checked_payload(&self.session, self.canvas, &self.selection)
     }
     fn paste_target(&self, ui: &egui::Ui, t: &Tokens) -> Option<Pos2> {
-        let usable = self.navigation.usable(self.viewport, t);
+        let usable = self.usable_canvas(t);
         if !canvas::valid_rect(usable) {
             return None;
         }
