@@ -84,11 +84,27 @@ fn a_message_that_names_a_credential_next_to_a_value_is_left_out_whole() {
         "https%3A%2F%2Fcdn.example%2Fx.png and token%3Dabc",
         "prompt: a red fox in the snow",
         "negative_prompt=blurry, low quality",
+        // The value on the next line, as a service's text or a dump of a request puts it.
+        "refused this prompt:\na red fox in the snow",
+        "request was\nprompt =\n\n  a red fox\nseed 4",
+        "password:\r\nhunter2",
+        // The name in another form.
+        "prompts: a red fox, a blue fox",
+        "prompt_text=a red fox",
+        "prompts[0]: a red fox",
+        "input.prompt.value = a red fox",
+        "secrets: hunter2",
+        "token_value: hunter2",
     ] {
         assert_eq!(redacted(text), WITHHELD, "{text:?}");
     }
     // These only talk about them.
-    for text in ["API keys unavailable: the keychain is locked", "the relay's access token isn't kept: permission denied", "the prompt is too long"] {
+    for text in [
+        "API keys unavailable: the keychain is locked",
+        "the relay's access token isn't kept: permission denied",
+        "the prompt is too long",
+        "keyframes: 3 kept, keyboard: unchanged, the tokenizer: missing",
+    ] {
         assert_eq!(redacted(text), text);
     }
 }

@@ -120,17 +120,15 @@ impl Redactor {
             text = without_folder(&text, folder);
         }
         let text = without_quoted(&text);
+        let kept = text.split('\n').map(|line| without_snippet(line).trim()).filter(|line| !line.is_empty());
+        let kept: Vec<String> = kept.map(|line| words(line, link)).collect();
+        // Over all lines together: the value may stand on the line after its name.
+        if names_a_secret(&kept.join("\n")) {
+            return Redacted::fixed(WITHHELD);
+        }
         let mut lines = Vec::new();
-        for line in text.split('\n') {
-            let line = without_snippet(line).trim();
-            if line.is_empty() {
-                continue;
-            }
-            let line = words(line, link);
-            if names_a_secret(&line) {
-                return Redacted::fixed(WITHHELD);
-            }
-            let line = self.without_paths(&line);
+        for line in &kept {
+            let line = self.without_paths(line);
             let line = words(&line, |word| relative_path(word).or_else(|| email(word)));
             let in_key = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '=' | '~');
             let line = runs(&line, in_key, |token| looks_random(token).then_some(HIDDEN));
@@ -369,20 +367,27 @@ fn starts_with_host(lower: &str) -> bool {
         && (last.len() > 1 && last.bytes().all(|b| b.is_ascii_alphabetic()) || host.split('.').count() == 4)
 }
 
-/// Whether `line` holds a credential's name or a prompt's next to a value, or encoded data.
-fn names_a_secret(line: &str) -> bool {
+/// Whether `text` holds a credential's name or a prompt's before a value, or encoded data.
+fn names_a_secret(text: &str) -> bool {
     // A link inside a link has its `=` escaped.
-    let lower = line.to_ascii_lowercase().replace("%3d", "=").replace("%3a", ":");
+    let lower = text.to_ascii_lowercase().replace("%3d", "=").replace("%3a", ":");
     const MARKS: [&str; 10] = ["base64,", "bearer ", "sig=", "signature=", "x-amz-", "x-goog-", "-----begin", "private key-", "pwd=", "auth="];
     // `eyJ` starts every signed web token.
-    if MARKS.iter().any(|mark| lower.contains(mark)) || line.contains("eyJ") {
+    if MARKS.iter().any(|mark| lower.contains(mark)) || text.contains("eyJ") {
         return true;
     }
-    const NAMES: [&str; 11] = ["authorization", "password", "passwd", "passphrase", "secret", "token", "key", "keys", "credential", "cookie", "prompt"];
+    const NAMES: [&str; 10] = ["authorization", "password", "passwd", "passphrase", "secret", "token", "key", "credential", "cookie", "prompt"];
     NAMES.iter().any(|name| {
         lower.match_indices(name).any(|(at, name)| {
             let after = lower.get(at.saturating_add(name.len())..).unwrap_or_default();
-            let after = after.trim_start_matches([' ', '"', '\'']);
+            // The rest of the name: `keys`, `prompt_text`, `prompts[0]`, but not `keyframes`.
+            let after = after.strip_prefix('s').unwrap_or(after);
+            let after = if after.starts_with(['_', '-', '[', '.']) {
+                after.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '[' | ']' | '.'))
+            } else {
+                after
+            };
+            let after = after.trim_start_matches([' ', '\n', '"', '\'']);
             // `key: x` and `key = x`, not `keys unavailable: x`.
             after.strip_prefix([':', '=']).is_some_and(|value| value.chars().any(char::is_alphanumeric))
         })
