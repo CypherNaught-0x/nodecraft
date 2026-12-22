@@ -452,3 +452,34 @@ fn topaz37_dropped_held_writer_clears_busy_but_keeps_original_in_memory() {
     assert!(!view.saved);
     assert_eq!(view.outputs, 1);
 }
+
+/// Held for another reason (a cancel, a closed project), a result its provider cut short still
+/// says it is incomplete, in the queue and in the saved record.
+#[test]
+fn a_cut_short_result_held_for_another_reason_still_says_it_is_incomplete() {
+    let store = crate::held_store::MemoryHeld::default();
+    let held = crate::run_host::held::new(Arc::new(DroppedWorker));
+    super::super::lock(&held).open(Box::new(store.clone())).unwrap();
+    let audio = Completed::new(vec![Output::Bytes { mime: "audio/wav".into(), bytes: Arc::from([1, 2, 3].as_slice()) }]);
+    crate::run_host::held::hold(
+        &held,
+        crate::run_host::held::HeldResult {
+            project: ProjectId::from_bytes([137; 16]),
+            canvas: C,
+            node: N,
+            provider: "openai-audio".into(),
+            model: "openai-audio.realtime-mini".into(),
+            reason: "cancelled while keeping a completed paid result".into(),
+            completed: Completed { cut_short: Some("the speech stops before the text ends".into()), ..audio },
+            routes: Vec::new(),
+            recipe: None,
+        },
+    );
+    let expected = "cancelled while keeping a completed paid result; the speech stops before the text ends";
+    let reopened = crate::run_host::held::new(Arc::new(DroppedWorker));
+    super::super::lock(&reopened).open(Box::new(store)).unwrap();
+    for held in [held, reopened] {
+        let reasons: Vec<_> = super::super::lock(&held).views().iter().map(|result| result.reason.clone()).collect();
+        assert_eq!(reasons, [expected]);
+    }
+}
