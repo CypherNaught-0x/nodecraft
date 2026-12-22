@@ -34,6 +34,8 @@ use std::time::{Duration, Instant};
 const C: CanvasId = CanvasId::from_bytes([73; 16]);
 const BATCH: NodeId = NodeId::from_bytes([1; 16]);
 const PAINTER: NodeId = NodeId::from_bytes([2; 16]);
+/// A second image card, for the tests that add it.
+const OTHER: NodeId = NodeId::from_bytes([3; 16]);
 const MODEL: &str = "fixture.painter";
 
 fn catalog() -> Catalog {
@@ -204,6 +206,7 @@ fn fixture_on(batched: bool, store: Box<dyn HeldStore>) -> Fixture {
     let mut routing = ProviderRouting::new();
     let binding = routing.bind_default(Arc::new(canned.clone())).unwrap();
     routing.select(PAINTER, "mock", binding.target()).unwrap();
+    routing.select(OTHER, "mock", binding.target()).unwrap();
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
     session.set_provider_routing(routing).unwrap();
     host.install(&mut session);
@@ -218,7 +221,11 @@ fn fixture_on(batched: bool, store: Box<dyn HeldStore>) -> Fixture {
 
 /// Quotes and accepts a run of the painter.
 fn start(f: &mut Fixture) {
-    let request = json!({"canvas":C,"mode":"selected","nodes":[PAINTER]});
+    start_node(f, PAINTER);
+}
+
+fn start_node(f: &mut Fixture, node: NodeId) {
+    let request = json!({"canvas":C,"mode":"selected","nodes":[node]});
     let q = f.session.dispatch("run.quote", &request).unwrap();
     assert_eq!(q["allowed"], true, "{q}");
     let amounts: serde_json::Map<_, _> = q["totals"].as_object().unwrap().iter().map(|(currency, total)| (currency.clone(), total["micros"].clone())).collect();
@@ -269,9 +276,10 @@ fn placed(f: &Fixture) -> Vec<String> {
     canvas.nodes().values().filter(|n| n.id != BATCH && n.id != PAINTER).map(|n| n.kind.clone()).collect()
 }
 
+/// Noisy enough that its bytes, not what describes them, are most of a record.
 fn image() -> Output {
-    let pixels: Vec<u8> = (0..4u32 * 4).flat_map(|i| [(i % 251) as u8, 80, 160, 255]).collect();
-    let png = nodecraft_media::encode_png(4, 4, &pixels, &nodecraft_media::Limits::default()).unwrap();
+    let pixels: Vec<u8> = (0..32u32 * 32).flat_map(|i| [(i * i % 251) as u8, (i * 7919 % 253) as u8, (i * 104_729 % 255) as u8, 255]).collect();
+    let png = nodecraft_media::encode_png(32, 32, &pixels, &nodecraft_media::Limits::default()).unwrap();
     Output::Bytes { mime: "image/png".into(), bytes: Arc::from(png) }
 }
 
@@ -632,4 +640,86 @@ fn variations_that_finished_before_a_quit_can_still_be_recorded() {
     }
     assert_eq!(history(&f).len(), 2);
     assert_eq!((f.canned.requests(), f.canned.polls.load(Ordering::SeqCst)), (0, 0), "from disk alone");
+}
+
+/// A store with room for `.1` bytes.
+struct Small(MemoryHeld, u64);
+impl HeldStore for Small {
+    fn list(&self) -> Result<Listing, nodecraft_types::Error> {
+        self.0.list()
+    }
+    fn read(&self, id: u64) -> Result<Vec<u8>, nodecraft_types::Error> {
+        self.0.read(id)
+    }
+    fn write(&self, id: u64, bytes: &[u8]) -> Result<(), nodecraft_types::Error> {
+        self.0.write(id, bytes)
+    }
+    fn remove(&self, id: u64) -> Result<(), nodecraft_types::Error> {
+        self.0.remove(id)
+    }
+    fn set_aside(&self, id: u64) -> Result<(), nodecraft_types::Error> {
+        self.0.set_aside(id)
+    }
+    fn capacity(&self) -> u64 {
+        self.1
+    }
+}
+
+/// Runs a second image card and deletes it before its result is taken in, so that is held.
+fn hold_one(f: &mut Fixture) {
+    let mut other = f.session.document().canvases().get(&C).unwrap().nodes().get(&PAINTER).unwrap().clone();
+    other.id = OTHER;
+    other.params.insert("prompt".into(), Value::Text("a hen".into()));
+    f.canned.answer("a hen", vec![image()]);
+    f.session.dispatch("node.add", &json!({"canvas": C, "node": other})).unwrap();
+    let held = f.host.held_results().len();
+    start_node(f, OTHER);
+    f.host.pump(&mut f.session);
+    f.session.dispatch("node.remove", &json!({"canvas": C, "id": OTHER})).unwrap();
+    pump_until(f, "the hen was never held", |f| f.host.held_results().len() > held);
+}
+
+#[test]
+fn spare_copies_leave_room_for_a_result_that_is_held() {
+    let record = a_record().len() as u64;
+    let (store, journal) = (MemoryHeld::default(), MemoryJournal::default());
+    // Room for one record and a half: a batch's finished item must not take what the held one needs.
+    let mut f = mid_batch(Box::new(Small(store.clone(), record * 3 / 2)), &journal);
+    pump_until(&mut f, "the fox never finished", |f| f.host.jobs().iter().any(|job| job.state == JobState::Done));
+    hold_one(&mut f);
+    f.host.shut_down();
+    assert!(f.host.held_results().iter().all(|view| view.saved), "{:?}", f.host.held_results());
+    let mut left = followed(&journal);
+    left.sort();
+    assert_eq!(left, ["a fox", "an owl"], "the fox has no copy, so its handle stays");
+    drop(f);
+    let f = fixture(false, &store);
+    let held = f.host.held_results();
+    assert!(matches!(held.as_slice(), [view] if view.node == OTHER), "{held:?}");
+}
+
+#[test]
+fn a_held_result_that_found_no_room_is_saved_once_there_is_some() {
+    let record = a_record().len() as u64;
+    let store = MemoryHeld::default();
+    let mut f = fixture_on(false, Box::new(Small(store.clone(), record * 3 / 2)));
+    hold_one(&mut f);
+    hold_one(&mut f);
+    let held = f.host.held_results();
+    let [first, second] = held.as_slice() else { panic!("{held:?}") };
+    assert!(first.saved && !second.saved, "{held:?}");
+    act(&mut f, "run.held_discard", first.id);
+    pump_until(&mut f, "the second was never saved", |f| f.host.held_results().iter().all(|view| view.saved));
+    drop(f);
+    assert_eq!(fixture(false, &store).host.held_results().len(), 1);
+
+    // Quitting tries once more too, without a frame in between.
+    let store = MemoryHeld::default();
+    let mut f = fixture_on(false, Box::new(Small(store.clone(), record * 3 / 2)));
+    hold_one(&mut f);
+    hold_one(&mut f);
+    let first = f.host.held_results()[0].id;
+    f.session.dispatch("run.held_discard", &json!({"id": first})).unwrap();
+    f.host.shut_down();
+    assert_eq!(saved(&store).len(), 1);
 }

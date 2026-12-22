@@ -258,6 +258,10 @@ pub trait HeldStore: Send + Sync {
     /// Moves record `id`, which couldn't be read, out of the way, so it is neither listed again
     /// nor replaced.
     fn set_aside(&self, id: u64) -> Result<(), Error>;
+    /// Most bytes all its records may take together; past [`MAX_HELD_STORE_BYTES`] it counts as that.
+    fn capacity(&self) -> u64 {
+        MAX_HELD_STORE_BYTES
+    }
 }
 
 /// A record in memory, and whether it was set aside.

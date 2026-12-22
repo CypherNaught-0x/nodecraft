@@ -15,7 +15,9 @@
 //! A job of a step that isn't done yet (a batch, several variations, a technique) has its result
 //! saved too, as a spare: a record nobody sees that goes once the step is recorded, and is held
 //! at the next launch if NodeCraft stopped first. Its provider handle stays in the run journal
-//! until the spare is written.
+//! until the spare is written. Spares take at most half of the store, those of free work at most
+//! a quarter, so that a result with nothing else to fetch it by finds room. One that finds none is
+//! saved as soon as there is some, or when the host quits.
 use super::lock;
 use crate::Session;
 use crate::held_cmds::{HELD_SERVICE, MAX_HELD};
@@ -149,11 +151,34 @@ impl From<HeldRecord> for HeldResult {
     }
 }
 
-/// A saved record: its number in the store, and its size.
+/// A saved record: its number in the store, its size, and the room it was given.
 #[derive(Clone, Copy)]
 struct Saved {
     record: u64,
     bytes: u64,
+    room: Room,
+}
+
+/// How much of the store a record may take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Room {
+    /// Whatever is left: the only copy of something paid for.
+    All,
+    /// A spare's share: its job cost something, but its provider can be asked for it again.
+    Half,
+    /// A free job's spare.
+    Quarter,
+}
+
+impl Room {
+    /// For the spare of a job that was `paid` for, with a `handle` to ask its provider by or not.
+    pub(super) fn of_spare(paid: bool, handle: bool) -> Self {
+        match (paid, handle) {
+            (true, false) => Self::All,
+            (true, true) => Self::Half,
+            (false, _) => Self::Quarter,
+        }
+    }
 }
 
 /// One saved job of a step: its number, its result and its record.
@@ -163,6 +188,8 @@ struct Entry {
     id: u64,
     result: Arc<HeldResult>,
     pending: Option<HeldAction>,
+    /// Its record is being written, or waits to be.
+    writing: bool,
     /// Its records: one, or one per job for a step whose spares came back at launch.
     saved: Vec<Saved>,
     /// The spares of the jobs it was put together from, kept until it has a record of its own.
@@ -185,7 +212,16 @@ enum Spare {
 #[derive(Clone, Copy)]
 enum For {
     Entry(u64),
-    Spare(SpareKey),
+    Spare(SpareKey, Room),
+}
+
+impl For {
+    fn room(self) -> Room {
+        match self {
+            Self::Entry(_) => Room::All,
+            Self::Spare(_, room) => room,
+        }
+    }
 }
 
 /// The held results, shared by the run host and its service.
@@ -200,6 +236,10 @@ pub(super) struct Held {
     store: Option<Arc<dyn HeldStore>>,
     /// The bytes of every saved record, and of records being written.
     stored: u64,
+    /// The part of `stored` that has only a share of it.
+    spared: u64,
+    /// A record was removed since the results that found no room were last tried.
+    freed: bool,
     /// The highest record number in the store, used or set aside.
     last_record: u64,
     #[cfg(not(target_arch = "wasm32"))]
@@ -233,6 +273,7 @@ impl Drop for Saving {
         if !self.done {
             let mut held = lock(&self.owner);
             held.queue.clear();
+            held.entries.iter_mut().for_each(|entry| entry.writing = false);
             held.saving = 0;
             held.writer_active = false;
         }
@@ -270,7 +311,7 @@ fn write_record(held: &Mutex<Held>, what: For, result: &HeldResult, store: &Arc<
         if !held.wants(what) || !held.store.as_ref().is_some_and(|current| Arc::ptr_eq(current, store)) {
             return;
         }
-        let reserved = bytes.and_then(|(length, bytes)| held.reserve(length).map(|(_, saved)| (saved, bytes)));
+        let reserved = bytes.and_then(|(length, bytes)| held.reserve(length, what.room()).map(|(_, saved)| (saved, bytes)));
         if reserved.is_none() {
             held.unsaved(what);
         }
@@ -289,7 +330,7 @@ fn write_record(held: &Mutex<Held>, what: For, result: &HeldResult, store: &Arc<
     match written {
         Ok(()) => held.saved(what, store.as_ref(), saved),
         Err(_) => {
-            held.stored = held.stored.saturating_sub(saved.bytes);
+            held.release(saved);
             held.unsaved(what);
         }
     }
@@ -304,6 +345,11 @@ fn write_later(held: &Mutex<Held>, what: For, result: Arc<HeldResult>) -> bool {
     let Some((runtime, owner, store)) = job else { return false };
     locked.saving = locked.saving.saturating_add(1);
     locked.queue.push_back((what, result, store));
+    if let For::Entry(id) = what
+        && let Some(entry) = locked.entries.iter_mut().find(|entry| entry.id == id)
+    {
+        entry.writing = true;
+    }
     let start = !locked.writer_active;
     locked.writer_active = true;
     drop(locked);
@@ -318,7 +364,8 @@ fn write_later(held: &Mutex<Held>, what: For, result: Arc<HeldResult>) -> bool {
 
 /// Saves `result`, a finished job's of a step that isn't done yet, so a quit or a crash before
 /// the step ends doesn't lose it. Never listed; [`Held::drop_spares`] lets it go.
-pub(super) fn spare(held: &Mutex<Held>, key: SpareKey, result: HeldResult) {
+pub(super) fn spare(held: &Mutex<Held>, key: SpareKey, result: HeldResult, room: Room) {
+    let what = For::Spare(key, room);
     {
         let mut held = lock(held);
         if held.spares.contains_key(&key) {
@@ -327,12 +374,12 @@ pub(super) fn spare(held: &Mutex<Held>, key: SpareKey, result: HeldResult) {
         held.spares.insert(key, Spare::Writing);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if write_later(held, For::Spare(key), Arc::new(result)) {
+    if write_later(held, what, Arc::new(result)) {
         return;
     }
     #[cfg(target_arch = "wasm32")]
     drop(result);
-    lock(held).unsaved(For::Spare(key));
+    lock(held).unsaved(what);
 }
 
 /// Writes here and now every record still waiting: the host is quitting, and its runtime with it.
@@ -347,6 +394,33 @@ pub(super) fn flush(held: &Mutex<Held>) {
     }
     #[cfg(target_arch = "wasm32")]
     let _ = held;
+}
+
+/// Tries again to save the held results that aren't on disk. With `quitting`, here and now;
+/// otherwise in the background, and only once a record went since the last try.
+pub(super) fn save_rest(held: &Mutex<Held>, quitting: bool) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (waiting, store) = {
+            let mut held = lock(held);
+            let freed = std::mem::take(&mut held.freed);
+            let Some(store) = held.store.clone().filter(|_| freed || quitting) else { return };
+            let waiting: Vec<_> = held
+                .entries
+                .iter()
+                .filter(|entry| !entry.writing && !held.is_saved(entry))
+                .map(|entry| (For::Entry(entry.id), Arc::clone(&entry.result)))
+                .collect();
+            (waiting, store)
+        };
+        for (what, result) in waiting {
+            if quitting || !write_later(held, what, Arc::clone(&result)) {
+                write_record(held, what, &result, &store);
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (held, quitting);
 }
 
 #[derive(Deserialize)]
@@ -391,15 +465,22 @@ pub(super) fn hold_spared(held: &Mutex<Held>, result: HeldResult, spares: Vec<Sp
     let bytes = lock(held).store.is_some().then(|| result.record().to_bytes().ok()).flatten();
     let (id, reserved) = {
         let mut held = lock(held);
-        let reserved = bytes.as_ref().and_then(|bytes| held.reserve(u64::try_from(bytes.len()).ok()?));
-        (held.push(Arc::new(result), spares), reserved)
+        let reserved = bytes.as_ref().and_then(|bytes| held.reserve(u64::try_from(bytes.len()).ok()?, Room::All));
+        let id = held.push(Arc::new(result), spares);
+        if let Some(entry) = held.entries.last_mut() {
+            entry.writing = reserved.is_some();
+        }
+        (id, reserved)
     };
     if let (Some(bytes), Some((store, saved))) = (bytes, reserved) {
         let written = store.write(saved.record, &bytes);
         let mut held = lock(held);
         match written {
             Ok(()) => held.saved(For::Entry(id), store.as_ref(), saved),
-            Err(_) => held.stored = held.stored.saturating_sub(saved.bytes),
+            Err(_) => {
+                held.release(saved);
+                held.unsaved(For::Entry(id));
+            }
         }
     }
     id
@@ -417,7 +498,7 @@ impl Held {
     /// Holds `result` as a new entry, without saving it.
     fn push(&mut self, result: Arc<HeldResult>, spares: Vec<SpareKey>) -> u64 {
         self.next = self.next.saturating_add(1);
-        self.entries.push(Entry { id: self.next, result, pending: None, saved: Vec::new(), spares });
+        self.entries.push(Entry { id: self.next, result, pending: None, writing: false, saved: Vec::new(), spares });
         self.next
     }
 
@@ -446,8 +527,23 @@ impl Held {
     fn remove_record(&mut self, saved: Saved) {
         if let Some(store) = &self.store {
             let _ = store.remove(saved.record);
-            self.stored = self.stored.saturating_sub(saved.bytes);
+            self.release(saved);
+            self.freed = true;
         }
+    }
+
+    /// Gives back the room `saved` took.
+    fn release(&mut self, saved: Saved) {
+        self.stored = self.stored.saturating_sub(saved.bytes);
+        if saved.room != Room::All {
+            self.spared = self.spared.saturating_sub(saved.bytes);
+        }
+    }
+
+    /// Whether `entry` is on disk, whole.
+    fn is_saved(&self, entry: &Entry) -> bool {
+        let spared = !entry.spares.is_empty() && entry.spares.iter().all(|key| matches!(self.spares.get(key), Some(Spare::Saved(_))));
+        !entry.saved.is_empty() || spared
     }
 
     /// Whether a record is still to be written for `what`.
@@ -455,15 +551,18 @@ impl Held {
     fn wants(&self, what: For) -> bool {
         match what {
             For::Entry(id) => self.entries.iter().any(|entry| entry.id == id),
-            For::Spare(key) => self.spares.contains_key(&key),
+            For::Spare(key, _) => self.spares.contains_key(&key),
         }
     }
 
     fn unsaved(&mut self, what: For) {
-        if let For::Spare(key) = what
-            && let Some(spare) = self.spares.get_mut(&key)
-        {
-            *spare = Spare::Unsaved;
+        match what {
+            For::Entry(id) => self.entries.iter_mut().filter(|entry| entry.id == id).for_each(|entry| entry.writing = false),
+            For::Spare(key, _) => {
+                if let Some(spare) = self.spares.get_mut(&key) {
+                    *spare = Spare::Unsaved;
+                }
+            }
         }
     }
 
@@ -479,16 +578,27 @@ impl Held {
         }
     }
 
-    /// Reserves a record number and `size` bytes of the store for a new record, if it fits.
-    fn reserve(&mut self, size: u64) -> Option<(Arc<dyn HeldStore>, Saved)> {
+    /// Reserves a record number and `size` bytes of the store for a new record, if it fits: in
+    /// the store, and in its share of it.
+    fn reserve(&mut self, size: u64, room: Room) -> Option<(Arc<dyn HeldStore>, Saved)> {
         let store = self.store.clone()?;
-        if self.stored.checked_add(size)? > MAX_HELD_STORE_BYTES {
+        let capacity = store.capacity().min(MAX_HELD_STORE_BYTES);
+        let share = match room {
+            Room::All => capacity,
+            Room::Half => capacity / 2,
+            Room::Quarter => capacity / 4,
+        };
+        let spared = if room == Room::All { 0 } else { self.spared.checked_add(size)? };
+        if self.stored.checked_add(size)? > capacity || spared > share {
             return None;
         }
         let record = self.last_record.checked_add(1)?;
         self.last_record = record;
         self.stored = self.stored.saturating_add(size);
-        Some((store, Saved { record, bytes: size }))
+        if room != Room::All {
+            self.spared = spared;
+        }
+        Some((store, Saved { record, bytes: size, room }))
     }
 
     /// Removes entry `index` and its saved record. A record that can't be removed comes back
@@ -529,7 +639,7 @@ impl Held {
             match store.read(record).and_then(|bytes| HeldRecord::from_bytes(&bytes)) {
                 Ok(result) => {
                     let result = HeldResult::from(result);
-                    let saved = Saved { record, bytes: size };
+                    let saved = Saved { record, bytes: size, room: Room::All };
                     // A result that can be recorded alone (a variation's) is held alone.
                     let step = result.part.as_ref().filter(|_| result.recipe.is_none()).map(|part| ((part.run.clone(), part.step), part.job));
                     if full && !step.as_ref().is_some_and(|(step, _)| steps.contains_key(step)) {
@@ -595,9 +705,10 @@ impl Held {
         let spares = match what {
             For::Entry(id) => self.entries.iter_mut().find(|entry| entry.id == id).map(|entry| {
                 entry.saved = vec![saved];
+                entry.writing = false;
                 std::mem::take(&mut entry.spares)
             }),
-            For::Spare(key) => self.spares.get_mut(&key).map(|spare| {
+            For::Spare(key, _) => self.spares.get_mut(&key).map(|spare| {
                 *spare = Spare::Saved(saved);
                 Vec::new()
             }),
@@ -606,7 +717,8 @@ impl Held {
             Some(spares) => self.drop_spares(&spares),
             None => {
                 let _ = store.remove(saved.record);
-                self.stored = self.stored.saturating_sub(saved.bytes);
+                self.release(saved);
+                self.freed = true;
             }
         }
     }
@@ -614,7 +726,6 @@ impl Held {
     /// What the queue panel shows of `e`.
     fn view(&self, e: &Entry) -> HeldView {
         let r = &e.result;
-        let spared = !e.spares.is_empty() && e.spares.iter().all(|key| matches!(self.spares.get(key), Some(Spare::Saved(_))));
         HeldView {
             id: e.id,
             canvas: r.canvas,
@@ -625,7 +736,7 @@ impl Held {
             outputs: r.completed.outputs.len(),
             retry: r.recipe.is_some(),
             pending: e.pending,
-            saved: !e.saved.is_empty() || spared,
+            saved: self.is_saved(e),
         }
     }
 
@@ -778,4 +889,27 @@ fn fresh_node(session: &Session, taken: &[Node]) -> Result<NodeId, String> {
         }
     }
     Err("couldn't allocate a node id".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spares_get_a_share_of_the_store_and_held_results_the_rest() {
+        let mut held = Held { store: Some(Arc::new(crate::held_store::MemoryHeld::default())), ..Held::default() };
+        let quarter = MAX_HELD_STORE_BYTES / 4;
+        let mut take = |size, room| held.reserve(size, room).map(|(_, saved)| saved);
+        let free = take(quarter, Room::of_spare(false, true)).unwrap();
+        assert!(take(1, Room::of_spare(false, false)).is_none(), "free work has had its share");
+        let paid = take(quarter, Room::of_spare(true, true)).unwrap();
+        assert!(take(1, Room::of_spare(true, true)).is_none());
+        assert!(take(quarter, Room::of_spare(true, false)).is_some(), "nothing else leads to this one");
+        assert!(take(quarter, Room::All).is_some());
+        assert!(take(1, Room::All).is_none() && take(u64::MAX, Room::Quarter).is_none(), "the store is full");
+        held.release(free);
+        held.release(paid);
+        assert_eq!((held.stored, held.spared), (2 * quarter, 0));
+        assert!(held.reserve(quarter, Room::Quarter).is_some());
+    }
 }

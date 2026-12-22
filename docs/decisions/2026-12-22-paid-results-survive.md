@@ -13,6 +13,10 @@ Amends the records on partial batches (2026-10-20, #480 and #517), resumed runs 
   - A finished job's provider handle stays in the run journal until its spare is written, and for
     as long as the step runs when it can't be (no room, a full disk). A restart then asks the
     provider again.
+  - Spares may take half of the held store, those of free work a quarter. A finished job whose
+    spare finds no room can still be asked for by its handle, but a held result has nothing else,
+    so it gets the rest. So does the spare of a paid job that was answered at once and has no
+    handle. A held result that found no room is tried again when a record goes, and at a quit.
   - Held records name the keys their jobs were sent under (`sent`), so a result that is both saved
     and still followed after a crash is held or recorded once.
   - `part` and `sent` are optional fields of record version 1, and `request` (below) one of a

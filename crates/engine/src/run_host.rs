@@ -240,6 +240,8 @@ struct Active {
 struct Awaiting {
     step: NodeId,
     result: held::HeldResult,
+    /// Whether it cost something.
+    paid: bool,
 }
 
 /// See the module docs.
@@ -590,6 +592,7 @@ impl RunHost {
                 spare_delivered(run, &self.results);
             }
             held::flush(&self.results);
+            held::save_rest(&self.results, true);
             let results = lock(&self.results);
             self.finished.retain(|key, _| results.needs_handle(*key));
             // Finished jobs not absorbed yet: what is on disk needs no handle either.
@@ -601,6 +604,8 @@ impl RunHost {
             self.save(true);
         } else {
             self.cancel_all();
+            held::flush(&self.results);
+            held::save_rest(&self.results, true);
         }
     }
 
@@ -1064,6 +1069,7 @@ impl RunHost {
         if !deferred {
             act_on_held(session, &self.results, &mut notices, &self.runtime, &mut self.held_preparation);
         }
+        held::save_rest(&self.results, false);
         self.estimates.pump(session, &self.runtime, &mut notices);
         if settled {
             lock(&self.journal).reconciled = false;
@@ -1604,7 +1610,10 @@ fn absorb(
     for (job, waiting) in &active.awaiting {
         let key = (active.seq, *job);
         if !lock(held).has_spare(key) {
-            held::spare(held, key, as_part(&active.id, waiting.step, *job, waiting.result.clone()));
+            // The handle of a job that ended is on its way from `finish` to [`RunHost::finished`].
+            let handle = active.finished.iter().any(|(finished, _)| finished == job);
+            let room = held::Room::of_spare(waiting.paid, handle);
+            held::spare(held, key, as_part(&active.id, waiting.step, *job, waiting.result.clone()), room);
         }
     }
     if active.run.is_finished() {
@@ -1753,7 +1762,7 @@ fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<
             let usage = delivery.completed.usage;
             // A result with nothing in it is nothing to hold.
             if !outputs.is_empty() {
-                active.awaiting.insert(job, Awaiting { step, result: kept(String::new(), delivery.completed) });
+                active.awaiting.insert(job, Awaiting { step, result: kept(String::new(), delivery.completed), paid: template.priced });
             }
             Ok((outputs, usage))
         }
@@ -1812,7 +1821,8 @@ fn spare_delivered(active: &Active, held: &Mutex<held::Held>) {
             continue;
         }
         let sent = sent_key(active, job, &entry);
-        held::spare(held, (active.seq, job), as_part(&active.id, *step, job, completed_result(entry, sent, String::new(), completed)));
+        let room = held::Room::of_spare(entry.priced, active.journal.contains_key(&job));
+        held::spare(held, (active.seq, job), as_part(&active.id, *step, job, completed_result(entry, sent, String::new(), completed)), room);
     }
 }
 
@@ -1843,7 +1853,7 @@ fn take_by_step(seq: u64, awaiting: &mut BTreeMap<JobId, Awaiting>, matches: imp
     let jobs: Vec<JobId> = awaiting.iter().filter(|(job, a)| matches(**job, a)).map(|(job, _)| *job).collect();
     let mut steps: BTreeMap<NodeId, Taken> = BTreeMap::new();
     for job in jobs {
-        let Some(Awaiting { step, result }) = awaiting.remove(&job) else { continue };
+        let Some(Awaiting { step, result, .. }) = awaiting.remove(&job) else { continue };
         match steps.entry(step) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert((result, vec![(seq, job)]));
