@@ -164,6 +164,11 @@ pub(super) fn unfetched(error: ProviderError) -> ProviderError {
     ProviderError { kind: ErrorKind::Server, message: format!("the server didn't hand over a file the workflow saved ({})", error.message), ..error }
 }
 
+/// Why a prompt that may have spent credits isn't stopped: it is done, so its result is fetched.
+pub(super) fn made() -> ProviderError {
+    ProviderError::new(ErrorKind::UnsupportedInput, "the workflow had already finished on the server, and its result may have been paid for")
+}
+
 /// What to do about a partner node that failed on a server the key isn't sent to.
 pub(super) fn hint(error: ProviderError) -> ProviderError {
     if cfg!(target_arch = "wasm32") {

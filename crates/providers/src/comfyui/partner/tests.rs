@@ -342,6 +342,32 @@ fn a_page_in_front_of_the_server_is_outlasted_like_a_lost_connection() {
     }
 }
 
+/// Stopping a paid prompt that is already done must not say that it was stopped: its result would be
+/// let go of, and bought again.
+#[test]
+fn a_paid_prompt_that_already_finished_is_not_stopped() {
+    let entries = [(succeeded(), false, false), (succeeded(), true, false), (failed("it broke"), false, true)];
+    for (entry, late, stops) in entries {
+        let server = Server { finishes_late: late, ..Arc::into_inner(Server::new(Answer::Queued, true, Some(entry))).unwrap() };
+        let server = Arc::new(server);
+        let p = provider(&server, with_key());
+        let handle = submit(&p, &job(true), true).unwrap();
+        let stopped = block_on(p.cancel(&handle));
+        assert_eq!(stopped.is_ok(), stops, "finishes late: {late}: {stopped:?}");
+        if !stops {
+            assert!(stopped.unwrap_err().message.contains("already finished"));
+            assert!(matches!(block_on(p.poll(&handle)).unwrap(), JobProgress::Done(_)));
+        }
+        // One that cost nothing is simply made again.
+        block_on(p.cancel(&crate::JobHandle { data: Value::Null, ..handle })).unwrap();
+    }
+    // Still running once it was asked to stop, as ComfyUI stops it between two steps.
+    let server = Server::new(Answer::Queued, true, None);
+    let p = provider(&server, with_key());
+    let handle = submit(&p, &job(true), true).unwrap();
+    block_on(p.cancel(&handle)).unwrap();
+}
+
 /// Some servers list the key in their queue, which an error page can quote.
 #[test]
 fn an_error_while_following_or_cancelling_never_shows_the_key() {

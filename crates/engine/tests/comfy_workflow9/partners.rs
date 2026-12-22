@@ -435,6 +435,48 @@ fn a_page_in_front_of_the_server_never_uses_up_the_tries_for_a_paid_prompt() {
     }
 }
 
+/// Stop, pressed while the files of a paid prompt are on their way, comes too late: the result is
+/// kept.
+#[test]
+fn stopping_a_paid_prompt_that_already_finished_keeps_its_result() {
+    let (mut session, mut host, server) = placed_with(partner_card(), Trouble::None, 1);
+    server.stuck.store(true, std::sync::atomic::Ordering::SeqCst);
+    start(&mut session);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !server.server.requests.lock().unwrap().iter().any(|r| r.url.contains("/view")) {
+        host.pump(&mut session);
+        assert!(Instant::now() < deadline, "the download never began");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(host.stop_card(C, CARD));
+    let notices = finish(&mut session, &mut host);
+    assert_eq!((results(&session), server.prompts().len()), (1, 1), "{notices:?}");
+}
+
+/// The same when it was stopped while its server was away, and finished before NodeCraft could ask
+/// again, at the next launch.
+#[test]
+fn a_paid_prompt_stopped_during_an_outage_keeps_its_result_after_a_restart() {
+    let (server, journal) = (PartnerServer::new(Trouble::None), MemoryJournal::default());
+    *server.front.lock().unwrap() = Some(Front { path: "/", after: 0, status: 502, body: "bad gateway" });
+    let (mut session, mut host, _) = launched(Holds::New(partner_card()), server.with(with_key()), 1, Arc::new(Threads(Instant::now())), Some(&journal));
+    start(&mut session);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while journal.saved().is_none_or(|saved| saved.submitted.is_empty()) {
+        host.pump(&mut session);
+        assert!(Instant::now() < deadline, "the prompt was never followed");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(host.stop_card(C, CARD));
+    host.pump(&mut session);
+    assert!(journal.saved().unwrap().submitted.iter().all(|entry| entry.stopped), "the stop is remembered");
+    *server.front.lock().unwrap() = None;
+    let project = Box::new(session.document().clone());
+    let (mut session, mut host) = launch(&server, Holds::Saved(project), &journal);
+    let notices = finish(&mut session, &mut host);
+    assert_eq!((results(&session), server.prompts().len()), (1, 1), "{notices:?}");
+}
+
 /// Without a key nothing is sent, so nothing may have been charged.
 #[test]
 fn a_partner_run_stopped_before_it_was_sent_costs_nothing() {

@@ -43,6 +43,11 @@ saved file that isn't found, or comes back as a page, keeps the prompt too, but 
 by then the server has answered. Free workflows keep the plain reading, except that JSON which is no
 queue or history is an unreadable reply for them too, no longer an empty queue.
 
+**A paid prompt that has finished can't be stopped.** Reporting it as stopped would drop a result
+that was paid for, and the next run would buy it again. So a stop that finds it finished is refused,
+as at Runway and Seedance, and its result is fetched. The server is asked once more after an
+interrupt, because the prompt may finish before the interrupt arrives.
+
 **What proves that nothing was spent.** With the key turned on for a server, a run that ends before
 its prompt is sent, or that gets ComfyUI's own validation error (HTTP 400 with a typed `error`),
 releases its charge. Every other answer, a redirect included, keeps it.
