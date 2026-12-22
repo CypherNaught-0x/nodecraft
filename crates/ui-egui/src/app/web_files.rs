@@ -71,13 +71,22 @@ impl Port for Detached {
 
 const UNAVAILABLE: &str = "Saving and opening are unavailable in this window.";
 
+/// A save's bytes, for the browser to write.
+struct Saved {
+    location: String,
+    bytes: Vec<u8>,
+    /// The hold on this save's recovery checkpoint ([`Journal::hold`]), let go once the browser
+    /// has written the bytes.
+    hold: Option<u64>,
+}
+
 /// Bytes passing between the browser and the session.
 #[derive(Default)]
 struct Staged {
     /// The picked file, for the `file.open` under way.
     incoming: Option<(String, Vec<u8>)>,
     /// The last save, for the browser to write.
-    written: Option<(String, Vec<u8>)>,
+    written: Option<Saved>,
 }
 
 /// The session's storage in the browser (see the module docs), and the journal its recovery
@@ -118,12 +127,22 @@ impl ProjectStorage for HostStorage {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(archive.len()).map_err(|_| Error::new(ErrorKind::Internal, "not enough memory to save the project"))?;
         bytes.extend_from_slice(archive);
-        self.0.try_borrow_mut().map_err(|_| Error::new(ErrorKind::Conflict, "project files are busy"))?.written = Some((key.to_owned(), bytes));
+        self.0.try_borrow_mut().map_err(|_| Error::new(ErrorKind::Conflict, "project files are busy"))?.written =
+            Some(Saved { location: key.to_owned(), bytes, hold: None });
         Ok(())
     }
     // Without a journal the page still asks before unsaved work is left.
     fn checkpoint(&mut self, recovery: &[u8]) -> Result<(), Error> {
-        self.journal()?.map_or(Ok(()), |mut journal| journal.checkpoint(recovery))
+        let Some(mut journal) = self.journal()? else { return Ok(()) };
+        journal.checkpoint(recovery)?;
+        // The session counts a save done once this checkpoint is made, but the file has it only
+        // when the browser has written it, so until then the checkpoint is unsaved work.
+        if let Some(saved) = self.0.try_borrow_mut().map_err(|_| Error::new(ErrorKind::Conflict, "project files are busy"))?.written.as_mut()
+            && saved.hold.is_none()
+        {
+            saved.hold = Some(journal.hold());
+        }
+        Ok(())
     }
     fn append(&mut self, frame: &[u8]) -> Result<(), Error> {
         self.journal()?.map_or(Ok(()), |mut journal| journal.append(frame))
@@ -148,6 +167,8 @@ enum Phase {
         future: PickFuture<()>,
         name: String,
         download: bool,
+        /// See [`Saved::hold`].
+        hold: Option<u64>,
     },
 }
 
@@ -321,10 +342,13 @@ impl NodeCraftApp {
                 Poll::Ready(Ok(None)) => {}
                 Poll::Ready(Err(error)) => self.notice = self.notices.error(error),
             },
-            Some(Phase::Writing { mut future, name, download }) => match poll(&mut future, ctx) {
-                Poll::Pending => self.web_files.phase = Some(Phase::Writing { future, name, download }),
+            Some(Phase::Writing { mut future, name, download, hold }) => match poll(&mut future, ctx) {
+                Poll::Pending => self.web_files.phase = Some(Phase::Writing { future, name, download, hold }),
                 Poll::Ready(Ok(())) => {
                     self.web_files.unwritten = false;
+                    if let Some(hold) = hold {
+                        self.web_journal(|journal| journal.release(hold));
+                    }
                     if download {
                         self.notice = self.notices.success(format!("Downloaded {name}. Open it again from your downloads to keep working on that copy."));
                     }
@@ -338,8 +362,8 @@ impl NodeCraftApp {
             None => {
                 // A save made some other way than the File menu still reaches the file.
                 let left = self.web_files.staged.try_borrow_mut().ok().and_then(|mut staged| staged.written.take());
-                if let Some((saved, bytes)) = left {
-                    self.web_write(&saved, bytes);
+                if let Some(saved) = left {
+                    self.web_write(saved);
                     ctx.request_repaint();
                 }
             }
@@ -480,22 +504,22 @@ impl NodeCraftApp {
         if let Some(target) = target {
             self.web_files.targets.insert(location.to_owned(), target);
         }
-        let Some((saved, bytes)) = written.filter(|(saved, _)| saved == location) else {
+        let Some(saved) = written.filter(|saved| saved.location == location) else {
             self.web_files.unwritten = true;
             self.notice = self.notices.error("The project was saved but nothing was handed to the browser to write; save it again.");
             return;
         };
-        self.web_write(&saved, bytes);
+        self.web_write(saved);
     }
 
-    /// Hands a save's bytes to the browser, for the file picked for `saved` or as a download.
-    fn web_write(&mut self, saved: &str, bytes: Vec<u8>) {
-        let target = self.web_files.targets.get(saved).copied().flatten();
-        let name = file_name(saved).to_owned();
+    /// Hands a save's bytes to the browser, for the file picked for its location or as a download.
+    fn web_write(&mut self, Saved { location, bytes, hold }: Saved) {
+        let target = self.web_files.targets.get(&location).copied().flatten();
+        let name = file_name(&location).to_owned();
         let future = self.web_files.port.write(target, &name, bytes);
-        self.web_files.phase = Some(Phase::Writing { future, name, download: target.is_none() });
+        self.web_files.phase = Some(Phase::Writing { future, name, download: target.is_none(), hold });
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

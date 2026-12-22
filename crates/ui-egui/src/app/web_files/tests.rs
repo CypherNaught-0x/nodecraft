@@ -3,17 +3,17 @@ use std::collections::VecDeque;
 
 /// What the fake browser answers, and what it was asked to write.
 #[derive(Default)]
-struct Script {
+pub(in crate::app) struct Script {
     opens: VecDeque<Result<Option<Picked>, String>>,
-    names: VecDeque<Result<Option<Named>, String>>,
-    writes: VecDeque<Result<(), String>>,
-    written: Vec<(Option<u64>, String, Vec<u8>)>,
+    pub names: VecDeque<Result<Option<Named>, String>>,
+    pub writes: VecDeque<Result<(), String>>,
+    pub written: Vec<(Option<u64>, String, Vec<u8>)>,
     asked: Vec<String>,
     /// The next open never answers, as a file field that doesn't report a cancel.
     hang: bool,
 }
 
-struct Fake(Rc<RefCell<Script>>);
+pub(in crate::app) struct Fake(pub Rc<RefCell<Script>>);
 
 impl Port for Fake {
     fn open(&mut self, _max: u64) -> PickFuture<Option<Picked>> {
@@ -225,7 +225,9 @@ fn host_storage_only_hands_over_what_was_picked() {
     let big = vec![0; MAX_ARCHIVE_BYTES + 1];
     assert!(storage.save(&key, &big).is_err());
     storage.save(&key, b"saved").unwrap();
-    assert_eq!(storage.0.borrow().written, Some(("1/forest.ncraft".into(), b"saved".to_vec())));
+    let staged = storage.0.borrow();
+    let written = staged.written.as_ref().map(|saved| (saved.location.as_str(), saved.bytes.as_slice()));
+    assert_eq!(written, Some(("1/forest.ncraft", b"saved".as_slice())));
 }
 
 #[test]
