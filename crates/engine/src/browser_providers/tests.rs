@@ -50,7 +50,10 @@ fn endpoint_commands_persist_per_origin_without_touching_the_document_or_keys() 
     let mut session = session(&store);
     let document = session.document().clone();
     let saved = session.dispatch("providers.settings_set", &addresses()).unwrap();
-    assert_eq!(saved, json!({"comfyui_url": "http://127.0.0.1:8188", "litellm_url": "https://proxy.example", "base_urls": {}}));
+    assert_eq!(
+        saved,
+        json!({"comfyui_url": "http://127.0.0.1:8188", "comfyui_allow_insecure_token": false, "litellm_url": "https://proxy.example", "base_urls": {}})
+    );
     assert_eq!(session.dispatch("providers.settings_get", &json!({})).unwrap(), saved);
     assert_eq!(session.document(), &document);
     assert_eq!(store.settings().unwrap().install_salt.len(), 64);

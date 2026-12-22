@@ -15,6 +15,7 @@ use nodecraft_comfy::ApiWorkflow;
 pub use nodecraft_comfy::NodeCatalog;
 use nodecraft_graph::{Change, Changeset, Position};
 use nodecraft_nodes::comfy_workflow;
+use nodecraft_providers::base_url::ServerUrl;
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, OptionLists, ParamValues};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -187,12 +188,14 @@ pub fn check_url(url: &str) -> Result<Option<String>, Error> {
     if url.len() > MAX_URL {
         return Err(Error::new(ErrorKind::InvalidInput, format!("the ComfyUI address is longer than {MAX_URL} characters")));
     }
-    nodecraft_comfy::Server::new(url).map_err(|error| Error::new(ErrorKind::InvalidInput, error.to_string()))?;
-    // The client drops a query, so a token put there would silently never be sent.
-    if url.contains(['?', '#']) {
-        return Err(Error::new(ErrorKind::InvalidInput, "the ComfyUI address can't carry a query or fragment; add a token under API keys"));
-    }
+    ServerUrl::parse(url).map_err(|error| Error::new(ErrorKind::InvalidInput, error.message))?;
     Ok(Some(url.to_owned()))
+}
+
+/// Whether a token for the ComfyUI server at `url` would cross a network unencrypted, so it is
+/// sent only when the server's `allow_insecure_token` says so.
+pub fn token_in_clear(url: &str) -> bool {
+    ServerUrl::parse(url).is_ok_and(|url| !url.may_send_key())
 }
 
 #[derive(Deserialize)]

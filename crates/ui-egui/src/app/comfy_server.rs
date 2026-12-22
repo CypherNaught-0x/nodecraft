@@ -35,11 +35,19 @@ struct Row {
     cloud: bool,
     /// Jobs at once, as typed; empty for the scheduler's default.
     jobs: String,
+    /// Send the token although the address is plain HTTP on a host that isn't local.
+    insecure: bool,
 }
 
 impl Row {
     fn of(server: &ComfyServer) -> Self {
-        Self { name: server.name.clone(), url: server.url.clone(), cloud: server.is_cloud(), jobs: server.max_jobs.map(|n| n.to_string()).unwrap_or_default() }
+        Self {
+            name: server.name.clone(),
+            url: server.url.clone(),
+            cloud: server.is_cloud(),
+            jobs: server.max_jobs.map(|n| n.to_string()).unwrap_or_default(),
+            insecure: server.allow_insecure_token,
+        }
     }
 }
 
@@ -105,15 +113,18 @@ impl NodeCraftApp {
                     } else {
                         ui.horizontal(|ui| {
                             let label = ui.label("Address");
-                            ui.add(egui::TextEdit::singleline(&mut row.url).hint_text(HINT).desired_width(f32::INFINITY)).labelled_by(label.id);
+                            let address = ui.add(egui::TextEdit::singleline(&mut row.url).hint_text(HINT).desired_width(f32::INFINITY)).labelled_by(label.id);
+                            // What was allowed for one address isn't for another.
+                            row.insecure &= !address.changed();
                         });
+                        insecure_token(ui, t, row.url.trim(), &mut row.insecure);
                     }
                     ui.horizontal(|ui| {
                         let label = ui.label("Jobs at once");
                         ui.add(egui::TextEdit::singleline(&mut row.jobs).hint_text("4").desired_width(t.comfy_jobs_width))
                             .labelled_by(label.id)
                             .on_hover_text("How many of a run's jobs this server takes at once; one for a single GPU");
-                        let edited = row.url.trim() != kept.url.trim() || row.jobs.trim() != kept.jobs.trim();
+                        let edited = row.url.trim() != kept.url.trim() || row.jobs.trim() != kept.jobs.trim() || row.insecure != kept.insecure;
                         let label = if edited {
                             "Save and check"
                         } else if waiting {
@@ -165,7 +176,7 @@ impl NodeCraftApp {
         );
         self.comfy_server.open &= open;
         let done = match asked {
-            Some(Asked::Save(row)) => self.save_comfy_server(&row.name, &row.url, &row.jobs),
+            Some(Asked::Save(row)) => self.save_comfy_server(&row.name, &row.url, &row.jobs, row.insecure),
             Some(Asked::Check(name)) => self.check_comfy_server(&name),
             Some(Asked::Default(name)) => self.default_comfy_server(&name),
             Some(Asked::Remove(name)) => self.remove_comfy_server(&name),
@@ -219,10 +230,12 @@ impl NodeCraftApp {
         self.followup_comfy_server(Some(name))
     }
 
-    /// Saves a changed address or job cap for the server `name`, then checks it. Only its own
-    /// adapter and what was read from it are dropped.
-    pub(super) fn save_comfy_server(&mut self, name: &str, url: &str, jobs: &str) -> Result<(), Error> {
+    /// Saves a changed address, job cap or insecure token permission for the server `name`, then
+    /// checks it. Only its own adapter and what was read from it are dropped.
+    pub(super) fn save_comfy_server(&mut self, name: &str, url: &str, jobs: &str, insecure: bool) -> Result<(), Error> {
         let mut server = server_from(name, url, jobs)?;
+        // Kept only where it means something, so a later address starts without it.
+        server.allow_insecure_token = insecure && comfy_workflow_cmds::token_in_clear(&server.url);
         let mut settings = self.provider_settings();
         let was_default = settings.default_comfy().is_some_and(|kept| kept.name == name);
         let Some(kept) = settings.comfyui.iter_mut().find(|kept| kept.name == name) else {
@@ -408,6 +421,16 @@ fn server_from(name: &str, url: &str, jobs: &str) -> Result<ComfyServer, Error> 
         },
     };
     Ok(ComfyServer { max_jobs, ..ComfyServer::new(name, &url) })
+}
+
+/// Says so when the token for `url` would cross the network unencrypted, with the choice to send
+/// it anyway.
+pub(super) fn insecure_token(ui: &mut egui::Ui, t: &Tokens, url: &str, allow: &mut bool) {
+    if !comfy_workflow_cmds::token_in_clear(url) {
+        return;
+    }
+    ui.label(egui::RichText::new("This address isn't encrypted, and isn't a private IP address. A token would be readable on the network.").color(t.stale));
+    ui.checkbox(allow, "Send the token anyway").on_hover_text("Without this, NodeCraft doesn't use this server while it has a token in API keys");
 }
 
 /// What the last check of a server found; `nodes` is the default's node list.

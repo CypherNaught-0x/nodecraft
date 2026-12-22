@@ -113,7 +113,23 @@ to do, and a node routed to it is refused before planning, so no request is sent
 | `google-gemini-images` | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project |
 | `google-gemini-llm` (chat) | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project; optional `[providers] google_cloud_location` (`global` when unset, and recommended; or a region that serves the model, such as `northamerica-northeast1`) |
 | `comfy-cloud` | `comfy-cloud` | — |
-| `comfyui` | `comfyui:<host>:<port>`, or `comfyui:<host>` when the address names no port (optional bearer token) | `[[providers.comfyui]]` entries with `name`, `url` (such as `"http://127.0.0.1:8188"`) and optional `max_jobs` (1–16; unset, 4), and `[providers] comfyui_default` naming one (or the desktop toolbar's ComfyUI panel), and the per-install `install_salt`; an older `comfyui_url` is read as one server |
+| `comfyui` | `comfyui:<host>:<port>`, or `comfyui:<host>` when the address names no port (optional bearer token) | `[[providers.comfyui]]` entries with `name`, `url` (such as `"http://127.0.0.1:8188"`), optional `max_jobs` (1–16; unset, 4) and optional `allow_insecure_token` ([below](#server-addresses-and-tokens)), and `[providers] comfyui_default` naming one (or the desktop toolbar's ComfyUI panel), and the per-install `install_salt`; an older `comfyui_url` is read as one server |
+
+### Server addresses and tokens
+
+Every server address a person sets passes the same check (`base_url::ServerUrl`), on the desktop,
+in the CLI and in the browser: `http` or `https`, a host, and no user name, password, query or
+fragment. A key or token goes out over HTTPS, or over plain HTTP only to this machine or a private
+IP address (`127.0.0.1`, `192.168.1.5`, `localhost`). Any other host name counts as remote, even
+one on your own network, because its address can change.
+
+- **ComfyUI** works without a token, so any `http://` address may be used without one. With a
+  token stored for it, such a server isn't used until the address is `https://`, the token is
+  removed, or sending it is allowed for that server: **Send the token anyway** in the ComfyUI
+  panel (desktop) or the Providers panel (browser), or `allow_insecure_token = true` in its
+  `[[providers.comfyui]]` entry. Changing the address in a panel takes the permission back.
+- **LiteLLM** is held to the same rule for its virtual key, with no permission to give.
+- **Custom endpoints** always get a key, so a remote `http://` address is refused.
 
 ### Custom endpoints (base URLs)
 

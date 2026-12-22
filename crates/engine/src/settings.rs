@@ -219,6 +219,15 @@ pub struct ComfyServer {
     /// [`Self::max_jobs`].
     #[serde(deserialize_with = "lenient_jobs")]
     pub max_jobs: Option<u32>,
+    /// Send this server's token although its address is plain HTTP on a host that isn't local,
+    /// where others on the network could read it. Off, such a server with a token isn't used.
+    #[serde(deserialize_with = "lenient_bool", skip_serializing_if = "std::ops::Not::not")]
+    pub allow_insecure_token: bool,
+}
+
+/// Anything but `true` is `false`, rather than resetting the whole `[providers]` section.
+fn lenient_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    Ok(<serde_json::Value as Deserialize>::deserialize(deserializer)? == serde_json::Value::Bool(true))
 }
 
 /// A hand-edited `max_jobs` that isn't a whole number in range drops the cap (or is clamped),
@@ -241,7 +250,7 @@ pub const MAX_SERVER_JOBS: u32 = 16;
 
 impl ComfyServer {
     pub fn new(name: &str, url: &str) -> Self {
-        Self { name: name.to_owned(), url: url.to_owned(), backend: ComfyBackend::Local, max_jobs: None }
+        Self { name: name.to_owned(), url: url.to_owned(), backend: ComfyBackend::Local, max_jobs: None, allow_insecure_token: false }
     }
 
     pub fn cloud(name: &str) -> Self {

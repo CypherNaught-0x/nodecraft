@@ -11,38 +11,24 @@ use crate::commands::{CommandSpec, Context, Effect, Services, params};
 use crate::secrets::OriginStorage;
 use crate::settings::{ComfyServer, ProviderSettings, server_name_for};
 use nodecraft_types::{Error, ErrorKind};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 const STORAGE_KEY: &str = "nodecraft.provider-settings.v1";
 const MAX_SETTINGS_BYTES: usize = 16 * 1024;
-const MAX_URL_BYTES: usize = 2048;
+const MAX_URL_BYTES: usize = nodecraft_providers::base_url::MAX_BASE_URL_BYTES;
 pub const SERVICE: &str = "providers.settings";
 
 fn invalid() -> Error {
-    Error::new(ErrorKind::InvalidInput, "Use an HTTP or HTTPS server address without a user name, password, query or fragment; keep tokens in API keys.")
+    Error::new(ErrorKind::InvalidInput, nodecraft_providers::base_url::INVALID_SERVER_URL)
 }
 
 /// Validate before persistence or adapter construction, without echoing credentials in errors.
 pub fn server_url(value: Option<&str>) -> Result<Option<String>, Error> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else { return Ok(None) };
-    if value.len() > MAX_URL_BYTES || value.chars().any(char::is_control) {
-        return Err(invalid());
-    }
-    let url = url::Url::parse(value).map_err(|_| invalid())?;
-    if url.as_str().len() > MAX_URL_BYTES
-        || !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(invalid());
-    }
-    Ok(Some(url.as_str().trim_end_matches('/').to_owned()))
+    nodecraft_providers::base_url::ServerUrl::parse(value).map(|url| Some(url.as_str().to_owned())).map_err(|_| invalid())
 }
 
 /// The ComfyUI address the browser shows and saves: the default server's.
@@ -50,12 +36,17 @@ pub fn comfyui_url(settings: &ProviderSettings) -> Option<String> {
     settings.default_comfy().map(|server| server.url.clone())
 }
 
+/// Whether the browser's ComfyUI server gets its token over an unencrypted connection.
+fn comfyui_insecure(settings: &ProviderSettings) -> bool {
+    settings.default_comfy().is_some_and(|server| server.allow_insecure_token)
+}
+
 /// Makes `url` the only ComfyUI server and the default, or clears the servers for `None`.
-fn set_comfyui_url(settings: &mut ProviderSettings, url: Option<String>) {
+fn set_comfyui_url(settings: &mut ProviderSettings, url: Option<String>, allow_insecure_token: bool) {
     match url {
         Some(url) => {
             let name = server_name_for(&url);
-            settings.comfyui = vec![ComfyServer::new(&name, &url)];
+            settings.comfyui = vec![ComfyServer { allow_insecure_token, ..ComfyServer::new(&name, &url) }];
             settings.comfyui_default = Some(name);
         }
         None => {
@@ -86,7 +77,8 @@ impl OriginProviders {
                     serde_json::from_str(&bytes).map_err(|_| "Provider settings in this site's storage are damaged. Set the server addresses again.")?;
                 let comfyui = server_url(comfyui_url(&settings).as_deref())
                     .map_err(|_| "Provider settings in this site's storage contain an unusable address. Set the server addresses again.")?;
-                set_comfyui_url(&mut settings, comfyui);
+                let insecure = comfyui_insecure(&settings);
+                set_comfyui_url(&mut settings, comfyui, insecure);
                 settings.litellm_url = server_url(settings.litellm_url.as_deref())
                     .map_err(|_| "Provider settings in this site's storage contain an unusable address. Set the server addresses again.")?;
                 // Base URLs are kept as stored: an unusable one refuses its provider when the
@@ -126,7 +118,7 @@ impl OriginProviders {
         let base_urls = crate::custom_endpoints::check_all(&request.base_urls.unwrap_or_default())?;
         let mut current = self.settings.lock().map_err(|_| Error::new(ErrorKind::Internal, "provider settings are busy; reload this page"))?;
         let mut next = current.clone();
-        set_comfyui_url(&mut next, comfyui_url);
+        set_comfyui_url(&mut next, comfyui_url, request.comfyui_allow_insecure_token);
         next.litellm_url = litellm_url;
         next.base_urls = base_urls;
         next.ensure_install_salt()?;
@@ -147,9 +139,9 @@ impl OriginProviders {
             let request: Request = params(request)?;
             let settings = match request {
                 Request::Get => store.settings()?,
-                Request::Set { comfyui_url, litellm_url, base_urls } => store.save(Addresses { comfyui_url, litellm_url, base_urls })?,
+                Request::Set(addresses) => store.save(addresses)?,
             };
-            Ok(json!({"comfyui_url": comfyui_url(&settings), "litellm_url": settings.litellm_url, "base_urls": settings.base_urls}))
+            Ok(json!({"comfyui_url": comfyui_url(&settings), "comfyui_allow_insecure_token": comfyui_insecure(&settings), "litellm_url": settings.litellm_url, "base_urls": settings.base_urls}))
         })
     }
 }
@@ -158,26 +150,24 @@ impl OriginProviders {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Addresses {
     comfyui_url: Option<String>,
+    /// Send ComfyUI's token over plain HTTP to a server that isn't local.
+    #[serde(default)]
+    comfyui_allow_insecure_token: bool,
     litellm_url: Option<String>,
     /// Custom base URLs by provider (#960); omitted, none are kept.
     #[serde(default)]
     base_urls: Option<BTreeMap<String, Option<String>>>,
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Request {
     Get,
-    Set {
-        comfyui_url: Option<String>,
-        litellm_url: Option<String>,
-        #[serde(default)]
-        base_urls: Option<BTreeMap<String, Option<String>>>,
-    },
+    Set(Addresses),
 }
 
 fn enabled(c: &Context<'_>) -> Result<(), Error> {
@@ -194,7 +184,7 @@ fn enabled_get(c: &Context<'_>, value: &Value) -> Result<(), Error> {
 
 fn get(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     enabled_get(c, value)?;
-    Ok(Effect::Service { capability: SERVICE, request: json!({"op": "get"}) })
+    Ok(Effect::Service { capability: SERVICE, request: json!(Request::Get) })
 }
 
 fn enabled_set(c: &Context<'_>, value: &Value) -> Result<(), Error> {
@@ -208,10 +198,7 @@ fn enabled_set(c: &Context<'_>, value: &Value) -> Result<(), Error> {
 fn set(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     enabled_set(c, value)?;
     let addresses: Addresses = params(value)?;
-    Ok(Effect::Service {
-        capability: SERVICE,
-        request: json!({"op": "set", "comfyui_url": addresses.comfyui_url, "litellm_url": addresses.litellm_url, "base_urls": addresses.base_urls}),
-    })
+    Ok(Effect::Service { capability: SERVICE, request: json!(Request::Set(addresses)) })
 }
 
 fn get_schema() -> Value {
@@ -230,6 +217,7 @@ fn set_schema() -> Value {
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object", "additionalProperties": false, "required": [], "properties": {
         "comfyui_url": {"type": ["string", "null"], "maxLength": MAX_URL_BYTES},
+        "comfyui_allow_insecure_token": {"type": "boolean"},
         "litellm_url": {"type": ["string", "null"], "maxLength": MAX_URL_BYTES},
         "base_urls": {"type": ["object", "null"], "additionalProperties": false, "properties": base_urls}
     }})
@@ -243,7 +231,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: get_schema,
-            params_doc: "{} -> {comfyui_url, litellm_url, base_urls}; read the browser site's saved provider server addresses and custom base URLs by provider. No keys or installation salt are returned.",
+            params_doc: "{} -> {comfyui_url, comfyui_allow_insecure_token, litellm_url, base_urls}; read the browser site's saved provider server addresses and custom base URLs by provider. No keys or installation salt are returned.",
             enabled: enabled_get,
             run: get,
         },
@@ -253,7 +241,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: set_schema,
-            params_doc: "{comfyui_url?: string|null, litellm_url?: string|null, base_urls?: {openai?, anthropic?, openai-images?: string|null}} (the browser takes openai only) -> {comfyui_url, litellm_url, base_urls}; replace the server addresses and custom base URLs in this browser site's storage. Omitted, null or blank values clear an address; a provider without a base URL uses its own API. HTTP(S) only, and a base URL takes plain HTTP only for a local or private IP address or localhost; credentials, queries and fragments refuse. Keys belong in keys.set. Failed persistence preserves the prior settings.",
+            params_doc: "{comfyui_url?: string|null, comfyui_allow_insecure_token?: bool, litellm_url?: string|null, base_urls?: {openai?, anthropic?, openai-images?: string|null}} (the browser takes openai only) -> {comfyui_url, comfyui_allow_insecure_token, litellm_url, base_urls}; replace the server addresses and custom base URLs in this browser site's storage. Omitted, null or blank values clear an address; a provider without a base URL uses its own API. HTTP(S) only, and a base URL takes plain HTTP only for a local or private IP address or localhost; credentials, queries and fragments refuse. comfyui_allow_insecure_token (off when omitted) lets a stored ComfyUI token go over plain HTTP to a server that isn't local; without it such a server is refused while it has a token. Keys belong in keys.set. Failed persistence preserves the prior settings.",
             enabled: enabled_set,
             run: set,
         },
