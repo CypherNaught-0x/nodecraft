@@ -27,7 +27,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use line::{Heard, Line, Meter, Queue, Watched, cost};
 use nodecraft_sync::{Frame, MAX_FRAME_BYTES, Out, PROTOCOL, Peer, Role, Room};
 use nodecraft_types::{Error, ErrorKind};
-use store::{RoomKey, Snapshot, Store};
+use store::{Document, RoomKey, Snapshot, Store};
 use tls::{Socket, Stream, Tls};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
@@ -75,10 +75,11 @@ const MAX_RELAY_BYTES: usize = 2 << 30;
 const ROOM_SHARE: usize = MAX_RELAY_BYTES / MAX_ROOMS;
 /// How often one peer may say where it is; the app says it at most every 50 ms.
 const PRESENCE_EVERY: Duration = Duration::from_millis(25);
-/// How often a room that changed is written to the store. A change to its links is written at
+/// How often what changed in a room is written to the store. A change to its links is written at
 /// once.
 const SAVE_EVERY: Duration = Duration::from_secs(5);
-/// How long after the store couldn't keep a room it is tried again, if nothing in it changes.
+/// How long after the store couldn't keep a room it is tried again, or once nobody is in it. That
+/// takes the whole document, written out while the others wait, so not at its every change.
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(60);
 /// How often the store forgets the rooms nobody used for its keep.
 const EXPIRE_STORED_EVERY: Duration = Duration::from_secs(3600);
@@ -189,6 +190,9 @@ struct Rooms {
     /// the store has. An empty room stays in memory until the store has all of it.
     changed: BTreeMap<RoomKey, u64>,
     saved: BTreeMap<RoomKey, u64>,
+    /// The rooms whose document the store doesn't have as it was when last taken, so what changed
+    /// since won't do: it is written whole.
+    rewrite: BTreeSet<RoomKey>,
     /// The assets of each room the store already has.
     stored_assets: BTreeMap<RoomKey, BTreeSet<[u8; 32]>>,
     /// The rooms the store keeps, and which of them holds each share link, as the saver last
@@ -849,10 +853,11 @@ fn serve(mut line: Line, peer: Peer, rooms: &Mutex<Rooms>) {
     }
 }
 
-/// Writes the rooms that changed to the store, every [`SAVE_EVERY`] or when woken, and lets an
+/// Writes what changed in each room to the store, every [`SAVE_EVERY`] or when woken, and lets an
 /// empty room go once the store has all of it. Only this thread writes the store, so what it
-/// writes is always the latest it took. Rooms are written one after another, each taken under
-/// the rooms' lock and written without it.
+/// writes is always the latest it took. Rooms are written one after another, each one's changes
+/// taken under the rooms' lock, which costs no more than there are of them, and written without
+/// it.
 fn saver(rooms: &Mutex<Rooms>, store: &Mutex<Store>, woken: &Receiver<()>) {
     let mut expired = Instant::now();
     // The rooms the store couldn't keep, and when it last tried.
@@ -887,6 +892,18 @@ fn saver(rooms: &Mutex<Rooms>, store: &Mutex<Store>, woken: &Receiver<()>) {
             held.unsaved()
         };
         for key in changed {
+            if failed.contains_key(&key) && lock(rooms).peopled(&key) {
+                let Some((at, links)) = lock(rooms).links_now(&key) else { continue };
+                let index = {
+                    let mut store = lock(store);
+                    store.keep_links(&key, &links, now());
+                    store.index()
+                };
+                let mut held = lock(rooms);
+                held.saved.insert(key, at);
+                held.stored(index);
+                continue;
+            }
             let Some((at, snapshot, busy)) = lock(rooms).snapshot(&key) else { continue };
             let hashes: BTreeSet<[u8; 32]> = snapshot.assets.iter().map(|(hash, _)| *hash).collect();
             let (links, used) = (snapshot.links.clone(), snapshot.used);
@@ -910,14 +927,19 @@ fn saver(rooms: &Mutex<Rooms>, store: &Mutex<Store>, woken: &Receiver<()>) {
                 }
             };
             let index = held_store.index();
+            let folding = held_store.to_fold(&key);
             drop(held_store);
             let mut held = lock(rooms);
             // The room counts as saved, so an empty one leaves memory; the next change tries again.
             held.saved.insert(key, at);
             match assets {
-                None => held.stored_assets.entry(key).or_default().extend(hashes),
+                None => {
+                    held.stored_assets.entry(key).or_default().extend(hashes);
+                    held.rewrite.remove(&key);
+                }
                 Some(assets) => {
                     held.stored_assets.insert(key, assets);
+                    held.rewrite.insert(key);
                 }
             }
             held.stored(index);
@@ -925,11 +947,30 @@ fn saver(rooms: &Mutex<Rooms>, store: &Mutex<Store>, woken: &Receiver<()>) {
             if unchanged && held.rooms.get(&key).is_some_and(Room::is_empty) {
                 held.forget(key);
             }
+            drop(held);
+            if let Some(folding) = folding {
+                // From the files alone: neither the rooms nor the store wait for it.
+                let folded = folding.run();
+                lock(store).folded(&key, folded);
+            }
         }
     }
 }
 
 impl Rooms {
+    fn peopled(&self, key: &RoomKey) -> bool {
+        self.rooms.get(key).is_some_and(|room| !room.is_empty())
+    }
+
+    /// The links of a room the store can't keep now, and which change they are as of. What it
+    /// took in meanwhile needn't be held for later: it is to be written whole.
+    fn links_now(&mut self, key: &RoomKey) -> Option<(u64, store::Links)> {
+        let at = self.changed.get(key).copied()?;
+        let room = self.rooms.get_mut(key)?;
+        let _ = room.take_log();
+        Some((at, room.links().map(|(hash, grant)| (*hash, grant.clone())).collect()))
+    }
+
     /// The rooms someone is in.
     fn busy(&self) -> BTreeSet<RoomKey> {
         self.peers.values().map(|inbox| inbox.room).collect()
@@ -941,6 +982,9 @@ impl Rooms {
         for key in self.kept.difference(&kept) {
             self.stored_assets.remove(key);
             self.saved.remove(key);
+            if self.rooms.contains_key(key) {
+                self.rewrite.insert(*key);
+            }
         }
         self.kept = kept;
         self.kept_links = links;
@@ -966,12 +1010,15 @@ impl Rooms {
         unsaved
     }
 
-    /// The room `key` as the store is to keep it, which change that is, and the rooms someone is
-    /// in. Its media is the room's own copy.
-    fn snapshot(&self, key: &RoomKey) -> Option<(u64, Snapshot, BTreeSet<RoomKey>)> {
-        let room = self.rooms.get(key)?;
+    /// What the store is to keep of the room `key`, which change that is, and the rooms someone
+    /// is in. Its updates and media are the room's own copies.
+    fn snapshot(&mut self, key: &RoomKey) -> Option<(u64, Snapshot, BTreeSet<RoomKey>)> {
+        let room = self.rooms.get_mut(key)?;
         let at = self.changed.get(key).copied()?;
-        let document = room.document()?;
+        let document = match room.take_log() {
+            Some(updates) if !self.rewrite.contains(key) => Document::More(updates),
+            _ => Document::Whole(room.document()?),
+        };
         let stored = self.stored_assets.get(key);
         let assets =
             room.assets().filter(|(hash, _)| stored.is_none_or(|stored| !stored.contains(*hash))).map(|(hash, asset)| (*hash, asset.clone())).collect();
@@ -1014,6 +1061,9 @@ impl Rooms {
     fn open(&mut self, key: RoomKey, mut room: Room, from: Option<IpAddr>) {
         if let Some(bytes) = self.limits.room_bytes {
             room.limit_to(bytes);
+        }
+        if self.wake.is_some() {
+            room.keep_log();
         }
         self.rooms.insert(key, room);
         self.opened.insert(key, Opened { from, at: Instant::now() });
@@ -1067,6 +1117,7 @@ impl Rooms {
         self.opened.remove(&key);
         self.changed.remove(&key);
         self.saved.remove(&key);
+        self.rewrite.remove(&key);
         self.stored_assets.remove(&key);
     }
 }

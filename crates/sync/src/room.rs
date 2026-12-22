@@ -101,8 +101,18 @@ impl Out {
 }
 
 /// `frame` for each of `peers`; nothing if there are none.
-fn share(peers: Vec<Peer>, frame: Frame) -> Vec<Out> {
-    if peers.is_empty() { Vec::new() } else { vec![Out::Share(peers, Arc::new(frame))] }
+fn share(peers: Vec<Peer>, frame: Arc<Frame>) -> Vec<Out> {
+    if peers.is_empty() { Vec::new() } else { vec![Out::Share(peers, frame)] }
+}
+
+/// The updates the document took in since they were last taken ([`Room::take_log`]), each the
+/// copy the peers were sent.
+#[derive(Default)]
+struct Log {
+    updates: Vec<Arc<Frame>>,
+    bytes: usize,
+    /// There were more than the room may hold: they are gone, and only the whole document will do.
+    gaps: bool,
 }
 
 /// An asset the room keeps: the frame that sends it, shared with whoever it is being sent to.
@@ -162,6 +172,8 @@ pub struct Room {
     /// so past [`MAX_SENT`] the oldest goes.
     sent: BTreeMap<([u8; 32], Peer), (u64, Peer)>,
     sent_seq: u64,
+    /// Kept only for a relay that asks for it ([`Room::keep_log`]).
+    log: Option<Log>,
     damaged: bool,
 }
 
@@ -186,6 +198,7 @@ impl Room {
             wanted: BTreeMap::new(),
             sent: BTreeMap::new(),
             sent_seq: 0,
+            log: None,
             damaged: false,
         }
     }
@@ -211,22 +224,44 @@ impl Room {
         self.damaged
     }
 
-    /// A room as a relay kept it across a restart (#1068), with no one in it: its document as
-    /// one update, its links and the assets it held. What was stored is read as hostile: an
-    /// update that doesn't merge refuses the room, and links that aren't valid, assets whose
+    /// From now on, notes each update the document takes in, for a relay that keeps the room on
+    /// disk and needn't write it whole each time (#1068).
+    pub fn keep_log(&mut self) {
+        self.log.get_or_insert_default();
+    }
+
+    /// The updates since the last call, or since [`Self::keep_log`]: with what the document was
+    /// then, all it is now. `None` if they weren't all kept; then only [`Self::document`] is.
+    pub fn take_log(&mut self) -> Option<Vec<Arc<Frame>>> {
+        let log = std::mem::take(self.log.as_mut()?);
+        (!log.gaps).then_some(log.updates)
+    }
+
+    fn note(&mut self, frame: &Arc<Frame>, bytes: usize) {
+        // Two zeros are an update with nothing in it, as someone who has it all sends on coming in.
+        let Some(log) = self.log.as_mut().filter(|log| !log.gaps && bytes > 2) else { return };
+        log.bytes = log.bytes.saturating_add(bytes);
+        if log.bytes > self.limit {
+            *log = Log { gaps: true, ..Log::default() };
+        } else {
+            log.updates.push(Arc::clone(frame));
+        }
+    }
+
+    /// A room as a relay kept it across a restart (#1068), with no one in it: its document as the
+    /// updates that make it up, its links and the assets it held. What was stored is read as
+    /// hostile: an update that doesn't merge refuses the room, and links that aren't valid, assets whose
     /// bytes don't match their hash and whatever is past the room's limits are left out.
     pub fn restore(
-        document: &[u8],
+        document: &[impl AsRef<[u8]>],
         links: impl IntoIterator<Item = ([u8; 32], Grant)>,
         assets: impl IntoIterator<Item = ([u8; 32], Vec<u8>)>,
     ) -> Result<Self, &'static str> {
         let mut room = Self::new();
-        if document.len() > room.limit {
+        if document.iter().any(|update| update.as_ref().len() > room.limit) {
             return Err("the stored room is larger than a room may hold");
         }
-        if !document.is_empty() {
-            room.merge(document)?;
-        }
+        room.merge(document.iter().map(AsRef::as_ref).filter(|update| !update.is_empty()))?;
         let size = room.size().ok_or(DAMAGED)?;
         if size > room.limit {
             return Err("the stored room is larger than a room may hold");
@@ -282,9 +317,10 @@ impl Room {
         self.assets.iter()
     }
 
-    /// The bytes the room has taken in: merged updates and kept assets.
+    /// The bytes the room has taken in: merged updates, those not yet taken from its log, and
+    /// kept assets.
     pub fn held(&self) -> usize {
-        self.merged.saturating_add(self.asset_bytes)
+        self.merged.saturating_add(self.asset_bytes).saturating_add(self.log.as_ref().map_or(0, |log| log.bytes))
     }
 
     /// The terms of the link with this hash, if the room has it.
@@ -435,11 +471,11 @@ impl Room {
                 if !self.fits(update.len()) {
                     return self.refuse(from, "the room has grown too large");
                 }
-                if let Err(message) = self.merge(&update) {
+                if let Err(message) = self.merge([update.as_slice()]) {
                     return self.refuse(from, message);
                 }
-                self.merged = self.merged.saturating_add(update.len());
-                share(self.others(from).collect(), Frame::Update(update))
+                let update = self.took_in(update);
+                share(self.others(from).collect(), update)
             }
             // A viewer's or commenter's media goes nowhere: it can't have added any.
             Frame::AssetPut { .. } if !member.role.edits() => Vec::new(),
@@ -578,7 +614,7 @@ impl Room {
                     self.sent_seq = self.sent_seq.saturating_add(1);
                     self.sent.insert((hash, asker), (self.sent_seq, from));
                 }
-                share(takers, Frame::AssetPart { hash, total, offset, bytes })
+                share(takers, Arc::new(Frame::AssetPart { hash, total, offset, bytes }))
             }
             Frame::LinkPut { .. } | Frame::LinkRevoke(_) if member.role != Role::Owner => self.refuse(from, "only the owner manages share links"),
             Frame::LinkPut { hash, grant } => {
@@ -603,7 +639,7 @@ impl Room {
                 let Some(name) = member.name else { return self.refuse(from, NO_LINK) };
                 match self.discuss(&name, canvas, id, base.as_deref(), comment.as_deref()) {
                     Ok(update) => {
-                        let mut out = update.map(|update| share(self.peers.keys().copied().collect(), Frame::Update(update))).unwrap_or_default();
+                        let mut out = update.map(|update| share(self.peers.keys().copied().collect(), self.took_in(update))).unwrap_or_default();
                         out.push(Out::Send(from, Frame::CommentDone { seq, refused: None }));
                         out
                     }
@@ -676,8 +712,16 @@ impl Room {
             self.damaged = true;
             Err(DAMAGED)
         })?;
-        self.merged = self.merged.saturating_add(update.len());
         Ok(Some(update))
+    }
+
+    /// Counts and notes an update the document took in; the one copy of it, to send on.
+    fn took_in(&mut self, update: Vec<u8>) -> Arc<Frame> {
+        let bytes = update.len();
+        self.merged = self.merged.saturating_add(bytes);
+        let frame = Arc::new(Frame::Update(update));
+        self.note(&frame, bytes);
+        frame
     }
 
     /// Whether `more` bytes fit in the document. What was merged counts in full until the room
@@ -751,15 +795,21 @@ impl Room {
         Some(self.doc.try_transact().ok()?.encode_diff_v1(&sv))
     }
 
-    fn merge(&mut self, update: &[u8]) -> Result<(), &'static str> {
+    /// Merges `updates` in one go; of several, those before one that can't be read stay merged.
+    fn merge<'a>(&mut self, updates: impl IntoIterator<Item = &'a [u8]>) -> Result<(), &'static str> {
         if self.damaged {
             return Err(DAMAGED);
         }
-        let update = Update::decode_v1(update).map_err(|_| "the update isn't readable")?;
         let doc = &self.doc;
         let merged = catch_unwind(AssertUnwindSafe(|| {
             let mut txn = doc.try_transact_mut().map_err(|_| "the room is busy")?;
-            txn.apply_update(update).map_err(|_| "the update doesn't fit the room")
+            for update in updates {
+                // One that can't even be read changes nothing, so it doesn't damage the room.
+                let read = catch_unwind(AssertUnwindSafe(|| Update::decode_v1(update).ok())).ok().flatten();
+                let update = read.ok_or("the update isn't readable")?;
+                txn.apply_update(update).map_err(|_| "the update doesn't fit the room")?;
+            }
+            Ok(())
         }));
         merged.unwrap_or_else(|_| {
             self.damaged = true;
