@@ -18,6 +18,8 @@ description = "Create video with sound from text, frames or references with Seed
 latency_s = 180
 quality = 5
 pricing = { type = "per_unit_by_choice", unit = "second", count = "duration_seconds", param = "resolution", prices = { "480p" = "0.107471 USD", "720p" = "0.232577 USD", "1080p" = "0.572261 USD" } }
+price_source = "https://ai.byteplus.com/ark/region:ap-southeast-1/docs/model-pricing"
+price_checked = "2026-10-23"
 [[model.modes]]
 id = "text-to-video"
 output = "video"
@@ -64,6 +66,8 @@ description = "Create video with sound from text, frames or references with Seed
 latency_s = 150
 quality = 5
 pricing = { type = "per_unit_by_choice", unit = "second", count = "duration_seconds", param = "resolution", prices = { "480p" = "0.070308 USD", "720p" = "0.152153 USD", "1080p" = "0.376616 USD", "4k" = "0.777661 USD" } }
+price_source = "https://ai.byteplus.com/ark/region:ap-southeast-1/docs/model-pricing"
+price_checked = "2026-10-23"
 [[model.modes]]
 id = "text-to-video"
 output = "video"
@@ -110,6 +114,8 @@ description = "Faster Seedance 2.0 video generation with sound. Estimated pricin
 latency_s = 90
 quality = 4
 pricing = { type = "per_unit_by_choice", unit = "second", count = "duration_seconds", param = "resolution", prices = { "480p" = "0.056247 USD", "720p" = "0.121723 USD" } }
+price_source = "https://ai.byteplus.com/ark/region:ap-southeast-1/docs/model-pricing"
+price_checked = "2026-10-23"
 [[model.modes]]
 id = "text-to-video"
 output = "video"
@@ -156,6 +162,8 @@ description = "Lower-priced Seedance 2.0 video generation with sound. Estimated 
 latency_s = 60
 quality = 3
 pricing = { type = "per_unit_by_choice", unit = "second", count = "duration_seconds", param = "resolution", prices = { "480p" = "0.035154 USD", "720p" = "0.076077 USD" } }
+price_source = "https://ai.byteplus.com/ark/region:ap-southeast-1/docs/model-pricing"
+price_checked = "2026-10-23"
 [[model.modes]]
 id = "text-to-video"
 output = "video"

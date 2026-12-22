@@ -429,3 +429,40 @@ fn a_choice_error_is_inline_with_the_error_icon() {
     let icon = h.get_by_role_and_label(egui::accesskit::Role::Image, "Error").rect();
     assert!(icon.right() <= text.left() && icon.top() < text.bottom() && icon.bottom() > text.top(), "the icon leads the message");
 }
+
+#[test]
+fn a_models_details_say_when_its_price_was_checked() {
+    let state = openai_audio39_view(false, true);
+    let mut h = Harness::builder().with_size(egui::vec2(1100., 750.)).build_ui_state(
+        |ui, view: &mut View| {
+            if view.outcome == Outcome::Open {
+                view.outcome = view.picker.show(ui.ctx(), &view.catalog, &crate::theme::DARK);
+            }
+        },
+        state,
+    );
+    h.run();
+    assert!(h.query_by_label("Price checked on 22 December 2026").is_none(), "only in the details");
+    let row = h.get_by_label("OpenAI Realtime speech").rect().center();
+    h.hover_at(row);
+    h.run_steps(30);
+    assert!(h.query_by_label("Price checked on 22 December 2026").is_some());
+    assert_eq!(price_label(h.state().catalog.get("openai-audio.realtime-mini").unwrap()), "Up to 0.094 USD for a short text, 0.67 USD for a long one");
+}
+
+#[test]
+fn a_price_that_is_a_bound_says_up_to() {
+    let catalog = Catalog::builtin().unwrap();
+    for (id, label) in [
+        ("fal.flux-schnell", "Up to 0.003 USD / megapixel"),
+        ("fal.wan22", "Up to 0.04 USD / second"),
+        ("fal.wan22-i2v", "Up to 0.08 USD / second"),
+        ("fal.kokoro", "Up to 0.02 USD / 1,000 characters"),
+        ("kling.v2_5_turbo", "Up to 0.07 USD / second"),
+        ("kling.image_v2_1", "Up to 0.014 USD / call"),
+        ("fal.esrgan", "Usage based (USD)"),
+        ("google-veo.veo-3.1", "From 0.4 USD / second"),
+    ] {
+        assert_eq!(price_label(catalog.get(id).unwrap()), label, "{id}");
+    }
+}

@@ -142,8 +142,11 @@ default = { type = "unsigned", value = "1" }
 - **Unknown prices.** `by_usage` describes composite measured usage without a reliable pre-submit amount. It always
   returns an unknown quote, never zero: finite caps refuse it; an uncapped authorized host must
   make the incomplete price explicit. Token counters are not an exact monetary invoice.
-  Check prices against the provider's pricing page when adding or updating a model, and say in
-  the PR where they came from.
+- **Where a price came from.** Every model with a price or token rates names the page it was read
+  on and the day: `price_source = "https://…"` and `price_checked = "2026-12-22"`. Set the day only
+  after comparing the price with the page. The model's details show "Price checked on …", and
+  `cargo xtask catalog-check` warns (and never fails) once a price hasn't been checked for more
+  than 90 days.
 - **Token rates** (`usage`, optional) charge a finished job what it measured: `usage = { input =
   "0.002 USD", output = "0.01 USD" }` per 1000 input and output tokens, with an optional
   `long = { above = 200000, input = "…", output = "…" }` used for the whole request when its

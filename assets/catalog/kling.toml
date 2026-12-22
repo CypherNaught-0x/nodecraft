@@ -14,6 +14,8 @@ description = "Generate video from text or a first frame with Kling 2.5 Turbo. P
 latency_s = 120
 quality = 4
 pricing = { type = "per_unit_by_choice", unit = "second", count = "duration", param = "mode", prices = { std = "0.042 USD", pro = "0.07 USD" } }
+price_source = "https://kling.ai/document-api/pricing/base/video"
+price_checked = "2026-12-22"
 up_to = true
 [[model.modes]]
 id = "text-to-video"
@@ -122,6 +124,8 @@ description = "Generate one image from a prompt with Kling Image 2.1. Priced per
 latency_s = 30
 quality = 3
 pricing = { type = "per_call", price = "0.014 USD" }
+price_source = "https://kling.ai/document-api/pricing/base/image"
+price_checked = "2026-12-22"
 up_to = true
 [[model.modes]]
 id = "text-to-image"

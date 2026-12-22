@@ -30,7 +30,8 @@ commands:
   wasm            cargo check --target wasm32-unknown-unknown for the wasm-safe crates
   browser         run the browser tests compiled to wasm32 in a headless browser (needs
                   wasm-bindgen-test-runner at Cargo.lock's wasm-bindgen version, and chromedriver)
-  catalog-check   validate assets/catalog/*.toml and that each file is built in (docs/catalog.md)
+  catalog-check   validate assets/catalog/*.toml and that each file is built in (docs/catalog.md),
+                  and warn about prices last checked more than 90 days ago
   decisions       check docs/decisions/: one dated file per decision, none in decisions.md
   ci [--quick [--base REF]]
                   fmt --check, clippy -D warnings, test, layers, wasm (stops at first failure;

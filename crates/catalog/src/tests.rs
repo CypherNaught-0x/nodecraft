@@ -1560,3 +1560,34 @@ fn openai_speech_is_offered_until_its_day_and_then_left_out() {
         "OpenAI speech was switched off by its provider on 6 January 2027. Switch to OpenAI Realtime speech."
     );
 }
+
+#[test]
+fn every_shipped_price_says_where_and_when_it_was_read() {
+    let c = Catalog::builtin().unwrap();
+    for model in c.models() {
+        assert_eq!(model.price_source.is_some(), model.priced(), "{}: a price names its source, and nothing else does", model.id);
+        assert_eq!(model.price_checked.is_some(), model.priced(), "{}", model.id);
+    }
+    // The oldest check is from 2026-10-18.
+    assert!(c.unchecked_prices(day("2027-01-16")).is_empty(), "90 days later it still counts");
+    let old = c.unchecked_prices(day("2027-01-17"));
+    assert!(old.iter().any(|(model, days)| model.id == "seedream.4_5" && *days == 91));
+    assert!(old.windows(2).all(|pair| pair[0].1 >= pair[1].1), "the longest unchecked first");
+    assert!(!old.iter().any(|(model, _)| model.id == "fal.flux-schnell"), "checked on 2026-12-22");
+}
+
+#[test]
+fn a_price_source_is_a_page_with_a_date_for_a_real_price() {
+    let pricing = r#"pricing = { type = "per_unit", unit = "second", price = "0.05 USD", count = "duration", default_count = 5 }"#;
+    let with = |line: &str| Catalog::from_toml(&PRICED.replace(pricing, line)).is_ok();
+    let sourced = |source: &str| format!("price_source = \"{source}\"\nprice_checked = \"2026-12-22\"");
+    assert!(with(&format!("{pricing}\n{}", sourced("https://example.com/pricing"))));
+    assert!(with(pricing), "a catalog from elsewhere may leave both out");
+    for bad in ["http://example.com", "example.com/pricing", "https://example.com/a b", ""] {
+        assert!(!with(&format!("{pricing}\n{}", sourced(bad))), "{bad}");
+    }
+    assert!(!with(&format!("{pricing}\nprice_checked = \"2026-12-22\"")), "no source");
+    assert!(!with(&format!("{pricing}\nprice_source = \"https://example.com\"")), "no date");
+    assert!(!with(&format!("{pricing}\nprice_source = \"https://example.com\"\nprice_checked = \"2026-02-30\"")), "no such day");
+    assert!(!with(&format!("pricing = {{ type = \"free\" }}\n{}", sourced("https://example.com"))), "nothing to check");
+}

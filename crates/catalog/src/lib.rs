@@ -81,6 +81,9 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("kling.toml", include_str!("../../../assets/catalog/kling.toml")),
 ];
 
+/// Days after which a price should be compared with its source again.
+pub const PRICE_CHECK_DAYS: u64 = 90;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -169,6 +172,16 @@ impl Catalog {
             (false, Some(instead)) => format!("{label} stops working on {on}. Switch to {instead} before then."),
             (false, None) => format!("{label} stops working on {on}. Choose another model before then."),
         })
+    }
+
+    /// Priced models whose price nobody has compared with its source for more than
+    /// [`PRICE_CHECK_DAYS`] days, with the days since: the longest unchecked first. A price
+    /// without a date is left out; the shipped catalog has none (its tests say so).
+    pub fn unchecked_prices(&self, today: Date) -> Vec<(&ModelDescriptor, u64)> {
+        let age = |model: &ModelDescriptor| model.price_checked.map(|checked| today.days_after(checked));
+        let mut old: Vec<_> = self.models().filter_map(|model| age(model).filter(|days| *days > PRICE_CHECK_DAYS).map(|days| (model, days))).collect();
+        old.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
+        old
     }
 
     pub fn len(&self) -> usize {

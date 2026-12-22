@@ -13,6 +13,8 @@ description = "Create one image with optional MagicPrompt. Fixed Balanced render
 latency_s=45
 quality=3
 pricing={type="per_call",price="0.06 USD"}
+price_source="https://fal.ai/models/fal-ai/ideogram/v3"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="text-to-image"
@@ -55,6 +57,8 @@ description = "Quick image drafts from text in one to four steps. Priced per sta
 latency_s=30
 quality=3
 pricing={type="per_output_megapixel",width="width",height="height",images="num_images",decimal=true,first="0.003 USD",additional="0.003 USD"}
+price_source="https://fal.ai/models/fal-ai/flux/schnell"
+price_checked="2026-12-22"
 up_to=true
 
 [[model.modes]]
@@ -100,6 +104,8 @@ description = "Create video from a text prompt with Wan 2.2. Priced per second o
 latency_s=30
 quality=3
 pricing={type="per_unit",unit="second_of_16_frames",price="0.04 USD",count="num_frames"}
+price_source="https://fal.ai/models/fal-ai/wan/v2.2-a14b/text-to-video"
+price_checked="2026-12-22"
 up_to=true
 
 [[model.modes]]
@@ -133,6 +139,8 @@ description = "Animate a first frame toward an optional last frame with Wan 2.2.
 latency_s=45
 quality=3
 pricing={type="per_unit_by_choice",unit="second_of_16_frames",count="num_frames",param="resolution",prices={"480p"="0.04 USD","580p"="0.06 USD","720p"="0.08 USD"}}
+price_source="https://fal.ai/models/fal-ai/wan/v2.2-a14b/image-to-video"
+price_checked="2026-12-22"
 up_to=true
 
 [[model.modes]]
@@ -172,6 +180,8 @@ description = "Animate a portrait to a speech recording with Wan 2.2. Priced per
 latency_s=60
 quality=3
 pricing={type="per_unit_by_choice",unit="second_of_16_frames",count="num_frames",param="resolution",prices={"480p"="0.10 USD","580p"="0.15 USD","720p"="0.20 USD"}}
+price_source="https://fal.ai/models/fal-ai/wan/v2.2-14b/speech-to-video"
+price_checked="2026-12-22"
 up_to=true
 
 [[model.modes]]
@@ -206,6 +216,8 @@ description = "Lightweight American English speech generation with voice and spe
 latency_s=30
 quality=3
 pricing={type="per_unit",unit="thousand_characters",price="0.02 USD"}
+price_source="https://fal.ai/models/fal-ai/kokoro/american-english"
+price_checked="2026-12-22"
 up_to=true
 
 [[model.modes]]
@@ -234,6 +246,8 @@ description = "Turn one image into a 3D model at the supported 512 resolution. P
 latency_s=30
 quality=3
 pricing={type="per_call",price="0.25 USD"}
+price_source="https://fal.ai/models/fal-ai/trellis-2"
+price_checked="2026-10-18"
 
 [[model.modes]]
 id="image-to-mesh"
@@ -274,6 +288,8 @@ description = "Remove an image background without a prompt. Per-call estimate fo
 latency_s=30
 quality=3
 pricing={type="per_call",price="0.018 USD"}
+price_source="https://fal.ai/models/fal-ai/bria/background/remove"
+price_checked="2026-10-22"
 
 [[model.modes]]
 id="remove-background"
@@ -292,6 +308,8 @@ latency_s=600
 quality=3
 style_family="flux-1"
 pricing={type="per_unit",unit="thousand_steps",price="2 USD",count="steps"}
+price_source="https://fal.ai/models/fal-ai/flux-lora-fast-training"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="images-to-style"
@@ -320,6 +338,8 @@ latency_s=30
 quality=4
 style_family="flux-1"
 pricing={type="per_output_megapixel",width="width",height="height",images="num_images",decimal=true,first="0.035 USD",additional="0.035 USD"}
+price_source="https://fal.ai/models/fal-ai/flux-lora"
+price_checked="2026-12-22"
 up_to=true
 
 [[model.modes]]

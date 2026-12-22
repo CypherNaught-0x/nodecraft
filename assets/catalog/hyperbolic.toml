@@ -18,6 +18,8 @@ description = "Z.AI's GLM-5.3 for text, served by Hyperbolic. Text only. Token p
 latency_s = 15
 quality = 4
 pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.0044 USD", count = "max_tokens" }
+price_source = "https://hyperbolic.ai/docs/inference/overview.md"
+price_checked = "2026-12-18"
 # Charged at these per-1000-token rates once the reply reports its usage.
 usage = { input = "0.0014 USD", output = "0.0044 USD" }
 
@@ -62,6 +64,8 @@ description = "Fast text reasoning with DeepSeek V4.1 Flash, served by Hyperboli
 latency_s = 8
 quality = 3
 pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.0012 USD", count = "max_tokens" }
+price_source = "https://hyperbolic.ai/docs/inference/overview.md"
+price_checked = "2026-12-18"
 # Charged at these per-1000-token rates once the reply reports its usage.
 usage = { input = "0.0003 USD", output = "0.0012 USD" }
 

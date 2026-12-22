@@ -11,6 +11,8 @@ description = "Animate one first frame with a prompt at 720p for 5 or 10 seconds
 latency_s = 120
 quality = 4
 pricing = { type = "per_unit", unit = "second", price = "0.05 USD", count = "duration_seconds", default_count = 5 }
+price_source = "https://fal.ai/models/fal-ai/pika/v2.5/image-to-video"
+price_checked = "2026-10-28"
 
 [[model.modes]]
 id = "image-to-video"
@@ -39,6 +41,8 @@ description = "Move through 2 to 5 keyframes in order with a prompt at 720p, 5 t
 latency_s = 180
 quality = 4
 pricing = { type = "per_unit", unit = "second", price = "0.05 USD", count = "duration_seconds", default_count = 5 }
+price_source = "https://fal.ai/models/fal-ai/pika/v2.5/pikaframes"
+price_checked = "2026-11-06"
 
 [[model.modes]]
 id = "keyframes"

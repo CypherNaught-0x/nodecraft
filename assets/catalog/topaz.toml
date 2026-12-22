@@ -11,6 +11,8 @@ description = "Upscale one image with Standard V2. Desktop project required to s
 latency_s = 60
 quality = 4
 pricing = { type = "per_call", price = "0.08 USD" }
+price_source = "https://fal.ai/models/topaz/upscale/image/precision"
+price_checked = "2026-10-27"
 
 [[model.modes]]
 id = "upscale"

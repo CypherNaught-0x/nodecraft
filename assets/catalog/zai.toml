@@ -19,6 +19,8 @@ description = "Z.AI's GLM-5.3 for text reasoning and tool use. Usage pricing: no
 latency_s = 15
 quality = 4
 pricing = { type = "by_usage", currency = "USD" }
+price_source = "https://docs.z.ai/guides/overview/pricing"
+price_checked = "2026-12-18"
 # Charged at these per-1000-token rates once the reply reports its usage.
 usage = { input = "0.0014 USD", output = "0.0044 USD" }
 
@@ -65,6 +67,8 @@ description = "Z.AI's fast GLM-5.3 Flash for text reasoning and tool use. Usage 
 latency_s = 8
 quality = 3
 pricing = { type = "by_usage", currency = "USD" }
+price_source = "https://docs.z.ai/guides/overview/pricing"
+price_checked = "2026-12-18"
 # Charged at these per-1000-token rates once the reply reports its usage.
 usage = { input = "0.00015 USD", output = "0.0005 USD" }
 

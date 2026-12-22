@@ -30,6 +30,8 @@ description = "Text reasoning for complex coding and professional work. Token pr
 latency_s = 20
 quality = 4
 pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.015 USD", count = "max_tokens" }
+price_source = "https://developers.openai.com/api/docs/pricing"
+price_checked = "2026-10-21"
 # Charged at these per-1000-token rates once the reply reports its usage.
 usage = { input = "0.002 USD", output = "0.01 USD", long = { above = 272000, input = "0.003 USD", output = "0.015 USD" } }
 
@@ -97,6 +99,8 @@ description = "Efficient text reasoning for focused, high-volume tasks. Token pr
 latency_s = 8
 quality = 3
 pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.00075 USD", count = "max_tokens" }
+price_source = "https://developers.openai.com/api/docs/pricing"
+price_checked = "2026-10-21"
 # Charged at these per-1000-token rates once the reply reports its usage.
 usage = { input = "0.0001 USD", output = "0.0005 USD", long = { above = 272000, input = "0.00015 USD", output = "0.00075 USD" } }
 
@@ -167,6 +171,8 @@ retires = { on = "2027-01-14", replacement = "openai.gpt-6-luna" }
 latency_s = 5
 quality = 2
 pricing = { type = "per_unit", unit = "thousand_tokens", price = "0.0016 USD", count = "max_tokens" }
+price_source = "https://developers.openai.com/api/docs/pricing"
+price_checked = "2026-10-21"
 # Charged at these per-1000-token rates once the reply reports its usage.
 usage = { input = "0.0004 USD", output = "0.0016 USD" }
 

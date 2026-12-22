@@ -23,6 +23,8 @@ description = "Read text aloud with controllable delivery, on the desktop and th
 latency_s = 10
 quality = 3
 pricing = { type = "by_text_length", short_bytes = 1000, short = "0.094 USD", long = "0.67 USD" }
+price_source = "https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini"
+price_checked = "2026-12-22"
 up_to = true
 [[model.modes]]
 id = "text-to-speech"

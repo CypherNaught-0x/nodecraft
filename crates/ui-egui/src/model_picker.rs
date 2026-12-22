@@ -653,6 +653,9 @@ fn modality(modality: Modality) -> &'static str {
 }
 fn model_details(ui: &mut egui::Ui, model: &ModelDescriptor) {
     ui.label(&model.description);
+    if let Some(checked) = model.price_checked {
+        ui.label(format!("Price checked on {checked}"));
+    }
     for mode in &model.modes {
         ui.label(format!("{} to {}", mode.id, modality(mode.output)));
         for role in &mode.inputs {

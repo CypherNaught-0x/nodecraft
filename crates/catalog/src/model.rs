@@ -96,6 +96,12 @@ pub struct ModelDescriptor {
     /// for less in some plans.
     #[serde(default)]
     pub up_to: bool,
+    /// The page the price (or the token rates) was read on.
+    #[serde(default)]
+    pub price_source: Option<String>,
+    /// The day somebody last compared the price with that page.
+    #[serde(default)]
+    pub price_checked: Option<Date>,
     /// What a run is charged once its reply reports the tokens it used (chat models); without
     /// it a run is charged its quote, or what the provider says it cost.
     #[serde(default)]
@@ -138,6 +144,11 @@ fn offered() -> bool {
 }
 
 impl ModelDescriptor {
+    /// Whether it carries an amount of money that can go out of date: a price or token rates.
+    pub fn priced(&self) -> bool {
+        self.usage.is_some() || !matches!(self.pricing, Pricing::Free | Pricing::ByUsage { .. })
+    }
+
     /// Whether its provider has switched it off by `today`.
     pub fn retired(&self, today: Date) -> bool {
         self.retires.as_ref().is_some_and(|retires| retires.on <= today)
@@ -292,6 +303,18 @@ impl ModelDescriptor {
                 return Err(invalid(id, "pricing per source second needs every mode to edit the same source"));
             }
             self.validate_choice_prices(param, prices)?;
+        }
+        match (&self.price_source, self.price_checked) {
+            (None, None) => {}
+            (Some(source), Some(_)) => {
+                if source.len() > MAX_TEXT || !source.starts_with("https://") || source.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    return Err(invalid(id, "`price_source` is the https address of the page the price was read on"));
+                }
+                if !self.priced() {
+                    return Err(invalid(id, "`price_source` and `price_checked` belong to a price, and this model has none"));
+                }
+            }
+            _ => return Err(invalid(id, "`price_source` and `price_checked` go together")),
         }
         if self.up_to && matches!(self.pricing, Pricing::Free | Pricing::ByUsage { .. }) {
             return Err(invalid(id, "`up_to` marks a price as the most a run can cost, so it needs one"));
