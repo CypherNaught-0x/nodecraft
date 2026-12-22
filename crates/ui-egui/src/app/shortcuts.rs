@@ -90,7 +90,7 @@ impl NodeCraftApp {
             .default_width(t.dialog_width)
             .show(ctx, |ui| {
                 for section in &sections {
-                    ui.label(egui::RichText::new(section.title).color(t.text).strong());
+                    ui.label(crate::type_roles::Role::Name.text(section.title, t.text));
                     egui::Grid::new(section.title).num_columns(2).striped(true).spacing([t.card_padding * 2.0, t.control_gap]).show(ui, |ui| {
                         for (what, keys) in &section.rows {
                             let mut shown: Vec<String> = keys.iter().map(|key| crate::shortcut::format_shortcut(ctx, key)).collect();

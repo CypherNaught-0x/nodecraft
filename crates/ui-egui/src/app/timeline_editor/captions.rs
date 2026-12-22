@@ -98,7 +98,7 @@ pub(super) fn properties(
         }
         return false;
     };
-    ui.label(egui::RichText::new(format!("Caption · {}", title(c))).strong());
+    ui.label(crate::type_roles::Role::Name.text(format!("Caption · {}", title(c)), t.text));
     if let Some(text) = text_field(ui, &mut editor.draft, &key(id, "text"), "Text", &c.text, true)
         && !text.trim().is_empty()
     {

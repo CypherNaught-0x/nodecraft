@@ -97,7 +97,7 @@ impl NodeCraftApp {
                     let is_default = default.as_deref() == Some(row.name.as_str());
                     ui.separator();
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(&row.name).strong());
+                        ui.label(crate::type_roles::Role::Name.text(&row.name, t.text));
                         if is_default {
                             ui.label(egui::RichText::new("default").color(t.text_muted));
                         } else if ui.small_button("Make default").clicked() {

@@ -72,13 +72,14 @@ fn picked_files_are_imported_with_a_line_each_and_only_the_failed_ones_are_retri
     // Fix two of the failed files, then retry only those that failed.
     std::fs::write(dir.path().join("broken.png"), png(30)).unwrap();
     std::fs::write(dir.path().join("gone.png"), png(50)).unwrap();
-    h.get_by_label("Retry failed (3)").click();
-    h.run();
+    crate::app::tests::click_shown(&mut h, egui::accesskit::Role::Button, "Retry failed (3)");
     settle(&mut h);
     assert_eq!(sources(&h), ["beach.png", "broken.png", "gone.png"], "{:?}", h.state().notice);
     assert!(h.query_by_label("Retry failed (1)").is_some(), "the text file still fails");
-    h.get_by_label("Dismiss").click();
+    // The two new cards are selected, and their Shared parameters lie over the library's right half.
+    h.state_mut().selection.clear();
     h.run();
+    crate::app::tests::click_shown(&mut h, egui::accesskit::Role::Button, "Dismiss");
     assert!(h.query_by_label("Retry failed (1)").is_none());
     // Each import is one undo step.
     h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();

@@ -710,7 +710,7 @@ impl NodeCraftApp {
                         .frame(crate::theme::panel_frame(self.theme.tokens()))
                         .backdrop_color(self.theme.tokens().scrim)
                         .show(ctx, |ui| {
-                            ui.heading("Save changes before opening?");
+                            ui.title("Save changes before opening?");
                             ui.label("Save keeps the current project. Discard opens the selected file without saving these changes.");
                             ui.horizontal(|ui| {
                                 if ui.button("Save").clicked() {
@@ -752,7 +752,7 @@ impl NodeCraftApp {
         let mut answer = keys.enter.then_some(ChangedAnswer::SaveCopy).or(keys.escape.then_some(ChangedAnswer::Cancel));
         crate::floating::question(ctx, id, &title, &t).show(ctx, |ui| {
             ui.set_max_width(crate::floating::question_width(ctx, &t));
-            ui.heading(&title);
+            ui.title(&title);
             let when = super::when::written(&changed.file).and_then(super::when::date).map(|date| format!(" It was last written on {date}.")).unwrap_or_default();
             ui.label(
                 egui::RichText::new(format!(

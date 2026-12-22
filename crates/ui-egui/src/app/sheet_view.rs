@@ -553,7 +553,7 @@ impl NodeCraftApp {
                             }
                         }
                         None => {
-                            ui.heading(egui::RichText::new(&title).color(t.text));
+                            ui.title(&title);
                             if ui.small_button("Rename").on_hover_text("Name this batch; the Sheets panel lists it by name").clicked() {
                                 self.sheet.renaming = Some(title.clone());
                             }

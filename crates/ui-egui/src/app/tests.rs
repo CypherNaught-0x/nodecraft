@@ -13,14 +13,14 @@ pub(super) fn harness() -> Harness<'static, NodeCraftApp> {
 /// Scrolls the `nth` control named `label` into view, as a person would, and clicks it.
 pub(super) fn click_nth_shown(h: &mut Harness<'static, NodeCraftApp>, label: &str, nth: usize) {
     h.query_all_by_label(label).nth(nth).unwrap().scroll_to_me();
-    h.run_steps(12);
+    h.run_steps(24);
     h.query_all_by_label(label).nth(nth).unwrap().click();
     h.run();
 }
 /// Scrolls the control into view, as a person would, and clicks it.
 pub(super) fn click_shown(h: &mut Harness<'static, NodeCraftApp>, role: Role, label: &str) {
     h.get_by_role_and_label(role, label).scroll_to_me();
-    h.run_steps(12);
+    h.run_steps(24);
     h.get_by_role_and_label(role, label).click();
     h.run();
 }
@@ -3135,7 +3135,7 @@ pub(super) fn bulk71_app() -> NodeCraftApp {
     app
 }
 fn bulk71_harness() -> Harness<'static, NodeCraftApp> {
-    Harness::builder().with_step_dt(1.0 / 60.0).with_size(Vec2::new(1200.0, 800.0)).build_ui_state(
+    Harness::builder().with_step_dt(1.0 / 60.0).with_max_steps(12).with_size(Vec2::new(1200.0, 800.0)).build_ui_state(
         |ui, app: &mut NodeCraftApp| {
             ui.heading("NodeCraft — shared parameters");
             app.show(ui);

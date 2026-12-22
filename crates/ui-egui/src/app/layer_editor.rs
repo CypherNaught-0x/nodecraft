@@ -671,7 +671,7 @@ impl NodeCraftApp {
             ui.set_min_size(size);
             ui.set_max_size(size);
             ui.horizontal(|ui| {
-                ui.heading("Layers");
+                ui.title("Layers");
                 ui.label(egui::RichText::new(&node.title).color(t.text_muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close |= ui.button("Done").clicked();

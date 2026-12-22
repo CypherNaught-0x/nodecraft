@@ -15,6 +15,7 @@
 use egui::{Align2, Context, Id, Pos2, Rect, Vec2};
 
 use crate::theme::Tokens;
+use crate::type_roles::Role;
 
 /// The layer every floating panel draws in. Menus, popups, dialogs and notices use
 /// `Order::Foreground` (or above), so they always sit over panels; the canvas is below.
@@ -192,7 +193,7 @@ impl<'open> Panel<'open> {
     }
 }
 
-/// Every panel's header (#1123): the title on the left in the body size and the theme's text
+/// Every panel's header (#1123): the title on the left in its type role and the theme's text
 /// colour, the close button (AccessKit "Close window") on the right, and a divider below. The
 /// title is painted, not a label: the window's own AccessKit node already carries it. Returns
 /// whether the close button was pressed.
@@ -200,12 +201,8 @@ fn panel_header(ui: &mut egui::Ui, id: Id, title: &str, closable: bool, t: &Toke
     let button = t.icon_size;
     let width = ui.available_width().max(button);
     let room = if closable { width - button - t.control_gap } else { width };
-    let galley = egui::WidgetText::from(egui::RichText::new(title).size(t.body_size).color(t.text)).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        room.max(0.0),
-        egui::TextStyle::Body,
-    );
+    let galley =
+        egui::WidgetText::from(Role::Title.text(title, t.text)).into_galley(ui, Some(egui::TextWrapMode::Truncate), room.max(0.0), egui::TextStyle::Body);
     let height = galley.size().y.max(button);
     let (_, row) = ui.allocate_space(Vec2::new(width, height));
     ui.painter().galley(Pos2::new(row.left(), row.center().y - galley.size().y / 2.0), galley, t.text);
@@ -310,7 +307,7 @@ pub fn question(ctx: &Context, id: Id, title: &str, t: &Tokens) -> egui::Modal {
 
 /// A [`question`]'s primary answer, the one Enter takes.
 pub fn primary_button<'a>(label: &'a str, t: &Tokens) -> egui::Button<'a> {
-    egui::Button::new(egui::RichText::new(label).color(t.accent_ink)).fill(t.accent)
+    egui::Button::new(Role::Name.text(label, t.accent_ink)).fill(t.accent)
 }
 
 /// The widest a [`question`]'s content may be: `dialog_width`, or less in a narrow window.

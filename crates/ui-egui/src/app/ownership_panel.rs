@@ -432,7 +432,7 @@ fn unsettled(ui: &mut egui::Ui, listing: &Value, t: &Tokens, action: &mut Option
         return;
     }
     ui.add_space(t.control_gap * 2.0);
-    ui.heading("Reconciled charges still open");
+    ui.title("Reconciled charges still open");
     ui.label(
         "No run is left to settle these. Check each one against your provider's billing records, then record the \
          amount it billed, or that it never billed it.",
@@ -476,7 +476,7 @@ fn unresolved(ui: &mut egui::Ui, listing: &Value, t: &Tokens, action: &mut Optio
         return;
     }
     ui.add_space(t.control_gap * 2.0);
-    ui.heading("Charges that may have been billed");
+    ui.title("Charges that may have been billed");
     ui.label(
         "These jobs ended without NodeCraft learning whether your provider billed them (a lost reply, an error after \
          the request was sent), so their estimate still counts toward your budgets. Check each one against your \
@@ -511,7 +511,7 @@ fn resolve_view(ui: &mut egui::Ui, resolving: &Resolving, t: &Tokens, action: &m
     if ui.button("All charges").clicked() {
         *action = Some(Action::Back);
     }
-    ui.heading(format!("{} · {}", provider_name(text(c, "/provider")), text(c, "/model")));
+    ui.title(format!("{} · {}", provider_name(text(c, "/provider")), text(c, "/model")));
     egui::Grid::new("resolve_charge").num_columns(2).spacing([t.control_gap * 2.0, t.control_gap]).show(ui, |ui| {
         for (label, value) in [
             ("Idempotency key", text(c, "/key").to_owned()),
@@ -584,7 +584,7 @@ fn group_view(ui: &mut egui::Ui, group: &Group, t: &Tokens, action: &mut Option<
     if ui.button("All groups").clicked() {
         *action = Some(Action::Back);
     }
-    ui.heading(format!("Session {} · {}", short(&group.session), group.currency));
+    ui.title(format!("Session {} · {}", short(&group.session), group.currency));
     ui.label(egui::RichText::new("When these charges were imported").color(t.text_muted));
     egui::Grid::new("ownership_evidence").num_columns(2).spacing([t.control_gap * 2.0, t.control_gap]).show(ui, |ui| {
         for (label, pointer) in [

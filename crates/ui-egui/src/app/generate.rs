@@ -494,7 +494,7 @@ impl NodeCraftApp {
         let (mut open_keys, mut open_comfy) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("run_confirm")).frame(crate::theme::panel_frame(&t)).backdrop_color(t.scrim).show(ui.ctx(), |ui| {
             ui.set_width(t.dialog_width);
-            ui.heading(confirm.kind.title());
+            ui.title(confirm.kind.title());
             // Nothing can generate until a provider is set up (#1119): say so, with the way there.
             if !providers_ready {
                 ui.label(egui::RichText::new(super::empty_canvas::NO_PROVIDER).color(t.stale));
@@ -520,7 +520,7 @@ impl NodeCraftApp {
                     ui.label(note);
                 }
             } else {
-                ui.label(egui::RichText::new(quote.price()).color(t.text).strong());
+                ui.label(crate::type_roles::Role::Name.text(quote.price(), t.text));
                 if let Some(runs) = &runs {
                     ui.label(runs);
                 }

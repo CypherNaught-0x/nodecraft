@@ -12,6 +12,7 @@
 //! origin's key storage.
 use super::NodeCraftApp;
 use super::web_files::{PickFuture, poll};
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use nodecraft_engine::session::DocumentLineage;
 use nodecraft_format::Snapshot;
@@ -588,7 +589,7 @@ impl NodeCraftApp {
         const TITLE: &str = "Recover unsaved work?";
         crate::floating::question(ctx, id, TITLE, t).show(ctx, |ui| {
             ui.set_max_width(crate::floating::question_width(ctx, t));
-            ui.heading(TITLE);
+            ui.title(TITLE);
             let since = opened(&offer.slot).map_or_else(|| "An earlier tab".to_owned(), |at| format!("The tab opened {at}"));
             match &offer.found {
                 Ok(found) => {

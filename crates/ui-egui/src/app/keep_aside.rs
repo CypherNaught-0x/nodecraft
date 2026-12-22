@@ -21,6 +21,7 @@ use super::{
     recovery::{RecoveryOffer, origin},
     storage,
 };
+use crate::stock::StockUi as _;
 use nodecraft_format::{
     NativeStorage, ProjectStorage,
     asset_source::{StreamMetrics, TransferCancel},
@@ -413,7 +414,7 @@ impl NodeCraftApp {
         };
         egui::Modal::new(egui::Id::new("keep_aside1053")).frame(crate::theme::panel_frame(&t)).backdrop_color(t.scrim).show(ctx, |ui| {
             ui.set_max_width(t.dialog_width);
-            ui.heading(heading);
+            ui.title(heading);
             ui.label(why);
             ui.horizontal(|ui| {
                 ui.spinner();

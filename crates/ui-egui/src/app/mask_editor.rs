@@ -216,7 +216,7 @@ impl NodeCraftApp {
         let id = editor.mask;
         let modal = egui::Modal::new(egui::Id::new("mask_editor")).frame(crate::theme::panel_frame(&t)).backdrop_color(t.scrim).show(&ctx, |ui| {
             ui.set_width(t.viewer_width);
-            ui.heading("Mask");
+            ui.title("Mask");
             drift_banner(ui, &target, canvas, id, &t, &mut commands);
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut editor.erase, false, "Brush");

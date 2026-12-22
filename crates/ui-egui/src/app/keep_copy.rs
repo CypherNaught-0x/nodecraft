@@ -127,7 +127,7 @@ impl NodeCraftApp {
         let lacks = self.copy_lacks();
         crate::floating::question(ctx, id, TITLE, &t).show(ctx, |ui| {
             ui.set_max_width(crate::floating::question_width(ctx, &t));
-            ui.heading(TITLE);
+            ui.title(TITLE);
             ui.label(match ask {
                 Ask::Ended => "The project isn't shared here any more. It is in this window only, and goes when you close it.",
                 Ask::Closing => "This project is in this window only, and goes when you close it. Others who have it keep theirs.",

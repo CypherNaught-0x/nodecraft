@@ -357,7 +357,7 @@ impl AgentPanel {
         egui::Panel::right("nodecraft-agent").frame(frame).resizable(true).default_size(default).size_range(range).show(ui, |ui| {
             let status = self.agent.status();
             ui.horizontal(|ui| {
-                ui.heading("Agent");
+                ui.title("Agent");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add_enabled(status == Status::Idle, egui::Button::new("Clear")).on_hover_text("Start a new conversation").clicked() {
                         intents.push(Intent::Clear);
@@ -515,7 +515,7 @@ fn step_row(ui: &mut egui::Ui, step: &Step, t: &nodecraft_ui_egui::theme::Tokens
     match &step.kind {
         StepKind::Asked(text) => {
             ui.add_space(t.control_gap);
-            ui.label(egui::RichText::new("You").strong().color(t.text));
+            ui.label(nodecraft_ui_egui::type_roles::Role::Name.text("You", t.text));
             ui.label(egui::RichText::new(text).color(t.text));
         }
         StepKind::Said(text) => {
@@ -533,7 +533,7 @@ fn step_row(ui: &mut egui::Ui, step: &Step, t: &nodecraft_ui_egui::theme::Tokens
             };
             let what = tool.impact.as_ref().map(impact_text).unwrap_or_default();
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new(format!("▸ {}", tool.label)).strong().color(t.text));
+                ui.label(nodecraft_ui_egui::type_roles::Role::Name.text(format!("→ {}", tool.label), t.text));
                 if !what.is_empty() {
                     ui.label(egui::RichText::new(what).color(t.text_muted).size(t.label_size));
                 }

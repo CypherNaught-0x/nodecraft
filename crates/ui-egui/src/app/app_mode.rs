@@ -5,6 +5,7 @@
 //! each is one undo step and the canvas shows the same graph.
 use super::NodeCraftApp;
 use crate::card::{EditTarget, EditorState};
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use egui::{Rect, Sense, Vec2};
 use nodecraft_graph::Generation;
@@ -187,7 +188,7 @@ impl NodeCraftApp {
             ui.set_min_size(size);
             ui.set_max_size(size);
             ui.horizontal(|ui| {
-                ui.heading(&form.name);
+                ui.title(&form.name);
                 ui.label(egui::RichText::new(format!("v{} · {}", form.version, node.title)).color(t.text_muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close |= ui.button("Done").on_hover_text("Back to the canvas").clicked();
@@ -429,14 +430,14 @@ impl View<'_> {
             ui.add_space(t.control_gap);
         }
         if !self.form.inputs.is_empty() {
-            ui.heading("Inputs");
+            ui.title("Inputs");
             for input in &self.form.inputs {
                 ui.push_id(("input", &input.port), |ui| self.input(ui, input, asks));
                 ui.add_space(t.control_gap);
             }
         }
         if !self.form.params.is_empty() {
-            ui.heading("Settings");
+            ui.title("Settings");
             for param in &self.form.params {
                 ui.push_id(("param", &param.spec.name), |ui| {
                     let mut label = ui.label(&param.spec.label);
@@ -489,7 +490,7 @@ impl View<'_> {
             ui.colored_label(t.danger, error);
         }
         ui.add_space(t.control_gap);
-        ui.heading(format!("Results ({})", history.len()));
+        ui.title(format!("Results ({})", history.len()));
         if history.is_empty() {
             ui.label(egui::RichText::new("Run it to see results here.").color(t.text_muted));
         }
@@ -525,7 +526,7 @@ impl View<'_> {
 
     fn input(&mut self, ui: &mut egui::Ui, input: &Input, asks: &mut Vec<Ask>) {
         let t = self.t;
-        let label = ui.label(egui::RichText::new(&input.name).strong());
+        let label = ui.label(crate::type_roles::Role::Name.text(&input.name, t.text));
         if input.feed == "wired" {
             label.on_hover_text("Remove its wires on the canvas to fill it here");
             ui.label(egui::RichText::new("Wired on the canvas").color(t.text_muted));

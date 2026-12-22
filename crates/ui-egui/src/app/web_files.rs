@@ -10,6 +10,7 @@
 use super::NodeCraftApp;
 use super::web_journal::{Journal, WebRecovery};
 use crate::card::EditorState;
+use crate::stock::StockUi as _;
 use nodecraft_format::{AssetStore, MAX_ARCHIVE_BYTES, ProjectStorage, Snapshot, StorageLocation};
 use nodecraft_types::{Error, ErrorKind};
 use serde_json::json;
@@ -446,7 +447,7 @@ impl NodeCraftApp {
         let mut choice = keys.escape.then_some(false);
         let modal = crate::floating::question(ctx, egui::Id::new("nodecraft.web_files.confirm"), "Unsaved changes", &t).show(ctx, |ui| {
             ui.set_max_width(crate::floating::question_width(ctx, &t));
-            ui.heading("Unsaved changes");
+            ui.title("Unsaved changes");
             ui.label(egui::RichText::new(format!("Open {name}? This project's unsaved changes will be lost.")).color(t.text));
             ui.add_space(t.control_gap);
             ui.horizontal(|ui| {

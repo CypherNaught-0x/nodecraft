@@ -17,6 +17,7 @@ pub mod comments;
 pub mod feedback;
 pub mod floating;
 pub mod focus;
+pub mod fonts;
 pub mod history;
 pub mod icons;
 pub mod ids;
@@ -39,10 +40,9 @@ pub mod tags;
 pub(crate) mod text_preview;
 pub mod theme;
 pub mod turn_into;
+pub mod type_roles;
 pub mod ui_ext;
 pub mod video;
-#[cfg(any(test, target_arch = "wasm32"))]
-mod web_fonts;
 #[cfg(target_arch = "wasm32")]
 mod web_storage;
 

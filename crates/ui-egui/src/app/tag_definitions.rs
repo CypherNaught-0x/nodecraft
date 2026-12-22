@@ -80,7 +80,7 @@ impl NodeCraftApp {
         let mut cancel = false;
         let modal = egui::Modal::new(egui::Id::new("tag_definition")).frame(crate::theme::panel_frame(t)).backdrop_color(t.scrim).show(ui.ctx(), |ui| {
             ui.set_max_width(t.viewer_width);
-            ui.heading(if editor.deleting { "Delete tag?" } else { "Rename tag" });
+            ui.title(if editor.deleting { "Delete tag?" } else { "Rename tag" });
             ui.label(crate::tags::label(&editor.original.title));
             ui.label(egui::RichText::new(editor.original.id.to_string()).small().color(t.text_muted));
             if editor.deleting {

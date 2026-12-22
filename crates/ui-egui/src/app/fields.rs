@@ -449,7 +449,7 @@ impl NodeCraftApp {
         let mut save = keys.enter;
         let modal = crate::floating::question(ctx, egui::Id::new("nodecraft.rename_field"), "Rename field", &t).show(ctx, |ui| {
             ui.set_max_width(crate::floating::question_width(ctx, &t));
-            ui.heading("Rename field");
+            ui.title("Rename field");
             let label = ui.label("Field name");
             let edit = ui.add_field(egui::TextEdit::singleline(&mut title).id(field).char_limit(4096)).labelled_by(label.id);
             if !edit.has_focus() && !edit.lost_focus() && ctx.memory(|m| m.focused().is_none()) {

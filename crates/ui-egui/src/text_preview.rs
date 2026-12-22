@@ -1,4 +1,5 @@
 //! Bounded view-only inspection of local text actions. Values are read, never recomputed.
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use egui::{Rect, RichText};
 use nodecraft_engine::Session;
@@ -439,7 +440,7 @@ impl Cache {
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::new("local_text_preview_full")).frame(crate::theme::panel_frame(t)).backdrop_color(t.scrim).show(ctx, |ui| {
             ui.set_width(t.viewer_width.min(ctx.content_rect().width() - t.card_padding * 2.0).max(t.card_width));
-            ui.heading(&full.title);
+            ui.title(&full.title);
             if full.display_end < full.text.len() {
                 ui.label(
                     RichText::new(format!("Showing the first {} of {} bytes. Copy full text to access the rest.", full.display_end, full.text.len()))

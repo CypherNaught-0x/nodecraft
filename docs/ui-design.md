@@ -66,6 +66,26 @@ thumbnail and its outline, `dim` (0.6) draws a shape behind what is being edited
 (1.2) sizes the number in an input-order badge. A `theme.rs` test fails on any literal
 `Stroke::new(<number>, …)` outside the theme and tests.
 
+**Type.** Geist, with Geist Mono for section heads and code and Inter for the letters and key signs
+Geist lacks. Every size and weight comes from one of six roles in
+[`crates/ui-egui/src/type_roles.rs`](../crates/ui-egui/src/type_roles.rs), as in
+`Role::Name.text("Clear finished", t.text)`:
+
+| Role | Size / line | Weight | Use |
+|---|---|---|---|
+| `Title` | 15 / 20 | 600 | titles of panels, dialogs and their parts (`ui.title`) |
+| `Name` | 13 / 18 | 500 | buttons, names in lists, values |
+| `Body` | 13 / 18 | 400 | prompts, sentences |
+| `Label` | 12 / 16 | 500 | field labels, port names, words for a state: muted, `text` when active |
+| `Hint` | 12 / 16 | 400 | second lines, units, times: always muted |
+| `Caps` | mono 10.5 / 14, spaced 0.6 | 500 | heads of sections in a list, sample numbers; never a button or a card's title |
+
+A weight is a variation of the font (`Role::Name.weight(600.0)` for the few names that stand out),
+never a font family of its own: egui panics on a family nobody bound, and a test refuses one. Digits
+are equally wide, so a price or a time doesn't jump as it counts. Text a stock egui widget lays out
+itself (`ui.button("…")`) has the size and the plain weight. The fonts and why:
+[decision](decisions/2026-12-22-geist-for-the-interface.md).
+
 **Motion.** `motion_press` (90 ms) for hover and press colours, `motion_open` (160 ms) for menus and
 panels, `motion_settle` (260 ms) for a new result, `current_speed` (160 points a second) for the light
 along a wire. Nothing moves in a window at rest: `an_idle_window_asks_for_no_repaint` proves that a
@@ -211,7 +231,7 @@ Quiet buttons (the top bar, menus, selectable rows) stay frameless at rest by as
 Shortcuts are spelled one way everywhere a person reads them (the palette, the Turn into menu,
 tooltips, menus, notices and accessible names): `shortcut::format_shortcut` turns the engine's
 `Command+Shift+Z` into `Shift+⌘Z` on macOS (Ctrl, Option, Shift, then ⌘; only ⌘ is a symbol,
-since egui's default fonts have no ⇧, ⌥ or ⌃) and `Ctrl+Shift+Z` on Windows, Linux and other
+the others are easier to read as words) and `Ctrl+Shift+Z` on Windows, Linux and other
 browsers, in that fixed order. This page writes `⌘/Ctrl` for short; the UI never
 shows that spelling (#1117).
 
@@ -857,9 +877,8 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 **Floating panels** are built by `floating::panel` and behave the same everywhere:
 
 - **Header** (#1123): one style for every panel, drawn by `floating::panel` rather than egui's
-  title bar (which centres the title): the title on the left at `body_size` in the `text` colour,
-  the close button on the right, a `panel_stroke` divider below. egui's default fonts have no
-  semibold face, so size, colour and the divider set the title apart.
+  title bar (which centres the title): the title on the left as a `Title` (see Type), the close
+  button on the right, a `hairline` divider below.
 - **Move** by dragging the header (title bar). Dragging inside the body never moves a panel.
 - **Resize** from the right or bottom edge or the bottom-right corner, never larger than the
   panel area. Every panel is pivoted at its top-left corner, so the header and the top-left stay

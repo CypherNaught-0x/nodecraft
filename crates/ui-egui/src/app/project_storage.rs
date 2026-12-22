@@ -49,7 +49,7 @@ fn meter(ui: &mut egui::Ui, text: String, meter: Meter, t: &Tokens) {
 }
 
 fn heading(ui: &mut egui::Ui, text: &str, t: &Tokens) {
-    ui.label(egui::RichText::new(text).color(t.text).strong());
+    ui.label(crate::type_roles::Role::Name.text(text, t.text));
 }
 
 impl NodeCraftApp {

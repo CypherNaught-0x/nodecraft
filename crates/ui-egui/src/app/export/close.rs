@@ -1,5 +1,6 @@
 //! Hold a native close request until the user chooses and the export releases its files.
 use super::NodeCraftApp;
+use crate::stock::StockUi as _;
 use nodecraft_engine::export_job::{ExportPhase, ExportWatch};
 use std::time::Duration;
 
@@ -100,7 +101,7 @@ impl NodeCraftApp {
             .frame(egui::Frame::NONE.fill(tokens.panel_fill).inner_margin(tokens.card_padding))
             .backdrop_color(tokens.canvas_bg)
             .show(ctx, |ui| {
-                ui.heading(if asking {
+                ui.title(if asking {
                     "An export is still running."
                 } else if finishing {
                     "Finishing export before quitting…"

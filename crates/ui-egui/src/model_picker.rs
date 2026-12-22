@@ -563,7 +563,12 @@ impl ModelPicker {
             // The rest of the window scrolls: the notes with the list, so that a small window still
             // has room for it below the search. Rows are as tall as their content.
             let list = egui::ScrollArea::vertical().id_salt("models").auto_shrink([false, false]);
+            // In a very low window a row's name has to fit in what is left below the search.
+            let tight = ui.available_height() < t.control_height * 2.0;
             list.max_height(ui.available_height()).min_scrolled_height(0.0).show(ui, |ui| {
+                if tight {
+                    crate::stock::compact(ui, t);
+                }
                 if !ui.clip_rect().is_positive() {
                     // No room for any row: asking to scroll to one would never end.
                     self.reveal = None;
@@ -598,7 +603,7 @@ impl ModelPicker {
                                             return;
                                         };
                                         if matches!(row, Row::Provider(_)) {
-                                            ui.heading(&model.provider);
+                                            ui.title(&model.provider);
                                         } else if model_row(ui, model, choice.unavailable.as_deref(), self.highlighted == Some(index), t) {
                                             chosen = Some(index);
                                         }
@@ -706,7 +711,7 @@ fn server_row(ui: &mut egui::Ui, server: &ServerSection, row: Row, highlighted: 
     let muted = |text: &str| egui::Label::new(egui::RichText::new(text).color(t.text_muted)).truncate();
     match row {
         Row::Server => {
-            ui.heading(server.heading());
+            ui.title(server.heading());
             if let Some(error) = &server.error {
                 // One line, so truncated; the icon keeps colour from being the only cue.
                 ui.horizontal(|ui| {
@@ -758,7 +763,7 @@ fn server_row(ui: &mut egui::Ui, server: &ServerSection, row: Row, highlighted: 
             }
         }
         Row::Workflows => {
-            ui.heading("Imported ComfyUI workflows");
+            ui.title("Imported ComfyUI workflows");
             ui.add(muted("Choosing one places a copy of that workflow card, with its saved fields, beside this card."));
         }
         Row::Workflow(index) => {

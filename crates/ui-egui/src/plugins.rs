@@ -480,9 +480,8 @@ impl PluginsPanel {
                 );
                 if self.session_only || self.picked_files.is_some() {
                     ui.label(
-                        egui::RichText::new("Packages last only for this session: closing or reloading the page removes them, and plugins can't run here yet.")
-                            .color(t.text)
-                            .strong(),
+                        crate::type_roles::Role::Name
+                            .text("Packages last only for this session: closing or reloading the page removes them, and plugins can't run here yet.", t.text),
                     );
                 }
                 ui.add_space(t.control_gap);
@@ -724,7 +723,7 @@ impl PluginsPanel {
 /// A dry run's report: who made the package and what it will do.
 fn preview_body(ui: &mut egui::Ui, report: &Value, t: &Tokens) {
     let text = |key: &str| report.get(key).and_then(Value::as_str).unwrap_or_default();
-    ui.label(egui::RichText::new(format!("{} {}", text("package_id"), text("version"))).color(t.text).strong());
+    ui.label(crate::type_roles::Role::Name.text(format!("{} {}", text("package_id"), text("version")), t.text));
     let key = text("key_id");
     let (who, color) = match text("provenance") {
         "verified" => (format!("Signed by {} with a key you trust ({key}).", report.get("signed_by").and_then(Value::as_str).unwrap_or(key)), t.text),

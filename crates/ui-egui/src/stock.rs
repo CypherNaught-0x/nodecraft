@@ -8,6 +8,7 @@ use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu, 
 use egui::{InnerResponse, Popup, PopupCloseBehavior, Response, RichText, Stroke, Ui, UiKind, UiStackInfo, Widget};
 
 use crate::theme::{ThemeKind, Tokens};
+use crate::type_roles::Role;
 
 /// The shell's variants of `egui::Ui`'s own calls.
 pub trait StockUi {
@@ -25,6 +26,8 @@ pub trait StockUi {
     fn menu<'a, R>(&mut self, name: impl egui::IntoAtoms<'a>, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>>;
     /// A line of text in a menu, in line with the words of its rows.
     fn menu_note(&mut self, text: impl Into<RichText>);
+    /// `ui.heading`: the title of a panel, a dialog or a part of one.
+    fn title(&mut self, text: impl Into<String>) -> Response;
     /// A link: underlined at rest, since its colour is the text's.
     fn text_link(&mut self, text: impl Into<String>) -> Response;
 }
@@ -67,7 +70,14 @@ impl StockUi for Ui {
         let (response, shown) = if is_in_menu(self) {
             // It closes the way its parent does.
             let config = MenuConfig::find(self).style(menu_rows);
-            SubMenuButton::new(name).config(config).ui(self, contents)
+            let (button, shown) = SubMenuButton::new(name).config(config).ui(self, contents);
+            // In a small window it opens over its parent, which egui may draw on top of it.
+            if let Some(shown) = &shown
+                && shown.response.layer_id.order == self.layer_id().order
+            {
+                self.ctx().set_sublayer(self.layer_id(), shown.response.layer_id);
+            }
+            (button, shown)
         } else {
             MenuButton::new(name).config(menu_config()).ui(self, contents)
         };
@@ -82,6 +92,11 @@ impl StockUi for Ui {
             ui.set_max_width(t.file_menu_width.min(ui.available_width()));
             egui::Frame::NONE.inner_margin(margin).show(ui, |ui| ui.add(egui::Label::new(text.into().size(t.label_size)).wrap()));
         });
+    }
+
+    fn title(&mut self, text: impl Into<String>) -> Response {
+        let color = tokens(self).text;
+        self.label(Role::Title.text(text, color))
     }
 
     fn text_link(&mut self, text: impl Into<String>) -> Response {
@@ -208,7 +223,9 @@ mod tests {
     /// A bare call would draw a field like a button, or a menu with a panel's spacing.
     #[test]
     fn the_shell_uses_its_own_variants() {
-        const BARE: [&str; 10] = [
+        const BARE: [&str; 12] = [
+            "ui.heading(",
+            ".strong()",
             ".menu_button(",
             ".context_menu(",
             ".show_ui(",

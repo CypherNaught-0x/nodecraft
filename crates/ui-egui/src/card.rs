@@ -393,7 +393,9 @@ pub fn show(
     ui.style_mut().spacing.item_spacing = Vec2::splat(t.control_gap);
     // Match the pure row metrics rather than inheriting host-dependent widget heights.
     ui.style_mut().spacing.interact_size.y = t.body_size + t.control_gap;
-    ui.style_mut().spacing.button_padding = Vec2::new(t.space_xs, t.control_vertical_padding);
+    // A row is exactly that tall whatever the font's own line is: the card's height counts on it.
+    let around = ((ui.spacing().interact_size.y - ui.text_style_height(&egui::TextStyle::Button)) / 2.0).clamp(0.0, t.control_vertical_padding);
+    ui.style_mut().spacing.button_padding = Vec2::new(t.space_xs, around);
     ui.style_mut().spacing.icon_width = t.icon_size;
     ui.style_mut().spacing.icon_spacing = t.space_xs;
     let response = ui.interact(rect, ui.id().with("card"), Sense::click_and_drag());

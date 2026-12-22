@@ -477,7 +477,7 @@ impl NodeCraftApp {
             ui.set_min_size(size);
             ui.set_max_size(size);
             ui.horizontal(|ui| {
-                ui.heading("Timeline");
+                ui.title("Timeline");
                 ui.label(egui::RichText::new(&node.title).color(t.text_muted));
                 let unknown = placed.iter().any(|p| !p.known);
                 ui.label(egui::RichText::new(format!("{}{}", if unknown { "at least " } else { "" }, duration(total))).color(t.text_muted));
@@ -778,7 +778,7 @@ fn properties(
     };
     let clip = &s.clip;
     let key = |field: &str| format!("{}.{field}", clip.id);
-    ui.label(egui::RichText::new(name(titles, shown, s)).strong());
+    ui.label(crate::type_roles::Role::Name.text(name(titles, shown, s), t.text));
     if let Some(warning) = s.trim_warning() {
         ui.label(egui::RichText::new(warning).color(t.danger));
     }

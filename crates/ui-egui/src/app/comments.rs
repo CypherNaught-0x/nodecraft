@@ -727,7 +727,7 @@ impl NodeCraftApp {
                         ui.set_width((width - 2.0 * t.card_padding).max(1.0));
                         ui.set_max_height(height);
                         egui::ScrollArea::vertical().max_height((height - 2.0 * t.card_padding).max(1.0)).show(ui, |ui| {
-                            ui.heading("Comments · Local");
+                            ui.title("Comments · Local");
                             if ui.button("Close comments").clicked() {
                                 action = Some(Action::Close);
                             }

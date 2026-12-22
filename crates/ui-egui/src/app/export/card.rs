@@ -7,6 +7,7 @@
 //! the shared background export worker; the progress window's Cancel calls `export.cancel`.
 use super::{NodeCraftApp, Target};
 use crate::app::notices::NoticeKind;
+use crate::stock::StockUi as _;
 use nodecraft_engine::{
     export_job::ExportResult,
     local_export::{ExportHost, dispatch_with_host},
@@ -163,7 +164,7 @@ impl NodeCraftApp {
             ctx,
             |ui| {
                 ui.set_max_width(t.card_width * 2.0);
-                ui.heading(format!("Exporting to {folder}…"));
+                ui.title(format!("Exporting to {folder}…"));
                 match status.progress {
                     Some(progress) => {
                         ui.label(format!("{} of {} files • {} written • {} failed", progress.completed, progress.total, progress.written, progress.failed));
@@ -203,7 +204,7 @@ impl NodeCraftApp {
             .backdrop_color(t.canvas_bg)
             .show(ctx, |ui| {
                 ui.set_max_width(t.card_width * 2.0);
-                ui.heading("Replace existing files?");
+                ui.title("Replace existing files?");
                 let files = if count == 1 { "1 file".to_owned() } else { format!("{count} files") };
                 ui.label(format!("{files} in {} will be replaced by this export.", folder.as_deref().unwrap_or("the chosen folder")));
                 ui.label(

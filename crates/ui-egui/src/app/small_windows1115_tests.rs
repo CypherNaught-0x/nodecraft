@@ -362,7 +362,7 @@ fn file1123_a_full_recent_list_scrolls_in_a_short_window() {
         h.run_steps(4);
         let screen = h.ctx.content_rect();
         h.get_by_label("Clear recent projects").scroll_to_me();
-        h.run_steps(4);
+        h.run_steps(12);
         let clear = h.get_by_label("Clear recent projects").rect();
         assert!(screen.expand(1.0).contains_rect(clear), "{what}: Clear recent projects {clear:?} leaves {screen:?}");
         h.get_by_label("Clear recent projects").click();

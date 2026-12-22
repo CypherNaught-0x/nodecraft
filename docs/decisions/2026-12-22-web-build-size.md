@@ -19,7 +19,8 @@ only leaving something out does.
 - **egui's fonts and Lato are packed by a build script** (`crates/ui-egui/build.rs`,
   `crates/actions/build.rs`) for wasm only and unpacked at startup or on first use. Hosts cap the
   file as stored, not as transferred, so compressing 2 MB inside it counts. Native builds embed them
-  as before. A test compares the browser's font list with egui's own.
+  as before. The interface has its own text fonts since
+  [Geist for the interface](2026-12-22-geist-for-the-interface.md), which take less room than egui's.
 - **`skrifa` follows the version the PDF renderer uses**, and `harfrust` reads the font with its own
   copy of the parser.
 - **The model catalog and the templates are packed the same way** (`crates/catalog/build.rs`,

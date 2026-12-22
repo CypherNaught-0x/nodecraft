@@ -9,6 +9,10 @@ impl NodeCraftApp {
         if theme::applied(&ctx) == Some(self.theme) {
             return;
         }
+        if crate::fonts::install(&ctx) {
+            // They are in use from the next pass: draw this one again rather than show it in egui's own.
+            ctx.request_discard("the interface's fonts");
+        }
         theme::apply(&ctx, self.theme);
         // This frame's `Ui` was made with the style from before.
         ui.set_style(ctx.global_style());

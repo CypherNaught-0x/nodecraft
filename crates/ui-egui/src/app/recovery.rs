@@ -17,6 +17,7 @@
 //!
 //! [`Session::hold_for_recovery`]: nodecraft_engine::Session::hold_for_recovery
 use super::{NodeCraftApp, NoticeKind, storage};
+use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use nodecraft_format::{FileBaseline, FileChange, Snapshot, StorageLocation, asset_source::TransferCancel};
 use nodecraft_types::ErrorKind;
@@ -482,7 +483,7 @@ impl NodeCraftApp {
         const TITLE: &str = "Recover unsaved work?";
         crate::floating::question(ctx, id, TITLE, t).show(ctx, |ui| {
             ui.set_max_width(crate::floating::question_width(ctx, t));
-            ui.heading(TITLE);
+            ui.title(TITLE);
             match &offer.found {
                 Ok(found) => {
                     choice = offer_found(ui, offer, found, t).or(choice.take());

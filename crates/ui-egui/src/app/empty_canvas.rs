@@ -132,7 +132,7 @@ impl NodeCraftApp {
                 crate::theme::panel_frame(t).show(ui, |ui| {
                     ui.set_max_width(t.dialog_width.min(viewport.width() - t.card_padding * 4.0).max(t.field_min_width));
                     ui.vertical_centered(|ui| {
-                        ui.label(egui::RichText::new("This canvas is empty").color(t.text).strong());
+                        ui.label(crate::type_roles::Role::Name.text("This canvas is empty", t.text));
                         ui.label(egui::RichText::new("Double-click anywhere to add a node").color(t.text_muted));
                         add = ui.button("Add a node").on_hover_text("Open the quick-add palette in the middle of the canvas").clicked();
                         ui.label(egui::RichText::new("Drop images, video or a folder here").color(t.text_muted));

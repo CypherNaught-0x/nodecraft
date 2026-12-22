@@ -40,7 +40,7 @@ nodecraft-exec = { workspace = true }
 nodecraft-providers = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# The browser unpacks these fonts from compressed copies instead (src/web_fonts.rs).
+# The emoji fonts come from here; the browser unpacks compressed copies instead (src/fonts.rs).
 egui = { workspace = true, features = ["default_fonts"] }
 # Native async sheets/portals stay at the UI layer and on its main thread (#407).
 rfd = "=0.17.2"
@@ -84,7 +84,7 @@ rustls-platform-verifier = "0.7.1"
 # Live sharing (#699): the page's `WebSocket` to the relay, and `web-time`'s clock (egui's own),
 # since `std`'s isn't there. Video cards (#1069): a `<video>` element decodes and plays them, and
 # a canvas takes its frames into the card.
-flate2 = { workspace = true } # src/web_fonts.rs
+flate2 = { workspace = true } # src/fonts.rs
 wasm-bindgen-futures = "0.4.79"
 web-time = "1.1.0"
 js-sys = "0.3.106"

@@ -249,7 +249,7 @@ impl NodeCraftApp {
             close |= keys.escape;
             let modal = crate::floating::question(ui.ctx(), egui::Id::new("nodecraft.model_stale"), "Model preview changed", &t).show(ui.ctx(), |ui| {
                 ui.set_max_width(crate::floating::question_width(ui.ctx(), &t));
-                ui.heading("Model preview changed");
+                ui.title("Model preview changed");
                 ui.label("The document, selection or model catalog changed. Nothing was applied. Refresh and review the new proposal.");
                 if let Some(error) = &choice.error {
                     crate::feedback::inline_error(ui, &t, error);
@@ -314,7 +314,7 @@ impl NodeCraftApp {
                     let modal = crate::floating::question(ui.ctx(), egui::Id::new("nodecraft.model_review"), "Review model change", &t).show(ui.ctx(), |ui| {
                         ui.set_max_width(width);
                         ui.set_max_height(height);
-                        ui.heading("Review model change");
+                        ui.title("Review model change");
                         ui.label(format!("Change {} node(s) to {}", preview.targets.len(), preview.model));
                         if let Some((_, name)) = &choice.server_model {
                             ui.label(format!("Checkpoint from the ComfyUI server: {name}"));

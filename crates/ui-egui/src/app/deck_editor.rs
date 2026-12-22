@@ -337,7 +337,7 @@ impl NodeCraftApp {
             ui.set_min_size(size);
             ui.set_max_size(size);
             ui.horizontal(|ui| {
-                ui.heading("Slides");
+                ui.title("Slides");
                 ui.label(egui::RichText::new(&node.title).color(t.text_muted));
                 if let Some(entry) = current.filter(|e| e.unsupported > 0) {
                     let what = if entry.unsupported == 1 {

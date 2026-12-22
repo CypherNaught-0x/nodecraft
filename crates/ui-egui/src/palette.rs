@@ -596,7 +596,7 @@ impl Palette {
 fn header(ui: &mut egui::Ui, rect: Rect, title: &'static str, t: &Tokens) {
     let response = ui.interact(rect, ui.id().with(("palette_header", title)), egui::Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
-    let galley = egui::WidgetText::from(egui::RichText::new(title).size(t.label_size).strong().color(t.text_muted)).into_galley(
+    let galley = egui::WidgetText::from(crate::type_roles::Role::Caps.text(title, t.text_muted)).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
         rect.width(),

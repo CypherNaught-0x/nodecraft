@@ -548,7 +548,7 @@ pub const DARK: Tokens = Tokens {
     icon_large_size: 24.0,
     icon_stroke: "1.75",
     control_vertical_padding: 2.0,
-    title_min_screen_px: 9.0,
+    title_min_screen_px: 9.5,
     handle_min_screen_radius: 5.0,
     handle_stroke: 1.5,
     preview_chars: 256,
@@ -797,6 +797,7 @@ pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
         ThemeKind::Dark => egui::Theme::Dark,
         ThemeKind::Light => egui::Theme::Light,
     });
+    crate::fonts::install(ctx);
     ctx.set_visuals(visuals(kind));
     ctx.all_styles_mut(|style| style_metrics(style, kind.tokens()));
     ctx.data_mut(|data| data.insert_temp(applied_id(), kind));

@@ -81,7 +81,7 @@ impl NodeCraftApp {
                 ui.set_max_width(t.card_width * 2.0);
                 match &mut state {
                     State::Preview { session, revision, host, params, pattern, active, preview } => {
-                        ui.heading("Save workflow results");
+                        ui.title("Save workflow results");
                         ui.label("Original media and recorded run settings. Existing files are kept.");
                         let explicit = params.get("targets").is_some();
                         let mut changed = false;
@@ -126,7 +126,7 @@ impl NodeCraftApp {
                     }
                     State::Working(watch) => {
                         let status = watch.status();
-                        ui.heading("Saving workflow results…");
+                        ui.title("Saving workflow results…");
                         if let Some(progress) = status.progress {
                             ui.label(format!("{} of {} checked • {} saved • {} failed", progress.completed, progress.total, progress.written, progress.failed));
                             let ratio = if progress.total == 0 { 0.0 } else { progress.completed as f32 / progress.total as f32 };
@@ -147,7 +147,7 @@ impl NodeCraftApp {
                         ctx.request_repaint_after(std::time::Duration::from_millis(50));
                     }
                     State::Done(result) => {
-                        ui.heading("Workflow result save finished");
+                        ui.title("Workflow result save finished");
                         match result {
                             ExportResult::Results { report } => {
                                 ui.label(format!(

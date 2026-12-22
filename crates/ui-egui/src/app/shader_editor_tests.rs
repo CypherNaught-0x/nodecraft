@@ -123,11 +123,12 @@ fn press(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
     h.run_steps(3);
 }
 
-/// Focuses a text field the way a person does, by clicking it, and types at its caret.
+/// Focuses a text field and types at its caret. The shader's source is taller than the room it
+/// scrolls in, so its middle may be out of sight and can't be clicked.
 fn type_into(h: &mut Harness<'static, NodeCraftApp>, label: &str, text: &str) {
     h.get_by_label(label).scroll_to_me();
     h.run_steps(12);
-    h.get_by_label(label).click();
+    h.get_by_label(label).focus();
     h.run();
     h.get_by_label(label).type_text(text);
     h.run();
