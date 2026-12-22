@@ -209,7 +209,6 @@ impl NodeCraftApp {
 
     /// My library's entries as source cards in a grid centred in the view, selected.
     pub(super) fn place_saved(&mut self, t: &Tokens, hashes: Vec<Blake3>) -> Result<(), Error> {
-        let centre = self.browse_centre(t)?;
         let mut fresh: Vec<NodeId> = Vec::with_capacity(hashes.len());
         for index in 0..hashes.len() {
             let id = ids::node_id(self.session.document(), ("library-saved", self.session.revision(), index))
@@ -220,10 +219,11 @@ impl NodeCraftApp {
         let step = t.card_width + t.card_padding * 4.0;
         let columns = nodecraft_engine::library_attach_cmds::columns(hashes.len());
         let rows = hashes.len().div_ceil(columns);
-        let at = Pos2::new(centre.x - step * columns as f32 * 0.5, centre.y - step * rows as f32 * 0.5);
+        let at = self.free_corner(Vec2::new(step * columns as f32, step * rows as f32))?;
         let items: Vec<serde_json::Value> = hashes.iter().map(|hash| json!({"hash": hash})).collect();
         let params = json!({"canvas": self.canvas, "items": items, "ids": fresh, "at": {"x": at.x, "y": at.y}, "step": step});
         self.session.dispatch("library.place_saved", &params)?;
+        self.bring_into_view(&fresh);
         self.selection.replace(fresh.into_iter().collect());
         self.library.browsers.clear_picks();
         Ok(())

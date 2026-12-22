@@ -297,6 +297,10 @@ impl NodeCraftApp {
             self.notice = self.notices.warning("Finish or discard the current field edits before saving or opening a project.");
             return false;
         }
+        // A save goes ahead without them, and says so: a shader may not compile yet.
+        if id == "file.open" && !self.shaders_applied() {
+            return false;
+        }
         if !self.commit_mesh_views(ctx, true) {
             return false;
         }
@@ -521,6 +525,7 @@ impl NodeCraftApp {
             return;
         };
         self.web_write(saved);
+        self.say_unapplied_shader();
     }
 
     /// Hands a save's bytes to the browser, for the file picked for its location or as a download.

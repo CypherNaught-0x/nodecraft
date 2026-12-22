@@ -21,6 +21,10 @@ pub(super) struct AppMode {
     /// `app.form` as of a document revision.
     form: Option<(u64, Form)>,
     pub(super) editor: EditorState,
+    /// A field had focus, or a menu was open, last frame. egui drops a field's focus on Escape
+    /// before the frame runs, so this is what says the key was the field's (see the Layer
+    /// Editor's `typing`).
+    typing: bool,
     #[cfg(not(target_arch = "wasm32"))]
     loading: Option<files::Loading>,
 }
@@ -32,6 +36,7 @@ impl AppMode {
             node,
             form: None,
             editor: EditorState::default(),
+            typing: false,
             #[cfg(not(target_arch = "wasm32"))]
             loading: None,
         }
@@ -213,8 +218,9 @@ impl NodeCraftApp {
         });
         // The price dialog sits on top: its Escape and the editor's undo keys are its own.
         if self.run_confirm.is_none() {
-            close |= keys(ui, &mut asks);
+            close |= keys(ui, app.typing, &mut asks);
         }
+        app.typing = crate::canvas::text_input_focused(&ctx) || egui::Popup::is_any_open(&ctx);
         app.form = Some((revision, form));
         for ask in asks {
             if !self.app_ask(&mut app, ask, &t) {
@@ -379,8 +385,12 @@ fn exportable(generation: &Generation) -> Result<Option<(Option<usize>, String)>
     Ok(first)
 }
 
-/// Undo and redo as on the canvas, and Escape to close; not while a field has focus.
-fn keys(ui: &egui::Ui, asks: &mut Vec<Ask>) -> bool {
+/// Undo and redo as on the canvas, and Escape to close; not while a field has focus. `typing`:
+/// one had it last frame, or a menu was open, so an Escape now only leaves that.
+fn keys(ui: &egui::Ui, typing: bool, asks: &mut Vec<Ask>) -> bool {
+    if typing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        return false;
+    }
     if crate::canvas::text_input_focused(ui.ctx()) {
         return false;
     }
@@ -409,7 +419,7 @@ impl View<'_> {
         ui: &mut egui::Ui,
         history: &[Generation],
         active: Option<GenerationId>,
-        status: Option<&(String, egui::Color32, Option<String>)>,
+        status: Option<&super::queue_panel::CardStatus>,
         asks: &mut Vec<Ask>,
     ) {
         let t = self.t;
@@ -466,7 +476,7 @@ impl View<'_> {
             if let Some(price) = &self.form.price {
                 ui.label(egui::RichText::new(price).color(t.text_muted)).on_hover_text("What a run costs now; shown again before it starts");
             }
-            if let Some((label, colour, why)) = status {
+            if let Some(super::queue_panel::CardStatus { text: label, color: colour, why, .. }) = status {
                 let shown = ui.label(egui::RichText::new(label).color(*colour));
                 if let Some(why) = why {
                     shown.on_hover_text(why);

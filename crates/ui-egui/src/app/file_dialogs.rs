@@ -312,6 +312,10 @@ impl NodeCraftApp {
             self.notice = self.notices.warning("Finish or discard the current field edits before saving or opening a project.");
             return false;
         }
+        // A save goes ahead without them, and says so: a shader may not compile yet.
+        if id == "file.open" && !self.shaders_applied() {
+            return false;
+        }
         if !self.commit_mesh_views(ctx, true) {
             return false;
         }
@@ -509,6 +513,8 @@ impl NodeCraftApp {
         }
         if let Some(path) = then_open {
             self.open_selected(path, false);
+        } else {
+            self.say_unapplied_shader();
         }
     }
     pub(super) fn file_save_completed(&mut self, ctx: &egui::Context, result: Result<serde_json::Value, Error>) {
@@ -890,11 +896,9 @@ impl NodeCraftApp {
                 save_copy = super::topbar::menu_item(ui, crate::icons::Icon::Save, "Save a copy…", None, refused, t).clicked();
                 ui.separator();
                 save_results = ui
-                    .add_enabled(cfg!(all(unix, not(target_arch = "wasm32"))), crate::icons::Icon::Save.button(ui, "Save workflow results…", t))
+                    .add_enabled(super::folder_saving_unavailable().is_none(), crate::icons::Icon::Save.button(ui, "Save workflow results…", t))
                     .on_hover_text("Save all history for selected nodes, or all nodes when none are selected")
-                    .on_disabled_hover_text(
-                        "Secure folder saving is currently available on macOS and Linux; use an individual result’s Save as on this platform",
-                    )
+                    .on_disabled_hover_text(super::folder_saving_unavailable().unwrap_or_default())
                     .clicked();
                 import_folder = ui
                     .add_enabled(!importing, crate::icons::Icon::Open.button(ui, "Import folder…", t))
@@ -939,11 +943,7 @@ impl NodeCraftApp {
             self.start_results_save(None);
         }
         if import_folder {
-            // The new card goes in the middle of the canvas.
-            let viewport = self.viewport;
-            let world = self.view.to_world(viewport.min, viewport.center());
-            let at = nodecraft_graph::Position { x: world.x - t.card_width * 0.5, y: world.y - t.card_min_height * 0.5 };
-            self.pick_folder(super::folder_import::Target::New(at));
+            self.pick_folder(super::folder_import::Target::Middle);
         }
         if let Some(id) = action {
             self.begin_file(id, ui.ctx());
@@ -954,7 +954,7 @@ impl NodeCraftApp {
         {
             if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
                 self.notice = self.notices.warning("Finish or discard the current field edits before opening a project.");
-            } else {
+            } else if self.shaders_applied() {
                 self.choose_open(path, Stamp::capture(self));
             }
         }

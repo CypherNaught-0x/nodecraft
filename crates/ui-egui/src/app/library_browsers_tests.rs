@@ -76,6 +76,7 @@ fn the_assets_tab_shows_a_thumbnail_filters_by_kind_and_inserts_the_asset_in_one
     assert!(wait_for(&mut h, "Thumbnail of Holiday photo"));
 
     let before = h.state().session.document().clone();
+    let expected = h.state().view.to_world(h.state().viewport.min, h.state().usable_canvas(h.state().theme.tokens()).center());
     h.get_by_label("Insert").click();
     h.run();
     let cards = holding(&h, &asset);
@@ -84,9 +85,7 @@ fn the_assets_tab_shows_a_thumbnail_filters_by_kind_and_inserts_the_asset_in_one
     assert_eq!(h.state().selection.nodes().iter().copied().collect::<Vec<_>>(), [inserted]);
     let node = canvas(&h).nodes().get(&inserted).unwrap();
     assert_eq!(node.kind, "source.image");
-    let expected = h.state().view.to_world(h.state().viewport.min, h.state().navigation.usable(h.state().viewport, h.state().theme.tokens()).center());
-    let rect = payload_rect(&h.state().session, node, h.state().theme.tokens());
-    assert!((rect.center() - expected).length() < 1.0, "centred in the view: {:?} vs {expected:?}", rect.center());
+    super::free_spot::assert_placed(h.state(), node, expected);
     h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
     assert_eq!(h.state().session.document(), &before, "inserting is one undo step");
 }
@@ -275,7 +274,8 @@ fn ticked_assets_are_placed_and_only_results_on_this_canvas_export() {
     // Ticking a painting alone allows Export: an entry labelled with its card was found in a result.
     h.query_all_by_label("Painter").next().unwrap().click();
     h.run();
-    assert!(!h.get_by_label("Export…").accesskit_node().is_disabled());
+    let no_folder = super::folder_saving_unavailable().is_some();
+    assert_eq!(h.get_by_label("Export…").accesskit_node().is_disabled(), no_folder, "only where folders can't be saved to");
     h.get_by_label("Clear ticks").click();
     h.run();
     assert!(h.query_by_label("Export…").is_none());

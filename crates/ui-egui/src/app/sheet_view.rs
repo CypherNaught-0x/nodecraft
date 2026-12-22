@@ -57,10 +57,12 @@ pub(super) struct ExportChoice {
 }
 
 /// The selected rows with a result when there are any, else every row with one (`done`, top to
-/// bottom), refused past [`MAX_EXPORT_ROWS`].
-pub(super) fn export_choice(chosen: Vec<NodeId>, done: Vec<NodeId>) -> ExportChoice {
+/// bottom), refused past [`MAX_EXPORT_ROWS`]. `unavailable`: why this build saves to no folder.
+pub(super) fn export_choice(chosen: Vec<NodeId>, done: Vec<NodeId>, unavailable: Option<&str>) -> ExportChoice {
     let (label, rows) = if chosen.is_empty() { ("Export all".to_owned(), done) } else { (format!("Export {}", chosen.len()), chosen) };
-    let problem = if rows.is_empty() {
+    let problem = if let Some(why) = unavailable {
+        Some(why.to_owned())
+    } else if rows.is_empty() {
         Some("No row has a result to export yet".to_owned())
     } else if rows.len() > MAX_EXPORT_ROWS {
         Some(format!("One export saves at most {MAX_EXPORT_ROWS} rows; select fewer (the filter's Select shown helps)"))
@@ -402,6 +404,8 @@ impl NodeCraftApp {
     /// A frame on a sheet: the table and the floating controls, without the node graph's input.
     pub(super) fn sheet_frame(&mut self, ui: &mut egui::Ui, viewport: Rect, blocked: bool) {
         let t = self.theme.tokens();
+        // Taken before the table reads the keys, as on a canvas (#1116).
+        self.tool_escape = self.take_sheet_escape(ui.ctx(), blocked);
         if !blocked {
             self.sheet_keys(ui);
         }
@@ -434,23 +438,12 @@ impl NodeCraftApp {
             self.drop_files(ui, viewport, t);
         }
         self.show_notices(ui, viewport, t);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.show_update_banner(ui, viewport, t);
         self.text_focused = canvas::text_input_focused(ui.ctx());
         self.last_text_focus = self.text_focused.then(|| ui.ctx().memory(|m| m.focused())).flatten();
         self.publish_floating_bounds(ui.ctx());
-        self.keys_panel(ui.ctx(), t);
-        self.queue_panel(ui.ctx(), t);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.ownership_panel(ui.ctx(), t);
-        self.sheets_panel(ui.ctx(), t);
-        self.techniques_panel(ui.ctx(), t);
-        self.elements_panel(ui.ctx(), t);
-        self.budgets_panel(ui.ctx(), t);
-        self.project_storage_panel(ui.ctx(), t);
-        self.plugin_panel.show(ui.ctx(), &mut self.session, t);
-        self.browser_providers_panel(ui.ctx(), t);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.comfy_server_panel(ui.ctx(), t);
-        self.share_panel(ui.ctx(), t);
+        self.shared_panels(ui.ctx(), t);
     }
 
     /// The document keys a sheet keeps: save and open, and undo and redo outside a text field.
@@ -627,7 +620,7 @@ impl NodeCraftApp {
                         actions.push(Action::Place(chosen.clone()));
                     }
                     self.target_picker(ui);
-                    let export = export_choice(chosen, done);
+                    let export = export_choice(chosen, done, super::folder_saving_unavailable());
                     let hint = match &export.problem {
                         Some(problem) => problem.clone(),
                         None if some && export.label == "Export all" => {

@@ -152,16 +152,17 @@ pub fn routed(settings: &AgentSettings, providers: &[ProviderSettings], keys: &d
     let refused = |message: String| ProviderError::new(nodecraft_providers::ErrorKind::UnsupportedInput, message);
     // Checked before the key is read, so a refused setting never opens the keychain.
     let base = |provider: &str| -> Result<Option<BaseUrl>, ProviderError> {
+        let name = nodecraft_engine::provider_names::provider_name(provider);
         let mut agreed: Option<Option<BaseUrl>> = None;
         for view in providers {
             if let Some(conflict) = nodecraft_engine::custom_endpoints::shared_key_conflict(view, provider) {
                 return Err(refused(conflict.message));
             }
             let base = nodecraft_engine::custom_endpoints::base_url(view, provider)
-                .map_err(|error| refused(format!("the {provider} custom base URL in settings can't be used: {}", error.message)))?;
+                .map_err(|error| refused(format!("the {name} custom base URL in settings can't be used: {}", error.message)))?;
             match &agreed {
                 Some(before) if *before != base => {
-                    return Err(refused(format!("the {provider} custom base URL changed since NodeCraft started; restart it to use the new one")));
+                    return Err(refused(format!("the {name} custom base URL changed since NodeCraft started; restart it to use the new one")));
                 }
                 Some(_) => {}
                 None => agreed = Some(base),

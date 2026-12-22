@@ -155,7 +155,7 @@ Quiet buttons (the top bar, menus, selectable rows) stay frameless at rest by as
 | Click a noodle / Shift-click | select it / add or remove it; box select also takes noodles it crosses. Every noodle is also an AccessKit node named **Image from A to B · reference** (its media, cards and the input it lands on) and marked when selected, so screen readers can list connections (#1109) |
 | Delete or Backspace outside text fields | delete the selected nodes, noodles and field in one undo step (`canvas.delete`; a deleted field's cards stay) |
 | `T` / `I` / `V` / `A` / `R` (no modifier, outside text fields) | quick-add a Text / Image / Video / Audio / Router node centred under the pointer and select it (`node.create`, one undo step; a quick-added router carries text, since `node.create` sets no config). Keys come from each kind's `quick_add`, so new kinds bring their own |
-| Double-click empty canvas | the quick-add palette (#1121): with nothing typed it lists Recent (the last five chosen; view state, gone on restart), node kinds by the media they make (Text, Image, Video, Audio, 3D, Document, Other), Actions, then Commands, under `text_muted` headings. Typing ranks every entry together, best first, naming its section on the right. Each row has its modality's `wire_*` dot (`tag_identity_size`), its label, its shortcut right-aligned in monospace `text_muted`, and a one-line summary in `text_muted` from the kind's or command's `summary()`. A command that can't run now is listed greyed after those that can, its `enabled` reason in place of the summary; ↵ or a click on it does nothing. ↑↓ move and keep the highlighted row in view, ↵ chooses, Escape or a click elsewhere closes; scrolling keeps the canvas fixed while this or the Turn into menu is open. It opens at the double-click, or upward from it when there's no room below, inside the window less `navigation_margin`. A kind is created where you double-clicked. See the [decision](decisions/2026-11-08-palette-sections-and-summaries.md) |
+| Double-click empty canvas | the quick-add palette (#1121): with nothing typed it lists Recent (the last five chosen; view state, gone on restart), node kinds by the media they make (Text, Image, Video, Audio, 3D, Document, Other), Actions, then Commands, under `text_muted` headings. Typing ranks every entry together, best first, naming its section on the right. Each row has its modality's `wire_*` dot (`tag_identity_size`), its label, its shortcut right-aligned in monospace `text_muted`, and a one-line summary in `text_muted` from the kind's or command's `summary()`. A command that can't run now is listed greyed after those that can, its `enabled` reason in place of the summary; ↵ or a click on it does nothing. ↑↓ move and keep the highlighted row in view, ↵ chooses, Escape or a click elsewhere closes; scrolling keeps the canvas fixed while this or the Turn into menu is open. It opens at the double-click, or upward from it when there's no room below, inside the window less `navigation_margin`. A kind is created where you double-clicked. **+ Add node** and ⌘/Ctrl+K (`view.palette`, outside text fields) open it in the middle instead, and what is chosen goes to the free spot nearest there. See the [decision](decisions/2026-11-08-palette-sections-and-summaries.md) |
 | ⌘/Ctrl+C, X, V outside text fields | copy / cut / paste the selected nodes and the noodles between them through the OS clipboard (versioned JSON, so another project or window can paste them); paste lands centred on the pointer with fresh ids and selects the result, one undo step (`canvas.paste`). Generation results are not copied. Plain text pastes as a Text node; recognized ComfyUI workflow JSON pastes as a workflow card after the server's nodes have been read, with the same validation as a file drop; a copied image pastes as an Image node at the pointer, with one undo step. Desktop pixels are read off the UI thread and encoded as PNG; browser PNG reads require clipboard permission. Copied native file references use the bounded file importer. Text editors keep ordinary paste; on the canvas typed native file references take precedence over their plain-text names (#319, #633) |
 | ⌘/Ctrl+D outside text fields | duplicate the selection, offset 40 points |
 | `F` (no modifier, outside text fields) | make a field: around the selected cards, which become its members, or an empty 320×240 zone at the pointer (`field.create`, one undo step). The zone takes in every selected card, including one added this frame. The new field is selected |
@@ -170,7 +170,7 @@ Quiet buttons (the top bar, menus, selectable rows) stay frameless at rest by as
 | **Run workflow** in the palette | the same, for the whole workflow (`run.workflow`, mode `workflow`): every generation and technique card, fresh or not, plus everything **Run changed** would run; a fresh action keeps its result. Never starts without the confirmation |
 | Click a card's **Stale ↻** badge (shown when its result no longer matches its inputs) | quote a refresh of that card with whatever upstream is stale or missing (`run.quote`, mode `with_upstream`) and confirm it as above, in a dialog titled **Refresh** |
 | Hover a card's **Can't check** badge (`danger`, shown on the first checked card `canvas.stale` could not hash) | the tooltip says its inputs can't be checked, names the failing upstream card by its title (or the card itself), the error kind and the engine's reason, bounded to 512 bytes with control and bidirectional characters blanked, and how many more results can't be checked. It offers no refresh, since a run would fail the same way; **List stale results** gives the full report |
-| Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Retry** (records it on its card), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). Cards show their own status under them (**Queued**, **Generating 40%**, **Run failed: API key**, with the full error and a hint on hover) |
+| Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. The × beside a running card's status stops that card the same way: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (`text_muted`, why on hover), and in the queue **Stopped before it was sent**, **Not charged**. In a small window the panel keeps inside it: the line wraps and the rows scroll sideways. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Retry** (records it on its card), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). Cards show their own status under them (**Queued**, **Generating 40%**, **Run failed: API key**, with the full error and a hint on hover). Once earlier runs show how long a model usually takes, a running job says so (**Generating 1:40, usually about 2 min**). A failed job has **Show details**, which writes out its error and what the provider or tool said; the same link by a failed card's status opens the queue there. The card's link sits under the status where a badge leaves no room beside it, and is gone below 55% zoom, like the card's other controls |
 | Click **Plugins** (top-right, beside **API keys**) | open the plugins panel (#172); in the browser it says packages last only for the session and can't run there (#823): every installed package with its version, state, licence, signer and grant. Type or **Choose…** a `.ncraft-plugin` file and **Check** it: a dry run shows who signed it (or that nobody did), its licence and the text of its licence and notice files, the IDs it adds and the capabilities and addresses it asks for (and, for an update, what is new), with nothing installed; **Install** or **Update** then imports it disabled. **Grant…** shows what a grant would allow, required capabilities ticked and fixed, optional ones to tick, before **Grant**; a data package says it needs none. **Enable**, **Disable**, **Revoke**, **Roll back to …** (a kept version, while disabled), **Uninstall** (asks to confirm) and **Remove unused versions** each dispatch one `plugins.*` command |
 | `−` / `+` beside a generation card's prompt | step the model's image count (the parameter tagged `generated_image_count`) within its range |
 | Select one generation card | a toolbar above it: the model (opens the model picker), the aspect ratio (the choice tagged `aspect_ratio`, or else one whose options are all `W:H`), and Expand once it has an image |
@@ -202,15 +202,18 @@ width stays fixed and long rows truncate. Use default clears the stored override
 same undoable parameter edit, including when the old value is no longer listed. Unknown lists
 keep the editable text control and Refresh guidance. Reset is disabled without a stored override.
 
-The model picker (**Change model…**) groups catalog models by provider, each group shaded
-(`canvas_bg`, which differs from the panel in both themes) with a `control_gap` after it. It
-opens `model_picker_height` tall the first time, then at the size it was left, and its list
-takes the window's height. **Selectable only**, on each time the picker opens, hides what can't
-be chosen for the card: catalog models, server entries and imported workflows alike. A line
-above the list says how many choices it hides; turning it off shows them disabled, with the
-reason. The toggle sits beside the search and the explanatory lines scroll with the list, so a
-small window keeps room for all three. The highlighted row, which Enter chooses, is scrolled into view
-when the picker opens and after an arrow key, a search or the toggle.
+A generation card with no model yet says **No model chosen** and offers **Choose model…**; only a
+saved model the catalog no longer has is called unavailable.
+
+The model picker (**Choose model…**, or **Change model…** once there is one) groups catalog models
+by provider, each group shaded (`canvas_bg`, which differs from the panel in both themes) with a
+`control_gap` after it. It opens `model_picker_height` tall the first time, then at the size it
+was left, and its list takes the window's height. **Selectable only**, on each time the picker
+opens, hides what can't be chosen for the card: catalog models, server entries and imported
+workflows alike. A line above the list says how many choices it hides; turning it off shows them
+disabled, with the reason. The toggle sits beside the search and the explanatory lines scroll with
+the list, so a small window keeps room for all three. The highlighted row, which Enter chooses, is
+scrolled into view when the picker opens and after an arrow key, a search or the toggle.
 
 After the catalog's ComfyUI cards it shows a section headed **From ComfyUI server "name"**
 (#970). That section lists what the default server's last read reports, by type: checkpoints,
@@ -303,7 +306,12 @@ any zoom. See [the decision](decisions/2026-12-18-card-controls-editing-zoom.md)
   grid skips every other dot (`canvas::grid_step`), so it never turns into a haze; at most 120,000
   dots are drawn per frame, and they are tiny squares (4 vertices) rather than circles.
 - Card text is laid out at whole-point sizes so continuous zooming doesn't rasterise a new glyph
-  size every frame. Below 55% zoom a card shows only its label. Labels stay at least 9 screen points even at 15%; body controls appear only at readable scale.
+  size every frame. Below 55% zoom a card shows its title and, instead of its controls, an overview:
+  a thumbnail of its image, or else its kind and whether it has a result (`card::overview`).
+  Titles, the overview's words, the run status and the stale badge (which the status ends before)
+  stay at least 9 screen points
+  even at 15%; body controls appear only at readable scale. A line that no longer fits is left out,
+  down to a bar in the colour of what the card makes.
 - Cards outside the viewport are not painted.
 
 ## Review corrections for graph cards
@@ -321,7 +329,7 @@ one node.move on release, avoiding full-document work for each pointer sample.
 Cards have accessible names and focusable Rename actions; F2 or Enter on a focused card/title
 opens its title editor. Titles use the first nonblank line, trim whitespace and display an
 ellipsis. A whitespace-only explicit title restores the automatic title. Overview labels use a
-9-point minimum screen size and bodies are hidden below 55% zoom. AccessKit control rectangles are
+9-point minimum screen size, and below 55% zoom an overview with nothing to click replaces the body. AccessKit control rectangles are
 tested at 2x; LOD/culling tests assert that hidden controls expose no input nodes.
 
 Sliders defer typed changes until Enter/blur and commit pointer drafts on release. Optional
@@ -375,7 +383,15 @@ Unknown kinds and failed instance/schema admission use the complete painted plac
 remains navigable. Invalid payloads or unavailable/nonfinite geometry disable Fit all; Fit selected
 requires valid geometry for every selected node. This navigation fallback does not provide
 authoritative layout geometry. Empty sets and invalid/tiny viewports cannot fit.
-Fit reserves space above the overlay and clamps zoom to 10%–400%. When widely spread nodes cannot
+Fit reserves the space the application row covers at the top, the minimap overlay's strip and the
+"+ Add node" button, so fitted cards are never under floating chrome; a window too short for that
+gives back the row's space first. A canvas opens at 100% with its cards in the middle, moved down
+when the topmost one would sit under the row and there is room below. Placing from the Techniques,
+Elements and library panels, and pasting without a pointer, use the same uncovered middle. Cards
+added without pointing at a place (**+ Add node**, ⌘/Ctrl+K, Import folder, the panels) go to the
+free spot nearest it, `layout_gap` from every card, to the right and below first, and the view moves
+only if that is outside it (`app::free_spot`, [decision](decisions/2026-12-22-free-spot-placement.md)). Fit
+clamps zoom to 10%–400%. When widely spread nodes cannot
 all fit at 10%, it centers them at minimum zoom and reports that limitation.
 
 Minimap gestures own the pointer through release even outside the map, with a frozen transform
@@ -617,7 +633,8 @@ keeps, before Search and Comments, and lists only what moved, with the same icon
 order. File, Search and Comments stay in the row down to the desktop's smallest window (640 points) while the agent sidebar is closed; with it open there, Search and Comments move into More too. It scrolls in short viewports; keyboard focus follows visual order and skips disabled
 entries. More yields to active text editors and canvas gestures; pressing a disabled entry while a
 text editor has the focus leaves the focus there. Format selection keeps a slot at the row's left
-while several cards are selected.
+while several cards are selected. A sheet shows the same row, and every entry opens the same panel
+there as over a canvas.
 
 **File** opens the File menu below it (below More once File has moved there): Open…, Open
 recent ▸ (the recent projects, each with Remove, then Clear recent projects), Save, Save as…,
@@ -843,11 +860,12 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
   changes: **Discard and open** takes a click). Clicking the dimmed backdrop cancels too. Screen
   readers see it as a `Dialog` named by its title.
 - A **tool** the person works alongside is a floating panel (`floating::panel`); the fixed Shared
-  parameters panel is `floating::pinned`. Escape closes the frontmost of Workflow fields and Batch
-  items, taken before the canvas reads it, but only when no other Escape owner is active: a
+  parameters panel is `floating::pinned`. Escape closes the frontmost of Workflow fields, Batch
+  items and Keyboard shortcuts, taken before the canvas reads it, but only when no other Escape owner is active: a
   question, a popup, quick-add or Turn into, a text field (Escape leaves it first), the keyboard
   connect flow, Search, Discussions, the Tag filter, any drag or gesture, or a browser file read
-  each take Escape first and the tool stays open. Choose a model closes on Escape too, and the
+  each take Escape first and the tool stays open. On a sheet Escape closes Keyboard shortcuts the
+  same way, after a field, an open menu and a drag. Choose a model closes on Escape too, and the
   File menu (#1123) takes Escape at the top of the frame, before any of these.
 - Nothing uses a raw `egui::Window`: `floating.rs` is the only place that builds one (inside
   `panel` and `pinned`), and `floating::tests::no_raw_windows_outside_floating` fails on a new one
@@ -895,6 +913,7 @@ and no crossing controls inside their `Dialog` node.
 | Automation | top bar (with an MCP host) | floating panel | `automation::tests` (with the layout check, server running) |
 | Charges to review | palette `usage.ownership` | floating panel | `ownership_panel::tests` (with the layout check) |
 | Custom shader | a shader card's menu | floating panel | `shader_editor_tests` (opened at 1000 × 700 and 1600 × 900, with the layout check) |
+| Keyboard shortcuts | palette `view.shortcuts` | floating panel | `shortcuts_tests` (with the layout check; Escape) |
 | Share | top bar | floating panel | `sharing::tests` (with the layout check, idle and live, at 1000 × 700 and 1600 × 900) |
 | PDF reader | a PDF card's menu, Read PDF… | floating panel | `reader_tests` (with the layout check) |
 | Image viewer | the toolbar's Expand | floating panel | `runs_tests` (with the layout check), `preview_tests` (a tall image at 1000 × 700 and 1600 × 900) |
@@ -903,7 +922,7 @@ and no crossing controls inside their `Dialog` node.
 | Copy diagnostics | File menu, Copy diagnostics…; palette `app.diagnostics` | floating panel | `diagnostics::tests` (with the layout check, at 640 × 400, 1000 × 700 and 1600 × 900; copies what it shows, private text left out, Refresh, close) |
 | File menu | top bar, File (first entry) | menu | `file_dialogs::tests` (`panel_check::check_menu` at 1000 × 700 and 1600 × 900; Open recent, Remove, Clear; disabled with reasons), `small_windows1115_tests` (640 × 400: below File, Open recent lists entries, Escape), `ui_scale_tests` (150 % and 200 %, with Open recent) |
 | Tags panel | top bar, Tag filter | pinned chrome | `small_windows1115_tests` (opens below the row, closes, the count badge) |
-| Choose a model | a card's Change model… | floating panel | `models::comfy970_tests` (with the layout check, while searching), `models::tests` (640 × 400, Escape; a failed choice shows at its top) |
+| Choose a model | a card's Choose model… or Change model… | floating panel | `models::comfy970_tests` (with the layout check, while searching), `models::tests` (640 × 400, Escape; a failed choice shows at its top) |
 | Shared parameters | selecting two or more cards | pinned panel | `small_windows1115_tests` (on screen at 640 × 400, goes when Escape clears the selection) |
 | Rename field | a field's menu, Rename field… | question | `fields_tests` (with the question check; at 640 × 400, Enter saves, Escape cancels) |
 | Review model change, Model preview changed | the model picker, after a choice | question | `models::tests` (with the question check; at 640 × 400, Enter applies or refreshes, Escape cancels) |
@@ -948,8 +967,10 @@ cue: each kind has its own icon and a coloured edge `notice_edge` wide.
 Up to three show at once, newest on top, in the bottom-left notice area (above the staleness
 check and the hidden-draft reminder). A timed notice's clock waits while the pointer is over it
 or one of its buttons has focus. Every notice has a close button (AccessKit "Dismiss notice";
-Escape dismisses the focused one, and nothing else answers that Escape) and may carry one command button, which runs its command by id
-as the palette would (a staleness check that lost its context offers **Check again**). The same
+Escape dismisses the focused one, and nothing else answers that Escape) and may carry one button, which runs a command by id as the
+palette would (a staleness check that lost its context offers **Check again**) or goes to where the
+problem is: the card that failed, API keys with the account filled in, the ComfyUI panel, or a custom
+shader's editor. The same
 message again moves to the top instead of showing twice. Notices are view state.
 
 In code, `NodeCraftApp::notice` stays the latest message; `self.notice = self.notices.error(…)`
@@ -974,6 +995,24 @@ An error that belongs to one control (a card's parameter, the model picker's or 
 choice) is not a notice: it uses `feedback::inline_error`, the `Error` icon beside the message in
 `danger`. A failed run's status under its card and its row in the queue panel lead with the
 `Error` icon too.
+
+## Keyboard shortcuts
+
+**Keyboard shortcuts** in the palette (`view.shortcuts`) lists every key: the commands' own
+`shortcut` metadata, each node kind's `quick_add` key, and the few keys the canvas handles itself
+(`app::shortcuts::CANVAS_KEYS`; add to it when adding such a key). ⌘/Ctrl+K opens the palette from
+the keyboard. Tab stays focus navigation and never opens it.
+
+## Custom shader drafts
+
+What is typed in the shader editor stays until it is applied or reverted: closing the window, opening
+another card's shader or another canvas puts the draft aside for this session, and the card's editor
+brings it back, also after the card was deleted and restored or another project was open meanwhile. A
+draft nobody changed isn't one of those: it follows the card's shader, and only the **Ask a model**
+text is kept with it. A model's answer that arrives after the shader was changed, or while its editor
+was closed, is offered (**Use the answer** or **Keep mine**) and never replaces it. Opening a project waits for **Apply** or **Revert**;
+a save goes ahead, since a shader may not compile yet, and says what isn't in the file
+([decision](decisions/2026-12-22-shader-drafts-are-kept.md)).
 
 ## Saving results
 

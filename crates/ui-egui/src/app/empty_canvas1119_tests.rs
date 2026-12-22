@@ -68,3 +68,60 @@ fn without_guidance_there_is_no_add_node_button() {
     h.run();
     assert!(h.query_by_label("+ Add node").is_none(), "programmatic and headless windows get no first-run chrome");
 }
+
+/// Opens the palette with "+ Add node", types `query` and takes the first row.
+fn add_from_the_button(h: &mut egui_kittest::Harness<'static, NodeCraftApp>, query: &str) {
+    h.get_by_label("+ Add node").click();
+    h.run();
+    h.event(egui::Event::Text(query.into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(h.state().palette.is_none(), "{:?}", h.state().notice);
+}
+
+/// The button opens the palette in the middle of the view, which on first launch is where the
+/// sample card is: every new card landed on the last.
+#[test]
+fn cards_added_with_the_button_never_cover_each_other_and_come_into_view() {
+    let mut h = super::tests::harness();
+    h.set_size(Vec2::new(1400.0, 1000.0));
+    h.state_mut().guidance = true;
+    h.run();
+    for (count, query) in [(2, "Generate image"), (3, "Generate image"), (4, "Blur"), (5, "Generate video"), (6, "Note")] {
+        let before = h.state().view;
+        add_from_the_button(&mut h, query);
+        let state = h.state();
+        let painted: Vec<(NodeId, Rect)> = state.painted.iter().map(|(id, rect)| (*id, *rect)).collect();
+        let added = state.selection.nodes().iter().next().copied().unwrap();
+        assert_eq!(state.session.document().canvases().get(&state.canvas).unwrap().nodes().len(), count);
+        for (n, (a, first)) in painted.iter().enumerate() {
+            for (b, second) in painted.iter().skip(n + 1) {
+                assert!(!first.intersects(*second), "{a} {first:?} covers {b} {second:?} after adding {query}");
+            }
+        }
+        let shown = state.view.rect_to_screen(state.viewport.min, *state.painted.get(&added).unwrap());
+        assert!(state.viewport.expand(1.0).contains(shown.min), "the new card is in view: {shown:?}");
+        if count == 2 {
+            assert_eq!(state.view, before, "with room beside the sample card, the view stays");
+        }
+    }
+}
+
+/// Double-clicking says where: the card goes exactly there, over whatever is under it.
+#[test]
+fn a_double_click_still_places_the_card_at_the_pointer() {
+    let mut h = super::tests::harness();
+    h.run();
+    let at = Pos2::new(700.0, 520.0);
+    let world = h.state().view.to_world(h.state().viewport.min, at);
+    h.state_mut().palette = Some(Palette::new(world, at));
+    h.run();
+    h.event(egui::Event::Text("Blur".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let added = h.state().selection.nodes().iter().next().copied().unwrap();
+    let centre = h.state().painted.get(&added).unwrap().center();
+    assert!((centre - world).length() < 1.0, "{centre:?} {world:?}");
+}

@@ -460,7 +460,11 @@ pub fn examples() -> Vec<Example> {
     for kind in ["mesh.photo", "mesh.views", "mesh.turntable"] {
         let mut g = Graph::new(
             &format!("action-{}", kind.replace('.', "-")),
-            kind,
+            match kind {
+                "mesh.photo" => "Photograph a 3D model",
+                "mesh.views" => "Lay out views of a 3D model",
+                _ => "Film a 3D model turning",
+            },
             "An original GLB triangle feeds this local 3D capture. Edit its camera and look; rendered copies preserve the original model. Native GPU required; turntable also needs configured FFmpeg.",
         );
         let source = g.media("source.mesh", "model/gltf-binary", include_bytes!("../../../providers/src/fal/fixtures/triangle.glb"));

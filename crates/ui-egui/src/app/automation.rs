@@ -232,7 +232,7 @@ impl NodeCraftApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
@@ -263,6 +263,11 @@ mod tests {
         fn note(&self) -> Option<String> {
             None
         }
+    }
+
+    /// Gives `app` a server that starts at once, so the top bar offers Automation.
+    pub(in crate::app) fn install_fake(app: &mut NodeCraftApp) {
+        app.install_mcp_server(Rc::new(RefCell::new(Fake::default()))).unwrap();
     }
 
     fn harness(fake: &Rc<RefCell<Fake>>) -> Harness<'static, NodeCraftApp> {

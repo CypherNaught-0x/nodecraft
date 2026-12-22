@@ -12,7 +12,7 @@ use crate::{ids, theme::Tokens};
 use nodecraft_engine::import::{FolderTarget, Incoming, MAX_MEDIA_BYTES};
 use nodecraft_graph::Position;
 use nodecraft_nodes::folder;
-use nodecraft_types::{CanvasId, NodeId, ProjectId};
+use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, ProjectId};
 use std::{
     collections::VecDeque,
     future::Future,
@@ -44,6 +44,8 @@ type PickFuture = Pin<Box<dyn Future<Output = Option<PathBuf>>>>;
 pub(super) enum Target {
     /// A new card with its top-left corner here.
     New(Position),
+    /// A new card at the free spot nearest the middle of the view, looked for once it is read.
+    Middle,
     /// This Folder card, refilled.
     Existing(NodeId),
 }
@@ -309,13 +311,32 @@ impl NodeCraftApp {
         }
     }
 
+    /// Where a Folder card added from the menu goes: its top-left corner.
+    fn folder_middle(&mut self) -> Result<Position, Error> {
+        let id = ids::node_id(self.session.document(), ("folder-size", self.session.revision()))
+            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate a node id; try again."))?;
+        let size = self.creation_size(folder::ID, id, Position { x: 0.0, y: 0.0 }, None, self.theme.tokens())?;
+        let corner = self.free_corner(size)?;
+        Ok(Position { x: corner.x, y: corner.y })
+    }
+
     fn import_read_folder(&mut self, reading: &Reading, read: ReadFolder) {
         if reading.project != self.session.document().id() || reading.canvas != self.canvas {
             self.notice = self.notices.warning("The project or canvas changed while the folder was read; nothing was added. Import it again.");
             return;
         }
         let target = match reading.target {
-            Target::New(at) => {
+            Target::New(_) | Target::Middle => {
+                let at = match reading.target {
+                    Target::New(at) => at,
+                    _ => match self.folder_middle() {
+                        Ok(at) => at,
+                        Err(error) => {
+                            self.notice = self.notices.error(error.message);
+                            return;
+                        }
+                    },
+                };
                 let seed = ("folder", self.session.revision(), at.x.to_bits(), at.y.to_bits(), read.files.len());
                 let Some(id) = ids::node_id(self.session.document(), seed) else {
                     self.notice = self.notices.error("Couldn't allocate a node id; try again.");
@@ -329,6 +350,9 @@ impl NodeCraftApp {
         match nodecraft_engine::import::import_folder(&mut self.session, target, &read.name, &incoming) {
             Ok(imported) => {
                 self.selection.replace([imported.node].into_iter().collect());
+                if reading.target == Target::Middle {
+                    self.bring_into_view(&[imported.node]);
+                }
                 let mut skipped = read.skipped;
                 skipped.extend(imported.skipped);
                 let left_out = nodecraft_engine::import::Imported { nodes: Vec::new(), skipped }.notice();

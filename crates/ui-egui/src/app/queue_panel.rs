@@ -1,17 +1,25 @@
 //! The queue panel (#82): every job the run host is running or recently ran, newest first, with
 //! its card, provider and model, status and price. A live job can be cancelled; a failed or
-//! cancelled model job can be retried, which quotes it again first like Generate does.
+//! cancelled model job can be retried, which quotes it again first like Generate does. A card that
+//! was never sent, because it or a card it waited for was stopped, has a row too. Cancel all stops
+//! what waits behind the running jobs as well.
 //!
 //! Above the jobs, paid results a run couldn't keep (#369) wait for a decision: record again,
 //! put on the canvas, or discard. None of these calls the provider again.
 use super::*;
+use nodecraft_engine::provider_names::provider_name;
 use nodecraft_engine::run_host::{HeldAction, HeldView, MAX_HELD};
 use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_hint, failure_label};
 
 /// What a click in the panel asked for, applied after it is drawn.
 enum Action {
     Cancel(nodecraft_engine::run_jobs::JobKey),
+    /// Every job that hasn't ended.
+    CancelAll,
+    Show(CanvasId, NodeId),
     Retry(NodeId),
+    /// A failed card and the cards that were waiting for it.
+    Continue(Vec<NodeId>),
     Clear,
     /// A held result's command (`run.held_retry`, …) and its id.
     Held(&'static str, u64),
@@ -51,10 +59,12 @@ impl NodeCraftApp {
             if jobs.is_empty() {
                 return;
             }
-            egui::ScrollArea::vertical().max_height(t.minimap_height * 2.0).show(ui, |ui| {
+            cancel_all(ui, &jobs, runs.behind(), t, &mut action);
+            let left = self.session.document().canvases().get(&self.canvas).and_then(|canvas| runs.left_waiting(canvas));
+            rows(ui, "queue_rows_scroll", t.minimap_height * 2.0, t, |ui| {
                 egui::Grid::new("queue_rows").num_columns(5).spacing([t.control_gap * 2.0, t.control_gap]).striped(true).show(ui, |ui| {
                     for view in &jobs {
-                        self.queue_row(ui, view, t, &mut action);
+                        self.queue_row(ui, view, left.as_ref(), t, &mut action);
                         ui.end_row();
                     }
                 });
@@ -66,6 +76,12 @@ impl NodeCraftApp {
         self.queue_open = open;
         let result = match action {
             Some(Action::Cancel(key)) => self.runs.as_mut().map_or(Ok(()), |runs| runs.cancel(key)),
+            Some(Action::CancelAll) => self.session.dispatch("run.cancel_all", &serde_json::json!({"accept_loss": true})).map(|_| ()),
+            Some(Action::Show(canvas, node)) => {
+                self.show_card(canvas, node);
+                Ok(())
+            }
+            Some(Action::Continue(nodes)) => self.request_runs(nodes, super::generate::RunKind::Continue),
             Some(Action::Retry(node)) => self.request_run(node, super::generate::RunKind::Generate),
             Some(Action::Clear) => {
                 if let Some(runs) = &mut self.runs {
@@ -107,14 +123,15 @@ impl NodeCraftApp {
         };
         ui.label(egui::RichText::new(kept).color(t.text_muted));
         let marked = held.iter().any(|view| view.saved) && held.iter().any(|view| !view.saved);
-        egui::Grid::new("queue_held").num_columns(3).spacing([t.control_gap * 2.0, t.control_gap]).striped(true).show(ui, |ui| {
+        let grid = egui::Grid::new("queue_held").num_columns(3).spacing([t.control_gap * 2.0, t.control_gap]).striped(true);
+        let list = |ui: &mut egui::Ui| {
             for view in held {
                 let node = self.session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
                 let title = node.map_or_else(
                     || "Deleted card".to_owned(),
                     |node| crate::card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor())),
                 );
-                ui.label(title).on_hover_text(format!("{} · {}", view.provider, view.model));
+                ui.label(title).on_hover_text(format!("{} · {}", provider_name(&view.provider), view.model));
                 ui.horizontal(|ui| {
                     ui.add(crate::icons::Icon::Error.image(ui.ctx(), t.icon_size, t).tint(t.danger));
                     ui.label(egui::RichText::new(&view.reason).color(t.danger));
@@ -156,20 +173,28 @@ impl NodeCraftApp {
                 });
                 ui.end_row();
             }
+        };
+        rows(ui, "queue_held_scroll", f32::INFINITY, t, |ui| {
+            grid.show(ui, list);
         });
         ui.separator();
     }
 
-    fn queue_row(&self, ui: &mut egui::Ui, view: &JobView, t: &Tokens, action: &mut Option<Action>) {
+    fn queue_row(&self, ui: &mut egui::Ui, view: &JobView, left: Option<&super::runs::LeftWaiting>, t: &Tokens, action: &mut Option<Action>) {
         let node = self.session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
         let title = node.map_or_else(
             || "Deleted card".to_owned(),
             |node| crate::card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor())),
         );
-        ui.label(title);
+        if node.is_none() {
+            ui.label(title);
+        } else if ui.add(egui::Button::new(title).frame(false)).on_hover_text("Show this card").clicked() {
+            *action = Some(Action::Show(view.canvas, view.node));
+        }
         match (&view.provider, &view.model) {
-            (Some(provider), Some(model)) => ui.label(format!("{provider} · {model}")),
-            (Some(provider), None) => ui.label(provider.as_str()),
+            (Some(provider), Some(model)) => ui.label(format!("{} · {model}", provider_name(provider))),
+            (Some(provider), None) => ui.label(provider_name(provider)),
+            _ if view.skipped => ui.label(""),
             _ => ui.label(egui::RichText::new("Local").color(t.text_muted)),
         };
         let color = match &view.state {
@@ -199,7 +224,10 @@ impl NodeCraftApp {
                 }
             });
         } else {
-            ui.label(egui::RichText::new(view.status()).color(color));
+            let status = ui.label(egui::RichText::new(view.status()).color(color));
+            if view.skipped {
+                status.on_hover_text(NEVER_SENT);
+            }
         }
         ui.label(price(view));
         if !view.state.is_final() {
@@ -211,21 +239,143 @@ impl NodeCraftApp {
             {
                 *action = Some(Action::Cancel(view.key));
             }
-        } else if matches!(view.state, JobState::Failed { .. } | JobState::Cancelled) && view.provider.is_some() {
+        } else if matches!(view.state, JobState::Failed { .. } | JobState::Cancelled) && (view.provider.is_some() || view.skipped) {
             let can = view.canvas == self.canvas && node.is_some() && self.runs.as_ref().is_some_and(|runs| !runs.is_running(view.canvas, view.node));
-            if ui
-                .add_enabled(can, egui::Button::new("Retry"))
-                .on_hover_text("Quote this card again and run it")
-                .on_disabled_hover_text("Open its canvas, and wait for its card to finish running, to retry it")
-                .clicked()
-            {
-                *action = Some(Action::Retry(view.node));
-            }
+            const WAIT: &str = "Open its canvas, and wait for its card to finish running, to retry it";
+            let waiting = left.filter(|_| can).map(|left| left.with(view.node)).filter(|cards| cards.len() > 1);
+            // Nothing already paid for is paid for again on the side: a held result waits for its
+            // own decision, and another card that may have been charged for its own Retry.
+            let waiting = waiting.filter(|cards| {
+                self.runs.as_ref().is_some_and(|runs| {
+                    let paid = |node: NodeId| {
+                        let card = runs.card(view.canvas, node);
+                        card.held || (node != view.node && card.maybe_charged)
+                    };
+                    !cards.iter().copied().any(paid)
+                })
+            });
+            ui.horizontal(|ui| {
+                if ui.add_enabled(can, egui::Button::new("Retry")).on_hover_text("Quote this card again and run it").on_disabled_hover_text(WAIT).clicked() {
+                    *action = Some(Action::Retry(view.node));
+                }
+                // Retry runs this card alone, and what needed its result would still wait.
+                if let Some(cards) = waiting {
+                    let others = cards.len().saturating_sub(1);
+                    let hint = format!("Quote this card and the {others} card{} that couldn't run without it as one run", if others == 1 { "" } else { "s" });
+                    if ui.button(super::generate::CONTINUE).on_hover_text(hint).clicked() {
+                        *action = Some(Action::Continue(cards));
+                    }
+                }
+            });
         } else {
             ui.label("");
         }
     }
 }
+
+/// The jobs a cancel of everything would stop now: not ended, and not stopping already.
+fn stoppable(jobs: &[JobView]) -> impl Iterator<Item = &JobView> {
+    jobs.iter().filter(|view| !view.state.is_final() && !view.cancel_requested)
+}
+
+/// What stopping all of them can't take back, and whether there is any such: those of them already
+/// sent, then those asked to stop before. Jobs that ended aren't spoken of: their rows say what they
+/// cost.
+pub(super) fn may_be_billed(jobs: &[JobView]) -> (String, bool) {
+    let billable = |view: &&JobView| view.sent && view.provider.is_some();
+    let sent = stoppable(jobs).filter(billable).count();
+    let stopping = jobs.iter().filter(|view| !view.state.is_final() && view.cancel_requested).filter(billable).count();
+    let billed = match sent {
+        // With nothing left to ask, "none" would read as if nothing could be billed.
+        0 if stoppable(jobs).next().is_none() => String::new(),
+        0 => "None of these has been sent yet".to_owned(),
+        1 => "1 is already running and may still be billed".to_owned(),
+        more => format!("{more} are already running and may still be billed"),
+    };
+    let other = if billed.is_empty() { "" } else { "more " };
+    let stopping = match stopping {
+        0 => String::new(),
+        1 => format!("1 {other}is already stopping and may still be billed"),
+        jobs => format!("{jobs} {other}are already stopping and may still be billed"),
+    };
+    let may_be = sent > 0 || !stopping.is_empty();
+    (
+        match (billed.is_empty(), stopping.is_empty()) {
+            (false, false) => format!("{billed}. {stopping}"),
+            _ => billed + &stopping,
+        },
+        may_be,
+    )
+}
+
+/// The button that stops every job, and what waits behind them, over what it can't take back.
+/// Nothing when there is one job and nothing behind it: its own row does the same. `behind` is
+/// [`super::runs::Runs::behind`].
+fn cancel_all(ui: &mut egui::Ui, jobs: &[JobView], behind: (usize, bool), t: &Tokens, action: &mut Option<Action>) {
+    let count = stoppable(jobs).count();
+    let (waiting, more) = behind;
+    if count < 2 && !more {
+        return;
+    }
+    let label = if count < 2 { "Cancel all".to_owned() } else { format!("Cancel all {count} jobs") };
+    if ui.button(label).on_hover_text("Stop everything running or queued, and what waits for it").clicked() {
+        *action = Some(Action::CancelAll);
+    }
+    let (billed, may_be) = may_be_billed(jobs);
+    let unsent = match waiting {
+        0 if more => "Their next steps won't be sent".to_owned(),
+        0 => String::new(),
+        1 => "1 waiting card won't be sent".to_owned(),
+        cards => format!("{cards} waiting cards won't be sent"),
+    };
+    let text = [billed, unsent].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(". ");
+    // On a line of its own, where it wraps: beside the button it would push the panel wider than
+    // a small window.
+    ui.label(egui::RichText::new(text).color(if may_be { t.stale } else { t.text_muted }));
+}
+
+/// The panel's rows, at most `height` tall: as wide as they are, or as the window leaves room for,
+/// and scrolled sideways past that, so their last buttons can always be reached.
+fn rows(ui: &mut egui::Ui, id: &str, height: f32, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
+    let key = ui.id().with((id, "width"));
+    // Measured by the last pass: a scroll area takes the width it is given, not its content's.
+    let last = ui.data(|data| data.get_temp::<f32>(key)).unwrap_or_default();
+    let room = crate::floating::body_width(ui.ctx(), t);
+    ui.set_min_width(last.min(room));
+    let shown = egui::ScrollArea::both().id_salt(id).max_height(height).show(ui, |ui| {
+        add(ui);
+        if last > room {
+            // The bar that scrolls sideways floats over the content: keep it off the last row.
+            let bar = ui.spacing().scroll;
+            ui.add_space(bar.bar_inner_margin + bar.bar_width + bar.bar_outer_margin);
+        }
+    });
+    let width = shown.content_size.x;
+    if width.is_finite() && (width - last).abs() > 0.5 {
+        ui.data_mut(|data| data.insert_temp(key, width));
+        ui.ctx().request_discard("the queue's rows changed width");
+    }
+}
+
+/// The stop button beside a running card's status. `at` is where it starts, in the canvas's
+/// world space. Returns whether it was clicked.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stop_button(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasView, viewport: Rect, card: Rect, at: Pos2, node: NodeId, t: &Tokens) -> bool {
+    let rect = Rect::from_min_size(at, Vec2::splat(t.label_size));
+    let hit = crate::theme::badge_hit(view.rect_to_screen(viewport.min, rect), t.min_target, view.rect_to_screen(viewport.min, card).bottom());
+    let response = ui.interact(hit, ui.id().with(("run_stop", node)), Sense::click());
+    let state = crate::theme::State::of(&response);
+    if state != crate::theme::State::Rest {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    crate::icons::Icon::Close.paint(ui.ctx(), painter, rect, state.tint(t.text_muted, t.text), t);
+    crate::focus::ring_if_focused(ui, painter, &response, rect, t.control_gap, 1.0 / view.zoom, t);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, STOP));
+    response.on_hover_text("Stop this card for this run, and what waits for it. A job already sent may still be billed.").clicked()
+}
+
+/// The stop button's name.
+pub(super) const STOP: &str = "Stop this card";
 
 /// The link beside a failure that says more about it, and what it says once it does.
 pub(super) const SHOW_DETAILS: &str = "Show details";
@@ -262,6 +412,9 @@ impl NodeCraftApp {
 /// The price column: the run's estimate, since the settled charge isn't shown here yet. A job
 /// that may have reached the provider is never shown as refunded or free.
 fn price(view: &JobView) -> String {
+    if view.skipped {
+        return "Not charged".into();
+    }
     if view.provider.is_none() {
         return "Free".into();
     }
@@ -278,14 +431,39 @@ fn price(view: &JobView) -> String {
     }
 }
 
-/// The run status a card shows under itself: what its job is doing, or why its last run failed.
-pub(super) fn card_status(runs: &super::runs::Runs, canvas: CanvasId, node: NodeId, t: &Tokens) -> Option<(String, egui::Color32, Option<String>)> {
-    if let Some(status) = runs.card_status(canvas, node) {
-        return Some((status, t.accent_text, None));
+/// Why a card stopped before it got a job has nothing to show.
+const NEVER_SENT: &str = "It was stopped, or a card it waits for was, so nothing of it was sent";
+
+/// The run status a card shows under itself.
+pub(super) struct CardStatus {
+    pub text: String,
+    pub color: egui::Color32,
+    /// More about it, on hover.
+    pub why: Option<String>,
+    /// Its run failed: the error icon leads the text.
+    pub failed: bool,
+    /// It has a job queued or running.
+    pub live: bool,
+}
+
+/// What a card's job is doing, why its last run failed, or that it was stopped.
+pub(super) fn card_status(runs: &super::runs::Runs, canvas: CanvasId, node: NodeId, t: &Tokens) -> Option<CardStatus> {
+    if let Some(text) = runs.card_status(canvas, node) {
+        return Some(CardStatus { text, color: t.accent_text, why: None, failed: false, live: true });
     }
-    let why = runs.failure(canvas, node)?;
-    let cause = cause_of(why);
-    let label = cause.map_or_else(|| "Run failed".to_owned(), |cause| format!("Run failed: {}", failure_label(cause, why)));
-    let hover = cause.map_or_else(|| why.to_owned(), |cause| format!("{why}\n\n{}", failure_hint(cause, why)));
-    Some((label, t.danger, Some(hover)))
+    if let Some(why) = runs.failure(canvas, node) {
+        let cause = cause_of(why);
+        let text = cause.map_or_else(|| "Run failed".to_owned(), |cause| format!("Run failed: {}", failure_label(cause, why)));
+        let why = cause.map_or_else(|| why.to_owned(), |cause| format!("{why}\n\n{}", failure_hint(cause, why)));
+        return Some(CardStatus { text, color: t.danger, why: Some(why), failed: true, live: false });
+    }
+    let unsent = runs.stopped(canvas, node)?;
+    let why = if unsent {
+        NEVER_SENT
+    } else if runs.card(canvas, node).maybe_charged {
+        "It was stopped after it was sent, so it may still be billed"
+    } else {
+        "It was stopped before it finished"
+    };
+    Some(CardStatus { text: "Stopped".into(), color: t.text_muted, why: Some(why.into()), failed: false, live: false })
 }

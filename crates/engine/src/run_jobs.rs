@@ -9,6 +9,8 @@
 //!   may still be billed, so the cost stays unresolved. It is never shown as refunded or free.
 //! - **Refused:** the provider refused to stop it, or didn't confirm. It may still run and be
 //!   billed, so it is followed to its end and its result kept ([`JobView::cancel_refused`]).
+//! - **Skipped:** the card never got a job, because it or a card it waits on was stopped. It has a
+//!   view of its own that says so ([`JobView::skipped`]).
 //! - **Too late:** it finished, or failed, before the cancel took effect. The result is kept.
 use nodecraft_exec::scheduler::JobId;
 use nodecraft_providers::{ErrorKind as Cause, JobProgress, Output, RunUpdate};
@@ -81,6 +83,9 @@ pub struct JobView {
     /// The provider refused to stop the job, or didn't confirm it did: it may still run and be
     /// billed, so it is followed to its end.
     pub cancel_refused: bool,
+    /// No job at all: a card that was never sent because it, or a card it waits on, was stopped.
+    /// It ended as [`JobState::Cancelled`].
+    pub skipped: bool,
     /// The provider itself reported the job (submitted, queued or running), or answered it with
     /// blocked content it may have made first, so it was sent and may be billed.
     pub(crate) reported_sent: bool,
@@ -191,6 +196,33 @@ impl Preview {
 }
 
 impl JobView {
+    /// A job of `node` that waits in the queue, or, `skipped`, one of a card that never gets one.
+    pub(crate) fn new(key: JobKey, canvas: CanvasId, node: NodeId, skipped: bool) -> Self {
+        Self {
+            key,
+            canvas,
+            node,
+            provider: None,
+            model: None,
+            estimate: None,
+            up_to: false,
+            state: if skipped { JobState::Cancelled } else { JobState::Queued },
+            sent: false,
+            cancel_requested: false,
+            cancel_refused: false,
+            skipped,
+            reported_sent: false,
+            partial: None,
+            partial_attempt: 0,
+            unrefused_attempt: false,
+            preview: None,
+            made: None,
+            note: None,
+            detail: None,
+            timing: Timing::default(),
+        }
+    }
+
     /// The time a running job has taken, against what is usual, once it has taken a while:
     /// `1:40, usually about 2 min`.
     fn time_note(&self) -> Option<String> {
@@ -249,6 +281,7 @@ impl JobView {
             JobState::Failed { .. } if self.cancel_requested => "Failed before it could be cancelled".into(),
             JobState::Failed { cause: Some(cause), reason } => format!("Failed: {}", failure_label(*cause, reason)),
             JobState::Failed { .. } => "Failed".into(),
+            JobState::Cancelled if self.skipped => "Stopped before it was sent".into(),
             JobState::Cancelled if self.sent => "Cancelled after it was sent (cost unresolved)".into(),
             JobState::Cancelled => "Cancelled before it was sent".into(),
         }
@@ -337,6 +370,12 @@ pub fn failure_label(cause: Cause, reason: &str) -> &'static str {
 /// [`fix_hint`] for a failure whose text is known, with the context-window refusal's own advice.
 pub fn failure_hint(cause: Cause, reason: &str) -> &'static str {
     if cause == Cause::UnsupportedInput && nodecraft_providers::is_context_limit_text(reason) { CONTEXT_LIMIT_HINT } else { fix_hint(cause) }
+}
+
+/// Whether a card's run ended with `reason` only because a card before it gave no result: it was
+/// never sent, and runs once that one does.
+pub fn is_skipped(reason: &str) -> bool {
+    reason.starts_with(nodecraft_exec::run::SKIPPED)
 }
 
 /// The cause named by a job's failure reason: a provider error's own prefix, or a budget refusal.
@@ -650,6 +689,7 @@ mod tests {
             sent: false,
             cancel_requested: false,
             cancel_refused: false,
+            skipped: false,
             reported_sent: false,
             partial: None,
             partial_attempt: 0,

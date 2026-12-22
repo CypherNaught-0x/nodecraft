@@ -58,6 +58,7 @@ impl NodeCraftApp {
     /// and the providers flag the cards read.
     pub(super) fn empty_canvas(&mut self, ui: &egui::Ui, viewport: Rect, blocked: bool, t: &Tokens) {
         // Programmatic and test windows without guidance pay nothing; the cards then assume ready.
+        self.add_node_rect = None;
         if !self.guidance {
             return;
         }
@@ -83,10 +84,13 @@ impl NodeCraftApp {
         }
     }
 
-    /// Opens the quick-add palette in the middle of the canvas.
-    fn open_palette_in_middle(&mut self, viewport: Rect) {
+    /// Opens the quick-add palette in the middle of the canvas. What is chosen goes to the free
+    /// spot nearest there, since this place wasn't pointed at.
+    pub(super) fn open_palette_in_middle(&mut self, viewport: Rect) {
         let at = viewport.center();
-        self.palette = Some(Palette::new(self.view.to_world(viewport.min, at), at));
+        let mut palette = Palette::new(self.view.to_world(viewport.min, at), at);
+        palette.anywhere = true;
+        self.palette = Some(palette);
         self.turn_into = None;
     }
 
@@ -94,7 +98,7 @@ impl NodeCraftApp {
     /// the canvas's lower-left corner that opens the quick-add palette in the middle.
     fn add_node_button(&mut self, ctx: &egui::Context, viewport: Rect, blocked: bool, t: &Tokens) {
         let mut add = false;
-        egui::Area::new(egui::Id::new("nodecraft.add_node"))
+        let button = egui::Area::new(egui::Id::new("nodecraft.add_node"))
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::LEFT_BOTTOM)
             .fixed_pos(viewport.left_bottom() + Vec2::new(t.card_padding, -t.card_padding))
@@ -109,10 +113,11 @@ impl NodeCraftApp {
                     .show(ui, |ui| {
                         add = ui
                             .button("+ Add node")
-                            .on_hover_text("Open the quick-add palette in the middle of the canvas (or double-click the canvas)")
+                            .on_hover_text(crate::shortcut::with_shortcut(ctx, "Open the quick-add palette in the middle of the canvas", "Command+K"))
                             .clicked();
                     });
             });
+        self.add_node_rect = Some(button.response.rect);
         if add {
             self.open_palette_in_middle(viewport);
         }
