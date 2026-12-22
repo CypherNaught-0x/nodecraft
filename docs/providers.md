@@ -568,7 +568,8 @@ A ComfyUI or Comfy Cloud run can save more than NodeCraft fetches: 256 MiB per f
 512 files from a ComfyUI server or 256 from Comfy Cloud. What fits is recorded on the card. The
 rest stays on the server, and a warning names those files and where they are; `run.jobs` gives the
 same text as the job's `note`. A result that has to be held says it in its reason, also after a restart.
-When nothing fits, the step fails with that explanation.
+When nothing fits, the step fails with that explanation; for Comfy Cloud it says first that the job
+may have been billed.
 
 ## Provider quotes
 
