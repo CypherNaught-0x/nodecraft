@@ -247,6 +247,10 @@ fn an_account_name_that_looks_random_or_is_cut_by_another_rule_goes_whole() {
         ("no access for Maria Kowalski1985 here", "no access for <user> here"),
         ("can't open Maria Kowalski1985/Client.ncraft", "can't open <path>"),
         ("can't open Acme/shoot.Maria Kowalski1985", "can't open <path>"),
+        ("can't copy Maria Kowalski1985/shoot.obj,/srv/shoot.obj", "can't copy <path>"),
+        ("moved Maria Kowalski1985/fox.png=/srv/fox.png: denied", "moved <path>: denied"),
+        (r"moved Maria Kowalski1985\fox.png,//nas/fox.png", "moved <path>"),
+        ("moved /data/Maria Kowalski1985/fox.png", "moved <path>"),
         ("write to Maria Kowalski1985@example.com", "write to <email>"),
     ] {
         assert_eq!(spaced.redact(text).as_str(), want, "{text:?}");
@@ -295,6 +299,9 @@ fn an_account_name_inside_an_address_or_a_path_doesn_t_save_the_rest_of_it() {
         let elsewhere = Redactor::new(None, Some(Path::new("/Users/somebody")));
         assert_eq!(elsewhere.redact(text).as_str(), want, "{text:?}");
     }
+    // A name that ends in a sign ends a word as the sign does.
+    let anna = Redactor::new(None, Some(Path::new("/Users/anna_")));
+    assert_eq!(anna.redact(r"moved anna_\\nas\Client X").as_str(), "moved <user><path>");
 }
 
 #[test]
@@ -316,6 +323,17 @@ fn a_network_folder_written_with_slashes_goes_whole() {
         (r"moved Acme\Fox\shoot.obj(C:\Team Share\x)", "moved <path>"),
         ("moved Acme/Fox/shoot.obj=~/x; 2 files", "moved <path>; 2 files"),
         ("images,//nas/share/x", "images,<path>"),
+        // Whatever stands before it.
+        ("image \"fox\"->//cdn.example.com/maria/private.png?sv=1 failed", "image \"…\"-><path>"),
+        ("\"fox\")//cdn.example.com/maria/private.png", "\"…\")<path>"),
+        ("…//cdn.example.com/maria/private.png", "…<path>"),
+        ("//…/maria/private.png", "<path>"),
+        ("<!--//cdn.example.com/maria/fox.png-->", "<!--<path>"),
+        ("*//https://example.com/maria/private?sv=1 failed", "*<path>"),
+        // A scheme that is only spoken of, or stands in a link to somewhere else.
+        ("the file:// scheme is not supported here", "the file:// scheme is not supported here"),
+        ("get https://x.example.com/?u=file:///a failed twice", "get https://x.example.com/… failed twice"),
+        ("see profile://default and go on", "see profile://default and go on"),
         // Not a folder: a link, and two slashes alone.
         ("GET https://api.example.com/v1 failed", "GET https://api.example.com/… failed"),
         ("GET https://api.example.com failed", "GET https://api.example.com failed"),
@@ -413,7 +431,7 @@ fn a_short_or_ordinary_home_folder_changes_no_words() {
 proptest::proptest! {
     #[test]
     fn knowing_the_account_name_never_lets_more_through(
-        name in "[a-z]{3,7}",
+        name in "[a-z]{3,7}( [a-z]{3,7})?",
         parts in proptest::collection::vec(
             proptest::prop_oneof![proptest::strategy::Just("NAME".to_owned()), "[a-z0-9]{1,7}", "[-_./@+ ]", "[-_./@+,=( ]", proptest::strategy::Just("//".to_owned())],
             1..16,

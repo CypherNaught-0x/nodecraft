@@ -32,8 +32,8 @@ const APP_FOLDER: &str = "<app-folder>";
 /// What NodeCraft makes there and messages name. Anything else may be the person's: they can choose
 /// a folder that holds their projects too. `config.toml` also has copies, such as `config.toml.bak`.
 const APP_FILES: [&str; 6] = ["config.toml", "control", "logs", "plugins", "recovery", "updates"];
-/// Links to a folder: a path like any other, which may hold spaces.
-const FOLDER_LINKS: [&str; 5] = ["file://", "smb://", "afp://", "nfs://", "cifs://"];
+/// The start of a link to a folder, which is a path like any other and may hold spaces.
+const FOLDER_SCHEMES: [&str; 5] = ["file", "smb", "afp", "nfs", "cifs"];
 const PATH: &str = "<path>";
 const LINK: &str = "<link>";
 const HIDDEN: &str = "<hidden>";
@@ -85,8 +85,8 @@ impl std::fmt::Display for Redacted {
 pub struct Redactor {
     /// NodeCraft's settings folder, as messages may spell it, longest first.
     app_folder: Vec<String>,
-    /// The person's home folder.
-    home: Option<String>,
+    /// The person's home folder, also with [`USER_MARK`] for their name.
+    home: Vec<String>,
     /// The person's account name.
     user: Option<String>,
 }
@@ -115,7 +115,9 @@ impl Redactor {
             .and_then(Path::file_name)
             .map(|name| clean(&name.to_string_lossy()))
             .filter(|name| name.chars().count() > 2 && !ordinary.contains(&name.to_ascii_lowercase().as_str()));
-        Self { app_folder: folders, home: home.filter(|path| named(path)).map(|path| path.to_string_lossy().into_owned()), user }
+        let home = home.filter(|path| named(path)).map(|path| path.to_string_lossy().into_owned());
+        let marked = home.as_deref().zip(user.as_deref()).map(|(home, user)| without_name(home, user));
+        Self { app_folder: folders, home: home.into_iter().chain(marked).collect(), user }
     }
 
     /// [`Self::new`] with the home folder the environment names.
@@ -139,17 +141,17 @@ impl Redactor {
         }
         let mut lines = Vec::new();
         for line in &kept {
-            let line = self.without_paths(line);
             // Before the rules below: they could take out a part of the name and leave the rest.
             let line = match &self.user {
-                Some(user) => without_name(&line, user),
-                None => line,
+                Some(user) => without_name(line, user),
+                None => line.clone(),
             };
+            let line = self.without_paths(&line);
             // A rule may need the name to see what a word is: its digits count in a key, and it may
             // be a file's ending. So each looks at the word both ways.
             let named = |word: &str| self.user.as_deref().filter(|_| word.contains(USER_MARK)).map(|user| word.replace(USER_MARK, user));
             let address = |word: &str| relative_path(word).or_else(|| email(word));
-            let line = words(&line, |word| address(word).or_else(|| named(word).and_then(|word| word.split(' ').find_map(address))));
+            let line = words(&line, |word| address(word).or_else(|| named(word).and_then(|word| address(&word).or_else(|| word.split(' ').find_map(address)))));
             let in_key = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '=' | '~' | USER_MARK);
             let random = |token: &str| {
                 // `maria85-macbook` is no key: something beside the name has to look like one.
@@ -199,13 +201,17 @@ impl Redactor {
             let (second, third) = (next.next(), next.next());
             let begins = previous.is_none_or(|p: char| !p.is_alphanumeric());
             let found = match c {
+                // A folder on the network, unless a link's scheme stands before it.
+                '/' if second == Some('/') => {
+                    begins
+                        && !matches!(previous, Some(':' | '/' | '\\'))
+                        && line.get(at..).unwrap_or_default().trim_start_matches('/').starts_with(|n: char| !n.is_whitespace())
+                }
                 // Not the slash in `and/or`, in a link that was already cut, or in `<app-folder>/x`.
-                // Two are a folder on the network, unless a link's scheme stands before them.
                 '/' => {
                     begins
                         && !matches!(previous, Some('/' | '\\' | '.' | '_' | '-' | '~' | '>' | ')' | ']' | '…' | '*'))
-                        && !(previous == Some(':') && second == Some('/'))
-                        && line.get(at..).unwrap_or_default().trim_start_matches('/').starts_with(|n: char| !n.is_whitespace() && n != '…')
+                        && second.is_some_and(|n| !n.is_whitespace() && n != '…')
                 }
                 '\\' => begins && second == Some('\\'),
                 '~' => begins && second.is_some_and(is_separator),
@@ -216,17 +222,36 @@ impl Redactor {
                 start = Some(at);
                 break;
             }
-            previous = Some(c);
+            // The account name ends as it does without its mark.
+            previous = self.user.as_deref().filter(|_| c == USER_MARK).map_or(Some(c), |user| user.chars().next_back());
         }
         // Folders of people, wherever they stand in a word. One in a later word than `start` changes
         // nothing, and to look for it each time would take long in a message full of paths.
         let end = start.and_then(|at| line.get(at..)?.find(' ').map(|space| at.saturating_add(space))).unwrap_or(line.len());
         let lower = line.get(..end).unwrap_or(line).to_ascii_lowercase();
-        let marks = ["/users/", "/home/", r"\users\"].iter().chain(&FOLDER_LINKS);
-        let people = marks.filter_map(|mark| lower.find(mark));
-        let home = self.home.as_deref().and_then(|home| line.get(..end.saturating_add(home.len())).unwrap_or(line).find(home));
+        let people = ["/users/", "/home/", r"\users\"].into_iter().filter_map(|mark| lower.find(mark));
+        let home = self.home.iter().filter_map(|home| line.get(..end.saturating_add(home.len())).unwrap_or(line).find(home));
+        let people = people.chain(folder_link(&lower));
         people.chain(home).map(|at| word_start(line, at)).chain(start).min()
     }
+}
+
+/// Whether `c` belongs to a word: a letter, a digit, or the account name.
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || c == USER_MARK
+}
+
+/// Where the first link to a folder in `lower` starts: one of [`FOLDER_SCHEMES`] as a whole word,
+/// with something after it.
+fn folder_link(lower: &str) -> Option<usize> {
+    lower.match_indices("://").find_map(|(at, mark)| {
+        let before = lower.get(..at)?;
+        let scheme = FOLDER_SCHEMES.iter().find(|scheme| before.ends_with(**scheme))?;
+        let start = before.len().saturating_sub(scheme.len());
+        let whole = before.get(..start)?.chars().next_back().is_none_or(|c| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')));
+        let more = lower.get(at.saturating_add(mark.len())..)?.starts_with(|c: char| !c.is_whitespace());
+        (whole && more).then_some(start)
+    })
 }
 
 fn is_separator(c: char) -> bool {
@@ -392,8 +417,7 @@ fn word_start(line: &str, at: usize) -> usize {
 fn link(word: &str) -> Option<String> {
     let lower = word.to_ascii_lowercase();
     // `//nas.local/Team` looks like a link without its scheme.
-    let network = lower.split_once("//").is_some_and(|(front, _)| !front.contains(|c: char| c.is_alphanumeric() || matches!(c, ':' | '/' | '\\')));
-    if network || FOLDER_LINKS.iter().any(|scheme| lower.contains(scheme)) {
+    if lower.split_once("//").is_some_and(|(front, _)| !front.contains(|c: char| in_word(c) || matches!(c, ':' | '/' | '\\'))) {
         return None;
     }
     let Some((before, after)) = word.split_once("://") else {
@@ -406,6 +430,9 @@ fn link(word: &str) -> Option<String> {
         before.get(at..).and_then(|rest| rest.chars().next()).map_or(at, |c| at.saturating_add(c.len_utf8()))
     });
     let (lead, scheme) = before.split_at_checked(scheme_start).unwrap_or(("", before));
+    if !after.is_empty() && FOLDER_SCHEMES.iter().any(|folder| scheme.eq_ignore_ascii_case(folder)) {
+        return None;
+    }
     // What stands before the link may be one too, or the end of one.
     let lead = if lead.chars().any(char::is_alphanumeric) { "" } else { lead };
     if scheme.is_empty() || scheme.len() > 20 || looks_random(scheme) {
@@ -485,9 +512,8 @@ fn relative_path(word: &str) -> Option<String> {
 /// [`EMAIL`] for a word with an address in it.
 fn email(word: &str) -> Option<String> {
     let (name, host) = word.split_once('@')?;
-    let part = |c: char| c.is_alphanumeric() || c == USER_MARK;
     // The name may end with a sign: `anna_@example.com`.
-    (name.contains(part) && host.starts_with(part)).then(|| EMAIL.to_owned())
+    (name.contains(in_word) && host.starts_with(in_word)).then(|| EMAIL.to_owned())
 }
 
 /// Whether `token` looks made by a machine: a key, a hash, an id. Ordinary words, versions,
