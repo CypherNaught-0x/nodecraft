@@ -526,7 +526,8 @@ const PLAN_DOC: &str = "Preview a batch local export without writing anything. P
     batch alone: whether a file already exists in the folder is only checked when the export runs. Pass-through \
     only: no conversion is performed or implied. With recipe, each image keeps how it was made, as history.export stores \
     it: an entry's `recipe` is whether it has one here, and what became of it in the run's result. An overwrite \
-    that leaves no new recipe beside the file removes the replaced image's; `old_recipe` then says removed, or kept when it couldn't be.";
+    that leaves no new recipe beside the file removes the replaced image's; `old_recipe` then says removed, or kept when it couldn't be. It says left for a recipe file that was there without an \
+    image: that one is never touched, and may describe another image.";
 
 const RUN_DOC: &str = "Write a batch of results into a folder the app has authorized. Same params as \
     export.local_plan. Each asset is hash-verified and copied through a pinned folder descriptor. Overwrite stages \

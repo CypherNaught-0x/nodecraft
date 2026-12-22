@@ -83,7 +83,7 @@ fn webp(text: &str) -> Vec<u8> {
     nodecraft_media::image::DynamicImage::new_rgb8(2, 2).write_to(&mut image, nodecraft_media::image::ImageFormat::WebP).unwrap();
     let mut body = b"WEBPVP8X\x0a\0\0\0\x08\0\0\0\x01\0\0\x01\0\0".to_vec();
     body.extend_from_slice(&image.into_inner()[12..]);
-    let text = format!("prompt:{text}{}", if text.len() % 2 == 0 { " " } else { "" });
+    let text = format!("prompt:{text}{}", if text.len().is_multiple_of(2) { " " } else { "" });
     body.extend_from_slice(b"EXIF");
     body.extend_from_slice(&u32::try_from(text.len()).unwrap().to_le_bytes());
     body.extend_from_slice(text.as_bytes());
@@ -623,12 +623,36 @@ fn replacing_an_image_never_leaves_the_old_ones_recipe_beside_it() {
         assert_eq!(run(json!({"overwrite": true, "recipe": recipe}))["old_recipe"], Json::Null);
         assert_eq!(std::fs::read_to_string(&beside).unwrap(), "my notes");
         std::fs::remove_file(&path).unwrap();
-        // A plain save replaces nothing, so it removes nothing.
+        // Where no image is replaced nothing is removed, also when replacing one was allowed: the
+        // file may belong to a picture that was moved. It is said, as it isn't this image's.
         std::fs::write(&beside, &old).unwrap();
-        assert_eq!(run(json!({"recipe": recipe}))["old_recipe"], Json::Null);
-        assert!(beside.exists());
-        std::fs::remove_file(&path).unwrap();
+        for overwrite in [false, true] {
+            assert_eq!(run(json!({"recipe": recipe, "overwrite": overwrite}))["old_recipe"], "left");
+            assert_eq!(std::fs::read_to_string(&beside).unwrap(), old);
+            std::fs::remove_file(&path).unwrap();
+        }
     }
+}
+
+/// A recipe file whose image was moved away isn't replaced by another image's either.
+#[test]
+fn a_recipe_file_without_its_image_is_left_for_the_person() {
+    let image = jpeg();
+    let old = build("generation.image", &result(text(""), vec![job("the moved one")]), None, Some(&catalog(50))).unwrap().text;
+    let mut s = session(result(Value::Media(asset(&image, "image/jpeg")), vec![job("new")]), &[&image], catalog(50));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fox.jpg");
+    let beside = dir.path().join("fox.jpg.recipe.json");
+    std::fs::write(&beside, &old).unwrap();
+    let saved = save(&mut s, &path, json!({"overwrite": true})).unwrap();
+    assert_eq!((&saved["recipe"]["state"], &saved["old_recipe"]), (&json!("not_saved"), &json!("left")), "{saved}");
+    assert_eq!(std::fs::read_to_string(&beside).unwrap(), old);
+    // This image's own recipe, left from an earlier save, is right as it is.
+    std::fs::remove_file(&beside).unwrap();
+    save(&mut s, &path, json!({"overwrite": true})).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let saved = save(&mut s, &path, json!({})).unwrap();
+    assert_eq!((&saved["recipe"]["state"], &saved["old_recipe"]), (&json!("sidecar"), &Json::Null), "{saved}");
 }
 
 #[cfg(unix)]
@@ -654,6 +678,16 @@ fn a_folder_save_that_replaces_an_image_takes_its_old_recipe_away() {
     let done = run(&mut unrecorded, true);
     assert_eq!((&done["recipe"]["state"], &done["old_recipe"]), (&json!("not_recorded"), &json!("removed")));
     assert!(!beside.exists());
+
+    // Its image was moved: nothing is replaced, so the recipe stays and is reported.
+    std::fs::write(&beside, &old).unwrap();
+    std::fs::remove_file(dir.path().join("fox.jpg")).unwrap();
+    assert_eq!(run(&mut s, false)["old_recipe"], "left");
+    std::fs::remove_file(dir.path().join("fox.jpg")).unwrap();
+    let done = run(&mut unrecorded, true);
+    assert_eq!((&done["recipe"]["state"], &done["old_recipe"]), (&json!("not_recorded"), &json!("left")));
+    assert_eq!(std::fs::read(&beside).unwrap(), old);
+    std::fs::remove_file(&beside).unwrap();
 
     // A link under the name stays, and so does what it points to.
     let outside = tempfile::tempdir().unwrap();

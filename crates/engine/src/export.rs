@@ -69,7 +69,7 @@ pub(crate) struct Saved {
     pub bytes: u64,
     /// What became of the recipe, when one was asked for and the file is an image.
     pub recipe: Option<RecipeOutcome>,
-    /// What became of the recipe file of the image this one replaced.
+    /// What became of a recipe file that was there already, under this image's name.
     pub old_recipe: Option<OldRecipe>,
 }
 
@@ -199,15 +199,16 @@ fn write_controlled(
             Err(_) => Err(std::io::Error::other("the export couldn't be written")),
         }
     };
+    let replaced = overwrite && path.symlink_metadata().is_ok();
     let written = if overwrite { craft_atomic::atomic_write_with(path, fill) } else { craft_atomic::write_new_with(path, fill) };
     match written {
         Ok(()) => copied.map(|bytes| {
             // The image is in place; a recipe file beside it can fail without undoing that.
             let recipe = match stored {
                 store::Copied::Done(outcome) => outcome,
-                store::Copied::Beside(text) => Some(store::beside(path, text, overwrite)),
+                store::Copied::Beside(text) => Some(store::beside(path, text, replaced)),
             };
-            let old_recipe = (overwrite && matches!(what, Exported::Asset(..))).then(|| store::clear_old(path, recipe.as_ref())).flatten();
+            let old_recipe = matches!(what, Exported::Asset(..)).then(|| store::clear_old(path, recipe.as_ref(), replaced)).flatten();
             let mut result = match (what, &drawn) {
                 (Exported::Slides(slides), Some(drawn)) => slides.result(bytes, &drawn.unreadable, &drawn.font_fallbacks),
                 _ => serde_json::json!({"bytes": bytes}),

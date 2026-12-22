@@ -10,7 +10,7 @@ use crate::{
 use nodecraft_format::export::MAX_COLLISION_SUFFIX;
 use nodecraft_format::{
     AssetStore,
-    export::{ExportName, ExportRecipe, MAX_ENTRIES, NameFields, RecipeOutcome, Template},
+    export::{ExportName, ExportRecipe, MAX_ENTRIES, NameFields, OldRecipe, RecipeOutcome, Template},
 };
 use nodecraft_graph::{Generation, JobSettings, Node};
 use nodecraft_types::{AssetRef, CanvasId, Error, ErrorKind, GenerationId, NodeId, Value};
@@ -92,6 +92,9 @@ pub struct FileOutcome {
     /// What became of the recipe, when one was asked for and the file is an image.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe: Option<RecipeOutcome>,
+    /// What became of a recipe file that was there already, under this image's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_recipe: Option<OldRecipe>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Report {
@@ -338,6 +341,7 @@ pub(crate) fn run(assets: &AssetStore, plan: Plan, control: &crate::export_job::
             state: "not_started".into(),
             reason: None,
             recipe: None,
+            old_recipe: None,
         };
         if control.cancel.check().is_err() {
             report.cancelled = true;
@@ -360,6 +364,9 @@ pub(crate) fn run(assets: &AssetStore, plan: Plan, control: &crate::export_job::
                             store::Copied::Done(done) => done,
                             store::Copied::Beside(text) => Some(beside(&destination, &file, text)),
                         };
+                        if !matches!(outcome.recipe, Some(RecipeOutcome::Sidecar { .. })) {
+                            outcome.old_recipe = destination.clear_old(&store::sidecar_name(&file), false);
+                        }
                         outcome.file = Some(file);
                         outcome.bytes = bytes;
                         outcome.reason = warning;

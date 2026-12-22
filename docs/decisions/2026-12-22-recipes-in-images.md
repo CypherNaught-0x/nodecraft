@@ -50,7 +50,9 @@ stay byte for byte. Another image format gets `<file name>.recipe.json` beside i
 text. That file only ever replaces another NodeCraft recipe, never anything else, and never through
 a link. When an image is replaced and no new recipe file takes its place (the choice is off, or the
 result has none), the old one is removed: it would say the new image was made like the old one. The
-export says so (`old_recipe`: `removed`, or `kept` when it couldn't be). Only images carry one. The
+export says so (`old_recipe`: `removed`, or `kept` when it couldn't be). When no image was
+replaced, a recipe file already under the new name is never touched: it may belong to a picture that
+was moved. `old_recipe` is then `left`, and the notice says that it may describe another image. Only images carry one. The
 text is JSON, at most 64 KiB and 16 model calls, with `"nodecraft_recipe": 1` as its version; a
 reader ignores fields it doesn't know and refuses a later version. An image is always exported,
 whatever happens to its recipe, and the result says what did: `embedded`, `sidecar`, `not_recorded`

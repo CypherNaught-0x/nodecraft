@@ -63,9 +63,10 @@ pub(crate) fn replaceable(bytes: &[u8]) -> bool {
 }
 
 /// Removes the recipe file beside a replaced image once it describes another one: `outcome` says
-/// whether the new image's own recipe took its place. `None` when there is none, or the file under
-/// its name isn't a recipe.
-pub(crate) fn clear_old(path: &Path, outcome: Option<&RecipeOutcome>) -> Option<OldRecipe> {
+/// whether the new image's own recipe took its place. When no image was `replaced` the file is
+/// someone's still, so it stays. `None` when there is none, or the file under its name isn't a
+/// recipe.
+pub(crate) fn clear_old(path: &Path, outcome: Option<&RecipeOutcome>, replaced: bool) -> Option<OldRecipe> {
     if matches!(outcome, Some(RecipeOutcome::Sidecar { .. })) {
         return None;
     }
@@ -73,6 +74,9 @@ pub(crate) fn clear_old(path: &Path, outcome: Option<&RecipeOutcome>) -> Option<
     file.push(SIDECAR);
     let path = path.with_file_name(file);
     existing(&path).filter(|bytes| replaceable(bytes))?;
+    if !replaced {
+        return Some(OldRecipe::Left);
+    }
     // This takes away the name itself, so a link put there meanwhile is never followed.
     Some(if std::fs::remove_file(&path).is_ok() { OldRecipe::Removed } else { OldRecipe::Kept })
 }
@@ -86,7 +90,11 @@ pub(crate) fn beside(path: &Path, text: &str, replaced: bool) -> RecipeOutcome {
     let shown = sidecar_name(&name.to_string_lossy());
     let path: PathBuf = path.with_file_name(file);
     let fill = |out: &mut std::fs::File| out.write_all(text.as_bytes());
-    let old = replaced && existing(&path).is_some_and(|bytes| replaceable(&bytes));
+    let there = existing(&path);
+    if there.as_deref() == Some(text.as_bytes()) {
+        return RecipeOutcome::Sidecar { file: shown };
+    }
+    let old = replaced && there.is_some_and(|bytes| replaceable(&bytes));
     let written = if old { craft_atomic::atomic_write_with(&path, fill) } else { craft_atomic::write_new_with(&path, fill) };
     match written {
         Ok(()) => RecipeOutcome::Sidecar { file: shown },

@@ -235,6 +235,13 @@ fn saving_over_an_image_without_a_recipe_takes_the_old_recipe_file_away() {
     assert_eq!(save(false), "Exported fox.jpg. The replaced image\u{2019}s recipe file was removed.");
     assert!(!beside.exists());
     assert_eq!(save(false), "Exported fox.jpg.");
+    // The picture was moved and its recipe file wasn't: saving another one there takes nothing away.
+    assert_eq!(save(true), "Exported fox.jpg. Its recipe is in fox.jpg.recipe.json.");
+    std::fs::remove_file(&path).unwrap();
+    let said = "Exported fox.jpg. A recipe file with this image\u{2019}s name was already there. It may describe another image.";
+    assert_eq!(save(false), said);
+    assert!(beside.exists());
+    assert_eq!(h.state().notices.kind_of(said), Some(NoticeKind::Warning));
 }
 
 #[test]
@@ -386,6 +393,8 @@ fn a_batch_says_how_its_recipes_went() {
     assert_eq!(of(json!([removed]), false), " 1 replaced image\u{2019}s recipe file was removed.");
     assert!(!Tally::of_entries(&json!([removed])).failed() && Tally::of_entries(&json!([removed, kept])).failed(), "a wrong recipe is still there");
     assert!(of(json!([kept, kept]), false).contains("couldn\u{2019}t be removed"));
+    let left = json!({"old_recipe": "left"});
+    assert!(Tally::of_entries(&json!([left])).failed() && of(json!([left, left]), false).starts_with(" 2 recipe files with new images"));
 }
 
 #[test]

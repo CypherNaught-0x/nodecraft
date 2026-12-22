@@ -996,7 +996,8 @@ files are checked for that; for another format the preview says so. The switch's
 hint doesn't promise that every address or key in a prompt is found: the preview is where the person
 checks. After an export the notice says where the recipe went or why there is none; a recipe that
 couldn't be saved makes it a warning, and the image is saved either way. Saving over an image
-without a new recipe file removes the replaced image's, and the notice says that too. The browser
+without a new recipe file removes the replaced image's, and the notice says that too. When no image was replaced, a
+recipe file already under the name stays, and the notice says that it may describe another image. The browser
 build has no switch yet: it doesn't export results. It does offer to rebuild dropped images.
 
 A dropped or pasted picture that says how it was made (a NodeCraft recipe or a ComfyUI workflow) is

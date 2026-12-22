@@ -179,7 +179,7 @@ impl<'a> Destination<'a> {
     /// An image's recipe goes into the file, or into one beside it under the same rules. That
     /// second file only ever replaces another recipe, and failing to write it is reported
     /// without undoing the image. When no new one took its place, the recipe of the image that was
-    /// replaced goes too: it describes a picture that is gone.
+    /// replaced goes too: it describes a picture that is gone. When none was, it stays.
     pub(super) fn write(
         &self,
         assets: &AssetStore,
@@ -188,6 +188,7 @@ impl<'a> Destination<'a> {
         name: &str,
         overwrite: bool,
     ) -> Result<(u64, Option<RecipeOutcome>, Option<OldRecipe>), Error> {
+        let replaced = overwrite && self.taken(name).unwrap_or(false);
         let mut copied = store::Copied::Done(None);
         let bytes = self.write_file(
             name,
@@ -201,16 +202,20 @@ impl<'a> Destination<'a> {
         )?;
         let outcome = match copied {
             store::Copied::Done(outcome) => outcome,
-            store::Copied::Beside(text) => Some(self.beside(name, text, overwrite)),
+            store::Copied::Beside(text) => Some(self.beside(name, text, replaced)),
         };
-        let replaced = overwrite && !matches!(outcome, Some(RecipeOutcome::Sidecar { .. }));
-        let old = replaced.then(|| self.clear_old(&store::sidecar_name(name))).flatten();
+        let own = matches!(outcome, Some(RecipeOutcome::Sidecar { .. }));
+        let old = if own { None } else { self.clear_old(&store::sidecar_name(name), replaced) };
         Ok((bytes, outcome, old))
     }
 
-    fn beside(&self, name: &str, text: &str, overwrite: bool) -> RecipeOutcome {
+    fn beside(&self, name: &str, text: &str, replaced: bool) -> RecipeOutcome {
         let file = store::sidecar_name(name);
-        let replace = overwrite && self.read_small(&file, crate::recipe::MAX_BYTES).is_some_and(|bytes| store::replaceable(&bytes));
+        let there = self.read_small(&file, crate::recipe::MAX_BYTES);
+        if there.as_deref() == Some(text.as_bytes()) {
+            return RecipeOutcome::Sidecar { file };
+        }
+        let replace = replaced && there.is_some_and(|bytes| store::replaceable(&bytes));
         let written = self.write_named(
             &file,
             MAX_NAME_BYTES.saturating_add(crate::recipe::SIDECAR.len()),
@@ -227,9 +232,13 @@ impl<'a> Destination<'a> {
         }
     }
 
-    /// Removes `name` when it is a recipe. Whatever else is there, a link too, stays.
-    fn clear_old(&self, name: &str) -> Option<OldRecipe> {
+    /// Removes `name` when it is a recipe and its image was `replaced`. Whatever else is there, a
+    /// link too, stays.
+    pub(crate) fn clear_old(&self, name: &str, replaced: bool) -> Option<OldRecipe> {
         self.read_small(name, crate::recipe::MAX_BYTES).filter(|bytes| store::replaceable(bytes))?;
+        if !replaced {
+            return Some(OldRecipe::Left);
+        }
         let removed = self.verify().and_then(|()| fs::unlinkat(&self.parent, name, AtFlags::empty()).map_err(error));
         Some(if removed.is_ok() { OldRecipe::Removed } else { OldRecipe::Kept })
     }

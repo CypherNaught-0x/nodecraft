@@ -217,6 +217,20 @@ fn results966_failure_continues_without_staging_or_outside_writes() {
     assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
     assert!(std::fs::read_dir(dir.path()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".nodecraft")));
 }
+/// Saved results never replace a file, so a recipe under a new image's name isn't that image's.
+#[test]
+fn a_recipe_file_already_there_is_left_and_reported() {
+    let (mut s, r) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let host = ExportHost::authorize(dir.path()).unwrap();
+    let beside = dir.path().join("Take1-1.png.recipe.json");
+    std::fs::write(&beside, "{\"nodecraft_recipe\": 1}").unwrap();
+    std::fs::write(dir.path().join("Take1-2.png.recipe.json"), "my notes").unwrap();
+    let report = run(&mut s, &r, &host, &request(dir.path()));
+    let old: Vec<_> = report.entries.iter().map(|entry| entry.old_recipe).collect();
+    assert_eq!((old[0], old.iter().flatten().count()), (Some(OldRecipe::Left), 1), "{old:?}");
+    assert_eq!(std::fs::read(&beside).unwrap(), b"{\"nodecraft_recipe\": 1}");
+}
 #[test]
 fn results966_queued_cancel_drop_watch_and_exact_inactive_selector() {
     let (mut s, r) = fixture();

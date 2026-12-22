@@ -30,7 +30,7 @@ pub enum ExportResult {
         /// What became of the recipe, when one was asked for and the file is an image.
         #[serde(skip_serializing_if = "Option::is_none")]
         recipe: Option<nodecraft_format::export::RecipeOutcome>,
-        /// What became of the recipe file of the image this one replaced.
+        /// What became of a recipe file that was there already, under this image's name.
         #[serde(skip_serializing_if = "Option::is_none")]
         old_recipe: Option<nodecraft_format::export::OldRecipe>,
     },

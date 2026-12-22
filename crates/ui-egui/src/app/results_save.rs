@@ -179,6 +179,7 @@ impl NodeCraftApp {
                                 ));
                                 let mut recipes = crate::app::recipe::Tally::default();
                                 report.entries.iter().filter_map(|entry| entry.recipe.as_ref()).for_each(|recipe| recipes.add(recipe));
+                                report.entries.iter().filter_map(|entry| entry.old_recipe).for_each(|old| recipes.add_old(old));
                                 let sentence = recipes.sentence(false);
                                 if !sentence.is_empty() {
                                     ui.add(egui::Label::new(sentence.trim()).wrap());

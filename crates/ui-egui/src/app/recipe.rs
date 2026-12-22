@@ -63,12 +63,15 @@ pub(in crate::app) struct Tally {
     /// How many recipe files of replaced images were removed, and how many couldn't be.
     removed: usize,
     kept: usize,
+    /// How many recipe files were there already although no image was.
+    left: usize,
 }
 impl Tally {
     pub(super) fn add_old(&mut self, old: OldRecipe) {
         let count = match old {
             OldRecipe::Removed => &mut self.removed,
             OldRecipe::Kept => &mut self.kept,
+            OldRecipe::Left => &mut self.left,
         };
         *count = count.saturating_add(1);
     }
@@ -94,6 +97,7 @@ impl Tally {
             match entry["old_recipe"].as_str() {
                 Some("removed") => tally.add_old(OldRecipe::Removed),
                 Some("kept") => tally.add_old(OldRecipe::Kept),
+                Some("left") => tally.add_old(OldRecipe::Left),
                 _ => {}
             }
             let recipe = &entry["recipe"];
@@ -108,10 +112,10 @@ impl Tally {
         }
         tally
     }
-    /// Whether a recipe the person asked for, and that exists, was lost, or one that is wrong now
-    /// is still there.
+    /// Whether a recipe the person asked for, and that exists, was lost, or one that is or may be
+    /// wrong is still there.
     pub(super) fn failed(&self) -> bool {
-        self.unsaved.is_some() || self.kept > 0
+        self.unsaved.is_some() || self.kept > 0 || self.left > 0
     }
     /// The sentences to add, empty when no recipe was asked for and none was replaced. `one` for a single file.
     pub(super) fn sentence(&self, one: bool) -> String {
@@ -141,6 +145,12 @@ impl Tally {
             (n, false) => {
                 text.push_str(&format!(" {n} replaced images\u{2019} recipe files couldn\u{2019}t be removed and don\u{2019}t match the new images."));
             }
+        }
+        match (self.left, one) {
+            (0, _) => {}
+            (_, true) => text.push_str(" A recipe file with this image\u{2019}s name was already there. It may describe another image."),
+            (1, false) => text.push_str(" 1 recipe file with a new image\u{2019}s name was already there. It may describe another image."),
+            (n, false) => text.push_str(&format!(" {n} recipe files with new images\u{2019} names were already there. They may describe other images.")),
         }
         text
     }
