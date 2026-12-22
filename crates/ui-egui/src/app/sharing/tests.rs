@@ -32,8 +32,8 @@ fn relay_peers() -> (String, Peers) {
 }
 
 fn deliver(outs: Vec<Out>, to: &HashMap<Peer, Sender<Vec<u8>>>) {
-    for out in outs {
-        let (Out::Send(peer, frame) | Out::Close(peer, frame)) = out;
+    for out in outs.into_iter().flat_map(Out::apart) {
+        let (Out::Send(peer, frame) | Out::Close(peer, frame)) = out else { continue };
         if let Some(sender) = to.get(&peer) {
             let _ = sender.send(frame.encode().unwrap());
         }

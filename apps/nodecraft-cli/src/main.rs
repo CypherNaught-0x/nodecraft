@@ -494,7 +494,7 @@ fn relay_command(args: &[String]) -> ExitCode {
         Ok(tls) => tls,
         Err(message) => return fail(&message),
     };
-    match relay::start(listen, keeping, tls) {
+    match relay::start(listen, keeping, tls, relay::Limits::default()) {
         Ok(relay) => {
             match relay.secure {
                 Some(secure) => {

@@ -10,10 +10,16 @@ fn project() -> Project {
     project
 }
 
+/// What `out` says with each peer's frame its own.
+fn flat(out: Vec<Out>) -> Vec<Out> {
+    out.into_iter().flat_map(Out::apart).collect()
+}
+
 fn sent(out: &[Out], to: Peer) -> Vec<&Frame> {
     out.iter()
         .filter_map(|o| match o {
             Out::Send(peer, frame) | Out::Close(peer, frame) if *peer == to => Some(frame),
+            Out::Share(peers, frame) if peers.contains(&to) => Some(&**frame),
             _ => None,
         })
         .collect()
@@ -44,7 +50,7 @@ fn updates_go_to_everyone_else() {
         room.join(peer);
     }
     let (_, update) = Mirror::share(&project()).unwrap();
-    let out = room.handle(2, Frame::Update(update.clone()));
+    let out = flat(room.handle(2, Frame::Update(update.clone())));
     assert_eq!(out, vec![Out::Send(1, Frame::Update(update.clone())), Out::Send(3, Frame::Update(update))]);
 }
 
@@ -59,10 +65,10 @@ fn an_asset_goes_from_who_has_it_to_who_asked() {
     let out = room.handle(2, Frame::AssetGet(vec![hash]));
     assert_eq!(out, vec![Out::Send(1, Frame::AssetGet(vec![hash]))]);
     // Peer 1 sends it; it goes on to peer 2, and the room keeps it for the next to ask.
-    let out = room.handle(1, Frame::AssetPut { hash, bytes: bytes.clone() });
+    let out = flat(room.handle(1, Frame::AssetPut { hash, bytes: bytes.clone() }));
     assert_eq!(out, vec![Out::Send(2, Frame::AssetPut { hash, bytes: bytes.clone() })]);
     room.join(3);
-    let out = room.handle(3, Frame::AssetGet(vec![hash]));
+    let out = flat(room.handle(3, Frame::AssetGet(vec![hash])));
     assert_eq!(out, vec![Out::Send(3, Frame::AssetPut { hash, bytes })]);
 }
 
@@ -92,7 +98,7 @@ fn a_newcomer_is_asked_for_what_someone_still_waits_on() {
     // Peer 3 comes with it, is asked, and it goes on to peer 2.
     let out = room.join(3);
     assert!(out.contains(&Out::Send(3, Frame::AssetGet(vec![hash]))), "{out:?}");
-    assert_eq!(room.handle(3, Frame::AssetPut { hash, bytes: bytes.clone() }), vec![Out::Send(2, Frame::AssetPut { hash, bytes })]);
+    assert_eq!(flat(room.handle(3, Frame::AssetPut { hash, bytes: bytes.clone() })), vec![Out::Send(2, Frame::AssetPut { hash, bytes })]);
 }
 
 fn part(total: u64, offset: u64, len: usize) -> Frame {
@@ -109,7 +115,7 @@ fn parts_go_in_order_from_one_sender_to_who_asked() {
     assert_eq!(out.len(), 2, "both others are asked: {out:?}");
     // Both send the first part; the asker takes peer 1's, and only peer 1's after that.
     let (p, total) = (PART_BYTES as u64, PART_BYTES as u64 + 10);
-    assert_eq!(room.handle(1, part(total, 0, PART_BYTES)), vec![Out::Send(3, part(total, 0, PART_BYTES))]);
+    assert_eq!(flat(room.handle(1, part(total, 0, PART_BYTES))), vec![Out::Send(3, part(total, 0, PART_BYTES))]);
     assert!(room.handle(2, part(total, 0, PART_BYTES)).is_empty());
     assert!(room.handle(2, part(total, p, 10)).is_empty());
     // A part out of order isn't passed on.
@@ -118,7 +124,7 @@ fn parts_go_in_order_from_one_sender_to_who_asked() {
     let ask = Frame::AssetFrom { hash: [3; 32], offset: p, len: 10 };
     assert_eq!(room.handle(3, ask.clone()), vec![Out::Send(1, ask)]);
     assert!(room.handle(3, Frame::AssetFrom { hash: [3; 32], offset: 0, len: 10 }).is_empty());
-    assert_eq!(room.handle(1, part(total, p, 10)), vec![Out::Send(3, part(total, p, 10))]);
+    assert_eq!(flat(room.handle(1, part(total, p, 10))), vec![Out::Send(3, part(total, p, 10))]);
     // Whole: nobody waits any more, and the room kept none of it.
     assert!(room.wanted.is_empty());
     assert!(room.assets.is_empty());
@@ -135,7 +141,7 @@ fn asking_again_for_the_whole_starts_it_over() {
     // The asker let it go, and asks again: the first part is passed on once more, from anyone.
     assert_eq!(room.handle(3, Frame::AssetGet(vec![[3; 32]])).len(), 2);
     assert!(room.handle(1, part(100, 40, 60)).is_empty());
-    assert_eq!(room.handle(2, part(100, 0, 40)), vec![Out::Send(3, part(100, 0, 40))]);
+    assert_eq!(flat(room.handle(2, part(100, 0, 40))), vec![Out::Send(3, part(100, 0, 40))]);
 }
 
 #[test]
@@ -169,7 +175,7 @@ fn when_a_sender_leaves_the_others_are_asked_for_the_rest() {
     let again = Frame::AssetFrom { hash: [3; 32], offset: 40, len: 60 };
     assert_eq!(room.leave(1), vec![Out::Send(2, again)]);
     // Peer 2 sends from there on, and its parts reach the asker.
-    assert_eq!(room.handle(2, part(100, 40, 60)), vec![Out::Send(3, part(100, 40, 60))]);
+    assert_eq!(flat(room.handle(2, part(100, 40, 60))), vec![Out::Send(3, part(100, 40, 60))]);
     assert!(room.wanted.is_empty());
 }
 
@@ -188,7 +194,7 @@ fn a_bad_copy_is_asked_of_everyone_else_and_its_sender_is_not_heard_again() {
     // Asked for whole again, peer 1 still isn't heard; another's copy is.
     room.handle(4, Frame::AssetGet(vec![[3; 32]]));
     assert!(room.handle(1, part(100, 0, 40)).is_empty());
-    assert_eq!(room.handle(2, part(100, 0, 40)), vec![Out::Send(4, part(100, 0, 40))]);
+    assert_eq!(flat(room.handle(2, part(100, 0, 40))), vec![Out::Send(4, part(100, 0, 40))]);
     // When that sender leaves, the rest isn't asked of peer 1.
     assert_eq!(room.leave(2), vec![Out::Send(3, Frame::AssetFrom { hash: [3; 32], offset: 40, len: 60 })]);
     // Nor does an ask for more go to it.
@@ -215,7 +221,7 @@ fn a_bad_copy_whose_sender_left_is_asked_of_the_rest_from_the_start() {
     // has dropped what it had, so the report starts it over.
     assert_eq!(room.leave(1), vec![Out::Send(2, Frame::AssetFrom { hash: [3; 32], offset: 40, len: 60 })]);
     assert_eq!(room.handle(3, Frame::AssetBad([3; 32])), vec![Out::Send(2, Frame::AssetGet(vec![[3; 32]]))]);
-    assert_eq!(room.handle(2, part(100, 0, 40)), vec![Out::Send(3, part(100, 0, 40))]);
+    assert_eq!(flat(room.handle(2, part(100, 0, 40))), vec![Out::Send(3, part(100, 0, 40))]);
 }
 
 #[test]
@@ -348,7 +354,7 @@ fn a_commenters_discussion_is_checked_written_and_sent_to_everyone() {
     room.join_link(10, [2; 32], 0);
     // Under another's name: refused, and nothing written, but the commenter stays.
     assert!(matches!(&room.handle(10, put(1, None, Some(thread("Ed"))))[..], [Out::Send(10, Frame::CommentDone { seq: 1, refused: Some(_) })]));
-    let out = room.handle(10, put(2, None, Some(thread("Cy"))));
+    let out = flat(room.handle(10, put(2, None, Some(thread("Cy")))));
     let [Out::Send(1, Frame::Update(update)), Out::Send(10, Frame::Update(_)), Out::Send(10, Frame::CommentDone { seq: 2, refused: None })] = &out[..] else {
         panic!("{out:?}")
     };
@@ -382,7 +388,7 @@ fn a_long_session_of_replaced_text_doesnt_fill_the_room() {
             .apply(&mut project)
             .unwrap();
         let update = sharer.publish(&project).unwrap().unwrap();
-        let out = room.handle(1, Frame::Update(update));
+        let out = flat(room.handle(1, Frame::Update(update)));
         assert!(matches!(out[..], [Out::Send(2, Frame::Update(_))]), "edit {n}: {out:?}");
     }
     assert!(room.held() <= room.limit);
@@ -526,10 +532,66 @@ fn a_restored_room_holds_what_was_stored_and_nothing_that_does_not_check_out() {
     let [Frame::Step2(update)] = sent(&out, 3)[..] else { panic!("{out:?}") };
     joiner.receive(update).unwrap();
     assert_eq!(joiner.materialize().unwrap().unwrap().project, project());
-    let out = restored.handle(3, Frame::AssetGet(vec![hash]));
+    let out = flat(restored.handle(3, Frame::AssetGet(vec![hash])));
     assert_eq!(out, vec![Out::Send(3, Frame::AssetPut { hash, bytes })]);
 
     // A document that isn't an update refuses the room; an empty one is a new room.
     assert!(Room::restore(b"not an update", [], []).is_err());
     assert!(Room::restore(&[], [], []).is_ok_and(|room| room.links().next().is_none()));
+}
+
+/// A room answers an ask for what it keeps with one shared copy, however often the ask names it.
+#[test]
+fn an_asset_named_many_times_in_one_ask_is_sent_once_and_not_copied() {
+    let mut room = Room::new();
+    room.join(1);
+    let bytes = b"image".to_vec();
+    let hash = *blake3::hash(&bytes).as_bytes();
+    room.handle(1, Frame::AssetPut { hash, bytes });
+    room.join(2);
+    let out = room.handle(2, Frame::AssetGet(vec![hash; 4096]));
+    let [Out::Share(to, first)] = &out[..] else { panic!("{} answers", out.len()) };
+    assert_eq!(to[..], [2]);
+    let again = room.handle(1, Frame::AssetGet(vec![hash]));
+    let [Out::Share(_, second)] = &again[..] else { panic!("{again:?}") };
+    assert!(Arc::ptr_eq(first, second), "both are the room's one copy");
+}
+
+#[test]
+fn an_update_for_many_peers_is_one_copy() {
+    let mut room = Room::new();
+    for peer in 1..=MAX_PEERS as u64 {
+        room.join(peer);
+    }
+    let (_, update) = Mirror::share(&project()).unwrap();
+    let out = room.handle(1, Frame::Update(update));
+    assert!(matches!(&out[..], [Out::Share(peers, _)] if peers.len() == MAX_PEERS - 1), "{}", out.len());
+}
+
+#[test]
+fn one_peer_asking_for_what_nobody_has_leaves_the_others_asks_alone() {
+    let mut room = Room::new();
+    for peer in 1..=3 {
+        room.join(peer);
+    }
+    let made_up = |n: u32| *blake3::hash(&n.to_le_bytes()).as_bytes();
+    let flood: Vec<[u8; 32]> = (0..MAX_WANTED as u32).map(made_up).collect();
+    assert_eq!(room.handle(2, Frame::AssetGet(flood.clone())).len(), 2, "both others are asked");
+    // The same again isn't passed on again, and past its most the peer's asks go nowhere.
+    assert!(room.handle(2, Frame::AssetGet(flood)).is_empty());
+    assert!(room.handle(2, Frame::AssetGet(vec![[7; 32]])).is_empty());
+    // Another peer's ask still is.
+    assert_eq!(room.handle(3, Frame::AssetGet(vec![[7; 32]])).len(), 2);
+}
+
+#[test]
+fn a_great_many_tiny_assets_count_toward_the_room() {
+    let mut room = Room::new();
+    room.join(1);
+    let before = room.held();
+    for n in 0..100u32 {
+        let bytes = n.to_le_bytes().to_vec();
+        room.handle(1, Frame::AssetPut { hash: *blake3::hash(&bytes).as_bytes(), bytes });
+    }
+    assert!(room.held() - before >= 100 * ASSET_COST);
 }

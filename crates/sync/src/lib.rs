@@ -20,4 +20,4 @@ pub use frame::{Frame, LinkKey, MAX_ASSET_BYTES, MAX_FRAME_BYTES, MAX_SHARED_ASS
 pub use mirror::{CommentChange, Materialized, Mirror};
 pub use presence::{MAX_SELECTION, OWNER_NAME, Person, Presence};
 pub use role::{Grant, Role};
-pub use room::{MAX_LINKS, Out, Peer, Room};
+pub use room::{Kept, MAX_LINKS, Out, Peer, Room};

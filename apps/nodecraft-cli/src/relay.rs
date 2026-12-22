@@ -7,20 +7,24 @@
 //! or the disk, where a room is named by a hash of its id.
 //! A peer may come in through a share link instead (#121): the relay knows only the link's hash,
 //! finds the room that holds it, and lets the peer in with the link's role.
+//!
+//! No peer can use the relay up for the others: what waits to go to each, and to all of them
+//! together, is bounded ([`line`]), and one that has gone without saying so is let go.
+mod line;
 mod store;
 pub mod tls;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::ErrorKind as IoKind;
 use std::io::Write as _;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use line::{Heard, Line, Meter, Queue, Watched, cost};
 use nodecraft_sync::{Frame, MAX_FRAME_BYTES, Out, PROTOCOL, Peer, Role, Room};
 use nodecraft_types::{Error, ErrorKind};
 use store::{RoomKey, Snapshot, Store};
@@ -38,17 +42,29 @@ const MAX_ROOMS: usize = 64;
 const MAX_WAITING_PER_ADDRESS: usize = 16;
 /// How long a new connection has to say which room it wants.
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
-/// How often a connection looks for frames to send while it waits for one to arrive.
-const POLL: Duration = Duration::from_millis(20);
-/// How long a peer may take to accept a frame before the relay gives up on it.
-const WRITE_WITHIN: Duration = Duration::from_secs(30);
 /// The most bytes waiting for one peer: one frame of the largest size and then some. A peer
-/// that falls further behind is dropped, whatever the number of frames.
+/// that falls further behind is dropped, whatever the number of frames. Assets its room keeps
+/// don't count: they wait as the room's own copy.
 const MAX_WAITING_BYTES: usize = MAX_FRAME_BYTES + (32 << 20);
+/// The most bytes waiting for every peer together, each copy counted once. Past it, whoever has
+/// the most waiting is dropped, not whoever is sent the next frame.
+const MAX_QUEUED_BYTES: usize = 1 << 30;
+/// A peer's ask for the document waits while more than this is on its way to it, so asking again
+/// and again makes no further copies.
+const CATCH_UP_BELOW: usize = 1 << 20;
+/// How long a peer may say nothing at all, not even answer a ping, before the relay takes it for
+/// gone.
+const SILENT: Duration = Duration::from_secs(60);
 /// The largest message before the hello: a hello is small.
 const MAX_HELLO_BYTES: usize = 4096;
-/// The most every room together may take in; past it, frames that add more are refused.
+/// The largest message from who may only look: an ask for assets, or what it has of the document.
+const MAX_VIEWER_BYTES: usize = 4 << 20;
+/// The largest message from a commenter: a discussion, as [`Frame::CommentPut`] bounds it.
+const MAX_COMMENTER_BYTES: usize = (16 << 20) + 1;
+/// The most every room together may take in; past it, frames that add more are refused, but for a
+/// room within its even share ([`ROOM_SHARE`]): one project's media doesn't stop the others' edits.
 const MAX_RELAY_BYTES: usize = 2 << 30;
+const ROOM_SHARE: usize = MAX_RELAY_BYTES / MAX_ROOMS;
 /// How often one peer may say where it is; the app says it at most every 50 ms.
 const PRESENCE_EVERY: Duration = Duration::from_millis(25);
 /// How often a room that changed is written to the store. A change to its links is written at
@@ -56,6 +72,19 @@ const PRESENCE_EVERY: Duration = Duration::from_millis(25);
 const SAVE_EVERY: Duration = Duration::from_secs(5);
 /// How often the store forgets the rooms nobody used for its keep.
 const EXPIRE_STORED_EVERY: Duration = Duration::from_secs(3600);
+
+/// What one peer, or one address, may use of the relay.
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// How long a peer may say nothing before the relay takes it for gone.
+    pub silent: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { silent: SILENT }
+    }
+}
 
 /// Where the relay keeps its rooms, and for how long and how much (#1068).
 #[derive(Clone, Debug)]
@@ -67,23 +96,18 @@ pub struct Keeping {
     pub max_bytes: u64,
 }
 
-enum Push {
-    Frame(Vec<u8>),
-    /// Send this, then hang up.
-    Close(Vec<u8>),
-}
-
-/// Where one peer's frames go, and how many bytes wait there.
+/// The peer's place in its room, and the frames that wait for it.
 struct Inbox {
     room: RoomKey,
-    sender: Sender<Push>,
-    waiting: Arc<AtomicUsize>,
+    queue: Arc<Queue>,
 }
 
 #[derive(Default)]
 struct Rooms {
     rooms: BTreeMap<RoomKey, Room>,
     peers: BTreeMap<Peer, Inbox>,
+    /// The bytes waiting for every peer together.
+    queued: Meter,
     /// When links were last checked for having run out.
     expired: u64,
     /// With a store: how many times each room in memory changed, and how many of those changes
@@ -139,28 +163,84 @@ impl Rooms {
         self.deliver(outs);
     }
 
-    /// Hands each frame to the connection it is for.
+    /// Gives `frame` from `peer` to its room, and sends on what comes of it.
+    fn handle(&mut self, peer: Peer, frame: Frame) {
+        let Some(room) = self.peers.get(&peer).map(|inbox| inbox.room) else { return };
+        let outs = self.rooms.get_mut(&room).map(|state| state.handle(peer, frame)).unwrap_or_default();
+        self.deliver(outs);
+    }
+
+    fn role_of(&self, peer: Peer) -> Option<Role> {
+        self.rooms.get(&self.peers.get(&peer)?.room)?.role_of(peer)
+    }
+
+    /// The bytes on their way to `peer`.
+    fn waiting_for(&self, peer: Peer) -> usize {
+        self.peers.get(&peer).map_or(0, |inbox| inbox.queue.bytes())
+    }
+
+    /// Hands each frame to the connections it is for.
     fn deliver(&mut self, outs: Vec<Out>) {
         let mut behind = Vec::new();
         for out in outs {
-            let (peer, frame, close) = match out {
-                Out::Send(peer, frame) => (peer, frame, false),
-                Out::Close(peer, frame) => (peer, frame, true),
+            let (peers, frame, close) = match out {
+                Out::Send(peer, frame) => (vec![peer], Arc::new(frame), false),
+                Out::Share(peers, frame) => (peers, frame, false),
+                Out::Close(peer, frame) => (vec![peer], Arc::new(frame), true),
             };
-            let (Some(inbox), Ok(bytes)) = (self.peers.get(&peer), frame.encode()) else { continue };
-            let size = bytes.len();
-            if inbox.waiting.load(Ordering::SeqCst).saturating_add(size) > MAX_WAITING_BYTES {
-                // Its connection hangs up when it sees its sender gone.
-                behind.push(peer);
-                continue;
+            let Some(cost) = cost(&frame) else { continue };
+            // One copy, however many it goes to.
+            let mut charge = None;
+            for peer in peers {
+                let Some(inbox) = self.peers.get(&peer) else { continue };
+                if let Frame::AssetPut { hash, .. } = &*frame
+                    && self.rooms.get(&inbox.room).is_some_and(|room| room.has_asset(hash))
+                {
+                    inbox.queue.push_asset(*hash, Arc::clone(&frame));
+                    continue;
+                }
+                if inbox.queue.bytes().saturating_add(cost) > MAX_WAITING_BYTES {
+                    behind.push(peer);
+                    continue;
+                }
+                let charge = charge.get_or_insert_with(|| self.queued.charge(cost));
+                inbox.queue.push(Arc::clone(&frame), cost, Arc::clone(charge), close);
             }
-            inbox.waiting.fetch_add(size, Ordering::SeqCst);
-            // A connection that went away leaves on its own.
-            let _ = inbox.sender.send(if close { Push::Close(bytes) } else { Push::Frame(bytes) });
         }
         for peer in behind {
-            self.leave(peer);
+            self.put_out(peer);
         }
+        self.relieve(MAX_QUEUED_BYTES);
+    }
+
+    /// Puts out whoever has the most waiting until no more than `limit` waits in all.
+    fn relieve(&mut self, limit: usize) {
+        while self.queued.bytes() > limit {
+            let most = self.peers.iter().map(|(peer, inbox)| (inbox.queue.bytes(), *peer)).max();
+            match most {
+                Some((bytes, peer)) if bytes > 0 => self.put_out(peer),
+                _ => return,
+            }
+        }
+    }
+
+    /// Drops a peer that fell behind: its line ends at once, and it comes back by itself.
+    fn put_out(&mut self, peer: Peer) {
+        if let Some(inbox) = self.peers.get(&peer) {
+            inbox.queue.put_out();
+        }
+        self.leave(peer);
+    }
+
+    /// Whether the room `key` may not take in more now: every room together holds too much, and
+    /// this one more than its share.
+    fn full_for(&mut self, key: &RoomKey) -> bool {
+        if self.held() <= MAX_RELAY_BYTES {
+            return false;
+        }
+        // Rooms count what they merged until they measure: measure before refusing.
+        self.settle();
+        self.held() > MAX_RELAY_BYTES && self.rooms.get(key).is_some_and(|room| room.held() > ROOM_SHARE)
     }
 
     fn held(&self) -> usize {
@@ -177,9 +257,9 @@ impl Rooms {
     /// Takes `peer` out of its room and tells the others it has gone. Each call removes a peer,
     /// so the leaving that delivering can cause ends.
     fn leave(&mut self, peer: Peer) {
-        if let Some(Inbox { room, .. }) = self.peers.remove(&peer)
-            && let Some(state) = self.rooms.get_mut(&room)
-        {
+        let Some(Inbox { room, queue }) = self.peers.remove(&peer) else { return };
+        queue.leave();
+        if let Some(state) = self.rooms.get_mut(&room) {
             // Whoever was taking an asset from the peer asks the others for the rest.
             let again = state.leave(peer);
             // With a store, an empty room goes once the store has all of it.
@@ -218,11 +298,14 @@ struct Shared {
     open: Arc<AtomicUsize>,
     next: Arc<AtomicU64>,
     waiting: Waiting,
+    /// What every connection holds of messages that haven't come whole.
+    incoming: Meter,
+    limits: Arc<Limits>,
 }
 
 /// Accepts connections on `listener`, each served on a thread of its own, with TLS when `tls`.
 fn accept(listener: TcpListener, tls: Option<Arc<Tls>>, shared: Shared) -> Result<thread::JoinHandle<()>, Error> {
-    let Shared { rooms, store, open, next, waiting } = shared;
+    let Shared { rooms, store, open, next, waiting, incoming, limits } = shared;
     thread::Builder::new()
         .name(if tls.is_some() { "relay wss" } else { "relay" }.into())
         .spawn(move || {
@@ -234,10 +317,9 @@ fn accept(listener: TcpListener, tls: Option<Arc<Tls>>, shared: Shared) -> Resul
                     continue;
                 }
                 let (rooms, count, peer) = (Arc::clone(&rooms), Arc::clone(&open), next.fetch_add(1, Ordering::SeqCst));
-                let store = store.clone();
-                let tls = tls.clone();
+                let (store, tls, incoming, limits) = (store.clone(), tls.clone(), incoming.clone(), Arc::clone(&limits));
                 let spawned = thread::Builder::new().name("relay peer".into()).spawn(move || {
-                    connection(stream, tls.as_deref(), peer, &rooms, store.as_deref(), hello);
+                    connection(stream, tls.as_deref(), peer, &rooms, store.as_deref(), hello, incoming, &limits);
                     lock(&rooms).leave(peer);
                     count.fetch_sub(1, Ordering::SeqCst);
                 });
@@ -292,7 +374,7 @@ impl Drop for Hello {
 /// Serves plain `ws://` on `listen`, and `wss://` on the second address with the certificate when
 /// `tls` is given: both reach the same rooms, so desktop peers (plain) and browsers on HTTPS
 /// pages (secure) share them.
-pub fn start(listen: SocketAddr, keeping: Option<Keeping>, tls: Option<(Tls, SocketAddr)>) -> Result<Relay, Error> {
+pub fn start(listen: SocketAddr, keeping: Option<Keeping>, tls: Option<(Tls, SocketAddr)>, limits: Limits) -> Result<Relay, Error> {
     let store = match keeping {
         Some(keeping) => Some(Store::open(&keeping.dir, keeping.keep, keeping.max_bytes, now()).map_err(|message| Error::new(ErrorKind::Internal, message))?),
         None => None,
@@ -321,7 +403,15 @@ pub fn start(listen: SocketAddr, keeping: Option<Keeping>, tls: Option<(Tls, Soc
             .spawn(move || saver(&rooms, &store, &woken))
             .map_err(|_| Error::new(ErrorKind::Internal, "the relay can't start"))?;
     }
-    let shared = Shared { rooms, store, open: Arc::default(), next: Arc::new(AtomicU64::new(1)), waiting: Waiting::default() };
+    let shared = Shared {
+        rooms,
+        store,
+        open: Arc::default(),
+        next: Arc::new(AtomicU64::new(1)),
+        waiting: Waiting::default(),
+        incoming: Meter::default(),
+        limits: Arc::new(limits),
+    };
     let mut accepting = vec![accept(listener, None, shared.clone())?];
     let secure = match secure {
         Some((tls, listener, at)) => {
@@ -338,7 +428,17 @@ fn config(largest: usize) -> WebSocketConfig {
 }
 
 /// Serves one peer until it leaves, is refused, or the connection fails.
-fn connection(stream: TcpStream, tls: Option<&Tls>, peer: Peer, rooms: &Mutex<Rooms>, store: Option<&Mutex<Store>>, hello: Hello) {
+#[allow(clippy::too_many_arguments)]
+fn connection(
+    stream: TcpStream,
+    tls: Option<&Tls>,
+    peer: Peer,
+    rooms: &Mutex<Rooms>,
+    store: Option<&Mutex<Store>>,
+    hello: Hello,
+    incoming: Meter,
+    limits: &Limits,
+) {
     // The TLS handshake, like the hello, has HELLO_WITHIN to finish.
     if stream.set_read_timeout(Some(HELLO_WITHIN)).is_err() || stream.set_write_timeout(Some(HELLO_WITHIN)).is_err() {
         return;
@@ -350,29 +450,29 @@ fn connection(stream: TcpStream, tls: Option<&Tls>, peer: Peer, rooms: &Mutex<Ro
         }
         None => Stream::Plain(stream),
     };
-    let Ok(mut socket) = tungstenite::accept_with_config(stream, Some(config(MAX_HELLO_BYTES))) else { return };
-    let (sender, inbox) = channel();
-    let waiting = Arc::new(AtomicUsize::new(0));
-    if !enter(&mut socket, peer, sender, Arc::clone(&waiting), rooms, store) {
+    let Ok(mut socket) = tungstenite::accept_with_config(Watched::new(stream, incoming), Some(config(MAX_HELLO_BYTES))) else { return };
+    let queue = Arc::new(Queue::default());
+    if !enter(&mut socket, peer, &queue, rooms, store) {
         return;
     }
     drop(hello);
-    socket.set_config(|c| *c = config(MAX_FRAME_BYTES));
-    if socket.get_ref().tcp().set_read_timeout(Some(POLL)).is_err() || socket.get_ref().tcp().set_write_timeout(Some(WRITE_WITHIN)).is_err() {
-        return;
+    // Only an editor sends anything large; what a viewer may send is an ask for assets, and a
+    // commenter a discussion.
+    let largest = match lock(rooms).role_of(peer) {
+        Some(Role::View) => MAX_VIEWER_BYTES,
+        Some(Role::Comment) => MAX_COMMENTER_BYTES,
+        // Turned away: its refusal waits in the queue.
+        None => MAX_HELLO_BYTES,
+        Some(Role::Edit | Role::Owner) => MAX_FRAME_BYTES,
+    };
+    socket.set_config(|c| *c = config(largest));
+    if let Some(line) = Line::new(socket, queue, limits.silent) {
+        serve(line, peer, rooms);
     }
-    serve(&mut socket, peer, &inbox, &waiting, rooms);
 }
 
 /// Reads the hello and joins its room; `false` if the peer doesn't get in.
-fn enter(
-    socket: &mut WebSocket<Stream>,
-    peer: Peer,
-    sender: Sender<Push>,
-    waiting: Arc<AtomicUsize>,
-    rooms: &Mutex<Rooms>,
-    store: Option<&Mutex<Store>>,
-) -> bool {
+fn enter(socket: &mut WebSocket<Watched>, peer: Peer, queue: &Arc<Queue>, rooms: &Mutex<Rooms>, store: Option<&Mutex<Store>>) -> bool {
     let started = Instant::now();
     let hello = loop {
         match socket.read() {
@@ -437,7 +537,7 @@ fn enter(
             drop(rooms);
             return refuse(socket, "that share link doesn't open a project being shared now");
         };
-        rooms.peers.insert(peer, Inbox { room, sender, waiting });
+        rooms.peers.insert(peer, Inbox { room, queue: Arc::clone(queue) });
         let outs = rooms.rooms.get_mut(&room).map(|state| state.join_link(peer, link, now())).unwrap_or_default();
         // A join is a use: the store keeps a room people visit, though nobody edits it.
         rooms.touch(room, false);
@@ -454,7 +554,7 @@ fn enter(
         drop(rooms);
         return refuse(socket, "the relay has no room for another project");
     }
-    rooms.peers.insert(peer, Inbox { room, sender, waiting });
+    rooms.peers.insert(peer, Inbox { room, queue: Arc::clone(queue) });
     let known = rooms.rooms.contains_key(&room);
     let outs = rooms.rooms.entry(room).or_default().join(peer);
     rooms.deliver(outs);
@@ -466,7 +566,7 @@ fn enter(
     true
 }
 
-fn refuse(socket: &mut WebSocket<Stream>, message: &str) -> bool {
+fn refuse(socket: &mut WebSocket<Watched>, message: &str) -> bool {
     if let Ok(bytes) = Frame::Refused(message.into()).encode() {
         let _ = socket.send(Message::binary(bytes));
     }
@@ -475,94 +575,76 @@ fn refuse(socket: &mut WebSocket<Stream>, message: &str) -> bool {
     false
 }
 
-fn serve(socket: &mut WebSocket<Stream>, peer: Peer, inbox: &Receiver<Push>, waiting: &AtomicUsize, rooms: &Mutex<Rooms>) {
+fn serve(mut line: Line, peer: Peer, rooms: &Mutex<Rooms>) {
     // When the peer last said where it is, and the latest it said too soon after: that one is
     // passed on once PRESENCE_EVERY is up, so the others see where it stopped.
     let mut moved: Option<Instant> = None;
     let mut held: Option<Frame> = None;
+    // The latest ask for the document, while more than CATCH_UP_BELOW is on its way already.
+    let mut catching_up: Option<Frame> = None;
+    let mut swept = Instant::now();
     loop {
         if !moved.is_some_and(|at| at.elapsed() < PRESENCE_EVERY)
             && let Some(frame) = held.take()
         {
             moved = Some(Instant::now());
+            lock(rooms).handle(peer, frame);
+        }
+        if catching_up.is_some() {
             let mut rooms = lock(rooms);
-            let Some(room) = rooms.peers.get(&peer).map(|inbox| inbox.room) else { return };
-            let outs = rooms.rooms.get_mut(&room).map(|state| state.handle(peer, frame)).unwrap_or_default();
-            rooms.deliver(outs);
-        }
-        loop {
-            let push = match inbox.try_recv() {
-                Ok(push) => push,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return,
-            };
-            let (bytes, close) = match push {
-                Push::Frame(bytes) => (bytes, false),
-                Push::Close(bytes) => (bytes, true),
-            };
-            let size = bytes.len();
-            // A peer that takes longer than WRITE_WITHIN to accept a frame is dropped.
-            if socket.send(Message::binary(bytes)).is_err() {
-                return;
-            }
-            waiting.fetch_sub(size.min(waiting.load(Ordering::SeqCst)), Ordering::SeqCst);
-            if close {
-                let _ = socket.close(None);
-                let _ = socket.flush();
-                return;
+            if rooms.waiting_for(peer) < CATCH_UP_BELOW
+                && let Some(frame) = catching_up.take()
+            {
+                rooms.handle(peer, frame);
             }
         }
-        match socket.read() {
-            Ok(Message::Binary(bytes)) => {
-                let mut rooms = lock(rooms);
-                let Some(room) = rooms.peers.get(&peer).map(|inbox| inbox.room) else { return };
-                let frame = Frame::decode(&bytes);
-                // What the store keeps of a room: its document, its media and its links.
-                let changes = matches!(
-                    frame,
-                    Ok(Frame::Update(_) | Frame::Step2(_) | Frame::AssetPut { .. } | Frame::CommentPut { .. } | Frame::LinkPut { .. } | Frame::LinkRevoke(_))
-                );
-                let links = matches!(frame, Ok(Frame::LinkPut { .. } | Frame::LinkRevoke(_)));
-                let grows = matches!(frame, Ok(Frame::Update(_) | Frame::Step2(_) | Frame::AssetPut { .. } | Frame::CommentPut { .. }));
-                if grows && rooms.held() > MAX_RELAY_BYTES {
-                    // Rooms count what they merged until they measure: measure before refusing.
-                    rooms.settle();
-                }
-                let outs = match frame {
-                    Ok(frame @ Frame::Presence(_)) if moved.is_some_and(|at| at.elapsed() < PRESENCE_EVERY) => {
-                        held = Some(frame);
-                        Vec::new()
-                    }
-                    // A presence replaces the one the room holds for this peer, so it isn't
-                    // weighed against MAX_RELAY_BYTES.
-                    Ok(frame @ Frame::Presence(_)) => {
-                        moved = Some(Instant::now());
-                        rooms.rooms.get_mut(&room).map(|state| state.handle(peer, frame)).unwrap_or_default()
-                    }
-                    // What would add to what the relay holds waits until there is room for it.
-                    Ok(Frame::Update(_) | Frame::Step2(_) | Frame::AssetPut { .. } | Frame::CommentPut { .. }) if rooms.held() > MAX_RELAY_BYTES => {
-                        vec![Out::Close(peer, Frame::Refused("the relay is full".into()))]
-                    }
-                    // A link names one room: another room may not take it over. Only an owner
-                    // learns that a hash is taken; anyone else is refused by the room.
-                    Ok(Frame::LinkPut { hash, .. })
-                        if rooms.rooms.get(&room).and_then(|state| state.role_of(peer)) == Some(Role::Owner)
-                            && rooms.holding(&hash).is_some_and(|holder| holder != room) =>
-                    {
-                        vec![Out::Close(peer, Frame::Refused("that share link belongs to another project".into()))]
-                    }
-                    Ok(frame) => rooms.rooms.get_mut(&room).map(|state| state.handle(peer, frame)).unwrap_or_default(),
-                    Err(_) => vec![Out::Close(peer, Frame::Refused("a frame the relay can't read".into()))],
-                };
-                rooms.deliver(outs);
-                if changes {
-                    rooms.touch(room, links);
-                }
+        // Links run out by the second; each line looks for the others too.
+        if swept.elapsed() >= Duration::from_secs(1) {
+            swept = Instant::now();
+            lock(rooms).expire();
+        }
+        let bytes = match line.pass() {
+            Heard::Frame(bytes) => bytes,
+            Heard::Nothing => continue,
+            Heard::Ended => return,
+        };
+        let frame = Frame::decode(&bytes);
+        // The decoded frame holds its own bytes.
+        drop(bytes);
+        let mut rooms = lock(rooms);
+        let Some(room) = rooms.peers.get(&peer).map(|inbox| inbox.room) else { continue };
+        // What the store keeps of a room: its document, its media and its links.
+        let changes = matches!(
+            frame,
+            Ok(Frame::Update(_) | Frame::Step2(_) | Frame::AssetPut { .. } | Frame::CommentPut { .. } | Frame::LinkPut { .. } | Frame::LinkRevoke(_))
+        );
+        let links = matches!(frame, Ok(Frame::LinkPut { .. } | Frame::LinkRevoke(_)));
+        match frame {
+            Ok(frame @ Frame::Presence(_)) if moved.is_some_and(|at| at.elapsed() < PRESENCE_EVERY) => held = Some(frame),
+            // A presence replaces the one the room holds for this peer, so it isn't weighed
+            // against MAX_RELAY_BYTES.
+            Ok(frame @ Frame::Presence(_)) => {
+                moved = Some(Instant::now());
+                rooms.handle(peer, frame);
             }
-            Ok(Message::Close(_)) => return,
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(error)) if matches!(error.kind(), IoKind::WouldBlock | IoKind::TimedOut) => lock(rooms).expire(),
-            Err(_) => return,
+            Ok(frame @ Frame::Step1(_)) if rooms.waiting_for(peer) >= CATCH_UP_BELOW => catching_up = Some(frame),
+            // What would add to what the relay holds waits until there is room for it.
+            Ok(Frame::Update(_) | Frame::Step2(_) | Frame::AssetPut { .. } | Frame::CommentPut { .. }) if rooms.full_for(&room) => {
+                rooms.deliver(vec![Out::Close(peer, Frame::Refused("the relay is full".into()))]);
+            }
+            // A link names one room: another room may not take it over. Only an owner
+            // learns that a hash is taken; anyone else is refused by the room.
+            Ok(Frame::LinkPut { hash, .. })
+                if rooms.rooms.get(&room).and_then(|state| state.role_of(peer)) == Some(Role::Owner)
+                    && rooms.holding(&hash).is_some_and(|holder| holder != room) =>
+            {
+                rooms.deliver(vec![Out::Close(peer, Frame::Refused("that share link belongs to another project".into()))]);
+            }
+            Ok(frame) => rooms.handle(peer, frame),
+            Err(_) => rooms.deliver(vec![Out::Close(peer, Frame::Refused("a frame the relay can't read".into()))]),
+        }
+        if changes {
+            rooms.touch(room, links);
         }
     }
 }
@@ -694,3 +776,6 @@ impl Rooms {
         self.stored_assets.remove(&key);
     }
 }
+
+#[cfg(test)]
+mod tests;

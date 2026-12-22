@@ -30,7 +30,7 @@ pub const WINDOW_BYTES: u64 = 16 << 20;
 /// The largest frame of any kind.
 pub const MAX_FRAME_BYTES: usize = MAX_UPDATE_BYTES + 64;
 /// The most assets one request names.
-const MAX_ASKED: usize = 4096;
+pub(crate) const MAX_ASKED: usize = 4096;
 const HASH: usize = 32;
 
 const HELLO: u8 = 0;
@@ -226,7 +226,41 @@ pub enum Frame {
 }
 
 impl Frame {
+    /// The frame as one message.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        let (mut frame, rest) = self.wire()?;
+        frame.extend_from_slice(rest);
+        Ok(frame)
+    }
+
+    /// The frame as it goes on the wire, in two pieces: its tag and what is small, then the bytes
+    /// it carries (an update or an asset), borrowed. Whoever sends one frame to many peers, or
+    /// keeps it waiting, then holds those bytes once.
+    pub fn wire(&self) -> Result<(Vec<u8>, &[u8]), Error> {
+        match self {
+            Self::Step2(update) => Ok((vec![STEP2], checked(update, MAX_UPDATE_BYTES, "update")?)),
+            Self::Update(update) => Ok((vec![UPDATE], checked(update, MAX_UPDATE_BYTES, "update")?)),
+            Self::AssetPut { hash, bytes } => {
+                let mut head = Vec::with_capacity(HASH + 1);
+                head.push(ASSET_PUT);
+                head.extend_from_slice(hash);
+                Ok((head, checked(bytes, MAX_ASSET_BYTES, "asset")?))
+            }
+            Self::AssetPart { hash, total, offset, bytes } => {
+                part(*total, *offset, bytes.len())?;
+                let mut head = Vec::with_capacity(PART_HEAD + 1);
+                head.push(ASSET_PART);
+                head.extend_from_slice(hash);
+                head.extend_from_slice(&total.to_le_bytes());
+                head.extend_from_slice(&offset.to_le_bytes());
+                Ok((head, bytes))
+            }
+            _ => Ok((self.small()?, &[])),
+        }
+    }
+
+    /// A frame that carries no bulk, whole.
+    fn small(&self) -> Result<Vec<u8>, Error> {
         let (tag, body) = match self {
             Self::Hello { protocol, room } => {
                 let hello = Hello { protocol: *protocol, room: room.0.clone() };
@@ -234,28 +268,14 @@ impl Frame {
                 (HELLO, body)
             }
             Self::Step1(sv) => (STEP1, sv.clone()),
-            Self::Step2(update) => (STEP2, checked(update, MAX_UPDATE_BYTES, "update")?.to_vec()),
-            Self::Update(update) => (UPDATE, checked(update, MAX_UPDATE_BYTES, "update")?.to_vec()),
-            Self::AssetPut { hash, bytes } => {
-                let mut body = Vec::with_capacity(HASH.saturating_add(bytes.len()));
-                body.extend_from_slice(hash);
-                body.extend_from_slice(checked(bytes, MAX_ASSET_BYTES, "asset")?);
-                (ASSET_PUT, body)
+            Self::Step2(_) | Self::Update(_) | Self::AssetPut { .. } | Self::AssetPart { .. } => {
+                return Err(Error::new(ErrorKind::Internal, "the frame can't be written"));
             }
             Self::AssetGet(hashes) => {
                 if hashes.len() > MAX_ASKED {
                     return Err(Error::new(ErrorKind::Overflow, "too many assets asked for at once"));
                 }
                 (ASSET_GET, hashes.iter().flatten().copied().collect())
-            }
-            Self::AssetPart { hash, total, offset, bytes } => {
-                part(*total, *offset, bytes.len())?;
-                let mut body = Vec::with_capacity(PART_HEAD.saturating_add(bytes.len()));
-                body.extend_from_slice(hash);
-                body.extend_from_slice(&total.to_le_bytes());
-                body.extend_from_slice(&offset.to_le_bytes());
-                body.extend_from_slice(bytes);
-                (ASSET_PART, body)
             }
             Self::AssetFrom { hash, offset, len } => {
                 stretch(*offset, *len)?;

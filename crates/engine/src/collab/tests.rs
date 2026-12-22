@@ -71,6 +71,7 @@ impl Net {
     fn drop_out(&mut self, id: Peer) -> Person {
         let gone = self.room.leave(id);
         self.queue.extend(gone);
+        self.queue = std::mem::take(&mut self.queue).into_iter().flat_map(Out::apart).collect();
         self.queue.retain(|out| !matches!(out, Out::Send(to, _) | Out::Close(to, _) if *to == id));
         let at = self.people.iter().position(|p| p.id == id).unwrap();
         self.people.remove(at)
@@ -88,8 +89,8 @@ impl Net {
     fn settle(&mut self) {
         for _ in 0..64 {
             let mut sent = Vec::new();
-            for out in std::mem::take(&mut self.queue) {
-                let (Out::Send(to, frame) | Out::Close(to, frame)) = out;
+            for out in std::mem::take(&mut self.queue).into_iter().flat_map(Out::apart) {
+                let (Out::Send(to, frame) | Out::Close(to, frame)) = out else { continue };
                 let Some(person) = self.people.iter_mut().find(|p| p.id == to) else { continue };
                 match person.collab.receive(frame) {
                     Ok(replies) => sent.extend(replies.into_iter().map(|reply| (to, reply))),
@@ -861,8 +862,10 @@ fn a_hostile_editors_copy_doesnt_stop_an_honest_ones_from_arriving() {
     }
     let pass = |b: &mut Collab, out: Vec<Out>| -> Vec<Frame> {
         let mut replies = Vec::new();
-        for Out::Send(to, frame) | Out::Close(to, frame) in out {
-            if to == asker {
+        for out in out.into_iter().flat_map(Out::apart) {
+            if let Out::Send(to, frame) | Out::Close(to, frame) = out
+                && to == asker
+            {
                 replies.extend(b.receive(frame).unwrap());
             }
         }

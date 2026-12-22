@@ -1,7 +1,9 @@
 //! One shared project at the relay: the merged document, so a late joiner gets all of it, and the
 //! assets its cards use, passed from the peers that have them to the peers that ask. The room
 //! never reads the project; it only merges and forwards, except for a commenter's discussion
-//! changes, which it checks and writes itself (#121). Every byte it keeps is capped.
+//! changes, which it checks and writes itself (#121). Every byte it keeps is capped, and what it
+//! sends to several peers, or keeps and sends again, is one copy that all of them share
+//! ([`Out::Share`]), so an answer costs the relay a pointer, not the asset.
 //!
 //! An asset too large for one frame comes in parts (#700), which the room passes on without
 //! keeping: each asker takes the parts of one sender, in order, and when that sender leaves the
@@ -14,8 +16,9 @@
 //! Each peer, whatever its role, may say where it is ([`Presence`], #120); the room keeps the
 //! latest, passes it on to the others with the peer's name, tells a newcomer where everyone
 //! already is, and tells the rest when a peer leaves.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
@@ -25,7 +28,7 @@ use nodecraft_graph::Comment;
 use nodecraft_types::{CanvasId, CommentId};
 
 use crate::discussion;
-use crate::frame::{Frame, MAX_UPDATE_BYTES, PART_BYTES, WINDOW_BYTES};
+use crate::frame::{Frame, MAX_ASKED, MAX_UPDATE_BYTES, PART_BYTES, WINDOW_BYTES};
 use crate::mirror::{comment_in, open_canvas_in, write_comment};
 use crate::presence::{OWNER_NAME, Person, Presence};
 use crate::role::{Grant, Role};
@@ -37,10 +40,15 @@ pub type Peer = u64;
 const MAX_ROOM_UPDATE_BYTES: usize = 512 << 20;
 /// The most asset bytes a room keeps.
 const MAX_ROOM_ASSET_BYTES: usize = 512 << 20;
+/// What keeping an asset costs beyond its bytes, so a great many tiny ones count too.
+const ASSET_COST: usize = 256;
 /// The most peers in one room.
 pub const MAX_PEERS: usize = 32;
-/// The most assets asked for and not yet sent; later asks wait until some arrive.
+/// The most assets one peer has asked for and not yet been sent; its later asks wait until some
+/// arrive. Counted per peer, so one that asks for what nobody has doesn't use up the others'.
 const MAX_WANTED: usize = 4096;
+/// The most transfers in parts remembered as sent whole ([`Room::sent`]).
+const MAX_SENT: usize = 4096;
 /// The most share links one room holds.
 pub const MAX_LINKS: usize = 256;
 
@@ -75,8 +83,46 @@ impl Want {
 #[derive(Debug, PartialEq)]
 pub enum Out {
     Send(Peer, Frame),
+    /// Send the one frame to each of these peers: an update or an asset, which all of them (and
+    /// the room, for an asset it keeps) share rather than each having a copy.
+    Share(Vec<Peer>, Arc<Frame>),
     /// Send the frame, then hang up on the peer.
     Close(Peer, Frame),
+}
+
+impl Out {
+    /// The same with each peer's frame its own, for a host that has no use for a shared one.
+    pub fn apart(self) -> Vec<Self> {
+        match self {
+            Self::Share(peers, frame) => peers.into_iter().map(|peer| Self::Send(peer, Frame::clone(&frame))).collect(),
+            out => vec![out],
+        }
+    }
+}
+
+/// `frame` for each of `peers`; nothing if there are none.
+fn share(peers: Vec<Peer>, frame: Frame) -> Vec<Out> {
+    if peers.is_empty() { Vec::new() } else { vec![Out::Share(peers, Arc::new(frame))] }
+}
+
+/// An asset the room keeps: the frame that sends it, shared with whoever it is being sent to.
+#[derive(Clone, Debug)]
+pub struct Kept(Arc<Frame>);
+
+impl Kept {
+    fn frame(&self) -> Arc<Frame> {
+        Arc::clone(&self.0)
+    }
+}
+
+impl std::ops::Deref for Kept {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match &*self.0 {
+            Frame::AssetPut { bytes, .. } => bytes,
+            _ => &[],
+        }
+    }
 }
 
 /// Who a peer is in the room: what it may do, and through which link it came in.
@@ -99,13 +145,14 @@ pub struct Room {
     measured: usize,
     /// The most the document may hold ([`MAX_ROOM_UPDATE_BYTES`]).
     limit: usize,
-    assets: BTreeMap<[u8; 32], Vec<u8>>,
+    assets: BTreeMap<[u8; 32], Kept>,
+    /// The bytes of `assets`, with [`ASSET_COST`] for each.
     asset_bytes: usize,
     /// Who waits for an asset, and how far each has got with one coming in parts.
     wanted: BTreeMap<[u8; 32], BTreeMap<Peer, Want>>,
     /// Who sent each asker the whole of an asset that came in parts, so that a copy the asker
     /// says is bad ([`Frame::AssetBad`]) is asked of the others; numbered in the order they came,
-    /// so past [`MAX_WANTED`] the oldest goes.
+    /// so past [`MAX_SENT`] the oldest goes.
     sent: BTreeMap<([u8; 32], Peer), (u64, Peer)>,
     sent_seq: u64,
     damaged: bool,
@@ -170,13 +217,26 @@ impl Room {
             }
         }
         for (hash, bytes) in assets {
-            let fits = room.asset_bytes.saturating_add(bytes.len()) <= MAX_ROOM_ASSET_BYTES;
-            if fits && !room.assets.contains_key(&hash) && blake3::hash(&bytes).as_bytes() == &hash {
-                room.asset_bytes = room.asset_bytes.saturating_add(bytes.len());
-                room.assets.insert(hash, bytes);
+            if room.keeps(bytes.len()) && !room.assets.contains_key(&hash) && blake3::hash(&bytes).as_bytes() == &hash {
+                room.keep(hash, Kept(Arc::new(Frame::AssetPut { hash, bytes })));
             }
         }
         Ok(room)
+    }
+
+    /// Whether an asset of `len` bytes still fits among those the room keeps.
+    fn keeps(&self, len: usize) -> bool {
+        self.asset_bytes.saturating_add(len).saturating_add(ASSET_COST) <= MAX_ROOM_ASSET_BYTES
+    }
+
+    fn keep(&mut self, hash: [u8; 32], asset: Kept) {
+        self.asset_bytes = self.asset_bytes.saturating_add(asset.len()).saturating_add(ASSET_COST);
+        self.assets.insert(hash, asset);
+    }
+
+    /// Whether the room keeps the asset with this hash: sent from the room, it is no further copy.
+    pub fn has_asset(&self, hash: &[u8; 32]) -> bool {
+        self.assets.contains_key(hash)
     }
 
     /// The whole document as one update, to store; `None` once the room is damaged.
@@ -193,8 +253,8 @@ impl Room {
     }
 
     /// The assets the room keeps, by content hash.
-    pub fn assets(&self) -> impl Iterator<Item = (&[u8; 32], &[u8])> {
-        self.assets.iter().map(|(hash, bytes)| (hash, bytes.as_slice()))
+    pub fn assets(&self) -> impl Iterator<Item = (&[u8; 32], &Kept)> {
+        self.assets.iter()
     }
 
     /// The bytes the room has taken in: merged updates and kept assets.
@@ -262,9 +322,10 @@ impl Room {
                     }
                     out.extend(rest.into_iter().map(|frame| Out::Send(peer, frame)));
                 }
-                if !whole.is_empty() {
-                    out.insert(at + 1, Out::Send(peer, Frame::AssetGet(whole)));
-                }
+                // One ask names only so many; what several peers wait for may take more than one.
+                let asks: Vec<Out> = whole.chunks(MAX_ASKED).map(|hashes| Out::Send(peer, Frame::AssetGet(hashes.to_vec()))).collect();
+                let after = at.saturating_add(1).min(out.len());
+                out.splice(after..after, asks);
                 out
             }
             None => vec![Out::Close(peer, Frame::Refused(DAMAGED.into()))],
@@ -353,44 +414,50 @@ impl Room {
                     return self.refuse(from, message);
                 }
                 self.merged = self.merged.saturating_add(update.len());
-                self.others(from).map(|peer| Out::Send(peer, Frame::Update(update.clone()))).collect()
+                share(self.others(from).collect(), Frame::Update(update))
             }
             // A viewer's or commenter's media goes nowhere: it can't have added any.
             Frame::AssetPut { .. } if !member.role.edits() => Vec::new(),
             Frame::AssetPut { hash, bytes } => {
                 // The frame checked the hash when it was read.
-                let out: Vec<Out> = self
-                    .wanted
-                    .remove(&hash)
-                    .unwrap_or_default()
-                    .into_keys()
-                    .filter(|peer| *peer != from && self.peers.contains_key(peer))
-                    .map(|peer| Out::Send(peer, Frame::AssetPut { hash, bytes: bytes.clone() }))
-                    .collect();
-                if !self.assets.contains_key(&hash) && self.asset_bytes.saturating_add(bytes.len()) <= MAX_ROOM_ASSET_BYTES {
-                    self.asset_bytes = self.asset_bytes.saturating_add(bytes.len());
-                    self.assets.insert(hash, bytes);
-                }
+                let askers: Vec<Peer> =
+                    self.wanted.remove(&hash).unwrap_or_default().into_keys().filter(|peer| *peer != from && self.peers.contains_key(peer)).collect();
                 // Past what the room keeps, nobody else gets it from the room; whoever asks
                 // later is sent to an editor who has it.
+                let keep = !self.assets.contains_key(&hash) && self.keeps(bytes.len());
+                let asset = Kept(Arc::new(Frame::AssetPut { hash, bytes }));
+                let out = if askers.is_empty() { Vec::new() } else { vec![Out::Share(askers, asset.frame())] };
+                if keep {
+                    self.keep(hash, asset);
+                }
                 out
             }
             Frame::AssetGet(hashes) => {
                 let mut out = Vec::new();
                 let mut missing = Vec::new();
-                for hash in hashes {
-                    match self.assets.get(&hash) {
-                        Some(bytes) => out.push(Out::Send(from, Frame::AssetPut { hash, bytes: bytes.clone() })),
-                        None if self.wanted.len() < MAX_WANTED || self.wanted.contains_key(&hash) => {
-                            // Asked for whole, it starts again: one in parts comes first as its
-                            // first part, from whoever sends it first, whatever came before.
-                            let askers = self.wanted.entry(hash).or_default();
-                            let shunned = askers.get(&from).and_then(|want| want.shunned);
-                            askers.insert(from, Want { until: PART_BYTES as u64, shunned, ..Want::default() });
-                            missing.push(hash);
-                        }
-                        None => {}
+                let mut asked = self.wanted_by(from);
+                // Each is answered once, however often the ask names it.
+                for hash in hashes.into_iter().collect::<BTreeSet<_>>() {
+                    if let Some(asset) = self.assets.get(&hash) {
+                        out.push(Out::Share(vec![from], asset.frame()));
+                        continue;
                     }
+                    let had = self.wanted.get(&hash).and_then(|askers| askers.get(&from)).copied();
+                    if had.is_none() && asked >= MAX_WANTED {
+                        continue;
+                    }
+                    // Asked for whole, it starts again: one in parts comes first as its
+                    // first part, from whoever sends it first, whatever came before.
+                    let want = Want { until: PART_BYTES as u64, shunned: had.and_then(|had| had.shunned), ..Want::default() };
+                    // The others have this ask already: said again, it isn't passed on again.
+                    if had == Some(want) {
+                        continue;
+                    }
+                    if had.is_none() {
+                        asked = asked.saturating_add(1);
+                    }
+                    self.wanted.entry(hash).or_default().insert(from, want);
+                    missing.push(hash);
                 }
                 if !missing.is_empty() {
                     out.extend(self.editors_but(from).into_iter().map(|peer| Out::Send(peer, Frame::AssetGet(missing.clone()))));
@@ -411,7 +478,7 @@ impl Room {
                     }
                     // A first ask, on a new connection, starts where it says.
                     None => {
-                        if self.wanted.len() >= MAX_WANTED && !self.wanted.contains_key(&hash) {
+                        if self.wanted_by(from) >= MAX_WANTED {
                             return Vec::new();
                         }
                         self.wanted.entry(hash).or_default().insert(from, Want { next: offset, until: end, ..Want::default() });
@@ -432,7 +499,8 @@ impl Room {
                 let taking = self.wanted.get(&hash).and_then(|askers| askers.get(&from)).and_then(|want| want.source);
                 let shunned = taking.or(self.sent.remove(&(hash, from)).map(|(_, source)| source));
                 let others: Vec<Peer> = self.editors_but(from).into_iter().filter(|peer| Some(*peer) != shunned).collect();
-                if others.is_empty() || (self.wanted.len() >= MAX_WANTED && !self.wanted.contains_key(&hash)) {
+                let waits = self.wanted.get(&hash).is_some_and(|askers| askers.contains_key(&from));
+                if others.is_empty() || (!waits && self.wanted_by(from) >= MAX_WANTED) {
                     // Nobody else to ask: the asker is told, and gives the asset up.
                     if let Some(askers) = self.wanted.get_mut(&hash) {
                         askers.remove(&from);
@@ -450,7 +518,7 @@ impl Room {
             Frame::AssetPart { hash, total, offset, bytes } => {
                 // The frame checked the part lies inside its asset; the asker checks the hash.
                 let end = offset.saturating_add(bytes.len() as u64);
-                let mut out = Vec::new();
+                let mut takers = Vec::new();
                 let mut whole = Vec::new();
                 if let Some(askers) = self.wanted.get_mut(&hash) {
                     askers.retain(|peer, want| {
@@ -461,7 +529,7 @@ impl Room {
                             && want.shunned != Some(from)
                             && want.total.is_none_or(|t| t == total);
                         if takes {
-                            out.push(Out::Send(*peer, Frame::AssetPart { hash, total, offset, bytes: bytes.clone() }));
+                            takers.push(*peer);
                             *want = Want { next: end, total: Some(total), source: Some(from), ..*want };
                         }
                         let waits = want.total.is_none_or(|total| want.next < total);
@@ -475,7 +543,7 @@ impl Room {
                     }
                 }
                 for asker in whole {
-                    if self.sent.len() >= MAX_WANTED
+                    if self.sent.len() >= MAX_SENT
                         && let Some(oldest) = self.sent.iter().min_by_key(|(_, (seq, _))| *seq).map(|(key, _)| *key)
                     {
                         self.sent.remove(&oldest);
@@ -483,7 +551,7 @@ impl Room {
                     self.sent_seq = self.sent_seq.saturating_add(1);
                     self.sent.insert((hash, asker), (self.sent_seq, from));
                 }
-                out
+                share(takers, Frame::AssetPart { hash, total, offset, bytes })
             }
             Frame::LinkPut { .. } | Frame::LinkRevoke(_) if member.role != Role::Owner => self.refuse(from, "only the owner manages share links"),
             Frame::LinkPut { hash, grant } => {
@@ -508,8 +576,7 @@ impl Room {
                 let Some(name) = member.name else { return self.refuse(from, NO_LINK) };
                 match self.discuss(&name, canvas, id, base.as_deref(), comment.as_deref()) {
                     Ok(update) => {
-                        let mut out: Vec<Out> =
-                            update.map(|update| self.peers.keys().map(|peer| Out::Send(*peer, Frame::Update(update.clone()))).collect()).unwrap_or_default();
+                        let mut out = update.map(|update| share(self.peers.keys().copied().collect(), Frame::Update(update))).unwrap_or_default();
                         out.push(Out::Send(from, Frame::CommentDone { seq, refused: None }));
                         out
                     }
@@ -624,6 +691,11 @@ impl Room {
     /// The editors other than `from`: only an editor can have media the project needs.
     fn editors_but(&self, from: Peer) -> Vec<Peer> {
         self.others(from).filter(|peer| self.peers.get(peer).is_some_and(|m| m.role.edits())).collect()
+    }
+
+    /// How many assets `peer` waits for.
+    fn wanted_by(&self, peer: Peer) -> usize {
+        self.wanted.values().filter(|askers| askers.contains_key(&peer)).count()
     }
 
     fn refuse(&mut self, peer: Peer, message: &str) -> Vec<Out> {
