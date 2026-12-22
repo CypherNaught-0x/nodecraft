@@ -3,6 +3,8 @@ use crate::asset_source::{StreamMetrics, TransferCancel};
 use crate::{AssetStore, StorageCapability, invalid};
 use nodecraft_graph::Changeset;
 use nodecraft_types::{Blake3, Error, ErrorKind};
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::SeekFrom;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
@@ -71,7 +73,6 @@ enum Content {
     Streaming {
         json: Vec<u8>,
         assets: Vec<crate::VerifiedAsset>,
-        hash: Blake3,
         #[cfg(not(target_arch = "wasm32"))]
         context: crate::AssetContext,
         #[cfg(not(target_arch = "wasm32"))]
@@ -95,17 +96,51 @@ impl FramePlan {
         cancel.check()?;
         match &self.content {
             Content::Small(bytes) => output.write_all(bytes).map_err(|_| invalid("cannot append bounded legacy frame")),
-            Content::Streaming { json, assets, hash, .. } => {
-                let length = self.bytes.checked_sub(40).ok_or_else(|| invalid("invalid frame extent"))?;
-                output.write_all(&length.to_le_bytes()).and_then(|()| output.write_all(hash.as_bytes())).map_err(|_| invalid("cannot append frame header"))?;
-                let mut writer = HashWriter { output, hash: blake3::Hasher::new(), bytes: 0 };
-                payload(&mut writer, json, assets, cancel, metrics)?;
-                if writer.bytes != length || writer.hash.finalize().as_bytes() != hash.as_bytes() {
+            Content::Streaming { json, assets, .. } => {
+                // The hash comes first, so an output that only goes forward needs a pass for it.
+                let hash = self.body(&mut std::io::sink(), json, assets, cancel, metrics)?;
+                self.header(output, &hash)?;
+                if self.body(output, json, assets, cancel, metrics)? != hash {
                     return Err(invalid("frame bytes changed after admission"));
                 }
                 Ok(())
             }
         }
+    }
+    /// Writes the frame at `output`'s position, reading each asset once: the hash is filled in
+    /// after the body it covers. Until then it is zero, which no body hashes to, so a frame cut
+    /// off at any point reads as a torn tail, as one cut off in the body always has.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn append_to(&self, output: &mut dyn crate::asset_source::WriteSeek, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<(), Error> {
+        let Content::Streaming { json, assets, .. } = &self.content else { return Err(unsupported()) };
+        cancel.check()?;
+        let failed = |_| invalid("cannot append frame header");
+        let start = output.stream_position().map_err(failed)?;
+        self.header(output, &Blake3::from_bytes([0; 32]))?;
+        let hash = self.body(output, json, assets, cancel, metrics)?;
+        let end = output.stream_position().map_err(failed)?;
+        output.seek(SeekFrom::Start(start.checked_add(8).ok_or_else(|| invalid("frame extent overflow"))?)).map_err(failed)?;
+        output.write_all(hash.as_bytes()).map_err(failed)?;
+        output.seek(SeekFrom::Start(end)).map(|_| ()).map_err(failed)
+    }
+    fn header(&self, output: &mut (impl Write + ?Sized), hash: &Blake3) -> Result<(), Error> {
+        let length = self.bytes.checked_sub(40).ok_or_else(|| invalid("invalid frame extent"))?;
+        output.write_all(&length.to_le_bytes()).and_then(|()| output.write_all(hash.as_bytes())).map_err(|_| invalid("cannot append frame header"))
+    }
+    fn body(
+        &self,
+        output: &mut (impl Write + ?Sized),
+        json: &[u8],
+        assets: &[crate::VerifiedAsset],
+        cancel: &TransferCancel,
+        metrics: &StreamMetrics,
+    ) -> Result<Blake3, Error> {
+        let mut writer = HashWriter { output, hash: blake3::Hasher::new(), bytes: 0 };
+        payload(&mut writer, json, assets, cancel, metrics)?;
+        if writer.bytes.checked_add(40) != Some(self.bytes) {
+            return Err(invalid("frame extent disagrees with its admission"));
+        }
+        Ok(Blake3::from_bytes(*writer.hash.finalize().as_bytes()))
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn admit_journal(&self, checkpoint: Blake3, sequence: u64, recorded: &RecordedAssets) -> Result<std::sync::Arc<RecordedAssets>, Error> {
@@ -176,27 +211,16 @@ pub(crate) fn prepare(
     })?;
     let mut leases = Vec::new();
     leases.try_reserve_exact(lengths.len()).map_err(|_| invalid("cannot allocate bounded frame asset plan"))?;
-    for hash in lengths.keys() {
-        assets.verified_content(hash, cancel, metrics)?;
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    assets.compact_before_output(cancel, metrics)?;
+    // Neither packs backing files nor waits for a copy that holds the storage, unless an asset
+    // was never read: an edit is on the UI thread.
     for hash in lengths.keys() {
         leases.push(assets.verified_content(hash, cancel, metrics)?);
     }
-    let mut sink = std::io::sink();
-    let mut writer = HashWriter { output: &mut sink, hash: blake3::Hasher::new(), bytes: 0 };
-    payload(&mut writer, &json, &leases, cancel, metrics)?;
-    if writer.bytes.checked_add(40) != Some(bytes) {
-        return Err(invalid("prepared frame extent disagrees with admission"));
-    }
-    let hash = Blake3::from_bytes(*writer.hash.finalize().as_bytes());
     Ok((
         FramePlan {
             content: Content::Streaming {
                 json,
                 assets: leases,
-                hash,
                 #[cfg(not(target_arch = "wasm32"))]
                 context: assets.context().clone(),
                 #[cfg(not(target_arch = "wasm32"))]
@@ -226,12 +250,12 @@ fn payload(output: &mut dyn Write, json: &[u8], assets: &[crate::VerifiedAsset],
     }
     Ok(())
 }
-struct HashWriter<'a> {
-    output: &'a mut dyn Write,
+struct HashWriter<'a, W: Write + ?Sized> {
+    output: &'a mut W,
     hash: blake3::Hasher,
     bytes: u64,
 }
-impl Write for HashWriter<'_> {
+impl<W: Write + ?Sized> Write for HashWriter<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let n = self.output.write(bytes)?;
         self.bytes = self.bytes.checked_add(n as u64).ok_or_else(|| std::io::Error::other("frame extent overflow"))?;
