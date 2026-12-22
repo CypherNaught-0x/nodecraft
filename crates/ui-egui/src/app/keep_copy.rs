@@ -86,13 +86,18 @@ impl NodeCraftApp {
         }
     }
 
-    /// What to add about files a copy saved now goes without; empty when it has them all.
+    /// What to add about files and shader changes a copy saved now goes without; empty when it has
+    /// everything.
     pub(super) fn copy_lacks(&self) -> String {
-        match self.sharing_missing().unwrap_or(self.keep_copy.missing) {
+        let mut lacks = match self.sharing_missing().unwrap_or(self.keep_copy.missing) {
             0 => String::new(),
             1 => " One file hadn't arrived; the cards that use it aren't in the copy.".into(),
             n => format!(" {n} files hadn't arrived; the cards that use them aren't in the copy."),
+        };
+        if self.unapplied_shader().is_some() {
+            lacks.push_str(" The unapplied changes to a custom shader aren't in the copy.");
         }
+        lacks
     }
 
     /// Runs in logic, before craft-quit can end the app: holds a close that would lose the
