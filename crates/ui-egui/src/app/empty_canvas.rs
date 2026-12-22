@@ -164,7 +164,7 @@ impl NodeCraftApp {
                 crate::theme::bar_frame(t).inner_margin(t.control_gap * 2.0).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Drag from + to connect to a model").color(t.text));
-                        dismiss = crate::history::named(ui.small_button("×"), "Dismiss the tip").on_hover_text("Don't show this tip again").clicked();
+                        dismiss = crate::history::named(ui.low_button("×"), "Dismiss the tip").on_hover_text("Don't show this tip again").clicked();
                     });
                 });
             });

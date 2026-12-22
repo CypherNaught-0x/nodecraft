@@ -100,10 +100,10 @@ impl NodeCraftApp {
                         ui.label(crate::type_roles::Role::Name.text(&row.name, t.text));
                         if is_default {
                             ui.label(egui::RichText::new("default").color(t.text_muted));
-                        } else if ui.small_button("Make default").clicked() {
+                        } else if ui.low_button("Make default").clicked() {
                             asked = Some(Asked::Default(row.name.clone()));
                         }
-                        if ui.small_button("Remove").on_hover_text(format!("Remove {}", row.name)).clicked() {
+                        if ui.low_button("Remove").on_hover_text(format!("Remove {}", row.name)).clicked() {
                             asked = Some(Asked::Remove(row.name.clone()));
                         }
                     });

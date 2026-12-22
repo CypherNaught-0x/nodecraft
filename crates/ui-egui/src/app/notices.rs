@@ -329,7 +329,7 @@ impl Notices {
                             ui.set_max_width(text_width);
                             ui.vertical(|ui| {
                                 let label = ui.add(egui::Label::new(notice.text.as_str()).wrap());
-                                let action = notice.action.as_ref().map(|action| (&action.target, ui.small_button(action.label)));
+                                let action = notice.action.as_ref().map(|action| (&action.target, ui.low_button(action.label)));
                                 (label, action)
                             })
                             .inner

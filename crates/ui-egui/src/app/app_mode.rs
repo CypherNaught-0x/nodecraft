@@ -451,7 +451,7 @@ impl View<'_> {
                         let intent = field(ui, width, t, |ui| {
                             crate::card::control_with_mode(ui, &param.spec.control, value, &param.spec.name, &mut self.app.editor, label.id, t, false)
                         });
-                        let reset = ui.small_button("Reset").on_hover_text("Back to the technique's own value").clicked();
+                        let reset = ui.low_button("Reset").on_hover_text("Back to the technique's own value").clicked();
                         if let Some(value) = intent.or(reset.then_some(None)) {
                             let params = json!({"canvas": self.app.canvas, "id": self.app.node, "name": param.spec.name, "value": value});
                             asks.push(Ask::Command("node.param_set", params, Some(EditTarget::Parameter(param.spec.name.clone()))));
@@ -502,12 +502,12 @@ impl View<'_> {
                         if response.on_hover_text("Show this result on the node").clicked() {
                             asks.push(Ask::History(generation.id, false));
                         }
-                        if ui.small_button("Send to canvas").on_hover_text("Add this result to the canvas as its own node").clicked() {
+                        if ui.low_button("Send to canvas").on_hover_text("Add this result to the canvas as its own node").clicked() {
                             asks.push(Ask::History(generation.id, true));
                         }
                         match exportable(generation) {
                             Ok(Some((item, name))) => {
-                                if ui.small_button("Export…").on_hover_text("Save this result to a file").clicked() {
+                                if ui.low_button("Export…").on_hover_text("Save this result to a file").clicked() {
                                     asks.push(Ask::Export(generation.id, item, name));
                                 }
                             }
@@ -555,7 +555,7 @@ impl View<'_> {
                         if let Some(Some(edited)) = edited {
                             asks.push(Ask::Fill(input.port.clone(), placed(filled.clone(), many, Some(n), edited), Some(key)));
                         }
-                        if many && !example && ui.small_button("Remove").clicked() {
+                        if many && !example && ui.low_button("Remove").clicked() {
                             asks.push(Ask::Fill(input.port.clone(), without(n), None));
                         }
                     });
@@ -568,7 +568,7 @@ impl View<'_> {
                         ui.vertical(|ui| {
                             ui.set_width(t.app_thumbnail);
                             self.thumbnail(ui, Some(value), false);
-                            if !example && ui.small_button("Remove").clicked() {
+                            if !example && ui.low_button("Remove").clicked() {
                                 asks.push(Ask::Fill(input.port.clone(), without(n), None));
                             }
                         });
@@ -587,10 +587,10 @@ impl View<'_> {
                         asks.push(Ask::Choose(input.port.clone(), None));
                     }
                 }
-            } else if many && ui.small_button("Add another").clicked() {
+            } else if many && ui.low_button("Add another").clicked() {
                 asks.push(Ask::Fill(input.port.clone(), placed(filled.clone(), many, None, Value::Text(String::new())), None));
             }
-            if !example && ui.small_button("Use the example").on_hover_text("Run with the technique's own value again").clicked() {
+            if !example && ui.low_button("Use the example").on_hover_text("Run with the technique's own value again").clicked() {
                 asks.push(Ask::Fill(input.port.clone(), Vec::new(), None));
             }
         });

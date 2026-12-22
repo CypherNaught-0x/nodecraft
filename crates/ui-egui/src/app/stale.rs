@@ -259,7 +259,7 @@ impl NodeCraftApp {
                         }
                         if let Some(snapshot) = &self.stale_snapshot {
                             ui.add(egui::Label::new(snapshot.text.as_str()).wrap());
-                            dismiss_check = ui.small_button("Dismiss check").clicked();
+                            dismiss_check = ui.low_button("Dismiss check").clicked();
                         }
                     });
                 });

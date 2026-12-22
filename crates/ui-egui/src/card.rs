@@ -1189,7 +1189,7 @@ pub(crate) fn control_with_mode(
                 ),
             };
             ui.add_sized([ui.available_width(), t.body_size + t.control_gap], egui::Label::new(summary).truncate());
-            if value.is_some() && ui.small_button("Remove").clicked() {
+            if value.is_some() && ui.low_button("Remove").clicked() {
                 return Some(None);
             }
         }

@@ -841,7 +841,7 @@ pub(super) fn held_fonts(ui: &mut egui::Ui, held: &[HeldFont], files: &FontFiles
             if !files.readable(held, &font.name) {
                 ui.label(egui::RichText::new("can't be read; draws as Lato").color(t.stale).small());
             }
-            let remove = ui.small_button("Remove").on_hover_text("Text in this font draws as Lato until it is added again");
+            let remove = ui.low_button("Remove").on_hover_text("Text in this font draws as Lato until it is added again");
             remove.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Remove {}", font.name)));
             if remove.clicked() {
                 removed = Some(font.name.clone());

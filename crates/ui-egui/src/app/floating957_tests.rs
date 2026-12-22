@@ -254,7 +254,9 @@ fn the_wide_shadows_of_the_bar_and_the_map_lie_below_panels() {
     }
     let panel = rect(&h, budgets());
     let filled = |rect: Rect| {
-        let same = |shape: &egui::epaint::RectShape| shape.fill == t.panel_fill && (shape.rect.center() - rect.center()).length() < 1.5 && shape.rect.width() > rect.width() - 4.0;
+        let same = |shape: &egui::epaint::RectShape| {
+            shape.fill == t.panel_fill && (shape.rect.center() - rect.center()).length() < 1.5 && shape.rect.width() > rect.width() - 4.0
+        };
         shapes.iter().position(same).unwrap()
     };
     let body = filled(panel);
@@ -263,7 +265,10 @@ fn the_wide_shadows_of_the_bar_and_the_map_lie_below_panels() {
         let cast = surface.translate(Vec2::new(0.0, f32::from(wide.offset[1])));
         let at = |wide_only: bool| {
             shapes.iter().rposition(|shape| {
-                shape.blur_width > 0.0 && (shape.blur_width > 6.0) == wide_only && (shape.rect.center() - cast.center()).length() < 16.0 && (shape.rect.width() - cast.width()).abs() < 2.0
+                shape.blur_width > 0.0
+                    && (shape.blur_width > 6.0) == wide_only
+                    && (shape.rect.center() - cast.center()).length() < 16.0
+                    && (shape.rect.width() - cast.width()).abs() < 2.0
             })
         };
         assert!(at(true).unwrap() < body, "{surface:?}: the wide shadow is under the panel");

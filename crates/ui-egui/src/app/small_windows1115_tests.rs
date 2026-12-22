@@ -452,3 +452,42 @@ fn a_panels_last_button_can_be_pressed_in_the_smallest_window() {
     h.run();
     assert!(h.query_by_label("Fit all").is_some());
 }
+
+/// A refused change is said above the settings, on the screen, and the panel keeps its size however
+/// long it stays: said below a list that takes all the room, it grew by a line with every frame.
+#[test]
+fn a_message_in_shared_parameters_stays_on_screen_and_the_panel_keeps_its_size() {
+    let mut h = harness(Vec2::new(900.0, 420.0), crate::theme::ThemeKind::Dark);
+    let canvas = h.state().canvas;
+    // The deterministic tool with the most settings: more than fit.
+    let kind = h
+        .state()
+        .session
+        .kinds()
+        .descriptors()
+        .filter(|kind| !nodecraft_nodes::generation::is_generation(&kind.id))
+        .max_by_key(|kind| kind.params.params.len())
+        .unwrap()
+        .clone();
+    let nodes: std::collections::BTreeSet<_> = [201, 202].map(|n| NodeId::from_bytes([n; 16])).into();
+    for id in &nodes {
+        let node = kind.instantiate(*id, &Default::default()).unwrap();
+        h.state_mut().session.dispatch("node.add", &json!({"canvas": canvas, "node": node})).unwrap();
+    }
+    h.state_mut().selection.replace(nodes);
+    h.run();
+    let panel = |h: &Harness<'static, NodeCraftApp>| h.get_by_role_and_label(Role::Window, "Shared parameters").rect();
+    let before = panel(&h);
+    const WHY: &str = "The text is longer than a card can hold. Shorten it and try again.";
+    h.state_mut().bulk.failed(WHY.to_owned());
+    h.run_steps(2);
+    let first = panel(&h);
+    h.run_steps(30);
+    assert_eq!(panel(&h), first, "it stays as it is");
+    assert!((first.height() - before.height()).abs() < 1.0, "{before:?} {first:?}: the list was already as tall as fits");
+    let said = h.get_by_label(WHY).rect();
+    let screen = h.ctx.content_rect();
+    assert!(screen.contains_rect(first) && first.contains_rect(said), "{said:?} in {first:?} in {screen:?}");
+    let resets: Vec<_> = h.query_all_by_label("Reset all to default").map(|node| node.rect().height()).collect();
+    assert!(resets.len() > 3 && resets.iter().all(|height| *height >= 24.0), "{resets:?}");
+}

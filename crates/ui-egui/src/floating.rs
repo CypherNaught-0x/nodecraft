@@ -619,6 +619,9 @@ pub fn pinned(ctx: &Context, title: impl Into<String>, id: Id, down: f32, t: &To
     let screen = ctx.content_rect();
     let room = (screen.width() - t.navigation_margin * 2.0).max(t.navigation_margin);
     let title = title.into();
+    // As tall as its content, down to the minimap: egui would stop at 420 points and clip. It keeps
+    // its tallest content so far as its size, so the limit is given as one too.
+    let height = (bounds.area.top() + bounds.opens - screen.top() - down).max(t.control_height);
     let window = egui::Window::new(title.clone())
         .id(id)
         // The header is the panel's own, as in `panel`.
@@ -627,8 +630,8 @@ pub fn pinned(ctx: &Context, title: impl Into<String>, id: Id, down: f32, t: &To
         .constrain_to(screen)
         .max_width(room)
         .default_width(t.card_width.min(room))
-        // As tall as its content, down to the minimap: egui would stop at 420 points and clip.
-        .default_height((bounds.area.top() + bounds.opens - screen.top() - down).max(t.control_height))
+        .default_height(height)
+        .max_height(height)
         .anchor(Align2::RIGHT_TOP, [-t.navigation_margin, down])
         .resizable(false)
         .collapsible(false)

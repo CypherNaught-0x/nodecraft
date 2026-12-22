@@ -22,6 +22,9 @@ pub trait StockUi {
     /// Runs `add` with a checkbox's box: a field's outline and small corners, so that it can't be
     /// taken for a radio button.
     fn tick<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R;
+    /// `ui.small_button`: a button in a line of words, `icon_button_height` tall, or as tall as the
+    /// controls around it where those are lower (a card's).
+    fn low_button<'a>(&mut self, text: impl egui::IntoAtoms<'a>) -> Response;
     /// `ui.menu_button`, in a menu or outside one.
     fn menu<'a, R>(&mut self, name: impl egui::IntoAtoms<'a>, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>>;
     /// A line of text in a menu, in line with the words of its rows.
@@ -64,6 +67,15 @@ impl StockUi for Ui {
             }
             add(ui)
         })
+    }
+
+    fn low_button<'a>(&mut self, text: impl egui::IntoAtoms<'a>) -> Response {
+        let t = tokens(self);
+        let height = t.icon_button_height.min(self.spacing().interact_size.y);
+        let padding = std::mem::replace(&mut self.spacing_mut().button_padding.x, t.space_s);
+        let response = self.add(egui::Button::new(text).small().min_size(egui::vec2(0.0, height)));
+        self.spacing_mut().button_padding.x = padding;
+        response
     }
 
     fn menu<'a, R>(&mut self, name: impl egui::IntoAtoms<'a>, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>> {
@@ -266,7 +278,8 @@ mod tests {
     /// A bare call would draw a field like a button, or a menu with a panel's spacing.
     #[test]
     fn the_shell_uses_its_own_variants() {
-        const BARE: [&str; 12] = [
+        const BARE: [&str; 13] = [
+            ".small_button(",
             "ui.heading(",
             ".strong()",
             ".menu_button(",
@@ -339,6 +352,21 @@ mod tests {
         let button = harness.get_by_label("Save").rect();
         assert_eq!((field.height(), button.height()), (32.0, 32.0));
         assert_eq!(field.top(), button.top());
+    }
+
+    /// A small button can be hit, looks like the others and is lower where all controls are.
+    #[test]
+    fn a_small_button_is_a_target_of_its_own() {
+        let mut harness = Harness::builder().with_size([400.0, 200.0]).build_ui(|ui| {
+            crate::theme::apply(ui.ctx(), ThemeKind::Dark);
+            ui.set_style(ui.ctx().global_style());
+            let _ = ui.low_button("Rename");
+            ui.spacing_mut().interact_size.y = 20.0;
+            let _ = ui.low_button("On a card");
+        });
+        harness.run();
+        assert_eq!(harness.get_by_label("Rename").rect().height(), 24.0);
+        assert_eq!(harness.get_by_label("On a card").rect().height(), 20.0);
     }
 
     /// Rows are 32 high and touch, in a menu and in its submenu, and keep their names.
