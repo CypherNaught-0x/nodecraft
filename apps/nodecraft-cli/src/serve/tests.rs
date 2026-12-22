@@ -266,8 +266,8 @@ fn an_expired_file_keeps_its_place_and_answers_gone() {
     run.status = worker::Status::Succeeded;
     run.expired = true;
     run.outputs = vec![
-        Produced { name: "Picture".into(), port: "a".into(), item: None, body: Body::Expired { mime: "image/png".into() } },
-        Produced { name: "Caption".into(), port: "b".into(), item: None, body: Body::Text("fox".into()) },
+        Produced { name: "Picture".into(), port: "a".into(), item: None, body: Body::Expired { mime: "image/png".into() }, held: None },
+        Produced { name: "Caption".into(), port: "b".into(), item: None, body: Body::Text("fox".into()), held: None },
     ];
     runs.lock().add("r1".into(), run).unwrap();
     let token = nodecraft_automation::control::Token::generate().unwrap();
@@ -553,4 +553,134 @@ fn a_big_payload_leaves_out_outputs_then_all_but_the_summary() {
     let huge = json!({"id": "1", "status": "failed", "error": "no", "steps": steps, "outputs": []});
     let run = read(webhook::payload("evt_1", huge))["run"].clone();
     assert_eq!(run, json!({"id": "1", "status": "failed", "error": "no", "truncated": true}));
+}
+
+/// "Paint": a Brief through a batch of `lines` (or straight, without any) into an image card on a
+/// paid model.
+fn painting(lines: Option<&str>) -> Snapshot {
+    const PAINT: NodeId = NodeId::from_bytes([10; 16]);
+    const BATCH: NodeId = NodeId::from_bytes([11; 16]);
+    let mut session = nodecraft_automation::blank_session(ProjectId::from_bytes([9; 16]), DRAFT).unwrap();
+    let mut create =
+        |kind: &str, id: NodeId| session.dispatch("node.create", &json!({"canvas": DRAFT, "kind": kind, "id": id, "pos": {"x": 0.0, "y": 0.0}})).unwrap();
+    create("source.text", BRIEF);
+    create("generation.image", PAINT);
+    if lines.is_some() {
+        create(nodecraft_nodes::batch::ID, BATCH);
+    }
+    let request = json!({"canvas": DRAFT, "nodes": [PAINT], "model": "fal.ideogram-v3"});
+    let preview = session.dispatch("node.model_preview", &request).unwrap();
+    let mut commit = request;
+    commit["expected_revision"] = preview["revision"].clone();
+    commit["preview_binding"] = preview["binding"].clone();
+    session.dispatch("node.set_model", &commit).unwrap();
+    let mut wire = |id: u8, from: (NodeId, &str), to: (NodeId, &str)| {
+        let edge = json!({"id": nodecraft_types::EdgeId::from_bytes([id; 16]), "from": {"node": from.0, "port": from.1}, "to": {"node": to.0, "port": to.1}, "order": 0});
+        session.dispatch("edge.connect", &json!({"canvas": DRAFT, "edge": edge})).unwrap();
+    };
+    match lines {
+        None => wire(20, (BRIEF, "out"), (PAINT, "prompt")),
+        Some(_) => {
+            wire(20, (BRIEF, "out"), (BATCH, "in"));
+            wire(21, (BATCH, "item"), (PAINT, "prompt"));
+        }
+    }
+    session.dispatch("node.param_set", &json!({"canvas": DRAFT, "id": BRIEF, "name": "text", "value": {"type": "text", "value": "an example"}})).unwrap();
+    if let Some(lines) = lines {
+        session.dispatch("node.param_set", &json!({"canvas": DRAFT, "id": BATCH, "name": "text", "value": {"type": "text", "value": lines}})).unwrap();
+    }
+    let mock = nodecraft_provider_testkit::mock::MockProvider::new("fal", []);
+    crate::quote::prepare(&mut session, DRAFT, &[PAINT], &mut |_| Ok(std::sync::Arc::new(mock.clone()))).unwrap();
+    session
+        .dispatch(
+            "technique.publish",
+            &json!({"canvas": DRAFT, "published": VERSION, "seed": NodeId::from_bytes([6; 16]), "technique": TECHNIQUE, "name": "Paint",
+                "inputs": [{"node": BRIEF, "name": "Brief"}], "outputs": [{"node": PAINT, "name": "Picture"}]}),
+        )
+        .unwrap();
+    Snapshot { project: session.document().clone(), assets: AssetStore::default(), epoch: 0 }
+}
+
+/// The mock, refusing jobs whose prompt is "bad".
+struct Picky(nodecraft_provider_testkit::mock::MockProvider);
+impl nodecraft_providers::Provider for Picky {
+    fn id(&self) -> &str {
+        "fal"
+    }
+    fn submit<'a>(
+        &'a self,
+        job: &'a nodecraft_providers::ProviderJob,
+    ) -> nodecraft_providers::BoxFuture<'a, Result<nodecraft_providers::Submission, nodecraft_providers::ProviderError>> {
+        if job.inputs.iter().any(|input| matches!(input, nodecraft_providers::JobInput::Text { text, .. } if text == "bad")) {
+            let refused = nodecraft_providers::ProviderError::new(nodecraft_providers::ErrorKind::UnsupportedInput, "the prompt was refused");
+            return Box::pin(async move { Err(refused) });
+        }
+        self.0.submit(job)
+    }
+    fn poll<'a>(
+        &'a self,
+        handle: &'a nodecraft_providers::JobHandle,
+    ) -> nodecraft_providers::BoxFuture<'a, Result<nodecraft_providers::JobProgress, nodecraft_providers::ProviderError>> {
+        self.0.poll(handle)
+    }
+    fn cancel<'a>(&'a self, handle: &'a nodecraft_providers::JobHandle) -> nodecraft_providers::BoxFuture<'a, Result<(), nodecraft_providers::ProviderError>> {
+        self.0.cancel(handle)
+    }
+}
+
+/// A server of [`painting`] whose provider makes `output`, asked to run it once.
+fn painted(lines: Option<&'static str>, output: nodecraft_provider_testkit::mock::MockOutput) -> (Served, Value) {
+    use nodecraft_provider_testkit::mock::{MockModel, MockProvider};
+    let mock = MockProvider::new("fal", [("fal-ai/ideogram/v3".to_owned(), MockModel::new(output))]);
+    let load = move || {
+        let maker = move || -> Result<Box<crate::quote::Maker<'static>>, nodecraft_types::Error> {
+            let mock = mock.clone();
+            Ok(Box::new(move |_: &str| Ok(std::sync::Arc::new(Picky(mock.clone())) as std::sync::Arc<dyn nodecraft_providers::Provider>)))
+        };
+        Ok(Loaded { snapshot: painting(lines), origin: None, maker: Box::new(maker) })
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = nodecraft_automation::control::private_dir(dir.path()).unwrap().join("serve.json");
+    let mut policy = Policy::default();
+    policy.max_cost.insert("USD".into(), 1_000_000);
+    let config = Config { listen: SocketAddr::from(([127, 0, 0, 1], 0)), token_file: Some(file), policy, webhooks: None, max_total: None };
+    let server = start(config, load).unwrap();
+    let served = Served { addr: server.addr, token: server.token.to_hex(), _dir: dir };
+    let (_, listed) = served.json("GET", "/techniques", &[], "");
+    let port = listed["techniques"][0]["inputs"][0]["port"].as_str().unwrap().to_owned();
+    let (status, queued) = served.submit(&json!({"inputs": {port: "a fox"}}), None);
+    assert_eq!(status, 202, "{queued}");
+    let run = served.finished(queued["id"].as_str().unwrap());
+    (served, run)
+}
+
+#[test]
+fn a_run_that_finished_in_part_gives_what_it_made() {
+    let (served, run) = painted(Some("one\nbad\nthree"), nodecraft_provider_testkit::mock::MockOutput::Image);
+    assert_eq!(run["status"], "failed", "{run}");
+    assert!(run["error"]["message"].is_string(), "{run}");
+    let outputs = run["outputs"].as_array().unwrap();
+    let made: Vec<&Value> = outputs.iter().filter(|output| output["mime"] == "image/png").collect();
+    let missing: Vec<&Value> = outputs.iter().filter(|output| output["missing"] == "failed").collect();
+    assert_eq!((outputs.len() - missing.len(), made.len(), missing.len()), (made.len(), made.len(), 1), "{run}");
+    assert!(made.len() >= 2, "both that finished, and the brief's own if the batch has it: {run}");
+    let id = run["id"].as_str().unwrap();
+    for output in made {
+        let (status, head, bytes) = served.request("GET", output["url"].as_str().unwrap(), &[], "");
+        assert!(status == 200 && head.contains("X-Content-Mime: image/png") && bytes.starts_with(b"\x89PNG"), "{head}");
+    }
+    assert_eq!(served.request("GET", &format!("/runs/{id}/outputs/{}", missing[0]["n"]), &[], "").0, 404);
+}
+
+#[test]
+fn a_paid_result_the_technique_cant_use_is_given_back() {
+    // The model makes a video for the technique's image card.
+    let (served, run) = painted(None, nodecraft_provider_testkit::mock::MockOutput::Video);
+    assert_eq!(run["status"], "failed", "{run}");
+    let [output] = run["outputs"].as_array().unwrap().as_slice() else { panic!("{run}") };
+    assert!(output["held"].is_string() && output["port"].is_null(), "{run}");
+    assert_eq!(output["mime"], "video/mp4", "{run}");
+    assert!(!run.to_string().contains("queue panel"), "{run}");
+    let (status, _, bytes) = served.request("GET", output["url"].as_str().unwrap(), &[], "");
+    assert_eq!((status, bytes.len() as u64), (200, output["bytes"].as_u64().unwrap()));
 }

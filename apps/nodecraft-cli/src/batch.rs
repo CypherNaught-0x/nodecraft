@@ -24,6 +24,8 @@ struct Args {
     max_cost: BTreeMap<String, u64>,
     max_total: Option<(String, u64)>,
     timeout: Duration,
+    /// How long a row past its timeout is given to stop.
+    grace: Duration,
 }
 fn args(args: &[String]) -> Result<Args, Error> {
     let mut common = Vec::new();
@@ -76,7 +78,16 @@ fn args(args: &[String]) -> Result<Args, Error> {
     if !quote_only && options.out.is_none() {
         return Err(invalid("batch needs --out <existing folder>, or --quote"));
     }
-    Ok(Args { options, csv: csv.ok_or_else(|| invalid("batch needs --csv <file>"))?, quote_only, keep_going, max_cost, max_total, timeout })
+    Ok(Args {
+        options,
+        csv: csv.ok_or_else(|| invalid("batch needs --csv <file>"))?,
+        quote_only,
+        keep_going,
+        max_cost,
+        max_total,
+        timeout,
+        grace: crate::run::CANCEL_GRACE,
+    })
 }
 fn read_csv(path: &Path) -> Result<String, Error> {
     if !path.is_file() {
@@ -204,6 +215,9 @@ fn row_folder(out: &Path, count: usize) -> Result<Vec<PathBuf>, Error> {
     }
     Err(Error::new(ErrorKind::Conflict, "cannot allocate a unique batch output folder"))
 }
+/// The rows' spending is one session's.
+const BUDGET: &str = "cli-batch";
+
 fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut crate::quote::Maker<'_>) -> Result<Value, Error> {
     let out = args.options.out.as_deref().map(Path::new).map(crate::run::out_folder).transpose()?;
     let spend = Spend::default();
@@ -211,7 +225,7 @@ fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut 
         let currency = Currency::try_from(code.clone()).map_err(|_| invalid("invalid total currency"))?;
         spend.budgets.lock().map_err(|_| invalid("batch budget lock unavailable"))?.project = Some(Money { currency, micros: *micros });
     }
-    let mut runner = Runner::with_spend(&mut Services::default(), "cli-batch".into(), &spend)?;
+    let mut runner = Runner::with_spend(&mut Services::default(), BUDGET.into(), &spend)?;
     let mut quotes = Vec::new();
     let mut totals = BTreeMap::new();
     let mut all_complete = true;
@@ -251,7 +265,11 @@ fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut 
             continue;
         }
         let result = (|| {
-            let mut session = session(target, row, runner.services()?)?;
+            // A runner of its own, on the same budget: a job of an earlier row that didn't stop in
+            // time can then never end up on this row's cards, which have the same ids.
+            let mut services = Services::default();
+            let mut runner = Runner::with_spend(&mut services, BUDGET.into(), &spend)?.with_grace(args.grace);
+            let mut session = session(target, row, services)?;
             let wanted = targets(&session, target)?;
             crate::quote::prepare(&mut session, target.canvas, &wanted, maker)?;
             runner.install(&mut session);
@@ -261,22 +279,22 @@ fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut 
             let quote = crate::quote::quote(&mut session, target.canvas, &wanted)?;
             limits(&quote, &args.max_cost)?;
             let deadline = Instant::now().checked_add(args.timeout).ok_or_else(|| invalid("run timeout overflow"))?;
-            let steps = runner.run_within(&mut session, target.canvas, &wanted, &quote, Consent { spend: args.options.yes }, Some(deadline))?;
-            let kept = steps
-                .iter()
-                .filter(|step| matches!(step["status"].as_str(), Some("recorded" | "unaccounted" | "reused")))
-                .filter_map(|step| step["node"].as_str()?.parse().ok())
-                .collect::<Vec<_>>();
-            let results = folders.get(index).map(|out| crate::run::export(&mut session, target.canvas, &kept, out)).transpose()?.unwrap_or_default();
-            let failed =
-                steps.iter().any(|step| !matches!(step["status"].as_str(), Some("recorded" | "reused"))) || results.iter().any(|r| r["status"] == "failed");
-            Ok::<_, Error>(json!({"row":index.saturating_add(1),"status":if failed{"failed"}else{"done"},"quote":quote,"steps":steps,"results":results}))
+            let ran = runner.run_within(&mut session, target.canvas, &wanted, &quote, Consent { spend: args.options.yes }, Some(deadline))?;
+            let folder = folders.get(index);
+            // First: these have no other copy, whatever happens to the rest.
+            let held = crate::run::keep(&session, target.canvas, &ran.held, folder.map(PathBuf::as_path));
+            let results = folder.map(|out| crate::run::export(&mut session, target.canvas, &ran.made(), out)).transpose()?.unwrap_or_default();
+            let mut report = json!({"row":index.saturating_add(1),"status":ran.status(&results),"quote":quote,"steps":ran.steps,"results":results,"held":held});
+            if ran.timed_out {
+                report["reason"] = json!(crate::run::TIMED_OUT);
+            }
+            Ok::<_, Error>(report)
         })();
         let report = match result {
             Ok(report) => report,
             Err(error) => json!({"row":index.saturating_add(1),"status":"failed","reason":error.message}),
         };
-        if report["status"] == "failed" && !args.keep_going {
+        if report["status"] != "done" && !args.keep_going {
             stopped = true;
         }
         reports.push(report);
@@ -307,7 +325,7 @@ pub fn command(arguments: &[String]) -> ExitCode {
         drop(rows);
         let mut maker = crate::providers::keychain_maker(nodecraft_engine::settings::peek().providers)?;
         let report = execute(&args, &target, &prepared, &mut maker)?;
-        let failed = report["rows"].as_array().into_iter().flatten().any(|r| matches!(r["status"].as_str(), Some("failed" | "skipped")));
+        let failed = report["rows"].as_array().into_iter().flatten().any(|r| r["status"].as_str().is_some_and(|status| status != "done"));
         let printed = crate::print(args.options.json, &report, text_report);
         Ok::<_, Error>(if failed { ExitCode::FAILURE } else { printed })
     })();
@@ -320,12 +338,11 @@ fn text_report(report: &Value) -> String {
     let mut text = if report["quoted"] == true { format!("Batch quote (micros by currency): {}\n", report["totals_micros"]) } else { String::new() };
     for row in report["rows"].as_array().into_iter().flatten() {
         text.push_str(&format!("Row {}: {}\n", row["row"], row["status"].as_str().unwrap_or("quoted")));
-        if let Some(reason) = row["reason"].as_str() {
-            text.push_str(reason);
-            text.push('\n');
-        }
         if row["steps"].is_array() {
             text.push_str(&crate::run::report_text(row));
+        } else if let Some(reason) = row["reason"].as_str() {
+            text.push_str(reason);
+            text.push('\n');
         }
     }
     text

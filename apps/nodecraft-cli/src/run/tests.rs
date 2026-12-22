@@ -168,15 +168,16 @@ fn runners_sharing_a_spend_are_held_to_its_budget_together() {
 }
 
 #[test]
-fn a_run_past_its_deadline_is_cancelled_and_fails_as_timed_out() {
+fn a_run_past_its_deadline_is_cancelled_and_reported_as_timed_out() {
     let mut slow = MockModel::new(MockOutput::Image);
     slow.polls = u32::MAX;
     let (mut session, mut runner) = scene(slow);
     let quote = crate::quote::quote(&mut session, C, &[N]).unwrap();
     let started = Instant::now();
-    let error = runner.run_within(&mut session, C, &[N], &quote, Consent { spend: true }, Some(started)).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Timeout, "{}", error.message);
-    assert!(error.message.contains("may still be charged"), "{}", error.message);
+    let ran = runner.run_within(&mut session, C, &[N], &quote, Consent { spend: true }, Some(started)).unwrap();
+    assert!(ran.timed_out && ran.made().is_empty() && ran.held.is_empty(), "{:?}", ran.steps);
+    assert_eq!(ran.status(&[]), "timed_out");
+    assert!(TIMED_OUT.contains("may still be charged"));
     assert!(started.elapsed() < CANCEL_GRACE, "the cancelled job stopped without waiting out the grace");
 }
 
@@ -233,8 +234,8 @@ fn a_streaming_sound_reports_how_much_has_arrived() {
     runner.install(&mut session);
     let quote = crate::quote::quote(&mut session, C, &[N]).unwrap();
     let deadline = Instant::now() + Duration::from_millis(1500);
-    let ended = runner.run_within(&mut session, C, &[N], &quote, Consent { spend: true }, Some(deadline)).unwrap_err();
-    assert_eq!(ended.kind, ErrorKind::Timeout);
+    let ended = runner.run_within(&mut session, C, &[N], &quote, Consent { spend: true }, Some(deadline)).unwrap();
+    assert!(ended.timed_out);
     let lines = lines.lock().unwrap().clone();
     assert!(!lines.is_empty(), "the sound so far was reported");
     assert!(lines.iter().all(|line| line.starts_with(&format!("{N}: ")) && line.ends_with(" KiB of sound so far")), "{lines:?}");
@@ -252,4 +253,102 @@ fn progress_is_told_at_once_then_at_most_once_a_second_and_only_as_it_grows() {
     assert!(due(Some((4096, start)), 8192, at(1000)), "a second later, as it grew");
     assert!(!due(Some((8192, start)), 8192, at(5000)), "never while it doesn't grow");
     assert!(!due(Some((8192, at(10))), 9000, start), "a clock that went back is not a second later");
+}
+
+/// Image cards, one per model, each on a model of its own; and what the provider was asked.
+fn cards(models: &[MockModel], spend: &Spend) -> (Session, Runner, MockProvider, Vec<NodeId>) {
+    let toml: String = (0..models.len())
+        .map(|n| MOCK_IMAGE.replace("\"mock-square\"", &format!("\"mock-square-{n}\"")).replace("\"mock-image\"", &format!("\"mock-image-{n}\"")))
+        .collect();
+    let snapshot = GenerationCatalog::new(RunCatalog::new(nodecraft_catalog::Catalog::from_toml(&toml).unwrap()).unwrap()).unwrap();
+    let kinds = snapshot.registry().unwrap();
+    let mut project = Project::new(ProjectId::from_bytes([95; 16]), "Cards").unwrap();
+    Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
+    let mut ids = Vec::new();
+    for n in 0..models.len() {
+        let id = NodeId::from_bytes([100 + u8::try_from(n).unwrap(); 16]);
+        let values = [("model".into(), Output::Text(format!("mock-square-{n}"))), ("prompt".into(), Output::Text("A red square".into()))].into();
+        let node = kinds.get(nodecraft_nodes::generation::KIND).unwrap().instantiate_instance(id, Default::default(), &values).unwrap();
+        Change::AddNode { canvas: C, node }.apply(&mut project).unwrap();
+        ids.push(id);
+    }
+    let mut resources = Resources::default();
+    resources.insert(snapshot.clone());
+    resources.insert(snapshot.run_catalog());
+    let mut services = Services::default();
+    let runner = Runner::with_spend(&mut services, "cli-test".into(), spend).unwrap();
+    let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
+    let mock = MockProvider::new("mock", models.iter().enumerate().map(|(n, model)| (format!("mock-image-{n}"), *model)));
+    let provider = mock.clone();
+    let mut maker = move |_: &str| -> Result<Arc<dyn Provider>, Readiness> { Ok(Arc::new(provider.clone())) };
+    crate::quote::prepare(&mut session, C, &ids, &mut maker).unwrap();
+    runner.install(&mut session);
+    (session, runner, mock, ids)
+}
+
+#[test]
+fn a_run_past_its_deadline_returns_what_had_finished() {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    let (mut session, mut runner, _, ids) = cards(&[MockModel::new(MockOutput::Image), slow], &Spend::default());
+    let quote = crate::quote::quote(&mut session, C, &ids).unwrap();
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    let ran = runner.run_within(&mut session, C, &ids, &quote, Consent { spend: true }, Some(deadline)).unwrap();
+    assert!(ran.timed_out);
+    assert!(ran.steps.contains(&json!({"node": ids[0], "status": "recorded"})), "{:?}", ran.steps);
+    assert_eq!(ran.made(), [ids[0]]);
+    let dir = tempfile::tempdir().unwrap();
+    let written = export(&mut session, C, &ran.made(), &out_folder(dir.path()).unwrap()).unwrap();
+    assert!(written.len() == 1 && written[0]["path"].is_string(), "{written:?}");
+}
+
+#[test]
+fn a_job_that_wont_stop_is_reported_unfinished_and_its_charge_kept() {
+    let mut stubborn = MockModel::new(MockOutput::Image);
+    stubborn.polls = u32::MAX;
+    stubborn.fail = Some(MockFailure::Cancel(nodecraft_providers::ErrorKind::UnsupportedInput));
+    let spend = Spend::default();
+    let (mut session, runner, mock, ids) = cards(&[stubborn], &spend);
+    let mut runner = runner.with_grace(Duration::from_millis(200));
+    let quote = crate::quote::quote(&mut session, C, &ids).unwrap();
+    let deadline = Instant::now() + Duration::from_millis(800);
+    let ran = runner.run_within(&mut session, C, &ids, &quote, Consent { spend: true }, Some(deadline)).unwrap();
+    assert!(ran.timed_out);
+    assert_eq!(mock.billed(), 1);
+    let [step] = ran.steps.as_slice() else { panic!("{:?}", ran.steps) };
+    assert_eq!(step["status"], "unfinished", "{step}");
+    assert!(step["reason"].as_str().unwrap().contains("charge for it"), "{step}");
+    let log = spend.log.lock().unwrap();
+    let charges: Vec<_> = log.entries().map(|entry| (entry.status, entry.cost.micros)).collect();
+    assert_eq!(charges, [(nodecraft_exec::cost::Charge::Unresolved, 40_000)], "budgets still count it");
+}
+
+#[test]
+fn a_paid_result_that_doesnt_fit_its_card_is_written_beside_the_others() {
+    // The model returns a video, which an image card can't take.
+    let (mut session, mut runner, _, ids) = cards(&[MockModel::new(MockOutput::Video)], &Spend::default());
+    let quote = crate::quote::quote(&mut session, C, &ids).unwrap();
+    let ran = runner.run_within(&mut session, C, &ids, &quote, Consent { spend: true }, None).unwrap();
+    assert_eq!(ran.status(&[]), "partial");
+    let reason = ran.steps[0]["reason"].as_str().unwrap();
+    assert!(ran.steps[0]["status"] == "failed" && !reason.contains("queue panel") && reason.contains("`held`"), "{reason}");
+    let dir = tempfile::tempdir().unwrap();
+    let out = out_folder(dir.path()).unwrap();
+    let held = keep(&session, C, &ran.held, Some(&out));
+    let [result] = held.as_slice() else { panic!("{held:?}") };
+    let path = PathBuf::from(result["outputs"][0]["path"].as_str().unwrap());
+    assert!(path.file_name().unwrap().to_str().unwrap().ends_with("-held-1.mp4"), "{path:?}");
+    let [made] = ran.held[0].outputs.as_slice() else { panic!("{:?}", ran.held) };
+    let nodecraft_providers::Output::Bytes { bytes, .. } = made else { panic!("{made:?}") };
+    assert_eq!(std::fs::read(&path).unwrap(), bytes.as_ref(), "exactly what the provider returned");
+    // Never over a file already there.
+    let again = keep(&session, C, &ran.held, Some(&out));
+    assert!(again[0]["outputs"][0]["path"].as_str().unwrap().ends_with("-held-1-2.mp4"), "{again:?}");
+    let told = report_text(&json!({"status": "partial", "steps": ran.steps, "results": [], "held": held}));
+    assert!(told.contains(path.to_str().unwrap()) && !told.contains("queue panel"), "{told}");
+
+    // Without a folder it can't be kept, and the report says so rather than that it is held.
+    let lost = keep(&session, C, &ran.held, None);
+    assert_eq!(lost[0]["outputs"][0]["status"], "not_kept", "{lost:?}");
+    assert!(report_text(&json!({"steps": [], "held": lost})).contains("--out"));
 }

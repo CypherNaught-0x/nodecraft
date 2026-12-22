@@ -9,7 +9,7 @@ use nodecraft_engine::Session;
 use nodecraft_engine::commands::Services;
 use nodecraft_format::asset_source::{StreamMetrics, TransferCancel};
 use nodecraft_format::{MemoryStorage, Snapshot, VerifiedAsset};
-use nodecraft_graph::{Canvas, Change};
+use nodecraft_graph::{Canvas, Change, Missing};
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, Value as Output};
 use serde_json::{Value, json};
 
@@ -18,7 +18,7 @@ use tokio::sync::mpsc::Sender;
 
 use super::webhook::{self, Delivery};
 use crate::quote::Maker;
-use crate::run::{Consent, Runner, Spend};
+use crate::run::{Consent, MAX_ITEMS, Ran, Runner, Spend};
 
 /// Runs remembered at most; the oldest finished one is forgotten first.
 pub const MAX_RUNS: usize = 256;
@@ -30,9 +30,6 @@ pub const MAX_QUEUED_BYTES: u64 = 256 * 1024 * 1024;
 pub const KEY_TTL: Duration = Duration::from_secs(24 * 3600);
 /// Keys remembered at most; past it new keyed runs are refused until old keys expire.
 pub const MAX_KEYS: usize = 65_536;
-/// Items of one list output kept at most.
-const MAX_ITEMS: usize = 64;
-
 /// The served project: its snapshot, and how to build provider adapters for a run.
 pub struct Loaded {
     pub snapshot: Snapshot,
@@ -128,6 +125,19 @@ pub struct Produced {
     pub port: String,
     pub item: Option<usize>,
     pub body: Body,
+    /// Why it isn't one of the technique's outputs: a paid result that couldn't go there, given
+    /// back on its own.
+    pub held: Option<String>,
+}
+
+impl Produced {
+    fn kept_bytes(&self) -> u64 {
+        match &self.body {
+            Body::Media { asset, .. } => asset.byte_len(),
+            Body::Raw { bytes, .. } => u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            _ => 0,
+        }
+    }
 }
 
 pub enum Body {
@@ -136,8 +146,15 @@ pub enum Body {
         mime: String,
         asset: VerifiedAsset,
     },
+    /// A held result's file, as the provider returned it.
+    Raw {
+        mime: String,
+        bytes: Arc<[u8]>,
+    },
     /// A number, a flag or anything else that has no file.
     Value(Value),
+    /// An item that didn't finish, and how it ended.
+    Missing(&'static str),
     /// A file let go to keep the server's memory bounded; it keeps its place in the list.
     Expired {
         mime: String,
@@ -204,7 +221,7 @@ impl Run {
     }
 
     fn kept_bytes(&self) -> u64 {
-        self.outputs.iter().map(|o| if let Body::Media { asset, .. } = &o.body { asset.byte_len() } else { 0 }).fold(0, u64::saturating_add)
+        self.outputs.iter().map(Produced::kept_bytes).fold(0, u64::saturating_add)
     }
 }
 
@@ -323,7 +340,7 @@ impl Book {
             let Some(run) = self.runs.get_mut(old).filter(|run| run.status.is_done() && !run.expired) else { continue };
             self.kept = self.kept.saturating_sub(run.kept_bytes());
             for output in &mut run.outputs {
-                if let Body::Media { mime, .. } = &output.body {
+                if let Body::Media { mime, .. } | Body::Raw { mime, .. } = &output.body {
                     output.body = Body::Expired { mime: mime.clone() };
                 }
             }
@@ -384,13 +401,11 @@ pub fn spawn(
                 let mut book = runs.lock();
                 book.finish(&job.id, |run| match outcome {
                     Ok(done) => {
-                        run.status = if done.failed { Status::Failed } else { Status::Succeeded };
+                        run.status = if done.error.is_some() { Status::Failed } else { Status::Succeeded };
                         run.quote = Some(done.quote);
                         run.steps = done.steps;
                         run.outputs = done.outputs;
-                        if done.failed && run.error.is_none() {
-                            run.error = Some(Error::new(ErrorKind::Internal, "a step of the run didn't finish; see its steps"));
-                        }
+                        run.error = done.error;
                     }
                     Err((error, quote)) => {
                         run.status = Status::Failed;
@@ -430,8 +445,10 @@ fn notify(book: &mut Book, id: &str, url: url::Url, hooks: Option<&Sender<Delive
 struct Done {
     quote: Value,
     steps: Vec<Value>,
+    /// What was made, though the run may have failed: it was paid for all the same.
     outputs: Vec<Produced>,
-    failed: bool,
+    /// Why the run failed, if it did.
+    error: Option<Error>,
 }
 
 struct Worker {
@@ -539,10 +556,23 @@ impl Worker {
         if let Err(error) = within(&quote, &job.policy) {
             return Err((error, Some(quote)));
         }
-        let steps = runner.run_within(session, canvas, &[id], &quote, Consent { spend: true }, deadline).map_err(|e| (e, Some(quote.clone())))?;
-        let failed = steps.iter().any(|step| step["status"] != "recorded");
-        let outputs = if failed { Vec::new() } else { outputs(session, canvas, id, &job.names).map_err(|e| (e, Some(quote.clone())))? };
-        Ok(Done { quote, steps, outputs, failed })
+        let ran = runner.run_within(session, canvas, &[id], &quote, Consent { spend: true }, deadline).map_err(|e| (e, Some(quote.clone())))?;
+        let mut error = match ran.status(&[]) {
+            "done" => None,
+            "timed_out" => Some(Error::new(ErrorKind::Timeout, crate::run::TIMED_OUT)),
+            _ => Some(Error::new(ErrorKind::Internal, "a step of the run didn't finish; see its steps")),
+        };
+        // A failed run may have been paid for in part: its session goes, so what it made is kept
+        // here or lost.
+        let mut produced = Vec::new();
+        if error.is_none() || ran.made().contains(&id) {
+            match outputs(session, canvas, id, &job.names) {
+                Ok(made) => produced = made,
+                Err(unreadable) => error = Some(error.unwrap_or(unreadable)),
+            }
+        }
+        produced.extend(held(&ran));
+        Ok(Done { quote, steps: ran.steps, outputs: produced, error })
     }
 
     /// Fills the placed technique's inputs and parameters from the request.
@@ -611,11 +641,36 @@ fn outputs(session: &Session, canvas: CanvasId, id: NodeId, names: &[(String, St
     let mut produced = Vec::new();
     for (port, value) in node.outputs.iter().zip(&generation.outputs) {
         let name = names.iter().find(|(p, _)| *p == port.name).map_or_else(|| port.name.clone(), |(_, n)| n.clone());
-        let items: Vec<(Option<usize>, &Output)> = match value {
-            Output::List(items) => items.iter().take(MAX_ITEMS).enumerate().map(|(n, v)| (Some(n), v)).collect(),
-            single => vec![(None, single)],
+        let missing = |item: usize| {
+            let missing = generation.incomplete.as_ref()?.missing.iter().find(|m| usize::try_from(m.item).is_ok_and(|m| m == item))?;
+            Some(match missing.why {
+                Missing::Failed => "failed",
+                Missing::Cancelled => "cancelled",
+            })
         };
+        let mut items: Vec<(Option<usize>, Result<&Output, &'static str>)> = Vec::new();
+        match value {
+            Output::List(list) => {
+                for (n, value) in list.iter().enumerate() {
+                    match (missing(n), value) {
+                        (Some(why), _) => items.push((Some(n), Err(why))),
+                        // A batch's result holds one list per item, of what that item made.
+                        (None, Output::List(inner)) if !generation.items.is_empty() => items.extend(inner.iter().map(|value| (Some(n), Ok(value)))),
+                        (None, value) => items.push((Some(n), Ok(value))),
+                    }
+                }
+                items.truncate(MAX_ITEMS);
+            }
+            single => items.push((None, Ok(single))),
+        }
         for (item, value) in items {
+            let value = match value {
+                Ok(value) => value,
+                Err(why) => {
+                    produced.push(Produced { name: name.clone(), port: port.name.clone(), item, body: Body::Missing(why), held: None });
+                    continue;
+                }
+            };
             let body = match value {
                 Output::Text(text) => Body::Text(text.clone()),
                 Output::Media(asset) => Body::Media {
@@ -624,10 +679,35 @@ fn outputs(session: &Session, canvas: CanvasId, id: NodeId, names: &[(String, St
                 },
                 other => Body::Value(serde_json::to_value(other).unwrap_or(Value::Null)),
             };
-            produced.push(Produced { name: name.clone(), port: port.name.clone(), item, body });
+            produced.push(Produced { name: name.clone(), port: port.name.clone(), item, body, held: None });
         }
     }
     Ok(produced)
+}
+
+/// A type a provider gave, which goes into a response header: anything else than a short plain one
+/// is just bytes.
+fn header_safe(mime: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/.+-_; =".contains(&b);
+    if mime.is_empty() || mime.len() > 128 || !mime.bytes().all(plain) { "application/octet-stream".into() } else { mime.to_owned() }
+}
+
+/// The run's paid results that couldn't go to the technique's outputs.
+fn held(ran: &Ran) -> impl Iterator<Item = Produced> {
+    use nodecraft_providers::Output as Made;
+    ran.held.iter().flat_map(|result| {
+        result.outputs.iter().map(|output| Produced {
+            name: "held".into(),
+            port: String::new(),
+            item: None,
+            body: match output {
+                Made::Text(text) => Body::Text(text.clone()),
+                Made::Url { url, .. } => Body::Value(json!({"url": url})),
+                Made::Bytes { mime, bytes } => Body::Raw { mime: header_safe(mime), bytes: Arc::clone(bytes) },
+            },
+            held: Some(result.reason.clone()),
+        })
+    })
 }
 
 #[cfg(test)]

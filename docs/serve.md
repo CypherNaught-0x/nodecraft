@@ -16,7 +16,7 @@ nodecraft-cli serve fox.ncraft --max-cost USD=0.50
 | `--max-cost <CUR=amount>` | none | The most one run may cost in that currency, e.g. `USD=1.50`. Repeat for more currencies. A run that would charge a currency without a limit is refused. |
 | `--allow-unpriced` | off | Let runs start whose price isn't fully known (a provider that reports no price). |
 | `--max-total <CUR=amount>` | none | The most every run together may spend while the server runs, e.g. `USD=20`. A run that would take the total past it is refused. One currency: with it, a run that would spend any other currency, or whose price isn't fully known, is refused even with `--allow-unpriced`. |
-| `--run-timeout <seconds>` | 3600 | How long one run may take, counted from when it leaves the queue. Past it the run is cancelled and fails (`timeout`); jobs a provider had already accepted may still be charged. |
+| `--run-timeout <seconds>` | 3600 | How long one run may take, counted from when it leaves the queue. Past it the run is cancelled and fails (`timeout`), keeping what it had finished; jobs a provider had already accepted may still be charged. |
 | `--webhook-allow <url>` | none | Let runs name a webhook under this URL: the same scheme, host and port, and a path under its path. Repeat for more. Without it, requests can't name webhooks. |
 | `--webhook-allow-private` | off | Let webhooks reach loopback, private and link-local addresses (a receiver on your own network). |
 
@@ -70,16 +70,21 @@ answers `429` with `Retry-After`.
 
 `status` is `queued`, `running`, `succeeded` or `failed`. Once quoted, `cost` holds the quote's
 `totals` and whether it is `complete`; `steps` are the run's steps as `nodecraft-cli run --json`
-reports them; a failed run has an `error`. Each output has `n`, `name`, `port`, an `item` index
+reports them; a failed run has an `error`. A failed run may have been paid for in part, so it
+still lists what it made: always look at `outputs`, whatever the `status`. Each output has `n`, `name`, `port`, an `item` index
 for list outputs, and either `text`, a `value`, or `mime`, `bytes` and a `url`. A file that was
-let go keeps its place and `n`, marked `"expired": true`. A run that named a webhook has a
+let go keeps its place and `n`, marked `"expired": true`. An item that didn't finish has
+`"missing": "failed"` or `"cancelled"` and nothing else to fetch. A paid result that couldn't go
+to one of the technique's outputs (the model returned something its card can't take, or a later
+step failed) is listed last, with `"held"` saying why and no `port`. A run that named a webhook has a
 `webhook` with its `status` (`pending`, `delivered` or `failed`), its `attempts`, and the last
 failure's `error`.
 
 ### `GET /runs/{id}/outputs/{n}`
 
 The output's file (`application/octet-stream`, with its real type in `X-Content-Mime`), or its
-text. `409` until the run has succeeded; `410` once its files were let go (below).
+text. `409` until the run has succeeded, or has failed with outputs; `404` for a missing item;
+`410` once its files were let go (below).
 
 ## Limits and behaviour
 
