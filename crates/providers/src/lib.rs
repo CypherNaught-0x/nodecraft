@@ -183,7 +183,7 @@ pub use task::{
     feature = "stability",
     feature = "tripo",
 ))]
-mod refusal_tests;
+mod conformance_tests;
 
 #[cfg(test)]
 #[path = "mock/tests.rs"]

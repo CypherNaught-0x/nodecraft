@@ -408,6 +408,23 @@ same request.
 - **Usage**: token counts and any reported cost are in `ChatResponse::usage`. For jobs they are in
   the `Completed` result that `run_to_completion` returns.
 
+## What every adapter does
+
+The parts that don't depend on a provider's format live in `crates/providers/src/common.rs` (the wait
+in `Retry-After`, choices and counts, data URIs, fetching a finished file) and `reason.rs` (a
+provider's words made safe to show, lost connections). `conformance_tests.rs` runs every adapter's
+fixtures through the same checks:
+
+- a documented refusal releases the charge and says what to change; any other failure of the paid
+  request stays possibly billed
+- a rate limit keeps the wait the provider asked for
+- a finished file that can't be fetched yet is fetched again after the wait its host asked for, with
+  no second job and without the key
+- cancelling a job that has finished keeps its result
+- the key and signed links are never shown
+
+A new adapter adds a row there.
+
 ## Submission certainty
 
 `RunFailure::uncertain` describes an interrupted or ambiguous submit with no returned handle.
@@ -467,8 +484,9 @@ says so. What counts, checked 2026-12-22:
 | Replicate | 401, 402, 422, 429 | `detail`, no `id` |
 | Stability | the statuses its reference lists | `id`, `name` and `errors` |
 | Magnific | 400, 401 | `message`, or problem details |
-| Gemini Video | 400, 401, 402, 403, 404, 429 | a code its error table lists for that status |
+| Gemini Video, Gemini Images | 400, 401, 402, 403, 404, 429 | a code its error table lists for that status |
 | Google Cloud (Veo, speech, images) | 400, 401, 403, 404, 429 | the canonical `error.status` for that status |
+| OpenAI audio and images | 400, 401, 403, 429 | `error.type` and `error.code` from its error codes; a safety refusal is not one |
 | Tripo, Kling, Higgsfield | see their sections | their own error codes |
 
 fal's 422 is a model's own refusal of its input and may be charged, so it is explained but proves
@@ -603,9 +621,10 @@ Legacy providers keep their existing retry policy; genuine handles and affirmati
 retain normal resume/retry semantics. Direct clients, manual requeue/new requests, concurrent callers
 and cold reconstruction can still submit again: a matching local key is not remote deduplication.
 Hosts must disclose prior uncertainty before an explicit new paid attempt.
-HTTP 429 (rate limited) and 503 (overloaded) remain terminal for uncertain no-handle submissions.
-Retry-After is diagnostic information, not proof of nonacceptance or nonbilling. General provider
-retry recommendations do not establish that stronger guarantee. The 180-second timeout bounds
+A documented refusal with OpenAI's own error body (see "Submission certainty") made no image: it
+releases the reservation, shows OpenAI's reason, and a rate limit is tried again after its wait. A
+429 with any other body, a 503 (overloaded), a safety refusal and a lost reply stay possibly billed
+and are terminal for a submission with no handle. The 180-second timeout bounds
 local waiting; high quality or larger N can exceed it, losing a possibly paid reply. It does not
 cancel remote work. Builtin wasm refuses before fetch, but the legacy Provider boundary remains
 conservatively uncertain; that refusal carries no whole-submit positive no-send attestation. Dropping a pending future
@@ -977,7 +996,7 @@ requests. The shipping RunHost resolves wired image assets for catalog editing.
 
 GeminiImages uses the stateless Gemini Interactions REST API at the fixed Google origin, with store/background/stream false. Supported stable model IDs are gemini-nano-banana-2.1, gemini-3.1-flash-lite-image and gemini-3-pro-image. Vertex and retired Imagen endpoints are not implemented. The catalog offers generation and editing with up to fourteen ordered PNG/JPEG/WebP references. Lite is not optimized for multiple-reference or sequential editing. No masks, remote URLs, conversation state, search/tools, count, quality or output-format switches. Output is explicitly inline JPEG. Lite's wire image_size is `1K` per REST enum and guide, despite its model page's conflicting `1024px` prose. Other models offer 1K/2K/4K; the documented local ten-aspect subset is in the catalog.
 
-Pass an API key as a Secret from the host's OS credential store, not a project field. The adapter uses x-goog-api-key as a secret header, generic User-Agent, no redirect following, and no automatic replay of uncertain paid requests. The local idempotency key is not a remote deduplication guarantee. A timeout, redirect, malformed response or cancellation after dispatch may still be billed. Poll has no resumable handle and cancel cannot confirm remote cancellation. Builtin browser transport explicitly refuses no-redirect requests; wasm compilation is supported with an audited host transport. No keys, prompts or provider response excerpts appear in adapter diagnostics.
+Pass an API key as a Secret from the host's OS credential store, not a project field. The adapter uses x-goog-api-key as a secret header, generic User-Agent, no redirect following, and no automatic replay of uncertain paid requests. The local idempotency key is not a remote deduplication guarantee. A timeout, redirect, malformed response or cancellation after dispatch may still be billed. Poll has no resumable handle and cancel cannot confirm remote cancellation. Builtin browser transport explicitly refuses no-redirect requests; wasm compilation is supported with an audited host transport. Keys and prompts never appear in adapter diagnostics. A documented refusal (see "Submission certainty") releases the reservation, shows Google's own reason, and a rate limit is tried again after its wait.
 
 Pricing is ByUsage USD, unknown rather than free; token counts do not become actual currency. Every finite budget cap, including zero, refuses an unknown paid registration before transport. An explicitly uncapped host may run. Missing or malformed optional usage never discards otherwise valid images; returned Usage.cost is None. Main can have no numeric ledger record when neither estimate nor actual cost is available; this provider does not repair that limitation or imply a zero bill.
 
@@ -1948,7 +1967,8 @@ Only a bounded typed error envelope with a recognized matching status/code prove
 before transcription: auth (401/403), credits (402), invalid input (400/422) or rate limit (429).
 These release the reservation; a recognized rate limit can retry through the existing scheduler.
 Status alone, unknown codes, malformed/oversized bodies, transport loss and server errors keep
-possibly-billed evidence and never authorize an ambiguous retry. Provider error text is omitted.
+possibly-billed evidence and never authorize an ambiguous retry. A proven refusal shows Deepgram's
+own reason, made safe to show; no other reply is quoted, since it could hold transcript text.
 See the [documented error contracts](https://developers.deepgram.com/docs/errors).
 
 
