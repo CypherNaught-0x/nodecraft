@@ -54,7 +54,8 @@ whatever happens to its recipe, and the result says what did: `embedded`, `sidec
 or `not_saved`.
 
 ComfyUI writes its own workflow into the PNGs it saves. An export copies stored bytes, so that text
-is still in the file whether or not the recipe is included, as before. The preview says so.
+is still in the file whether or not the recipe is included, as before. The preview says so, for
+every kind of text it finds and also when that text is too large or damaged to rebuild from.
 
 **Reading is hostile input.** Only chunks before the image data are looked at: 256 at most,
 lengths and checksums checked, with one size cap over all of them that holds for inflated text too,

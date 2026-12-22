@@ -548,15 +548,25 @@ fn a_comfyui_workflow_with_numbers_json_has_no_word_for_is_still_found() {
     }
 }
 
-/// The preview must not call an image clean when another program's text goes along with it.
+/// The preview must not call an image clean when another program's text goes along with it, also
+/// when that text is of no use to NodeCraft or stands behind a recipe.
 #[test]
 fn the_preview_says_what_the_stored_file_already_holds() {
     let recipe = build("generation.image", &result(text(""), vec![job("a red fox")]), None, Some(&catalog(50))).unwrap().text;
+    let padded = |bytes: usize| WORKFLOW.replace("a red fox", &"x".repeat(bytes));
     for (image, settings, already) in [
-        (png(10), vec![job("a red fox")], Json::Null),
-        (with_text(&png(11), "prompt", WORKFLOW), vec![job("a red fox")], json!("comfyui_workflow")),
-        (with_text(&png(12), "prompt", WORKFLOW), Vec::new(), json!("comfyui_workflow")),
-        (with_text(&png(13), KEYWORD, &recipe), Vec::new(), json!("recipe")),
+        (png(10), vec![job("a red fox")], json!([])),
+        (with_text(&png(11), "prompt", WORKFLOW), vec![job("a red fox")], json!(["comfyui_workflow"])),
+        (with_text(&png(12), "prompt", WORKFLOW), Vec::new(), json!(["comfyui_workflow"])),
+        (with_text(&png(13), KEYWORD, &recipe), Vec::new(), json!(["recipe"])),
+        (with_text(&png(14), KEYWORD, "{\"nodecraft_recipe\": 7}"), Vec::new(), json!(["recipe"])),
+        (with_text(&with_text(&png(15), KEYWORD, &recipe), "prompt", WORKFLOW), Vec::new(), json!(["recipe", "comfyui_workflow"])),
+        // Too large to rebuild, and too large to read.
+        (with_text(&png(16), "prompt", &padded(import::MAX_DROP_TEXT_BYTES + 1)), Vec::new(), json!(["comfyui_workflow"])),
+        (with_text(&png(17), "prompt", &padded(import::MAX_DROP_TEXT_BYTES * 2 + 1)), Vec::new(), json!(["text"])),
+        (with_text(&png(18), "prompt", "a red fox, 35mm"), Vec::new(), json!(["text"])),
+        (with_text(&png(19), "parameters", "a red fox, Steps: 20"), Vec::new(), json!(["text"])),
+        (png(20)[..40].to_vec(), Vec::new(), json!(["unread"])),
     ] {
         let none = settings.is_empty();
         let mut s = session(result(Value::Media(asset(&image, "image/png")), settings), &[&image], catalog(50));

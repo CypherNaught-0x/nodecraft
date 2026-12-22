@@ -348,6 +348,32 @@ pub fn find(png: &mut (impl Read + Seek)) -> Result<Option<Found>, Error> {
     refused.map_or(Ok(None), Err)
 }
 
+/// What a stored image already says, whether or not it can be used. An export copies the stored
+/// file, so all of it goes along.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub recipe: bool,
+    pub workflow: bool,
+    /// Text that is neither, is damaged or is too large to read: some programs put a prompt there.
+    pub other: bool,
+}
+
+/// What the PNG holds under the names NodeCraft, ComfyUI and other image programs use.
+pub(crate) fn held(png: &mut (impl Read + Seek)) -> Result<Held, Error> {
+    let texts =
+        png_texts(png, &[KEYWORD, "prompt", "workflow", "parameters"], MAX_DROP_TEXT_BYTES.saturating_mul(2)).map_err(|error| invalid(error.to_string()))?;
+    let mut held = Held::default();
+    for PngText { keyword, text } in &texts {
+        match text {
+            _ if keyword == KEYWORD => held.recipe = true,
+            Ok(text) if keyword != "parameters" && crate::comfy_workflow_cmds::is_workflow(&json_numbers(text)) => held.workflow = true,
+            Ok(text) if text.trim().is_empty() => {}
+            _ => held.other = true,
+        }
+    }
+    Ok(held)
+}
+
 /// `text` with `null` for the bare `NaN` and `Infinity` ComfyUI writes where a node always runs
 /// again. They aren't JSON, so one of them would hide the whole workflow. Quoted text is left alone.
 fn json_numbers(text: &str) -> Cow<'_, str> {

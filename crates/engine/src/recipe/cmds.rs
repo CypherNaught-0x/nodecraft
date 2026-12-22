@@ -1,6 +1,6 @@
 //! The recipe commands: `export.recipe_preview` shows exactly what an export would store,
 //! `recipe.read` what a stored image says about itself, and `recipe.rebuild` makes its cards.
-use super::{Built, Found, MAX_BYTES, build, find, parse, rebuild};
+use super::{Built, Found, Held, MAX_BYTES, build, find, held, parse, rebuild};
 use crate::commands::{CommandSpec, Context, Effect, params};
 use crate::generation_catalog::GenerationCatalog;
 use crate::library_attach_cmds::{MAX_COORDINATE, within};
@@ -9,6 +9,7 @@ use nodecraft_graph::{Changeset, Generation, Position};
 use nodecraft_types::{AssetRef, Blake3, CanvasId, Error, ErrorKind, GenerationId, NodeId, Value};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
+use std::io::{Read, Seek};
 
 /// What an export of `asset`, item `fan` of `generation` on a card of kind `card`, stores when a
 /// recipe is asked for: `None` for anything but an image.
@@ -32,18 +33,21 @@ pub(crate) fn of(c: &Context<'_>, canvas: CanvasId, id: NodeId, generation: Gene
 /// The largest image whose stored text is looked at from a command.
 const MAX_READ: u64 = 256 * 1024 * 1024;
 
-/// What the stored image `hash` says about how it was made.
-fn stored(c: &Context<'_>, hash: &Blake3) -> Result<Option<Found>, Error> {
+trait Image: Read + Seek {}
+impl<T: Read + Seek> Image for T {}
+
+/// Reads the stored image `hash` with `read`.
+fn stored<T>(c: &Context<'_>, hash: &Blake3, read: impl FnOnce(&mut &mut dyn Image) -> Result<T, Error>) -> Result<T, Error> {
     let missing = || Error::new(ErrorKind::NotFound, "the image isn\u{2019}t in this project");
     let asset = c.assets.descriptor(hash).ok_or_else(missing)?;
     if asset.bytes > MAX_READ {
         return Err(Error::new(ErrorKind::Unsupported, "the image is too large to look for a recipe in"));
     }
     if let Some(bytes) = c.assets.get(hash) {
-        return find(&mut std::io::Cursor::new(bytes));
+        return read(&mut (&mut std::io::Cursor::new(bytes) as &mut dyn Image));
     }
     let lease = c.assets.verified_content(hash, &Default::default(), &Default::default())?;
-    find(&mut lease.reader(Default::default()))
+    read(&mut (&mut lease.reader(Default::default()) as &mut dyn Image))
 }
 
 #[derive(Deserialize)]
@@ -72,10 +76,12 @@ fn preview(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let (node, generation) = found.ok_or_else(|| Error::new(ErrorKind::NotFound, "the result is unavailable"))?;
     let place = if mime == "image/png" { "in_image" } else { "beside_image" };
     // An export copies the stored file, so what another program put in it goes along either way.
-    let already = match stored(c, &asset.hash) {
-        Ok(Some(Found::Recipe(..))) => Some("recipe"),
-        Ok(Some(Found::Workflow(_))) => Some("comfyui_workflow"),
-        Ok(None) | Err(_) => None,
+    let already: Vec<&str> = match stored(c, &asset.hash, |image| held(image)) {
+        Ok(Held { recipe, workflow, other }) => {
+            [(recipe, "recipe"), (workflow, "comfyui_workflow"), (other, "text")].into_iter().filter_map(|(held, what)| held.then_some(what)).collect()
+        }
+        // Never called clean when it couldn't be looked at.
+        Err(_) => vec!["unread"],
     };
     let result = match build(&node.kind, generation, leaf.fan, c.resources.get::<GenerationCatalog>()) {
         Ok(Built { text, left_out, .. }) => {
@@ -95,7 +101,7 @@ struct ReadParams {
 
 fn read(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: ReadParams = params(value)?;
-    let result = match stored(c, &p.asset)? {
+    let result = match stored(c, &p.asset, |image| find(image))? {
         None => json!({"found": null}),
         Some(Found::Recipe(recipe, _)) => json!({"found": "recipe", "recipe": *recipe}),
         Some(Found::Workflow(text)) => json!({"found": "comfyui_workflow", "bytes": text.len()}),
@@ -123,7 +129,7 @@ fn cards(c: &Context<'_>, value: &Json) -> Result<(Changeset, Json), Error> {
     }
     let recipe = match (&p.recipe, &p.asset) {
         (Some(text), None) => parse(text)?,
-        (None, Some(hash)) => match stored(c, hash)? {
+        (None, Some(hash)) => match stored(c, hash, |image| find(image))? {
             Some(Found::Recipe(recipe, _)) => *recipe,
             // Its own import reads the server's nodes and checks the workflow against them.
             Some(Found::Workflow(text)) => {
@@ -182,7 +188,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: preview_schema,
-            params_doc: "{canvas, id: NodeId, generation, port?, item?} -> {recipe, reason, left_out: [string], stored: in_image|beside_image, bytes, already: recipe|comfyui_workflow|null}; exactly what exporting this image with `recipe: true` stores, or why it has none. A recipe holds the app version and, per model call, the card kind, provider, model id and catalog version, the model's own settings, the prompt, and input files by content hash. Keys, web addresses, file paths and account details are never in it; `left_out` says what was recorded with the result and isn't stored. `already` is what the stored file holds itself, which any export keeps, recipe or not: ComfyUI puts its whole workflow into the images it saves. PNG images hold it themselves; another image gets a `<file name>.recipe.json` beside it.",
+            params_doc: "{canvas, id: NodeId, generation, port?, item?} -> {recipe, reason, left_out: [string], stored: in_image|beside_image, bytes, already: [recipe|comfyui_workflow|text|unread]}; exactly what exporting this image with `recipe: true` stores, or why it has none. A recipe holds the app version and, per model call, the card kind, provider, model id and catalog version, the model's own settings, the prompt, and input files by content hash. Account details and unknown settings are never in it; what looks like a key, web address, email address or file path is taken out of the prompt and other free text by its form, so read the preview before publishing. `left_out` says what was recorded with the result and isn't stored. `already` is what the stored file holds itself, which any export keeps, recipe or not: ComfyUI puts its whole workflow into the images it saves; `text` is what another program stored, or what is too large or damaged to use, and `unread` a file that couldn't be looked at. PNG images hold it themselves; another image gets a `<file name>.recipe.json` beside it.",
             enabled: |c, v| preview(c, v).map(|_| ()),
             run: preview,
         },

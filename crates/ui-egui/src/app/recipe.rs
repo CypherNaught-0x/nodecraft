@@ -443,12 +443,15 @@ fn contents(ui: &mut egui::Ui, name: &str, shown: &Json, t: &Tokens) {
     let muted = |text: String| egui::RichText::new(text).color(t.text_muted);
     let recipe = &shown["recipe"];
     // Turning recipes off doesn't take this out, so it is said even then.
-    let already = match shown["already"].as_str() {
-        Some("comfyui_workflow") => Some("This file also holds the workflow ComfyUI saved in it. Every export keeps that, with or without a recipe."),
-        Some("recipe") => Some("This file already holds a NodeCraft recipe. Every export keeps that, whatever you choose here."),
-        _ => None,
-    };
-    if let Some(already) = already {
+    for already in shown["already"].as_array().into_iter().flatten() {
+        let already = match already.as_str() {
+            Some("comfyui_workflow") => "This file also holds the workflow ComfyUI saved in it. Every export keeps that, with or without a recipe.",
+            Some("recipe") => "This file already holds a NodeCraft recipe. Every export keeps that, whatever you choose here.",
+            Some("text") => {
+                "This file also holds text another program saved in it, which can include a prompt. Every export keeps that, with or without a recipe."
+            }
+            _ => "NodeCraft couldn\u{2019}t check what else this file holds. Every export keeps it, with or without a recipe.",
+        };
         ui.add(egui::Label::new(already).wrap());
         ui.add_space(t.control_gap);
     }
