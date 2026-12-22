@@ -652,7 +652,7 @@ impl Fal {
                         ErrorKind::Auth => "failed_auth",
                         ErrorKind::RateLimited | ErrorKind::Busy => "failed_busy",
                         ErrorKind::Network | ErrorKind::Timeout => "failed_transport",
-                        ErrorKind::Malformed => "failed_response_validation",
+                        ErrorKind::Malformed | ErrorKind::TooLarge => "failed_response_validation",
                         _ => "failed_remote",
                     },
                 };
