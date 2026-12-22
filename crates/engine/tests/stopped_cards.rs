@@ -111,6 +111,8 @@ struct Canned {
     cancels: Arc<AtomicUsize>,
     /// Jobs end blocked by the content filter instead of with a result.
     blocks: Arc<AtomicBool>,
+    /// Results stop before their end, and leave a file with the provider.
+    short: Arc<AtomicBool>,
 }
 
 impl Canned {
@@ -132,7 +134,9 @@ impl Canned {
     fn result(&self, at: usize) -> Completed {
         let call = self.calls.lock().unwrap()[at].clone();
         let (model, prompt) = call.split_once('|').unwrap();
-        Completed::new(vec![Output::Text(format!("{model}({prompt})"))])
+        let short = |why: &str| self.short.load(Ordering::SeqCst).then(|| why.to_owned());
+        let made = Completed::new(vec![Output::Text(format!("{model}({prompt})"))]);
+        Completed { cut_short: short("it stops before the end"), notice: short("1 file was left at the provider"), ..made }
     }
 }
 
@@ -486,6 +490,33 @@ fn a_stopped_job_the_provider_blocks_afterwards_may_still_be_billed() {
     let log = f.budget.log.lock().unwrap();
     let charged = |status: Charge| log.entries().chain(log.pending()).filter(|entry| entry.status == status).count();
     assert_eq!((charged(Charge::Unresolved), charged(Charge::Estimate)), (1, 0), "its reservation isn't handed back, and nothing else stays reserved");
+}
+
+/// The provider won't stop the stopped card's job and then cuts its result short. What arrived was
+/// paid for: it is held and says all that is missing from it, and nothing that waited is sent.
+#[test]
+fn a_stopped_jobs_result_that_is_cut_short_is_held_and_says_so() {
+    for card in [Card::Plain, Card::Technique] {
+        let mut f = fixture(card);
+        f.canned.hold("writer|", 0);
+        f.canned.refuses.store(true, Ordering::SeqCst);
+        start(&mut f);
+        let mut notices = pump_until(&mut f, "the writer was never sent", |f| f.canned.sent("writer") == 1 && results(f, ASIDE) == 1);
+        stop(&mut f);
+        notices.extend(pump_until(&mut f, "the provider was never asked", |f| f.canned.cancels.load(Ordering::SeqCst) == 1));
+        f.canned.short.store(true, Ordering::SeqCst);
+        f.canned.release();
+        notices.extend(drive(&mut f));
+        assert_eq!((f.canned.sent("writer"), f.canned.sent("editor"), f.canned.sent("after")), (1, 0, 0), "{:?}", f.canned.calls.lock().unwrap());
+        let held = f.host.held_results();
+        let [held] = held.as_slice() else { panic!("{held:?}") };
+        assert_eq!(held.reason, "it stops before the end; 1 file was left at the provider");
+        assert!(!recorded(&notices, CARD) && results(&f, CARD) == 0, "it isn't passed off as whole: {notices:?}");
+        assert!(notices.contains(&RunNotice::Stopped { canvas: C, node: AFTER }), "{notices:?}");
+        let jobs = f.host.jobs();
+        let job = jobs.iter().find(|view| view.node == CARD && !view.skipped).unwrap();
+        assert!(job.may_have_been_charged(), "{job:?}");
+    }
 }
 
 /// A cancel of everything while one job runs, and the provider won't stop it: nothing that waited

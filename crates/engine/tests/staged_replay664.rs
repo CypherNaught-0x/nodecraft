@@ -36,6 +36,7 @@ const PROJECT: ProjectId = ProjectId::from_bytes([66; 16]);
 /// Five seconds of 640×640, made for the Genjutsu tests.
 const FIVE_SECONDS: &[u8] = include_bytes!("../../providers/src/higgsfield/fixtures/source5s.mp4");
 const REQUEST: &str = "3fa85f64-5717-4562-b3fc-2c963f66afa6";
+const MODEL: &str = "higgsfield.genjutsu-motion-transfer";
 const SUBMIT: &str = "/motion-transfer/v1.0";
 
 /// Each task on its own thread; `kill` aborts every task, as a process exit would.
@@ -150,13 +151,20 @@ fn wire_inputs(f: &mut Session) {
 
 /// A launch: a new session on `project_from` (or a new project), a new host restoring `journal`.
 fn launch(transport: &Arc<Transport>, journal: &MemoryJournal, project_from: Option<Project>) -> Fixture {
-    let snapshot = GenerationCatalog::builtin().unwrap();
+    // The card's price is made a bound, to see that it stays one across a restart.
+    let builtin = nodecraft_catalog::Catalog::builtin().unwrap();
+    let models = builtin.models().cloned().map(|mut model| {
+        model.up_to |= model.id == MODEL;
+        model
+    });
+    let catalog = nodecraft_catalog::Catalog::from_models(models).unwrap();
+    let snapshot = GenerationCatalog::new(nodecraft_engine::run_cmds::RunCatalog::new(catalog).unwrap()).unwrap();
     let kinds = snapshot.registry().unwrap();
     let fresh = project_from.is_none();
     let project = project_from.unwrap_or_else(|| {
         let mut project = Project::new(PROJECT, "Replay").unwrap();
         Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
-        let values = [("model".into(), Value::Text("higgsfield.genjutsu-motion-transfer".into())), ("resolution".into(), Value::Text("720p".into()))].into();
+        let values = [("model".into(), Value::Text(MODEL.into())), ("resolution".into(), Value::Text("720p".into()))].into();
         let card = kinds.get(VIDEO_KIND).unwrap().instantiate_instance(CARD, Default::default(), &values).unwrap();
         Change::AddNode { canvas: C, node: card }.apply(&mut project).unwrap();
         project
@@ -303,5 +311,6 @@ fn a_stopped_request_is_not_sent_again_after_a_restart() {
     assert_eq!(log.entries().map(|e| e.status).collect::<Vec<_>>(), [Charge::Unresolved], "it may have been billed");
     let [view] = second.host.jobs().try_into().unwrap();
     assert!(view.sent && view.may_have_been_charged(), "{view:?}");
+    assert!(view.estimate.is_some() && view.up_to, "what it may have cost is still the most it can cost: {view:?}");
     assert!(journal.saved().unwrap().submitted.is_empty(), "forgotten once shown");
 }
