@@ -8,7 +8,7 @@ use super::{
 };
 use crate::image::ImageError;
 use skrifa::MetadataProvider;
-use skrifa::instance::{LocationRef, Size};
+use skrifa::instance::Size;
 use skrifa::outline::{DrawSettings, OutlinePen};
 use vello_cpu::kurbo::BezPath;
 
@@ -87,8 +87,8 @@ pub(super) fn outline(layer: &Layer, fonts: &Fonts<'_>) -> Result<BezPath, Image
 
 fn draw(layer: &Layer, setting: &Setting<'_>, align: Align, fonts: &Fonts<'_>) -> Result<BezPath, ImageError> {
     let laid = lay_out(setting, fonts)?;
-    let outlines: Vec<_> = laid.faces().into_iter().map(|face| face.map(|font| font.outline_glyphs())).collect();
-    let settings = || DrawSettings::unhinted(Size::new(setting.size as f32), LocationRef::default());
+    let outlines: Vec<_> = laid.faces().into_iter().map(|face| face.map(|face| (face.font.outline_glyphs(), face.at))).collect();
+    let size = Size::new(setting.size as f32);
     let mut path = BezPath::new();
     for (row, line) in laid.lines.iter().enumerate() {
         let left = match align {
@@ -99,10 +99,11 @@ fn draw(layer: &Layer, setting: &Setting<'_>, align: Align, fonts: &Fonts<'_>) -
         let baseline = laid.ascent + laid.line_height * row as f64;
         // Glyph 0 is a font's box for a character it lacks, which is never drawn.
         for glyph in line.glyphs.iter().filter(|glyph| glyph.id != 0) {
-            let Some(outline) = outlines.get(glyph.face).and_then(Option::as_ref).and_then(|o| o.get(skrifa::GlyphId::new(glyph.id))) else { continue };
+            let Some((outlines, at)) = outlines.get(glyph.face).and_then(Option::as_ref) else { continue };
+            let Some(outline) = outlines.get(skrifa::GlyphId::new(glyph.id)) else { continue };
             let mut pen = Pen { path: &mut path, x: left + glyph.x, y: baseline - glyph.y };
             // A glyph that won't draw is left out rather than failing the whole layer.
-            let _ = outline.draw(settings(), &mut pen);
+            let _ = outline.draw(DrawSettings::unhinted(size, at), &mut pen);
         }
     }
     Ok(path)

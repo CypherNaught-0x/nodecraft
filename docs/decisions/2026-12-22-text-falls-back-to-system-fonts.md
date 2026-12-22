@@ -14,7 +14,9 @@ only after minutes of rendering, and Arabic mixed with English came out in the w
   bundled and the browser build does not grow. A short list names the plain font each system has
   for each script; failing those, any installed font with the character is taken, in an order that
   doesn't depend on the disk. What each font maps is read once, on a thread at start, so a character
-  no font has costs no search. Private-use characters are never borrowed: what one means is up to
+  no font has costs no search. A borrowed variable font is drawn at weight 400, or the nearest it
+  has, because some start at Thin (Noto Sans CJK does); one the project holds is drawn as its file
+  declares it, the same as before. Private-use characters are never borrowed: what one means is up to
   the font it was typed for.
 - **Exports are the same everywhere only for text the project's own fonts cover.** Text in Lato or
   a font held by the card draws identically on every computer, as before. A character that needed

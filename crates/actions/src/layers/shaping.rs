@@ -7,10 +7,13 @@
 //! these that has it: the font the text names, Lato, a [`FallbackFonts`] font already drawing
 //! this text, another one it finds. One that none has is left as a space and named in
 //! [`TextReport::missing`]; a box is never drawn in its place.
+//!
+//! A variable font found this way is drawn at its regular weight ([`regular`]): some, like Noto
+//! Sans CJK, start at Thin. The font a text names is drawn as its file declares it.
 use super::fonts::{FallbackFont, Fonts};
 use crate::image::ImageError;
-use harfrust::{Direction, Script, ShaperData, UnicodeBuffer, script};
-use skrifa::instance::{LocationRef, Size};
+use harfrust::{Direction, Script, ShaperData, ShaperInstance, UnicodeBuffer, script};
+use skrifa::instance::{Location, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::collections::HashMap;
@@ -47,9 +50,15 @@ pub(super) struct Laid<'f> {
 }
 
 impl Laid<'_> {
-    pub(super) fn faces(&self) -> Vec<Option<FontRef<'_>>> {
+    pub(super) fn faces(&self) -> Vec<Option<Face<'_>>> {
         self.chosen.faces()
     }
+}
+
+/// A font, and where on its axes it is drawn.
+pub(super) struct Face<'a> {
+    pub font: FontRef<'a>,
+    pub at: Location,
 }
 
 /// How a text is set: its size in pixels, line height as a multiple of the font's own, and
@@ -77,8 +86,13 @@ impl Chosen<'_> {
         }
     }
 
-    fn faces(&self) -> Vec<Option<FontRef<'_>>> {
-        (0..self.own.len().saturating_add(self.found.len())).map(|n| self.face(n)).collect()
+    fn faces(&self) -> Vec<Option<Face<'_>>> {
+        let own = self.own.iter().map(|font| Some(Face { font: font.clone(), at: Location::default() }));
+        let found = self.found.iter().map(|found| {
+            let font = found.font()?;
+            Some(Face { at: regular(&font), font })
+        });
+        own.chain(found).collect()
     }
 }
 
@@ -310,14 +324,20 @@ impl OutlinePen for Inked {
     fn close(&mut self) {}
 }
 
-/// Whether `font` covers `cluster` with outlines that can be drawn. A colour emoji font maps
+/// Where a font found for other characters is drawn: at its regular weight, or the nearest it
+/// has, and at its default on every other axis. Nothing for a font without axes.
+fn regular(font: &FontRef<'_>) -> Location {
+    font.axes().location([("wght", 400.0)])
+}
+
+/// Whether `font`, at its [`regular`] weight, covers `cluster` with outlines that can be drawn. A colour emoji font maps
 /// its characters to pictures, which this renderer has no use for.
 pub(super) fn draws(font: &FontRef<'_>, cluster: &str) -> bool {
-    let (map, outlines) = (font.charmap(), font.outline_glyphs());
+    let (map, outlines, at) = (font.charmap(), font.outline_glyphs(), regular(font));
     let inked = |c: char| {
         let Some(glyph) = map.map(c) else { return true };
         let mut pen = Inked::default();
-        let drawn = outlines.get(glyph).is_some_and(|o| o.draw(DrawSettings::unhinted(Size::new(16.0), LocationRef::default()), &mut pen).is_ok());
+        let drawn = outlines.get(glyph).is_some_and(|o| o.draw(DrawSettings::unhinted(Size::new(16.0), &at), &mut pen).is_ok());
         drawn && pen.0
     };
     covers(font, cluster) && cluster.chars().all(|c| blank(c) || blank_by_design(c) || inked(c))
@@ -371,10 +391,16 @@ pub(super) fn lay_out<'f>(setting: &Setting<'_>, fonts: &Fonts<'f>) -> Result<La
         }
     }
     let size = Size::new(setting.size as f32);
-    let metrics: Vec<_> = faces.iter().map(|face| face.as_ref().map(|font| font.metrics(size, LocationRef::default()))).collect();
-    let data: Vec<_> = faces.iter().zip(&used).map(|(face, used)| face.as_ref().filter(|_| *used).map(ShaperData::new)).collect();
-    let shapers: Vec<_> =
-        faces.iter().zip(&data).map(|(face, data)| face.as_ref().zip(data.as_ref()).map(|(font, data)| data.shaper(font).instance(None).build())).collect();
+    let metrics: Vec<_> = faces.iter().map(|face| face.as_ref().map(|face| face.font.metrics(size, &face.at))).collect();
+    let data: Vec<_> = faces.iter().zip(&used).map(|(face, used)| face.as_ref().filter(|_| *used).map(|face| ShaperData::new(&face.font))).collect();
+    let instances: Vec<_> =
+        faces.iter().map(|face| face.as_ref().map(|face| ShaperInstance::from_coords(&face.font, face.at.coords().iter().copied()))).collect();
+    let shapers: Vec<_> = faces
+        .iter()
+        .zip(&data)
+        .zip(&instances)
+        .map(|((face, data), instance)| face.as_ref().zip(data.as_ref()).map(|(face, data)| data.shaper(&face.font).instance(instance.as_ref()).build()))
+        .collect();
 
     // The named font sets the lines' height; another that reaches further makes room for itself.
     let (mut ascent, mut natural) = (0.0, 0.0);
@@ -428,6 +454,7 @@ pub(super) fn lay_out<'f>(setting: &Setting<'_>, fonts: &Fonts<'f>) -> Result<La
         out.push(Line { glyphs, width });
     }
     drop(shapers);
+    drop(instances);
     drop(data);
     drop(faces);
     Ok(Laid { lines: out, ascent, line_height: natural * setting.line_spacing, chosen })

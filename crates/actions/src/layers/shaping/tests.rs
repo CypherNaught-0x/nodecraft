@@ -1,5 +1,6 @@
 use super::*;
 use crate::layers::{BUILTIN_FONT, FallbackFonts};
+use skrifa::instance::LocationRef;
 use std::sync::Arc;
 
 static LATO: &[u8] = include_bytes!("../../../../../assets/fonts/Lato-Regular.ttf");
@@ -156,4 +157,92 @@ proptest::proptest! {
             proptest::prop_assert!(glyph.id != 0, "a box in {:?}", text);
         }
     }
+}
+
+/// How far, in font units, the heaviest [`weighted`] glyph is moved and widened.
+const HEAVIEST: i16 = 800;
+
+/// [`lato_for`] `\u{3053}` as A, on a weight axis from `min` to `max` that starts at `min`. The
+/// heaviest moves A and its advance right by [`HEAVIEST`], so the weight it is drawn at shows.
+fn weighted(min: i32, max: i32) -> Vec<u8> {
+    use skrifa::raw::TableProvider;
+    use skrifa::raw::tables::glyf::Glyph as Outline;
+    let bytes = lato_for(&[('\u{3053}', 'A')]);
+    let font = FontRef::new(&bytes).unwrap();
+    let id = GlyphId::new(glyph(&font, '\u{3053}'));
+    let Some(Outline::Simple(outline)) = font.loca(None).unwrap().get_glyf(id, &font.glyf().unwrap()).unwrap() else { panic!("a simple glyph") };
+    let points = outline.num_points();
+
+    let words = |values: &[u16]| values.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
+    let mut fvar = words(&[1, 0, 16, 2, 1, 20, 0, 8]);
+    fvar.extend(b"wght");
+    fvar.extend([min, min, max].iter().flat_map(|v| (v << 16).to_be_bytes()));
+    fvar.extend(words(&[0, 256]));
+
+    // One tuple with its own peak at the heaviest, for every point and the four that hold the
+    // metrics, of which the second is the advance.
+    let moved: Vec<i16> = (0..points + 4).map(|n| if n < points || n == points + 1 { HEAVIEST } else { 0 }).collect();
+    let mut deltas = vec![0u8];
+    for run in moved.chunks(64) {
+        deltas.push(0x40 | (run.len() - 1) as u8);
+        deltas.extend(run.iter().flat_map(|v| v.to_be_bytes()));
+    }
+    deltas.extend(moved.chunks(64).map(|run| 0x80 | (run.len() - 1) as u8));
+    let mut data = words(&[1, 10, deltas.len() as u16, 0xa000, 0x4000]);
+    data.extend(deltas);
+    data.resize(data.len().next_multiple_of(4), 0);
+    let count = font.maxp().unwrap().num_glyphs();
+    let start = 20 + 4 * (u32::from(count) + 1);
+    let mut gvar = words(&[1, 0, 1, 0]);
+    gvar.extend(start.to_be_bytes());
+    gvar.extend(words(&[count, 1]));
+    gvar.extend(start.to_be_bytes());
+    gvar.extend((0..=u32::from(count)).flat_map(|n| if n > id.to_u32() { data.len() as u32 } else { 0 }.to_be_bytes()));
+    gvar.extend(data);
+
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![(*b"fvar", fvar), (*b"gvar", gvar)];
+    for record in font.table_directory().table_records() {
+        tables.push((record.tag().to_be_bytes(), font.table_data(record.tag()).unwrap().as_bytes().to_vec()));
+    }
+    tables.sort();
+    let mut out = bytes[..4].to_vec();
+    out.extend(words(&[tables.len() as u16, 0, 0, 0]));
+    let mut at = 12 + 16 * tables.len();
+    for (tag, table) in &tables {
+        out.extend(tag);
+        out.extend([0, at as u32, table.len() as u32].iter().flat_map(|v| v.to_be_bytes()));
+        at += table.len().next_multiple_of(4);
+    }
+    for (_, table) in &tables {
+        out.extend(table);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
+/// Some fonts for Chinese, Japanese and Korean are one file for every weight, starting at Thin.
+#[test]
+fn a_borrowed_variable_font_is_drawn_at_its_regular_weight() {
+    use vello_cpu::kurbo::Shape;
+    // The width of the text as laid out, and where its ink starts.
+    let drawn = |text: &str, font: &str, fonts: &Fonts<'_>| {
+        let layer = serde_json::json!({"id": "t", "name": "t", "x": 0, "y": 0, "width": 100, "height": 50,
+            "content": {"kind": "text", "text": text, "font": font, "size": 40.0, "color": "#000000"}});
+        let layer = serde_json::from_value(layer).unwrap();
+        let laid = lay_out(&Setting { font, ..set(text, 0.0) }, fonts).unwrap();
+        (laid.lines[0].width, crate::layers::text::outline(&layer, fonts).unwrap().bounding_box().x0)
+    };
+    let px = 40.0 / f64::from(FontRef::new(LATO).unwrap().metrics(Size::new(40.0), LocationRef::default()).units_per_em);
+    let plain = drawn("A", BUILTIN_FONT, &Fonts::default());
+    // 400 where the axis has it, else the end nearest to it.
+    for (min, max, share) in [(100, 900, 0.375), (500, 900, 0.0), (100, 300, 1.0)] {
+        let got = drawn("\u{3053}", BUILTIN_FONT, &only("Kana", weighted(min, max)));
+        let by = f64::from(HEAVIEST) * share * px;
+        assert!((got.0 - plain.0 - by).abs() < 0.05 && (got.1 - plain.1 - by).abs() < 0.05, "{min} to {max}: {got:?}, {plain:?} moved by {by}");
+    }
+    // A font the project holds is drawn as its file declares it, as before.
+    let bytes = weighted(100, 900);
+    let mut held = Fonts::default();
+    held.add("Kana", &bytes).unwrap();
+    assert_eq!(drawn("\u{3053}", "Kana", &held), plain);
 }
