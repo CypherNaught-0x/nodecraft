@@ -663,3 +663,18 @@ fn the_longest_file_name_still_gets_its_recipe_file() {
     assert_eq!(done["recipe"]["state"], "sidecar", "{done}");
     assert!(dir.path().join(done["recipe"]["file"].as_str().unwrap()).exists());
 }
+
+/// Files past the most one drop offers are said, not lost without a word.
+#[test]
+fn a_drop_of_many_recipes_says_which_it_does_not_offer() {
+    let recipe = build("generation.image", &result(text(""), vec![job("a red fox")]), None, Some(&catalog(50))).unwrap().text;
+    let pictures: Vec<_> = (0..u8::try_from(import::MAX_OFFERS).unwrap() + 2).map(|n| with_text(&png(n), KEYWORD, &recipe)).collect();
+    let mut files: Vec<_> = pictures.iter().map(|bytes| import::Incoming { name: "made.png", bytes }).collect();
+    files.push(import::Incoming { name: "last.recipe.json", bytes: recipe.as_bytes() });
+    let ids: Vec<_> = (0..files.len()).map(|i| NodeId::from_bytes([u8::try_from(40 + i).unwrap(); 16])).collect();
+    let first = png(200);
+    let mut s = session(result(Value::Media(asset(&first, "image/png")), Vec::new()), &[&first], catalog(50));
+    let imported = import::import_files(&mut s, C, Position { x: 0.0, y: 0.0 }, 300.0, &files, &ids).unwrap();
+    assert_eq!((imported.nodes.len(), imported.offers.len(), imported.unoffered), (pictures.len(), import::MAX_OFFERS, 2));
+    assert!(matches!(imported.skipped.as_slice(), [(name, why)] if name == "last.recipe.json" && why.contains("at most 8 recipes")), "{:?}", imported.skipped);
+}

@@ -999,12 +999,13 @@ without a new recipe file removes the replaced image's, and the notice says that
 build has no switch yet: it doesn't export results. It does offer to rebuild dropped images.
 
 A dropped or pasted picture that says how it was made (a NodeCraft recipe or a ComfyUI workflow) is
-added as a picture as always. An offer in the notice corner then names what it found, with
-**Rebuild as cards** and **Not now**. Unlike a notice it doesn't time out, and it goes when its
-picture does. Rebuilding is one undo step, puts the cards in free space beside the picture, brings
-them into view and runs nothing; a notice lists what couldn't be restored. A ComfyUI workflow needs
-the server's nodes: until they are read the offer stays and a notice has **Read nodes**. See the
-[recipe decision](decisions/2026-12-22-recipes-in-images.md).
+added as a picture as always. An offer in the notice corner then names what it found, with **Rebuild
+as cards** and **Not now**. Unlike a notice it doesn't time out, and it goes when its picture does.
+It waits on the canvas it was dropped on; **Skip all** answers for that canvas only. Rebuilding is
+one undo step, puts the cards in free space beside the picture, brings them into view and runs
+nothing; a notice lists what couldn't be restored. A ComfyUI workflow needs the server's nodes:
+until they are read the offer stays and a notice has **Read nodes**. See the [recipe
+decision](decisions/2026-12-22-recipes-in-images.md).
 
 ## Control icons
 

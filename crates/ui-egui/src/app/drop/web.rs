@@ -197,7 +197,7 @@ impl NodeCraftApp {
                 self.notice = imported.notice().and_then(|notice| self.notices.warning(notice));
                 let at = pending.position;
                 drop(reads);
-                self.offer_rebuilds(imported.offers, at);
+                self.offer_rebuilds(imported.offers, imported.unoffered, at);
             }
             Err(e) => self.notice = self.notices.error(e.message),
         }

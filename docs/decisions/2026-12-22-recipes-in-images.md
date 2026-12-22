@@ -66,8 +66,10 @@ already has that file. What can't be restored is said. A ComfyUI workflow become
 `comfy.workflow.import` makes, checked against the server's nodes. Nothing is fetched and nothing
 runs, so nothing is spent until the person runs the cards.
 
-**The picture lands first.** A dropped PNG is still added as a picture, and "Rebuild as cards" is
-an offer beside it, because most people who drop a picture want the picture.
+**The picture lands first.** A dropped PNG is still added as a picture, and "Rebuild as cards" is an
+offer beside it, because most people who drop a picture want the picture. Each canvas has its own
+offers. One drop offers eight at most and says how many more there were. A sheet can't hold the
+cards, so a recipe file dropped there says to use a canvas.
 
 A signed provenance record (C2PA) is a different promise (who made it, provably) and isn't part of
 this.

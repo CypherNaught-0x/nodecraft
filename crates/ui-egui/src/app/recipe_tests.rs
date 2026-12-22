@@ -16,6 +16,15 @@ pub(in crate::app) fn png() -> Vec<u8> {
     let pixels: Vec<u8> = (0..64u32 * 48).flat_map(|n| [(n % 64 * 3) as u8 + 40, (n / 64 * 4) as u8 + 30, 120, 255]).collect();
     nodecraft_media::encode_png(64, 48, &pixels, &Default::default()).unwrap()
 }
+/// A recipe of one card.
+pub(in crate::app) const RECIPE: &str = r#"{"nodecraft_recipe": 1, "app": "1.0.0", "jobs": [{"kind": "generation.image", "provider": "openai-images",
+    "model": "openai-images.flare", "inputs": [{"role": "prompt", "text": "A red fox in the snow"}]}]}"#;
+/// A picture that holds [`RECIPE`].
+pub(in crate::app) fn made() -> Vec<u8> {
+    let mut out = nodecraft_media::PngTextWriter::new(Vec::new(), nodecraft_engine::recipe::KEYWORD, RECIPE).unwrap();
+    std::io::Write::write_all(&mut out, &png()).unwrap();
+    out.finish().unwrap().0
+}
 fn jpeg() -> Vec<u8> {
     let mut out = std::io::Cursor::new(Vec::new());
     nodecraft_media::image::DynamicImage::new_rgb8(8, 6).write_to(&mut out, nodecraft_media::image::ImageFormat::Jpeg).unwrap();
@@ -368,6 +377,26 @@ fn a_batch_says_how_its_recipes_went() {
     assert_eq!(of(json!([removed]), false), " 1 replaced image\u{2019}s recipe file was removed.");
     assert!(!Tally::of_entries(&json!([removed])).failed() && Tally::of_entries(&json!([removed, kept])).failed(), "a wrong recipe is still there");
     assert!(of(json!([kept, kept]), false).contains("couldn\u{2019}t be removed"));
+}
+
+#[test]
+fn offers_that_are_not_kept_are_said() {
+    let mut h = show(app(&png(), "image/png", false));
+    let offer = |n: usize| Offer {
+        name: format!("fox-{n}.recipe.json"),
+        node: None,
+        what: Ok(Rebuildable::Recipe { text: RECIPE.into(), models: vec![MODEL.into()], calls: 1, sources: false }),
+    };
+    let at = nodecraft_graph::Position { x: 0.0, y: 0.0 };
+    h.state_mut().offer_rebuilds((0..MAX_OFFERS).map(offer).collect(), 0, at);
+    assert_eq!(h.state().notice, None);
+    h.state_mut().offer_rebuilds(Vec::new(), 3, at);
+    assert!(h.state().notice.as_deref().is_some_and(|said| said.starts_with("3 more pictures say how they were made.")));
+    h.state_mut().offer_rebuilds(vec![offer(99)], 0, at);
+    assert!(h.state().notice.as_deref().is_some_and(|said| said.contains("the one for fox-0.recipe.json is gone")), "{:?}", h.state().notice);
+    assert_eq!(h.state().recipes.offers.len(), MAX_OFFERS);
+    h.run();
+    h.get_by_label("fox-1.recipe.json has a NodeCraft recipe");
 }
 
 #[test]

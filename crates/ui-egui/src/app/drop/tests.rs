@@ -491,3 +491,71 @@ fn a_dropped_comfyui_picture_offers_its_workflow() {
     assert!(h.state().viewport.contains_rect(shown), "the new card is on screen: {shown:?}");
     evidence(&mut h, "12-comfy-rebuilt");
 }
+
+/// An offer waits on the canvas its picture was dropped on, and hides none on another.
+#[test]
+fn each_canvas_has_its_own_offers() {
+    use crate::app::recipe::tests::{evidence, made, press};
+    let mut h = harness();
+    let first = h.state().canvas;
+    let other = nodecraft_types::CanvasId::from_bytes([0x64; 16]);
+    let mut project = h.state().session.document().clone();
+    nodecraft_graph::Change::AddCanvas { canvas: nodecraft_graph::Canvas::new(other, "Other") }.apply(&mut project).unwrap();
+    h.state_mut().replace_session(nodecraft_engine::Session::new(project).unwrap(), first).unwrap();
+    let worker = native::TestService::filesystem();
+    h.state_mut().drop_acquisition.service = Ok(worker.service.clone());
+    h.run();
+    let scratch = Scratch::new("offers");
+    drop_at(&mut h, Pos2::new(700.0, 300.0), &[scratch.write("first.png", &made())]);
+    h.run();
+    h.get_by_label("first.png has a NodeCraft recipe");
+
+    h.state_mut().open_canvas(other);
+    h.run();
+    assert!(!h.state().has_offer(), "it waits on its own canvas");
+    let pair = [scratch.write("second.png", &made()), scratch.write("third.png", &made())];
+    drop_at(&mut h, Pos2::new(700.0, 300.0), &pair);
+    h.run();
+    h.get_by_label("second.png has a NodeCraft recipe");
+    h.get_by_label("Skip all 2");
+    evidence(&mut h, "14-offer-on-second-canvas");
+    press(&mut h, "Rebuild as cards");
+    h.run();
+    let cards = |h: &egui_kittest::Harness<'static, NodeCraftApp>, canvas| {
+        h.state().session.document().canvases()[&canvas].nodes().values().filter(|node| node.kind == "generation.image" && node.history.is_empty()).count()
+    };
+    assert_eq!(cards(&h, other), 1);
+    h.get_by_label("third.png has a NodeCraft recipe");
+    drop_at(&mut h, Pos2::new(300.0, 500.0), &pair[..1]);
+    h.run();
+    press(&mut h, "Skip all 2");
+    h.run();
+    assert!(!h.state().has_offer());
+
+    // Skipping there answered nothing here.
+    let before = cards(&h, first);
+    h.state_mut().open_canvas(first);
+    h.run();
+    h.get_by_label("first.png has a NodeCraft recipe");
+    press(&mut h, "Rebuild as cards");
+    h.run();
+    assert_eq!(cards(&h, first), before + 1);
+    assert!(!h.state().has_offer());
+}
+
+/// A recipe file is no source for a sheet's rows, and its cards don't fit there: that is said.
+#[test]
+fn a_recipe_file_dropped_on_a_sheet_says_where_it_goes() {
+    let (mut h, _worker) = drop_harness();
+    let sheet = nodecraft_types::CanvasId::from_bytes([0x63; 16]);
+    h.state_mut().session.dispatch("sheet.create", &serde_json::json!({"canvas": sheet, "title": "Mugs"})).unwrap();
+    h.state_mut().open_canvas(sheet);
+    h.run();
+    let scratch = Scratch::new("sheet-recipe");
+    drop_at(&mut h, Pos2::new(700.0, 300.0), &[scratch.write("fox.jpg.recipe.json", crate::app::recipe::tests::RECIPE.as_bytes())]);
+    h.run();
+    assert!(h.state().session.document().canvases()[&sheet].nodes().is_empty() && !h.state().has_offer());
+    let said = "fox.jpg.recipe.json is a recipe, and a sheet can\u{2019}t hold its cards. Open a canvas and drop it there.";
+    assert_eq!(h.state().notice.as_deref(), Some(said));
+    crate::app::recipe::tests::evidence(&mut h, "15-recipe-on-sheet");
+}

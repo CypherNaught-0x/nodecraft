@@ -93,7 +93,11 @@ pub(super) fn run(
         let plan = match plan(file, text_left) {
             // A recipe file says how an image was made: it offers cards, and is no card itself.
             Ok(Plan::Text(text)) if crate::recipe::is_recipe(&text) => {
-                imported.offers.extend(crate::recipe::Offer::of_text(&name, &text).filter(|_| imported.offers.len() < MAX_OFFERS));
+                if imported.offers.len() < MAX_OFFERS {
+                    imported.offers.extend(crate::recipe::Offer::of_text(&name, &text));
+                } else {
+                    imported.skipped.push((name, format!("at most {MAX_OFFERS} recipes are offered at once; drop it again on its own")));
+                }
                 continue;
             }
             Ok(Plan::Text(text)) if crate::comfy_workflow_cmds::is_workflow(&text) => {
@@ -164,9 +168,13 @@ pub(super) fn run(
         };
         if let Plan::Media { mime, bytes, .. } = &plan
             && mime.essence() == "image/png"
-            && imported.offers.len() < MAX_OFFERS
+            && let Some(offer) = crate::recipe::Offer::of_png(&name, *id, bytes)
         {
-            imported.offers.extend(crate::recipe::Offer::of_png(&name, *id, bytes));
+            if imported.offers.len() < MAX_OFFERS {
+                imported.offers.push(offer);
+            } else {
+                imported.unoffered = imported.unoffered.saturating_add(1);
+            }
         }
         plans.push((*id, plan, hash, titles.get(index)));
     }

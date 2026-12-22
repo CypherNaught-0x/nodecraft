@@ -21,8 +21,8 @@ pub(super) const QUESTION: &str = "nodecraft.recipe_preview";
 const NODES_NEEDED: &str = "NodeCraft hasn’t read your ComfyUI server’s nodes yet. Read them, then choose Rebuild as cards again.";
 /// The most images one preview steps through.
 pub(in crate::app) const MAX_PREVIEWS: usize = 32;
-/// The most offers kept: as many as one drop makes.
-const MAX_OFFERS: usize = 8;
+/// The most offers kept, over all canvases: each can hold a whole workflow's text.
+const MAX_OFFERS: usize = 32;
 /// What `recipe.rebuild` leaves left of the first card for the cards it takes inputs from.
 const SOURCE_COLUMN: f32 = 400.0;
 /// How far `recipe.rebuild` puts each card below the last.
@@ -250,9 +250,19 @@ impl NodeCraftApp {
     }
 
     /// Keeps what dropped or pasted files say about how they were made, to offer their cards.
-    pub(in crate::app) fn offer_rebuilds(&mut self, offers: Vec<Offer>, at: nodecraft_graph::Position) {
-        // A sheet's rows are its own; dropped images only feed them.
+    /// `more` pictures said so too, past the most one drop offers.
+    pub(in crate::app) fn offer_rebuilds(&mut self, offers: Vec<Offer>, more: usize, at: nodecraft_graph::Position) {
+        // A sheet's rows are its own; dropped images only feed them. A recipe file feeds nothing.
         if self.on_sheet() {
+            let mut files = offers.iter().filter(|offer| offer.node.is_none());
+            if let Some(first) = files.next() {
+                let name = clip(&first.name, 60);
+                let text = match files.count() {
+                    0 => format!("{name} is a recipe, and a sheet can\u{2019}t hold its cards. Open a canvas and drop it there."),
+                    rest => format!("{name} and {rest} more are recipes, and a sheet can\u{2019}t hold their cards. Open a canvas and drop them there."),
+                };
+                self.notice = self.notices.add(NoticeKind::Warning, self.notice.take(), text, false);
+            }
             return;
         }
         let session = self.session.view_identity();
@@ -262,10 +272,21 @@ impl NodeCraftApp {
                 self.notice = self.notices.add(NoticeKind::Warning, self.notice.take(), text, false);
                 continue;
             }
-            if self.recipes.offers.len() >= MAX_OFFERS {
-                self.recipes.offers.pop_front();
+            if self.recipes.offers.len() >= MAX_OFFERS
+                && let Some(old) = self.recipes.offers.pop_front()
+            {
+                let text = format!("Too many offers are waiting, so the one for {} is gone. Drop the file again to get it back.", clip(&old.offer.name, 60));
+                self.notice = self.notices.add(NoticeKind::Info, self.notice.take(), text, false);
             }
             self.recipes.offers.push_back(Offered { session: session.clone(), canvas: self.canvas, at: Pos2::new(at.x, at.y), offer });
+        }
+        if more > 0 {
+            let text = if more == 1 {
+                "1 more picture says how it was made. Drop it on its own to rebuild its cards.".to_owned()
+            } else {
+                format!("{more} more pictures say how they were made. Drop them a few at a time to rebuild their cards.")
+            };
+            self.notice = self.notices.add(NoticeKind::Info, self.notice.take(), text, false);
         }
     }
 
@@ -282,17 +303,21 @@ impl NodeCraftApp {
         });
     }
 
-    pub(in crate::app) fn has_offer(&self) -> bool {
-        self.recipes.offers.front().is_some_and(|offered| offered.canvas == self.canvas)
+    /// The first offer of the open canvas. One waiting on another canvas is shown there.
+    fn first_offer(&self) -> Option<usize> {
+        self.recipes.offers.iter().position(|offered| offered.canvas == self.canvas)
     }
 
-    /// The first offer, in the notice corner. It waits for an answer; nothing else does.
+    pub(in crate::app) fn has_offer(&self) -> bool {
+        self.first_offer().is_some()
+    }
+
+    /// The open canvas's first offer, in the notice corner. It waits for an answer; nothing else does.
     pub(in crate::app) fn show_offer(&mut self, ui: &mut egui::Ui, t: &Tokens) {
-        if !self.has_offer() {
-            return;
-        }
-        let more = self.recipes.offers.len().saturating_sub(1);
-        let Some(offered) = self.recipes.offers.front() else { return };
+        let canvas = self.canvas;
+        let Some(first) = self.first_offer() else { return };
+        let more = self.recipes.offers.iter().filter(|offered| offered.canvas == canvas).count().saturating_sub(1);
+        let Some(offered) = self.recipes.offers.get(first) else { return };
         let (title, detail) = words(&offered.offer);
         let (mut rebuild, mut dismiss, mut dismiss_all) = (false, false, false);
         let label = ui.add(egui::Label::new(egui::RichText::new(title).strong()).wrap());
@@ -306,21 +331,21 @@ impl NodeCraftApp {
             }
         });
         if dismiss_all {
-            self.recipes.offers.clear();
+            self.recipes.offers.retain(|offered| offered.canvas != canvas);
         } else if dismiss {
-            self.recipes.offers.pop_front();
+            self.recipes.offers.remove(first);
         } else if rebuild {
-            self.rebuild_offered();
+            self.rebuild_offered(first);
         }
         if dismiss || dismiss_all || rebuild {
             ui.ctx().request_repaint();
         }
     }
 
-    /// Makes the first offer's cards beside its image. The offer stays when that fails, so it can
+    /// Makes the cards of the offer at `index` beside its image. The offer stays when that fails, so it can
     /// be tried again (after reading a server's nodes, say).
-    fn rebuild_offered(&mut self) {
-        let Some(offered) = self.recipes.offers.front() else { return };
+    fn rebuild_offered(&mut self, index: usize) {
+        let Some(offered) = self.recipes.offers.get(index) else { return };
         let Ok(what) = &offered.offer.what else { return };
         let t = self.theme.tokens();
         let canvas = offered.canvas;
@@ -347,7 +372,7 @@ impl NodeCraftApp {
         };
         match self.session.dispatch(command, &params) {
             Ok(result) => {
-                self.recipes.offers.pop_front();
+                self.recipes.offers.remove(index);
                 let placed: Vec<NodeId> = result["placed"].as_array().into_iter().flatten().filter_map(|card| card["id"].as_str()?.parse().ok()).collect();
                 let cards = if placed.is_empty() { vec![id] } else { placed.clone() };
                 self.selection.replace(cards.iter().copied().collect());
