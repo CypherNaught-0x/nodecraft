@@ -154,6 +154,7 @@ impl Resumes {
             partial_attempt: 0,
             unrefused_attempt: false,
             preview: None,
+            picture: None,
             made: None,
         };
         self.jobs.live.insert(id, view);

@@ -24,7 +24,8 @@
 //!
 //! **Progress.** Polling reports queue position and completion. With [`progress::Feeds`] set
 //! ([`ComfyProvider::with_progress`]), the server's WebSocket is opened before a prompt is queued
-//! and a running prompt also reports how far it is and which node runs ([`progress`]).
+//! and a running prompt also reports how far it is, which node runs and, when the run shows
+//! them, a preview picture of what it is making ([`progress`]).
 
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -447,7 +448,49 @@ impl ComfyProvider {
         }
         Err(ProviderError::new(ErrorKind::UnsupportedInput, "this job failed on the server too many times"))
     }
+
+    /// Queues `job` once (see the module's notes); `previews` asks for pictures while it runs.
+    async fn queue(&self, job: &ProviderJob, previews: bool) -> Result<Submission, ProviderError> {
+        let data = output_selection::save(Value::Null, job)?;
+        let (prompt_id, already) = self.choose_prompt_id(&job.idempotency_key).await?;
+        if already {
+            return Ok(Submission::Queued(JobHandle { data, ..handle_for(&prompt_id) }));
+        }
+        let mut catalog = self.catalog().await?;
+        let workflow = match self.prepare(job, &catalog).await {
+            Ok(w) => w,
+            // Maybe nodes or models were installed since the catalog was fetched: refetch once.
+            Err((_, true)) => {
+                self.invalidate_catalog();
+                catalog = self.catalog().await?;
+                self.prepare(job, &catalog).await.map_err(|(e, _)| e)?
+            }
+            Err((e, false)) => return Err(e),
+        };
+        // Opened before queueing: the server sends a prompt's progress only to a socket that
+        // is already open.
+        let _submitting = self.live.as_ref().map(progress::Live::submitting);
+        self.connect_progress().await;
+        let mut request = PromptRequest::new(workflow, self.client_id.clone());
+        request.prompt_id = Some(prompt_id.clone());
+        let pictures = previews && self.live.as_ref().is_some_and(progress::Live::pictures);
+        if pictures {
+            // Servers make no previews unless they were started with a method or are asked here.
+            request.extra_data.insert(PREVIEW_METHOD.into(), Value::String("auto".into()));
+        }
+        let response = self.send(self.server.prompt(&request).map_err(comfy_error)?, 4 * 1024 * 1024, None).await?;
+        let queued = comfy::parse_prompt_response(response.status, &response.body).map_err(comfy_error)?;
+        if let Some(live) = &self.live {
+            live.track(&queued.prompt_id, &request.workflow, pictures);
+        }
+        // Older servers ignore a client-chosen id: follow the one they assigned.
+        Ok(Submission::Queued(JobHandle { data, ..handle_for(&queued.prompt_id) }))
+    }
 }
+
+/// The `extra_data` entry naming how a prompt's previews are made: `auto` picks the best one the
+/// server has.
+const PREVIEW_METHOD: &str = "preview_method";
 
 /// File names whose text content is a legitimate output (`.txt`, `.json`, `.srt`, …).
 fn looks_textual(name: &str) -> bool {
@@ -570,37 +613,12 @@ impl Provider for ComfyProvider {
     }
 
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
-        Box::pin(async move {
-            let data = output_selection::save(Value::Null, job)?;
-            let (prompt_id, already) = self.choose_prompt_id(&job.idempotency_key).await?;
-            if already {
-                return Ok(Submission::Queued(JobHandle { data, ..handle_for(&prompt_id) }));
-            }
-            let mut catalog = self.catalog().await?;
-            let workflow = match self.prepare(job, &catalog).await {
-                Ok(w) => w,
-                // Maybe nodes or models were installed since the catalog was fetched: refetch once.
-                Err((_, true)) => {
-                    self.invalidate_catalog();
-                    catalog = self.catalog().await?;
-                    self.prepare(job, &catalog).await.map_err(|(e, _)| e)?
-                }
-                Err((e, false)) => return Err(e),
-            };
-            // Opened before queueing: the server sends a prompt's progress only to a socket that
-            // is already open.
-            let _submitting = self.live.as_ref().map(progress::Live::submitting);
-            self.connect_progress().await;
-            let mut request = PromptRequest::new(workflow, self.client_id.clone());
-            request.prompt_id = Some(prompt_id.clone());
-            let response = self.send(self.server.prompt(&request).map_err(comfy_error)?, 4 * 1024 * 1024, None).await?;
-            let queued = comfy::parse_prompt_response(response.status, &response.body).map_err(comfy_error)?;
-            if let Some(live) = &self.live {
-                live.track(&queued.prompt_id, &request.workflow);
-            }
-            // Older servers ignore a client-chosen id: follow the one they assigned.
-            Ok(Submission::Queued(JobHandle { data, ..handle_for(&queued.prompt_id) }))
-        })
+        Box::pin(self.queue(job, false))
+    }
+
+    fn submit_with_delivery<'a>(&'a self, job: &'a ProviderJob, context: &'a crate::SubmitContext) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+        context.unknown();
+        Box::pin(self.queue(job, context.wants_previews()))
     }
 
     fn poll<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
@@ -623,8 +641,8 @@ impl Provider for ComfyProvider {
             match known {
                 Known::Pending(i) => Ok(JobProgress::Queued { position: u32::try_from(i.saturating_add(1)).ok() }),
                 Known::Running => {
-                    let (fraction, message) = now.map_or((None, None), |(fraction, node)| (Some(fraction), node));
-                    Ok(JobProgress::Running { fraction, message, partial: None })
+                    let (fraction, message, partial) = now.map_or((None, None, None), |now| (Some(now.fraction), now.node, now.picture));
+                    Ok(JobProgress::Running { fraction, message, partial })
                 }
                 Known::Finished(mut entry) => {
                     output_selection::arrange(&mut entry.outputs, order.as_deref(), |(id, _)| id.as_str());
@@ -1082,7 +1100,7 @@ mod tests {
         use progress::tests::{Scripted, text};
         let server = FakeServer::new();
         let messages = Arc::new(Mutex::new(VecDeque::new()));
-        let feeds = Scripted { messages: messages.clone(), opens: Arc::default(), refuse: false };
+        let feeds = Scripted { messages: messages.clone(), opens: Arc::default(), refuse: false, pictures: false };
         let opens = feeds.opens.clone();
         let p = provider(server.clone()).with_progress(Arc::new(feeds));
         let Submission::Queued(handle) = block_on(p.submit(&job())).unwrap() else { panic!("not queued") };
@@ -1110,6 +1128,41 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_shows_pictures_asks_for_them_and_reports_the_newest() {
+        use progress::tests::{Scripted, jpeg, named_picture};
+        /// The `extra_data` of the prompt sent when the host's feeds and the run want pictures.
+        fn sent(feeds_show: bool, run_shows: bool) -> (Value, JobProgress) {
+            let server = FakeServer::new();
+            let messages = Arc::new(Mutex::new(VecDeque::new()));
+            let feeds = Scripted { messages: messages.clone(), opens: Arc::default(), refuse: false, pictures: feeds_show };
+            let p = provider(server.clone()).with_progress(Arc::new(feeds));
+            let context = crate::SubmitContext::new().with_previews(run_shows);
+            let request = job();
+            let Submission::Queued(handle) = block_on(p.submit_with_delivery(&request, &context)).unwrap() else { panic!("not queued") };
+            let id = handle.remote_id.clone();
+            messages.lock().unwrap().extend([
+                progress::tests::text(&format!(r#"{{"type":"execution_start","data":{{"prompt_id":"{id}"}}}}"#)),
+                named_picture(&id, &jpeg(8)),
+                named_picture(&id, &jpeg(16)),
+            ]);
+            FakeServer::set(&server.queue, &[&format!(r#"{{"queue_running":[[0,"{id}"]],"queue_pending":[]}}"#)]);
+            let now = block_on(p.poll(&handle)).unwrap();
+            let seen = server.seen.lock().unwrap();
+            let prompt = seen.iter().find(|r| r.url.ends_with("/prompt")).unwrap();
+            (serde_json::from_slice::<Value>(&prompt.body).unwrap().get("extra_data").cloned().unwrap_or_default(), now)
+        }
+        let (extra, now) = sent(true, true);
+        assert_eq!(extra, serde_json::json!({"preview_method": "auto"}));
+        let JobProgress::Running { partial: Some(Output::Bytes { mime, bytes }), .. } = now else { panic!("no picture: {now:?}") };
+        assert_eq!((mime.as_str(), bytes.to_vec()), ("image/jpeg", jpeg(16)));
+        for (feeds_show, run_shows) in [(false, true), (true, false)] {
+            let (extra, now) = sent(feeds_show, run_shows);
+            assert_eq!(extra, Value::Null, "the server isn't asked for what nobody looks at");
+            assert!(matches!(now, JobProgress::Running { partial: None, .. }), "{now:?}");
+        }
+    }
+
+    #[test]
     fn a_refused_or_dropped_submit_closes_the_progress_socket() {
         use std::sync::atomic::AtomicBool;
         /// `/prompt` refuses while `refuse` is set, and never answers while `hang` is.
@@ -1133,7 +1186,7 @@ mod tests {
             }
         }
         let http = Arc::new(Refuses { server: FakeServer::new(), refuse: AtomicBool::new(true), hang: AtomicBool::new(false) });
-        let feeds = progress::tests::Scripted { messages: Arc::default(), opens: Arc::default(), refuse: false };
+        let feeds = progress::tests::Scripted { messages: Arc::default(), opens: Arc::default(), refuse: false, pictures: false };
         let opens = feeds.opens.clone();
         let p = ComfyProvider::new("http://gpu-box:8188", None, SALT, http.clone(), Arc::new(|| 0)).unwrap().with_progress(Arc::new(feeds));
         let live = p.live.as_ref().unwrap();
@@ -1162,7 +1215,7 @@ mod tests {
     #[test]
     fn without_a_socket_runs_still_finish_by_polling() {
         let server = FakeServer::new();
-        let feeds = progress::tests::Scripted { messages: Arc::default(), opens: Arc::default(), refuse: true };
+        let feeds = progress::tests::Scripted { messages: Arc::default(), opens: Arc::default(), refuse: true, pictures: false };
         let opens = feeds.opens.clone();
         let p = provider(server.clone()).with_progress(Arc::new(feeds));
         let Submission::Queued(handle) = block_on(p.submit(&job())).unwrap() else { panic!("not queued") };
@@ -1175,7 +1228,7 @@ mod tests {
     #[test]
     fn a_cancelled_prompt_is_no_longer_tracked() {
         let server = FakeServer::new();
-        let feeds = progress::tests::Scripted { messages: Arc::default(), opens: Arc::default(), refuse: false };
+        let feeds = progress::tests::Scripted { messages: Arc::default(), opens: Arc::default(), refuse: false, pictures: false };
         let p = provider(server.clone()).with_progress(Arc::new(feeds));
         let Submission::Queued(handle) = block_on(p.submit(&job())).unwrap() else { panic!("not queued") };
         assert!(p.live.as_ref().unwrap().wanted());

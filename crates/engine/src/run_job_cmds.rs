@@ -227,6 +227,7 @@ mod tests {
             partial_attempt: 0,
             unrefused_attempt: false,
             preview: None,
+            picture: None,
             made: None,
         }
     }

@@ -326,7 +326,7 @@ impl Runs {
         // ComfyUI's progress socket; the browser reports progress by polling only.
         #[cfg(not(target_arch = "wasm32"))]
         let progress: Option<Arc<dyn nodecraft_providers::comfyui::progress::Feeds>> =
-            Some(Arc::new(nodecraft_providers::comfyui::progress::native::NativeFeeds));
+            Some(Arc::new(nodecraft_providers::comfyui::progress::native::NativeFeeds { pictures: true }));
         #[cfg(target_arch = "wasm32")]
         let progress: Option<Arc<dyn nodecraft_providers::comfyui::progress::Feeds>> = None;
         #[cfg(not(target_arch = "wasm32"))]
@@ -853,6 +853,11 @@ impl Runs {
     /// The latest preview of the sound card `node`'s newest job is making (#875), while it runs.
     pub(super) fn audio_preview(&self, canvas: CanvasId, node: NodeId) -> Option<&nodecraft_engine::run_jobs::AudioPreview> {
         self.jobs.iter().rev().find(|view| view.canvas == canvas && view.node == node)?.preview.as_ref()
+    }
+
+    /// The latest picture of what card `node`'s newest job that sent one is making, while it runs.
+    pub(super) fn picture(&self, canvas: CanvasId, node: NodeId) -> Option<&nodecraft_engine::run_jobs::PicturePreview> {
+        self.jobs.iter().rev().filter(|view| view.canvas == canvas && view.node == node).find_map(|view| view.picture.as_ref())
     }
 
     /// The take of card `node`'s newest job, if it finished with the sound `shown`: that sound

@@ -11,6 +11,10 @@ use crate::{ComfyError, FileRef};
 /// Cap on one WebSocket message (previews are the large ones).
 pub const MAX_WS_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 
+/// What a client that reads preview pictures says first on a new socket: servers that know the
+/// message then name the prompt and node each picture is of ([`parse_binary`]'s type 4).
+pub const FEATURE_FLAGS: &str = r#"{"type":"feature_flags","data":{"supports_preview_metadata":true}}"#;
+
 /// Image format of a binary preview frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewFormat {
