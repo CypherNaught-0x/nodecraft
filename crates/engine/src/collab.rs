@@ -44,7 +44,7 @@ mod links;
 mod parts;
 
 use asks::Asks;
-pub use join::{JoinLink, Key, MAX_RELAY_BYTES, relay_address};
+pub use join::{JoinLink, Key, MAX_RELAY_BYTES, on_this_machine, relay_address, relay_to_share, sent_in_the_open};
 pub use links::{LINKS_SERVICE, Links};
 use parts::Incoming;
 pub use parts::{Arrival, MemorySpool, Seal, Spool, Stretch};
@@ -156,6 +156,35 @@ pub struct Collab {
     presence: Option<Presence>,
     /// Where the others in the room are, by peer.
     people: BTreeMap<u64, Person>,
+    newer: NeedsNewer,
+    /// It changed since the person was last told.
+    newer_unsaid: bool,
+}
+
+/// What a newer NodeCraft made in the room that this one can't take in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NeedsNewer {
+    /// Parts (cards, settings, comments) this version can't read. The room keeps them.
+    pub parts: usize,
+    /// This version would damage the project by writing it, so this session only reads.
+    pub read_only: bool,
+}
+
+impl NeedsNewer {
+    /// For the person to read; `None` when this version is new enough.
+    pub fn said(&self) -> Option<String> {
+        let parts = match self.parts {
+            0 => None,
+            1 => Some("1 part of this project was made with a newer NodeCraft and isn't shown here".to_owned()),
+            n => Some(format!("{n} parts of this project were made with a newer NodeCraft and aren't shown here")),
+        };
+        match (parts, self.read_only) {
+            (None, false) => None,
+            (None, true) => Some("This project was changed with a newer NodeCraft, so you can only look at it. Update NodeCraft to edit it.".into()),
+            (Some(parts), true) => Some(format!("{parts}. You can only look at the project; update NodeCraft to see all of it and to edit it.")),
+            (Some(parts), false) => Some(format!("{parts}. The shared project keeps them; a copy saved here leaves them out. Update NodeCraft to see them.")),
+        }
+    }
 }
 
 /// What [`Collab::plan`] reads of a session: its document at `revision`, and which assets it
@@ -337,6 +366,8 @@ impl Collab {
             lingering: Vec::new(),
             presence: None,
             people: BTreeMap::new(),
+            newer: NeedsNewer::default(),
+            newer_unsaid: false,
         }
     }
 
@@ -542,6 +573,30 @@ impl Collab {
         self.clash_said.take()
     }
 
+    /// What a newer NodeCraft made in the room that this one can't take in, as of the last plan.
+    pub fn needs_newer(&self) -> NeedsNewer {
+        self.newer
+    }
+
+    /// [`Self::needs_newer`], for the person to read, once each time it changes to something.
+    pub fn take_needs_newer(&mut self) -> Option<String> {
+        std::mem::take(&mut self.newer_unsaid).then(|| self.newer.said()).flatten()
+    }
+
+    fn found_newer(&mut self, newer: NeedsNewer) {
+        if self.newer != newer {
+            self.newer = newer;
+            self.newer_unsaid = true;
+        }
+    }
+
+    /// What this session may do with the document: what its role lets it, or only read when this
+    /// version would damage it.
+    fn may(&self) -> Result<Option<Role>, Error> {
+        let Some(role) = self.role else { return Ok(None) };
+        Ok(Some(if self.mirror.needs_newer()? { Role::View } else { role }))
+    }
+
     /// The first frame on each new connection. Assets asked for on an earlier one are asked
     /// for again, the owner's links are sent again, and a commenter's unanswered changes go
     /// again once the relay has welcomed it.
@@ -630,6 +685,7 @@ impl Collab {
             out.extend(self.pending.iter().map(|(seq, change)| Out::Frame(put(*seq, change))));
             self.sent_pending = true;
         }
+        let role = self.may()?.unwrap_or(role);
         // A joiner has nothing of its own to publish until it has taken the project in.
         if self.published.is_none_or(|revision| revision == view.revision) {
             return Ok(out);
@@ -986,7 +1042,7 @@ impl Collab {
     pub fn plan(&mut self, view: &View<'_>) -> Result<(Vec<Out>, Plan), Error> {
         let mut out = self.publish_view(view)?;
         let mut plan = Plan { base: view.revision, access: None, imports: Vec::new(), sets: None };
-        let Some(role) = self.role else { return Ok((out, plan)) };
+        let Some(role) = self.may()? else { return Ok((out, plan)) };
         plan.access = Some(match role {
             Role::Owner => Access::owner(),
             role => Access::new(role, self.name.clone())?,
@@ -994,7 +1050,8 @@ impl Collab {
         if !self.unsettled || self.held || self.clash == Some(view.revision) {
             return Ok((out, plan));
         }
-        let Some(Materialized { mut project, repairs, .. }) = self.mirror.materialize()? else { return Ok((out, plan)) };
+        let Some(Materialized { mut project, repairs, newer, .. }) = self.mirror.materialize()? else { return Ok((out, plan)) };
+        self.found_newer(NeedsNewer { parts: newer, read_only: self.mirror.needs_newer()? });
         // Only an editor writes the shared document; the others' copies take what an editor's
         // repair brings.
         if let Some(repairs) = repairs.filter(|_| role.edits()) {
@@ -1108,7 +1165,7 @@ impl Collab {
         }
         let mut out = Vec::new();
         let room = shared(document)?;
-        if lingering.is_empty() || !self.role.is_some_and(Role::edits) {
+        if lingering.is_empty() || !self.may()?.is_some_and(Role::edits) {
             self.mirror.adopt(&room);
         } else {
             let mut held = room.clone().into_owned();

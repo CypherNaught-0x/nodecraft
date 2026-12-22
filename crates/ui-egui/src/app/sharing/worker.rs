@@ -14,7 +14,7 @@ use std::time::Instant;
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;
 
-use nodecraft_engine::collab::{Collab, Plan, View};
+use nodecraft_engine::collab::{Collab, NeedsNewer, Plan, View};
 use nodecraft_format::AssetStore;
 #[cfg(not(target_arch = "wasm32"))]
 use nodecraft_format::SealedAsset;
@@ -77,6 +77,7 @@ pub(super) struct Status {
     pub(super) project_id: Option<ProjectId>,
     /// The others who have said where they are.
     pub(super) people: Vec<Person>,
+    pub(super) needs_newer: NeedsNewer,
 }
 
 /// What the thread tells the window.
@@ -340,6 +341,7 @@ fn work(thread: &mut Thread, collab: &mut Collab, asks: Vec<Ask>) -> (Option<Rep
     }
     report.notices.extend(collab.take_refusal().map(|why| format!("The relay didn't take a change to a discussion: {why}")));
     report.notices.extend(collab.take_clash());
+    report.notices.extend(collab.take_needs_newer());
     // A wake that brought nothing needn't wake the window.
     let news = !quiet || report.dirty || report.moved || !report.events.is_empty() || report.ended.is_some() || !report.notices.is_empty();
     (news.then_some(report), ended)
@@ -518,6 +520,7 @@ fn status(collab: &mut Collab) -> Result<Status, Error> {
         caught_up: collab.caught_up(),
         project_id: collab.project_id()?,
         people: collab.people().cloned().collect(),
+        needs_newer: collab.needs_newer(),
     })
 }
 

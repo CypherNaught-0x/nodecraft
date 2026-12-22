@@ -1360,3 +1360,56 @@ fn only_so_many_people_are_kept_and_one_who_goes_makes_room() {
 }
 
 mod busy855;
+
+/// Changes the shared document as a newer NodeCraft would: `edit` writes its entries.
+fn written_by_newer(net: &mut Net, from: Peer, edit: impl FnOnce(&mut yrs::TransactionMut<'_>)) {
+    use yrs::updates::decoder::Decode;
+    use yrs::{ReadTxn, Transact};
+    let doc = yrs::Doc::new();
+    doc.transact_mut().apply_update(yrs::Update::decode_v1(&net.room.document().unwrap()).unwrap()).unwrap();
+    let before = doc.transact().state_vector();
+    edit(&mut doc.transact_mut());
+    let update = doc.transact().encode_diff_v1(&before);
+    let outs = net.room.handle(from, Frame::Update(update));
+    net.queue.extend(outs);
+    net.settle();
+}
+
+/// Beside someone with a newer version: what this one can't read is said and kept; a format it
+/// would damage makes the session read only, the owner's too, until the sharing stops.
+#[test]
+fn a_newer_version_in_the_room_is_said_and_a_newer_format_is_only_read() {
+    use yrs::{Map, WriteTxn};
+    let (session, _) = sharer();
+    let mut net = Net::new();
+    let collab = Collab::share(&session, room_id()).unwrap();
+    net.enter(Person { id: 1, collab, session: Some(session) });
+    net.enter(Person { id: 2, collab: Collab::join(room_id()), session: None });
+    assert_eq!(net.collab(1).needs_newer(), NeedsNewer::default());
+    let key = format!("{}/{}", canvas(), nid(9));
+    written_by_newer(&mut net, 2, |txn| {
+        txn.get_or_insert_map("nodes").insert(txn, key.clone(), json!({"id": nid(9), "kind": ["text", 2]}).to_string());
+    });
+    assert_eq!(net.collab(1).needs_newer(), NeedsNewer { parts: 1, read_only: false });
+    let said = net.collab(1).take_needs_newer().unwrap();
+    assert!(said.starts_with("1 part of this project was made with a newer NodeCraft"), "{said}");
+    assert_eq!(net.collab(1).take_needs_newer(), None, "said once");
+    // Both go on editing, and what they can't read stays.
+    add(net.session(1), 5);
+    net.settle();
+    assert!(net.session(2).document().canvases()[&canvas()].nodes().contains_key(&nid(5)));
+    assert_eq!(net.collab(2).needs_newer().parts, 1);
+
+    written_by_newer(&mut net, 2, |txn| {
+        txn.get_or_insert_map("meta").insert(txn, "schema", (nodecraft_sync::SCHEMA + 1).to_string());
+    });
+    assert!(net.collab(1).needs_newer().read_only);
+    assert!(net.collab(1).take_needs_newer().unwrap().contains("You can only look at the project"));
+    assert_eq!(net.collab(1).role(), Some(Role::Owner), "the room's owner still, links and all");
+    let add_card = json!({"canvas": canvas(), "node": Node::new(nid(6), "text")});
+    for id in [1, 2] {
+        assert!(net.session(id).dispatch("node.add", &add_card).is_err(), "{id} would damage it");
+    }
+    net.settle();
+    assert_eq!(net.session(1).document(), &net.person(2).session.as_ref().unwrap().document().clone());
+}

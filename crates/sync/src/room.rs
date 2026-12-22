@@ -29,7 +29,7 @@ use nodecraft_types::{CanvasId, CommentId};
 
 use crate::discussion;
 use crate::frame::{Frame, MAX_ASKED, MAX_UPDATE_BYTES, PART_BYTES, WINDOW_BYTES};
-use crate::mirror::{comment_in, open_canvas_in, write_comment};
+use crate::mirror::{comment_in, may_write_comment, open_canvas_in, write_comment};
 use crate::presence::{OWNER_NAME, Person, Presence};
 use crate::role::{Grant, Role};
 
@@ -651,6 +651,9 @@ impl Room {
         }
         let (now, open) = {
             let txn = self.doc.try_transact().map_err(|_| "the room is busy")?;
+            if !may_write_comment(&txn, canvas, id) {
+                return Err("the relay is older than the NodeCraft this project was shared with; ask whoever runs it to update it");
+            }
             (comment_in(&txn, canvas, id), open_canvas_in(&txn, canvas))
         };
         // Someone removed the canvas (or froze it into a technique) meanwhile: the change has
