@@ -602,6 +602,31 @@ fn closing_a_round_before_its_worker_starts_cancels_only_that_round() {
     assert!(compute(other).is_ok());
 }
 
+/// An ordinary effect on an ordinary photo fits a live round: only the browser, which has no
+/// worker for it, keeps the small quota.
+#[test]
+fn the_default_blur_of_a_photo_and_a_strong_one_after_it_run_live() {
+    let mut s = session_sized(2400, 1600);
+    connect(&mut s);
+    let strong = NodeId::from_bytes([13; 16]);
+    s.dispatch("node.create", &json!({"canvas": CANVAS, "id": strong, "kind": "image.blur", "pos": {"x": 800, "y": 0}})).unwrap();
+    s.dispatch(
+        "node.param_set",
+        &json!({"canvas": CANVAS, "id": strong, "name": "sigma", "value": Value::Number(nodecraft_types::Number::new(40.0).unwrap())}),
+    )
+    .unwrap();
+    s.dispatch(
+        "edge.connect",
+        &json!({"canvas": CANVAS, "edge": {"id": nodecraft_types::EdgeId::from_bytes([14; 16]), "from": {"node": BLUR, "port": "out"}, "to": {"node": strong, "port": "image"}, "order": 0}}),
+    )
+    .unwrap();
+    let outcome = compute(pending(&s, CANVAS, &BTreeMap::new()).unwrap().unwrap()).unwrap();
+    assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+    assert_eq!(outcome.results.len(), 2);
+    assert!(apply(&mut s, outcome).unwrap());
+    assert!(result(&s).is_some());
+}
+
 #[test]
 fn repeated_pdf_page_work_is_bounded_and_waits_for_changed_inputs_before_retrying() {
     let content = "q Q ".repeat(512);
@@ -616,7 +641,9 @@ fn repeated_pdf_page_work_is_bounded_and_waits_for_changed_inputs_before_retryin
     session.dispatch("node.create", &json!({"canvas": CANVAS, "id": BLUR, "kind": nodecraft_nodes::document::TEXT, "pos": {"x":400,"y":0}})).unwrap();
     session.dispatch("edge.connect", &json!({"canvas": CANVAS,"edge":{"id":nodecraft_types::EdgeId::from_bytes([110;16]),"from":{"node":SOURCE,"port":"out"},"to":{"node":BLUR,"port":"document"},"order":0}})).unwrap();
     let before = session.document().clone();
-    let job = pending(&session, CANVAS, &BTreeMap::new()).unwrap().unwrap();
+    let mut job = pending(&session, CANVAS, &BTreeMap::new()).unwrap().unwrap();
+    // The browser's quota, whatever this host's: the desktop's would take a PDF 20 times as long.
+    job.units = 100_000_000;
     let outcome = compute(job).unwrap();
     assert!(outcome.results.is_empty());
     assert_eq!(outcome.failed.len(), 1);
