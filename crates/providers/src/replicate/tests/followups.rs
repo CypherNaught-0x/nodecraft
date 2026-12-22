@@ -150,6 +150,43 @@ fn download_errors_are_sanitized_and_polling_is_two_seconds() {
         assert!(!e.to_string().contains("API key"));
         assert!(!e.message.contains("private"));
         assert_eq!(e.retry_after_ms, Some(2000));
+        assert_eq!(e.kind, ErrorKind::Server, "HTTP {status}: always worth another fetch");
+    }
+}
+
+struct Clock(std::sync::atomic::AtomicU64);
+impl crate::Clock for Clock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn sleep(&self, _: u64) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+}
+struct Never;
+impl crate::CancelSignal for Never {
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+    fn cancelled(&self) -> BoxFuture<'_, ()> {
+        Box::pin(futures::future::pending())
+    }
+}
+/// A link that doesn't work yet costs another poll, not the billed prediction.
+#[test]
+fn a_failed_file_fetch_is_tried_again_and_the_paid_result_kept() {
+    for refused in [401, 403, 404, 410] {
+        let links = serde_json::json!(["https://replicate.delivery/a"]);
+        let (p, m) = fixture(vec![
+            prediction(SDXL, "starting", serde_json::Value::Null),
+            prediction(SDXL, "succeeded", links.clone()),
+            HttpResponse { status: refused, headers: vec![], body: vec![] },
+            prediction(SDXL, "succeeded", links),
+            bytes(png(1, 1)),
+        ]);
+        let done = block_on(crate::run_to_completion(&p, &job(SDXL), &Never, &Clock(Default::default()), crate::RunLimits::default(), |_| {})).unwrap();
+        assert_eq!(done.outputs.len(), 1);
+        assert_eq!(m.seen.lock().unwrap().iter().filter(|r| r.method == HttpMethod::Post).count(), 1, "never bought twice");
     }
 }
 
@@ -242,4 +279,29 @@ fn escaped_receipt_unsafe_ambiguous_or_secret_ids_never_create_cleanup_urls() {
     assert!(e.message.contains("invalid Replicate prediction fields") && e.message.contains("unconfirmed") && e.message.contains("billing remains uncertain"));
     assert!(!e.message.contains("private") && !e.message.contains("public-fixture-key"));
     assert_eq!(m.seen.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_failed_prediction_says_why() {
+    for (error, kind, said) in [
+        (serde_json::json!("CUDA out of memory"), ErrorKind::JobFailed, "CUDA out of memory"),
+        (
+            serde_json::json!("NSFW content detected. Try running it again."),
+            ErrorKind::BlockedContent,
+            "safety checker withheld the result: NSFW content detected",
+        ),
+        (serde_json::json!("can't fetch https://example.test/x?token=private"), ErrorKind::JobFailed, "withheld"),
+        (serde_json::json!({"odd": "private"}), ErrorKind::JobFailed, "couldn't make the result; check"),
+        (serde_json::Value::Null, ErrorKind::JobFailed, "couldn't make the result; check"),
+    ] {
+        let mut reply = prediction(SDXL, "failed", serde_json::Value::Null);
+        let mut v: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        v["error"] = error;
+        reply.body = serde_json::to_vec(&v).unwrap();
+        let (p, _) = fixture(vec![prediction(SDXL, "starting", serde_json::Value::Null), reply]);
+        let h = handle(&p, &job(SDXL));
+        let JobProgress::Failed(e) = block_on(p.poll(&h)).unwrap() else { panic!("failed") };
+        assert_eq!(e.kind, kind, "{}", e.message);
+        assert!(e.message.contains(said) && !e.message.contains("private"), "{}", e.message);
+    }
 }

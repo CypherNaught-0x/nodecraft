@@ -205,7 +205,7 @@ impl Higgsfield {
         if let Some(context) = context {
             context.paid();
         }
-        let reply = self.http.send_no_redirect(create).await.map_err(|e| transport(e, true))?;
+        let reply = self.http.send_no_redirect(create).await.map_err(|e| transport(e, About::Create))?;
         if reply.body.len() <= self.limits.response_bytes && refused(&reply) {
             // Refused before it was accepted: nothing was trained, so a later attempt may send it.
             self.posted().retain(|key| key != &job.idempotency_key);
@@ -213,7 +213,7 @@ impl Higgsfield {
                 context.refused();
             }
         }
-        response::check(&reply, self.limits, |s| self.leaks(s))?;
+        response::check(&reply, self.limits, About::Create, |s| self.leaks(s)).map_err(|e| if refused(&reply) { e } else { maybe_billed(e) })?;
         Ok(handle(created(&reply.body, &dataset.tag)?))
     }
     /// The account's Soul ID whose name ends with `tag`. Free. Refused rather than guessed when
@@ -222,7 +222,7 @@ impl Higgsfield {
         let mut found: Option<String> = None;
         for page in 1..=SOUL_PAGES.saturating_add(1) {
             let list = HttpRequest::get(format!("{API}/v1/custom-references/list?page={page}&page_size={SOUL_PAGE}")).timeout_ms(30_000);
-            let reply = self.send(list, false, None).await?;
+            let reply = self.send(list, About::Free, None).await?;
             let (named, entries) = named_page(&reply.body, SOUL_PAGE)?;
             if entries == 0 {
                 return Ok(found);
@@ -252,7 +252,7 @@ impl Higgsfield {
             return Err(malformed("Higgsfield Soul ID refused"));
         }
         let status = HttpRequest::get(format!("{API}/v1/custom-references/{id}")).timeout_ms(30_000);
-        let reply = self.send(status, false, None).await?;
+        let reply = self.send(status, About::Status, None).await?;
         match trained(&reply.body, id, |s| self.leaks(s))? {
             Trained::Progress(progress) => Ok(progress),
             Trained::Done => {

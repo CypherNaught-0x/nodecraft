@@ -51,6 +51,9 @@ pub enum RunUpdate {
     /// The job was cancelled, but the provider refused to stop it or didn't confirm it did (the
     /// reason). It may still run and be billed, so it is followed to the end like any other job.
     CancelRefused(String),
+    /// The submit was answered with blocked content and no job, and nothing proves the provider
+    /// refused it first: a filter may have withheld what the model already made, so it may be billed.
+    Withheld,
     /// The next piece of a text answer as it streams (with [`RunLimits::stream_text`]), at most
     /// [`crate::MAX_TEXT_DELTA`] bytes, and [`crate::MAX_STREAMED_TEXT`] over the whole submit.
     /// The pieces are for showing; the whole answer still arrives as the result.
@@ -183,7 +186,13 @@ async fn send(
     let handle = match submitted {
         // Cancelled while submitting: we can't know whether the provider accepted it.
         None => return Err(RunFailure::submit_failed(ProviderError::new(ErrorKind::Cancelled, "cancelled while submitting"), false)),
-        Some(Err(e)) => return Err(RunFailure::submit_failed(e, context.finish_error().is_some())),
+        Some(Err(e)) => {
+            let proven = context.finish_error().is_some();
+            if e.kind == ErrorKind::BlockedContent && !proven {
+                on_update(RunUpdate::Withheld);
+            }
+            return Err(RunFailure::submit_failed(e, proven));
+        }
         Some(Ok(Submission::Finished(done))) => return Ok(done),
         Some(Ok(Submission::Queued(handle))) => handle,
     };
@@ -528,6 +537,46 @@ mod tests {
         ] {
             let f = block_on(run_to_completion(&Refuses(kind), &job(), &Flag::default(), &Clocked::default(), RunLimits::default(), |_| {})).unwrap_err();
             assert_eq!((f.handle.is_none(), f.uncertain), (true, uncertain), "{kind:?}");
+        }
+    }
+
+    /// Answers a paid submit with blocked content; `proven` when it was refused before it ran.
+    struct Blocks {
+        proven: bool,
+    }
+    impl Provider for Blocks {
+        fn id(&self) -> &str {
+            "blocks"
+        }
+        fn submit<'a>(&'a self, _: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+            Box::pin(async { Err(ProviderError::new(ErrorKind::BlockedContent, "blocked")) })
+        }
+        fn submit_with_delivery<'a>(&'a self, job: &'a ProviderJob, context: &'a crate::SubmitContext) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+            context.arm();
+            context.paid();
+            if self.proven {
+                context.refused();
+            }
+            self.submit(job)
+        }
+        fn poll<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
+            Box::pin(async { Ok(JobProgress::Queued { position: None }) })
+        }
+        fn cancel<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[test]
+    fn a_blocked_answer_without_a_job_says_it_may_have_run_unless_it_was_refused() {
+        for proven in [false, true] {
+            let mut updates = Vec::new();
+            let failure = block_on(run_to_completion(&Blocks { proven }, &job(), &Flag::default(), &Clocked::default(), RunLimits::default(), |u| {
+                updates.push(u);
+            }))
+            .unwrap_err();
+            assert_eq!(failure.uncertain, !proven);
+            assert_eq!(updates, if proven { vec![] } else { vec![RunUpdate::Withheld] }, "proven: {proven}");
         }
     }
 

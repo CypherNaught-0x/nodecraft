@@ -26,6 +26,19 @@ pub(crate) fn fresh_slot() -> String {
     format!("{now:013x}-{random:08x}")
 }
 
+/// `millis` since the Unix epoch as the desktop writes dates, "22 Dec 2026, 14:03", in the
+/// browser's time zone.
+pub(super) fn date(millis: u64) -> Option<String> {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let date = js_sys::Date::new(&JsValue::from_f64(millis as f64));
+    // A date no calendar holds has no month (NaN reads as 0 here, so its time is asked first).
+    if !date.get_time().is_finite() {
+        return None;
+    }
+    let month = MONTHS.get(date.get_month() as usize)?;
+    Some(format!("{} {month} {}, {:02}:{:02}", date.get_date(), date.get_full_year(), date.get_hours(), date.get_minutes()))
+}
+
 /// A slot name this build makes: hex and one dash.
 fn is_slot(name: &str) -> bool {
     name.len() == 22 && name.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
@@ -295,6 +308,7 @@ impl Shelf for IndexedDb {
                     }
                     Write::Frame { slot, seq, bytes } => put(format!("{slot}/f/{seq:020}"), &bytes),
                     Write::Hold { slot } => put(format!("{slot}/h"), &[1]),
+                    Write::Release { slot } => store.delete(&JsValue::from_str(&format!("{slot}/h"))).map(|_| ()),
                     Write::Remove { slot } => {
                         let range = range(&slot)?;
                         store.delete(&range).map(|_| ())

@@ -127,6 +127,7 @@ fn deepgram40_http_errors_are_bounded_and_never_echo_secrets() {
         assert_eq!(e.retry_after_ms, Some(2000));
         assert!(!e.message.contains(KEY));
         assert!(scope.finish_error().is_none(), "HTTP status alone does not prove nonbilling");
+        assert!(e.message.ends_with("; it may have been billed"), "{}", e.message);
     }
     for kind in [ErrorKind::Network, ErrorKind::Timeout, ErrorKind::BlockedContent, ErrorKind::Cancelled] {
         let http = Wire::new(Err(ProviderError::new(kind, KEY)));
@@ -198,6 +199,7 @@ fn deepgram40_documented_refusals_prove_no_charge_but_unknown_replies_do_not() {
         assert_eq!(error.retry_after_ms, Some(2000));
         assert!(!error.message.contains(KEY));
         assert!(scope.finish_error().is_some(), "{status}/{code} proves refusal before processing");
+        assert!(!error.message.contains("billed"), "{}", error.message);
     }
     for (status, body) in [
         (429, b"not JSON".to_vec()),

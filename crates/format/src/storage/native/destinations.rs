@@ -24,9 +24,26 @@ fn project_path(path: &Path) -> Result<PathBuf, Error> {
 
 pub(super) struct Destination {
     pub(super) path: PathBuf,
+    /// The location as the caller named it, which `path` resolved: a link in it can lead
+    /// elsewhere later.
+    named: PathBuf,
     pub(super) access: ProjectAccess,
     guard: Option<File>,
     admission: Option<File>,
+    /// What the file held when it was last read or published here.
+    pub(super) baseline: Option<FileBaseline>,
+}
+impl Destination {
+    /// Whether this is the file at `path`, or was named as `named` was and leads elsewhere now.
+    pub(super) fn is(&self, named: &Path, path: &Path) -> bool {
+        self.path == path || self.named == named
+    }
+}
+fn named(location: &StorageLocation) -> PathBuf {
+    match location {
+        StorageLocation::Path(path) => path.clone(),
+        StorageLocation::Key(_) => PathBuf::new(),
+    }
 }
 pub(super) struct Destinations {
     root: Option<PathBuf>,
@@ -144,7 +161,7 @@ impl Destinations {
             Err(_) => (None, false),
         };
         let access = if admission.is_some() && locked && Self::writable(&path) { ProjectAccess::ReadWrite } else { ProjectAccess::ReadOnly };
-        self.pending = Some(Destination { path: path.clone(), access, guard, admission: None });
+        self.pending = Some(Destination { path: path.clone(), named: named(location), access, guard, admission: None, baseline: None });
         Ok((path, access))
     }
     pub(super) fn save_candidate(&self, location: &StorageLocation, recovery: &Path, lock: &Path) -> Result<Destination, Error> {
@@ -158,7 +175,21 @@ impl Destinations {
         if !Self::writable(&path) {
             return Err(io_error("destination is read-only; choose a writable Save As destination"));
         }
-        Ok(Destination { path, access: ProjectAccess::ReadWrite, guard, admission: Some(admission) })
+        Ok(Destination { path, named: named(location), access: ProjectAccess::ReadWrite, guard, admission: Some(admission), baseline: None })
+    }
+    pub(super) fn baseline(&self) -> Option<&FileBaseline> {
+        self.active.as_ref().and_then(|active| active.baseline.as_ref())
+    }
+    /// Whether `candidate` is the active project's own file, by the file it leads to or by the
+    /// location it was named with, and what this window last read or wrote there.
+    pub(super) fn own(&self, candidate: &Destination) -> Option<(Option<&FileBaseline>, &Path)> {
+        self.active.as_ref().filter(|active| candidate.is(&active.named, &active.path)).map(|active| (active.baseline.as_ref(), active.path.as_path()))
+    }
+    /// Records what a staged open read, for [`Self::commit`] to adopt with it.
+    pub(super) fn read(&mut self, baseline: FileBaseline) {
+        if let Some(pending) = &mut self.pending {
+            pending.baseline = Some(baseline);
+        }
     }
     pub(super) fn published(&self, destination: Destination) -> Destination {
         self.published_with(destination, |path| path.canonicalize().map_err(|_| io_error("cannot resolve published project")), Self::acquire)

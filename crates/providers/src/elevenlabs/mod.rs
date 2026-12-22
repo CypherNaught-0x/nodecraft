@@ -190,12 +190,8 @@ impl ElevenLabs {
     }
 }
 /// A transport failure after the paid request went out: the audio may still have been made.
-fn lost(e: ProviderError) -> ProviderError {
-    ProviderError {
-        kind: e.kind,
-        message: "ElevenLabs transport failed; the audio may have been generated and billed".into(),
-        retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000),
-    }
+fn lost(error: ProviderError) -> ProviderError {
+    crate::reason::lost(error, "ElevenLabs", "the audio may have been generated and billed")
 }
 impl Provider for ElevenLabs {
     fn id(&self) -> &str {

@@ -94,11 +94,7 @@ impl GeminiLlm {
         if let Some(context) = context {
             context.unknown();
         }
-        let reply = self.http.send_no_redirect(request).await.map_err(|e| ProviderError {
-            kind: e.kind,
-            message: "the Gemini video request failed in transport; it may have been billed".into(),
-            retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000),
-        })?;
+        let reply = self.http.send_no_redirect(request).await.map_err(|e| crate::reason::lost(e, "Gemini", "the video request may have been billed"))?;
         Ok(Submission::Finished(video::parse(&reply)?))
     }
 }

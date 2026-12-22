@@ -70,11 +70,8 @@ impl Deepgram {
         if let Some(context) = context {
             context.paid();
         }
-        let reply = self.http.send_no_redirect(req).await.map_err(|error| ProviderError {
-            kind: error.kind,
-            message: "Deepgram transport failed; transcription may still run and be billed".into(),
-            retry_after_ms: error.retry_after_ms.filter(|n| *n <= 3_600_000),
-        })?;
+        let reply =
+            self.http.send_no_redirect(req).await.map_err(|error| crate::reason::lost(error, "Deepgram", "transcription may still run and be billed"))?;
         if response::refusal_kind(&reply).is_some()
             && let Some(context) = context
         {

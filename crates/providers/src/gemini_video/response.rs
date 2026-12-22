@@ -46,8 +46,30 @@ struct File {
     state: Option<String>,
 }
 
-/// A reply that isn't a success becomes the error a person can act on.
-pub(super) fn check(reply: &HttpResponse, l: Limits, paid: bool) -> Result<(), ProviderError> {
+/// Whether the generate request was refused before anything was made (#631): an error code from
+/// the Interactions API's table at the status it documents for it, or the canonical status the
+/// Gemini API's older error body carries. Google bills no request that ends in a 4xx; a 5xx, a
+/// lost reply or an unreadable body stays possibly billed all the same.
+pub(super) fn refused_create(reply: &HttpResponse, l: Limits) -> bool {
+    if reply.body.len() > l.response_bytes {
+        return false;
+    }
+    let body = crate::reason::json(&reply.body);
+    let Some(error) = body.as_ref().and_then(|b| b.get("error")) else { return false };
+    let named = |names: &[&str]| ["code", "status"].iter().filter_map(|key| error.get(key)?.as_str()).any(|name| names.contains(&name));
+    match reply.status {
+        400 => named(&["invalid_request", "failed_precondition", "parameter_unknown", "INVALID_ARGUMENT", "FAILED_PRECONDITION"]),
+        401 => named(&["authentication", "UNAUTHENTICATED"]),
+        402 => named(&["payment_required"]),
+        403 => named(&["permission_denied", "PERMISSION_DENIED"]),
+        404 => named(&["not_found", "model_not_found", "NOT_FOUND"]),
+        429 => named(&["rate_limit_exceeded", "quota_exceeded", "too_many_requests", "RESOURCE_EXHAUSTED"]),
+        _ => false,
+    }
+}
+/// A reply that isn't a success becomes the error a person can act on. `about` is the request it
+/// answers: a file to check on is a video already made and billed.
+pub(super) fn check(reply: &HttpResponse, l: Limits, about: About, key: &Secret) -> Result<(), ProviderError> {
     if reply.body.len() > l.response_bytes {
         return Err(malformed("the Gemini reply exceeds its byte limit"));
     }
@@ -65,12 +87,23 @@ pub(super) fn check(reply: &HttpResponse, l: Limits, paid: bool) -> Result<(), P
         503 => ErrorKind::Busy,
         _ => ErrorKind::Server,
     };
+    let paid = about == About::Create;
+    let refused = paid && refused_create(reply, l);
     let message = match (paid, reply.status) {
+        (true, 400) if refused => "Gemini refused the video request",
+        (true, 401 | 403) if refused => "Gemini refused the key for this model",
+        (true, 402) if refused => "the Google account needs billing set up or credit",
+        (true, 404) if refused => "Gemini has no such video model for this key",
+        (true, 429) if refused => "Gemini's limit for this key is used up for now; try again shortly",
         (true, _) => "the Gemini video request failed; it may have been billed",
-        (false, 404 | 410) => "the Gemini video file is gone; Google keeps files for two days",
-        (false, _) => "the Gemini video file check failed",
+        (false, 404 | 410) => "the Gemini video file is gone, but the video was billed; Google keeps files for two days",
+        (false, _) => "the Gemini video file check failed; the video was billed",
     };
-    let mut error = ProviderError::new(kind, format!("{message} (HTTP {})", reply.status));
+    // Google's own words say what to change in a request it refused.
+    let body = crate::reason::json(&reply.body).filter(|_| refused);
+    let why = body.as_ref().and_then(|b| b.get("error")).and_then(|e| crate::reason::text(e, &["message"])).unwrap_or_default();
+    let why = crate::reason::said(why, |text| crate::reason::repeats(text, key.expose()));
+    let mut error = ProviderError::new(kind, crate::reason::because(&format!("{message} (HTTP {})", reply.status), &why));
     error.retry_after_ms = reply
         .header("retry-after")
         .filter(|s| s.len() <= 16)

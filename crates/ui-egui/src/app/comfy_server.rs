@@ -1,5 +1,5 @@
 //! The ComfyUI servers panel in the desktop app (#9, #864): every server with its address, how
-//! many of a run's jobs it takes at once and its health, one of them the default; a check reads a
+//! many jobs it takes at once and its health, one of them the default; a check reads a
 //! server's nodes and health with `comfy.nodes.refresh {server}`.
 //!
 //! Servers are kept in settings (`[[providers.comfyui]]`, `comfyui_default`). Changing or
@@ -112,7 +112,7 @@ impl NodeCraftApp {
                         let label = ui.label("Jobs at once");
                         ui.add(egui::TextEdit::singleline(&mut row.jobs).hint_text("4").desired_width(t.comfy_jobs_width))
                             .labelled_by(label.id)
-                            .on_hover_text("How many of a run's jobs this server takes at once; one for a single GPU");
+                            .on_hover_text("How many jobs this server takes at once, over all your runs; one for a single GPU");
                         let edited = row.url.trim() != kept.url.trim() || row.jobs.trim() != kept.jobs.trim();
                         let label = if edited {
                             "Save and check"

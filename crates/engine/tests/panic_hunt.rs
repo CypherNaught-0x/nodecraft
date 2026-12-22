@@ -807,8 +807,8 @@ fn template(id: &str) -> (Session, Value) {
         "keys.set" => json!({"account":"openai","key":"sk-test-123456789"}),
         "keys.remove" | "keys.status" | "keys.test" => json!({"account":"openai"}),
         "file.open" => json!({"location":"template.ncraft","discard_dirty":true}),
-        "file.save" => Value::Null,
-        "file.save_as" => json!({"location":"new.ncraft"}),
+        "file.save" => json!({"background":false,"overwrite":true}),
+        "file.save_as" => json!({"location":"new.ncraft","overwrite":true}),
         "file.cancel" | "file.focus_owner" | "file.status" => json!({}),
         // Real memory store and private package files, never caller-selected filesystem paths.
         "plugins.list" | "plugins.prune" => json!({}),

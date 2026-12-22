@@ -202,21 +202,31 @@ width stays fixed and long rows truncate. Use default clears the stored override
 same undoable parameter edit, including when the old value is no longer listed. Unknown lists
 keep the editable text control and Refresh guidance. Reset is disabled without a stored override.
 
-The model picker (**Change model…**) groups catalog models by provider. After the catalog's
-ComfyUI cards it shows a section headed **From ComfyUI server "name"** (#970). That section
-lists what the default server's last read reports, by type: checkpoints, LoRAs, VAEs, text
-encoders, diffusion models and upscalers. Only Generate image cards show it. The heading says the list comes
-from the server, not the catalog, and **Refresh server models** reads the server again. The open
-picker rebuilds the section, keeping the search text, when a read lands or the default server
-changes; a list that can't be read says why in the heading row, in the `danger` colour. Entries
-the app can't run stay in the list, disabled, with the reason on the row. A runnable entry whose
-fit is a guess shows its warning instead of the workflow it runs through. The arrow keys and
-Enter reach server rows as well as catalog models. A
-checkpoint on the card that the server doesn't list shows as **Missing on the server**, in the
-`stale` token colour, and is never swapped for another. Choosing a checkpoint goes through the
-usual review step, and the review names the checkpoint. **Imported ComfyUI workflows** lists the
-document's image workflow cards by title. Choosing one places a copy beside the card, `card_width +
-layout_gap` to its right, and leaves the card itself unchanged.
+The model picker (**Change model…**) groups catalog models by provider, each group shaded
+(`canvas_bg`, which differs from the panel in both themes) with a `control_gap` after it. It
+opens `model_picker_height` tall the first time, then at the size it was left, and its list
+takes the window's height. **Selectable only**, on each time the picker opens, hides what can't
+be chosen for the card: catalog models, server entries and imported workflows alike. A line
+above the list says how many choices it hides; turning it off shows them disabled, with the
+reason. The toggle sits beside the search and the explanatory lines scroll with the list, so a
+small window keeps room for all three. The highlighted row, which Enter chooses, is scrolled into view
+when the picker opens and after an arrow key, a search or the toggle.
+
+After the catalog's ComfyUI cards it shows a section headed **From ComfyUI server "name"**
+(#970). That section lists what the default server's last read reports, by type: checkpoints,
+LoRAs, VAEs, text encoders, diffusion models and upscalers. Only Generate image cards show it.
+The heading says the list comes from the server, not the catalog, and **Refresh server models**
+reads the server again. The open picker rebuilds the section, keeping the search text,
+**Selectable only** and the highlighted choice, when a read lands or the default server
+changes; a list that can't be read says why in the heading row, in the `danger` colour. With
+**Selectable only** off, entries the app can't run are listed, disabled, with the reason on the
+row. A runnable entry whose fit is a guess shows its warning instead of the workflow it runs
+through. The arrow keys and Enter reach server rows as well as catalog models. A checkpoint on
+the card that the server doesn't list shows as **Missing on the server**, in the `stale` token
+colour, whatever the filter, and is never swapped for another. Choosing a checkpoint goes
+through the usual review step, and the review names the checkpoint. **Imported ComfyUI
+workflows** lists the document's image workflow cards by title. Choosing one places a copy
+beside the card, `card_width + layout_gap` to its right, and leaves the card itself unchanged.
 
 Router connection menus keep their upstream output shape: a list stays a list through a chain
 of Routers, and several incoming values offer only consumers that accept a collection. A Router
@@ -838,7 +848,9 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 | More menu, File menu, quick-add, Turn into, mentions, context menus | menu | no | no | Esc or click outside |
 | Model preview changed, Review model change, Rename field | question (`floating::question`), above panels | no (centred) | no | its buttons, Enter (primary), Escape or the backdrop (cancel) |
 | Unsaved changes (browser) | question (`floating::question`), above panels | no (centred) | no | its buttons; Escape or the backdrop cancels; Enter does nothing |
-| Recovery, run quote, export and the other modals | modal, above panels | no (centred) | no | their buttons only (Escape where noted); Enter is never wired to a paid run |
+| Changed on disk | question (`floating::question`), above panels | no (centred) | no | its buttons (Save a copy…, Save anyway, Reload, Cancel); Enter saves a copy, Escape cancels |
+| Recovery (desktop and browser) | question (`floating::question`), above panels | no (centred) | no | its buttons; Enter recovers (or keeps a copy that can't be read); Escape does nothing |
+| Run quote, export and the other modals | modal, above panels | no (centred) | no | their buttons only (Escape where noted); Enter is never wired to a paid run |
 | Notice, update banner, pending drop, folder import, library import, background export | notice | no | no | its own button |
 
 The generation and Save result toolbars draw in the panel order while their card is selected;
@@ -897,7 +909,7 @@ past the bottom of the window for a tall or square image; it now shows the image
 its shape, so the panel fits (`floating::body_room`).
 
 **Not yet reviewed or covered:** Provider servers (browser only), every modal (app mode, deck editor and presenter, tag
-definition, export, results save, file progress, unsaved-changes confirmation), the recovery dialog,
+definition, export, results save, file progress, unsaved-changes confirmation),
 the update banner, card and field context menus, the inspector and bulk panels, notices, and the
 Tag filter (#958). The issue's per-surface checklist (focus order, Enter, empty and disabled
 states, tokens), before-and-after screenshots, and Escape closing a floating panel are open too.

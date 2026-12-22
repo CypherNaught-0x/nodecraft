@@ -60,6 +60,26 @@ mod tests {
         assert!(!session.can_undo());
     }
 
+    /// documents-7: what a peer added is work, though there is nothing here to undo.
+    #[test]
+    fn a_remote_edit_makes_the_document_touched_and_adopting_another_makes_it_untouched() {
+        let mut session = session();
+        assert!(session.untouched());
+        session.apply_remote(add(1)).unwrap();
+        assert!(!session.can_undo() && !session.untouched());
+        let replacement = Project::new(ProjectId::from_bytes([1; 16]), "Joining").unwrap();
+        assert_eq!(session.adopt_joined(replacement.clone()).unwrap_err().kind, ErrorKind::Conflict, "the peer's work would be lost");
+        let mut session = self::session();
+        session.adopt_joined(replacement).unwrap();
+        assert!(session.untouched());
+        // A local edit undone again still has its redo step.
+        let canvas = CanvasId::from_bytes([2; 16]);
+        let mut session = self::session();
+        session.dispatch("node.add", &json!({"canvas": canvas, "node": Node::new(NodeId::from_bytes([3; 16]), "text")})).unwrap();
+        session.dispatch("edit.undo", &json!({})).unwrap();
+        assert!(!session.untouched());
+    }
+
     #[test]
     fn an_undo_that_a_peer_took_away_is_dropped_and_the_next_one_still_works() {
         let mut session = session();
