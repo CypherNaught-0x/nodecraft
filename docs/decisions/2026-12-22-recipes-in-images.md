@@ -33,8 +33,11 @@ else from the recorded settings:
 The list of fields is a guarantee; cleaning free text isn't, because it goes by how things look. In
 doubt it takes out more. An address or a path goes as a whole, up to the next space, since the
 secret part (a query, a signature, a file's name) comes last, and its start counts after any mark
-or label, not only at the start of a word. Spaces in a path are followed while more of it, or a
-file's name, comes soon. A password written as ordinary words can still pass, so the switch says
+or label, not only at the start of a word. Spaces in a path, or in the address of a file
+(`file://`, `smb://`), are followed while more of it or a file's name comes within three words, and
+within twelve when what comes can only be more of a path (`Corp/cat.png`, but not `black/white`).
+An unquoted folder's name of several words with nothing like that after it (`/Users/jane/my secret
+project at night`) can't be told from the prompt, so its end stays. A password written as ordinary words can still pass, so the switch says
 that the preview shows what is left, and never promises more.
 
 Which account or server ran the job, what it billed, how long it took, card and project titles and

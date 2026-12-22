@@ -39,10 +39,15 @@ const FILES: [&str; 26] = [
     "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "heic", "avif", "svg", "psd", "exr", "mp4", "mov", "webm", "mkv", "wav", "mp3", "flac", "txt",
     "json", "pdf", "obj", "glb", "zip",
 ];
+/// Endings of the files models are kept in.
+const MODELS: [&str; 6] = ["safetensors", "ckpt", "sft", "gguf", "pth", "pt"];
+/// Addresses of files, whose names have spaces like those of any other path.
+const FILE_SCHEMES: [&str; 4] = ["file:", "smb:", "afp:", "nfs:"];
 /// How many words after a path may still belong to it: a folder's name can have spaces.
 const PATH_WORDS: usize = 3;
-/// The same for a path that was opened with a quote, up to the one that closes it.
-const QUOTED_WORDS: usize = 12;
+/// The same for a path that hasn't come to a file yet, when a word further on can only be more of
+/// a path ([`goes_on`]), and for one that was opened with a quote, up to the one that closes it.
+const LONG_WORDS: usize = 12;
 
 /// `text` with every word that looks like an address, a path or a key replaced, and whether any
 /// was. Everything else, spacing included, stays as it is.
@@ -105,30 +110,62 @@ fn rest_of_path(words: &[(&str, &str)], at: usize, before: Option<char>) -> usiz
         }
         let Some((word, _)) = words.get(next) else { break };
         passed = passed.saturating_add(1);
-        if let Some(closer) = open {
-            if word.contains(closer) {
-                return next.saturating_add(1);
-            }
-            if passed >= QUOTED_WORDS {
-                // No closing quote: as if there were none.
-                open = None;
-            }
+        if open.is_some_and(|closer| closes(word, closer)) {
+            return next.saturating_add(1);
         }
-        if passed > PATH_WORDS {
-            if open.is_none() {
-                break;
-            }
-            continue;
+        if passed >= LONG_WORDS {
+            // No closing quote: as if there were none.
+            open = None;
         }
-        let part = word.contains(['/', '\\']);
+        let near = passed <= PATH_WORDS;
+        if open.is_none() && !near && (passed > LONG_WORDS || file(last)) {
+            break;
+        }
         // `/Users/jane/my cat.png`: the path isn't finished before a file's name.
-        if part || (!file(last) && file(word)) {
+        if (near && (word.contains(['/', '\\']) || (!file(last) && file(word)))) || (!near && !file(last) && goes_on(word)) {
             end = next.saturating_add(1);
             last = word;
             passed = 0;
         }
     }
     end
+}
+
+/// Whether `word` holds the mark that closes a quote, and not an apostrophe inside a word.
+fn closes(word: &str, closer: char) -> bool {
+    word.match_indices(closer).any(|(at, mark)| !word.get(at.saturating_add(mark.len())..).is_some_and(|rest| rest.starts_with(joins)))
+}
+
+/// Whether `word`, some words after a path, is more of it: `Corp/cat.png`, `Corp/Final`, `Corp/` or
+/// a file people point at. `black/white`, `1/2` and `w/` are how prompts are written, and a word
+/// that starts a path or an address of its own says nothing about the words before it.
+fn goes_on(word: &str) -> bool {
+    let word = core(word);
+    if word.contains("://") || own_root(word) {
+        return false;
+    }
+    if !word.contains(['/', '\\']) {
+        let end = word.rsplit_once('.').filter(|(name, _)| !name.is_empty()).map(|(_, end)| end.to_ascii_lowercase());
+        return end.is_some_and(|end| FILES.contains(&end.as_str()) || MODELS.contains(&end.as_str()));
+    }
+    let folder = |name: &str| name.chars().count() > 2;
+    let named = word.split(['/', '\\']).any(|name| folder(name) && name.starts_with(char::is_uppercase));
+    file(word) || named || word.strip_suffix(['/', '\\']).is_some_and(folder)
+}
+
+/// Whether a path starts in `word` at its root, at the first slash or before it.
+fn own_root(word: &str) -> bool {
+    let slash = word.find(['/', '\\']).unwrap_or(word.len());
+    let mut before = None;
+    for (at, c) in word.char_indices().take_while(|(at, _)| *at <= slash) {
+        // `(Corp)/a/b` goes on after the bracket.
+        let starts = !before.is_some_and(|c| joins(c) || matches!(c, ')' | ']' | '}'));
+        if starts && root(word.get(at..).unwrap_or_default(), c, before) {
+            return true;
+        }
+        before = Some(c);
+    }
+    false
 }
 
 /// Whether `word` ends like a file's name. Punctuation after it means a sentence went on.
@@ -172,8 +209,13 @@ fn joins(c: char) -> bool {
 
 /// The first address or path in `word`.
 fn start(word: &str) -> Option<Start> {
-    // An address wins at the same place: a path goes on over spaces, an address doesn't.
-    [address(word).map(|at| Start { at, path: false }), path(word).map(|at| Start { at, path: true })].into_iter().flatten().min_by_key(|start| start.at)
+    // An address wins at the same place: a path goes on over spaces, an address doesn't, unless it
+    // is a file's.
+    let address = address(word).map(|at| {
+        let lower = word.get(at..).unwrap_or_default().chars().take(5).collect::<String>().to_ascii_lowercase();
+        Start { at, path: FILE_SCHEMES.iter().any(|scheme| lower.starts_with(scheme)) }
+    });
+    [address, path(word).map(|at| Start { at, path: true })].into_iter().flatten().min_by_key(|start| start.at)
 }
 
 fn address(word: &str) -> Option<usize> {
@@ -375,7 +417,7 @@ fn keys(text: &str, out: &mut String) -> bool {
 /// A long run of letters and digits.
 fn key(word: &str) -> bool {
     // A checkpoint's file name is long and full of digits.
-    if [".safetensors", ".ckpt", ".sft", ".gguf", ".pth", ".pt"].iter().any(|end| word.ends_with(end)) {
+    if word.rsplit_once('.').is_some_and(|(_, end)| MODELS.contains(&end)) {
         return false;
     }
     let word = word.trim_end_matches(['.', ':', '!', '?']);
@@ -522,6 +564,42 @@ mod tests {
         }
     }
 
+    /// Folder and file names of many words, and the addresses of files.
+    #[test]
+    fn a_path_goes_to_its_end_over_many_spaces() {
+        let gone = |words: usize| vec![GONE; words].join(" ");
+        for (written, words, after) in [
+            ("file:///Users/jane/Acme Corp/cat.png", 2, ""),
+            ("FILE://nas/Acme Corp/my cat.png, at night", 3, ", at night"),
+            ("smb://nas/Client Work for Acme Corp/cat.png at night", 5, " at night"),
+            ("/Users/jane/Client Work for Acme Corp/cat.png at night", 5, " at night"),
+            ("/Users/jane/Client Work for Acme Corp/Final Renders/cat.png at night", 6, " at night"),
+            ("/Users/jane/Client Work for Acme Corp/Final at night", 5, " at night"),
+            ("/Users/jane/Client Work for Acme Corp/ at night", 5, " at night"),
+            ("/Users/jane/work for the acme corp/cat.png at night", 5, " at night"),
+            ("C:\\Users\\jane\\Client Work for Acme Corp\\cat.png at night", 5, " at night"),
+            ("/Users/jane/my very best holiday cat picture.png at night", 6, " at night"),
+            ("/models/the secret model of Acme Corp.safetensors, soft light", 6, ", soft light"),
+            ("/Users/jane/The Work for (Acme)/a/cat.png at night", 4, " at night"),
+            // A path that has come to its file is over, and what comes next is the prompt again.
+            ("/Users/jane/cat.png as a poster for the Black/White film fox.png", 1, " as a poster for the Black/White film fox.png"),
+            // Ordinary slashes after a folder.
+            ("/Users/jane/refs as a soft black/white photo, 1/2 light, w/ hat", 1, " as a soft black/white photo, 1/2 light, w/ hat"),
+            ("/Users/jane/refs is where the moody B/W light comes from", 1, " is where the moody B/W light comes from"),
+        ] {
+            assert_eq!(text(written), (format!("{}{after}", gone(words)), true), "{written}");
+        }
+        for (written, kept) in [
+            ("\"file:///Users/jane/my secret project\" at night", "\"[removed] [removed] [removed]\" at night"),
+            ("'/Users/jane/Acme Corp's work/for them' at night", "'[removed] [removed] [removed] [removed]' at night"),
+            // Another path further on is taken out by itself, not with all the words between.
+            ("/Users/jane/refs is where the fox comes from, not /Users/bob/dog.png", "[removed] is where the fox comes from, not [removed]"),
+            ("/Users/jane/refs is where the fox comes from, not https://h.example/dog.png", "[removed] is where the fox comes from, not [removed]"),
+        ] {
+            assert_eq!(text(written), (kept.to_owned(), true), "{written}");
+        }
+    }
+
     #[test]
     fn a_key_is_found_behind_a_label() {
         let short = format!("{}{}", "sk-", "a1b2c3d4e5f6g7");
@@ -534,9 +612,33 @@ mod tests {
     #[test]
     fn long_and_odd_text_is_an_answer_at_once() {
         let begun = std::time::Instant::now();
-        for part in
-            ["~", "/", "\\", "a.", "a@", "@", "=", "data:", "www", "://", "/a", "%A", "$", ":", "\"/a/b ", "a:", ".", "..", "token=", "1.", "\u{732b}", "\u{0}"]
-        {
+        for part in [
+            "~",
+            "/",
+            "\\",
+            "/a/b ",
+            "/a/b x ",
+            "/a/b x x x X/a",
+            "a.",
+            "a@",
+            "@",
+            "=",
+            "data:",
+            "www",
+            "://",
+            "/a",
+            "%A",
+            "$",
+            ":",
+            "\"/a/b ",
+            "a:",
+            ".",
+            "..",
+            "token=",
+            "1.",
+            "\u{732b}",
+            "\u{0}",
+        ] {
             let _ = text(&part.repeat(100_000));
         }
         assert!(begun.elapsed() < std::time::Duration::from_secs(20), "{:?}", begun.elapsed());
