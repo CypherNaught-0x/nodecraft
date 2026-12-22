@@ -249,6 +249,26 @@ pub(super) fn resized(src: &Raster, rect: Rect, x: f64, y: f64, w: f64, h: f64, 
     }
     sum
 }
+/// `src` made smaller by averaging the area each new pixel covers, in premultiplied linear light:
+/// what `image.resize` does with area resampling. `stop` is asked once a row.
+pub(crate) fn shrink(src: &Raster, width: u32, height: u32, l: ImageLimits, stop: &dyn Fn() -> bool) -> Result<Raster, E> {
+    let whole = Rect { x: 0., y: 0., width: src.width().into(), height: src.height().into() };
+    let mut data = super::raster::buffer(l.image_bytes(width, height)? as usize)?;
+    for (y, row) in (0..height).zip(data.chunks_exact_mut(width.max(1) as usize * 4)) {
+        if stop() {
+            return Err(E::Cancelled);
+        }
+        for (x, out) in (0..width).zip(row.as_chunks_mut::<4>().0) {
+            *out = resized(src, whole, x.into(), y.into(), width.into(), height.into(), Resampling::Area).straight().bytes();
+        }
+    }
+    Raster::output(width, height, data, l)
+}
+/// The samples [`shrink`] takes.
+pub(crate) fn shrink_work(src: &Raster, width: u32, height: u32) -> u64 {
+    let axis = |from: u32, to: u32| u64::from(to) * (u64::from(from.div_ceil(to.max(1))) + 1);
+    axis(src.width(), width).saturating_mul(axis(src.height(), height))
+}
 pub(super) fn render(req: &ImageRequest, inputs: ImageInputs<'_>, p: &Plan, x: u32, y: u32) -> Pixel {
     let src = inputs.source;
     match req {
