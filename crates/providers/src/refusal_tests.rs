@@ -193,6 +193,18 @@ fn any_other_failed_create_may_have_been_billed() {
     }
 }
 
+/// Seedream answers once, so its filter's verdict on the finished picture comes as an error too.
+#[test]
+fn a_seedream_picture_withheld_after_it_was_made_may_have_been_billed() {
+    let case = cases().into_iter().find(|case| case.name == "seedream").unwrap();
+    for (code, made) in [("OutputImageSensitiveContentDetected", true), ("InputTextSensitiveContentDetected", false)] {
+        let body = json!({"error": {"code": code, "message": "blocked"}}).to_string().into_bytes();
+        let (error, refused) = create(&case, 400, body);
+        assert_eq!((error.kind, refused), (ErrorKind::BlockedContent, !made), "{code}");
+        assert_eq!(error.message.contains("billed"), made, "{code}: {}", error.message);
+    }
+}
+
 /// Answers every request alike.
 struct Same(HttpResponse);
 impl Http for Same {
