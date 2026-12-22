@@ -431,7 +431,10 @@ impl ModelDescriptor {
                     _ => false,
                 };
                 if !positive {
-                    return Err(invalid(id, &format!("pricing parameter `{count}` must be a number with a minimum of at least 1, or a choice of such numbers")));
+                    return Err(invalid(
+                        id,
+                        &format!("pricing parameter `{count}` must be a number with a minimum of at least 1, or a choice of such numbers"),
+                    ));
                 }
                 if spec.default.is_none() && default_count.is_none() && !unit.usage_based() {
                     return Err(invalid(id, &format!("pricing parameter `{count}` needs a default (or set `default_count`)")));

@@ -158,10 +158,9 @@ impl Pricing {
         match self {
             Self::Free => None,
             Self::ByUsage { currency } => Some(*currency),
-            Self::PerCall { price }
-            | Self::PerUnit { price, .. }
-            | Self::PerOutputMegapixel { first: price, .. }
-            | Self::ByTextLength { long: price, .. } => Some(price.0.currency),
+            Self::PerCall { price } | Self::PerUnit { price, .. } | Self::PerOutputMegapixel { first: price, .. } | Self::ByTextLength { long: price, .. } => {
+                Some(price.0.currency)
+            }
             Self::PerSourceSecond { prices, .. } | Self::PerUnitByChoice { prices, .. } => prices.values().next().map(|price| price.0.currency),
         }
     }
@@ -509,9 +508,8 @@ mod tests {
             images: images.map(str::to_owned),
             decimal,
         };
-        let params = |side: u64, n: u64| -> ParamValues {
-            [("w", side), ("h", side), ("n", n)].map(|(name, v)| (name.to_owned(), Value::Unsigned(Unsigned(v)))).into()
-        };
+        let params =
+            |side: u64, n: u64| -> ParamValues { [("w", side), ("h", side), ("n", n)].map(|(name, v)| (name.to_owned(), Value::Unsigned(Unsigned(v)))).into() };
         assert_eq!(area(false, None).quote(&params(1024, 4), Currency::USD).unwrap(), Some(usd(3_000)));
         assert_eq!(area(true, None).quote(&params(1024, 4), Currency::USD).unwrap(), Some(usd(6_000)), "1,048,576 pixels is over a million");
         assert_eq!(area(true, Some("n")).quote(&params(1000, 4), Currency::USD).unwrap(), Some(usd(12_000)));

@@ -106,8 +106,7 @@ fn open(kind: &str, params: nodecraft_types::ParamValues, adapter: OpenAiAudio) 
     // The day these APIs were read: the speech endpoint is still there.
     resources.insert(Calendar::fixed("2026-12-22".parse().unwrap()));
     let budget = JobBudget { log: Arc::default(), budgets: Arc::default(), session: "audio39".into(), wall_clock_ms: Arc::new(|| 0) };
-    let mut host =
-        RunHost::new(Arc::new(Threads(Instant::now())), budget.clone()).with_retry(RetryPolicy { max_attempts: 3, base_delay_ms: 1, max_delay_ms: 2 });
+    let host = RunHost::new(Arc::new(Threads(Instant::now())), budget.clone()).with_retry(RetryPolicy { max_attempts: 3, base_delay_ms: 1, max_delay_ms: 2 });
     let mut services = Services::default();
     host.register(&mut services).unwrap();
     let mut routing = ProviderRouting::new();
@@ -123,7 +122,7 @@ fn finish(session: &mut Session, host: &mut RunHost) -> Vec<RunNotice> {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut notices = vec![];
     loop {
-        notices.extend(host.pump(&mut session));
+        notices.extend(host.pump(session));
         if !host.is_busy() {
             break;
         }
@@ -225,9 +224,10 @@ fn openai_audio39_auth_and_quota_refusals_do_not_retry_in_the_actual_host() {
 }
 
 /// OpenAI's Realtime API saying one short text aloud.
-struct Speaks(Mutex<Vec<serde_json::Value>>);
-struct Line(Arc<Speaks>, usize);
-impl Sockets for Arc<Speaks> {
+#[derive(Clone, Default)]
+struct Speaks(Arc<Mutex<Vec<serde_json::Value>>>);
+struct Line(Speaks, usize);
+impl Sockets for Speaks {
     fn open(&self, _: String, _: Vec<(String, String)>) -> BoxFuture<'static, Result<Box<dyn Socket>, ProviderError>> {
         let line = Line(self.clone(), 0);
         Box::pin(async move { Ok(Box::new(line) as Box<dyn Socket>) })
@@ -254,14 +254,16 @@ impl Socket for Line {
 
 #[test]
 fn openai_realtime_speech_records_audio_and_charges_what_it_reports() {
-    let server = Arc::new(Speaks(Mutex::default()));
+    let server = Speaks::default();
     let http = Arc::new(Transport { reply: Reply::Lost, requests: Mutex::default() });
     let adapter = OpenAiAudio::new(Secret::new("fixture-not-real").unwrap(), http.clone()).with_sockets(Arc::new(server.clone()));
     let params = [("model".into(), Value::Text("openai-audio.realtime-mini".into())), ("prompt".into(), Value::Text("A paper boat.".into()))].into();
     let (mut session, mut host, budget) = open(AUDIO_KIND, params, adapter);
     let mut request = json!({"canvas": C, "mode": "selected", "nodes": [CARD]});
     let quote = session.dispatch("run.quote", &request).unwrap();
-    request["accept"] = accept(&quote);
+    // The most a text this short can cost.
+    assert_eq!((&quote["complete"], &quote["totals"]["USD"]["micros"], &quote["up_to"]), (&json!(true), &json!(94_000), &json!([CARD])), "{quote}");
+    request["accept"] = json!({"token": quote["token"], "amounts": {"USD": 94_000}, "partial": false, "unpriced_jobs": 0});
     session.dispatch("run.start", &request).unwrap();
     let notices = finish(&mut session, &mut host);
     assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: CARD }), "{notices:?}");
@@ -272,9 +274,5 @@ fn openai_realtime_speech_records_audio_and_charges_what_it_reports() {
     assert!(http.requests.lock().unwrap().is_empty(), "no HTTP request");
     // 100 text tokens at 0.60 USD and 200 audio tokens at 20 USD per million.
     let log = budget.log.lock().unwrap();
-    assert_eq!(log.entries().map(|entry| entry.amount.micros).collect::<Vec<_>>(), [4_060]);
-}
-/// Consent to exactly this quote.
-fn accept(quote: &serde_json::Value) -> serde_json::Value {
-    json!({"token": quote["token"], "amounts": {}, "partial": true, "unpriced_jobs": 1})
+    assert_eq!(log.entries().map(|entry| entry.cost).collect::<Vec<_>>(), [nodecraft_types::Money::new(nodecraft_types::Currency::USD, 4_060)]);
 }

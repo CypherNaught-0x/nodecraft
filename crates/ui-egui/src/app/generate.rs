@@ -236,6 +236,12 @@ impl Quote {
         self.allowed && self.listed && (self.complete || partial)
     }
 
+    /// [`Self::price`] inside a sentence: "Generate for up to $0.08".
+    fn price_after_for(&self) -> String {
+        let price = self.price();
+        price.strip_prefix("Up to ").map_or_else(|| price.clone(), |most| format!("up to {most}"))
+    }
+
     pub(super) fn price(&self) -> String {
         match (self.totals.is_empty(), self.complete) {
             (true, true) => "No charge".into(),
@@ -565,7 +571,7 @@ impl NodeCraftApp {
                     } else if quote.totals.is_empty() {
                         format!("{title} now")
                     } else {
-                        format!("{title} for {}", quote.price())
+                        format!("{title} for {}", quote.price_after_for())
                     };
                     start = ui.add_enabled(quote.acceptable(confirm.partial) && busy == 0, egui::Button::new(label)).clicked();
                 }

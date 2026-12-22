@@ -1533,7 +1533,14 @@ fn a_retirement_is_a_real_day_and_another_models_id() {
     };
     assert!(model(r#"{ on = "2027-01-06" }"#).is_ok());
     assert!(model(r#"{ on = "2027-01-06", replacement = "a.c" }"#).is_ok());
-    for bad in [r#"{ on = "2027-02-30" }"#, r#"{ on = "soon" }"#, r#"{ }"#, r#"{ on = "2027-01-06", replacement = "a.b" }"#, r#"{ on = "2027-01-06", replacement = "A B" }"#, r#"{ on = "2027-01-06", why = "x" }"#] {
+    for bad in [
+        r#"{ on = "2027-02-30" }"#,
+        r#"{ on = "soon" }"#,
+        r#"{ }"#,
+        r#"{ on = "2027-01-06", replacement = "a.b" }"#,
+        r#"{ on = "2027-01-06", replacement = "A B" }"#,
+        r#"{ on = "2027-01-06", why = "x" }"#,
+    ] {
         assert!(model(bad).is_err(), "{bad}");
     }
 }

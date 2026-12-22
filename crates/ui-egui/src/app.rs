@@ -3870,8 +3870,6 @@ mod app_mode_tests;
 #[cfg(test)]
 mod audio672_tests;
 #[cfg(test)]
-mod retired_model_tests;
-#[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod audio875_tests;
 #[cfg(test)]
@@ -3940,6 +3938,8 @@ mod prompt_overlay_tests;
 mod reader_tests;
 #[cfg(test)]
 mod recraft35_tests;
+#[cfg(test)]
+mod retired_model_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod runs_tests;

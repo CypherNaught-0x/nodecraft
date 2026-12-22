@@ -282,9 +282,7 @@ fn openai_audio39_view(before: bool, speech: bool) -> View {
 
 #[test]
 fn openai_audio39_real_picker_selects_each_modality_with_unknown_price_and_sunset() {
-    for (speech, label, id) in
-        [(true, "OpenAI speech", "openai-audio.mini-tts"), (false, "OpenAI file transcription", "openai-audio.transcribe")]
-    {
+    for (speech, label, id) in [(true, "OpenAI speech", "openai-audio.mini-tts"), (false, "OpenAI file transcription", "openai-audio.transcribe")] {
         let state = openai_audio39_view(false, speech);
         assert_eq!(price_label(state.catalog.get(id).unwrap()), "Usage based (USD)");
         let mut h = Harness::builder().with_size(egui::vec2(1000.0, 800.0)).build_ui_state(
@@ -447,6 +445,9 @@ fn a_models_details_say_when_its_price_was_checked() {
     h.hover_at(row);
     h.run_steps(30);
     assert!(h.query_by_label("Price checked on 22 December 2026").is_some());
+    if let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") {
+        h.render().unwrap().save(std::path::Path::new(&folder).join("price-checked.png")).unwrap();
+    }
     assert_eq!(price_label(h.state().catalog.get("openai-audio.realtime-mini").unwrap()), "Up to 0.094 USD for a short text, 0.67 USD for a long one");
 }
 

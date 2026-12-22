@@ -318,6 +318,20 @@ fn the_submit_arrow_quotes_first_and_starts_only_once_accepted() {
 }
 
 #[test]
+fn a_price_that_is_a_bound_says_so_before_it_is_accepted() {
+    let bound = MOCK_IMAGE.replace(r#"price = "0.04 USD" }"#, "price = \"0.04 USD\" }\nup_to = true");
+    let (mut h, runs) = scene_in_catalog("mock-square", false, &bound);
+    press(&mut h, Role::Button, "Generate");
+    assert!(h.query_by_label("Up to $0.04").is_some(), "the confirmation names the most it can cost");
+    if let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") {
+        h.render().unwrap().save(std::path::Path::new(&folder).join("up-to-confirm.png")).unwrap();
+    }
+    press(&mut h, Role::Button, "Generate for up to $0.04");
+    assert_eq!(runs.lock().unwrap().len(), 1);
+    assert_eq!(h.state().notice, None);
+}
+
+#[test]
 fn a_quote_with_reused_results_explains_free_reuse_and_cached_only_runs() {
     let (mut h, runs) = scene("mock-square");
     press(&mut h, Role::Button, "Generate");

@@ -43,22 +43,20 @@ fn click(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
 fn model(h: &Harness<'static, NodeCraftApp>) -> Value {
     h.state().session.document().canvases().get(&C).unwrap().nodes().get(&CARD).unwrap().params.get("model").unwrap().clone()
 }
-#[cfg(not(target_arch = "wasm32"))]
+/// Saves what the window shows when `NODECRAFT_SHOTS` names a folder, to look at.
 fn shot(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
-    if let Ok(dir) = std::env::var("NODECRAFT_RETIRED_SHOTS") {
-        h.render().unwrap().save(std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+    if let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") {
+        h.render().unwrap().save(std::path::Path::new(&folder).join(format!("{name}.png"))).unwrap();
     }
 }
 
 #[test]
 fn a_switched_off_model_is_replaced_from_its_card_after_a_review() {
     let mut h = harness("2027-01-07");
-    #[cfg(not(target_arch = "wasm32"))]
     shot(&mut h, "retired-card");
     click(&mut h, "Model switched off");
     assert!(h.query_by_label("Review model change").is_some(), "the ordinary review opens");
     assert_eq!(model(&h), Value::Text(OLD.into()), "nothing changes before it is applied");
-    #[cfg(not(target_arch = "wasm32"))]
     shot(&mut h, "retired-review");
     click(&mut h, "Apply model change");
     assert_eq!(model(&h), Value::Text(NEW.into()));
@@ -70,7 +68,6 @@ fn a_switched_off_model_is_replaced_from_its_card_after_a_review() {
 fn a_model_about_to_end_is_flagged_and_can_still_be_chosen() {
     let mut h = harness("2026-12-22");
     assert!(h.query_by_label("Model switched off").is_none());
-    #[cfg(not(target_arch = "wasm32"))]
     shot(&mut h, "ending-card");
     click(&mut h, "Model ending soon");
     click(&mut h, "Cancel model change");
@@ -83,7 +80,6 @@ fn a_switched_off_model_cannot_be_picked() {
     let revision = h.state().session.revision();
     h.state_mut().open_model_picker(C, vec![CARD], revision).unwrap();
     h.run();
-    #[cfg(not(target_arch = "wasm32"))]
     shot(&mut h, "retired-picker");
     // The row is there with its reason, and clicking it does nothing.
     click(&mut h, "OpenAI speech");

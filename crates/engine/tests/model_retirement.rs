@@ -92,7 +92,7 @@ fn session(day: &str) -> (Session, Arc<Counting>) {
     resources.insert(snapshot.clone());
     resources.insert(snapshot.run_catalog());
     let budget = JobBudget { log: Arc::default(), budgets: Arc::default(), session: "retire".into(), wall_clock_ms: Arc::new(|| 0) };
-    let mut host = RunHost::new(Arc::new(Idle), budget).with_retry(RetryPolicy { max_attempts: 3, base_delay_ms: 1, max_delay_ms: 2 });
+    let host = RunHost::new(Arc::new(Idle), budget).with_retry(RetryPolicy { max_attempts: 3, base_delay_ms: 1, max_delay_ms: 2 });
     let mut services = Services::default();
     host.register(&mut services).unwrap();
     let transport = Arc::new(Counting::default());

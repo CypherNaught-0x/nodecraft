@@ -51,7 +51,10 @@ fn catalog(count: u64) -> Catalog {
         quality: 1,
         style_family: None,
         cards: true,
-        up_to: false, price_source: None, price_checked: None, retires: None,
+        up_to: false,
+        price_source: None,
+        price_checked: None,
+        retires: None,
     };
     Catalog::from_models(vec![model]).unwrap()
 }
@@ -275,7 +278,10 @@ pub(crate) fn free_catalog(id: &str, provider: &str, remote: &str) -> Catalog {
         quality: 1,
         style_family: None,
         cards: true,
-        up_to: false, price_source: None, price_checked: None, retires: None,
+        up_to: false,
+        price_source: None,
+        price_checked: None,
+        retires: None,
     }])
     .unwrap()
 }
