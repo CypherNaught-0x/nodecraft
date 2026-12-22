@@ -38,7 +38,8 @@ pub struct JobKey {
 pub enum JobState {
     /// Waiting in NodeCraft's queue for a free slot.
     Queued,
-    /// Working. `waiting` while the provider has it queued, at `position` when it says;
+    /// Working. `waiting` while the provider has it queued, at `position` when it says, or while
+    /// a local job waits for other work here, which its `message` names;
     /// `fraction` is 0–1 when the provider says; `reconnecting` while a failed poll is retried.
     Running { attempt: u32, waiting: bool, position: Option<u32>, fraction: Option<f32>, message: Option<String>, reconnecting: bool },
     /// Failed for a passing reason and waiting to try again.
@@ -110,7 +111,7 @@ pub struct Timing {
     /// When it began, on the host's clock.
     started_ms: Option<u64>,
     /// `None` while it isn't running, and for a job followed after a restart, whose start is
-    /// unknown.
+    /// unknown. Stands still while a local job waits for other work.
     pub elapsed_ms: Option<u64>,
     /// See [`crate::run_times::RunTimes::typical_ms`]; `None` when nothing is known.
     pub typical_ms: Option<u64>,
@@ -199,11 +200,14 @@ impl JobView {
     }
 
     /// Moves the job's clock to `now` on the host's clock. It starts afresh when an attempt
-    /// starts and when the provider takes the job off its queue.
+    /// starts and when the provider takes the job off its queue. A local job may wait for other
+    /// work between its steps, so its clock stops for that and then goes on.
     pub(crate) fn tick(&mut self, now: u64) {
         if matches!(self.state, JobState::Running { waiting: false, .. }) {
             let started = *self.timing.started_ms.get_or_insert(now);
             self.timing.elapsed_ms = Some(now.saturating_sub(started));
+        } else if let (true, JobState::Running { .. }, Some(worked)) = (self.provider.is_none(), &self.state, self.timing.elapsed_ms) {
+            self.timing.started_ms = Some(now.saturating_sub(worked));
         } else {
             self.timing.started_ms = None;
             self.timing.elapsed_ms = None;
@@ -223,11 +227,12 @@ impl JobView {
             JobState::Running { .. } if self.cancel_refused => "Cancel refused; still running (may be billed)".into(),
             JobState::Running { .. } if self.cancel_requested => "Cancelling…".into(),
             JobState::Running { reconnecting: true, .. } => "Connection lost, retrying".into(),
+            // A local job says what it is doing or waiting for in its own words, how far it is
+            // included.
+            JobState::Running { message: Some(message), .. } if self.provider.is_none() => message.clone(),
             JobState::Running { waiting: true, position: Some(0), .. } => "Next in the provider's queue".into(),
             JobState::Running { waiting: true, position: Some(position), .. } => format!("Waiting at the provider (#{position})"),
             JobState::Running { waiting: true, .. } => "Waiting at the provider".into(),
-            // A local job says what it is doing in its own words, how far it is included.
-            JobState::Running { message: Some(message), .. } if self.provider.is_none() => message.clone(),
             JobState::Running { fraction: Some(fraction), .. } => format!("Generating {}%", percent(*fraction)),
             JobState::Running { message: Some(message), .. } => self.time_note().map_or_else(|| message.clone(), |time| format!("{message} ({time})")),
             JobState::Running { .. } => self.time_note().map_or_else(|| "Generating".into(), |time| format!("Generating {time}")),
@@ -359,7 +364,12 @@ pub(crate) struct Report {
 
 enum Latest {
     Waiting(Option<u32>),
-    Running { fraction: Option<f32>, message: Option<String> },
+    /// A local job waits for other work here.
+    WaitingHere(String),
+    Running {
+        fraction: Option<f32>,
+        message: Option<String>,
+    },
 }
 
 impl Reports {
@@ -383,6 +393,7 @@ impl Reports {
                 let fraction = fraction.filter(|f| f.is_finite()).map(|f| f.clamp(0.0, 1.0));
                 report.latest = Some(Latest::Running { fraction, message: Some(bounded(&message)) });
             }
+            Said::Waiting(message) => report.latest = Some(Latest::WaitingHere(bounded(&message))),
             Said::Detail(detail) => report.detail = Some(bounded_detail(&detail)),
         }
     }
@@ -476,6 +487,11 @@ impl RunJobs {
                     *waiting = true;
                     *position = *at;
                     *message = None;
+                }
+                Some(Latest::WaitingHere(what_for)) => {
+                    *waiting = true;
+                    *position = None;
+                    *message = Some(what_for.clone());
                 }
                 Some(Latest::Running { fraction: reported, message: said }) => {
                     *waiting = false;
@@ -778,6 +794,33 @@ mod tests {
         assert_eq!(jobs.ended[0].detail.as_deref(), Some("moov atom not found\nb\nc\nd"));
         assert_eq!(jobs.ended[1].detail, None, "a finished job has nothing to explain");
         assert!(jobs.ended.iter().all(|v| !v.sent && !v.reported_sent && !v.may_have_been_charged()));
+    }
+
+    #[test]
+    fn a_render_waiting_for_another_is_not_at_a_provider_and_its_clock_stands_still() {
+        use nodecraft_exec::run::Report as Said;
+        let mut v = view(JobState::Running { attempt: 1, waiting: false, position: None, fraction: None, message: None, reconnecting: false });
+        (v.provider, v.model) = (None, None);
+        let mut jobs = RunJobs::default();
+        jobs.live.insert(JobId(1), v);
+        let mut reports = Reports::default();
+        let mut at = |now, said| {
+            reports.note_local(JobId(1), said);
+            jobs.absorb_reports(&mut reports);
+            let view = jobs.live.get_mut(&JobId(1)).unwrap();
+            view.tick(now);
+            (view.status(), view.timing.elapsed_ms)
+        };
+        let part = |n: u32| Said::Progress { fraction: Some(0.5), message: format!("Part {n}") };
+        let wait = || Said::Waiting("Waiting for another video to finish rendering".into());
+        let waiting = "Waiting for another video to finish rendering".to_owned();
+        assert_eq!(at(1_000, wait()), (waiting.clone(), None), "it hasn't begun");
+        assert_eq!(at(90_000, part(1)), ("Part 1".into(), Some(0)));
+        assert_eq!(at(100_000, part(1)), ("Part 1".into(), Some(10_000)));
+        // The next part has to wait for its turn again.
+        assert_eq!(at(101_000, wait()), (waiting.clone(), Some(10_000)));
+        assert_eq!(at(500_000, wait()), (waiting, Some(10_000)));
+        assert_eq!(at(505_000, part(2)), ("Part 2".into(), Some(15_000)), "what it worked before still counts");
     }
 
     #[test]

@@ -268,6 +268,7 @@ mod native {
                             let done = fraction.map(|f| ((n.saturating_sub(1)) as f32 + f) / spans.len().max(1) as f32);
                             Report::Progress { fraction: done, message: format!("Part {n} of {}: {message}", spans.len()) }
                         }
+                        Report::Waiting(message) => Report::Waiting(format!("Part {n} of {}: {message}", spans.len())),
                         other => other,
                     });
                 };

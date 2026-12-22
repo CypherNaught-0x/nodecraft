@@ -243,7 +243,7 @@ fn a_render_waits_for_its_turn_until_it_comes_or_is_cancelled() {
         if tries < until { Err(VideoError::Busy) } else { Ok(tries) }
     };
     assert_eq!(begin(|| start(4), &mut meter), Ok(4));
-    let waiting = Report::Progress { fraction: None, message: "Waiting for another video to finish rendering".into() };
+    let waiting = Report::Waiting("Waiting for another video to finish rendering".into());
     assert_eq!(*heard.borrow(), vec![waiting]);
     let refused = begin(|| Err::<(), _>(VideoError::Unsupported), &mut meter);
     assert_eq!(refused, Err(message(VideoError::Unsupported)));

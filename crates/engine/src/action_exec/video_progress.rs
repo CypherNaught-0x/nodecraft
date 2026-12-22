@@ -30,7 +30,7 @@ impl<'a> Meter<'a> {
 
     /// Another render has the one render slot.
     pub fn queued(&mut self) {
-        self.say(None, "Waiting for another video to finish rendering".into());
+        self.wait("Waiting for another video to finish rendering");
     }
 
     /// `progress` is the job's: `None` while it waits for a worker.
@@ -41,18 +41,23 @@ impl<'a> Meter<'a> {
         }
         self.looked = Some(now);
         let Some(done) = progress else {
-            self.say(None, "Waiting for other video work to finish".into());
+            self.wait("Waiting for other video work to finish");
             return;
         };
         let started = *self.started.get_or_insert(now);
-        self.say(Some(done), words(done, now.saturating_duration_since(started)));
+        let message = words(done, now.saturating_duration_since(started));
+        self.say(&message, |message| Report::Progress { fraction: Some(done), message });
     }
 
-    /// Says `message` unless it is what was said last.
-    fn say(&mut self, fraction: Option<f32>, message: String) {
-        if self.said.as_ref() != Some(&message) {
-            self.said = Some(message.clone());
-            (self.watch.report)(Report::Progress { fraction, message });
+    fn wait(&mut self, what_for: &str) {
+        self.say(what_for, Report::Waiting);
+    }
+
+    /// Reports `message` unless it is what was said last.
+    fn say(&mut self, message: &str, report: impl FnOnce(String) -> Report) {
+        if self.said.as_deref() != Some(message) {
+            self.said = Some(message.to_owned());
+            (self.watch.report)(report(message.to_owned()));
         }
     }
 }
@@ -115,13 +120,12 @@ mod tests {
         meter.tick(Some(0.5));
         meter.looked = None;
         meter.tick(Some(0.25));
-        let said = |fraction, message: &str| Report::Progress { fraction, message: message.into() };
         assert_eq!(
             heard.into_inner(),
             vec![
-                said(None, "Waiting for another video to finish rendering"),
-                said(None, "Waiting for other video work to finish"),
-                said(Some(0.25), "Rendering 25%"),
+                Report::Waiting("Waiting for another video to finish rendering".into()),
+                Report::Waiting("Waiting for other video work to finish".into()),
+                Report::Progress { fraction: Some(0.25), message: "Rendering 25%".into() },
             ]
         );
     }

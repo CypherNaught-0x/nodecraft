@@ -1619,6 +1619,8 @@ pub fn take_outputs(outputs: &Outputs, job: JobId) -> Vec<(String, Value)> {
 pub enum Report {
     /// How far it is (0 to 1), when it can tell, and what it is doing in a few words.
     Progress { fraction: Option<f32>, message: String },
+    /// It can't work until something else here is done; says what it waits for.
+    Waiting(String),
     /// More about why it is about to fail than its error says, such as what a tool it ran said.
     /// Never holds paths, keys or other private data.
     Detail(String),
