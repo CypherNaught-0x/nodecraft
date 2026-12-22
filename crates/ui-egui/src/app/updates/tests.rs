@@ -163,6 +163,7 @@ fn the_banner_buttons_keep_their_choice_in_settings() {
     assert!(offers(&h, "app.update_checks_on"));
 
     offered(&mut h);
+    assert!(h.query_by_label("Don't check at startup").is_none(), "off already: turning it off again only fails");
     h.get_by_label("Dismiss").click();
     h.run();
     assert_eq!(banner(&h), None);

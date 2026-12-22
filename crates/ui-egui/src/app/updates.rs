@@ -414,6 +414,8 @@ impl super::NodeCraftApp {
         let Some(available) = updates.banner.clone() else { return };
         let (managed, cannot_install, install) = (updates.managed, updates.cannot_install.clone(), updates.install_status());
         let busy = self.runs.as_ref().is_some_and(|runs| runs.is_busy() || runs.has_waiting());
+        // Off already, after a check asked for by hand: nothing to turn off.
+        let checks_at_startup = self.store.as_ref().is_none_or(|store| store.get().updates.check);
         let mut chosen = None;
         egui::Area::new(ui.id().with("update_banner"))
             .order(egui::Order::Foreground)
@@ -460,7 +462,7 @@ impl super::NodeCraftApp {
                         if ui.button("Dismiss").clicked() {
                             chosen = Some(Chosen::Dismiss(available.version.clone()));
                         }
-                        if ui.button("Don't check at startup").clicked() {
+                        if checks_at_startup && ui.button("Don't check at startup").clicked() {
                             chosen = Some(Chosen::StopChecking);
                         }
                     });
