@@ -242,6 +242,103 @@ fn a_card_waits_for_its_image_and_nothing_else_does() {
     assert_eq!(joined.document(), session.document());
 }
 
+/// A session with a card for each of `images`, and a joiner that has heard of the cards.
+fn shown_to_a_joiner(images: &[Vec<u8>]) -> (Session, Collab, Session) {
+    let mut session = Session::new(empty()).unwrap();
+    let cards = images.iter().zip(1..).map(|(bytes, n)| {
+        let asset = AssetRef { hash: session.import_asset(bytes).unwrap(), mime: "text/plain".parse().unwrap(), meta: MediaMeta::default() };
+        let mut card = Node::new(nid(n), "text");
+        card.params.insert("image".into(), Value::Media(asset));
+        Change::AddNode { canvas: canvas(), node: card }
+    });
+    let cards = Changeset::new(cards.collect());
+    session.apply_remote(cards).unwrap();
+    let (_, everything) = Mirror::share(session.document()).unwrap();
+    let mut joiner = Collab::join(room_id());
+    let _ = joiner.hello();
+    joiner.receive(Frame::Step2(everything)).unwrap();
+    let joined = Session::new(joining(session.document().id()).unwrap()).unwrap();
+    (session, joiner, joined)
+}
+
+fn asked(frames: Vec<Frame>) -> Vec<Blake3> {
+    frames.into_iter().flat_map(|frame| if let Frame::AssetGet(hashes) = frame { hashes } else { panic!("{frame:?}") }).map(Blake3::from_bytes).collect()
+}
+
+/// Asked for all at once, the images of a large project are more than a relay keeps waiting for
+/// one peer, which it then lets go of.
+#[test]
+fn a_joiner_asks_for_a_few_images_at_a_time_and_gets_them_all() {
+    let images: Vec<Vec<u8>> = (0..12u8).map(|n| vec![n; 300 << 10]).collect();
+    let (session, mut b, mut joined) = shown_to_a_joiner(&images);
+    let mut on_way: std::collections::VecDeque<Blake3> = asked(b.settle(&mut joined).unwrap()).into();
+    assert_eq!(b.waiting_for_assets(), 12);
+    let mut came = 0;
+    while let Some(hash) = on_way.pop_front() {
+        assert!(on_way.len() < 4, "{} on their way", on_way.len() + 1);
+        let bytes = session.assets().get(&hash).unwrap().to_vec();
+        came += 1;
+        // The next is asked for as one comes, whether or not the session is settled meanwhile.
+        on_way.extend(asked(b.receive(Frame::AssetPut { hash: *hash.as_bytes(), bytes }).unwrap()));
+        if came % 3 == 0 {
+            on_way.extend(asked(b.settle(&mut joined).unwrap()));
+        }
+    }
+    assert_eq!(came, 12, "each asked for once");
+    assert!(b.settle(&mut joined).unwrap().is_empty());
+    assert_eq!(joined.document(), session.document());
+    assert_eq!(b.waiting_for_assets(), 0);
+}
+
+#[test]
+fn many_small_images_are_asked_for_more_at_a_time() {
+    let images: Vec<Vec<u8>> = (0..40u8).map(|n| vec![n; 100]).collect();
+    let (session, mut b, mut joined) = shown_to_a_joiner(&images);
+    let mut on_way = asked(b.settle(&mut joined).unwrap());
+    let mut rounds = 0;
+    while !on_way.is_empty() {
+        rounds += 1;
+        for hash in std::mem::take(&mut on_way) {
+            let bytes = session.assets().get(&hash).unwrap().to_vec();
+            on_way.extend(asked(b.receive(Frame::AssetPut { hash: *hash.as_bytes(), bytes }).unwrap()));
+        }
+    }
+    assert!(rounds <= 4, "{rounds} round trips");
+    b.settle(&mut joined).unwrap();
+    assert_eq!(joined.document(), session.document());
+}
+
+/// Images nobody in the room has any more hold up the others only for a while.
+#[test]
+fn images_nobody_has_do_not_keep_the_others_from_being_asked_for() {
+    let images: Vec<Vec<u8>> = (0..12u8).map(|n| vec![n; 100]).collect();
+    let (session, mut b, mut joined) = shown_to_a_joiner(&images);
+    let first = asked(b.settle(&mut joined).unwrap());
+    assert_eq!(first.len(), 4);
+    // None of them comes. The host tries again every couple of seconds while some wait.
+    let mut tries = 0;
+    while !b.retry_put_off() {
+        assert!(b.puts_off());
+        tries += 1;
+        assert!(tries < 20, "never asks for more");
+    }
+    assert!(tries > 4, "waits for a slow one first");
+    let next = asked(b.settle(&mut joined).unwrap());
+    assert_eq!(next.len(), 8, "all the rest");
+    assert!(next.iter().all(|hash| !first.contains(hash)));
+    for hash in next {
+        let bytes = session.assets().get(&hash).unwrap().to_vec();
+        assert!(b.receive(Frame::AssetPut { hash: *hash.as_bytes(), bytes }).unwrap().is_empty());
+    }
+    b.settle(&mut joined).unwrap();
+    assert_eq!(joined.document().canvases()[&canvas()].nodes().len(), 8);
+    // One that was only slow is still taken.
+    let late = first[0];
+    b.receive(Frame::AssetPut { hash: *late.as_bytes(), bytes: session.assets().get(&late).unwrap().to_vec() }).unwrap();
+    b.settle(&mut joined).unwrap();
+    assert_eq!(joined.document().canvases()[&canvas()].nodes().len(), 9);
+}
+
 fn note(n: u8, text: &str) -> serde_json::Value {
     json!({"canvas": canvas(), "id": cid(n), "text": text, "pos": {"x": 10, "y": 20}})
 }

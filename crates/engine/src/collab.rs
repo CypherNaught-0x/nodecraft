@@ -38,10 +38,12 @@ use nodecraft_types::{Blake3, CanvasId, Error, ErrorKind, ProjectId};
 use crate::access::Access;
 use crate::session::Session;
 
+mod asks;
 mod join;
 mod links;
 mod parts;
 
+use asks::Asks;
 pub use join::{JoinLink, Key, MAX_RELAY_BYTES, relay_address};
 pub use links::{LINKS_SERVICE, Links};
 use parts::Incoming;
@@ -87,6 +89,8 @@ pub struct Collab {
     unsettled: bool,
     /// Assets asked of the others, and those that arrived before the edit that needs them.
     asked: BTreeSet<Blake3>,
+    /// Those still to be asked for, a few at a time.
+    asks: Asks,
     arrived: BTreeMap<Blake3, Arrival>,
     /// Assets coming in parts, kept across connections so a new one asks only for the rest.
     incoming: BTreeMap<Blake3, Incoming>,
@@ -297,6 +301,7 @@ impl Collab {
             published,
             unsettled: false,
             asked: BTreeSet::new(),
+            asks: Asks::default(),
             arrived: BTreeMap::new(),
             incoming: BTreeMap::new(),
             spool: Box::new(MemorySpool::default()),
@@ -428,20 +433,23 @@ impl Collab {
     /// How many assets this session waits for before it can take in what the others did.
     pub fn waiting_for_assets(&self) -> usize {
         let sealing = self.arrived.values().filter(|arrival| matches!(arrival, Arrival::Range(_))).count();
-        self.asked.len().saturating_add(self.put_off.len()).saturating_add(sealing)
+        self.asked.len().saturating_add(self.asks.waiting()).saturating_add(self.put_off.len()).saturating_add(sealing)
     }
 
-    /// Whether assets the spool couldn't keep, or asks the storage was too busy to answer,
-    /// wait for [`Self::retry_put_off`].
+    /// Whether assets the spool couldn't keep, asks the storage was too busy to answer, or
+    /// assets not asked for yet wait for [`Self::retry_put_off`].
     pub fn puts_off(&self) -> bool {
-        !self.put_off.is_empty() || !self.busy_asks.is_empty()
+        !self.put_off.is_empty() || !self.busy_asks.is_empty() || self.asks.waiting() > 0
     }
 
     /// Asks again, at the next plan, for the assets the spool had no file for, and for those it
     /// had no room for once it has, and answers again the asks the storage was too busy for;
-    /// the host calls it after a while. Whether it asks or answers any.
+    /// when nothing asked for has come for some time, asks for more. The host calls it every
+    /// couple of seconds while [`Self::puts_off`]. Whether it asks or answers any.
     pub fn retry_put_off(&mut self) -> bool {
-        let answers = !self.busy_asks.is_empty();
+        let more = self.asks.quiet();
+        self.unsettled |= more;
+        let answers = !self.busy_asks.is_empty() || more;
         for (hash, stretch) in std::mem::take(&mut self.busy_asks) {
             self.want(hash, stretch);
         }
@@ -523,6 +531,7 @@ impl Collab {
     /// until the relay says again.
     pub fn hello(&mut self) -> Frame {
         self.asked.clear();
+        self.asks = Asks::default();
         // The relay knows only this connection's reports.
         self.reported.clear();
         self.unsettled = true;
@@ -640,6 +649,13 @@ impl Collab {
     /// Takes one frame from the relay. An error ends the sharing: the host closes the
     /// connection and tells the person why.
     pub fn receive(&mut self, frame: Frame) -> Result<Vec<Frame>, Error> {
+        let mut out = self.take_in(frame)?;
+        // What came may have made room for the next asset to be asked for.
+        out.extend(self.ask_more());
+        Ok(out)
+    }
+
+    fn take_in(&mut self, frame: Frame) -> Result<Vec<Frame>, Error> {
         match frame {
             // The relay asks what this peer has when it joins: answer, and ask back. Only an
             // editor's document is asked for.
@@ -654,9 +670,12 @@ impl Collab {
             }
             Frame::AssetPut { hash, bytes } => {
                 let hash = Blake3::from_bytes(hash);
-                let held: u64 = self.arrived.values().filter(|arrival| matches!(arrival, Arrival::Bytes(_))).map(Arrival::byte_len).sum();
-                if self.asked.remove(&hash) && held.saturating_add(bytes.len() as u64) <= MAX_ARRIVED_BYTES as u64 {
-                    self.arrived.insert(hash, Arrival::Bytes(bytes));
+                if self.landed(&hash) {
+                    self.asks.heard(Some(bytes.len()));
+                    // One there is no room for is asked for again at the next plan.
+                    if self.held().saturating_add(bytes.len() as u64) <= MAX_ARRIVED_BYTES as u64 {
+                        self.arrived.insert(hash, Arrival::Bytes(bytes));
+                    }
                     self.unsettled = true;
                 }
                 Ok(Vec::new())
@@ -750,6 +769,39 @@ impl Collab {
         frames
     }
 
+    /// The bytes of the assets that came whole and wait for the edit that needs them.
+    fn held(&self) -> u64 {
+        self.arrived.values().filter(|arrival| matches!(arrival, Arrival::Bytes(_))).map(Arrival::byte_len).sum()
+    }
+
+    /// Asks for the next assets that wait their turn, as many as may be on their way at once:
+    /// for the rest of one that was coming on an earlier connection, else for all of it. None
+    /// while those that came wait to be taken in, so none need be dropped.
+    fn ask_more(&mut self) -> Vec<Frame> {
+        if self.asks.waiting() == 0 || self.held() >= MAX_ARRIVED_BYTES as u64 / 2 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut whole = Vec::new();
+        while let Some(hash) = self.asks.next(|hash| self.incoming.contains_key(hash)) {
+            self.asked.insert(hash);
+            match self.incoming.get_mut(&hash) {
+                Some(incoming) => out.push(incoming.resume(&hash)),
+                None => whole.push(*hash.as_bytes()),
+            }
+        }
+        if !whole.is_empty() {
+            out.push(Frame::AssetGet(whole));
+        }
+        out
+    }
+
+    /// `hash` is no longer on its way. Whether it was asked for.
+    fn landed(&mut self, hash: &Blake3) -> bool {
+        self.asks.landed(hash);
+        self.asked.remove(hash)
+    }
+
     /// Notes an ask for `stretch` of an asset, answered at the next publish.
     fn want(&mut self, hash: Blake3, stretch: Stretch) {
         if self.wanted.len() < MAX_WANTED {
@@ -776,7 +828,7 @@ impl Collab {
             }
             // Over budget, it waits for the others to be taken and is asked for again.
             if spooled.saturating_add(total) > self.spool.budget() {
-                self.asked.remove(&hash);
+                self.landed(&hash);
                 self.put_off.insert(hash);
                 self.room_for.insert(hash, total);
                 return Ok(Vec::new());
@@ -797,12 +849,13 @@ impl Collab {
             return Ok(Vec::new());
         }
         incoming.take(bytes);
+        self.asks.heard(None);
         if !incoming.whole() {
             return Ok(incoming.more(&hash).into_iter().collect());
         }
         let checks = incoming.checks(&hash);
         self.incoming.remove(&hash);
-        self.asked.remove(&hash);
+        self.landed(&hash);
         match checks.then(|| self.spool.finish(&hash)) {
             Some(Ok(range)) => {
                 self.arrived.insert(hash, Arrival::Range(range));
@@ -832,6 +885,7 @@ impl Collab {
             self.spool.discard(&hash);
         }
         self.asked.insert(hash);
+        self.asks.again(hash);
         vec![Frame::AssetBad(*hash.as_bytes())]
     }
 
@@ -848,7 +902,7 @@ impl Collab {
         if self.incoming.remove(&hash).is_some() {
             self.spool.discard(&hash);
         }
-        self.asked.remove(&hash);
+        self.landed(&hash);
         self.put_off.insert(hash);
     }
 
@@ -857,7 +911,7 @@ impl Collab {
         if self.incoming.remove(&hash).is_some() {
             self.spool.discard(&hash);
         }
-        self.asked.remove(&hash);
+        self.landed(&hash);
         self.unusable.insert(hash);
     }
 
@@ -976,23 +1030,17 @@ impl Collab {
         for hash in unneeded {
             self.incoming.remove(&hash);
             self.spool.discard(&hash);
-            self.asked.remove(&hash);
+            self.landed(&hash);
         }
-        // Ask once for each asset still missing, or for the rest of one that was coming on an
-        // earlier connection; the cards that use one wait for it, and the rest goes in now.
-        let mut ask = Vec::new();
-        for hash in missing.iter().filter(|hash| !self.unusable.contains(hash) && !self.put_off.contains(hash) && !self.arrived.contains_key(hash)) {
-            if !self.asked.insert(*hash) {
-                continue;
-            }
-            match self.incoming.get_mut(hash) {
-                Some(incoming) => out.push(Out::Frame(incoming.resume(hash))),
-                None => ask.push(*hash.as_bytes()),
-            }
-        }
-        if !ask.is_empty() {
-            out.push(Out::Frame(Frame::AssetGet(ask)));
-        }
+        // Ask once for each asset still missing, a few at a time; the cards that use one wait
+        // for it, and the rest goes in now.
+        let ask = missing
+            .iter()
+            .filter(|hash| !self.unusable.contains(hash) && !self.put_off.contains(hash) && !self.arrived.contains_key(hash) && !self.asked.contains(hash))
+            .copied()
+            .collect();
+        self.asks.queue(ask, &missing);
+        out.extend(self.ask_more().into_iter().map(Out::Frame));
         let project = if missing.is_empty() { project } else { waiting_without(view.document, project, &missing)? };
         // Only a joiner that never took anything starts from the empty placeholder.
         let start = self.published.is_none() && *view.document == joining(view.document.id())?;
