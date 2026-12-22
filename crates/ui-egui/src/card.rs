@@ -22,6 +22,7 @@ mod layout;
 mod layout_tests;
 pub(crate) mod listed;
 pub(crate) mod mention;
+pub(crate) mod overview;
 pub use generate::Roles;
 pub use listed::Listed;
 
@@ -710,6 +711,7 @@ pub fn show(
         }
     }
     if view.zoom < BODY_MIN_ZOOM {
+        overview::show(&ui, rect, node, descriptor, images.0.first().and_then(|row| row.first()), view.zoom, t);
         editor.mark_hidden();
     }
     let mut ports = Vec::new();

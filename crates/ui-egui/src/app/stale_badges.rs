@@ -95,10 +95,20 @@ impl NodeCraftApp {
     }
 }
 
+/// A badge's text, kept at a readable size on screen however far out the canvas is zoomed. Where
+/// that would take more than half the card's width, the run status needs the room and `short`
+/// says it instead.
+fn label(painter: &egui::Painter, view: &CanvasView, card: Rect, text: &str, short: &str, t: &Tokens) -> Arc<egui::Galley> {
+    let size = crate::card::overview::text_size(t.label_size, view.zoom, t);
+    let lay = |text: &str| painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), t.card_fill);
+    let full = lay(text);
+    if size > t.label_size && full.size().x > card.width() * 0.5 { lay(short) } else { full }
+}
+
 /// Paints the badge under a stale card's bottom-right corner, in world space like the run
 /// status opposite it. Returns whether it was clicked.
 pub(super) fn badge(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasView, viewport: Rect, card: Rect, id: NodeId, t: &Tokens) -> bool {
-    let galley = painter.layout_no_wrap("Stale ↻".to_owned(), egui::FontId::proportional(t.label_size), t.card_fill);
+    let galley = label(painter, view, card, "Stale ↻", "↻", t);
     let size = galley.size() + Vec2::new(t.control_gap * 2.0, t.control_gap);
     let rect = Rect::from_min_size(card.right_bottom() + Vec2::new(-size.x, t.control_gap), size);
     let response = ui.interact(
@@ -122,7 +132,7 @@ pub(super) fn badge(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasView, v
 /// input and why. It offers no refresh: a run would hit the same failure.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn unchecked_badge(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasView, viewport: Rect, card: Rect, id: NodeId, hover: &str, t: &Tokens) {
-    let galley = painter.layout_no_wrap("Can't check".to_owned(), egui::FontId::proportional(t.label_size), t.card_fill);
+    let galley = label(painter, view, card, "Can't check", "?", t);
     let size = galley.size() + Vec2::new(t.control_gap * 2.0, t.control_gap);
     let rect = Rect::from_min_size(card.right_bottom() + Vec2::new(-size.x, t.control_gap), size);
     painter.rect_filled(rect, size.y / 2.0, t.danger);

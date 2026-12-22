@@ -295,7 +295,11 @@ any zoom. See [the decision](decisions/2026-12-18-card-controls-editing-zoom.md)
   grid skips every other dot (`canvas::grid_step`), so it never turns into a haze; at most 120,000
   dots are drawn per frame, and they are tiny squares (4 vertices) rather than circles.
 - Card text is laid out at whole-point sizes so continuous zooming doesn't rasterise a new glyph
-  size every frame. Below 55% zoom a card shows only its label. Labels stay at least 9 screen points even at 15%; body controls appear only at readable scale.
+  size every frame. Below 55% zoom a card shows its title and, instead of its controls, an overview:
+  a thumbnail of its image, or else its kind and whether it has a result (`card::overview`).
+  Titles, the overview's words, the run status and the stale badge stay at least 9 screen points
+  even at 15%; body controls appear only at readable scale. A line that no longer fits is left out,
+  down to a bar in the colour of what the card makes.
 - Cards outside the viewport are not painted.
 
 ## Review corrections for graph cards
@@ -313,7 +317,7 @@ one node.move on release, avoiding full-document work for each pointer sample.
 Cards have accessible names and focusable Rename actions; F2 or Enter on a focused card/title
 opens its title editor. Titles use the first nonblank line, trim whitespace and display an
 ellipsis. A whitespace-only explicit title restores the automatic title. Overview labels use a
-9-point minimum screen size and bodies are hidden below 55% zoom. AccessKit control rectangles are
+9-point minimum screen size, and below 55% zoom an overview with nothing to click replaces the body. AccessKit control rectangles are
 tested at 2x; LOD/culling tests assert that hidden controls expose no input nodes.
 
 Sliders defer typed changes until Enter/blur and commit pointer drafts on release. Optional

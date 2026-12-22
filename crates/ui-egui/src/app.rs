@@ -1970,8 +1970,10 @@ impl NodeCraftApp {
                     }
                     continue;
                 }
-                // Only cards on screen at a readable zoom ask for their image (#386).
-                let images = if self.view.zoom >= card::BODY_MIN_ZOOM {
+                // Only cards on screen ask for their image (#386): all of a gallery at a readable
+                // zoom, and below it the one small thumbnail the overview shows.
+                let overview = self.view.zoom < card::BODY_MIN_ZOOM;
+                let images = {
                     // A slider dragging shows its preview's images, from the preview's own store (#88).
                     let preview = self.live.preview(&self.session, self.canvas, node.id);
                     let (rows, count) = match (node.params.get("asset"), preview) {
@@ -1982,6 +1984,14 @@ impl NodeCraftApp {
                     };
                     // A tile's edge: the card's width shared by the widest row (#519).
                     let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1) as f32;
+                    let mut rows = rows;
+                    if overview {
+                        rows.truncate(1);
+                        if let Some(row) = rows.first_mut() {
+                            row.truncate(1);
+                        }
+                    }
+                    let columns = if overview { 1.0 } else { columns };
                     let edge = t.card_width / columns * self.view.zoom * ui.ctx().pixels_per_point();
                     let assets = preview.map_or(self.session.assets(), |(_, staged)| staged);
                     let previews = &mut self.previews;
@@ -1992,10 +2002,8 @@ impl NodeCraftApp {
                     // Each step of a drag makes new images: the last ones stay until these decode.
                     let rows = if preview.is_some() { self.live.steady(node.id, rows) } else { rows };
                     (rows, count)
-                } else {
-                    (Vec::new(), 0)
                 };
-                // Videos likewise; the player is view state, kept per card (#105).
+                // Videos at a readable zoom only; the player is view state, kept per card (#105).
                 let video =
                     (self.view.zoom >= card::BODY_MIN_ZOOM).then(|| crate::video::video_of(node)).flatten().filter(|_| images.0.is_empty()).map(|asset| {
                         let edge = t.card_width * self.view.zoom * ui.ctx().pixels_per_point();
@@ -2167,12 +2175,20 @@ impl NodeCraftApp {
                         let mut pos = r.rect.left_bottom() + Vec2::new(0.0, t.control_gap);
                         // A failure (the only status with a reason) leads with the error icon,
                         // so colour isn't its only cue (#1110).
-                        let icon = why.is_some().then(|| Rect::from_min_size(pos, Vec2::splat(t.label_size)));
+                        let size = card::overview::text_size(t.label_size, self.view.zoom, t);
+                        let icon = why.is_some().then(|| Rect::from_min_size(pos, Vec2::splat(size)));
                         if let Some(icon) = icon {
                             crate::icons::Icon::Error.paint(ui.ctx(), &tag_painter, icon, color, t);
                             pos.x += icon.width() + t.control_gap;
                         }
-                        let text = tag_painter.text(pos, egui::Align2::LEFT_TOP, &label, egui::FontId::proportional(t.label_size), color);
+                        // Kept readable zoomed out, it no longer fits beside its neighbours: it
+                        // stays under its own card, clear of a stale badge in the other corner.
+                        let badged = self.stale_badges.as_ref().is_some_and(|badges| badges.nodes.contains(&node.id));
+                        let room = r.rect.right() - pos.x - if badged { size * 2.0 } else { 0.0 };
+                        let room = if size > t.label_size { room } else { f32::INFINITY };
+                        let galley = card::overview::one_line(&tag_painter, &label, size, room, color);
+                        let text = Rect::from_min_size(pos, galley.size());
+                        tag_painter.galley(pos, galley, color);
                         let text = icon.map_or(text, |icon| text.union(icon));
                         let hover = ui.interact(self.view.rect_to_screen(viewport.min, text), ui.id().with(("run_status", node.id)), Sense::hover());
                         hover.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
@@ -3922,6 +3938,8 @@ mod mesh_tests;
 mod minimax27_tests;
 #[cfg(test)]
 mod order_tests;
+#[cfg(test)]
+mod overview_tests;
 #[cfg(test)]
 mod perf;
 #[cfg(all(test, not(target_arch = "wasm32")))]
