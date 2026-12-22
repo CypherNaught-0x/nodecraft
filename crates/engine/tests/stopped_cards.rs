@@ -109,6 +109,8 @@ struct Canned {
     /// Asked to cancel, it never answers.
     silent: Arc<AtomicBool>,
     cancels: Arc<AtomicUsize>,
+    /// Jobs end blocked by the content filter instead of with a result.
+    blocks: Arc<AtomicBool>,
 }
 
 impl Canned {
@@ -153,7 +155,13 @@ impl Provider for Canned {
     }
     fn poll<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
         let at = handle.remote_id.parse().unwrap();
-        let progress = if self.waits(at) { JobProgress::Running { fraction: None, message: None, partial: None } } else { JobProgress::Done(self.result(at)) };
+        let progress = if self.waits(at) {
+            JobProgress::Running { fraction: None, message: None, partial: None }
+        } else if self.blocks.load(Ordering::SeqCst) {
+            JobProgress::Failed(ProviderError::new(ErrorKind::BlockedContent, "the result was withheld"))
+        } else {
+            JobProgress::Done(self.result(at))
+        };
         Box::pin(async move { Ok(progress) })
     }
     fn cancel<'a>(&'a self, _handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
@@ -452,6 +460,32 @@ fn a_job_that_cant_be_cancelled_unlocks_nothing() {
     f.host.cancel(last).unwrap();
     notices.extend(drive(&mut f));
     assert_eq!((f.canned.sent("after"), recorded(&notices, AFTER)), (1, true), "the card goes on with the other two: {notices:?}");
+}
+
+/// The provider had taken the stopped card's job, won't stop it and then blocks its result. That
+/// job may be billed, whatever ended it; what waited behind it was never sent and isn't charged.
+#[test]
+fn a_stopped_job_the_provider_blocks_afterwards_may_still_be_billed() {
+    let mut f = fixture(Card::Plain);
+    f.canned.hold("writer|", 0);
+    f.canned.refuses.store(true, Ordering::SeqCst);
+    start(&mut f);
+    let mut notices = pump_until(&mut f, "the writer was never sent", |f| f.canned.sent("writer") == 1 && results(f, ASIDE) == 1);
+    stop(&mut f);
+    notices.extend(pump_until(&mut f, "the provider was never asked", |f| f.canned.cancels.load(Ordering::SeqCst) == 1));
+    f.canned.blocks.store(true, Ordering::SeqCst);
+    f.canned.release();
+    notices.extend(drive(&mut f));
+    assert_eq!((f.canned.sent("writer"), f.canned.sent("after")), (1, 0), "{:?}", f.canned.calls.lock().unwrap());
+    let listed = f.session.dispatch("run.jobs", &json!({})).unwrap();
+    let of_card: Vec<_> = listed["jobs"].as_array().unwrap().iter().filter(|job| job["node"] == json!(CARD)).collect();
+    assert_eq!(of_card.len(), 1, "{listed}");
+    assert_eq!((of_card[0]["skipped"] == true, of_card[0]["may_have_been_charged"] == true), (false, true), "{listed}");
+    assert_eq!(after_jobs(&mut f), [("Stopped before it was sent".to_owned(), true, false)]);
+    assert!(notices.contains(&RunNotice::Stopped { canvas: C, node: AFTER }), "{notices:?}");
+    let log = f.budget.log.lock().unwrap();
+    let charged = |status: Charge| log.entries().chain(log.pending()).filter(|entry| entry.status == status).count();
+    assert_eq!((charged(Charge::Unresolved), charged(Charge::Estimate)), (1, 0), "its reservation isn't handed back, and nothing else stays reserved");
 }
 
 /// A cancel of everything while one job runs, and the provider won't stop it: nothing that waited
