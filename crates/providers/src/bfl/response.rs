@@ -109,12 +109,7 @@ pub(super) fn check(reply: &HttpResponse, key: &Secret, about: About) -> Result<
         format!("{}{billed}", crate::reason::because(&format!("{what} (HTTP {})", reply.status), &why))
     });
     let mut error = ProviderError::new(ProviderError::from_status(reply.status, b"").kind, message);
-    error.retry_after_ms = reply
-        .header("retry-after")
-        .filter(|s| s.len() <= 10)
-        .and_then(|s| s.parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .filter(|ms| *ms <= 3_600_000);
+    error.retry_after_ms = crate::common::retry_after(reply);
     Err(error)
 }
 /// Which rules a moderated request broke, as Black Forest Labs lists them.

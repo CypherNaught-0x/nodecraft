@@ -136,6 +136,10 @@ and allow up to 30 seconds to settle; what the row had finished by then is writt
 and reported with `timed_out`. Reports preserve each row's status, steps and files; possibly
 billed or unaccounted results are not reported as successful.
 
+A paid result its provider cut short, such as speech that stops before the text ends, is recorded and
+exported like any other; its step is listed twice, as `recorded` and as `cut_short` with the reason,
+and the command exits with an error. Steps after it still run on what arrived.
+
 ## Providers and ComfyUI
 
 ```sh

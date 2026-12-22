@@ -24,12 +24,7 @@ pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret, about: About) -> 
         format!("Seedance refused the request (HTTP {}, {code}): {message}{billed}", r.status)
     });
     let mut e = ProviderError::new(kind(&code, r.status), text);
-    e.retry_after_ms = r
-        .header("retry-after")
-        .filter(|v| v.len() <= 16)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .filter(|ms| *ms <= 3_600_000);
+    e.retry_after_ms = crate::common::retry_after(r);
     Err(e)
 }
 pub(super) fn created(body: &[u8], key: &Secret) -> Result<String, ProviderError> {

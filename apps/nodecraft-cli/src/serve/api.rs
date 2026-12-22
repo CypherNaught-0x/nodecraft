@@ -276,7 +276,7 @@ pub fn describe(id: &str, run: &Run) -> Value {
     let mut described =
         json!({"id": id, "status": run.status.name(), "technique": run.technique, "version": run.version, "steps": run.steps, "outputs": outputs});
     if let Some(quote) = &run.quote {
-        described["cost"] = json!({"totals": quote["totals"], "complete": quote["complete"]});
+        described["cost"] = json!({"totals": quote["totals"], "complete": quote["complete"], "up_to": crate::quote::up_to(quote)});
     }
     if run.expired {
         described["expired"] = json!(true);

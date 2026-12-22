@@ -136,12 +136,10 @@ impl Runway {
             response::Status::Done { url, usage } => {
                 // The API key and version header never go to the pre-signed storage URL.
                 let request = HttpRequest::get(url).header("User-Agent", crate::USER_AGENT).max_response_bytes(self.limits.output_bytes).timeout_ms(300_000);
-                let reply = self.http.send_no_redirect(request).await.map_err(transport)?;
-                if !reply.is_success() {
-                    return Err(ProviderError::new(ErrorKind::Server, "Runway video download failed; resume the task to fetch a fresh link"));
-                }
+                let failed = |_| "Runway video download failed; resume the task to fetch a fresh link".to_owned();
+                let reply = crate::common::download(self.http.as_ref(), request, transport, failed).await?;
                 let bytes = response::video(reply.body, self.limits)?;
-                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: "video/mp4".into(), bytes }], usage }))
+                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: "video/mp4".into(), bytes }], usage, cut_short: None }))
             }
         }
     }

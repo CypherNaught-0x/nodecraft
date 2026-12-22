@@ -32,12 +32,7 @@ pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret, about: About) -> 
         format!("{}{billed}", crate::reason::because(&format!("Meshy refused the request (HTTP {})", r.status), &why))
     });
     let mut error = ProviderError::new(kind, message);
-    error.retry_after_ms = r
-        .header("retry-after")
-        .filter(|v| v.len() <= 16)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .filter(|ms| *ms <= 3_600_000);
+    error.retry_after_ms = crate::common::retry_after(r);
     Err(error)
 }
 fn json(body: &[u8]) -> Result<Value, ProviderError> {

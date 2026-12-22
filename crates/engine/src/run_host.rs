@@ -163,6 +163,10 @@ pub enum RunNotice {
     /// A paid result was kept but its charge couldn't be written to the usage log, so budgets
     /// under-count it. The rest of its run was stopped.
     Unaccounted { canvas: CanvasId, node: NodeId, reason: String },
+    /// The provider stopped, or the connection was lost, before the end of a paid result, and why.
+    /// What arrived is on the card, recorded because this host can't hold it
+    /// ([`RunHost::with_cut_short_recorded`]).
+    CutShort { canvas: CanvasId, node: NodeId, reason: String },
     /// A held result (#369) was put on its canvas as source nodes.
     Placed { canvas: CanvasId, node: NodeId },
     /// Every step of a run has finished or failed.
@@ -275,6 +279,10 @@ struct Active {
     finished: Vec<(JobId, Submitted)>,
     /// Jobs sent as one an earlier run left unfinished, with what that left.
     recalled: BTreeMap<JobId, unfinished::Unfinished>,
+    /// See [`RunHost::with_cut_short_recorded`].
+    record_cut_short: bool,
+    /// The cut-short results used since the last pump, to tell about.
+    cut_short: Vec<RunNotice>,
     /// The media files its unfinished jobs bring into the project at least.
     media: u64,
 }
@@ -299,6 +307,8 @@ pub struct RunHost {
     retry: RetryPolicy,
     /// Bounds on what each run copies and keeps (#254): the defaults unless the host sets others.
     run_limits: nodecraft_exec::run::RunLimits,
+    /// See [`Self::with_cut_short_recorded`].
+    record_cut_short: bool,
     /// Notices raised outside `pump`, delivered by the next one.
     held: Vec<RunNotice>,
     /// The next run's number.
@@ -435,6 +445,7 @@ impl RunHost {
             limits: nodecraft_providers::RunLimits { stream_text: true, outlast_outages: true, ..Default::default() },
             retry: RetryPolicy::default(),
             run_limits: nodecraft_exec::run::RunLimits::default(),
+            record_cut_short: false,
             held: Vec::new(),
             next_run: 1,
             recent: VecDeque::new(),
@@ -569,7 +580,8 @@ impl RunHost {
         self.parked = waiting;
         let source = Arc::new(session.assets().clone());
         for entry in ready {
-            if let Err(refused) = self.resumes.start(entry, binding, &self.runtime, &self.budget, self.limits, Arc::clone(&source)) {
+            let up_to = bounded(session, entry.target.adapter(), &entry.model);
+            if let Err(refused) = self.resumes.start(entry, binding, &self.runtime, &self.budget, self.limits, Arc::clone(&source), up_to) {
                 let (entry, reason) = *refused;
                 settle_unresolved(&self.budget, &entry);
                 self.held.push(RunNotice::Failed {
@@ -787,6 +799,15 @@ impl RunHost {
     /// [`JobView::preview`]. Off by default: only a runner that plays them should pay for them.
     pub fn with_previews(mut self, on: bool) -> Self {
         self.limits.stream_previews = on;
+        self
+    }
+
+    /// Records a paid result its provider cut short ([`Completed::cut_short`]) on its card, with a
+    /// [`RunNotice::CutShort`], and carries on with it. By default it is held instead, so nothing
+    /// that costs money is made from it until a person decides; a host whose held results end
+    /// with its process would lose it that way.
+    pub fn with_cut_short_recorded(mut self) -> Self {
+        self.record_cut_short = true;
         self
     }
 
@@ -1278,6 +1299,8 @@ impl RunHost {
             id: id.iter().map(|byte| format!("{byte:02x}")).collect(),
             finished: Vec::new(),
             recalled: BTreeMap::new(),
+            record_cut_short: self.record_cut_short,
+            cut_short: Vec::new(),
             media,
         };
         // Queue before the driver runs, so a job that can't be prepared is never sent.
@@ -1311,6 +1334,14 @@ fn settle_unresolved(budget: &JobBudget, entry: &Submitted) {
     let mut log = lock(&budget.log);
     let Some(cost) = log.charge_target(&entry.target, &key).filter(|charge| charge.status == Charge::Estimate).map(|charge| charge.cost) else { return };
     let _ = log.settle_target(&entry.target, &key, cost, Charge::Unresolved);
+}
+
+/// Whether the catalog's price for `provider`'s `model` is the most it can cost.
+fn bounded(session: &Session, provider: &str, model: &str) -> bool {
+    session.generation_catalog().is_ok_and(|generation| {
+        let catalog = generation.run_catalog();
+        catalog.catalog().models().any(|known| known.up_to && known.provider == provider && known.provider_model == model)
+    })
 }
 
 /// Moves the clocks of a run's live jobs to `now`; one that just began learns what is usual for
@@ -1522,6 +1553,7 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
         provider: None,
         model: None,
         estimate: None,
+        up_to: false,
         state: JobState::Queued,
         sent: false,
         cancel_requested: false,
@@ -1568,6 +1600,7 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
                 view.provider = Some(queued.provider.target().adapter().to_owned());
                 view.model = Some(queued.job.model.clone());
                 view.estimate = estimate;
+                view.up_to = estimate.is_some() && bounded(session, queued.provider.target().adapter(), &queued.job.model);
             }
             let template = Submitted {
                 project: session.document().id(),
@@ -1733,6 +1766,7 @@ fn absorb(
         };
         advance(session, active, progress, notices, runtime, budget, held);
     }
+    notices.append(&mut active.cut_short);
     active.jobs.absorb_reports(&mut reports);
     let_go_of_ended(active, held);
     // What is still waiting belongs to a step that isn't done: on disk until it is.
@@ -1863,16 +1897,29 @@ fn import_local(session: &mut Session, active: &Active, job: JobId) -> Result<()
 
 /// A finished job's outputs, with any assets it made imported into the project. A model job's
 /// result that can't be converted, imported or fitted to its node's ports is held (#369); one
-/// that converts waits in `awaiting` until its step is recorded.
+/// that converts waits in `awaiting` until its step is recorded. One its provider cut short is
+/// held too, unless the host records those.
 fn outputs(session: &mut Session, active: &mut Active, job: JobId, held: &Mutex<held::Held>) -> Result<Finished, String> {
     if !active.provider_jobs.contains(&job) {
         let outputs = local_outputs(&active.runner.sources.outputs, job, || import_local(session, active, job))?;
         return Ok((outputs, nodecraft_providers::Usage::default()));
     }
-    let assets::Delivery { completion: delivery, prepared, .. } = lock(&active.mailbox).deliveries.remove(&job).ok_or("the model's result went missing")?;
+    let assets::Delivery { completion: mut delivery, prepared, .. } = lock(&active.mailbox).deliveries.remove(&job).ok_or("the model's result went missing")?;
     let Some(JobSpec::Generate { node: step, outputs: routes, .. }) = active.run.work(job) else { return Err("the job is not a model call".into()) };
     let step = *step;
-    let converted = convert(session, &active.run, job, routes, &delivery.completed, prepared);
+    let (converted, notice) = match delivery.completed.cut_short.take() {
+        Some(reason) if !active.record_cut_short => (Err(reason), None),
+        cut_short => {
+            let converted = convert(session, &active.run, job, routes, &delivery.completed, prepared);
+            let notice = cut_short.clone().map(|reason| RunNotice::CutShort { canvas: active.canvas, node: active.run.owner(step), reason });
+            // Kept with the result: if that ends up held after all, it still says so.
+            delivery.completed.cut_short = cut_short;
+            (converted, notice)
+        }
+    };
+    if converted.is_ok() {
+        active.cut_short.extend(notice);
+    }
     let Some(template) = lock(&active.templates).get(&job).cloned() else { return converted.map(|outputs| (outputs, delivery.completed.usage)) };
     let sent = sent_key(active, job, &template);
     let kept = |reason: String, completed: Completed| held::HeldResult {

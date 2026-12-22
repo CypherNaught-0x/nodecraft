@@ -5,6 +5,7 @@ use std::time::Duration;
 use nodecraft_engine::Session;
 use nodecraft_format::{AssetStore, Snapshot};
 use nodecraft_graph::{Canvas, Change, Project};
+use nodecraft_provider_testkit::mock::{MockModel, MockOutput, MockProvider};
 use nodecraft_types::{CanvasId, NodeId, ProjectId, TechniqueId};
 use serde_json::{Value, json};
 
@@ -56,6 +57,10 @@ fn serve(policy: Policy) -> Served {
 }
 
 fn serve_with(policy: Policy, webhooks: Option<Webhooks>) -> Served {
+    serve_loaded(policy, webhooks, loaded)
+}
+
+fn serve_loaded(policy: Policy, webhooks: Option<Webhooks>, loaded: fn() -> Result<Loaded, nodecraft_types::Error>) -> Served {
     let dir = tempfile::tempdir().unwrap();
     // The token file is only written to a folder no one else can read.
     let file = nodecraft_automation::control::private_dir(dir.path()).unwrap().join("serve.json");
@@ -147,6 +152,55 @@ fn a_technique_is_listed_run_and_its_output_fetched() {
     let (status, reused) = served.submit(&json!({"inputs": {port: "other"}}), Some("first"));
     assert_eq!(status, 422, "{reused}");
     assert_eq!(reused["error"]["kind"], "idempotency_key_reuse");
+}
+
+/// The text model's adapter, whose replies stop before the end.
+fn stops_early(adapter: &str) -> Result<std::sync::Arc<dyn nodecraft_providers::Provider>, nodecraft_engine::provider_setup::Readiness> {
+    let model = MockModel { cut_short: Some("the mock stopped before the end"), ..MockModel::new(MockOutput::Text) };
+    Ok(std::sync::Arc::new(MockProvider::new(adapter, [("gpt-6-luna".to_owned(), model)])))
+}
+
+/// A project publishing one text card as "Written", on a provider that stops before the end.
+fn cut_short() -> Result<Loaded, nodecraft_types::Error> {
+    let mut project = Project::new(ProjectId::from_bytes([9; 16]), "Served").unwrap();
+    Change::AddCanvas { canvas: Canvas::new(DRAFT, "Draft") }.apply(&mut project).unwrap();
+    let mut session = Session::new(project).unwrap();
+    session.dispatch("node.create", &json!({"canvas": DRAFT, "kind": "source.text", "id": BRIEF, "pos": {"x": 0.0, "y": 0.0}})).unwrap();
+    session.dispatch("node.param_set", &json!({"canvas": DRAFT, "id": BRIEF, "name": "text", "value": {"type": "text", "value": "A kite"}})).unwrap();
+    session.dispatch("node.create", &json!({"canvas": DRAFT, "kind": "generation.text", "id": SWAP, "pos": {"x": 300.0, "y": 0.0}})).unwrap();
+    let model = "openai.gpt-6-luna";
+    let preview = session.dispatch("node.model_preview", &json!({"canvas": DRAFT, "nodes": [SWAP], "model": model})).unwrap();
+    let revision = session.revision();
+    let set = json!({"canvas": DRAFT, "nodes": [SWAP], "model": model, "expected_revision": revision, "preview_binding": preview["binding"]});
+    session.dispatch("node.set_model", &set).unwrap();
+    session.dispatch("edge.connect", &json!({"canvas": DRAFT, "edge": {"id": nodecraft_types::EdgeId::from_bytes([7; 16]), "from": {"node": BRIEF, "port": "out"}, "to": {"node": SWAP, "port": "prompt"}, "order": 0}})).unwrap();
+    crate::quote::prepare(&mut session, DRAFT, &[SWAP], &mut stops_early).unwrap();
+    session
+        .dispatch(
+            "technique.publish",
+            &json!({"canvas": DRAFT, "published": VERSION, "seed": NodeId::from_bytes([6; 16]), "technique": TECHNIQUE, "name": "Write",
+                "inputs": [{"node": BRIEF, "name": "Brief"}], "outputs": [{"node": SWAP, "name": "Written"}], "params": []}),
+        )
+        .unwrap();
+    let snapshot = Snapshot { project: session.document().clone(), assets: AssetStore::default(), epoch: 0 };
+    Ok(Loaded { snapshot, origin: None, maker: Box::new(|| Ok(Box::new(stops_early))) })
+}
+
+#[test]
+fn a_result_cut_short_is_given_and_its_run_fails() {
+    let policy = Policy { max_cost: [("USD".to_owned(), 5_000_000)].into(), ..Policy::default() };
+    let served = serve_loaded(policy, None, cut_short);
+    let (_, listed) = served.json("GET", "/techniques", &[], "");
+    let port = listed["techniques"][0]["inputs"][0]["port"].as_str().unwrap().to_owned();
+    let (status, queued) = served.submit(&json!({"inputs": {port: "A paper boat"}}), None);
+    assert_eq!(status, 202, "{queued}");
+    let run = served.finished(queued["id"].as_str().unwrap());
+    assert_eq!(run["status"], "failed", "{run}");
+    let mut steps: Vec<_> = run["steps"].as_array().unwrap().iter().map(|step| step["status"].as_str().unwrap()).collect();
+    steps.sort_unstable();
+    assert_eq!(steps, ["cut_short", "recorded"], "{run}");
+    assert_eq!(run["outputs"][0]["name"], "Written", "{run}");
+    assert!(run["outputs"][0]["text"].as_str().is_some_and(|text| text.contains("A paper boat")), "{run}");
 }
 
 #[test]
@@ -265,6 +319,7 @@ fn an_expired_file_keeps_its_place_and_answers_gone() {
     let mut run = Run::new("t".into(), 1, None);
     run.status = worker::Status::Succeeded;
     run.expired = true;
+    run.quote = Some(json!({"totals": {"USD": {"micros": 80_000}}, "complete": true, "up_to": ["n"]}));
     run.outputs = vec![
         Produced { name: "Picture".into(), port: "a".into(), item: None, body: Body::Expired { mime: "image/png".into() }, held: None },
         Produced { name: "Caption".into(), port: "b".into(), item: None, body: Body::Text("fox".into()), held: None },
@@ -286,6 +341,7 @@ fn an_expired_file_keeps_its_place_and_answers_gone() {
     let described: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(described["outputs"][0]["expired"], true, "{described}");
     assert_eq!(described["outputs"][1]["n"], 1, "{described}");
+    assert_eq!((&described["cost"]["complete"], &described["cost"]["up_to"]), (&json!(true), &json!(true)), "the price is the most it can cost");
 }
 
 fn parse(raw: &[u8]) -> Result<http::Request, Refusal> {

@@ -1892,6 +1892,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "fontconfig-parser"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371ed091fc542446597d799cc6fe2839f763edd49b89208b4cad2973674452dd"
+dependencies = [
+ "roxmltree 0.21.2",
+]
+
+[[package]]
+name = "fontdb"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f"
+dependencies = [
+ "fontconfig-parser",
+ "log",
+ "memmap2",
+ "slotmap",
+ "tinyvec",
+]
+
+[[package]]
 name = "foreign-types"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3412,6 +3434,8 @@ dependencies = [
  "serde",
  "serde_json",
  "skrifa 0.47.0",
+ "unicode-bidi",
+ "unicode-segmentation",
  "vello_cpu 0.1.0",
 ]
 
@@ -3506,6 +3530,7 @@ dependencies = [
  "craft-settings",
  "ed25519-dalek",
  "flate2",
+ "fontdb",
  "futures",
  "getrandom 0.3.4",
  "keyring",
@@ -3525,7 +3550,7 @@ dependencies = [
  "nodecraft-sync",
  "nodecraft-template-data",
  "nodecraft-types",
- "roxmltree",
+ "roxmltree 0.20.0",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -3534,6 +3559,7 @@ dependencies = [
  "tokio",
  "url",
  "wasm-bindgen-test",
+ "web-time",
  "zip",
 ]
 
@@ -3611,7 +3637,7 @@ dependencies = [
  "kurbo 0.13.1",
  "quick-xml",
  "resvg",
- "roxmltree",
+ "roxmltree 0.20.0",
  "serde",
  "serde_json",
  "svgtypes",
@@ -3670,6 +3696,7 @@ dependencies = [
  "image",
  "js-sys",
  "memchr",
+ "native-tls",
  "nodecraft-catalog",
  "nodecraft-comfy",
  "nodecraft-media",
@@ -3677,6 +3704,8 @@ dependencies = [
  "reqwest",
  "rig-core",
  "rsa",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -5306,6 +5335,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rsa"
 version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6520,7 +6558,7 @@ dependencies = [
  "kurbo 0.11.3",
  "log",
  "pico-args",
- "roxmltree",
+ "roxmltree 0.20.0",
  "simplecss",
  "siphasher",
  "strict-num",

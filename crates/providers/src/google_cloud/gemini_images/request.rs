@@ -29,11 +29,9 @@ fn model(id: &str) -> Option<Model> {
 
 /// A choice setting, or `None` when it isn't set.
 fn choice<'a>(job: &'a ProviderJob, name: &str, allowed: &[&str]) -> Result<Option<&'a str>, ProviderError> {
-    match job.params.get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) if allowed.contains(&s.as_str()) => Ok(Some(s.as_str())),
-        Some(_) => Err(invalid(format!("this Gemini image model's {name} is one of {}", allowed.join(", ")))),
-    }
+    // Null is unset here.
+    let value = job.params.get(name).filter(|value| !value.is_null());
+    crate::common::choice(value, allowed).map_err(|_| invalid(format!("this Gemini image model's {name} is one of {}", allowed.join(", "))))
 }
 
 /// A reference image whose bytes match its type, within the limits, as a request part.

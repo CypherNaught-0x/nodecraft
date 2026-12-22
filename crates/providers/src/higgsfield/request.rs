@@ -1,6 +1,7 @@
 //! A job checked and shaped into a Higgsfield request body. Nothing here touches the network.
 use super::*;
 use crate::JobInput;
+use crate::common::count;
 use serde_json::{Map, Value, json};
 
 pub(super) const ASPECTS: [&str; 7] = ["9:16", "16:9", "4:3", "3:4", "1:1", "2:3", "3:2"];
@@ -42,10 +43,6 @@ fn chars(text: &str, max: usize) -> bool {
 fn text(value: &Value, what: &str, allowed: &[&'static str]) -> Result<&'static str, ProviderError> {
     let s = value.as_str().ok_or_else(|| invalid(format!("Higgsfield {what} must be text")))?;
     allowed.iter().copied().find(|a| *a == s).ok_or_else(|| invalid(format!("unknown Higgsfield {what}")))
-}
-/// A count given as a number or as the text of a choice.
-fn count(value: &Value) -> Option<u64> {
-    value.as_u64().or_else(|| value.as_str().and_then(|s| s.parse().ok()))
 }
 /// SOUL 2's settings. Image to image always reworks its prompt from the scene image, so it takes
 /// no prompt-enhancement switch and none is sent.

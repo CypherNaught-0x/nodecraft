@@ -74,7 +74,7 @@ pub(super) fn prepare(j: &ProviderJob, l: Limits) -> Result<(Record, Vec<u8>), P
     }
     observe(0);
     drop(nodecraft_media::decode_image(bytes, &l.image(true)).map_err(|_| invalid("Pika first-frame codec refused"))?);
-    let image_url = uri(mime, bytes, encoded_len)?;
+    let image_url = uri(mime, bytes)?;
     body.image_url = &image_url;
     let mut out = Vec::new();
     reserve(&mut out, length)?;
@@ -185,7 +185,7 @@ pub(super) fn prepare_frames(j: &ProviderJob, l: Limits) -> Result<(Record, Vec<
     }
     let mut image_urls = Vec::with_capacity(frames.len());
     for (mime, bytes) in &frames {
-        image_urls.push(uri(mime, bytes, encoded(mime, bytes)?)?);
+        image_urls.push(uri(mime, bytes)?);
     }
     let body = FramesBody { prompt, image_urls, transitions: transitions.into_iter().map(|duration| Transition { duration }).collect(), resolution: "720p" };
     let mut out = Vec::new();

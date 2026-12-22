@@ -92,11 +92,10 @@ impl NodeCraftApp {
         let full = held.len() >= MAX_HELD;
         let heading = if full {
             format!("{} paid results need a decision before anything else runs", held.len())
+        } else if held.len() == 1 {
+            "1 result isn't on its card".to_owned()
         } else {
-            match held.len() {
-                1 => "1 result isn't on its card".to_owned(),
-                n => format!("{n} results aren't on their cards"),
-            }
+            format!("{} results aren't on their cards", held.len())
         };
         ui.label(egui::RichText::new(heading).color(if full { t.danger } else { t.text }));
         let kept = if let [view] = held {
@@ -134,7 +133,7 @@ impl NodeCraftApp {
                     let idle = view.pending.is_none();
                     let retry = ui.add_enabled(idle && view.retry, egui::Button::new("Retry"));
                     let retry = if view.retry {
-                        retry.on_hover_text("Record it on its card again")
+                        retry.on_hover_text("Record it on its card; nothing is sent or charged")
                     } else {
                         retry.on_disabled_hover_text("Its step needed other jobs' results too")
                     };
@@ -272,12 +271,15 @@ fn price(view: &JobView) -> String {
     if view.provider.is_none() {
         return "Free".into();
     }
-    let estimate = view.estimate.map(nodecraft_exec::cost::format_money);
+    let estimate = view.estimate.map(|estimate| {
+        let estimate = nodecraft_exec::cost::format_money(estimate);
+        if view.up_to { format!("Up to {estimate}") } else { format!("{estimate} est.") }
+    });
     match (&view.state, estimate) {
         (JobState::Cancelled | JobState::Failed { .. }, _) if !view.sent => "Not charged".into(),
-        (JobState::Cancelled | JobState::Failed { .. }, Some(estimate)) => format!("{estimate} est., unresolved"),
+        (JobState::Cancelled | JobState::Failed { .. }, Some(estimate)) => format!("{estimate}, unresolved"),
         (JobState::Cancelled | JobState::Failed { .. }, None) => "Unresolved".into(),
-        (_, Some(estimate)) => format!("{estimate} est."),
+        (_, Some(estimate)) => estimate,
         (_, None) => "Unpriced".into(),
     }
 }

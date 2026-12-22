@@ -603,6 +603,7 @@ impl Worker {
 /// `run.start`'s.
 pub fn within(quote: &Value, policy: &Policy) -> Result<(), Error> {
     let refused = |message: String| Error::new(ErrorKind::Budget, message);
+    let costs = if crate::quote::up_to(quote) { "could cost up to" } else { "would cost" };
     for (code, total) in quote["totals"].as_object().into_iter().flatten() {
         let micros = total["micros"].as_u64().ok_or_else(|| Error::new(ErrorKind::Internal, "the quote's total is unreadable"))?;
         if micros == 0 {
@@ -610,10 +611,10 @@ pub fn within(quote: &Value, policy: &Policy) -> Result<(), Error> {
         }
         match policy.max_cost.get(code) {
             Some(limit) if micros <= *limit => {}
-            Some(limit) => return Err(refused(format!("the run would cost {} {code}, over the limit of {} {code}", amount(micros), amount(*limit)))),
+            Some(limit) => return Err(refused(format!("the run {costs} {} {code}, over the limit of {} {code}", amount(micros), amount(*limit)))),
             None => {
                 return Err(refused(format!(
-                    "the run would cost {} {code}, and the server may not spend {code}; start it with `--max-cost {code}=<amount>`",
+                    "the run {costs} {} {code}, and the server may not spend {code}; start it with `--max-cost {code}=<amount>`",
                     amount(micros)
                 )));
             }

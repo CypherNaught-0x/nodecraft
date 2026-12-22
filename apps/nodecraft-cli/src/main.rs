@@ -760,6 +760,9 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+    // Characters no font of the project has draw with this computer's own fonts, as in the app;
+    // NODECRAFT_SYSTEM_FONTS=0 leaves them out.
+    nodecraft_engine::text_fonts::enable(true);
     match args.first().map(String::as_str) {
         Some("--version" | "-V" | "version") => {
             println!("nodecraft-cli {}", nodecraft_engine::build_info::long_version());

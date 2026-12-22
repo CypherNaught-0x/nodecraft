@@ -592,6 +592,8 @@ pub struct NodeCraftApp {
     /// The split being picked: seen in this frame's open menu, shown on the card next frame.
     split_seen: Option<(NodeId, u32, u32)>,
     split_shown: Option<(NodeId, u32, u32)>,
+    /// The split a worker is cutting tiles for.
+    splitting: Option<split::Splitting>,
     /// The "Turn into" menu after a new noodle was dropped on empty canvas.
     turn_into: Option<TurnInto>,
     topbar: topbar::Topbar,
@@ -1327,6 +1329,7 @@ impl NodeCraftApp {
             split_size: (2, 2),
             split_seen: None,
             split_shown: None,
+            splitting: None,
             turn_into: None,
             topbar: Default::default(),
             model_choice: None,
@@ -1605,6 +1608,7 @@ impl NodeCraftApp {
         self.poll_paste_media(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_folder_import(ui.ctx(), t);
+        self.poll_split(ui.ctx(), t);
         let search_blocks = if model_blocks { true } else { self.search_overlay(ui) };
         let selected_before = self.selection.clone();
         let mut minimap_press = None;
@@ -2779,6 +2783,13 @@ impl NodeCraftApp {
         {
             self.notice = self.notices.error(error.message);
         }
+        if let Some((id, model)) = intents.iter().find_map(|(id, intent)| match intent {
+            Intent::ReplaceModel(model) => Some((*id, model.clone())),
+            _ => None,
+        }) && let Err(error) = self.review_model(id, &model)
+        {
+            self.notice = self.notices.error(error.message);
+        }
         for (id, intent) in intents {
             // A model-opening click can make a text draft lose focus in this same pass.
             // Preserve its draft; never auto-commit it before constructing the preview.
@@ -2809,7 +2820,7 @@ impl NodeCraftApp {
                 Intent::Variations(count) => ("node.variations_set", json!({"canvas":self.canvas,"id":id,"count":count}), None),
                 Intent::VariationCards(cards) => ("canvas.set_variation_cards", json!({"canvas":self.canvas,"cards":cards}), None),
                 Intent::Cache(enabled) => ("node.cache_set", json!({"canvas":self.canvas,"id":id,"enabled":enabled}), None),
-                Intent::Model => continue,
+                Intent::Model | Intent::ReplaceModel(_) => continue,
                 Intent::Migrate => {
                     self.migrate_card(id);
                     continue;
@@ -3969,6 +3980,8 @@ mod prompt_overlay_tests;
 mod reader_tests;
 #[cfg(test)]
 mod recraft35_tests;
+#[cfg(test)]
+mod retired_model_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod runs_tests;

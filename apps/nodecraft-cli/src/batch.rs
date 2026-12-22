@@ -229,6 +229,7 @@ fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut 
     let mut quotes = Vec::new();
     let mut totals = BTreeMap::new();
     let mut all_complete = true;
+    let mut up_to = false;
     let mut refusal = None;
     for (index, row) in bindings.iter().enumerate() {
         let mut session = session(target, row, runner.services()?)?;
@@ -241,17 +242,18 @@ fn execute(args: &Args, target: &Target, bindings: &[Vec<Binding>], maker: &mut 
         let quote = crate::quote::quote(&mut session, target.canvas, &wanted)?;
         add_totals(&mut totals, &quote)?;
         all_complete &= quote["complete"] == true;
+        up_to |= crate::quote::up_to(&quote);
         limits(&quote, &args.max_cost)?;
         if !args.quote_only
             && let Err(error) = crate::run::check_consent(&quote, Consent { spend: args.options.yes })
         {
             refusal.get_or_insert(error);
         }
-        quotes.push(json!({"row":index.saturating_add(1),"allowed":quote["allowed"],"complete":quote["complete"],"totals":quote["totals"],"steps":quote["steps_total"]}));
+        quotes.push(json!({"row":index.saturating_add(1),"allowed":quote["allowed"],"complete":quote["complete"],"up_to":crate::quote::up_to(&quote),"totals":quote["totals"],"steps":quote["steps_total"]}));
     }
     total_limit(&totals, all_complete, &args.max_total)?;
     if args.quote_only {
-        return Ok(json!({"quoted":true,"complete":all_complete,"totals_micros":totals,"rows":quotes}));
+        return Ok(json!({"quoted":true,"complete":all_complete,"up_to":up_to,"totals_micros":totals,"rows":quotes}));
     }
     if let Some(error) = refusal {
         return Err(error);
@@ -335,7 +337,8 @@ pub fn command(arguments: &[String]) -> ExitCode {
     }
 }
 fn text_report(report: &Value) -> String {
-    let mut text = if report["quoted"] == true { format!("Batch quote (micros by currency): {}\n", report["totals_micros"]) } else { String::new() };
+    let most = if report["up_to"] == true { "up to " } else { "" };
+    let mut text = if report["quoted"] == true { format!("Batch quote (micros by currency): {most}{}\n", report["totals_micros"]) } else { String::new() };
     for row in report["rows"].as_array().into_iter().flatten() {
         text.push_str(&format!("Row {}: {}\n", row["row"], row["status"].as_str().unwrap_or("quoted")));
         if row["steps"].is_array() {

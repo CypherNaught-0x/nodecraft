@@ -534,3 +534,47 @@ fn captions_are_added_at_the_playhead_edited_and_deleted_as_undo_steps() {
     assert!(h.state().timeline_editor.as_ref().unwrap().draft.is_none());
     assert!(h.query_by_label("Delete caption").is_some());
 }
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_caption_says_which_characters_no_font_has_and_takes_a_font_file() {
+    let mut h = opened();
+    let text = "Hello \u{3053}\u{3093}";
+    dispatch(&mut h, "timeline.caption_add", json!({"caption": "a", "text": text, "start_us": 0, "end_us": 2_000_000, "size": 120}));
+    dispatch(&mut h, "timeline.caption_add", json!({"caption": "b", "text": "Plain", "start_us": 0, "end_us": 10}));
+    h.get_by_label("Plain").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("No font here has").is_none());
+    h.get_by_label(text).click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("No font here has \u{201c}\u{3053}\u{201d} (U+3053) or").is_some());
+    assert!(h.query_by_label_contains("won't render until then").is_some());
+    shot(&mut h, "timeline-caption-missing-characters");
+
+    // A font file picked for the caption is added to the card, then set on the caption.
+    let lineage = h.state().session.document_lineage();
+    let editor = h.state_mut().timeline_editor.as_mut().unwrap();
+    editor.picking = Some(super::layer_fonts::Picking::ready(Some("a".into()), super::deck_fonts_tests::lito()));
+    editor.picking_lineage = Some(lineage);
+    h.run_steps(4);
+    assert_eq!(captions(&mut h)[0]["font"], json!("Lito"), "{:?}", h.state().notice);
+    assert_eq!(captions(&mut h)[1]["font"], json!("lato"), "only the caption it was picked for");
+    shot(&mut h, "timeline-caption-fonts");
+    // Removed from the card, the caption keeps the name and says what it draws with.
+    h.get_by_label("Remove Lito").scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label("Remove Lito").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Remove Lito").is_none());
+    assert!(h.query_by_label_contains("Lito isn't held by this card").is_some());
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Remove Lito").is_some());
+}
+
+/// A picture of the app, when `NODECRAFT_SCREENSHOT_DIR` asks for them.
+fn shot(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
+    if let Ok(dir) = std::env::var("NODECRAFT_SCREENSHOT_DIR") {
+        h.render().unwrap().save(std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+    }
+}

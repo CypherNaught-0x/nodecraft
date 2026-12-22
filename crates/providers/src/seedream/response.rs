@@ -352,8 +352,7 @@ fn status(reply: &HttpResponse, key: &Secret) -> Result<(), ProviderError> {
         let what = format!("Seedream refused the request (HTTP {}, {code})", reply.status);
         ProviderError::new(crate::modelark::kind(&code, reply.status), format!("{}{billed}", crate::reason::because(&what, &message)))
     };
-    e.retry_after_ms =
-        reply.header("retry-after").filter(|s| s.len() <= 16).and_then(|s| s.parse::<u64>().ok()).and_then(|s| s.checked_mul(1000)).filter(|n| *n <= 3600000);
+    e.retry_after_ms = crate::common::retry_after(reply);
     Err(e)
 }
 pub(super) fn parse(reply: HttpResponse, l: Limits, key: &Secret) -> Result<Completed, ProviderError> {
@@ -407,7 +406,7 @@ pub(super) fn parse(reply: HttpResponse, l: Limits, key: &Secret) -> Result<Comp
     // Count attempts, including decoder errors, so tests prove geometry refuses before entry.
     observe(3);
     let _ = nodecraft_media::decode_image(&bytes, &l.image(false)).map_err(|_| malformed("Seedream output is corrupt"))?;
-    Ok(Completed { outputs: vec![Output::Bytes { mime: "image/jpeg".into(), bytes: Arc::from(bytes) }], usage })
+    Ok(Completed { outputs: vec![Output::Bytes { mime: "image/jpeg".into(), bytes: Arc::from(bytes) }], usage, cut_short: None })
 }
 
 // The codec may ignore bytes after EOI. Walk marker extents without copying or interpreting

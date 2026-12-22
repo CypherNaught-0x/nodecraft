@@ -156,6 +156,7 @@ The Luma download limit is NodeCraft's own 256 MiB per-result bound, not a vendo
 | `mistral.large-4` | [Documentation](https://docs.mistral.ai/models/mistral-large-4-0) | 2026-11-08 |
 | `mistral.small-4` | [Documentation](https://docs.mistral.ai/models/mistral-small-4-0-26-03) | 2026-11-08 |
 | `openai-audio.mini-tts` | [Documentation](https://developers.openai.com/api/docs/deprecations) | 2026-10-27 |
+| `openai-audio.realtime-mini` | [Documentation](https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini) | 2026-12-22 |
 | `openai-audio.transcribe` | [Documentation](https://developers.openai.com/api/docs/models/gpt-transcribe) | 2026-10-27 |
 | `openai-images.flare` | [Documentation](https://developers.openai.com/api/docs/guides/image-prompting) | 2026-10-27 |
 | `openai-images.sunburst` | [Documentation](https://developers.openai.com/api/docs/guides/image-prompting) | 2026-10-27 |

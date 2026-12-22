@@ -677,7 +677,11 @@ fn model_row(ui: &mut egui::Ui, model: &ModelDescriptor, unavailable: Option<&st
     ui.add(egui::Label::new(&model.description).truncate()).on_hover_text(&model.description);
     ui.add(muted(format!("Selection tier {}/5 · Time hint {} s", model.quality, model.latency_s)))
         .on_hover_text("The time hint is configured catalog metadata. Actual waiting time depends on the request and provider load.");
-    ui.add(muted(price_label(model)));
+    let mut facts = price_label(model);
+    if let Some(retires) = &model.retires {
+        facts.push_str(&format!(" · Ends {}", retires.on));
+    }
+    ui.add(muted(facts));
     if let Some(reason) = unavailable {
         response.on_disabled_hover_ui(|ui| {
             ui.label(reason);
@@ -778,19 +782,25 @@ fn amount(money: Money) -> String {
     if fraction.is_empty() { format!("{whole} {}", String::from(money.currency)) } else { format!("{whole}.{fraction} {}", String::from(money.currency)) }
 }
 fn price_label(model: &ModelDescriptor) -> String {
-    use nodecraft_catalog::Pricing;
     // The picker describes a catalog rate, without a workflow's runtime server evidence.
     // This model's Free rate covers local nodes only, never paid partner nodes (#872).
     if model.id == nodecraft_nodes::comfy_workflow::MODEL_ID {
         return "Workflow dependent; partner cost unknown".into();
     }
+    if model.up_to { format!("Up to {}", rate(model)) } else { rate(model) }
+}
+fn rate(model: &ModelDescriptor) -> String {
+    use nodecraft_catalog::Pricing;
     match &model.pricing {
         Pricing::Free => "Free".into(),
         Pricing::ByUsage { currency } => format!("Usage based ({})", String::from(*currency)),
         Pricing::PerCall { price } => format!("{} / call", amount(price.0)),
         Pricing::PerUnit { unit, price, .. } => format!("{} / {}", amount(price.0), unit_label(*unit)),
         Pricing::PerUnitByChoice { unit, prices, input_fee, .. } => {
-            let mut label = match prices.values().map(|price| price.0).min_by_key(|money| money.micros) {
+            let listed = prices.values().map(|price| price.0);
+            // "Up to" names the dearest choice.
+            let mut label = match if model.up_to { listed.max_by_key(|money| money.micros) } else { listed.min_by_key(|money| money.micros) } {
+                Some(dearest) if model.up_to => format!("{} / {}", amount(dearest), unit_label(*unit)),
                 Some(cheapest) if prices.len() > 1 => format!("From {} / {}", amount(cheapest), unit_label(*unit)),
                 Some(price) => format!("{} / {}", amount(price), unit_label(*unit)),
                 None => format!("Priced per {}", unit_label(*unit)),
@@ -801,8 +811,13 @@ fn price_label(model: &ModelDescriptor) -> String {
             label
         }
         Pricing::PerOutputMegapixel { first, additional, .. } => {
-            format!("{} first MP + {} / extra MP", amount(first.0), amount(additional.0))
+            if first == additional {
+                format!("{} / megapixel", amount(first.0))
+            } else {
+                format!("{} first MP + {} / extra MP", amount(first.0), amount(additional.0))
+            }
         }
+        Pricing::ByTextLength { short, long, .. } => format!("{} for a short text, {} for a long one", amount(short.0), amount(long.0)),
         Pricing::PerSourceSecond { prices, .. } => match prices.values().map(|price| price.0).min_by_key(|money| money.micros) {
             Some(cheapest) if prices.len() > 1 => format!("From {} / second of source", amount(cheapest)),
             Some(price) => format!("{} / second of source", amount(price)),
@@ -814,7 +829,7 @@ fn unit_label(unit: Unit) -> &'static str {
     match unit {
         Unit::Call => "call",
         Unit::Image => "image",
-        Unit::Second => "second",
+        Unit::Second | Unit::SecondOf16Frames => "second",
         Unit::Megapixel => "megapixel",
         Unit::ThousandTokens => "1,000 tokens",
         Unit::ThousandCharacters => "1,000 characters",
@@ -834,6 +849,9 @@ fn modality(modality: Modality) -> &'static str {
 }
 fn model_details(ui: &mut egui::Ui, model: &ModelDescriptor) {
     ui.label(&model.description);
+    if let Some(checked) = model.price_checked {
+        ui.label(format!("Price checked on {checked}"));
+    }
     for mode in &model.modes {
         ui.label(format!("{} to {}", mode.id, modality(mode.output)));
         for role in &mode.inputs {

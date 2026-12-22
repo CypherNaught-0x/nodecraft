@@ -75,6 +75,12 @@ fn paid_target(dir: &Path, config: &Args) -> (Target, Vec<Vec<Binding>>) {
     let rows = ["first", "second"].into_iter().map(|value| target.bindings(&[format!("{node}.prompt={value}")], dir, &mut files).unwrap()).collect();
     (target, rows)
 }
+#[test]
+fn a_batch_quote_that_is_a_bound_says_so() {
+    let quoted = |up_to: bool| text_report(&json!({"quoted": true, "up_to": up_to, "totals_micros": {"USD": 120000}, "rows": []}));
+    assert_eq!(quoted(true), "Batch quote (micros by currency): up to {\"USD\":120000}\n");
+    assert_eq!(quoted(false), "Batch quote (micros by currency): {\"USD\":120000}\n");
+}
 fn paid_config(dir: &Path) -> Args {
     args(&["unused.ncraft".into(), "--csv".into(), "unused.csv".into(), "--out".into(), dir.to_str().unwrap().into()]).unwrap()
 }
@@ -99,6 +105,7 @@ fn cli97_paid_batches_preflight_all_rows_and_aggregate_limits_without_any_genera
     let quoted = execute(&config, &target, &rows, &mut maker).unwrap();
     assert_eq!(quoted["totals_micros"]["USD"], 120000);
     assert_eq!(quoted["rows"].as_array().unwrap().len(), 2);
+    assert_eq!((&quoted["up_to"], &quoted["rows"][0]["up_to"]), (&json!(false), &json!(false)));
     assert!(mock.requests().is_empty());
     assert_eq!(mock.billed(), 0);
     assert!(!std::fs::read_dir(dir.path()).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("batch-")));

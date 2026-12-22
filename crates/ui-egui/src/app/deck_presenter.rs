@@ -28,11 +28,13 @@ pub(super) struct Presenter {
     /// The current slide's rendered text and shape layers, by layer id.
     textures: HashMap<String, Rendered>,
     pub(super) font_files: FontFiles,
+    /// The characters no font here has on the slide shown, by document revision, slide and fonts.
+    gaps: Option<((u64, usize, u64), Vec<String>)>,
 }
 
 impl Presenter {
     pub(super) fn new(canvas: CanvasId, node: NodeId) -> Self {
-        Self { canvas, node, index: 0, listing: None, textures: HashMap::new(), font_files: FontFiles::default() }
+        Self { canvas, node, index: 0, listing: None, textures: HashMap::new(), font_files: FontFiles::default(), gaps: None }
     }
 }
 
@@ -190,6 +192,16 @@ impl NodeCraftApp {
             _ => {}
         }
 
+        // What each layer of the slide shows.
+        let slide = listing.slides.get(presenter.index);
+        let drawn = slide.map(|(slide, sources)| {
+            deck::drawable(slide, listing.frame, |origin, nth| match sources.iter().find(|s| s.origin == origin && s.nth == nth) {
+                Some(Source { image: Some(image), .. }) => Shown::Image(image.clone()),
+                Some(Source { text: Some(text), .. }) => Shown::Text(text.clone()),
+                _ => Shown::Missing,
+            })
+        });
+
         presenter.font_files.load(self.session.assets(), &listing.fonts);
         let mut missing_fonts: Vec<&str> = Vec::new();
         for layer in listing.slides.get(presenter.index).into_iter().flat_map(|(slide, _)| slide.layers.iter().filter_map(|item| item.layer())) {
@@ -206,6 +218,27 @@ impl NodeCraftApp {
             [name] => Some(format!("Using Lato for {name}")),
             names => Some(format!("Using Lato for {} unavailable fonts", names.len())),
         };
+        let fonts = presenter.font_files.fonts(&listing.fonts);
+        let fonts_key = presenter.font_files.render_key(&listing.fonts);
+        // Looked up once a slide: it reads every character.
+        let asked = (revision, presenter.index, fonts_key);
+        if presenter.gaps.as_ref().is_none_or(|(key, _)| *key != asked) {
+            let mut missing: Vec<String> = Vec::new();
+            for layer in drawn.iter().flat_map(|d| &d.layers).filter(|l| l.visible) {
+                for c in layers::text_report(layer, &fonts).unwrap_or_default().missing {
+                    if !missing.contains(&c) {
+                        missing.push(c);
+                    }
+                }
+            }
+            presenter.gaps = Some((asked, missing));
+        }
+        let missing = presenter.gaps.as_ref().map_or(&[][..], |(_, missing)| missing);
+        let gaps = (!missing.is_empty()).then(|| format!("No font here has {}", layers::quoted(missing)));
+        let font_notice = match (font_notice, gaps) {
+            (Some(font), Some(gaps)) => Some(format!("{font} · {gaps}")),
+            (font, gaps) => font.or(gaps),
+        };
         let t = *self.theme.tokens();
         let content = ctx.content_rect();
         let gap = t.control_gap * 2.0;
@@ -218,19 +251,8 @@ impl NodeCraftApp {
         let slide_rect = Rect::from_center_size(Pos2::new(content.center().x, content.min.y + gap + room.y / 2.0), size);
         let stage = Stage { origin: slide_rect.min, scale };
 
-        // What each layer of the slide shows.
-        let slide = listing.slides.get(presenter.index);
-        let drawn = slide.map(|(slide, sources)| {
-            deck::drawable(slide, frame, |origin, nth| match sources.iter().find(|s| s.origin == origin && s.nth == nth) {
-                Some(Source { image: Some(image), .. }) => Shown::Image(image.clone()),
-                Some(Source { text: Some(text), .. }) => Shown::Text(text.clone()),
-                _ => Shown::Missing,
-            })
-        });
         let edge = (content.size().max_elem() * ctx.pixels_per_point()).min(2048.0);
         let render_at = render_scale(scale * f64::from(ctx.pixels_per_point()));
-        let fonts = presenter.font_files.fonts(&listing.fonts);
-        let fonts_key = presenter.font_files.render_key(&listing.fonts);
         let mut art = HashMap::new();
         for layer in drawn.iter().flat_map(|d| &d.layers) {
             let shown = match &layer.content {

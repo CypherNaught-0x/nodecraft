@@ -154,6 +154,13 @@ Other workflows cover what the legs leave out:
 - **Packaging lint** checks the scripts in `packaging/`.
 - **Performance** collects the [performance workloads](performance.md) once a week.
 
+## Text and this computer's fonts
+
+Text draws with the font it names, then the bundled Lato, then, in the desktop app and the CLI, this
+computer's own fonts ([decision](decisions/2026-12-22-text-falls-back-to-system-fonts.md)).
+`NODECRAFT_SYSTEM_FONTS=0` leaves the last out, which shows what another computer without them would
+draw. Tests never turn them on.
+
 ## Image actions on the GPU
 
 The desktop app runs built-in image actions on the GPU and falls back to the CPU reference
@@ -279,7 +286,7 @@ rather than reusing an old recorder-only nanosecond estimate.
 | `cargo xtask wasm` | `cargo check --target wasm32-unknown-unknown` for every layered crate and the `nodecraft-web` app |
 | `cargo xtask browser` | the browser tests (#1038), compiled to wasm32 and run in headless Chrome by `wasm-bindgen-test-runner`; needs `cargo install wasm-bindgen-cli --version <Cargo.lock's wasm-bindgen> --locked` and a `chromedriver` matching the installed Chrome (on `PATH`, or `CHROMEDRIVER`). CI's Linux leg runs it |
 | `cargo xtask web-boot [SITE] [--shots DIR]` | start the packaged browser app in headless Chrome and fail if it doesn't come up ([below](#starting-the-packaged-browser-app)); needs Chrome, no WebDriver. The nightly and release workflows run it |
-| `cargo xtask catalog-check` | validate `assets/catalog/*.toml` and that each file is built in (`docs/catalog.md`); also part of `cargo test` |
+| `cargo xtask catalog-check` | validate `assets/catalog/*.toml` and that each file is built in (`docs/catalog.md`), and warn about prices last checked more than 90 days ago; also part of `cargo test` |
 | `cargo xtask decisions` | check `docs/decisions/`: dated record files with matching headings, and no entries in `docs/decisions.md`; also part of the `layers` step of `ci` |
 | `cargo xtask ci` | all of the above plus fmt, clippy and tests; stops at the first failure |
 | `cargo xtask ci --quick [--base REF]` | fmt, clippy, layers and the changed packages' tests without the slow ones ([Quick and full](#quick-and-full)) |

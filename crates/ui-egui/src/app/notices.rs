@@ -67,6 +67,7 @@ pub(crate) fn kind_for(event: &nodecraft_engine::run_host::RunNotice) -> Option<
     use nodecraft_engine::run_host::RunNotice;
     match event {
         RunNotice::Failed { .. } | RunNotice::Unaccounted { .. } | RunNotice::Refused { .. } | RunNotice::Unsaved { .. } => Some(NoticeKind::Error),
+        RunNotice::CutShort { .. } => Some(NoticeKind::Warning),
         RunNotice::Placed { .. } => Some(NoticeKind::Success),
         RunNotice::Started { .. }
         | RunNotice::Recorded { .. }

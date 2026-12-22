@@ -171,6 +171,8 @@ fn fixture_session(provider: Arc<dyn Provider>) -> (Session, CanvasId, NodeId) {
     resources.insert(snapshot.clone());
     resources.insert(snapshot.run_catalog());
     resources.insert(nodecraft_engine::run_cmds::BudgetState { budgets: Default::default(), spent: Default::default() });
+    // Before OpenAI switches this model off.
+    resources.insert(nodecraft_engine::calendar::Calendar::fixed("2026-12-22".parse().unwrap()));
     let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources);
     route(&mut session, provider, node);
     session.register_run_host(|_| Ok(json!({"run": "fixture"}))).unwrap();

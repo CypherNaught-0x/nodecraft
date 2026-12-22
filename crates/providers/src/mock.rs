@@ -67,11 +67,13 @@ pub struct MockModel {
     pub fail: Option<MockFailure>,
     /// Never says how far a running job is, as many providers don't.
     pub silent: bool,
+    /// Why its result stops before the end, if it does.
+    pub cut_short: Option<&'static str>,
 }
 
 impl MockModel {
     pub fn new(output: MockOutput) -> Self {
-        Self { output, polls: 0, cost: None, tokens: None, billable_units: None, execution_ms: None, fail: None, silent: false }
+        Self { output, polls: 0, cost: None, tokens: None, billable_units: None, execution_ms: None, fail: None, silent: false, cut_short: None }
     }
 }
 
@@ -268,6 +270,7 @@ fn result(model: &MockModel, job: &ProviderJob) -> Completed {
     done.usage.output_tokens = model.tokens.map(|(_, output)| output);
     done.usage.billable_units = model.billable_units;
     done.usage.execution_ms = model.execution_ms;
+    done.cut_short = model.cut_short.map(str::to_owned);
     done
 }
 

@@ -112,8 +112,8 @@ pub(super) fn prepare(j: &ProviderJob, l: Limits, model: Model) -> Result<(Recor
         observe(0);
         drop(nodecraft_media::decode_image(bytes, &l.image(true)).map_err(|_| invalid("LTX frame codec refused"))?);
     }
-    let first_uri = first.zip(first_len).map(|((mime, bytes), length)| uri(mime, bytes, length)).transpose()?;
-    let last_uri = last.zip(last_len).map(|((mime, bytes), length)| uri(mime, bytes, length)).transpose()?;
+    let first_uri = first.map(|(mime, bytes)| uri(mime, bytes)).transpose()?;
+    let last_uri = last.map(|(mime, bytes)| uri(mime, bytes)).transpose()?;
     body.image_url = first_uri.as_deref();
     body.end_image_url = last_uri.as_deref();
     let mut out = Vec::new();
