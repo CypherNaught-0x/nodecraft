@@ -95,7 +95,9 @@ fn definitions(root: &Path) -> Result<String, String> {
         "test-support/perf152_fixture.rs",
         "crates/graph/tests/changesets/perf152.rs",
         "crates/graph/tests/changesets.rs",
+        "crates/graph/tests/it.rs",
         "crates/engine/tests/perf152.rs",
+        "crates/engine/tests/it.rs",
         "crates/ui-egui/src/app/perf.rs",
         "crates/ui-egui/src/app/perf/regression152.rs",
         "crates/graph/Cargo.toml",
@@ -106,6 +108,30 @@ fn definitions(root: &Path) -> Result<String, String> {
     ];
     hash(root, &paths.into_iter().map(str::to_owned).collect::<Vec<_>>())
 }
+/// One benchmark: the test binary to build and the single test in it to run.
+pub(super) struct Suite {
+    pub(super) id: &'static str,
+    pub(super) package: &'static str,
+    /// The `[[test]]` target, or `None` for the crate's own unit tests (`--lib`).
+    pub(super) test: Option<&'static str>,
+    pub(super) filter: &'static str,
+}
+impl Suite {
+    /// The target name Cargo reports for the binary it built.
+    fn artifact(&self) -> String {
+        self.test.map_or_else(|| self.package.replace('-', "_"), str::to_owned)
+    }
+    fn target_args(&self) -> Vec<&'static str> {
+        self.test.map_or_else(|| vec!["--lib"], |name| vec!["--test", name])
+    }
+}
+/// The integration tests are modules of one binary per crate (`tests/it.rs`), so those filters
+/// start with the module. `every_suite_names_a_test_cargo_builds` checks them against the crates.
+pub(super) const SUITES: &[Suite] = &[
+    Suite { id: "graph", package: "nodecraft-graph", test: Some("it"), filter: "changesets::structural_chain_apply_undo_redo_benchmark" },
+    Suite { id: "engine", package: "nodecraft-engine", test: Some("it"), filter: "perf152::perf152_hot_paths" },
+    Suite { id: "canvas", package: "nodecraft-ui-egui", test: None, filter: "app::perf::regression152::canvas_regression" },
+];
 struct OwnedChild {
     child: std::process::Child,
     finished: bool,
@@ -268,13 +294,10 @@ pub fn collect(root: &Path, args: &[&str]) -> Result<u8, String> {
     let mut records = vec![];
     let mut binaries = serde_json::Map::new();
     let mut executions = vec![];
-    for (suite, pkg, target_args, name, filter) in [
-        ("graph", "nodecraft-graph", vec!["--test", "changesets"], "changesets", "structural_chain_apply_undo_redo_benchmark"),
-        ("engine", "nodecraft-engine", vec!["--test", "perf152"], "perf152", "perf152_hot_paths"),
-        ("canvas", "nodecraft-ui-egui", vec!["--lib"], "nodecraft_ui_egui", "app::perf::regression152::canvas_regression"),
-    ] {
+    for spec in SUITES {
+        let (suite, filter, name) = (spec.id, spec.filter, spec.artifact());
         let mut build = crate::cargo(root);
-        build.args(["test", "--release", "--no-run", "--message-format=json", "--target", &target, "-p", pkg]).args(target_args);
+        build.args(["test", "--release", "--no-run", "--message-format=json", "--target", &target, "-p", spec.package]).args(spec.target_args());
         run(build, root, &dir, &format!("build-{suite}"), 1800)?;
         let path = dir.join(format!("build-{suite}.stdout"));
         if fs::metadata(&path).map_err(|_| "build log missing")?.len() > 16 * 1024 * 1024 {
@@ -285,7 +308,7 @@ pub fn collect(root: &Path, args: &[&str]) -> Result<u8, String> {
         for line in log.lines() {
             if let Ok(v) = serde_json::from_str::<Value>(line)
                 && v.get("reason").and_then(Value::as_str) == Some("compiler-artifact")
-                && v.pointer("/target/name").and_then(Value::as_str) == Some(name)
+                && v.pointer("/target/name").and_then(Value::as_str) == Some(name.as_str())
                 && v.pointer("/profile/test").and_then(Value::as_bool) == Some(true)
                 && let Some(p) = v.get("executable").and_then(Value::as_str)
             {
@@ -388,6 +411,35 @@ mod tests {
         git(root, &["rm", "--cached", "--quiet", "--", "private-name.txt"]).unwrap();
         assert!(git(root, &["ls-files", "-co", "--exclude-standard", "-z"]).unwrap().is_empty());
         assert!(hash(root, &[]).is_ok());
+    }
+
+    /// The names above are strings Cargo only checks when the weekly job runs: moving a test file or
+    /// changing a `[[test]]` would otherwise break that job and nothing else.
+    #[test]
+    fn every_suite_names_a_test_cargo_builds() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        for suite in SUITES {
+            let package = root.join("crates").join(suite.package.strip_prefix("nodecraft-").unwrap());
+            let mut path: Vec<&str> = suite.filter.split("::").collect();
+            let test = path.pop().unwrap();
+            let source = match suite.test {
+                Some(name) => {
+                    let manifest: toml::Table = toml::from_str(&fs::read_to_string(package.join("Cargo.toml")).unwrap()).unwrap();
+                    let target = manifest["test"].as_array().unwrap().iter().find(|t| t["name"].as_str() == Some(name));
+                    let target = target.unwrap_or_else(|| panic!("{} has no [[test]] named {name}", suite.package));
+                    let main = fs::read_to_string(package.join(target["path"].as_str().unwrap())).unwrap();
+                    let [module] = path[..] else { panic!("{}: expected module::test", suite.filter) };
+                    assert!(main.contains(&format!("#[path = \"{module}.rs\"]\nmod {module};")), "{name} of {} has no module {module}", suite.package);
+                    package.join("tests").join(format!("{module}.rs"))
+                }
+                None => package.join("src").join(format!("{}.rs", path.join("/"))),
+            };
+            let text = fs::read_to_string(&source).unwrap_or_else(|e| panic!("{}: {e}", source.display()));
+            let before = text.split(&format!("fn {test}()")).next().filter(|b| b.len() < text.len());
+            let before = before.unwrap_or_else(|| panic!("{} has no test {test}", source.display()));
+            assert!(before.rsplit("fn ").next().unwrap().contains("#[ignore"), "{test} must stay ignored: the collector runs only ignored tests");
+        }
+        assert!(definitions(root).is_ok(), "a file whose content defines the benchmarks is missing");
     }
 
     #[test]

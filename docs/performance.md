@@ -53,8 +53,9 @@ cross-checkout workspace cache reuse being mistaken for current-source measureme
 three exact release test executables from Cargo JSON, records their content digests, retains copies
 under `local-binaries/`, and invokes only these ignored tests with `--exact --test-threads=1`:
 
-- graph `structural_chain_apply_undo_redo_benchmark` (the migrated existing benchmark);
-- engine `perf152_hot_paths`;
+- graph `changesets::structural_chain_apply_undo_redo_benchmark` in the crate's `it` test binary
+  (the migrated existing benchmark);
+- engine `perf152::perf152_hot_paths` in its `it` test binary;
 - UI `app::perf::regression152::canvas_regression`.
 
 Each build has a 30-minute watchdog; each workload has 15 minutes. Logs are monitored against
