@@ -27,7 +27,8 @@ The stop outlives the run host's frame and the process. A run accepted but not s
 before anything is sent. A job that was sent is saved as stopped in the run journal: after a restart
 its provider is asked to stop it again, and it is followed to its end if that is refused. A request
 that was staged but not known to have been sent is not sent again; as it may have arrived, its cost
-stays unresolved, and running the card again asks for it under its old key.
+stays unresolved, and running the card again asks for it under its old key. That goes for a request an
+earlier run left too, when the card was run again and stopped before it was sent again.
 
 *Rejected:* letting cards after a stopped one run from what it had already made. It would spend money
 right after the person said stop, on a partial result.

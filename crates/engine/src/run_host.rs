@@ -1277,8 +1277,10 @@ impl RunHost {
         let times = &mut self.times;
         let mut timed = false;
         let clock = self.runtime.now_ms();
+        let project = session.document().id();
         self.runs.retain_mut(|active| {
             if deferred {
+                journal_changed |= unfinished::stop_kept(active, project);
                 note_submitted(active);
                 let mut mailbox = lock(&active.mailbox);
                 // Absorbing again later is harmless: streamed text is taken as it is absorbed.
@@ -1291,6 +1293,7 @@ impl RunHost {
             // Read first: everything the driver reported before it returned is then absorbed.
             let ended = lock(&active.mailbox).ended;
             settled |= absorb(session, active, &mut notices, &self.runtime, &self.budget, &self.results);
+            journal_changed |= unfinished::stop_kept(active, project);
             journal_changed |= std::mem::take(&mut active.journal_changed);
             for view in &active.jobs.ended {
                 if let (Some(provider), Some(model), Some(ms)) = (&view.provider, &view.model, view.took_ms(clock)) {
@@ -1359,7 +1362,6 @@ impl RunHost {
         }
         *lock(&self.mapping_running) = self.running();
         self.publish_following();
-        let project = session.document().id();
         let parked = self.parked.iter().filter(|entry| entry.project == project && !entry.stopped).map(|entry| (entry.canvas, entry.node)).collect();
         let runs = self.runs.iter().map(|active| crate::run_job_cmds::Order {
             canvas: active.canvas,
@@ -1615,6 +1617,10 @@ fn remember_stopped(active: &mut Active, which: impl Fn(JobId) -> bool) {
     for (_, entry) in active.journal.iter_mut().filter(|(job, _)| which(**job)) {
         entry.stopped = true;
         active.journal_changed = true;
+    }
+    // What an earlier run left of it, which is kept again if this one never asks for it.
+    for (_, job) in active.recalled.iter_mut().filter(|(job, _)| which(**job)) {
+        job.entry.stopped = true;
     }
     for (_, entry) in lock(&active.shared).staging.iter_mut().filter(|((run, job), _)| *run == active.seq && which(*job)) {
         entry.stopped = true;

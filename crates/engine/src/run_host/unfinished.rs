@@ -187,6 +187,27 @@ pub(super) fn never_asked(active: &mut Active, job: JobId, recalled: Option<Unfi
     }
 }
 
+/// Remembers that the cards stopped in `active` were, for their requests that no handle came back
+/// for: one kept from an earlier job, whether or not this run got to asking for it, or one that is
+/// out. Such a request may never have arrived, so a restart must not send it by itself. Following a
+/// job by its handle sends nothing, so that goes on unless the job itself was stopped. Returns
+/// whether there was one.
+pub(super) fn stop_kept(active: &Active, project: ProjectId) -> bool {
+    let mut shared = lock(&active.shared);
+    let Shared { unfinished, staging, .. } = &mut *shared;
+    let kept = unfinished.iter_mut().map(|job| &mut job.entry);
+    let out = staging.iter_mut().filter(|((run, _), _)| *run == active.seq).map(|(_, entry)| entry);
+    let mut any = false;
+    for entry in kept.chain(out).filter(|entry| !entry.stopped && entry.handle.remote_id.is_empty()) {
+        let card = (entry.project, entry.canvas) == (project, active.canvas) && active.order.contains_key(&entry.node);
+        if card && active.run.is_stopped(entry.node) {
+            entry.stopped = true;
+            any = true;
+        }
+    }
+    any
+}
+
 /// Keeps what is left of `job`, which ended without a result, before the run lets go of it; what
 /// its card should say, if running it again can still get a result that may be paid for.
 pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {

@@ -1107,6 +1107,34 @@ fn a_restored_job_whose_stop_never_reached_its_provider_is_kept() {
     assert!(journal.saved().unwrap().submitted.is_empty());
 }
 
+/// Run again, and stopped before the provider was asked about the job it already has: the next
+/// launch asks it to stop that job, rather than follow it as if nothing had been said.
+#[test]
+fn a_kept_job_stopped_before_it_was_asked_for_again_is_stopped_after_a_restart() {
+    let (keeper, journal) = (Keeper::default(), nodecraft_engine::run_journal::MemoryJournal::default());
+    let mut f = fixture_on(&keeper, "a fox");
+    f.host.open_journal(Box::new(journal.clone())).unwrap();
+    keeper.set("a fox", Mode::LockedOut);
+    run(&mut f);
+    let polls = keeper.polls();
+    f.runtime.pause();
+    start(&mut f);
+    f.host.pump(&mut f.session);
+    f.host.cancel_all();
+    f.runtime.resume();
+    drive(&mut f);
+    assert_eq!(keeper.polls(), polls, "never asked about");
+    let kept = journal.saved().unwrap().submitted;
+    assert!(matches!(kept.as_slice(), [kept] if kept.stopped && !kept.handle.remote_id.is_empty()), "{kept:?}");
+    f.host.shut_down();
+
+    keeper.set("a fox", Mode::Hang);
+    let mut f = relaunched(&keeper, &journal, PER_CALL);
+    let notices = drive(&mut f);
+    assert!(notices.contains(&RunNotice::Cancelled { canvas: C, node: PAINTER }), "{notices:?}");
+    assert!(journal.saved().unwrap().submitted.is_empty(), "the provider stopped it");
+}
+
 #[test]
 fn a_restored_job_without_a_known_price_is_fetched_by_running_its_card() {
     let unpriced = r#"type = "by_usage", currency = "USD""#;
