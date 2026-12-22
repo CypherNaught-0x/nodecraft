@@ -215,7 +215,7 @@ impl Impact {
 /// What the report on this computer and the log tells its reader.
 pub(crate) fn reading_diagnostics() -> Effects {
     let mut said = Gather::default();
-    said.line("Reads NodeCraft's latest warnings and what computer this is".into(), false);
+    said.line("Tells the agent's model what computer this is, NodeCraft's latest warnings, and how the session before ended".into(), false);
     said.done()
 }
 

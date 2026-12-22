@@ -124,7 +124,10 @@ mod tests {
         assert_eq!((session.document().clone(), session.revision(), session.can_undo()), before);
         // An agent that asks before it acts asks before it reads the log.
         let Impact::Host(effects) = session.impact(REPORT, &json!({})).unwrap() else { panic!("asks first") };
-        assert_eq!(effects.lines.len(), 1, "and says what it reads: {effects:?}");
+        let said = effects.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("; ");
+        for part in ["the agent's model", "what computer", "latest warnings", "session before ended"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
         assert_eq!(session.impact("perf.report", &json!({})).unwrap(), Impact::Read);
     }
 }
