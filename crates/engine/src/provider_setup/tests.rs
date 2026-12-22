@@ -141,11 +141,12 @@ fn with_keys_and_a_server_every_adapter_is_built_bound_and_selectable() {
     }
     keys.set(&Account::new("google-cloud").unwrap(), &Secret::new(SERVICE_ACCOUNT).unwrap()).unwrap();
     let http = Arc::new(Wire::default());
-    let settings = ProviderSettings {
+    let mut settings = ProviderSettings {
         azure_openai_url: Some("https://demo.openai.azure.com".into()),
         bedrock_region: Some("us-east-1".into()),
         ..ProviderSettings::with_comfyui("http://gpu-box:8188", "salt")
     };
+    settings.comfyui[0].allow_insecure_token = true;
     let env = env(&keys, &http, &settings);
     let setup = build(&catalog, |adapter| make(adapter, &env));
     for (adapter, readiness) in setup.adapters() {
@@ -250,7 +251,11 @@ fn comfyui_sends_its_stored_token_as_a_bearer_header_and_never_shows_it() {
     let keys = MemoryStore::default();
     keys.set(&Account::new("comfyui:gpu-box:8188").unwrap(), &Secret::new(KEY).unwrap()).unwrap();
     let http = Arc::new(Wire::default());
-    let settings = ProviderSettings::with_comfyui("http://gpu-box:8188", "s");
+    // A name on the network isn't known to be private, so its plain HTTP address is opted in.
+    let mut settings = ProviderSettings::with_comfyui("http://gpu-box:8188", "s");
+    assert!(matches!(make("comfyui", &env(&keys, &http, &settings)), Err(Readiness::NotSetUp(why)) if why == INSECURE_TOKEN));
+    assert!(http.1.lock().unwrap().is_empty());
+    settings.comfyui[0].allow_insecure_token = true;
     let provider = make("comfyui", &env(&keys, &http, &settings)).unwrap();
     let job = ProviderJob { model: "w".into(), params: Default::default(), inputs: vec![], idempotency_key: "k".into() };
     let _ = futures::executor::block_on(provider.submit(&job));
@@ -263,6 +268,36 @@ fn comfyui_sends_its_stored_token_as_a_bearer_header_and_never_shows_it() {
     // Credentials in the address are refused before the keychain is read.
     let with_user = ProviderSettings::with_comfyui("http://me:pw@gpu-box:8188", "s");
     assert!(matches!(make("comfyui", &env(&keys, &http, &with_user)), Err(Readiness::NotSetUp(why)) if !why.contains("pw")));
+}
+
+/// Every address in the shared table, with and without a token, as ComfyUI, LiteLLM and a custom
+/// base URL take it.
+#[test]
+fn a_token_goes_unencrypted_only_to_local_servers() {
+    const KEY: &str = "sk-policy-not-real-0123";
+    let keys = MemoryStore::default();
+    for (url, usable, key) in nodecraft_providers::base_url::POLICY_CASES {
+        assert_eq!(crate::comfy_workflow_cmds::check_url(url).is_ok(), usable, "{url}");
+        assert_eq!(crate::browser_providers::server_url(Some(url)).is_ok(), usable, "{url}");
+        let http = Arc::new(Wire::default());
+        let comfy = ProviderSettings::with_comfyui(url, "s");
+        let litellm = ProviderSettings { litellm_url: Some(url.into()), ..Default::default() };
+        let none = MemoryStore::default();
+        assert_eq!(make("comfyui", &env(&none, &http, &comfy)).is_ok(), usable, "{url} without a token");
+        assert_eq!(make("litellm", &env(&none, &http, &litellm)).is_ok(), usable, "{url} without a key");
+        keys.set(&Account::new("litellm").unwrap(), &Secret::new(KEY).unwrap()).unwrap();
+        if let Ok(account) = Account::server("comfyui", url) {
+            keys.set(&account, &Secret::new(KEY).unwrap()).unwrap();
+        }
+        assert_eq!(make("comfyui", &env(&keys, &http, &comfy)).is_ok(), key, "{url} with a token");
+        assert_eq!(make("litellm", &env(&keys, &http, &litellm)).is_ok(), key, "{url} with a key");
+    }
+    // Saved for https, then the scheme mistyped: the same keychain account, but nothing is sent.
+    let http = Arc::new(Wire::default());
+    let settings = ProviderSettings::with_comfyui("http://gpu.example", "s");
+    let Err(Readiness::NotSetUp(why)) = make("comfyui", &env(&keys, &http, &settings)) else { panic!("the token was accepted") };
+    assert!(why.contains("https://") && why.contains("allow_insecure_token"), "{why}");
+    assert!(http.1.lock().unwrap().is_empty());
 }
 
 #[test]

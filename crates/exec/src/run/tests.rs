@@ -575,6 +575,28 @@ fn a_result_that_fits_beside_the_active_one_only_without_its_settings_is_recorde
     assert!(record_changes(C, &node, Generation { outputs, ..result }).is_err());
 }
 
+#[test]
+fn a_partial_result_too_large_with_its_lost_jobs_seeds_is_recorded_with_their_keys_alone() {
+    let seeds: ParamValues = (0..MAX_SENT_SEEDS).map(|n| (format!("{n:0>256}"), Value::Unsigned(Unsigned(7)))).collect();
+    let missing = (1..200).map(|item| {
+        let keys = vec![SentKey { job: 0, key: format!("nodecraft:{item}"), seeds: seeds.clone() }];
+        MissingItem { keys, ..MissingItem::new(item, Missing::Failed) }
+    });
+    let item = |n: u8| nodecraft_graph::ItemKey { batch: id(9), item: nodecraft_types::ItemId::from_bytes([n; 16]) };
+    let made = Value::List(std::iter::once(Value::Text("paid for".into())).chain((1..200).map(|_| Value::List(Vec::new()))).collect());
+    let large = Generation {
+        items: (0..200).map(|n| vec![item(n)]).collect(),
+        incomplete: Some(Incomplete { missing: missing.collect() }),
+        ..Generation::new(GenerationId::from_bytes([1; 16]), vec![made])
+    };
+    assert!(large.validate().is_err(), "too large as it is");
+    let kept = super::recordable(large.clone()).unwrap();
+    assert_eq!(kept.outputs, large.outputs, "the paid item is kept");
+    let keys: Vec<_> = kept.incomplete.iter().flat_map(|incomplete| &incomplete.missing).flat_map(|item| &item.keys).collect();
+    assert_eq!(keys.len(), 199);
+    assert!(keys.iter().all(|sent| sent.seeds.is_empty() && sent.key.starts_with("nodecraft:")));
+}
+
 /// List in, list out: one job per item (so an empty list plans no jobs).
 struct Each(NodeDescriptor);
 impl NodeKind for Each {
@@ -1092,6 +1114,47 @@ impl ActionExecutor for Threads {
     fn long_running(&self, action: &str) -> bool {
         action != "quick"
     }
+}
+
+/// Says how it is doing, then fails.
+struct Talker;
+impl ActionExecutor for Talker {
+    fn execute(&self, _: &str, _: &nodecraft_types::ParamValues, _: &[Value]) -> Result<Value, String> {
+        Err("it needs someone watching".into())
+    }
+    fn execute_watched(&self, action: &str, _: &nodecraft_types::ParamValues, _: &[Value], watch: Watch<'_>) -> Result<Value, String> {
+        assert!(!(watch.cancelled)());
+        (watch.report)(Report::Progress { fraction: Some(0.5), message: "Half way".into() });
+        (watch.report)(Report::Detail(format!("{action} said why")));
+        Err("it failed".into())
+    }
+    fn long_running(&self, action: &str) -> bool {
+        action == "slow"
+    }
+}
+
+#[test]
+fn what_an_action_says_while_it_works_reaches_the_host_with_its_job() {
+    use crate::driver::JobRunner;
+    let heard: Arc<Mutex<Vec<(JobId, Report)>>> = Arc::default();
+    let sink = Arc::clone(&heard);
+    let listening = SourceRunner::default().with_actions(Arc::new(Talker)).with_reports(Arc::new(move |job, report| sink.lock().unwrap().push((job, report))));
+    // Without anyone listening it runs just the same.
+    for runner in [listening, SourceRunner::default().with_actions(Arc::new(Talker))] {
+        for (job, action) in [(JobId(1), "slow"), (JobId(2), "quick")] {
+            let node = NodeId::from_bytes([1; 16]);
+            runner.register(job, JobSpec::Action { node, action: action.into(), params: Default::default(), inputs: vec![], output: "out".into() });
+            let start = scheduler::Start { job, lane: scheduler::Lane("local".into()), attempt: 1, idempotency_key: String::new() };
+            let outcome = futures::executor::block_on(runner.run(start, crate::driver::CancelToken::default()));
+            assert_eq!(outcome, Outcome::Failed { error: "it failed".into(), transient: false });
+        }
+    }
+    let half = Report::Progress { fraction: Some(0.5), message: "Half way".into() };
+    let expected: Vec<_> = [(JobId(1), "slow"), (JobId(2), "quick")]
+        .into_iter()
+        .flat_map(|(job, action)| [(job, half.clone()), (job, Report::Detail(format!("{action} said why")))])
+        .collect();
+    assert_eq!(*heard.lock().unwrap(), expected);
 }
 
 #[test]

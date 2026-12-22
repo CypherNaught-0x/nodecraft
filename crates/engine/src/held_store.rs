@@ -195,7 +195,7 @@ impl HeldRecord {
             provider: header.provider,
             model: header.model,
             reason: header.reason,
-            completed: Completed { outputs, usage },
+            completed: Completed { outputs, usage, notice: None },
             routes: header.routes,
             recipe: header.recipe,
         })
@@ -408,6 +408,7 @@ mod tests {
                     Output::Bytes { mime: "image/png".into(), bytes: Arc::from(&[9u8; 5][..]) },
                 ],
                 usage,
+                notice: None,
             },
             routes: Vec::new(),
             recipe: None,

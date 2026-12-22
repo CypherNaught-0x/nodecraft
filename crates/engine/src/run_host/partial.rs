@@ -60,12 +60,15 @@ mod tests {
             cancel_requested: false,
             cancel_refused: false,
             skipped: false,
+            note: None,
             reported_sent: true,
             partial: Some(Arc::new(text.to_owned())),
             partial_attempt: 1,
             unrefused_attempt: false,
             preview: None,
             made: None,
+            detail: None,
+            timing: Default::default(),
         }
     }
 

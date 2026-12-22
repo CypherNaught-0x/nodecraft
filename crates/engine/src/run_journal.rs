@@ -10,6 +10,7 @@
 //! provider answers with the request it may already have accepted. One that was stopped is not
 //! sent again.
 use crate::jobs::sent_key;
+use crate::run_times::{MAX_BYTES as MAX_TIMES_BYTES, RunTimes};
 use nodecraft_exec::cost::UsageLog;
 use nodecraft_exec::run::ResumeRecipe;
 use nodecraft_nodes::GenerateOutput;
@@ -143,6 +144,12 @@ pub trait JournalStore: Send {
     fn set_aside(&self) -> Result<(), Error> {
         Ok(())
     }
+    /// How long earlier runs took. Only a hint, so what can't be read is empty.
+    fn load_times(&self) -> RunTimes {
+        RunTimes::default()
+    }
+    /// Keeps the run times; one that can't be saved is only forgotten.
+    fn save_times(&self, _: &RunTimes) {}
 }
 
 /// A journal in memory: for tests, and hosts with nowhere to save (it doesn't survive the process).
@@ -182,6 +189,10 @@ impl FileJournal {
     pub fn at(path: std::path::PathBuf) -> Self {
         Self { path }
     }
+    /// The run times' file, beside the journal.
+    fn times(&self) -> std::path::PathBuf {
+        self.path.with_file_name("run-times.json")
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -204,6 +215,18 @@ impl JournalStore for FileJournal {
             std::fs::create_dir_all(dir).map_err(|e| Error::new(ErrorKind::Internal, format!("the run journal's folder can't be made: {e}")))?;
         }
         craft_atomic::atomic_write(&self.path, &bytes).map_err(|e| Error::new(ErrorKind::Internal, format!("the run journal can't be saved: {e}")))
+    }
+    fn load_times(&self) -> RunTimes {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        let cap = u64::try_from(MAX_TIMES_BYTES).unwrap_or(u64::MAX).saturating_add(1);
+        match std::fs::File::open(self.times()).and_then(|file| file.take(cap).read_to_end(&mut bytes)) {
+            Ok(_) => RunTimes::from_bytes(&bytes),
+            Err(_) => RunTimes::default(),
+        }
+    }
+    fn save_times(&self, times: &RunTimes) {
+        let _ = craft_atomic::atomic_write(&self.times(), &times.to_bytes());
     }
     fn set_aside(&self) -> Result<(), Error> {
         let aside = self.path.with_extension("json.damaged");
@@ -250,6 +273,13 @@ mod tests {
         let journal = Journal { version: JOURNAL_VERSION, ..Journal::default() };
         store.save(&journal).unwrap();
         assert_eq!(store.load().unwrap(), Some(journal.clone()));
+        assert_eq!(store.load_times(), RunTimes::default());
+        let mut times = RunTimes::default();
+        times.note("fal", "wan", 90_000);
+        store.save_times(&times);
+        assert_eq!(store.load_times().typical_ms("fal", "wan", None), Some(90_000));
+        std::fs::write(dir.path().join("nested").join("run-times.json"), b"{").unwrap();
+        assert_eq!(store.load_times(), RunTimes::default(), "a damaged file is only forgotten");
         std::fs::write(dir.path().join("nested").join("runs.json"), b"{").unwrap();
         assert!(store.load().is_err());
         store.set_aside().unwrap();

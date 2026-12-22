@@ -185,26 +185,42 @@ fn selected(mut exposed: Exposed, p: &Apply) -> Result<Exposed, Error> {
     }
     Ok(Exposed { inputs, outputs, partners: exposed.partners })
 }
-fn preserve_parameter_names(mapping: &mut Mapping, old: &Mapping) -> Result<(), Error> {
-    let mut names = old.params.iter().map(|p| p.spec.name.clone()).chain([card::MODEL.into()]).collect::<BTreeSet<_>>();
+fn preserve_parameter_names(mapping: &mut Mapping, old: &Mapping, node: &Node) -> Result<(), Error> {
+    let modes = old.params.iter().filter_map(|p| p.seed.as_ref().map(|seed| seed.name.clone()));
+    let mut names = old.params.iter().map(|p| p.spec.name.clone()).chain(modes).chain([card::MODEL.into()]).collect::<BTreeSet<_>>();
     for parameter in &mut mapping.params {
-        if let Some(old) = old.params.iter().find(|p| p.node == parameter.node && p.input == parameter.input) {
-            parameter.spec.name = old.spec.name.clone();
-            continue;
+        let old = old.params.iter().find(|p| p.node == parameter.node && p.input == parameter.input);
+        match old {
+            Some(old) => parameter.spec.name = old.spec.name.clone(),
+            None => unique(&mut parameter.spec.name, &mut names)?,
         }
-        if names.insert(parameter.spec.name.clone()) {
-            continue;
-        }
-        let mut available = None;
-        for index in 0..1000 {
-            let candidate = format!("widget_{index}");
-            if names.insert(candidate.clone()) {
-                available = Some(candidate);
-                break;
+        match old.and_then(|old| old.seed.clone()).filter(|_| card::seedable(&parameter.spec.control)) {
+            // Values start afresh from the mapping, so the mode chosen on the card becomes its default.
+            Some(mut seed) => {
+                if let Some(Typed::Text(mode)) = node.params.get(&seed.name)
+                    && card::follows_control(mode)
+                {
+                    seed.mode = mode.clone();
+                }
+                parameter.seed = Some(seed);
+            }
+            None => {
+                if let Some(seed) = &mut parameter.seed {
+                    unique(&mut seed.name, &mut names)?;
+                }
             }
         }
-        parameter.spec.name = available.ok_or_else(|| invalid("cannot allocate a unique widget name"))?;
     }
+    Ok(())
+}
+/// Keeps `name` when it isn't among `names` yet, else takes a free one.
+fn unique(name: &mut String, names: &mut BTreeSet<String>) -> Result<(), Error> {
+    if names.insert(name.clone()) {
+        return Ok(());
+    }
+    let free = (0..1000).map(|index| format!("widget_{index}")).find(|candidate| !names.contains(candidate));
+    *name = free.ok_or_else(|| invalid("cannot allocate a unique widget name"))?;
+    names.insert(name.clone());
     Ok(())
 }
 fn rename_edges(graph: &nodecraft_graph::Canvas, old: &Node, new: &Node, old_mapping: &Mapping, new_mapping: &Mapping) -> (Vec<Change>, usize) {
@@ -309,7 +325,7 @@ fn apply(c: &Context<'_>, json: &Value) -> Result<Effect, Error> {
             .map(|i| i.name.clone())
             .ok_or_else(|| invalid("input selection missing"))?;
     }
-    preserve_parameter_names(&mut mapped, &old)?;
+    preserve_parameter_names(&mut mapped, &old, old_node)?;
     // Hiding/relabeling fields must never erase previously recorded evidence of credit use.
     mapped.partners = old.partners.iter().chain(&mapped.partners).cloned().collect::<BTreeSet<_>>().into_iter().collect();
     mapped.output_names = p.output_names.unwrap_or_else(|| old.output_names.clone());

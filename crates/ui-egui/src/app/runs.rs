@@ -82,8 +82,17 @@ impl Runtime for Tokio {
         })
     }
     fn now_ms(&self) -> u64 {
-        u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
+        let now = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        #[cfg(test)]
+        let now = now.saturating_add(LATER_MS.get());
+        now
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Moves the run host's clock ahead on this thread, so a test needn't wait.
+    pub(super) static LATER_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// A sleep's timer task, aborted when the sleep is dropped unfinished.
@@ -840,6 +849,7 @@ impl Runs {
                     self.stopped.remove(&(canvas, node));
                     self.failed.insert((canvas, node), reason);
                 }
+                RunNotice::Partial { reason, .. } => say(reason),
                 RunNotice::Placed { canvas, node } => {
                     say("The held result is on the canvas.".into());
                     self.failed.remove(&(canvas, node));
@@ -901,7 +911,11 @@ impl Runs {
         Some(match &view.state {
             _ if view.cancel_refused => "Cancel refused".into(),
             _ if view.cancel_requested => "Cancelling…".into(),
-            JobState::Running { waiting: false, fraction: None, message: None, reconnecting: false, .. } => "Generating…".into(),
+            // Once it has taken a while, the time says more than dots.
+            JobState::Running { waiting: false, fraction: None, message: None, reconnecting: false, .. } => match view.status() {
+                status if status == "Generating" => "Generating…".into(),
+                status => status,
+            },
             JobState::Retrying { .. } => "Retrying…".into(),
             _ => view.status(),
         })
@@ -1075,6 +1089,18 @@ impl Runs {
 
     pub(super) fn failure(&self, canvas: CanvasId, node: NodeId) -> Option<&str> {
         self.failed.get(&(canvas, node)).map(String::as_str)
+    }
+
+    /// The job behind a card's [`Runs::failure`], while the queue still lists it.
+    pub(super) fn failed_job(&self, canvas: CanvasId, node: NodeId) -> Option<JobKey> {
+        self.failure(canvas, node)?;
+        let view = self.jobs.iter().rev().find(|view| view.canvas == canvas && view.node == node)?;
+        matches!(view.state, JobState::Failed { .. }).then_some(view.key)
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_edit_jobs(&mut self, edit: impl FnOnce(&mut Vec<JobView>)) {
+        edit(&mut self.jobs);
     }
 }
 

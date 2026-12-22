@@ -285,6 +285,7 @@ async fn get(http: &dyn Http, url: &str, limit: usize, timeout_ms: u64) -> Resul
         secret_headers: Vec::new(),
         body: Vec::new(),
         timeout_ms,
+        idle_timeout_ms: nodecraft_providers::http::DEFAULT_IDLE_TIMEOUT_MS,
         max_response_bytes: limit,
     };
     let response = http.send(request).await.map_err(|error| Error::new(ErrorKind::Network, format!("the update couldn't be downloaded: {}", error.message)))?;

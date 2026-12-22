@@ -127,3 +127,33 @@ fn render_browser_provider_settings_evidence() {
     h.run();
     h.render().unwrap().save(folder.join("after-provider-servers.png")).unwrap();
 }
+
+/// Sending ComfyUI's token over plain HTTP is a choice made for one address, kept with it.
+#[test]
+fn an_unencrypted_comfyui_server_asks_before_its_token_is_sent() {
+    let origin = Arc::new(Origin::default());
+    let mut h = harness(app(Arc::clone(&origin)));
+    h.state_mut().browser_providers.as_mut().unwrap().open = true;
+    h.run();
+    let retype = |h: &mut Harness<'static, NodeCraftApp>, url: &str| {
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "ComfyUI server").click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(url.into()));
+        h.run();
+        h.get_by_label("Save servers").click();
+        h.run();
+    };
+    let allowed = |origin: &Arc<Origin>| app(Arc::clone(origin)).provider_settings().default_comfy().map(|server| server.allow_insecure_token);
+    retype(&mut h, "http://gpu.example:8188");
+    assert_eq!(allowed(&origin), Some(false));
+    h.get_by_label("Send the token anyway").click();
+    h.run();
+    h.get_by_label("Save servers").click();
+    h.run();
+    assert_eq!(allowed(&origin), Some(true), "kept for this site");
+    retype(&mut h, "http://other.example:8188");
+    assert_eq!(allowed(&origin), Some(false), "another address starts without it");
+    retype(&mut h, "http://127.0.0.1:8188");
+    assert!(h.query_by_label("Send the token anyway").is_none(), "nothing to ask for this machine");
+}

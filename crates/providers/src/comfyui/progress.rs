@@ -44,6 +44,8 @@ pub trait Feeds: Send + Sync {
 struct State {
     feed: Option<Box<dyn Feed>>,
     opening: bool,
+    /// Submits that may yet track a prompt: the socket stays open for them.
+    submitting: usize,
     retry_at: u64,
     tracked: VecDeque<Tracked>,
 }
@@ -59,6 +61,26 @@ struct Tracked {
 pub(crate) struct Live {
     feeds: Arc<dyn Feeds>,
     state: Mutex<State>,
+}
+
+/// A submit in progress. However it ends (queued, refused, or its future dropped), the socket is
+/// closed when nothing is left that needs it.
+pub(crate) struct Submitting<'a>(&'a Live);
+
+impl Drop for Submitting<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state();
+        state.submitting = state.submitting.saturating_sub(1);
+        state.close_if_idle();
+    }
+}
+
+impl State {
+    fn close_if_idle(&mut self) {
+        if self.tracked.is_empty() && self.submitting == 0 {
+            self.feed = None;
+        }
+    }
 }
 
 /// Clears `opening` however [`Live::connect`] ends, including when its future is dropped.
@@ -77,6 +99,13 @@ impl Live {
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes a submit that will [`Self::connect`] and may [`Self::track`] a prompt.
+    pub(crate) fn submitting(&self) -> Submitting<'_> {
+        let mut state = self.state();
+        state.submitting = state.submitting.saturating_add(1);
+        Submitting(self)
     }
 
     /// Opens the socket unless it is open, being opened, or failed recently. Never fails: without
@@ -119,9 +148,7 @@ impl Live {
     pub(crate) fn forget(&self, prompt_id: &str) {
         let mut state = self.state();
         state.tracked.retain(|t| t.prompt_id != prompt_id);
-        if state.tracked.is_empty() {
-            state.feed = None;
-        }
+        state.close_if_idle();
     }
 
     /// Reads what the server sent and returns `prompt_id`'s progress once it has started: the
@@ -150,6 +177,11 @@ impl Live {
         let progress = &tracked.progress;
         let node = progress.current_node().map(|id| tracked.labels.get(id).cloned().unwrap_or_else(|| id.chars().take(MAX_LABEL_CHARS).collect()));
         progress.started().then(|| (progress.fraction(), node))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_open(&self) -> bool {
+        self.state().feed.is_some()
     }
 
     /// True while some prompt is tracked, so a lost socket is worth opening again.

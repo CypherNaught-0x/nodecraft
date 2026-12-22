@@ -167,3 +167,53 @@ fn a_full_comfy_queue_is_retried_under_the_same_key_and_charged_once() {
     assert_eq!(spent(&budget), 200_000, "the lost reply may hide a job: one charge kept");
     assert_eq!(charges(&budget), [Charge::Unresolved]);
 }
+
+/// Every adapter whose provider documents its refusals: a limit reached is waited out and
+/// charged once, a refusal costs nothing, and a server error stays possibly billed.
+#[test]
+fn each_adapters_documented_refusals_are_retried_or_released() {
+    use nodecraft_providers::{bfl, fal, gemini_video, meshy, replicate, runway, seedream, stability};
+    type Build = fn(Secret, Arc<Transport>) -> Arc<dyn Provider>;
+    let reply = |status: u16, body: serde_json::Value| Ok(HttpResponse { status, headers: vec![], body: serde_json::to_vec(&body).unwrap() });
+    let detail = serde_json::json!({"detail": "fixture"});
+    let error = serde_json::json!({"error": "fixture"});
+    let message = serde_json::json!({"message": "fixture"});
+    let coded = |code: &str| serde_json::json!({"error": {"code": code, "message": "fixture"}});
+    let listed = serde_json::json!({"id": "public", "name": "rate_limit_exceeded", "errors": ["fixture"]});
+    // The reply over the limit, and a refusal that waiting can't change.
+    type Case = (&'static str, serde_json::Value, serde_json::Value, (u16, serde_json::Value), Build);
+    let cases: [Case; 8] = [
+        (bfl::MODEL, serde_json::json!({"width": 64, "height": 64}), detail.clone(), (402, detail.clone()), |key, http| Arc::new(bfl::Bfl::new(key, http))),
+        (runway::GEN4_5, serde_json::json!({}), error.clone(), (400, error), |key, http| Arc::new(runway::Runway::new(key, http))),
+        (meshy::TEXT, serde_json::json!({}), message.clone(), (402, message), |key, http| Arc::new(meshy::Meshy::new(key, http))),
+        (fal::FLUX, serde_json::json!({}), detail.clone(), (403, detail.clone()), |key, http| Arc::new(fal::Fal::new(key, http))),
+        (replicate::HELLO, serde_json::json!({}), detail.clone(), (402, detail), |key, http| Arc::new(replicate::Replicate::new(key, http))),
+        (gemini_video::OMNI_FLASH, serde_json::json!({}), coded("rate_limit_exceeded"), (400, coded("invalid_request")), |key, http| {
+            Arc::new(gemini_video::GeminiVideo::new(key, http))
+        }),
+        (seedream::MODEL, serde_json::json!({}), coded("ModelAccountRpmRateLimitExceeded"), (400, coded("InvalidParameter")), |key, http| {
+            Arc::new(seedream::Seedream::new(key, http))
+        }),
+        (stability::CORE, serde_json::json!({}), listed.clone(), (402, listed), |key, http| Arc::new(stability::Stability::new(key, http))),
+    ];
+    for (model, params, busy, refusal, build) in cases {
+        let go = |replies: Vec<(u16, serde_json::Value)>| {
+            drive(replies.into_iter().map(|(status, body)| reply(status, body)).collect(), |http| {
+                let job = ProviderJob {
+                    model: model.into(),
+                    params: params.as_object().unwrap().clone(),
+                    inputs: vec![nodecraft_providers::JobInput::Text { role: "prompt".into(), text: "a red chair".into() }],
+                    idempotency_key: String::new(),
+                };
+                (build(Secret::new("refusal-fixture-key-not-real").unwrap(), http), job)
+            })
+        };
+        let (_, events, http, _, budget) = go(vec![(429, busy.clone()), (429, busy.clone()), (500, busy.clone())]);
+        assert_eq!((http.sent.load(Ordering::SeqCst), retries(&events)), (3, 2), "{model}: {events:?}");
+        assert_eq!(charges(&budget), [Charge::Unresolved], "{model}: the server error may have been billed, once");
+        let (_, events, _, _, budget) = go(vec![refusal]);
+        assert_eq!((retries(&events), spent(&budget)), (0, 0), "{model}: {events:?}");
+        let (_, events, _, _, budget) = go(vec![(503, busy)]);
+        assert_eq!((retries(&events), spent(&budget)), (0, 200_000), "{model}: {events:?}");
+    }
+}

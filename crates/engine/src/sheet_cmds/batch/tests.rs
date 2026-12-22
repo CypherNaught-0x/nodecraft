@@ -108,12 +108,15 @@ fn job(canvas: CanvasId, node: NodeId, n: u64, state: JobState, sent: bool) -> J
         cancel_requested: false,
         cancel_refused: false,
         skipped: false,
+        note: None,
         reported_sent: false,
         partial: None,
         partial_attempt: 0,
         unrefused_attempt: false,
         preview: None,
         made: None,
+        detail: None,
+        timing: Default::default(),
     }
 }
 

@@ -23,6 +23,8 @@ mod response;
 #[cfg(test)]
 mod tests;
 
+use crate::oversize::LeftBehind;
+use crate::reason::About;
 use crate::secrets::Secret;
 use crate::{
     BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission,
@@ -83,10 +85,12 @@ fn malformed(s: impl Into<String>) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
 
+/// What is added to an error about the result of a job that succeeded.
+const FINISHED: &str = "; the job has finished and may have been billed";
+
 /// A transport failure, saying when it may hide a created (billable) job.
-fn transport(e: ProviderError, paid: bool) -> ProviderError {
-    let message = if paid { "Comfy Cloud transport failed; the job may have been created" } else { "Comfy Cloud transport failed" };
-    ProviderError { kind: e.kind, message: message.into(), retry_after_ms: e.retry_after_ms.filter(|ms| *ms <= 3_600_000) }
+fn transport(e: ProviderError, about: About) -> ProviderError {
+    crate::reason::lost(e, "Comfy Cloud", about.lost("the job may have been created"))
 }
 
 /// The Comfy Cloud adapter. Constructing it sends nothing.
@@ -120,8 +124,8 @@ impl ComfyCloud {
     }
 
     /// One request to Comfy, without following redirects; a failing status becomes an error.
-    async fn send(&self, request: HttpRequest, max_bytes: usize, paid: bool) -> Result<HttpResponse, ProviderError> {
-        self.send_with(request, max_bytes, paid, None).await
+    async fn send(&self, request: HttpRequest, max_bytes: usize, about: About) -> Result<HttpResponse, ProviderError> {
+        self.send_with(request, max_bytes, about, None).await
     }
 
     /// [`Self::send`]; a `refusal` scope learns of a documented refusal of the paid create.
@@ -129,10 +133,10 @@ impl ComfyCloud {
         &self,
         request: HttpRequest,
         max_bytes: usize,
-        paid: bool,
+        about: About,
         refusal: Option<&crate::SubmitContext>,
     ) -> Result<HttpResponse, ProviderError> {
-        let reply = self.http.send_no_redirect(request.max_response_bytes(max_bytes)).await.map_err(|e| transport(e, paid))?;
+        let reply = self.http.send_no_redirect(request.max_response_bytes(max_bytes)).await.map_err(|e| transport(e, about))?;
         if reply.body.len() > max_bytes {
             return Err(malformed("the Comfy Cloud reply exceeds the size limit"));
         }
@@ -141,7 +145,7 @@ impl ComfyCloud {
         {
             context.refused();
         }
-        response::check(&reply, &self.key)?;
+        response::check(&reply, &self.key, about)?;
         Ok(reply)
     }
 
@@ -154,7 +158,7 @@ impl ComfyCloud {
             return Ok(Arc::clone(c));
         }
         let request = HttpRequest::get(format!("{ORIGIN}/api/object_info")).secret_header("X-API-Key", self.key.expose()).timeout_ms(120_000);
-        let reply = self.send(request, nodecraft_comfy::MAX_OBJECT_INFO_BYTES, false).await?;
+        let reply = self.send(request, nodecraft_comfy::MAX_OBJECT_INFO_BYTES, About::Free).await?;
         let (catalog, _skipped) = NodeCatalog::parse(&reply.body).map_err(|e| malformed(format!("Comfy Cloud's node list can't be read: {e}")))?;
         let catalog = Arc::new(catalog);
         *self.catalog.lock().unwrap_or_else(PoisonError::into_inner) = Some((now, Arc::clone(&catalog)));
@@ -178,7 +182,7 @@ impl ComfyCloud {
                 &[("file", &upload.file_name, upload.mime, &upload.bytes)],
             )?
             .timeout_ms(600_000);
-            let reply = self.send(self.bearer(request), self.limits.response_bytes, false).await?;
+            let reply = self.send(self.bearer(request), self.limits.response_bytes, About::Free).await?;
             let asset = response::asset(&reply.body)?;
             prepared.set_asset(&upload, &asset)?;
         }
@@ -192,7 +196,7 @@ impl ComfyCloud {
         if let Some(context) = context {
             context.paid();
         }
-        let reply = self.send_with(submit, self.limits.response_bytes, true, context).await?;
+        let reply = self.send_with(submit, self.limits.response_bytes, About::Create, context).await?;
         let created = response::job(&reply.body)?;
         Ok(Submission::Queued(JobHandle { remote_id: created.id, data: handle_data }))
     }
@@ -204,7 +208,7 @@ impl ComfyCloud {
         }
         let order = crate::comfyui::output_selection::read(&handle.data)?;
         let request = self.bearer(HttpRequest::get(format!("{ORIGIN}/api/v2/jobs/{}", handle.remote_id))).timeout_ms(30_000);
-        let reply = self.send(request, self.limits.response_bytes, false).await?;
+        let reply = self.send(request, self.limits.response_bytes, About::Status).await?;
         let job = response::job(&reply.body)?;
         if job.id != handle.remote_id {
             return Err(malformed("Comfy Cloud answered about another job"));
@@ -214,20 +218,21 @@ impl ComfyCloud {
             response::State::Failed(error) => Ok(JobProgress::Failed(error)),
             response::State::Succeeded(mut outputs) => {
                 crate::comfyui::output_selection::arrange(&mut outputs, order.as_deref(), |o| o.node_id.as_str());
-                Ok(JobProgress::Done(Completed::new(self.download(&outputs).await?)))
+                Ok(JobProgress::Done(self.download(&outputs).await?))
             }
         }
     }
 
     /// Downloads a finished job's files within the caps. Files NodeCraft can't show (latents) are
-    /// skipped; a job with nothing usable fails.
-    async fn download(&self, outputs: &[response::JobOutput]) -> Result<Vec<Output>, ProviderError> {
-        if outputs.len() > self.limits.output_files {
-            return Err(invalid(format!("the job saved {} files; at most {} are fetched", outputs.len(), self.limits.output_files)));
-        }
+    /// skipped, and what is too large or past the number of files is left at Comfy Cloud, which the
+    /// result's notice says: the job was paid for, so what fits is kept. A job with nothing usable
+    /// fails.
+    async fn download(&self, outputs: &[response::JobOutput]) -> Result<Completed, ProviderError> {
         let mut results = Vec::new();
         let mut skipped = Vec::new();
+        let mut left = LeftBehind::new(self.limits.output_bytes.min(self.limits.total_output_bytes), self.limits.output_files, "your Comfy Cloud account");
         let mut total = 0usize;
+        let mut fetched = 0usize;
         for output in outputs {
             if output.kind == "latent" {
                 skipped.push(output.name.clone());
@@ -235,9 +240,21 @@ impl ComfyCloud {
             }
             let cap = self.limits.output_bytes.min(self.limits.total_output_bytes.saturating_sub(total));
             if output.size_bytes.is_some_and(|size| usize::try_from(size).map_or(true, |size| size > cap)) {
-                return Err(malformed("a Comfy Cloud output exceeds the download limit"));
+                left.add(&output.name);
+                continue;
             }
-            let bytes = self.content(&output.id, cap).await?;
+            if fetched >= self.limits.output_files {
+                left.add_extra(&output.name);
+                continue;
+            }
+            fetched = fetched.saturating_add(1);
+            let bytes = match self.content(&output.id, cap).await {
+                Err(error) if error.kind == ErrorKind::TooLarge => {
+                    left.add(&output.name);
+                    continue;
+                }
+                other => other?,
+            };
             total = total.saturating_add(bytes.len());
             match nodecraft_media::sniff(&bytes) {
                 Some(s) if nodecraft_media::is_undecoded_image(s.mime) => skipped.push(output.name.clone()),
@@ -247,10 +264,14 @@ impl ComfyCloud {
             }
         }
         if results.is_empty() {
-            let names: Vec<String> = skipped.iter().take(5).cloned().collect();
-            return Err(ProviderError::new(ErrorKind::JobFailed, format!("the workflow saved no files NodeCraft can use (skipped: {})", names.join(", "))));
+            let mut error = left.error().unwrap_or_else(|| {
+                let names: Vec<String> = skipped.iter().take(5).cloned().collect();
+                ProviderError::new(ErrorKind::JobFailed, format!("the workflow saved no files NodeCraft can use (skipped: {})", names.join(", ")))
+            });
+            error.message.push_str(FINISHED);
+            return Err(error);
         }
-        Ok(results)
+        Ok(Completed { notice: left.notice(), ..Completed::new(results) })
     }
 
     /// An asset's bytes. Comfy answers with a redirect to a signed storage URL, fetched without the
@@ -258,17 +279,16 @@ impl ComfyCloud {
     async fn content(&self, asset: &str, cap: usize) -> Result<Vec<u8>, ProviderError> {
         response::check_id(asset)?;
         let request = self.bearer(HttpRequest::get(format!("{ORIGIN}/api/v2/assets/{asset}/content"))).max_response_bytes(cap).timeout_ms(600_000);
-        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, false))?;
+        let reply = self.http.send_no_redirect(request).await.map_err(|e| transport(e, About::Status))?;
         let reply = match reply.status {
             301 | 302 | 303 | 307 | 308 => {
                 let location = response::signed_location(&reply, &self.key)?;
                 drop(reply);
                 let signed = HttpRequest::get(location).max_response_bytes(cap).timeout_ms(600_000);
-                let signed = self.http.send_no_redirect(signed).await.map_err(|e| transport(e, false))?;
+                let signed = self.http.send_no_redirect(signed).await.map_err(|e| transport(e, About::Status))?;
                 if !signed.is_success() {
                     // Signed links expire; the next poll mints fresh ones, so a paid result isn't given up.
-                    let mut error =
-                        ProviderError::new(ErrorKind::Server, format!("a Comfy Cloud output download failed (HTTP {}); the job has finished", signed.status));
+                    let mut error = ProviderError::new(ErrorKind::Server, format!("a Comfy Cloud output download failed (HTTP {}){FINISHED}", signed.status));
                     error.retry_after_ms = ProviderError::from_status(signed.status, b"").retry_after_ms;
                     return Err(error);
                 }
@@ -276,12 +296,15 @@ impl ComfyCloud {
             }
             // Comfy's own answer: a revoked key, an expired asset or blocked content says so.
             _ => {
-                response::check(&reply, &self.key)?;
+                response::check(&reply, &self.key, About::Free).map_err(|mut error| {
+                    error.message.push_str(FINISHED);
+                    error
+                })?;
                 reply
             }
         };
         if reply.body.len() > cap {
-            return Err(malformed("a Comfy Cloud output exceeds the download limit"));
+            return Err(ProviderError::new(ErrorKind::TooLarge, "a Comfy Cloud output exceeds the download limit"));
         }
         if let Some(announced) = reply.header("content-length").and_then(|v| v.trim().parse::<usize>().ok())
             && reply.header("content-encoding").is_none()
@@ -298,7 +321,7 @@ impl ComfyCloud {
             .bearer(HttpRequest { method: crate::HttpMethod::Post, ..HttpRequest::get(format!("{ORIGIN}/api/v2/jobs/{}/cancel", handle.remote_id)) })
             .timeout_ms(30_000);
         // Idempotent: canceling a finished job answers with its final state.
-        self.send(request, self.limits.response_bytes, false).await.map(|_| ())
+        self.send(request, self.limits.response_bytes, About::Cancel).await.map(|_| ())
     }
 }
 

@@ -56,7 +56,8 @@ pub(super) fn parse(reply: HttpResponse, key: &Secret) -> Result<Completed, Prov
     if reply.status != 200 {
         // Never publish provider text, which may contain credentials or private transcript data.
         let kind = if (200..400).contains(&reply.status) { ErrorKind::Malformed } else { ProviderError::from_status(reply.status, b"").kind };
-        let mut error = ProviderError::new(kind, format!("Deepgram transcription failed (HTTP {})", reply.status));
+        let billed = if refusal_kind(&reply).is_some() { "" } else { "; it may have been billed" };
+        let mut error = ProviderError::new(kind, format!("Deepgram transcription failed (HTTP {}){billed}", reply.status));
         error.retry_after_ms = reply
             .header("retry-after")
             .filter(|v| v.len() <= 16)
@@ -75,5 +76,5 @@ pub(super) fn parse(reply: HttpResponse, key: &Secret) -> Result<Completed, Prov
         return Err(malformed());
     }
     // Silence legitimately yields empty text. The API does not return a monetary receipt.
-    Ok(Completed { outputs: vec![Output::Text(alternative.transcript.clone())], usage: Usage::default() })
+    Ok(Completed { outputs: vec![Output::Text(alternative.transcript.clone())], usage: Usage::default(), notice: None })
 }

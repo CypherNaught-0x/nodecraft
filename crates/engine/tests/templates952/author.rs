@@ -350,8 +350,8 @@ pub fn examples() -> Vec<Example> {
             mapping: Mapping {
                 inputs: vec![],
                 params: vec![
-                    MappedParam { node: "2".into(), input: "text".into(), spec: spec("prompt", t("A blue paper boat")) },
-                    MappedParam { node: "1".into(), input: "ckpt_name".into(), spec: spec("checkpoint", t("v1-5-pruned-emaonly.safetensors")) },
+                    MappedParam { node: "2".into(), input: "text".into(), spec: spec("prompt", t("A blue paper boat")), seed: None },
+                    MappedParam { node: "1".into(), input: "ckpt_name".into(), spec: spec("checkpoint", t("v1-5-pruned-emaonly.safetensors")), seed: None },
                 ],
                 outputs: vec![MappedOutput { node: "6".into(), label: "Saved image".into(), modality: Modality::Image }],
                 partners: vec![],

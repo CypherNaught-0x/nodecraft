@@ -194,6 +194,7 @@ fn parsed_refusals_release_evidence_and_unknown_failures_stay_possibly_billed() 
         assert_eq!(error.kind, kind);
         assert!(!error.message.contains(KEY));
         assert_eq!(context.finish_error().is_some(), refused, "{status} {code}");
+        assert_eq!(error.message.ends_with("; it may have been billed"), !refused, "{status} {code}: {}", error.message);
         assert_eq!(http.requests.lock().unwrap().len(), 1);
     }
     let (result, http, context) = run(&job(SPEECH), Err(ProviderError::new(ErrorKind::Network, KEY)));
@@ -202,8 +203,9 @@ fn parsed_refusals_release_evidence_and_unknown_failures_stay_possibly_billed() 
     assert_eq!(http.requests.lock().unwrap().len(), 1);
     for status in [400, 401, 403, 429, 500] {
         for body in [b"not json".as_slice(), b"{}", br#"{"error":{}}"#, br#"{"error":{"code":123}}"#] {
-            let (_, _, context) = run(&job(SPEECH), reply(status, body));
+            let (result, _, context) = run(&job(SPEECH), reply(status, body));
             assert!(context.finish_error().is_none(), "unparsed or unclassified HTTP {status} stays uncertain");
+            assert!(result.unwrap_err().message.ends_with("; it may have been billed"), "{status}");
         }
     }
     let mut oversized = br#"{"error":{"code":"invalid_api_key"}}"#.to_vec();

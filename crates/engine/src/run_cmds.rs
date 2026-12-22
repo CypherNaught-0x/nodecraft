@@ -614,6 +614,12 @@ impl PreparedRun {
         self.bound = binding(c, c.resources.require::<RunCatalog>()?, &self.run, MAX_BINDING_BYTES)?;
         Ok(())
     }
+    /// Counts the seeds of its workflow cards on in `counts`, from the results on `document`.
+    pub(crate) fn count_seeds(&mut self, counts: &nodecraft_exec::run::SeedCounts, document: &nodecraft_graph::Project) {
+        if let Some(live) = document.canvases().get(&self.run.canvas) {
+            self.admitted.count_seeds(counts, live);
+        }
+    }
     pub fn quote(&self) -> &nodecraft_exec::cost::Quote {
         &self.quote
     }

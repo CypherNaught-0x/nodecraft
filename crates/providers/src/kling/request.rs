@@ -106,11 +106,11 @@ pub(super) fn prepare(job: &ProviderJob, l: Limits) -> Result<Prepared, Provider
 
     let mut body = Map::new();
     body.insert("model_name".into(), json!(model.name));
+    body.insert("external_task_id".into(), json!(external_id(&job.idempotency_key)));
     let path = if model.image {
         body.insert("n".into(), json!(1));
         "images/generations"
     } else {
-        body.insert("external_task_id".into(), json!(external_id(&job.idempotency_key)));
         if let Some(duration) = choice(&job.params, "duration", &DURATIONS)? {
             body.insert("duration".into(), json!(duration));
         }

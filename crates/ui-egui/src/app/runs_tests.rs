@@ -420,6 +420,46 @@ fn a_running_card_says_so_until_its_run_ends() {
     h.get_by_label_contains("Generating ");
 }
 
+/// A provider that reports no progress: the card and the queue say how long the job has taken
+/// and what is usual for its model, so a normal wait doesn't look like a stuck one.
+#[test]
+fn a_silent_job_shows_its_time_against_the_usual() {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    slow.silent = true;
+    let mut h = scene_in(&MOCK_IMAGE.replacen("latency_s = 0", "latency_s = 120", 1), "mock-square", making(image(slow)), |_, _| {});
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    let status = |app: &NodeCraftApp| app.runs.as_ref().and_then(|runs| runs.card_status(C, N)).unwrap_or_default();
+    frames_until(&mut h, |app| status(app) == "Generating…");
+    let later = |h: &mut Harness<'static, NodeCraftApp>, ms| {
+        super::runs::LATER_MS.set(ms);
+        let ctx = h.ctx.clone();
+        h.state_mut().tick_runs(&ctx);
+        // The queue fits its longer text over the next frames.
+        h.run();
+    };
+    later(&mut h, 100_000);
+    assert!(status(h.state()).starts_with("Generating 1:4") && status(h.state()).ends_with(", usually about 2 min"), "{}", status(h.state()));
+    h.get_by_label_contains("usually about 2 min");
+    open_queue(&mut h);
+    assert_eq!(h.get_all_by_label_contains("usually about 2 min").count(), 2, "on the card and in the queue");
+    shot(&mut h, "job-time-usual");
+    later(&mut h, 400_000);
+    assert!(status(h.state()).ends_with(", longer than the usual 2 min"), "{}", status(h.state()));
+    assert!(h.ctx.content_rect().contains_rect(h.get_by_role_and_label(Role::Button, "Cancel").rect()), "the queue stays in the window");
+    shot(&mut h, "job-time-longer");
+    super::runs::LATER_MS.set(0);
+}
+
+/// Saves what the window shows when `NODECRAFT_SHOTS` names a folder, to look at.
+fn shot(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
+    if let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") {
+        h.render().unwrap().save(std::path::Path::new(&folder).join(format!("{name}.png"))).unwrap();
+    }
+}
+
 #[test]
 fn a_failed_run_is_shown_on_its_card_with_the_reason() {
     let mut refusing = MockModel::new(MockOutput::Image);
@@ -1501,6 +1541,115 @@ fn a_failed_job_names_its_cause_and_retry_quotes_again_first() {
     press(&mut h, Role::Button, "Retry");
     frames_until(&mut h, |app| app.run_confirm.is_some());
     assert_eq!(mock.requests().len(), 1, "a retry is quoted first; nothing is sent until it is accepted");
+}
+
+/// A card whose job failed the way a local video render does, with what its tool said.
+fn failed_render() -> Harness<'static, NodeCraftApp> {
+    let mut refusing = MockModel::new(MockOutput::Image);
+    refusing.fail = Some(MockFailure::Submit(nodecraft_providers::ErrorKind::Auth));
+    let mut h = scene(making(image(refusing)));
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
+    h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| {
+        for job in jobs {
+            job.detail = Some("Error while decoding: Invalid data found when processing input".into());
+        }
+    });
+    h.run();
+    h
+}
+
+#[test]
+fn a_failed_card_shows_its_details_in_the_queue() {
+    let mut h = failed_render();
+    assert!(!h.state().queue_open);
+    let said = "Error while decoding: Invalid data found when processing input";
+    assert!(h.query_by_label(said).is_none());
+    // The link on the card opens the queue at the job, with what went wrong written out.
+    press(&mut h, Role::Link, "Show details");
+    assert!(h.state().queue_open);
+    h.get_by_label("The video tool said:");
+    h.get_by_label(said);
+    // The window made room for it and is still all there.
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 850.0));
+    let close = h.get_by_label("Close window").rect();
+    assert!(screen.contains_rect(close), "{close:?}");
+    // The queue's own link puts it away and brings it back.
+    h.get_by_role_and_label(Role::Link, "Hide details").click();
+    h.run();
+    assert!(h.query_by_label(said).is_none());
+    let in_queue = h.query_all_by_role_and_label(Role::Link, "Show details").count();
+    assert_eq!(in_queue, 2, "one on the card, one in the queue");
+}
+
+#[test]
+fn a_local_render_says_how_far_it_is_on_its_card_and_in_the_queue() {
+    let mut h = rendering();
+    h.get_by_label("Rendering 40%, about 2 min left");
+    open_queue(&mut h);
+    assert_eq!(h.query_all_by_label("Rendering 40%, about 2 min left").count(), 2);
+}
+
+/// A card whose job is running here, 40% through a video render.
+fn rendering() -> Harness<'static, NodeCraftApp> {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    let mut h = scene(making(image(slow)));
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.card_status(C, N).is_some_and(|s| s.starts_with("Generating "))));
+    h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| {
+        for job in jobs {
+            job.provider = None;
+            job.model = None;
+            job.estimate = None;
+            job.sent = false;
+            job.state = nodecraft_engine::run_jobs::JobState::Running {
+                attempt: 1,
+                waiting: false,
+                position: None,
+                fraction: Some(0.4),
+                message: Some("Rendering 40%, about 2 min left".into()),
+                reconnecting: false,
+            };
+        }
+    });
+    h.run();
+    h
+}
+
+#[test]
+#[ignore = "manual public-safe capture; NODECRAFT_SCREENSHOT_DIR"]
+fn render_details_visual() {
+    let dir = std::path::PathBuf::from(std::env::var_os("NODECRAFT_SCREENSHOT_DIR").unwrap());
+    for theme in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Light] {
+        for failed in [true, false] {
+            let mut h = if failed { failed_render() } else { rendering() };
+            if failed {
+                press(&mut h, Role::Link, "Show details");
+            } else {
+                open_queue(&mut h);
+            }
+            h.state_mut().theme = theme;
+            let open = h.ctx.data(|data| data.clone());
+            let mut shot =
+                Harness::builder().wgpu().with_size(Vec2::new(1200.0, 850.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), h.into_state());
+            shot.ctx.data_mut(|data| *data = open);
+            crate::theme::apply(&shot.ctx, theme);
+            shot.run();
+            // The window moves to fit on the frame after it grows.
+            shot.run_steps(4);
+            let name = format!(
+                "{}-{}.png",
+                if failed { "failure-details" } else { "render-progress" },
+                if theme == crate::theme::ThemeKind::Dark { "dark" } else { "light" }
+            );
+            shot.render().unwrap().save(dir.join(name)).unwrap();
+        }
+    }
 }
 
 #[test]

@@ -394,7 +394,7 @@ fn expired_link_in_ambiguous_retry_keeps_the_original_body_and_key() {
 fn refusals_are_typed_and_only_documented_ones_prove_nothing_was_accepted() {
     let refusal = |code: u16, detail: Value| HttpResponse { status: code, headers: vec![], body: serde_json::to_vec(&json!({"detail": detail})).unwrap() };
     let busy = refusal(400, json!("Maximum number of concurrent requests (4) has been reached"));
-    let e = response::check(&busy, Limits::HARD, |_| false).unwrap_err();
+    let e = response::check(&busy, Limits::HARD, About::Create, |_| false).unwrap_err();
     assert_eq!((e.kind, e.retry_after_ms), (ErrorKind::RateLimited, Some(15_000)));
     assert!(response::refused_submit(&busy));
     for (code, kind) in [
@@ -406,20 +406,24 @@ fn refusals_are_typed_and_only_documented_ones_prove_nothing_was_accepted() {
         (422, ErrorKind::UnsupportedInput),
     ] {
         let r = refusal(code, json!([{"loc": ["body", "prompt"], "msg": "field required"}]));
-        assert_eq!(response::check(&r, Limits::HARD, |_| false).unwrap_err().kind, kind, "{code}");
+        assert_eq!(response::check(&r, Limits::HARD, About::Create, |_| false).unwrap_err().kind, kind, "{code}");
         assert!(response::refused_submit(&r), "{code}");
     }
     // A key used before with another body: maybe billed, never a refusal and never retried.
     let reused = refusal(422, json!("Idempotency key was already used with different parameters"));
-    let e = response::check(&reused, Limits::HARD, |_| false).unwrap_err();
+    let e = response::check(&reused, Limits::HARD, About::Create, |_| false).unwrap_err();
     assert!(!e.is_transient() && e.message.contains("may have been billed"), "{e:?}");
     assert!(!response::refused_submit(&reused));
     let reworded = refusal(422, json!("Key has already been used with different parameters"));
     assert!(!response::refused_submit(&reworded));
-    assert!(response::check(&reworded, Limits::HARD, |_| false).unwrap_err().message.contains("may have been billed"));
+    assert!(response::check(&reworded, Limits::HARD, About::Create, |_| false).unwrap_err().message.contains("may have been billed"));
     // 5xx and unreadable bodies stay possibly billed.
     assert!(!response::refused_submit(&refusal(500, json!("oops"))));
     assert!(!response::refused_submit(&HttpResponse { status: 400, headers: vec![], body: b"<html>".to_vec() }));
+    for (reply, billed) in [(status(500, json!({"detail": "oops"})), true), (empty(401), true), (status(401, json!({"detail": "no"})), false)] {
+        let e = block_on(adapter(&Transport::new(vec![reply])).submit(&soul(json!({})))).unwrap_err();
+        assert_eq!(e.message.ends_with("; it may have been billed"), billed, "{}", e.message);
+    }
     // A provider detail echoing a signed storage URL must not reach public error text.
     let t = Transport::new(vec![status(422, json!({"detail": format!("invalid uploaded image {UPLOAD}&X-Amz-Credential=private-marker")}))]);
     let e = block_on(adapter(&t).submit(&soul(json!({})))).unwrap_err();

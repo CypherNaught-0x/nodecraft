@@ -337,30 +337,30 @@ fn usage(raw: Option<&RawValue>) -> Option<Usage> {
     }
     Some(Usage { output_tokens: output, ..Default::default() })
 }
-fn status(reply: &HttpResponse) -> Result<(), ProviderError> {
+fn status(reply: &HttpResponse, key: &Secret) -> Result<(), ProviderError> {
     if reply.is_success() {
         return Ok(());
     }
-    let kind = match reply.status {
-        300..=399 => ErrorKind::Malformed,
-        400 | 413 | 415 | 422 => ErrorKind::UnsupportedInput,
-        401 | 403 => ErrorKind::Auth,
-        402 => ErrorKind::Budget,
-        408 | 504 => ErrorKind::Timeout,
-        429 => ErrorKind::RateLimited,
-        503 => ErrorKind::Busy,
-        _ => ErrorKind::Server,
+    let (code, message) = crate::modelark::error(&reply.body, key);
+    let mut e = if code.is_empty() {
+        ProviderError::new(
+            ProviderError::from_status(reply.status, b"").kind,
+            format!("the Seedream request failed (HTTP {}); it may have been billed", reply.status),
+        )
+    } else {
+        let billed = if crate::modelark::refused_create(reply) { "" } else { "; it may have been billed" };
+        let what = format!("Seedream refused the request (HTTP {}, {code})", reply.status);
+        ProviderError::new(crate::modelark::kind(&code, reply.status), format!("{}{billed}", crate::reason::because(&what, &message)))
     };
-    let mut e = ProviderError::new(kind, "Seedream request failed; review account or input settings; billing may have occurred");
     e.retry_after_ms =
         reply.header("retry-after").filter(|s| s.len() <= 16).and_then(|s| s.parse::<u64>().ok()).and_then(|s| s.checked_mul(1000)).filter(|n| *n <= 3600000);
     Err(e)
 }
-pub(super) fn parse(reply: HttpResponse, l: Limits) -> Result<Completed, ProviderError> {
+pub(super) fn parse(reply: HttpResponse, l: Limits, key: &Secret) -> Result<Completed, ProviderError> {
     if reply.body.len() > l.response_bytes {
         return Err(malformed("Seedream response exceeds byte limit"));
     }
-    status(&reply)?;
+    status(&reply, key)?;
     let json = preflight(&reply.body, 1, true, &l)?;
     let root = object(json)?;
     if root.optional("error")?.is_some() {
@@ -407,7 +407,7 @@ pub(super) fn parse(reply: HttpResponse, l: Limits) -> Result<Completed, Provide
     // Count attempts, including decoder errors, so tests prove geometry refuses before entry.
     observe(3);
     let _ = nodecraft_media::decode_image(&bytes, &l.image(false)).map_err(|_| malformed("Seedream output is corrupt"))?;
-    Ok(Completed { outputs: vec![Output::Bytes { mime: "image/jpeg".into(), bytes: Arc::from(bytes) }], usage })
+    Ok(Completed { outputs: vec![Output::Bytes { mime: "image/jpeg".into(), bytes: Arc::from(bytes) }], usage, notice: None })
 }
 
 // The codec may ignore bytes after EOI. Walk marker extents without copying or interpreting

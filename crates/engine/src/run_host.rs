@@ -158,6 +158,9 @@ pub enum RunNotice {
     Started { canvas: CanvasId, nodes: Vec<NodeId> },
     /// A step's result was recorded on its card.
     Recorded { canvas: CanvasId, node: NodeId },
+    /// A step's result is missing something the provider made (files too large to fetch), and
+    /// where that still is. The rest is recorded.
+    Partial { canvas: CanvasId, node: NodeId, reason: String },
     /// A step produced nothing, and why.
     Failed { canvas: CanvasId, node: NodeId, reason: String },
     /// A step was cancelled before it produced anything.
@@ -272,6 +275,8 @@ pub struct RunHost {
     budget: JobBudget,
     limits: nodecraft_providers::RunLimits,
     retry: RetryPolicy,
+    /// The last numbers counting seeds sent, shared by every run.
+    seed_counts: nodecraft_exec::run::SeedCounts,
     /// Bounds on what each run copies and keeps (#254): the defaults unless the host sets others.
     run_limits: nodecraft_exec::run::RunLimits,
     /// Notices raised outside `pump`, delivered by the next one.
@@ -303,6 +308,10 @@ pub struct RunHost {
     /// Handles of jobs that may have been billed though they failed, for a later run that sends
     /// them again (#517).
     kept_handles: Arc<Mutex<crate::jobs::KeptHandles>>,
+    /// Jobs running on providers and servers with their own cap, over every run.
+    lanes: nodecraft_exec::lanes::SharedLanes,
+    /// How long each model's runs took.
+    times: crate::run_times::RunTimes,
     /// Paid results that couldn't be kept, waiting for a decision (#369).
     results: Arc<Mutex<held::Held>>,
     /// The jobs `run.jobs` lists and the cancels `run.cancel` asked for (#167).
@@ -392,6 +401,7 @@ impl RunHost {
             // Text answers stream into their cards as they generate (#504).
             limits: nodecraft_providers::RunLimits { stream_text: true, ..Default::default() },
             retry: RetryPolicy::default(),
+            seed_counts: Default::default(),
             run_limits: nodecraft_exec::run::RunLimits::default(),
             held: Vec::new(),
             next_run: 1,
@@ -406,6 +416,8 @@ impl RunHost {
             save_failed: None,
             checked_at: 0,
             kept_handles: Arc::default(),
+            lanes: nodecraft_exec::lanes::SharedLanes::default(),
+            times: Default::default(),
             results,
             job_board: Arc::default(),
             held_preparation: assets::Actions::default(),
@@ -429,6 +441,7 @@ impl RunHost {
     /// before [`Self::install`] and the first run. A journal that can't be read is moved aside
     /// and the error returned; the host then starts a new one in `store`.
     pub fn open_journal(&mut self, store: Box<dyn JournalStore>) -> Result<(), Error> {
+        self.times = store.load_times();
         let loaded = store.load();
         let loaded = match loaded {
             Ok(loaded) => loaded,
@@ -1082,6 +1095,9 @@ impl RunHost {
         let deferred = session.file_status().saving;
         let recent = &mut self.recent;
         let charged = &mut self.charged;
+        let times = &mut self.times;
+        let mut timed = false;
+        let clock = self.runtime.now_ms();
         self.runs.retain_mut(|active| {
             if deferred {
                 note_submitted(active);
@@ -1089,6 +1105,7 @@ impl RunHost {
                 // Absorbing again later is harmless: streamed text is taken as it is absorbed.
                 active.jobs.absorb_reports(&mut mailbox.reports);
                 drop(mailbox);
+                tick(session, &mut active.jobs, times, clock);
                 journal_changed |= std::mem::take(&mut active.journal_changed);
                 return true;
             }
@@ -1096,6 +1113,13 @@ impl RunHost {
             let ended = lock(&active.mailbox).ended;
             settled |= absorb(session, active, &mut notices, &self.runtime, &self.budget, &self.results);
             journal_changed |= std::mem::take(&mut active.journal_changed);
+            for view in &active.jobs.ended {
+                if let (Some(provider), Some(model), Some(ms)) = (&view.provider, &view.model, view.took_ms(clock)) {
+                    times.note(provider, model, ms);
+                    timed = true;
+                }
+            }
+            tick(session, &mut active.jobs, times, clock);
             keep_recent(recent, charged, active.jobs.ended.drain(..));
             if ended {
                 // A run torn down before its steps ended (its runtime stopped) holds what it had.
@@ -1108,6 +1132,9 @@ impl RunHost {
             }
             !ended
         });
+        if timed && let Some(store) = &lock(&self.journal).store {
+            store.save_times(&self.times);
+        }
         lock(&self.inbox).running = self.runs.len();
         let (resumed, handled) =
             if deferred { (Vec::new(), self.resumes.note_submitted()) } else { self.resumes.absorb(session, &self.budget, &self.results, &mut notices) };
@@ -1168,14 +1195,15 @@ impl RunHost {
     }
 
     fn start(&mut self, session: &mut Session, accepted: AcceptedRun, notices: &mut Vec<RunNotice>) -> Result<(), Error> {
-        let AcceptedRun { prepared, stopped } = accepted;
+        let AcceptedRun { mut prepared, stopped } = accepted;
         let mut id = [0u8; 16];
         getrandom::fill(&mut id).map_err(|_| Error::new(ErrorKind::Internal, "run identity entropy is unavailable"))?;
         let options = RunOptions { id, first_job: 1, limits: self.run_limits, retry: self.retry };
+        prepared.count_seeds(&self.seed_counts, session.document());
         let (run, progress) = session.authorize_prepared_run(prepared, options)?;
         let canvas = run.canvas_id();
         let order = Arc::new(run.card_order());
-        // Per run: a server's cap on jobs at once holds within each run (#864).
+        // A provider's or server's own cap on jobs at once is counted over every run.
         let lane_limits = run.lane_limits().unwrap_or_default();
         let mailbox: Arc<Mutex<Mailbox>> = Arc::default();
         let preparation = assets::Scope::default();
@@ -1225,9 +1253,11 @@ impl RunHost {
         let actions = Arc::new(LocalActions::new(session.assets().clone()).with_video_tools(self.video_tools.clone()));
         let plugins = (!session.plugins().is_empty()).then(|| Arc::clone(session.plugins()));
         let routed = crate::plugin_runtime::Routed { local: actions.clone(), plugins: plugins.clone() };
-        let sources = SourceRunner::default().with_actions(Arc::new(routed));
+        let said = Arc::clone(&mailbox);
+        let sources =
+            SourceRunner::default().with_actions(Arc::new(routed)).with_reports(Arc::new(move |job, report| lock(&said).reports.note_local(job, report)));
         let runner = Arc::new(Either { provider: Arc::new(provider), sources, local: Mutex::default() });
-        let (driver, handle) = driver(Scheduler::new(lane_limits));
+        let (driver, handle) = driver(Scheduler::sharing(lane_limits, &self.lanes));
         let mut active = Active {
             seq,
             canvas,
@@ -1289,6 +1319,26 @@ fn settle_unresolved(budget: &JobBudget, entry: &Submitted) {
     let mut log = lock(&budget.log);
     let Some(cost) = log.charge_target(&entry.target, &key).filter(|charge| charge.status == Charge::Estimate).map(|charge| charge.cost) else { return };
     let _ = log.settle_target(&entry.target, &key, cost, Charge::Unresolved);
+}
+
+/// Moves the clocks of a run's live jobs to `now`; one that just began learns what is usual for
+/// its model.
+fn tick(session: &Session, jobs: &mut RunJobs, times: &crate::run_times::RunTimes, now: u64) {
+    for view in jobs.live.values_mut() {
+        let running = view.timing.elapsed_ms.is_some();
+        view.tick(now);
+        if !running
+            && view.timing.elapsed_ms.is_some()
+            && let (Some(provider), Some(model)) = (&view.provider, &view.model)
+        {
+            let catalog = session.generation_catalog().ok().map(|generation| generation.run_catalog());
+            let hint = catalog.as_ref().and_then(|catalog| {
+                let named = |known: &&nodecraft_catalog::ModelDescriptor| known.provider == *provider && known.provider_model == *model && known.latency_s > 0;
+                catalog.catalog().models().find(named).map(|known| u64::from(known.latency_s).saturating_mul(1000))
+            });
+            view.timing.typical_ms = times.typical_ms(provider, model, hint);
+        }
+    }
 }
 
 /// Marks the run's driver as returned when dropped: when the task ends, or when a runtime that is
@@ -1678,6 +1728,7 @@ fn absorb(
         }
     }
     active.jobs.absorb_reports(&mut reports);
+    notices.extend(active.jobs.notes.drain(..).map(|(canvas, node, reason)| RunNotice::Partial { canvas, node, reason }));
     let_go_of_ended(active, held);
     if active.run.is_finished() {
         // Dropping the last handle lets the driver drain and return.

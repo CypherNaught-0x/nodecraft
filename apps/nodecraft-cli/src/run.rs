@@ -61,6 +61,15 @@ impl Drop for Timer {
     }
 }
 
+/// Steps whose results lack something are still recorded; each says what is missing from it.
+fn tell_partial(steps: &mut [Value], partial: &[(NodeId, String)]) {
+    for (node, reason) in partial {
+        for step in steps.iter_mut().filter(|step| step["node"] == json!(node) && step["status"] == "recorded") {
+            step["reason"] = json!(reason);
+        }
+    }
+}
+
 /// What the person running the CLI agreed to spend.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Consent {
@@ -265,6 +274,7 @@ impl Runner {
         // Nodes given a result already made for the same inputs (#91) don't run.
         let mut steps: Vec<Value> =
             started.get("reused").and_then(Value::as_array).into_iter().flatten().map(|node| json!({"node": node, "status": "reused"})).collect();
+        let mut partial: Vec<(NodeId, String)> = Vec::new();
         let mut finished = false;
         let mut cancelled: Option<Instant> = None;
         let mut told: BTreeMap<JobKey, (usize, Instant)> = BTreeMap::new();
@@ -280,6 +290,7 @@ impl Runner {
                     | RunNotice::Estimated { .. }
                     | RunNotice::NotEstimated { .. } => {}
                     RunNotice::Recorded { node, .. } => steps.push(json!({"node": node, "status": "recorded"})),
+                    RunNotice::Partial { node, reason, .. } => partial.push((node, reason)),
                     RunNotice::Failed { node, reason, .. } => steps.push(json!({"node": node, "status": "failed", "reason": reason})),
                     RunNotice::Cancelled { node, .. } | RunNotice::Stopped { node, .. } => steps.push(json!({"node": node, "status": "cancelled"})),
                     RunNotice::Unaccounted { node, reason, .. } => steps.push(json!({"node": node, "status": "unaccounted", "reason": reason})),
@@ -291,6 +302,7 @@ impl Runner {
                 }
             }
             if finished || !self.host.is_busy() {
+                tell_partial(&mut steps, &partial);
                 return if cancelled.is_some() { Err(timed_out()) } else { Ok(steps) };
             }
             self.tell_progress(canvas, &mut told);

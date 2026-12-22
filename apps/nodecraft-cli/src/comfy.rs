@@ -1,6 +1,9 @@
 //! Headless ComfyUI discovery and workflow import, through the engine's commands.
 use nodecraft_engine::{
-    Session, comfy_server_cmds, comfy_workflow_cmds as workflow, provider_setup::HostEnv, secrets::KeyringStore, settings::ProviderSettings,
+    Session, comfy_server_cmds, comfy_workflow_cmds as workflow,
+    provider_setup::HostEnv,
+    secrets::{KeyringStore, SecretStore},
+    settings::ProviderSettings,
 };
 use nodecraft_format::{
     ArchivePlan, AssetStore, Snapshot, StorageCapability,
@@ -37,14 +40,22 @@ fn shown_url(text: &str) -> Option<String> {
 }
 const MAX_WORKFLOW_BYTES: usize = 1024 * 1024;
 
-fn fetcher(mut settings: ProviderSettings, name: &str) -> Result<impl FnMut() -> Result<workflow::Fetched, Error> + 'static, Error> {
+fn fetcher(settings: ProviderSettings, name: &str) -> Result<impl FnMut() -> Result<workflow::Fetched, Error> + 'static, Error> {
+    fetcher_with(KeyringStore, settings, name)
+}
+/// [`fetcher`], its token read from `keys`.
+fn fetcher_with(
+    keys: impl SecretStore + 'static,
+    mut settings: ProviderSettings,
+    name: &str,
+) -> Result<impl FnMut() -> Result<workflow::Fetched, Error> + 'static, Error> {
     settings.comfyui_default = Some(name.into());
     let http = Arc::new(nodecraft_providers::http::ReqwestHttp::new().map_err(|_| invalid("cannot create the HTTP client"))?);
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| invalid("cannot start ComfyUI discovery"))?;
     let start = Instant::now();
     let now_ms: Arc<dyn Fn() -> u64 + Send + Sync> = Arc::new(move || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX));
     Ok(move || {
-        let env = HostEnv { keys: &KeyringStore, http: http.clone(), settings: &settings, now_ms: now_ms.clone(), progress: None };
+        let env = HostEnv { keys: &keys, http: http.clone(), settings: &settings, now_ms: now_ms.clone(), progress: None };
         runtime
             .block_on(async { tokio::time::timeout(Duration::from_secs(60), workflow::fetch(&env)).await })
             .map_err(|_| Error::new(ErrorKind::Busy, "ComfyUI discovery timed out after 60 seconds"))?

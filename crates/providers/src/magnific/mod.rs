@@ -24,11 +24,7 @@ fn malformed(message: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, message)
 }
 fn transport(error: ProviderError) -> ProviderError {
-    ProviderError {
-        kind: error.kind,
-        message: "Magnific transport failed; an accepted request may still be running or billed".into(),
-        retry_after_ms: error.retry_after_ms.filter(|n| *n <= 3_600_000),
-    }
+    crate::reason::lost(error, "Magnific", "an accepted request may still be running or billed")
 }
 fn identity(id: &str) -> Result<(), ProviderError> {
     if id.len() != 36 || id.bytes().enumerate().any(|(i, byte)| if matches!(i, 8 | 13 | 18 | 23) { byte != b'-' } else { !byte.is_ascii_hexdigit() }) {
@@ -116,7 +112,7 @@ impl Magnific {
         {
             context.refused();
         }
-        response::status(&reply, self.limits.response_bytes)?;
+        response::check(&reply, self.limits, &self.key, true)?;
         let id = response::receipt(&reply.body, &self.key)?;
         // Result metadata is validated on a canonical poll, never discarded with a paid UUID.
         Ok(Submission::Queued(contract.handle(&id)))
@@ -131,7 +127,7 @@ impl Magnific {
             .send_no_redirect(self.authenticated(HttpRequest::get(format!("{ROOT}/{}", handle.remote_id)).max_response_bytes(contract.limits.response_bytes)))
             .await
             .map_err(transport)?;
-        response::status(&reply, contract.limits.response_bytes)?;
+        response::check(&reply, contract.limits, &self.key, false)?;
         let task = response::task(&reply.body, &self.key)?;
         if task.id != handle.remote_id {
             return Err(malformed("Magnific polled task identity changed"));

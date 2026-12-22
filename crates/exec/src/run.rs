@@ -17,9 +17,11 @@
 use crate::planner::{InputSource, MAX_LIST_ITEMS, MAX_PLAN_INPUT_BYTES, MAX_STEP_INPUT_BYTES, RunPlan, Step};
 use crate::scheduler::{self, JobId, Lane, Outcome, RetryPolicy, Start};
 use crate::staleness::{InputHasher, MAX_QUERY_BYTES};
-use nodecraft_graph::{Canvas, Change, Generation, Incomplete, JobInput, JobSettings, MAX_HISTORY, MAX_NODE_BYTES, Missing, MissingItem, Node, SentKey};
+use nodecraft_graph::{
+    Canvas, Change, Generation, Incomplete, JobInput, JobSettings, MAX_HISTORY, MAX_NODE_BYTES, MAX_SENT_SEEDS, Missing, MissingItem, Node, SentKey,
+};
 use nodecraft_nodes::{InputValue, JobSpec, PlanCtx, Registry};
-use nodecraft_types::{BillableUnits, CanvasId, Error, ErrorKind, GenerationId, NodeId, Value};
+use nodecraft_types::{BillableUnits, CanvasId, Error, ErrorKind, GenerationId, NodeId, ParamValues, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -168,11 +170,15 @@ struct JobState {
     /// The key it is sent under, when it is not the run's own: a job of an item a partial result
     /// lacks, sent again under the key it may have been billed under (#517).
     key: Option<String>,
+    /// The numbers the run chose for its seeds, kept with `billed_key`.
+    seeds: ParamValues,
 }
 
 /// One run of a plan. See the module docs.
 pub struct Run {
     pub(crate) admission: Option<(crate::admission::Witness, crate::admission::Usage)>,
+    /// The last numbers its workflow cards' counting seeds sent, shared with the host's other runs.
+    counts: SeedCounts,
     id: [u8; 16],
     canvas_id: CanvasId,
     /// The canvas as the run was planned: what deferred steps are planned against and input
@@ -299,7 +305,8 @@ pub fn record_before_changes(canvas: CanvasId, node: &Node, generation: Generati
 
 /// Drops part of a result's settings so it can fit (#162): first its jobs' inputs, which can
 /// be large and are often wired from elsewhere, so the parameters, drawn seeds among them,
-/// survive; then the settings altogether. False once there is nothing left to drop.
+/// survive; then the settings altogether; last, the seeds kept with a missing item's keys, whose
+/// keys alone still keep it from being bought again. False once there is nothing left to drop.
 fn shed(generation: &mut Generation) -> bool {
     if generation.settings.iter().any(|job| !job.inputs.is_empty()) {
         generation.settings.iter_mut().for_each(|job| job.inputs.clear());
@@ -312,7 +319,12 @@ fn shed(generation: &mut Generation) -> bool {
         log::warn!("{}", source_records::OMITTED);
         true
     } else {
-        false
+        let missing = generation.incomplete.iter_mut().flat_map(|incomplete| &mut incomplete.missing);
+        let mut dropped = false;
+        for sent in missing.flat_map(|item| &mut item.keys) {
+            dropped |= !std::mem::take(&mut sent.seeds).is_empty();
+        }
+        dropped
     }
 }
 
@@ -350,7 +362,7 @@ impl Run {
 
     /// Consume the immutable catalog-admitted work; never clone its snapshot or re-plan it.
     pub fn start_admitted(admitted: crate::admission::AdmittedRunPlan, kinds: &Registry, mut options: RunOptions) -> Result<(Self, Progress), Error> {
-        let crate::admission::AdmittedRunPlan { plan, canvas_id, canvas, witness, mut usage } = admitted;
+        let crate::admission::AdmittedRunPlan { plan, canvas_id, canvas, witness, mut usage, counts } = admitted;
         options.limits.list_items = options.limits.list_items.min(usage.limits.list_items);
         options.limits.step_bytes = options.limits.step_bytes.min(usage.limits.step_bytes);
         options.limits.run_bytes = options.limits.run_bytes.min(usage.limits.run_bytes);
@@ -361,7 +373,7 @@ impl Run {
         usage.limits = options.limits;
         // The run reads only active results (#254): the rest of the history stays behind. The
         // engine admits an already cut-down copy, which this leaves as it is.
-        Self::start_owned(plan, canvas_id, canvas.into_active_only(), kinds, options, Some((witness, usage)))
+        Self::start_owned(plan, canvas_id, canvas.into_active_only(), kinds, options, Some((witness, usage, counts)))
     }
 
     fn start_owned(
@@ -370,7 +382,7 @@ impl Run {
         canvas: Canvas,
         kinds: &Registry,
         options: RunOptions,
-        admission: Option<(crate::admission::Witness, crate::admission::Usage)>,
+        admission: Option<(crate::admission::Witness, crate::admission::Usage, SeedCounts)>,
     ) -> Result<(Self, Progress), Error> {
         let mut steps: BTreeMap<NodeId, StepState> = BTreeMap::new();
         let ready: Vec<NodeId> = plan.steps.iter().filter(|s| s.after.is_empty()).map(|s| s.node).collect();
@@ -411,6 +423,10 @@ impl Run {
             );
         }
         let hasher = InputHasher::new(&canvas, kinds, MAX_QUERY_BYTES)?;
+        let (admission, counts) = match admission {
+            Some((witness, usage, counts)) => (Some((witness, usage)), counts),
+            None => (None, SeedCounts::default()),
+        };
         let open_steps = steps.len();
 
         let mut run = Self {
@@ -418,6 +434,7 @@ impl Run {
             canvas_id,
             canvas,
             admission,
+            counts,
             hasher,
             steps,
             jobs: BTreeMap::new(),
@@ -827,6 +844,12 @@ impl Run {
             Ok(jobs) if self.jobs.len().saturating_add(jobs.len()) > MAX_RUN_JOBS => Err(format!("the run would have more than {MAX_RUN_JOBS} jobs")),
             other => other,
         };
+        // The jobs sent again under the key they may have been billed under. A key shared by two
+        // jobs would make them one charge: the second runs afresh.
+        let mut reused = self.steps.get(&node).map(|s| reused_keys(&s.step, &job_items)).unwrap_or_default();
+        let mut taken = BTreeSet::new();
+        reused.retain(|_, sent| !self.sent_again.contains(&sent.key) && taken.insert(sent.key.clone()));
+        let mut seeds = Vec::new();
         let jobs = jobs.and_then(|mut jobs| {
             let instance = self.canvas.nodes().get(&node).ok_or_else(|| "the step node is missing".to_owned())?;
             crate::generation_contract::validate_outputs(instance, &jobs).map_err(str::to_owned)?;
@@ -841,8 +864,10 @@ impl Run {
                     witness.normalize(node, &mut jobs, usage).map_err(|e| e.message)?;
                 }
                 for (n, job) in jobs.iter_mut().enumerate() {
-                    seed::draw(witness, usage, &self.id, node, n, job).map_err(|e| e.message)?;
+                    seeds.push(seed::draw(witness, usage, &self.id, node, n, job, reused.get(&n)).map_err(|e| e.message)?);
                 }
+                let counted = seed::draw_card(usage, &self.id, &self.counts, self.canvas_id, instance, &mut jobs, &reused).map_err(|e| e.message)?;
+                seeds.iter_mut().zip(counted).for_each(|(seeds, counted)| seeds.extend(counted));
             }
             Ok(jobs)
         });
@@ -862,13 +887,13 @@ impl Run {
         };
         let mut progress = Progress::default();
         let mut ids = Vec::with_capacity(jobs.len());
-        let reused = self.steps.get(&node).map(|s| reused_keys(&s.step, &job_items)).unwrap_or_default();
+        let mut seeds = seeds.into_iter();
         for (n, (work, lane)) in jobs.into_iter().zip(lanes).enumerate() {
             let id = JobId(self.next_job);
             let Some(next) = self.next_job.checked_add(1) else { return (self.fail(node, "the run ran out of job ids".into()), Vec::new()) };
             self.next_job = next;
-            // A key shared by two jobs would make them one charge: the second runs afresh.
-            let key = reused.get(&n).filter(|key| self.sent_again.insert((*key).clone())).cloned();
+            let key = reused.remove(&n).map(|sent| sent.key);
+            self.sent_again.extend(key.clone());
             self.jobs.insert(
                 id,
                 JobState {
@@ -882,6 +907,7 @@ impl Run {
                     execution_ms: None,
                     billed_key: None,
                     key,
+                    seeds: seeds.next().unwrap_or_default(),
                 },
             );
             progress.jobs.push(scheduler::JobSpec { id, deps: Vec::new(), lane, retry: self.retry, idempotency_key: self.key(id) });
@@ -1456,8 +1482,13 @@ impl Run {
         let mut position: BTreeMap<usize, u32> = BTreeMap::new();
         for (job, item) in jobs.iter().zip(job_items) {
             let at = position.entry(*item).or_insert(0);
-            if let Some(key) = self.jobs.get(job).and_then(|state| state.billed_key.clone()) {
-                keys.entry(*item).or_default().push(SentKey { job: *at, key });
+            if let Some(state) = self.jobs.get(job)
+                && let Some(key) = state.billed_key.clone()
+            {
+                // More than a file may hold: the key alone still keeps the job from being bought again.
+                let fits = state.seeds.len() <= MAX_SENT_SEEDS && state.seeds.keys().all(|name| name.len() <= 256);
+                let seeds = if fits { state.seeds.clone() } else { ParamValues::new() };
+                keys.entry(*item).or_default().push(SentKey { job: *at, key, seeds });
             }
             *at = at.saturating_add(1);
         }
@@ -1504,8 +1535,8 @@ fn release(held: &mut usize, state: &mut JobState) -> Vec<(String, Value)> {
 }
 
 /// For a step completing a partial result (#517): by index into its planned jobs, the key each
-/// job that may have been billed last time is sent under again.
-fn reused_keys(step: &Step, job_items: &[usize]) -> BTreeMap<usize, String> {
+/// job that may have been billed last time is sent under again, with its seeds.
+fn reused_keys(step: &Step, job_items: &[usize]) -> BTreeMap<usize, SentKey> {
     let Some(resume) = step.fanout.as_ref().and_then(|f| f.resume.as_ref()) else { return BTreeMap::new() };
     let mut reused = BTreeMap::new();
     let mut position: BTreeMap<usize, u32> = BTreeMap::new();
@@ -1513,7 +1544,7 @@ fn reused_keys(step: &Step, job_items: &[usize]) -> BTreeMap<usize, String> {
         let at = position.entry(*item).or_insert(0);
         let missing = u32::try_from(*item).ok().and_then(|item| resume.missing.iter().find(|m| m.item == item));
         if let Some(sent) = missing.and_then(|m| m.keys.iter().find(|k| k.job == *at)) {
-            reused.insert(n, sent.key.clone());
+            reused.insert(n, sent.clone());
         }
         *at = at.saturating_add(1);
     }
@@ -1641,6 +1672,33 @@ pub fn take_outputs(outputs: &Outputs, job: JobId) -> Vec<(String, Value)> {
     }
 }
 
+/// What a long local action says while it works, for the person watching it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Report {
+    /// How far it is (0 to 1), when it can tell, and what it is doing in a few words.
+    Progress { fraction: Option<f32>, message: String },
+    /// It can't work until something else here is done; says what it waits for.
+    Waiting(String),
+    /// More about why it is about to fail than its error says, such as what a tool it ran said.
+    /// Never holds paths, keys or other private data.
+    Detail(String),
+}
+
+/// How a long action hears that it should stop and says how it is doing.
+#[derive(Clone, Copy)]
+pub struct Watch<'a> {
+    /// Turns true once the run is cancelled.
+    pub cancelled: &'a dyn Fn() -> bool,
+    pub report: &'a dyn Fn(Report),
+}
+
+impl<'a> Watch<'a> {
+    /// One nobody listens to.
+    pub fn quiet(cancelled: &'a dyn Fn() -> bool) -> Self {
+        Self { cancelled, report: &|_| {} }
+    }
+}
+
 /// Runs local actions (#410) for [`SourceRunner`]: the host implements it with access to the
 /// project's assets. An error is a message for the person; it never panics.
 pub trait ActionExecutor: crate::driver::MaybeSendSync {
@@ -1659,6 +1717,11 @@ pub trait ActionExecutor: crate::driver::MaybeSendSync {
         self.execute(action, params, inputs)
     }
 
+    /// [`ActionExecutor::execute_cancellable`] for work long enough to say how it is doing.
+    fn execute_watched(&self, action: &str, params: &nodecraft_types::ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
+        self.execute_cancellable(action, params, inputs, watch.cancelled)
+    }
+
     /// Whether `action` can take minutes (a video render), so it gets a thread of its own rather
     /// than holding one of the runtime's. Natively only: the browser runs every action in place.
     fn long_running(&self, action: &str) -> bool {
@@ -1674,12 +1737,13 @@ async fn execute(
     params: nodecraft_types::ParamValues,
     inputs: Vec<Value>,
     cancel: crate::driver::CancelToken,
+    report: impl Fn(Report) + Send + 'static,
 ) -> Result<Value, String> {
     #[cfg(not(target_arch = "wasm32"))]
     if actions.long_running(&action) {
         let (sender, receiver) = futures::channel::oneshot::channel();
         let spawned = std::thread::Builder::new().name("nodecraft-action".into()).spawn(move || {
-            let _ = sender.send(actions.execute_cancellable(&action, &params, &inputs, &|| cancel.is_cancelled()));
+            let _ = sender.send(actions.execute_watched(&action, &params, &inputs, Watch { cancelled: &|| cancel.is_cancelled(), report: &report }));
         });
         return match spawned {
             // A thread that ends without an answer panicked; its job fails rather than the run.
@@ -1687,7 +1751,7 @@ async fn execute(
             Err(_) => Err("the action's thread couldn't start".into()),
         };
     }
-    actions.execute_cancellable(&action, &params, &inputs, &|| cancel.is_cancelled())
+    actions.execute_watched(&action, &params, &inputs, Watch { cancelled: &|| cancel.is_cancelled(), report: &report })
 }
 
 /// Runs jobs that need no provider: a [`JobSpec::Source`] emits its value, and a
@@ -1698,6 +1762,7 @@ pub struct SourceRunner {
     work: Arc<Mutex<BTreeMap<JobId, JobSpec>>>,
     pub outputs: Outputs,
     actions: Option<Arc<dyn ActionExecutor>>,
+    reports: Option<Arc<dyn Fn(JobId, Report) + Send + Sync>>,
 }
 
 impl SourceRunner {
@@ -1710,6 +1775,12 @@ impl SourceRunner {
         self.actions = Some(actions);
         self
     }
+
+    /// Hands what each long action says while it works to `reports`, on the action's thread.
+    pub fn with_reports(mut self, reports: Arc<dyn Fn(JobId, Report) + Send + Sync>) -> Self {
+        self.reports = Some(reports);
+        self
+    }
 }
 
 impl crate::driver::JobRunner for SourceRunner {
@@ -1717,6 +1788,12 @@ impl crate::driver::JobRunner for SourceRunner {
         let work = self.work.lock().unwrap_or_else(PoisonError::into_inner).remove(&start.job);
         let outputs = self.outputs.clone();
         let actions = self.actions.clone();
+        let (reports, job) = (self.reports.clone(), start.job);
+        let report = move |report| {
+            if let Some(reports) = &reports {
+                reports(job, report);
+            }
+        };
         Box::pin(async move {
             if cancel.is_cancelled() {
                 return Outcome::Cancelled;
@@ -1728,7 +1805,7 @@ impl crate::driver::JobRunner for SourceRunner {
                 },
                 Some(JobSpec::Generate { .. }) => Outcome::Failed { error: format!("{} needs a provider runner", start.job), transient: false },
                 Some(JobSpec::Action { action, params, inputs, output, .. }) => match actions {
-                    Some(actions) => match execute(actions, action, params, inputs, cancel.clone()).await {
+                    Some(actions) => match execute(actions, action, params, inputs, cancel.clone(), report).await {
                         Ok(value) => match outputs.put(start.job, vec![(output, value)]) {
                             Ok(()) => Outcome::Done,
                             Err(error) => Outcome::Failed { error, transient: false },
@@ -1746,6 +1823,7 @@ impl crate::driver::JobRunner for SourceRunner {
 mod resume;
 mod seed;
 pub use resume::{RecipePort, ResumeRecipe};
+pub use seed::SeedCounts;
 #[cfg(test)]
 mod tests;
 

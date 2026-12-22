@@ -14,6 +14,9 @@ const OBJECT_INFO: &str = r#"{
   "LoadImage": {"input": {"required": {"image": [["example.png"], {"image_upload": true}]}}, "output": ["IMAGE", "MASK"]},
   "CLIPTextEncode": {"input": {"required": {"text": ["STRING", {"multiline": true}]}}, "output": ["CONDITIONING"]},
   "SaveImage": {"input": {"required": {"images": ["IMAGE", {}], "filename_prefix": ["STRING", {}]}}, "output": [], "output_node": true},
+  "Resize": {"input": {"required": {"input": ["IMAGE", {}], "mode": ["COMFY_DYNAMICCOMBO_V3", {"options": [
+    {"key": "exact", "inputs": {"required": {"width": ["INT", {"min": 1, "max": 4096}]}}},
+    {"key": "factor", "inputs": {"required": {"by": ["FLOAT", {"min": 0.1, "max": 8.0}]}}}]}]}}, "output": ["IMAGE"]},
   "PartnerImage": {"input": {"required": {"prompt": ["STRING", {}]}}, "output": ["IMAGE"], "api_node": true}
 }"#;
 
@@ -129,6 +132,32 @@ fn submit_checks_uploads_the_input_as_an_asset_and_creates_one_job_with_a_stable
     assert!(scope.finish_error().is_none(), "the job was created");
 }
 
+/// A dynamic input's own inputs are set and checked like any other, as on a local server.
+#[test]
+fn an_input_of_a_dynamic_one_is_checked_and_sent() {
+    let sized = |target: &str, value: Value| {
+        let workflow = json!({
+            "1": {"class_type": "LoadImage", "inputs": {"image": "example.png"}},
+            "2": {"class_type": "Resize", "inputs": {"input": ["1", 0], "mode": "exact", "mode.width": 512}},
+            "3": {"class_type": "SaveImage", "inputs": {"images": ["2", 0], "filename_prefix": "NodeCraft"}}
+        });
+        job_with(json!({"workflow": workflow, "values": {target: value}}), vec![])
+    };
+    let http = Transport::new(vec![object_info(), job_reply("queued", json!({}))]);
+    let mut job = sized("2.mode.width", json!(640));
+    // A value the card keeps for another choice isn't sent.
+    job.params["values"]["2.mode.by"] = json!(2.0);
+    block_on(provider(http.clone()).submit(&job)).unwrap();
+    let body: Value = serde_json::from_slice(&http.requests()[1].body).unwrap();
+    assert_eq!(body["workflow"]["2"]["inputs"], json!({"input": ["1", 0], "mode": "exact", "mode.width": 640}));
+    for (target, value) in [("2.mode.width", json!(9999)), ("2.mode.height", json!(64)), ("2.mode", json!("sideways"))] {
+        let http = Transport::new(vec![object_info()]);
+        let error = block_on(provider(http.clone()).submit(&sized(target, value))).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::UnsupportedInput, "{target}: {error}");
+        assert_eq!(http.paths(), ["/api/object_info"], "{target}: nothing is paid for");
+    }
+}
+
 #[test]
 fn bad_workflows_and_inputs_are_refused_before_anything_is_uploaded_or_paid_for() {
     let png = || JobInput::Media { role: "1.image".into(), mime: "image/png".into(), bytes: Arc::from(png()) };
@@ -203,6 +232,7 @@ fn a_documented_refusal_of_the_create_proves_no_job_but_other_failures_may_hide_
         let (error, refused) = create(status(at, refusal(code)));
         assert_eq!(error.kind, kind, "{code}");
         assert!(refused, "{code}: Comfy made no job");
+        assert!(!error.message.contains("billed"), "{}", error.message);
     }
     // A 5xx, a lost reply, an unparsed body, a code at another status or a key Comfy already took
     // may each hide a job.
@@ -218,8 +248,10 @@ fn a_documented_refusal_of_the_create_proves_no_job_but_other_failures_may_hide_
     .into_iter()
     .enumerate()
     {
-        let (_, refused) = create(reply);
+        let (error, refused) = create(reply);
         assert!(!refused, "case {n}: the job may exist");
+        // The last one says that Comfy already has the job.
+        assert!(n == 6 || error.message.contains("the job may have been created"), "case {n}: {}", error.message);
     }
     // A refusal too large to read is unread. No upload, so the limit only meets the create.
     let big = json!({"error": {"code": "queue_full", "message": "x".repeat(64)}});
@@ -371,19 +403,22 @@ fn downloads_respect_redirect_rules_and_caps() {
         assert_eq!(error.kind, kind, "{code}");
         assert!(!error.is_transient(), "{code}: {error:?}");
     }
-    // Too many files, an oversized file, text pages and latents-only jobs fail clearly.
-    let many: Vec<Value> = (0..3).map(|_| json!({"name": "a.png", "type": "image", "id": OUT})).collect();
-    let limited = |http| provider(http).with_limits(Limits { output_files: 2, output_bytes: 64, ..Limits::HARD }).unwrap();
-    let http = Transport::new(vec![job_reply("succeeded", json!({"outputs": many}))]);
-    assert_eq!(block_on(limited(http).poll(&handle())).unwrap_err().kind, ErrorKind::UnsupportedInput);
+    // An oversized file, text pages and latents-only jobs fail clearly.
+    let limited = |http| provider(http).with_limits(Limits { output_bytes: 64, ..Limits::HARD }).unwrap();
     let http = Transport::new(vec![job_reply("succeeded", one(OUT)), file(&[0u8; 65])]);
-    assert_eq!(block_on(limited(http).poll(&handle())).unwrap_err().kind, ErrorKind::Malformed);
+    assert_eq!(block_on(limited(http).poll(&handle())).unwrap_err().kind, ErrorKind::TooLarge);
     // A file Comfy says is too large isn't downloaded at all.
     let http = Transport::new(vec![job_reply("succeeded", json!({"outputs": [{"name": "a.png", "type": "image", "id": OUT, "size_bytes": 65}]}))]);
-    assert_eq!(block_on(limited(http.clone()).poll(&handle())).unwrap_err().kind, ErrorKind::Malformed);
+    let error = block_on(limited(http.clone()).poll(&handle())).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::TooLarge);
+    assert!(error.message.contains("a.png") && error.message.contains("64 bytes") && error.message.contains("Comfy Cloud account"), "{error}");
+    // Nothing was kept, but the job ran: its own error says it may have been billed.
+    assert!(error.message.ends_with("; the job has finished and may have been billed"), "{error}");
     assert_eq!(http.requests().len(), 1);
     let http = Transport::new(vec![job_reply("succeeded", one(OUT)), file(b"<html>login</html>")]);
-    assert_eq!(block_on(provider(http).poll(&handle())).unwrap_err().kind, ErrorKind::JobFailed);
+    let error = block_on(provider(http).poll(&handle())).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::JobFailed);
+    assert!(error.message.ends_with("; the job has finished and may have been billed"), "{error}");
     let http = Transport::new(vec![job_reply("succeeded", json!({"outputs": [{"name": "l", "type": "latent", "id": OUT}]}))]);
     assert_eq!(block_on(provider(http).poll(&handle())).unwrap_err().kind, ErrorKind::JobFailed);
     let http = Transport::new(vec![job_reply("succeeded", json!({}))]);
@@ -394,6 +429,40 @@ fn downloads_respect_redirect_rules_and_caps() {
         Ok(JobProgress::Done(done)) => assert!(matches!(done.outputs.as_slice(), [Output::Text(t)] if t == "a caption")),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_file_too_large_to_fetch_does_not_cost_the_paid_files_that_fit() {
+    let outputs = json!({"outputs": [
+        {"name": "small.png", "type": "image", "id": OUT},
+        {"name": "announced.mp4", "type": "video", "id": OUT, "size_bytes": 1_000_000},
+        {"name": "sneaky.mp4", "type": "video", "id": OUT},
+        {"name": "last.png", "type": "image", "id": OUT}
+    ]});
+    let small = png();
+    let limits = Limits { output_bytes: small.len(), total_output_bytes: small.len() * 2, ..Limits::HARD };
+    let http = Transport::new(vec![job_reply("succeeded", outputs), file(&small), file(&vec![0; small.len() + 1]), file(&small)]);
+    let JobProgress::Done(done) = block_on(provider(http.clone()).with_limits(limits).unwrap().poll(&handle())).unwrap() else { panic!("not done") };
+    assert_eq!(done.outputs.len(), 2, "what fits is kept, whatever its place");
+    let notice = done.notice.unwrap();
+    assert!(notice.starts_with("2 files were too large to fetch: announced.mp4, sneaky.mp4."), "{notice}");
+    assert!(notice.ends_with("They are still in your Comfy Cloud account"), "{notice}");
+}
+
+/// The job is billed however many files it saves.
+#[test]
+fn more_files_than_are_fetched_do_not_cost_the_paid_ones_before_them() {
+    let image = |name: &str| json!({"name": name, "type": "image", "id": OUT});
+    let latent = json!({"name": "l.latent", "type": "latent", "id": OUT});
+    let outputs = json!({"outputs": [latent, image("a.png"), image("b.png"), image("c.png"), image("d.png")]});
+    let http = Transport::new(vec![job_reply("succeeded", outputs), file(&png()), file(&png())]);
+    let limited = provider(http.clone()).with_limits(Limits { output_files: 2, ..Limits::HARD }).unwrap();
+    let JobProgress::Done(done) = block_on(limited.poll(&handle())).unwrap() else { panic!("not done") };
+    assert_eq!((done.outputs.len(), http.requests().len()), (2, 3), "the rest aren't asked for");
+    assert_eq!(
+        done.notice.unwrap(),
+        "2 files were too many to fetch: c.png, d.png. One run fetches at most 2 files. They are still in your Comfy Cloud account"
+    );
 }
 
 #[test]

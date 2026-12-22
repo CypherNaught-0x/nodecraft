@@ -3,17 +3,21 @@
 use super::*;
 use serde_json::Value;
 
-/// Meshy's own message, cleaned and shortened, unless it echoes the key.
-fn said(body: &[u8], key: &Secret) -> String {
-    let parsed: Option<Value> = serde_json::from_slice(body).ok();
-    let text = parsed.as_ref().and_then(|v| v.get("message")).and_then(Value::as_str).unwrap_or_default();
-    if text.contains(key.expose()) {
-        return "(message withheld)".into();
-    }
-    text.chars().filter(|c| !c.is_control()).take(300).collect()
+/// Meshy's own message, safe to show.
+fn said(message: Option<&str>, key: &Secret) -> String {
+    crate::reason::said(message.unwrap_or_default(), |text| crate::reason::repeats(text, key.expose()))
 }
-/// A reply that fits the limit, with a failing status turned into an error.
-pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret) -> Result<(), ProviderError> {
+/// Whether a task create was refused before any task existed (#631): a status Meshy documents for
+/// a request it doesn't take (bad input, a wrong key, no credits, too many requests or waiting
+/// tasks) with its `{"message"}` body. A 5xx or any other body stays possibly billed.
+pub(super) fn refused_create(r: &HttpResponse, l: Limits) -> bool {
+    matches!(r.status, 400 | 401 | 402 | 403 | 422 | 429)
+        && r.body.len() <= l.response_bytes
+        && crate::reason::json(&r.body).is_some_and(|body| crate::reason::text(&body, &["message"]).is_some())
+}
+/// A reply that fits the limit, with a failing status turned into an error. `about` is
+/// the request it answers.
+pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret, about: About) -> Result<(), ProviderError> {
     if r.body.len() > l.response_bytes {
         return Err(malformed("Meshy reply exceeds the size limit"));
     }
@@ -21,7 +25,13 @@ pub(super) fn check(r: &HttpResponse, l: Limits, key: &Secret) -> Result<(), Pro
         return Ok(());
     }
     let kind = ProviderError::from_status(r.status, b"").kind;
-    let mut error = ProviderError::new(kind, format!("Meshy refused the request (HTTP {}): {}", r.status, said(&r.body, key)));
+    let body = crate::reason::json(&r.body);
+    let why = said(body.as_ref().and_then(|b| crate::reason::text(b, &["message"])), key);
+    let message = about.refused("Meshy", r.status, &why).unwrap_or_else(|| {
+        let billed = if refused_create(r, l) { "" } else { "; the task may have been created and billed" };
+        format!("{}{billed}", crate::reason::because(&format!("Meshy refused the request (HTTP {})", r.status), &why))
+    });
+    let mut error = ProviderError::new(kind, message);
     error.retry_after_ms = r
         .header("retry-after")
         .filter(|v| v.len() <= 16)
@@ -70,9 +80,8 @@ pub(super) fn status(body: &[u8], id: &str, key: &Secret) -> Result<Status, Prov
             Ok(Status::Done(crate::model_file::public_link(url, "Meshy")?))
         }
         "FAILED" => {
-            let detail = task.get("task_error").and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or_default();
-            let detail: String = if detail.contains(key.expose()) { String::new() } else { detail.chars().filter(|c| !c.is_control()).take(300).collect() };
-            let message = if detail.is_empty() { "Meshy couldn't make the model".to_owned() } else { format!("Meshy couldn't make the model: {detail}") };
+            let detail = said(task.get("task_error").and_then(|e| e.get("message")).and_then(Value::as_str), key);
+            let message = crate::reason::because("Meshy couldn't make the model", &detail);
             Ok(Status::Progress(JobProgress::Failed(ProviderError::new(ErrorKind::JobFailed, message))))
         }
         "CANCELED" => Ok(Status::Progress(JobProgress::Failed(ProviderError::new(ErrorKind::Cancelled, "the Meshy task was cancelled")))),

@@ -52,7 +52,8 @@ pub(super) fn parse(reply: HttpResponse, model: &str) -> Result<Completed, Provi
             (429, Some("insufficient_quota")) => ErrorKind::Budget,
             _ => ProviderError::from_status(reply.status, b"").kind,
         });
-        let mut error = ProviderError::new(kind, format!("OpenAI audio refused or failed (HTTP {}); check the model, input and account", reply.status));
+        let billed = if refusal_kind(&reply).is_some() { "" } else { "; it may have been billed" };
+        let mut error = ProviderError::new(kind, format!("OpenAI audio refused or failed (HTTP {}); check the model, input and account{billed}", reply.status));
         error.retry_after_ms = reply
             .header("retry-after")
             .filter(|s| s.len() <= 16)
@@ -65,7 +66,11 @@ pub(super) fn parse(reply: HttpResponse, model: &str) -> Result<Completed, Provi
         if nodecraft_media::sniff(&reply.body).map(|s| s.mime) != Some("audio/mpeg") {
             return Err(malformed("OpenAI speech did not return MP3 audio"));
         }
-        return Ok(Completed { outputs: vec![Output::Bytes { mime: "audio/mpeg".into(), bytes: Arc::from(reply.body) }], usage: Usage::default() });
+        return Ok(Completed {
+            outputs: vec![Output::Bytes { mime: "audio/mpeg".into(), bytes: Arc::from(reply.body) }],
+            usage: Usage::default(),
+            notice: None,
+        });
     }
     #[derive(Deserialize)]
     struct Transcript {
@@ -86,5 +91,5 @@ pub(super) fn parse(reply: HttpResponse, model: &str) -> Result<Completed, Provi
         (seconds.is_finite() && seconds >= 0.0 && micros.is_finite() && micros >= 0.0 && micros < u64::MAX as f64)
             .then(|| Money::new(Currency::USD, micros as u64))
     });
-    Ok(Completed { outputs: vec![Output::Text(result.text)], usage: Usage { cost, ..Usage::default() } })
+    Ok(Completed { outputs: vec![Output::Text(result.text)], usage: Usage { cost, ..Usage::default() }, notice: None })
 }

@@ -47,12 +47,16 @@ the requested time, not an invented exact PTS or nearest VFR frame. End-of-strea
 
 Preview geometry respects SAR and exact supported quarter-turn display matrices. FFprobe display
 matrix rotation is counterclockwise; internal rotation is clockwise. Autorotation is disabled
-and the normalized transform applied once. Mirrored/nonorthogonal/conflicting matrices and legacy
-rotate tags without a verified interpretation are Unsupported. Output is square-pixel RGBA8.
+and the normalized transform applied once. A matrix may also move the picture, as phones write
+one to turn it about its corner; only its turn is used. Mirrored/nonorthogonal/conflicting matrices
+and legacy rotate tags without a verified interpretation are Unsupported. Output is square-pixel
+RGBA8.
 
 Default `AssumeBt709ForUnspecified` fills absent SDR tags with a documented effective profile;
 `assumed_fields` and original/effective color information make this visible. `RequireDeclared`
-refuses missing properties. Finite BT709/601 profiles are supported; explicit HDR/wide-gamut,
+refuses missing properties. Finite BT709/601 profiles are supported, limited or full range
+(`yuvj420p` and its kin are full range), with the BT709 or SMPTE170M transfer in either profile,
+as phones mix them; explicit HDR/wide-gamut,
 unsupported bit depths, alpha-video and interlacing are rejected. No HDR/ICC fidelity claim.
 Conversions use fixed colorspace filters to sRGB, not just metadata retagging.
 
@@ -80,6 +84,10 @@ cancellation or a terminal error keeps that reservation and render slot until dr
 and packet owners also retain it through acknowledgement. Alpha is composited against the specified
 background in linear sRGB before converting to opaque BT709 VP9; transparency is not discarded
 silently or falsely preserved by yuv420p.
+
+The encoder uses the machine's cores, from two to eight threads, with rows encoded side by side and
+four columns from 2560 pixels wide. The number of threads changes how long a render takes, not the
+picture.
 
 There is one POST-free encode process, not one process per frame. Completion requires successful
 write/exit, strict final size and a probe verifying the actual decoded frame count and geometry.
@@ -111,8 +119,11 @@ returns the same verified `RenderedVideo` as a render. It shares the single rend
   resampled to the output rate and padded or trimmed to exactly its span. Cuts concatenate;
   transitions use `xfade` at the running length.
 - **Sound.** Only the first AAC, Opus, Vorbis, MP3 or FLAC stream of a clip is used, resampled to
-  48 kHz stereo. A clip with no usable audio, or a muted one, contributes silence, so the output
-  always has an Opus track. Transitions use `acrossfade`.
+  48 kHz stereo. It keeps its place against the picture: a sound that starts late, or stops for a
+  while, is silent there however long that lasts. FFmpeg holds the silence it fills in in memory,
+  so a clip longer than two minutes is filled two minutes at a time, cut where its samples meet. A
+  clip with no usable audio, a muted one, or a cut with no sound in it contributes silence, so the
+  output always has an Opus track. Transitions use `acrossfade`.
 - **Capabilities.** On top of what opening the service checks, compose needs the `xfade`,
   `acrossfade`, `tpad` and `anullsrc` filters, the `libopus` encoder, and a decoder for each audio
   codec in use. It fails as Unsupported without them.
@@ -172,6 +183,22 @@ run live: a render takes too long to redo on every edit, so they run when asked
 Every kind has a Quality choice (Draft, Standard, High). Settings are checked before any video is
 imported, so a bad trim or too many stitched videos costs no import. Without `[media]` tools the
 actions say so; in a browser they say they need the desktop app.
+
+### Progress and failures
+
+A render says how far it is on its card and in the queue ("Rendering 40%, about 2 min left"), from
+what FFmpeg reports as it encodes, and says when it is waiting for another video. The words are the
+running job's `message` ([`run_jobs`](../crates/engine/src/run_jobs.rs)); nothing about them is
+saved. The time left is an estimate from the pace so far and is left out until there is one.
+
+A failure says which step failed: a connected video, sound or picture that couldn't be taken in
+is not reported as a failure of the output. **Show details**, on the card and in the queue, adds the last
+lines the tool itself wrote (`run.jobs` gives them as `detail`): at most three, with file paths
+and addresses taken out. They are view state, gone when the queue drops the job.
+
+Pictures are staged no larger than the render shows them, so a slideshow of phone photos fits the
+service's memory: a 12-megapixel photo in a 1080p Timeline is scaled to the frame first. A picture
+that is zoomed in on keeps the pixels the zoom shows.
 
 ### Rendered output staging
 
@@ -257,9 +284,16 @@ filesystem I/O, child execution, joins or queue waits. Shutdown drains queued ca
 including after worker failure, so queued asset pins cannot strand cleanup. Poisoned metadata
 locks fail new operations closed while cleanup recovers ownership.
 
-The absolute operation deadlines include queue time and all staging/probe/hash/publication
-stages: startup 10 seconds, import 10 seconds, preview 15 seconds and render 600 seconds. Stages
-never renew a deadline. Uninterruptible filesystem/kernel calls are not a hard real-time guarantee.
+Each operation has one absolute deadline, counted from when a worker picks it up and covering all
+its staging/probe/hash/publication stages: startup 10 seconds, import 10 seconds and preview
+15 seconds. Waiting for a worker behind other videos doesn't use it up. Stages never renew a
+deadline. Uninterruptible filesystem/kernel calls are not a hard real-time guarantee.
+
+A render is stopped when it gets stuck: after 5 minutes without a new frame. Its whole budget only
+bounds one that keeps crawling, and grows with the pixels it makes: 120 seconds, plus 12 for each
+second of output up to 1280×720 at 30 a second, and in proportion above that, at least 10 minutes
+for `render` and at most 24 hours. See
+[the decision](decisions/2026-12-22-video-render-deadlines.md).
 
 Per service: 512 MiB logical retained memory, 1 GiB reserved scratch, 64 MiB cache sublimit,
 32 jobs and 1024 asset/artifact records. Lower-only limits may be injected. Queued input owners,
@@ -305,9 +339,10 @@ they change nothing in the document and are not commands.
 
 A video with a sound track is heard while its card plays (#1065): the card's sound is decoded
 from the same file, through the sound cards' player, started and stopped with the picture and
-moved back to it when they drift apart by more than 0.3 s. Nothing is read for it while the card
-is still, and a video with no sound track plays silent. As for sound cards, one card is heard at a
-time.
+moved back to it when they drift apart by more than 0.3 s. A track that starts after its picture is
+silent until then, and one that pauses is silent for as long, on the card and in its waveform.
+Nothing is read for it while the card is still, and a video with no sound track plays silent. As for
+sound cards, one card is heard at a time.
 
 Each frame is one ffmpeg run, so playback shows the newest frame the tools can deliver rather
 than every frame at the clip's rate: each card has at most one frame in flight and drops the

@@ -317,7 +317,7 @@ pub(crate) fn provider_kind(kind: nodecraft_providers::ErrorKind) -> ErrorKind {
         // large or garbled to read: the server's problem, not NodeCraft's.
         P::NotFound => ErrorKind::NotFound,
         P::Server => ErrorKind::Network,
-        P::Malformed => ErrorKind::InvalidInput,
+        P::Malformed | P::TooLarge => ErrorKind::InvalidInput,
         _ => ErrorKind::Internal,
     }
 }
