@@ -40,6 +40,9 @@ const UPDATE: u8 = 3;
 const ASSET_PUT: u8 = 4;
 const ASSET_GET: u8 = 5;
 const REFUSED: u8 = 6;
+/// Ends the reason of a refusal that may pass ([`Frame::RefusedForNow`]). A control character:
+/// a peer that doesn't know it leaves it out of what it shows.
+const FOR_NOW: u8 = 0x11;
 const HELLO_LINK: u8 = 7;
 const WELCOME: u8 = 8;
 const LINK_PUT: u8 = 9;
@@ -199,6 +202,9 @@ pub enum Frame {
     AssetBad([u8; HASH]),
     /// The relay won't go on, and why.
     Refused(String),
+    /// The relay can't take this peer now, and why, but may a little later: it comes back by
+    /// itself. NodeCraft 0.6.0 reads it as a [`Frame::Refused`] and stops there.
+    RefusedForNow(String),
     /// A peer's first frame when it comes in through a share link instead of the room id.
     HelloLink { protocol: u32, link: LinkKey },
     /// The relay to a peer that came in through a link: what the link lets it do, and the name
@@ -284,7 +290,12 @@ impl Frame {
                 body.extend_from_slice(&len.to_le_bytes());
                 (ASSET_FROM, body)
             }
-            Self::Refused(message) => (REFUSED, message.as_bytes().to_vec()),
+            Self::Refused(message) => (REFUSED, message.trim_end_matches(char::from(FOR_NOW)).as_bytes().to_vec()),
+            Self::RefusedForNow(message) => {
+                let mut body = message.as_bytes().to_vec();
+                body.push(FOR_NOW);
+                (REFUSED, body)
+            }
             Self::HelloLink { protocol, link } => (HELLO_LINK, body(&HelloLink { protocol: *protocol, link: link.0.clone() })?),
             Self::Welcome { role, name } => (WELCOME, body(&Welcome { role: *role, name: name.clone() })?),
             Self::LinkPut { hash, grant } => (LINK_PUT, body(&LinkPut { hash: hex(hash), grant: grant.clone() })?),
@@ -347,7 +358,13 @@ impl Frame {
                 stretch(offset, len)?;
                 Self::AssetFrom { hash, offset, len }
             }
-            REFUSED => Self::Refused(String::from_utf8_lossy(body).chars().take(512).collect()),
+            REFUSED => {
+                let said = |body| String::from_utf8_lossy(body).chars().take(512).collect();
+                match body.split_last() {
+                    Some((&FOR_NOW, reason)) => Self::RefusedForNow(said(reason)),
+                    _ => Self::Refused(said(body)),
+                }
+            }
             HELLO_LINK => {
                 let hello: HelloLink = small(body).and_then(|b| serde_json::from_slice(b).ok()).ok_or_else(|| invalid("the hello isn't readable"))?;
                 Self::HelloLink { protocol: hello.protocol, link: hello.link.parse()? }
@@ -494,6 +511,8 @@ mod tests {
             Frame::AssetPart { hash, total: 10, offset: 4, bytes: b"pixels".to_vec() },
             Frame::AssetFrom { hash, offset: 4, len: 6 },
             Frame::Refused("full".into()),
+            Frame::RefusedForNow("full".into()),
+            Frame::RefusedForNow("é".repeat(400)),
             Frame::HelloLink { protocol: PROTOCOL, link: LinkKey::from_bytes([0xcd; 32]) },
             Frame::Welcome { role: Role::Comment, name: Some("Ana".into()) },
             Frame::LinkPut { hash, grant: Grant { role: Role::View, name: "Bo".into(), expires: Some(9) } },
@@ -523,6 +542,16 @@ mod tests {
         ] {
             assert_eq!(Frame::decode(&frame.encode().unwrap()).unwrap(), frame);
         }
+    }
+
+    /// A peer of 0.6.0 knows one kind of refusal: a passing one still reads as one there, with
+    /// its reason and a control character it doesn't show.
+    #[test]
+    fn a_refusal_for_now_is_still_a_refusal_to_a_peer_that_knows_only_one_kind() {
+        let bytes = Frame::RefusedForNow("the relay is full".into()).encode().unwrap();
+        assert_eq!(bytes.first(), Some(&REFUSED));
+        let shown: String = String::from_utf8(bytes[1..].to_vec()).unwrap().chars().filter(|c| !c.is_control()).collect();
+        assert_eq!(shown, "the relay is full");
     }
 
     #[test]

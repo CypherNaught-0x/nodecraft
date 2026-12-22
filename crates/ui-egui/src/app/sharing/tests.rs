@@ -18,6 +18,11 @@ pub(super) fn relay() -> String {
 
 /// [`relay`], and who is in its room.
 fn relay_peers() -> (String, Peers) {
+    relay_refusing(0)
+}
+
+/// [`relay_peers`], turning the first `refusals` connections away for now.
+fn relay_refusing(refusals: usize) -> (String, Peers) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("ws://{}/", listener.local_addr().unwrap());
     let peers: Peers = Arc::new(Mutex::new((Room::new(), HashMap::new())));
@@ -25,7 +30,10 @@ fn relay_peers() -> (String, Peers) {
     std::thread::spawn(move || {
         for (peer, stream) in listener.incoming().enumerate() {
             let peers = Arc::clone(&peers);
-            std::thread::spawn(move || serve(peer as Peer, stream.unwrap(), &peers));
+            std::thread::spawn(move || {
+                let stream = stream.unwrap();
+                if peer < refusals { refuse(stream) } else { serve(peer as Peer, stream, &peers) }
+            });
         }
     });
     (address, room)
@@ -38,6 +46,15 @@ fn deliver(outs: Vec<Out>, to: &HashMap<Peer, Sender<Vec<u8>>>) {
             let _ = sender.send(frame.encode().unwrap());
         }
     }
+}
+
+fn refuse(stream: TcpStream) {
+    let mut socket = tungstenite::accept(stream).unwrap();
+    socket.read().unwrap();
+    let refusal = Frame::RefusedForNow("the relay is full; try again in a moment".into());
+    socket.send(tungstenite::Message::binary(refusal.encode().unwrap())).unwrap();
+    let _ = socket.close(None);
+    while socket.read().is_ok() {}
 }
 
 fn serve(peer: Peer, stream: TcpStream, peers: &Peers) {
@@ -167,6 +184,30 @@ fn a_shared_project_reaches_who_joins_and_stopping_keeps_it_there() {
     assert!(opened.borrow().is_empty(), "nothing here opened a window");
     // Stopping again has nothing to stop.
     assert_eq!(joiner.session.dispatch("share.stop", &json!({})).unwrap_err().kind, ErrorKind::Conflict);
+}
+
+/// A relay that is full for a moment doesn't end the sharing: the room and its link stay, and
+/// what was made meanwhile goes in once it has room.
+#[test]
+fn a_relay_that_is_full_for_now_is_tried_again_and_the_link_still_works() {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let (relay, peers) = relay_refusing(1);
+    let mut owner = app(&opened);
+    owner.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Reconnecting…");
+    let State::Reconnecting { why, .. } = &owner.sharing.as_ref().unwrap().live.as_ref().unwrap().state else { panic!("reconnecting") };
+    assert_eq!(why, "the relay is full; try again in a moment");
+    let shared = link(&owner);
+    let note = NodeId::from_bytes([0x5a; 16]);
+    text_note(&mut owner, note);
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    assert_eq!(link(&owner), shared);
+    let mut joiner = app(&opened);
+    joiner.join_live(&egui::Context::default(), &shared).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| {
+        apps[1].session.document().canvases().values().any(|canvas| canvas.nodes().contains_key(&note)) && chip(apps[1]) == "Live"
+    });
+    drop(peers);
 }
 
 fn text_note(app: &mut NodeCraftApp, id: NodeId) {

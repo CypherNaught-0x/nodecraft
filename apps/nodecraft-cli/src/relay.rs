@@ -527,7 +527,7 @@ fn enter(socket: &mut WebSocket<Watched>, peer: Peer, queue: &Arc<Queue>, rooms:
                 // Never an empty room over a kept one: past the relay's limits, the peer waits.
                 if !rooms.bring_back(key, restored, assets) {
                     drop(rooms);
-                    return refuse(socket, "the relay is full; try again in a moment");
+                    return refuse_for_now(socket, "the relay is full; try again in a moment");
                 }
             }
         }
@@ -552,7 +552,7 @@ fn enter(socket: &mut WebSocket<Watched>, peer: Peer, queue: &Arc<Queue>, rooms:
     let Some(room) = room else { return false };
     if !rooms.rooms.contains_key(&room) && rooms.rooms.len() >= MAX_ROOMS {
         drop(rooms);
-        return refuse(socket, "the relay has no room for another project");
+        return refuse_for_now(socket, "the relay has no room for another project");
     }
     rooms.peers.insert(peer, Inbox { room, queue: Arc::clone(queue) });
     let known = rooms.rooms.contains_key(&room);
@@ -566,8 +566,18 @@ fn enter(socket: &mut WebSocket<Watched>, peer: Peer, queue: &Arc<Queue>, rooms:
     true
 }
 
+/// Turns a peer away for good: trying again changes nothing.
 fn refuse(socket: &mut WebSocket<Watched>, message: &str) -> bool {
-    if let Ok(bytes) = Frame::Refused(message.into()).encode() {
+    turn_away(socket, &Frame::Refused(message.into()))
+}
+
+/// Turns a peer away for now: it comes back by itself.
+fn refuse_for_now(socket: &mut WebSocket<Watched>, message: &str) -> bool {
+    turn_away(socket, &Frame::RefusedForNow(message.into()))
+}
+
+fn turn_away(socket: &mut WebSocket<Watched>, refusal: &Frame) -> bool {
+    if let Ok(bytes) = refusal.encode() {
         let _ = socket.send(Message::binary(bytes));
     }
     let _ = socket.close(None);
@@ -630,7 +640,7 @@ fn serve(mut line: Line, peer: Peer, rooms: &Mutex<Rooms>) {
             Ok(frame @ Frame::Step1(_)) if rooms.waiting_for(peer) >= CATCH_UP_BELOW => catching_up = Some(frame),
             // What would add to what the relay holds waits until there is room for it.
             Ok(Frame::Update(_) | Frame::Step2(_) | Frame::AssetPut { .. } | Frame::CommentPut { .. }) if rooms.full_for(&room) => {
-                rooms.deliver(vec![Out::Close(peer, Frame::Refused("the relay is full".into()))]);
+                rooms.deliver(vec![Out::Close(peer, Frame::RefusedForNow("the relay is full".into()))]);
             }
             // A link names one room: another room may not take it over. Only an owner
             // learns that a hash is taken; anyone else is refused by the room.

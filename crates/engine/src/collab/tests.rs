@@ -34,13 +34,15 @@ struct Net {
     queue: Vec<Out>,
     /// Why each person who was put out, or gave up, left.
     ended: BTreeMap<Peer, String>,
+    /// Whoever the relay couldn't take for now: they come back by themselves.
+    away: Vec<Person>,
     /// Where joiners keep their projects, when they keep them on disk and so take large assets.
     disk: Option<std::path::PathBuf>,
 }
 
 impl Net {
     fn new() -> Self {
-        Self { room: Room::new(), people: Vec::new(), queue: Vec::new(), ended: BTreeMap::new(), disk: None }
+        Self { room: Room::new(), people: Vec::new(), queue: Vec::new(), ended: BTreeMap::new(), away: Vec::new(), disk: None }
     }
 
     fn enter(&mut self, mut person: Person) {
@@ -98,7 +100,12 @@ impl Net {
                         self.ended.insert(to, error.to_string());
                         let gone = self.room.leave(to);
                         self.queue.extend(gone);
-                        self.people.retain(|p| p.id != to);
+                        if let Some(at) = self.people.iter().position(|p| p.id == to) {
+                            let person = self.people.remove(at);
+                            if error.kind == ErrorKind::Busy {
+                                self.away.push(person);
+                            }
+                        }
                     }
                 }
             }
@@ -444,6 +451,34 @@ fn a_changed_link_brings_its_holder_back_on_new_terms() {
     net.settle();
     net.enter(Person { id: 4, collab: Collab::join_link(link["key"].as_str().unwrap().parse().unwrap()), session: None });
     assert!(net.ended[&4].contains("share link"), "{:?}", net.ended);
+}
+
+#[test]
+fn a_link_holder_put_out_for_new_terms_comes_back_in_the_same_session_with_its_change() {
+    let (mut net, link) = with_link("edit");
+    net.links(1, json!({"op": "update", "id": link["id"], "role": "edit", "name": "Ana B"})).unwrap();
+    let mut ana = net.away.pop().expect("a changed link is no end to the session");
+    // Made while away.
+    add(ana.session.as_mut().unwrap(), 6);
+    ana.id = 3;
+    net.enter(ana);
+    assert_eq!(net.person(3).collab.role(), Some(Role::Edit));
+    assert_eq!(net.session(3).access().author(), Some("Ana B"));
+    assert!(net.session(1).document().canvases()[&canvas()].nodes().contains_key(&nid(6)));
+    assert_eq!(net.session(1).document().clone(), *net.session(3).document());
+
+    // One taken back is the end.
+    net.links(1, json!({"op": "revoke", "id": link["id"]})).unwrap();
+    assert!(net.away.is_empty() && net.ended[&3].contains("revoked"));
+}
+
+#[test]
+fn only_a_passing_refusal_is_one_for_now() {
+    let said = |frame: Frame| refused_for_now(&frame.encode().unwrap());
+    assert_eq!(said(Frame::RefusedForNow("the room\u{7} is full".into())).as_deref(), Some("the room is full"));
+    assert_eq!(said(Frame::Refused("the share link was revoked".into())), None);
+    assert_eq!(said(Frame::Update(vec![6; 10])), None);
+    assert_eq!(refused_for_now(&[]), None);
 }
 
 #[test]

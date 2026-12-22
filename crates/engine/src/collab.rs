@@ -69,6 +69,9 @@ const MAX_PEOPLE: usize = 64;
 /// The most of a relay's reason shown to the person.
 const MAX_REASON_BYTES: usize = 200;
 
+/// The largest refusal looked at; a relay's are a short line.
+const MAX_REFUSAL_BYTES: usize = 4096;
+
 /// How this session comes into the room.
 enum Entry {
     Room(RoomId),
@@ -735,6 +738,8 @@ impl Collab {
                 Ok(Vec::new())
             }
             Frame::Refused(reason) => Err(Error::new(ErrorKind::Conflict, format!("the relay ended the shared session: {}", shown(&reason)))),
+            // A host that comes back by itself takes this up before it gets here.
+            Frame::RefusedForNow(reason) => Err(Error::new(ErrorKind::Busy, format!("the relay can't take this session now: {}", shown(&reason)))),
             Frame::Step1(_)
             | Frame::Step2(_)
             | Frame::Update(_)
@@ -1105,6 +1110,20 @@ fn overlaid(project: Project, change: &CommentChange) -> Project {
     };
     let mut next = project.clone();
     if Changeset::new(vec![set]).apply(&mut next).is_ok() { next } else { project }
+}
+
+/// Why the relay can't go on with a connection for now, if `frame` (as it came) says so: the host
+/// drops the connection, keeps the [`Collab`] and connects again after a while, as when a
+/// connection is lost.
+pub fn refused_for_now(frame: &[u8]) -> Option<String> {
+    // Only a refusal is this small and says so; an asset needn't be read to tell.
+    if frame.len() > MAX_REFUSAL_BYTES {
+        return None;
+    }
+    match Frame::decode(frame) {
+        Ok(Frame::RefusedForNow(reason)) => Some(shown(&reason)),
+        _ => None,
+    }
 }
 
 /// A relay's reason, as the person may read it: one line, not too long.

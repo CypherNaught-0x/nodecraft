@@ -291,7 +291,7 @@ impl Room {
 
     fn enter(&mut self, peer: Peer, member: Member) -> Vec<Out> {
         if self.peers.len() >= MAX_PEERS {
-            return vec![Out::Close(peer, Frame::Refused("the room is full".into()))];
+            return vec![Out::Close(peer, Frame::RefusedForNow("the room is full".into()))];
         }
         match self.state_vector() {
             Some(sv) => {
@@ -370,19 +370,19 @@ impl Room {
         let mut out = Vec::new();
         for hash in gone {
             self.links.remove(&hash);
-            out.extend(self.put_out(hash, "the share link has expired"));
+            out.extend(self.put_out(hash, &Frame::Refused("the share link has expired".into())));
         }
         out
     }
 
-    /// Hangs up on everyone in through `link`.
-    fn put_out(&mut self, link: [u8; 32], why: &str) -> Vec<Out> {
+    /// Hangs up on everyone in through `link`, with `refusal`.
+    fn put_out(&mut self, link: [u8; 32], refusal: &Frame) -> Vec<Out> {
         let through: Vec<Peer> = self.peers.iter().filter(|(_, member)| member.link == Some(link)).map(|(peer, _)| *peer).collect();
         let mut out = Vec::new();
         let mut again = Vec::new();
         for peer in through {
             again.extend(self.leave(peer));
-            out.push(Out::Close(peer, Frame::Refused(why.into())));
+            out.push(Out::Close(peer, refusal.clone()));
         }
         // Those put out aren't asked for anything, nor told who else has gone.
         out.extend(again.into_iter().filter(|o| !matches!(o, Out::Send(peer, _) if !self.peers.contains_key(peer))));
@@ -565,11 +565,11 @@ impl Room {
                 }
                 // Whoever is in through a link that changed comes back in on its new terms.
                 let changed = self.links.insert(hash, grant.clone()).is_some_and(|old| old != grant);
-                if changed { self.put_out(hash, "the share link changed: join again") } else { Vec::new() }
+                if changed { self.put_out(hash, &Frame::RefusedForNow("the share link changed: join again".into())) } else { Vec::new() }
             }
             Frame::LinkRevoke(hash) => {
                 self.links.remove(&hash);
-                self.put_out(hash, "the share link was revoked")
+                self.put_out(hash, &Frame::Refused("the share link was revoked".into()))
             }
             Frame::CommentPut { .. } if member.role != Role::Comment => self.refuse(from, "editors change discussions in the document"),
             Frame::CommentPut { seq, canvas, id, base, comment } => {
@@ -603,6 +603,7 @@ impl Room {
             | Frame::Welcome { .. }
             | Frame::CommentDone { .. }
             | Frame::Refused(_)
+            | Frame::RefusedForNow(_)
             | Frame::Person(_)
             | Frame::Gone(_) => self.refuse(from, "a frame a peer doesn't send"),
         }

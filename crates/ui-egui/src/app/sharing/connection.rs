@@ -2,13 +2,14 @@
 //! frame. It reconnects by itself, waiting longer each time up to [`MAX_BACKOFF`], until the app
 //! drops it. Each connection has a number; frames the app sends for an earlier one are dropped,
 //! so nothing meant for a connection that has gone reaches the next before its hello.
-use std::io::ErrorKind as IoKind;
+use std::io::{ErrorKind as IoKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+use nodecraft_engine::collab::refused_for_now;
 use nodecraft_sync::MAX_FRAME_BYTES;
 use nodecraft_types::{Error, ErrorKind};
 use tungstenite::client::IntoClientRequest;
@@ -19,6 +20,9 @@ use super::Event;
 
 /// The longest wait between tries.
 pub(super) const MAX_BACKOFF: Duration = Duration::from_secs(30);
+const FIRST_BACKOFF: Duration = Duration::from_secs(1);
+/// A connection that lasted this long was no failed try: refused after it, the wait starts over.
+const STEADY: Duration = Duration::from_secs(60);
 /// How long connecting and the WebSocket handshake may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a read waits before the thread looks for frames to send.
@@ -33,6 +37,8 @@ const FRAME_COST: usize = 64;
 /// Messages read in one pass before the thread sends what is waiting, so a busy room never holds
 /// back this side's changes.
 const READ_BURST: usize = 16;
+/// Bytes of frames sent in one pass before the thread reads again.
+const SEND_BURST: usize = 4 << 20;
 
 /// How often the thread asks a quiet relay whether it is still there, and how long it waits for
 /// anything at all before it takes the connection for lost.
@@ -133,16 +139,27 @@ impl Inbox {
     }
 }
 
-type Socket = WebSocket<TcpStream>;
+type Socket = WebSocket<Watched>;
+
+/// How a connection ended.
+enum End {
+    /// It dropped, and why.
+    Lost(String),
+    /// The relay can't take this peer now, and why.
+    Refused(String),
+    /// The app let go.
+    LetGo,
+}
 
 fn run(relay: &str, outbox: &Receiver<Out>, inbox: &Inbox, wake: &dyn Fn(), keepalive: Keepalive) {
     let mut n = 0u64;
-    let mut backoff = Duration::from_secs(1);
+    let mut backoff = FIRST_BACKOFF;
     loop {
         let why = match connect(relay) {
             Ok(mut socket) => {
                 n = n.saturating_add(1);
-                backoff = Duration::from_secs(1);
+                let opened = Instant::now();
+                let before = std::mem::replace(&mut backoff, FIRST_BACKOFF);
                 // Frames for the connection before this one go nowhere.
                 while outbox.try_recv().is_ok() {}
                 if inbox.send(Event::Connected(n)).is_none() {
@@ -150,8 +167,15 @@ fn run(relay: &str, outbox: &Receiver<Out>, inbox: &Inbox, wake: &dyn Fn(), keep
                 }
                 wake();
                 match carry(&mut socket, n, outbox, inbox, wake, keepalive) {
-                    Some(why) => why,
-                    None => {
+                    End::Lost(why) => why,
+                    End::Refused(why) => {
+                        // A full relay isn't asked again every second.
+                        if opened.elapsed() < STEADY {
+                            backoff = before;
+                        }
+                        why
+                    }
+                    End::LetGo => {
                         let _ = socket.close(None);
                         let _ = socket.flush();
                         return;
@@ -177,8 +201,10 @@ fn run(relay: &str, outbox: &Receiver<Out>, inbox: &Inbox, wake: &dyn Fn(), keep
     }
 }
 
-/// Moves frames both ways until the connection drops (`Some(why)`) or the app lets go (`None`).
-fn carry(socket: &mut Socket, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wake: &dyn Fn(), keepalive: Keepalive) -> Option<String> {
+/// Moves frames both ways until the connection ends.
+fn carry(socket: &mut Socket, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wake: &dyn Fn(), keepalive: Keepalive) -> End {
+    // How long nothing has come from the relay, not counting time spent waiting for the app or
+    // for the relay to take in what is sent.
     let mut heard = Instant::now();
     let mut pinged = Instant::now();
     loop {
@@ -190,38 +216,78 @@ fn carry(socket: &mut Socket, n: u64, outbox: &Receiver<Out>, inbox: &Inbox, wak
             for _ in 0..READ_BURST {
                 match socket.read() {
                     Ok(Message::Binary(bytes)) => {
-                        heard = Instant::now();
-                        inbox.send(Event::Frame(bytes.to_vec()))?;
+                        if let Some(why) = refused_for_now(&bytes) {
+                            return End::Refused(why);
+                        }
+                        if inbox.send(Event::Frame(bytes.to_vec())).is_none() {
+                            return End::LetGo;
+                        }
                         wake();
                     }
-                    Ok(Message::Close(_)) => return Some("the relay closed the connection".into()),
-                    Ok(_) => heard = Instant::now(),
+                    Ok(Message::Close(_)) => return End::Lost("the relay closed the connection".into()),
+                    Ok(_) => {}
                     Err(tungstenite::Error::Io(e)) if matches!(e.kind(), IoKind::WouldBlock | IoKind::TimedOut) => break,
-                    Err(e) => return Some(said(&e)),
+                    Err(e) => return End::Lost(said(&e)),
                 }
             }
         }
+        // Part of a large frame is as good a sign as a whole one.
+        heard = heard.max(socket.get_ref().heard);
         if heard.elapsed() >= keepalive.silent {
-            return Some("the relay stopped answering".into());
+            return End::Lost("the relay stopped answering".into());
         }
         if pinged.elapsed() >= keepalive.ping {
             pinged = Instant::now();
             if let Err(e) = socket.send(Message::Ping(Default::default())) {
-                return Some(said(&e));
+                return End::Lost(said(&e));
             }
         }
-        loop {
+        // A few at a time, so what the relay says is read in between, and it is asked whether it
+        // is still there.
+        let mut sent = 0usize;
+        while sent < SEND_BURST {
             match outbox.try_recv() {
                 Ok(Out::Frame(to, frame)) if to == n => {
+                    sent = sent.saturating_add(frame.len()).saturating_add(FRAME_COST);
+                    let started = Instant::now();
                     if let Err(e) = socket.send(Message::binary(frame)) {
-                        return Some(said(&e));
+                        return End::Lost(said(&e));
                     }
+                    // While a frame goes out nothing is read, so that time is no silence. One the
+                    // relay stops taking in ends the connection itself, at the write timeout.
+                    heard = heard.checked_add(started.elapsed()).unwrap_or(heard);
                 }
                 Ok(Out::Frame(..)) => {}
                 Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return None,
+                Err(TryRecvError::Disconnected) => return End::LetGo,
             }
         }
+    }
+}
+
+/// The stream to the relay, noting when anything last came over it.
+struct Watched {
+    tcp: TcpStream,
+    heard: Instant,
+}
+
+impl Read for Watched {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.tcp.read(buffer)?;
+        if read > 0 {
+            self.heard = Instant::now();
+        }
+        Ok(read)
+    }
+}
+
+impl Write for Watched {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.tcp.write(buffer)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.tcp.flush()
     }
 }
 
@@ -242,9 +308,9 @@ fn connect(relay: &str) -> Result<Socket, String> {
                 let _ = stream.set_nodelay(true);
                 stream.set_read_timeout(Some(CONNECT_TIMEOUT)).map_err(|e| e.to_string())?;
                 stream.set_write_timeout(Some(CONNECT_TIMEOUT)).map_err(|e| e.to_string())?;
-                match tungstenite::client::client_with_config(request.clone(), stream, Some(config())) {
+                match tungstenite::client::client_with_config(request.clone(), Watched { tcp: stream, heard: Instant::now() }, Some(config())) {
                     Ok((socket, _)) => {
-                        socket.get_ref().set_read_timeout(Some(POLL)).map_err(|e| e.to_string())?;
+                        socket.get_ref().tcp.set_read_timeout(Some(POLL)).map_err(|e| e.to_string())?;
                         return Ok(socket);
                     }
                     Err(tungstenite::HandshakeError::Failure(e)) => last = said(&e),
@@ -351,6 +417,68 @@ mod tests {
         let seen = Events(&connection, Default::default()).until(|e| matches!(e, Event::Dropped { .. }));
         assert_eq!(seen.first(), Some(&Event::Connected(1)));
         assert!(matches!(seen.last(), Some(Event::Dropped { why, .. }) if why == "the relay stopped answering"), "{seen:?}");
+        server.join().unwrap();
+    }
+
+    /// A relay that takes longer over one large frame than the thread waits for an answer is
+    /// slow, not gone.
+    #[test]
+    fn a_large_frame_a_relay_takes_its_time_over_keeps_the_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay = format!("ws://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let config = WebSocketConfig::default().max_message_size(None).max_frame_size(None);
+            let mut socket = tungstenite::accept_with_config(stream, Some(config)).unwrap();
+            // Twice as long as the thread waits for an answer to a ping.
+            std::thread::sleep(Duration::from_millis(900));
+            loop {
+                match socket.read() {
+                    Ok(Message::Binary(bytes)) if bytes.len() > 1 << 20 => break,
+                    Ok(_) => {}
+                    Err(e) => panic!("the thread gave up: {e}"),
+                }
+            }
+            socket.send(Message::binary(vec![4])).unwrap();
+            // Reads on, so pings are answered, until the app lets go.
+            while socket.read().is_ok() {}
+        });
+        let keepalive = Keepalive { ping: Duration::from_millis(100), silent: Duration::from_millis(450) };
+        let connection = Connection::open_with(relay, || {}, keepalive).unwrap();
+        let mut events = Events(&connection, Default::default());
+        events.until(|e| *e == Event::Connected(1));
+        connection.send(1, vec![0; 32 << 20]);
+        let seen = events.until(|e| *e == Event::Frame(vec![4]));
+        assert!(!seen.iter().any(|e| matches!(e, Event::Dropped { .. })), "{seen:?}");
+        drop(connection);
+        server.join().unwrap();
+    }
+
+    /// A full relay is asked again less and less often, though each try does connect.
+    #[test]
+    fn a_refusal_for_now_is_tried_again_after_longer_each_time() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay = format!("ws://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut socket = tungstenite::accept(stream).unwrap();
+                socket.read().unwrap();
+                let refusal = nodecraft_sync::Frame::RefusedForNow("the relay is full".into());
+                socket.send(Message::binary(refusal.encode().unwrap())).unwrap();
+                let _ = socket.close(None);
+                while socket.read().is_ok() {}
+            }
+        });
+        let connection = Connection::open(relay, || {}).unwrap();
+        let mut events = Events(&connection, Default::default());
+        for (n, wait) in [(1, 1), (2, 2)] {
+            events.until(|e| *e == Event::Connected(n));
+            connection.send(n, vec![7]);
+            let seen = events.until(|e| matches!(e, Event::Dropped { .. }));
+            assert_eq!(seen, [Event::Dropped { why: "the relay is full".into(), retry: Duration::from_secs(wait) }]);
+        }
+        drop(connection);
         server.join().unwrap();
     }
 
