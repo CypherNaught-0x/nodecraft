@@ -110,13 +110,10 @@ fn preview_crc_metadata_hash_and_cache_alias_refuse() {
     let entry = store.assets.get(&asset.hash).unwrap();
     let other = AssetContext::default().claim(asset.hash, entry.identity.bytes).unwrap();
     let range = entry._origin.lock().unwrap().as_ref().unwrap().clone();
-    store
-        .context
-        .0
-        .cache
-        .lock()
-        .unwrap()
-        .insert(asset.hash, CacheRecord { identity: Arc::downgrade(&other), data: VerifiedData { range, crc32: 0, sniffed: None, image: None, svg: None } });
+    store.context.0.cache.lock().unwrap().insert(
+        asset.hash,
+        crate::asset_context::CacheRecord { identity: Arc::downgrade(&other), data: VerifiedData { range, crc32: 0, sniffed: None, image: None, svg: None } },
+    );
     let before = calls.load(Ordering::SeqCst);
     assert_eq!(store.preview_read(&asset).unwrap().read_verified(&Default::default(), &Default::default()), Err(PreviewReadError::Corrupt));
     assert_eq!(calls.load(Ordering::SeqCst), before);
@@ -255,11 +252,14 @@ fn supplement_preview_pins_old_range_during_actual_private_pack() {
     ready.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     // The worker has selected/pinned the old range and is in source I/O. Its selection
     // authority must already be released, allowing the actual pack publication below.
+    let mut other = AssetStore::with_context(context.clone());
+    other.insert(b"a second file, to be packed with").unwrap();
     {
         let _operation = context.operation().unwrap();
         assert_eq!(store.preview_read(&asset).unwrap().read_verified(&Default::default(), &Default::default()), Err(PreviewReadError::Busy));
-        store.pack_if_needed(&Default::default(), &Default::default(), 0).unwrap();
+        context.pack_if_needed(&Default::default(), &Default::default(), 0, None).unwrap();
     }
+    drop(other);
     assert!(weak.upgrade().is_some(), "active preview pins old native backing after pack publication");
     let old_calls = weak.upgrade().unwrap().calls.load(Ordering::SeqCst);
     assert!(old_calls >= 2, "actual pack read the old backing while the preview was parked");

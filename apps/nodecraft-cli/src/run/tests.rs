@@ -129,6 +129,10 @@ fn a_stale_or_unreadable_quote_is_refused() {
     assert!(runner.run(&mut session, C, &[N], &quote, Consent { spend: true }).is_err());
     assert!(accept(&json!({}), Consent { spend: true }).is_err());
     assert!(accept(&json!({"token": "t", "allowed": false, "blocks": ["over budget"]}), Consent { spend: true }).unwrap_err().message.contains("over budget"));
+    let full =
+        |blocks: Value| accept(&json!({"token": "t", "allowed": false, "blocks": blocks, "no_room": "no room for more"}), Consent { spend: true }).unwrap_err();
+    assert_eq!((full(json!([])).kind, full(json!([])).message.as_str()), (ErrorKind::Conflict, "the run isn't allowed: no room for more"));
+    assert_eq!(full(json!(["over budget"])).kind, ErrorKind::Budget);
     let free = json!({"token": "t", "allowed": true, "complete": true, "steps": [], "steps_total": 0, "totals": {}});
     assert_eq!(accept(&free, Consent::default()).unwrap(), json!({"token": "t", "amounts": {}}));
     let partial = json!({"token": "t", "allowed": true, "complete": false, "steps": [{"unpriced": "no price", "jobs": 2}], "steps_total": 1, "totals": {}});

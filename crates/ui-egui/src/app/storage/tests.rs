@@ -19,7 +19,7 @@ impl Drop for Scratch {
 }
 
 fn app(dir: &Path, open: Option<PathBuf>) -> NodeCraftApp {
-    NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.join("recovery"), open }).unwrap()
+    NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.join("recovery"), locks: None, open }).unwrap()
 }
 
 fn harness(app: NodeCraftApp) -> Harness<'static, NodeCraftApp> {
@@ -140,7 +140,7 @@ fn quitting_closes_the_journal_only_when_everything_is_saved() {
         let mut untouched = app(&dir.0, None);
         untouched.close_storage();
     }
-    let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal.clone(), open: None }).unwrap();
+    let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal.clone(), locks: None, open: None }).unwrap();
     assert!(kept.is_none(), "an untouched session leaves nothing to recover");
 }
 
@@ -159,7 +159,7 @@ fn quitting_keeps_the_journal_of_an_untitled_project_others_worked_on() {
         shared.close_storage();
     }
     assert!(std::fs::metadata(&journal).is_ok_and(|m| m.len() > 0), "their work keeps its journal");
-    let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal, open: None }).unwrap();
+    let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal, locks: None, open: None }).unwrap();
     assert!(kept.is_some(), "and is offered next time");
 }
 
@@ -169,7 +169,7 @@ fn launching_without_edits_never_keeps_a_journal() {
     let journal = dir.0.join("recovery");
     for _ in 0..3 {
         // Start and quit without the clean-close (a crash right after launch): no edits, no copy.
-        let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal.clone(), open: None }).unwrap();
+        let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal.clone(), locks: None, open: None }).unwrap();
         assert!(kept.is_none());
     }
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_string_lossy().contains("unrecovered"))).count(), 0);
@@ -195,7 +195,7 @@ fn a_bad_startup_path_keeps_saving_working_and_says_why() {
 fn a_second_window_cannot_take_the_same_journal() {
     let dir = Scratch::new("lock");
     let _first = app(&dir.0, None);
-    let second = NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.0.join("recovery"), open: None });
+    let second = NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.0.join("recovery"), locks: None, open: None });
     assert!(second.is_err(), "the recovery journal is locked");
 }
 
@@ -210,7 +210,7 @@ fn an_earlier_sessions_journal_is_kept_not_overwritten() {
     }
     let before = std::fs::read(&journal).unwrap();
     assert!(!before.is_empty());
-    let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal.clone(), open: None }).unwrap();
+    let (_, _, kept, _) = NodeCraftApp::storage_session(StorageSetup { recovery: journal.clone(), locks: None, open: None }).unwrap();
     let kept = kept.expect("the earlier journal was kept");
     assert_eq!(std::fs::read(&kept).unwrap(), before, "byte for byte");
     assert_eq!(kept.file_name().unwrap(), "recovery.unrecovered-1");
@@ -303,7 +303,8 @@ fn quitting_during_a_background_open_cancels_it_and_keeps_the_open_project() {
     let dir = Scratch::new("quit-open367");
     let target = dir.0.join("target.ncraft");
     {
-        let other = NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.0.join("seed"), open: None }).unwrap();
+        let other =
+            NodeCraftApp::with_services_and_storage(Default::default(), StorageSetup { recovery: dir.0.join("seed"), locks: None, open: None }).unwrap();
         let mut other = other;
         add_text(&mut other, 70);
         other.session.dispatch("file.save_as", &json!({"location": target.to_str().unwrap()})).unwrap();

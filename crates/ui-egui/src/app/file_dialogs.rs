@@ -802,6 +802,7 @@ impl NodeCraftApp {
         let mut import_folder = false;
         let mut save_results = false;
         let mut focus_owner = false;
+        let mut storage = false;
         if self.files.menu_open {
             let unavailable = self.file_unavailable_message();
             let owner_busy = self.storage_owner_blocked();
@@ -890,6 +891,8 @@ impl NodeCraftApp {
                     .on_hover_text("Add a folder's files as one Folder card")
                     .on_disabled_hover_text("A folder is being imported")
                     .clicked();
+                ui.separator();
+                storage = super::topbar::storage_item(ui, t).clicked();
             });
             if !open {
                 self.files.menu_open = false;
@@ -901,9 +904,12 @@ impl NodeCraftApp {
                 Err(error) => self.notice = self.notices.error(error.message),
             }
         }
-        let owns = was_open || self.files.menu_open || action.is_some() || recent.is_some() || import_folder || save_results;
-        if action.is_some() || recent.is_some() || import_folder || save_results || focus_owner {
+        let owns = was_open || self.files.menu_open || action.is_some() || recent.is_some() || import_folder || save_results || storage;
+        if action.is_some() || recent.is_some() || import_folder || save_results || focus_owner || storage {
             self.files.menu_open = false;
+        }
+        if storage {
+            self.project_storage.open();
         }
         if save_results {
             self.start_results_save(None);

@@ -91,6 +91,7 @@ pub mod plugin_text;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod plugin_try;
 pub mod private_cmds;
+pub mod project_storage;
 pub mod provider_quotes;
 pub mod resolve_cmds;
 pub mod results_export;
