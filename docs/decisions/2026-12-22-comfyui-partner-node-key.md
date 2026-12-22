@@ -43,10 +43,10 @@ saved file that isn't found, or comes back as a page, keeps the prompt too, but 
 by then the server has answered. Free workflows keep the plain reading, except that JSON which is no
 queue or history is an unreadable reply for them too, no longer an empty queue.
 
-**A paid prompt that has finished can't be stopped.** Reporting it as stopped would drop a result
-that was paid for, and the next run would buy it again. So a stop that finds it finished is refused,
-as at Runway and Seedance, and its result is fetched. The server is asked once more after an
-interrupt, because the prompt may finish before the interrupt arrives.
+**A stop that comes too late keeps the result.** The adapter has no rule of its own for this: as at
+every provider, [the job's own state decides](2026-12-22-a-cancel-never-drops-a-result.md), whether
+the prompt had finished before the stop, or finishes after the interrupt because its last node was
+already running. That holds for paid and free prompts alike.
 
 **Paid stays paid without the key.** Whether an earlier run may have paid for a prompt follows from
 the run having been quoted as costing money, not from the key: it may have been removed, or the

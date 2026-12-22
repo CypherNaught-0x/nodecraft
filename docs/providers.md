@@ -1995,7 +1995,8 @@ needs the account's API key. To run them on a server of yours from the desktop a
   of an hour each) the run fails, but the prompt is kept: the card's next run, or the next launch,
   asks for it.
 - **Stopping it too late** keeps the result: a prompt that has finished by the time the server is
-  asked, at the next launch for one, is fetched and not recorded as stopped.
+  asked, at the next launch for one, is fetched and not recorded as stopped. ComfyUI stops only
+  between two nodes, so one whose last node is already running finishes too, and is fetched as well.
 - **When you run the card again** after such a loss, NodeCraft looks for the old prompt first and
   sends a new one only if the server doesn't have it. A server forgets its prompts when it is
   restarted, so the card says that this may cost a second time. A run that was stopped before

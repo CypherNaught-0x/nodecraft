@@ -807,20 +807,13 @@ impl Provider for ComfyProvider {
             // Re-check: it may have started between reading the queue and deleting it. Interrupt
             // by prompt id, so another user's prompt on a shared server is never stopped (servers
             // too old for prompt-scoped interrupts stop whatever runs; see docs/providers.md).
-            let mut known = self.locate(&id, paid).await?;
-            if let Known::Running = known {
+            if let Known::Running = self.locate(&id, paid).await? {
                 self.send_ok(self.server.interrupt(Some(&id)).map_err(comfy_error)?, 64 * 1024).await?;
-                if paid {
-                    // It may have finished before the interrupt got there.
-                    known = self.locate(&id, paid).await?;
-                }
             }
-            match known {
-                // Saying that it was stopped would let go of a result that may have been paid for.
-                Known::Finished(entry) if paid && finished(&entry).is_ok() => Err(partner::made()),
-                // Failed or unknown: nothing left to stop. A free one is simply made again.
-                _ => Ok(()),
-            }
+            // Finished or unknown: nothing left to stop. What became of the prompt, a paid one too, is
+            // for the runner to ask, as for every provider: ComfyUI stops only between two steps, so
+            // it may still finish.
+            Ok(())
         })
     }
 

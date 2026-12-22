@@ -32,8 +32,8 @@ struct Server {
     lookups: Mutex<Vec<Answer>>,
     /// The start of a path at which something in front of the server answers, and what it says.
     fronted: Mutex<Option<(&'static str, Answer)>>,
-    /// The prompt finishes only once it was asked to stop.
-    finishes_late: bool,
+    /// The prompt ends only once it was asked to stop, after this many more reads of the queue.
+    ends_after: Option<usize>,
 }
 
 impl Server {
@@ -45,7 +45,7 @@ impl Server {
             history,
             lookups: Mutex::default(),
             fronted: Mutex::default(),
-            finishes_late: false,
+            ends_after: None,
         })
     }
     fn fail_lookups(&self, answers: &[Answer]) {
@@ -74,8 +74,12 @@ impl Server {
             Answer::Queued | Answer::Lost => Err(ProviderError::new(ErrorKind::Network, "the connection was closed")),
         };
         let front = self.fronted.lock().unwrap().clone().filter(|(start, _)| path.starts_with(start));
-        let interrupted = self.seen.lock().unwrap().iter().any(|(r, _)| r.url.ends_with("/interrupt"));
-        let history = self.history.as_ref().filter(|_| !self.finishes_late || interrupted);
+        let since_stop = {
+            let seen = self.seen.lock().unwrap();
+            let stopped = seen.iter().position(|(r, _)| r.url.ends_with("/interrupt"));
+            stopped.map(|at| seen.iter().skip(at).filter(|(r, _)| r.url.ends_with("/queue")).count())
+        };
+        let history = self.history.as_ref().filter(|_| self.ends_after.is_none_or(|reads| since_stop.is_some_and(|since| since >= reads)));
         let lookup = if path == "/queue" && sent.is_some() { self.lookups.lock().unwrap().pop() } else { None };
         let reply = match path.as_str() {
             _ if lookup.is_some() => fails(lookup.unwrap()),
@@ -342,30 +346,38 @@ fn a_page_in_front_of_the_server_is_outlasted_like_a_lost_connection() {
     }
 }
 
-/// Stopping a paid prompt that is already done must not say that it was stopped: its result would be
-/// let go of, and bought again.
+/// A stop follows the rule of every provider (`task::stop`): what became of the prompt decides, not
+/// that ComfyUI took the interrupt. It stops only between two steps, so a prompt in its last one
+/// still finishes, however long that takes, and nothing says that the stop was refused.
 #[test]
-fn a_paid_prompt_that_already_finished_is_not_stopped() {
-    let entries = [(succeeded(), false, false), (succeeded(), true, false), (failed("it broke"), false, true)];
-    for (entry, late, stops) in entries {
-        let server = Server { finishes_late: late, ..Arc::into_inner(Server::new(Answer::Queued, true, Some(entry))).unwrap() };
-        let server = Arc::new(server);
+fn a_prompt_that_finishes_although_it_was_stopped_keeps_its_result() {
+    let stop = |history: Option<Value>, ends_after: Option<usize>, paid: bool| {
+        let server = Arc::new(Server { ends_after, ..Arc::into_inner(Server::new(Answer::Queued, true, history)).unwrap() });
         let p = provider(&server, with_key());
         let handle = submit(&p, &job(true), true).unwrap();
-        let stopped = block_on(p.cancel(&handle));
-        assert_eq!(stopped.is_ok(), stops, "finishes late: {late}: {stopped:?}");
-        if !stops {
-            assert!(stopped.unwrap_err().message.contains("already finished"));
-            assert!(matches!(block_on(p.poll(&handle)).unwrap(), JobProgress::Done(_)));
+        let handle = if paid { handle } else { crate::JobHandle { data: Value::Null, ..handle } };
+        let mut said = Vec::new();
+        let ended = block_on(crate::resume(&p, &handle, &Pressed, &Skipping(0.into()), crate::RunLimits::default(), |update| match update {
+            crate::RunUpdate::Stopping(_) => said.push("stopping"),
+            crate::RunUpdate::CancelRefused(_) => said.push("refused"),
+            _ => {}
+        }));
+        (ended, said, server)
+    };
+    for paid in [true, false] {
+        // Done before the stop, just after it, some steps later, and long after it.
+        for (ends_after, says) in [(None, vec![]), (Some(0), vec![]), (Some(4), vec![]), (Some(200), vec!["stopping"])] {
+            let what = format!("paid: {paid}, ends after: {ends_after:?}");
+            let (ended, said, server) = stop(Some(succeeded()), ends_after, paid);
+            assert_eq!(ended.map(|done| done.outputs.len()).map_err(|failure| failure.error), Ok(1), "{what}");
+            assert_eq!((said, server.prompts().len()), (says, 1), "{what}");
         }
-        // One that cost nothing is simply made again.
-        block_on(p.cancel(&crate::JobHandle { data: Value::Null, ..handle })).unwrap();
+        // One that ends without a result was stopped.
+        for ends_after in [None, Some(0), Some(4), Some(200)] {
+            let failure = stop(Some(failed("it broke")), ends_after, paid).0.unwrap_err();
+            assert!(failure.stopped && failure.error.kind == ErrorKind::Cancelled, "paid: {paid}, ends after: {ends_after:?}: {failure:?}");
+        }
     }
-    // Still running once it was asked to stop, as ComfyUI stops it between two steps.
-    let server = Server::new(Answer::Queued, true, None);
-    let p = provider(&server, with_key());
-    let handle = submit(&p, &job(true), true).unwrap();
-    block_on(p.cancel(&handle)).unwrap();
 }
 
 /// What a run may have paid for doesn't change when its key is removed, or can't be read, before the
@@ -491,6 +503,17 @@ impl crate::CancelSignal for Never {
     }
     fn cancelled(&self) -> BoxFuture<'_, ()> {
         Box::pin(futures::future::pending())
+    }
+}
+
+/// Stopped from the start.
+struct Pressed;
+impl crate::CancelSignal for Pressed {
+    fn is_cancelled(&self) -> bool {
+        true
+    }
+    fn cancelled(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
     }
 }
 
