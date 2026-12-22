@@ -731,6 +731,49 @@ fn a_drop_of_many_recipes_says_which_it_does_not_offer() {
     assert!(matches!(imported.skipped.as_slice(), [(name, why)] if name == "last.recipe.json" && why.contains("at most 8 recipes")), "{:?}", imported.skipped);
 }
 
+/// What a person agrees to when an agent asks: the cards a rebuild adds, that an export tells how
+/// the image was made, and that a replaced image's recipe file goes.
+#[test]
+fn an_agents_step_says_what_it_does_with_recipes() {
+    use crate::impact::Impact;
+    let image = png(3);
+    let made = |prompt: &str| session(result(Value::Media(asset(&image, "image/png")), vec![job(prompt)]), &[&image], catalog(50));
+    let s = made("a red fox");
+    let effects = |s: &Session, id: &str, params: &Json| match s.impact(id, params).unwrap() {
+        Impact::Edit(effects) | Impact::Host(effects) => effects,
+        other => panic!("{id}: {other:?}"),
+    };
+    let lines = |id: &str, params: &Json| effects(&s, id, params).lines.into_iter().map(|line| line.text).collect::<Vec<_>>().join("\n");
+    let (tells, takes) = ("Includes how the images were made", "Replaces or removes the recipe file of a replaced image");
+    let save = |recipe: bool, overwrite: bool| json!({"canvas": C, "id": CARD, "generation": RESULT, "path": std::env::temp_dir().join("fox.png"), "recipe": recipe, "overwrite": overwrite});
+    for (recipe, overwrite) in [(false, false), (true, false), (false, true), (true, true)] {
+        let said = lines("history.export", &save(recipe, overwrite));
+        assert_eq!((said.contains(tells), said.contains(takes)), (recipe, overwrite), "{said}");
+    }
+    // Agreeing to one recipe doesn't cover another.
+    let kept = save(true, false);
+    assert_ne!(effects(&s, "history.export", &kept), effects(&made("a grey wolf"), "history.export", &kept));
+
+    let recipe = build("generation.image", &result(text(""), vec![job("a red fox")]), None, Some(&catalog(50))).unwrap().text;
+    let said = lines("recipe.rebuild", &json!({"canvas": C, "id": NEW, "at": {"x": 0, "y": 0}, "recipe": recipe}));
+    assert!(said.contains("Adds"), "{said}");
+    for (id, params) in
+        [("export.recipe_preview", json!({"canvas": C, "id": CARD, "generation": RESULT})), ("recipe.read", json!({"asset": asset(&image, "image/png").hash}))]
+    {
+        assert_eq!(s.impact(id, &params).unwrap(), Impact::Read, "{id}");
+    }
+
+    #[cfg(unix)]
+    {
+        let mut s = made("a red fox");
+        let dir = tempfile::tempdir().unwrap();
+        s.swap_resource(Some(crate::local_export::ExportHost::authorize(dir.path()).unwrap()));
+        let params = json!({"canvas": C, "sources": [{"node": CARD, "port": "out"}], "destination": dir.path(), "recipe": true, "on_collision": "overwrite"});
+        let said = effects(&s, "export.local_run", &params).lines.into_iter().map(|line| line.text).collect::<Vec<_>>().join("\n");
+        assert!(said.contains(tells) && said.contains(takes), "{said}");
+    }
+}
+
 /// A result its provider cut short is exported as it is, without settings that ask for all of it.
 #[test]
 fn a_result_cut_short_gets_no_recipe() {

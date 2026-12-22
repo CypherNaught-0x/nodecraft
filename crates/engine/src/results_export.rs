@@ -63,6 +63,12 @@ pub struct Plan {
     entries: Vec<Entry>,
     scope: History,
 }
+impl Plan {
+    /// The recipes it stores with its images.
+    pub(crate) fn recipes(&self) -> impl Iterator<Item = &ExportRecipe> {
+        self.entries.iter().filter_map(|entry| entry.recipe.as_ref())
+    }
+}
 #[cfg_attr(not(unix), allow(dead_code))]
 struct Entry {
     name: Option<ExportName>,
