@@ -262,9 +262,16 @@ filesystem I/O, child execution, joins or queue waits. Shutdown drains queued ca
 including after worker failure, so queued asset pins cannot strand cleanup. Poisoned metadata
 locks fail new operations closed while cleanup recovers ownership.
 
-The absolute operation deadlines include queue time and all staging/probe/hash/publication
-stages: startup 10 seconds, import 10 seconds, preview 15 seconds and render 600 seconds. Stages
-never renew a deadline. Uninterruptible filesystem/kernel calls are not a hard real-time guarantee.
+Each operation has one absolute deadline, counted from when a worker picks it up and covering all
+its staging/probe/hash/publication stages: startup 10 seconds, import 10 seconds and preview
+15 seconds. Waiting for a worker behind other videos doesn't use it up. Stages never renew a
+deadline. Uninterruptible filesystem/kernel calls are not a hard real-time guarantee.
+
+A render is stopped when it gets stuck: after 5 minutes without a new frame. Its whole budget only
+bounds one that keeps crawling, and grows with the pixels it makes: 120 seconds, plus 12 for each
+second of output up to 1280×720 at 30 a second, and in proportion above that, at least 10 minutes
+for `render` and at most 24 hours. See
+[the decision](decisions/2026-12-22-video-render-deadlines.md).
 
 Per service: 512 MiB logical retained memory, 1 GiB reserved scratch, 64 MiB cache sublimit,
 32 jobs and 1024 asset/artifact records. Lower-only limits may be injected. Queued input owners,

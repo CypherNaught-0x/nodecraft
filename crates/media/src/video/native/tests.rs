@@ -184,7 +184,14 @@ fn authored_rotation(untagged: bool, geometry: bool, angle: u16) -> Vec<u8> {
         &dir,
         Some(input),
         1024,
-        process::Watchdog { cancel: &cancel, closed: &cancel, deadline: Instant::now() + Duration::from_secs(10), counters: None },
+        process::Watchdog {
+            cancel: &cancel,
+            closed: &cancel,
+            deadline: Instant::now() + Duration::from_secs(10),
+            counters: None,
+            status: &Arc::default(),
+            progress: None,
+        },
         &mut || {},
     )
     .unwrap();
@@ -200,7 +207,14 @@ fn authored_rotation(untagged: bool, geometry: bool, angle: u16) -> Vec<u8> {
             &dir,
             None,
             1024,
-            process::Watchdog { cancel: &cancel, closed: &cancel, deadline: Instant::now() + Duration::from_secs(10), counters: None },
+            process::Watchdog {
+                cancel: &cancel,
+                closed: &cancel,
+                deadline: Instant::now() + Duration::from_secs(10),
+                counters: None,
+                status: &Arc::default(),
+                progress: None,
+            },
             &mut || {},
         )
         .unwrap();
@@ -293,7 +307,7 @@ fn actual_cancel_unfinished_render_and_latest_scrub() {
     let completed = Arc::new(AtomicBool::new(false));
     let (entry, gate, done) = (Arc::clone(&entered), Arc::clone(&release), Arc::clone(&completed));
     let delayed = service
-        .submit(move |_, _| {
+        .submit(Duration::from_secs(60), move |_, _, _| {
             entry.store(true, Ordering::Release);
             let until = Instant::now() + Duration::from_secs(10);
             while !gate.load(Ordering::Acquire) {
@@ -472,7 +486,48 @@ pub(super) fn isolated_context() -> Context {
         cache: Arc::new(Mutex::new(FrameCache::default())),
         present: Arc::new(Mutex::new(BTreeSet::new())),
         filter_script_option: None,
+        status: Arc::default(),
     }
+}
+/// A service whose workers are the test itself: it runs a queued job when it calls the function.
+fn unmanned() -> (VideoService, impl FnMut()) {
+    let mut ctx = isolated_context();
+    let (tx, rx) = mpsc::sync_channel::<Work>(4);
+    let service = VideoService { tx, control: Arc::clone(&ctx.control) };
+    (service, move || rx.try_recv().unwrap()(&mut ctx))
+}
+#[test]
+fn waiting_for_other_videos_does_not_use_up_a_jobs_time() {
+    let (service, mut work) = unmanned();
+    let budget = Duration::from_millis(400);
+    let mut staged = service
+        .stage(Arc::from(vec![7u8; 64]), budget, |ctx, bytes, cancel, deadline| ctx.write_staged(bytes, &[], cancel, deadline).map(|(pin, ..)| pin))
+        .ok()
+        .unwrap();
+    assert_eq!(staged.progress(), None, "still waiting");
+    thread::sleep(budget * 2);
+    work();
+    let pin = staged.try_result().unwrap().unwrap();
+    assert!(staged.progress().is_some());
+    // Reading a finished render back waits in the same queue.
+    let mut read = service.read_pin(&pin, 0, 64, budget).unwrap();
+    thread::sleep(budget * 2);
+    work();
+    assert_eq!(read.try_result().unwrap().unwrap().bytes(), [7u8; 64]);
+    // Its own work is still bounded.
+    let mut slow = service
+        .submit(Duration::from_millis(20), |_, _, deadline| {
+            thread::sleep(Duration::from_millis(60));
+            check_deadline(deadline)
+        })
+        .unwrap();
+    work();
+    assert_eq!(slow.try_result().err(), Some(VideoError::Timeout));
+    // And one cancelled while it waited never starts.
+    let mut cancelled = service.submit(budget, |_, _, _| -> Result<()> { panic!("it was cancelled") }).unwrap();
+    cancelled.cancel();
+    work();
+    assert_eq!(cancelled.try_result().err(), Some(VideoError::Cancelled));
 }
 #[test]
 fn cleanup_backoff_retains_file_quota_and_creation_unwind_is_cleanup_eligible() {
@@ -1163,4 +1218,30 @@ fn actual_a_phone_clip_is_upright_and_its_white_is_white() {
     let render = finished(&mut service.compose(spec).unwrap()).unwrap();
     let (white, black) = sample(render.asset());
     assert!(white.iter().all(|v| *v >= 245) && black.iter().all(|v| *v <= 10), "rendered: {white:?} {black:?}");
+}
+#[test]
+#[ignore = "explicit installed tools only"]
+fn actual_a_render_says_how_far_it_is_and_a_failure_says_why() {
+    let service = service();
+    let clip = made(&["-f", "lavfi", "-i", "testsrc2=s=640x480:r=30:d=8", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]);
+    let video = finished(&mut service.import(clip, ColorPolicy::default()).ok().unwrap()).unwrap();
+    let spec = ComposeSpec::new(1280, 720, (30, 1), [0, 0, 0], vec![ComposeClip::new(video, 0, 8_000_000).unwrap()]).unwrap();
+    let mut job = service.compose(spec).unwrap();
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(240);
+    while job.try_result().unwrap().is_none() {
+        assert!(Instant::now() < deadline);
+        seen.extend(job.progress());
+        thread::sleep(Duration::from_millis(20));
+    }
+    seen.dedup();
+    assert!(seen.is_sorted() && seen.iter().any(|p| *p > 0.0 && *p < 1.0), "{seen:?}");
+    assert_eq!((job.progress(), job.detail()), (Some(1.0), None));
+    // An MP4 cut off before its index.
+    let mut broken = made(&["-f", "lavfi", "-i", "color=red:s=64x48:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p"]).to_vec();
+    broken.truncate(broken.len() / 2);
+    let mut job = service.import(Arc::from(broken), ColorPolicy::default()).ok().unwrap();
+    assert_eq!(finished(&mut job).err(), Some(VideoError::Process));
+    let detail = job.detail().unwrap();
+    assert!(detail.contains("moov atom not found") && !detail.contains('/'), "{detail}");
 }

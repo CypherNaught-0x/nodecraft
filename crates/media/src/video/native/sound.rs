@@ -20,9 +20,9 @@ impl VideoService {
         }
         let rate = waveform_rate(asset.metadata.duration_us)?;
         // Decoding is quick, but an hour of a heavy codec on a slow machine takes a while.
-        let deadline = deadline_after(Duration::from_secs(30u64.saturating_add(asset.metadata.duration_us / 30_000_000)))?;
+        let budget = Duration::from_secs(30u64.saturating_add(asset.metadata.duration_us / 30_000_000));
         let asset = asset.clone();
-        self.submit(move |ctx, c| ctx.waveform(&asset, buckets, rate, c, deadline))
+        self.submit(budget, move |ctx, c, deadline| ctx.waveform(&asset, buckets, rate, c, deadline))
     }
 
     /// `length_us` of `asset` from `start_us`, decoded to [`PCM_RATE`] stereo: shorter (or
@@ -30,9 +30,8 @@ impl VideoService {
     pub fn pcm(&self, asset: &AudioAsset, start_us: u64, length_us: u64) -> Result<VideoJob<PcmChunk>> {
         self.check_pin(&asset.pin)?;
         let frames = pcm_frames(length_us)?;
-        let deadline = deadline_after(Duration::from_secs(10))?;
         let asset = asset.clone();
-        self.submit(move |ctx, c| ctx.pcm(&asset, start_us, length_us, frames, c, deadline))
+        self.submit(Duration::from_secs(10), move |ctx, c, deadline| ctx.pcm(&asset, start_us, length_us, frames, c, deadline))
     }
 }
 

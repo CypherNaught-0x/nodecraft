@@ -71,6 +71,21 @@ fn script_records_are_charged_pinned_and_cleaned_on_success_and_probe_errors() {
     fs::remove_dir(&ctx.dir).unwrap();
 }
 
+#[test]
+fn a_render_may_take_longer_the_more_pixels_it_has() {
+    let seconds = |w, h, fps, s: u64| render_budget(w, h, fps, s * 1_000_000).as_secs();
+    // Never less than before: 120 s and 6 for each second of output.
+    for s in [1, 60, 3600] {
+        assert!(seconds(1280, 720, (30, 1), s) >= 120 + 6 * s);
+        assert_eq!(seconds(320, 240, (10, 1), s), seconds(1280, 720, (30, 1), s));
+    }
+    assert!(seconds(3840, 2160, (30, 1), 90) >= 90 * 20, "{}", seconds(3840, 2160, (30, 1), 90));
+    assert!(seconds(1920, 1080, (60, 1), 60) > seconds(1920, 1080, (30, 1), 60));
+    // Bounded whatever is asked.
+    assert_eq!(render_budget(u32::MAX, u32::MAX, (u32::MAX, 0), u64::MAX), Duration::from_secs(24 * 3600));
+    assert_eq!(render_budget(0, 0, (0, 0), 0), Duration::from_secs(120));
+}
+
 fn sources(ctx: &mut Context) -> (VideoAsset, AudioAsset, StillAsset) {
     let (pin, _) = ctx.record(1).unwrap();
     let video = VideoAsset {
