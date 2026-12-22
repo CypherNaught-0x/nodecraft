@@ -12,8 +12,11 @@ Now one place decides, for every provider (`task::stop`):
   not known to the provider: it is stopped. Still queued or running: it is asked again, for up to
   15 seconds.
 - **A job that hasn't ended by then, or whose state can't be read, is followed to its end**, exactly
-  as when the provider refuses the cancel. It shows as "Cancel refused; still running (may be
-  billed)". If it does stop later, it counts as cancelled.
+  as when the provider refuses the cancel. If it does stop later, it counts as cancelled. It isn't
+  shown as refused, though: ComfyUI stops only between two steps, which may take a minute. The queue
+  says "Asked to stop; still running", and "Cancel refused; still running" (with `cancel_refused` in
+  `run.jobs`) only when the provider said no or didn't answer. Either adds "(may be billed)" for a
+  job that costs something, not for a free one.
 - The same goes for the cancel NodeCraft sends when a job passes its time limit: one that finishes
   just then keeps its result.
 - **What is left to an adapter is not to destroy the result.** One whose API stops a job by deleting
@@ -28,7 +31,7 @@ What each adapter's `cancel` does for a job that has finished, or finishes meanw
 |---|---|---|
 | `fal` | `Ok` for all four documented answers, `ALREADY_COMPLETED` included | was lost, kept now |
 | `replicate`, `comfy_cloud` | `Ok`, whatever state the reply names | was lost, kept now |
-| plugin providers (`broker`) | `Ok` for any 2xx | was lost, kept now; a `DELETE` reads the job first |
+| plugin providers (`broker`) | `Ok` for any 2xx | was lost, kept now; a `DELETE` reads the job first. The job is over once its status is one the template lists as failed, or `cancelled`, `canceled` or `aborted` |
 | `higgsfield` | an error once the job has started; `Ok` while queued | kept; one that starts all the same is kept now too |
 | `runway`, `seedance` | read the job first, an error once it has finished | kept |
 | `comfyui` | `Ok`: a job that has finished has nothing to stop, and only a queued or running one is touched | was lost, kept now |

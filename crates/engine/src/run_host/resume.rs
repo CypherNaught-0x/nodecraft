@@ -377,6 +377,7 @@ fn view(entry: &Submitted, id: JobId, up_to: bool) -> JobView {
         provider: Some(entry.target.adapter().to_owned()),
         model: Some(entry.model.clone()),
         estimate: entry.estimate,
+        priced: entry.priced && crate::run_jobs::costs(entry.estimate),
         up_to: up_to && entry.estimate.is_some(),
         sent: true,
         reported_sent: true,
