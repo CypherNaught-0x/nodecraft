@@ -329,7 +329,8 @@ impl NodeCraftApp {
         }
     }
 
-    /// The window title: the project's file name (or "Untitled"), a dot while unsaved.
+    /// The window title: the project's file name (or "Untitled"), a dot while unsaved,
+    /// and how full the project's storage is once that is nearly full.
     pub(super) fn window_title(&self) -> String {
         let status = self.session.file_status();
         let name = match &status.location {
@@ -343,7 +344,8 @@ impl NodeCraftApp {
             Some(nodecraft_engine::file_cmds::FileOperationKind::Recover) => " (recovering…)",
             None => "",
         };
-        format!("{name}{dirty}{busy} — NodeCraft")
+        let full = self.storage_nearly_full().map(|percent| format!(" (storage {percent}% full)")).unwrap_or_default();
+        format!("{name}{dirty}{busy}{full} — NodeCraft")
     }
 
     /// Picks up a background save's outcome (#461): a failure becomes the notice, and while
