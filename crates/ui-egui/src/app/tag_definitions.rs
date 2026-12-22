@@ -1,5 +1,6 @@
 //! Deliberate tag definition edits through the existing persistent commands.
 use super::*;
+use crate::controls::{self, Look};
 use nodecraft_graph::Tag;
 
 pub(super) struct Editor {
@@ -78,9 +79,8 @@ impl NodeCraftApp {
         let t = self.theme.tokens();
         let mut submit = false;
         let mut cancel = false;
-        let modal = egui::Modal::new(egui::Id::new("tag_definition")).frame(crate::theme::panel_frame(t)).backdrop_color(t.scrim).show(ui.ctx(), |ui| {
-            ui.set_max_width(t.viewer_width);
-            ui.title(if editor.deleting { "Delete tag?" } else { "Rename tag" });
+        let title = if editor.deleting { "Delete tag?" } else { "Rename tag" };
+        let modal = crate::floating::ask(ui.ctx(), egui::Id::new("tag_definition"), title, t, |ui| {
             ui.label(crate::tags::label(&editor.original.title));
             ui.label(egui::RichText::new(editor.original.id.to_string()).small().color(t.text_muted));
             if editor.deleting {
@@ -103,14 +103,11 @@ impl NodeCraftApp {
             if let Some(error) = &editor.error {
                 ui.label(egui::RichText::new(error).color(t.danger));
             }
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(editor.deleting || editor.title.len() <= 4096, egui::Button::new(if editor.deleting { "Delete tag" } else { "Save tag name" }))
-                    .clicked()
-                {
-                    submit = true;
-                }
-                cancel = ui.button("Cancel tag edit").clicked();
+            crate::floating::answers(ui, t, |ui| {
+                let (words, look) = if editor.deleting { ("Delete tag", Look::DangerFinal) } else { ("Save tag name", Look::Primary) };
+                let why_not = (!editor.deleting && editor.title.len() > 4096).then_some("The name is too long");
+                submit |= controls::button(words).look(look).enabled(why_not).show(ui, t).clicked();
+                cancel = controls::button("Cancel tag edit").look(Look::Quiet).show(ui, t).clicked();
             });
         });
         if submit {

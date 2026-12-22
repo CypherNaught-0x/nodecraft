@@ -752,6 +752,8 @@ pub fn visuals(kind: ThemeKind) -> egui::Visuals {
     v.window_stroke = Stroke::new(t.stroke_hairline, t.panel_stroke);
     v.window_corner_radius = CornerRadius::same(t.panel_radius);
     v.menu_corner_radius = CornerRadius::same(t.panel_radius);
+    // Edges resize a panel, and the pointer says so: no hatched corner.
+    v.resize_corner_size = 0.0;
     // egui frames take one shadow, so its own windows and menus get the wide one.
     let [_, wide] = t.shadow_float;
     v.window_shadow = wide;

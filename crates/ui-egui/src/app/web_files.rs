@@ -10,7 +10,7 @@
 use super::NodeCraftApp;
 use super::web_journal::{Journal, WebRecovery};
 use crate::card::EditorState;
-use crate::stock::StockUi as _;
+use crate::controls::{self, Look};
 use nodecraft_format::{AssetStore, MAX_ARCHIVE_BYTES, ProjectStorage, Snapshot, StorageLocation};
 use nodecraft_types::{Error, ErrorKind};
 use serde_json::json;
@@ -450,16 +450,13 @@ impl NodeCraftApp {
         // it takes a click, as on the desktop.
         let keys = crate::floating::answer_keys(ctx, egui::Id::new("nodecraft.web_files.confirm"), None, crate::floating::Keys::EscapeOnly);
         let mut choice = keys.escape.then_some(false);
-        let modal = crate::floating::question(ctx, egui::Id::new("nodecraft.web_files.confirm"), "Unsaved changes", &t).show(ctx, |ui| {
-            ui.set_max_width(crate::floating::question_width(ctx, &t));
-            ui.title("Unsaved changes");
+        let modal = crate::floating::ask(ctx, egui::Id::new("nodecraft.web_files.confirm"), "Unsaved changes", &t, |ui| {
             ui.label(egui::RichText::new(format!("Open {name}? This project's unsaved changes will be lost.")).color(t.text));
-            ui.add_space(t.control_gap);
-            ui.horizontal(|ui| {
-                if ui.button("Discard and open").clicked() {
+            crate::floating::answers(ui, &t, |ui| {
+                if controls::button("Discard and open").look(Look::DangerFinal).show(ui, &t).clicked() {
                     choice = Some(true);
                 }
-                if ui.button("Cancel").clicked() {
+                if controls::button("Cancel").look(Look::Quiet).show(ui, &t).clicked() {
                     choice = Some(false);
                 }
             });

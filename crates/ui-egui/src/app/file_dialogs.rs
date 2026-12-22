@@ -1,5 +1,6 @@
 //! UI-only location acquisition. Every file mutation still goes through Session dispatch.
 use super::*;
+use crate::controls::{self, Look};
 use nodecraft_engine::settings::ProjectSettings;
 use std::{
     future::Future,
@@ -706,24 +707,22 @@ impl NodeCraftApp {
                     self.notice = self.notices.warning("The project changed while the confirmation was open. Open the project again.");
                 } else {
                     let mut choice = None;
-                    egui::Modal::new(egui::Id::new("file_dirty_confirmation"))
-                        .frame(crate::theme::panel_frame(self.theme.tokens()))
-                        .backdrop_color(self.theme.tokens().scrim)
-                        .show(ctx, |ui| {
-                            ui.title("Save changes before opening?");
-                            ui.label("Save keeps the current project. Discard opens the selected file without saving these changes.");
-                            ui.horizontal(|ui| {
-                                if ui.button("Save").clicked() {
-                                    choice = Some(0);
-                                }
-                                if ui.button("Discard").clicked() {
-                                    choice = Some(1);
-                                }
-                                if ui.button("Cancel").clicked() {
-                                    choice = Some(2);
-                                }
-                            });
+                    let t = *self.theme.tokens();
+                    let id = egui::Id::new("file_dirty_confirmation");
+                    crate::floating::ask(ctx, id, "Save changes before opening?", &t, |ui| {
+                        ui.label("Save keeps the current project. Discard opens the selected file without saving these changes.");
+                        crate::floating::answers(ui, &t, |ui| {
+                            if controls::button("Save").look(Look::Primary).show(ui, &t).clicked() {
+                                choice = Some(0);
+                            }
+                            if controls::button("Discard").look(Look::Danger).show(ui, &t).clicked() {
+                                choice = Some(1);
+                            }
+                            if controls::button("Cancel").look(Look::Quiet).show(ui, &t).clicked() {
+                                choice = Some(2);
+                            }
                         });
+                    });
                     progressed = choice.is_some();
                     match choice {
                         Some(0) => self.save_then_open(path, pending.stamp),
@@ -750,10 +749,9 @@ impl NodeCraftApp {
         let title = format!("{name} changed on disk");
         let keys = crate::floating::answer_keys(ctx, id, None, crate::floating::Keys::EnterAndEscape);
         let mut answer = keys.enter.then_some(ChangedAnswer::SaveCopy).or(keys.escape.then_some(ChangedAnswer::Cancel));
-        crate::floating::question(ctx, id, &title, &t).show(ctx, |ui| {
-            ui.set_max_width(crate::floating::question_width(ctx, &t));
-            ui.title(&title);
-            let when = super::when::written(&changed.file).and_then(super::when::date).map(|date| format!(" It was last written on {date}.")).unwrap_or_default();
+        crate::floating::ask(ctx, id, &title, &t, |ui| {
+            let when =
+                super::when::written(&changed.file).and_then(super::when::date).map(|date| format!(" It was last written on {date}.")).unwrap_or_default();
             ui.label(
                 egui::RichText::new(format!(
                     "Another program, a synced folder or another computer changed this file after NodeCraft last read or saved it.{when} Nothing was saved."
@@ -767,18 +765,17 @@ impl NodeCraftApp {
                 ))
                 .color(t.text_muted),
             );
-            ui.add_space(t.control_gap);
-            ui.horizontal(|ui| {
-                if ui.add(crate::floating::primary_button("Save a copy…", &t)).clicked() {
+            crate::floating::answers(ui, &t, |ui| {
+                if controls::button("Save a copy…").look(Look::Primary).show(ui, &t).clicked() {
                     answer = Some(ChangedAnswer::SaveCopy);
                 }
-                if ui.button("Save anyway").clicked() {
+                if controls::button("Save anyway").show(ui, &t).clicked() {
                     answer = Some(ChangedAnswer::SaveAnyway);
                 }
-                if ui.button("Reload").clicked() {
+                if controls::button("Reload").show(ui, &t).clicked() {
                     answer = Some(ChangedAnswer::Reload);
                 }
-                if ui.button("Cancel").clicked() {
+                if controls::button("Cancel").look(Look::Quiet).show(ui, &t).clicked() {
                     answer = Some(ChangedAnswer::Cancel);
                 }
             });

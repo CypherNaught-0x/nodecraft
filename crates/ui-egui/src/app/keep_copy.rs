@@ -6,6 +6,7 @@
 //! any time, from any window.
 use super::export::Target;
 use super::*;
+use crate::controls::{self, Look};
 
 #[derive(Default)]
 pub(super) struct KeepCopy {
@@ -125,9 +126,7 @@ impl NodeCraftApp {
         let keys = crate::floating::answer_keys(ctx, id, None, crate::floating::Keys::EnterAndEscape);
         let (mut save, mut stay, mut leave) = (keys.enter, keys.escape, false);
         let lacks = self.copy_lacks();
-        crate::floating::question(ctx, id, TITLE, &t).show(ctx, |ui| {
-            ui.set_max_width(crate::floating::question_width(ctx, &t));
-            ui.title(TITLE);
+        crate::floating::ask(ctx, id, TITLE, &t, |ui| {
             ui.label(match ask {
                 Ask::Ended => "The project isn't shared here any more. It is in this window only, and goes when you close it.",
                 Ask::Closing => "This project is in this window only, and goes when you close it. Others who have it keep theirs.",
@@ -135,13 +134,13 @@ impl NodeCraftApp {
             if !lacks.is_empty() {
                 ui.label(egui::RichText::new(lacks.trim_start()).color(t.stale));
             }
-            ui.horizontal_wrapped(|ui| {
-                save |= ui.button("Save a copy…").clicked();
+            crate::floating::answers(ui, &t, |ui| {
+                save |= controls::button("Save a copy…").look(Look::Primary).show(ui, &t).clicked();
                 match ask {
-                    Ask::Ended => stay |= ui.button("Not now").clicked(),
+                    Ask::Ended => stay |= controls::button("Not now").look(Look::Quiet).show(ui, &t).clicked(),
                     Ask::Closing => {
-                        leave = ui.button(egui::RichText::new("Close without a copy").color(t.danger)).clicked();
-                        stay |= ui.button("Cancel").clicked();
+                        leave = controls::button("Close without a copy").look(Look::Danger).show(ui, &t).clicked();
+                        stay |= controls::button("Cancel").look(Look::Quiet).show(ui, &t).clicked();
                     }
                 }
             });

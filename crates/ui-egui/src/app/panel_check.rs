@@ -31,7 +31,8 @@ fn bounds(node: &egui_kittest::Node<'_>) -> Option<Rect> {
 
 /// Pairs of the panel's own on-screen controls that cross; a control may share space only with
 /// its own accessibility descendants. Clipping isn't checked: egui's tree doesn't mark scroll
-/// areas, so content scrolled out of view can't be told from content cut off.
+/// areas, so content scrolled out of view can't be told from content cut off. A panel's footer is
+/// below its scroll area ([`crate::floating::footer_row`]): what the body scrolls under it is hidden.
 pub(super) fn overlaps(h: &Harness<'static, NodeCraftApp>, id: egui::Id, panel: Rect) -> Vec<String> {
     // The panel's window node is its area's move response, `<id>.with("move")` in egui 0.36:
     // matched by id, so a neighbouring panel or a modal can never stand in for it.
@@ -46,6 +47,7 @@ pub(super) fn overlaps(h: &Harness<'static, NodeCraftApp>, id: egui::Id, panel: 
         stack.extend(node.children());
     }
     let Some(window) = window else { return vec![format!("no window node for the panel {id:?} at {panel:?}")] };
+    let footer = crate::floating::footer_row(&h.ctx, id);
     let mut controls: Vec<(String, Rect, String, Vec<String>)> = Vec::new();
     let mut found = Vec::new();
     let mut stack = vec![(window, Vec::<String>::new())];
@@ -63,7 +65,8 @@ pub(super) fn overlaps(h: &Harness<'static, NodeCraftApp>, id: egui::Id, panel: 
         }
         let name = format!("{role:?} {:?}", node.accesskit_node().label().unwrap_or_default());
         // What a scroll area hides isn't on screen to cross anything.
-        if panel.contains_rect(rect) {
+        let hidden = footer.is_some_and(|row| rect.bottom() > row.min && !(row.contains(rect.top()) && row.contains(rect.bottom())));
+        if panel.contains_rect(rect) && !hidden {
             controls.push((name, rect, id, ancestors));
         }
     }

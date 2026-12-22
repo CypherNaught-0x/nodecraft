@@ -17,7 +17,7 @@
 //!
 //! [`Session::hold_for_recovery`]: nodecraft_engine::Session::hold_for_recovery
 use super::{NodeCraftApp, NoticeKind, storage};
-use crate::stock::StockUi as _;
+use crate::controls::{self, Look};
 use crate::theme::Tokens;
 use nodecraft_format::{FileBaseline, FileChange, Snapshot, StorageLocation, asset_source::TransferCancel};
 use nodecraft_types::ErrorKind;
@@ -395,23 +395,18 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
         explain.push_str(" Discard these changes deletes them for good and opens nothing.");
     }
     ui.label(egui::RichText::new(explain).color(t.text_muted));
-    ui.add_space(t.control_gap);
     let mut choice = None;
-    ui.horizontal(|ui| {
-        if ui.add(crate::floating::primary_button("Recover", t)).clicked() {
+    crate::floating::answers(ui, t, |ui| {
+        if controls::button("Recover").look(Look::Primary).show(ui, t).clicked() {
             choice = Some(Choice::Recover);
         }
-        if last_save && ui.button("Start from last save").clicked() {
+        if last_save && controls::button("Start from last save").show(ui, t).clicked() {
             choice = Some(Choice::StartFromLastSave);
         }
         // At the far end: the answers change when the file comes or goes, and deleting the work must
         // never appear under a pointer that was about to press another one.
-        if discard {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Discard these changes").clicked() {
-                    choice = Some(Choice::Discard);
-                }
-            });
+        if discard && crate::floating::apart(ui, t, controls::button("Discard these changes").look(Look::Danger)).clicked() {
+            choice = Some(Choice::Discard);
         }
     });
     choice
@@ -481,32 +476,27 @@ impl NodeCraftApp {
         let mut choice = keys.enter.then_some(if offer.found.is_ok() { Choice::Recover } else { Choice::Keep });
         let mut reveal = false;
         const TITLE: &str = "Recover unsaved work?";
-        crate::floating::question(ctx, id, TITLE, t).show(ctx, |ui| {
-            ui.set_max_width(crate::floating::question_width(ctx, t));
-            ui.title(TITLE);
-            match &offer.found {
-                Ok(found) => {
-                    choice = offer_found(ui, offer, found, t).or(choice.take());
-                }
-                Err(why) => {
-                    ui.label(format!("NodeCraft ended with unsaved work last time, but its record of that work can't be replayed ({why})."));
-                    let what_next = if offer.unreadable {
-                        "Continue leaves it there; NodeCraft doesn't ask about it again, but tries it once more after an update. Delete removes it for good."
-                    } else {
-                        "Continue leaves it there, and NodeCraft tries it again next time."
-                    };
-                    ui.label(egui::RichText::new(format!("It was kept as {} in the recovery folder. {what_next}", offer.kept_name())).color(t.text_muted));
-                    ui.add_space(t.control_gap);
-                    ui.horizontal(|ui| {
-                        if ui.add(crate::floating::primary_button("Continue", t)).clicked() {
-                            choice = Some(Choice::Keep);
-                        }
-                        reveal = ui.button("Show in folder").clicked();
-                        if offer.unreadable && ui.button("Delete").clicked() {
-                            choice = Some(Choice::Delete);
-                        }
-                    });
-                }
+        crate::floating::ask(ctx, id, TITLE, t, |ui| match &offer.found {
+            Ok(found) => {
+                choice = offer_found(ui, offer, found, t).or(choice.take());
+            }
+            Err(why) => {
+                ui.label(format!("NodeCraft ended with unsaved work last time, but its record of that work can't be replayed ({why})."));
+                let what_next = if offer.unreadable {
+                    "Continue leaves it there; NodeCraft doesn't ask about it again, but tries it once more after an update. Delete removes it for good."
+                } else {
+                    "Continue leaves it there, and NodeCraft tries it again next time."
+                };
+                ui.label(egui::RichText::new(format!("It was kept as {} in the recovery folder. {what_next}", offer.kept_name())).color(t.text_muted));
+                crate::floating::answers(ui, t, |ui| {
+                    if controls::button("Continue").look(Look::Primary).show(ui, t).clicked() {
+                        choice = Some(Choice::Keep);
+                    }
+                    reveal = controls::button("Show in folder").show(ui, t).clicked();
+                    if offer.unreadable && crate::floating::apart(ui, t, controls::button("Delete").look(Look::Danger)).clicked() {
+                        choice = Some(Choice::Delete);
+                    }
+                });
             }
         });
         if reveal && let Err(error) = super::reveal::in_folder(&offer.kept) {

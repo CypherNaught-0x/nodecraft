@@ -21,7 +21,7 @@ use super::{
     recovery::{RecoveryOffer, origin},
     storage,
 };
-use crate::stock::StockUi as _;
+use crate::controls;
 use nodecraft_format::{
     NativeStorage, ProjectStorage,
     asset_source::{StreamMetrics, TransferCancel},
@@ -412,9 +412,7 @@ impl NodeCraftApp {
                 "Stop now. The unsaved work stays where it is and is offered the next time NodeCraft starts; until then this window can't save projects.",
             )
         };
-        egui::Modal::new(egui::Id::new("keep_aside1053")).frame(crate::theme::panel_frame(&t)).backdrop_color(t.scrim).show(ctx, |ui| {
-            ui.set_max_width(t.dialog_width);
-            ui.title(heading);
+        crate::floating::ask(ctx, egui::Id::new("keep_aside1053"), heading, &t, |ui| {
             ui.label(why);
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -423,11 +421,10 @@ impl NodeCraftApp {
             if let Some(fraction) = fraction {
                 ui.add(egui::ProgressBar::new(fraction).fill(t.text));
             }
-            later = ui
-                .add_enabled(!cancelling, egui::Button::new("Decide later"))
-                .on_hover_text(later_hover)
-                .on_disabled_hover_text("Cancelling; it stops in a moment")
-                .clicked();
+            crate::floating::answers(ui, &t, |ui| {
+                let why_not = cancelling.then_some("Cancelling; it stops in a moment");
+                later = controls::button("Decide later").enabled(why_not).show(ui, &t).on_hover_text(later_hover).clicked();
+            });
         });
         if later && let Some(job) = &self.keep_aside {
             job.cancel();

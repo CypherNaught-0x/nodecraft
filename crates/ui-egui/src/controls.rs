@@ -138,6 +138,13 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// How wide it is with its words on one line.
+    pub(crate) fn width(&self, ui: &Ui, t: &Tokens) -> f32 {
+        let words = line(ui, &self.text, Role::Name.weight(500.0)).size().x;
+        let detail = self.detail.map_or(0.0, |detail| line(ui, detail, Role::Name.weight(400.0)).size().x + t.space_s);
+        (self.size.padding(t) * 2.0 + self.icon.map_or(0.0, |_| t.icon_size + ICON_GAP) + words + detail).max(self.at_least)
+    }
+
     pub fn show(self, ui: &mut Ui, t: &Tokens) -> Response {
         let why_not = self.why_not;
         switched(ui, why_not, |ui| self.paint(ui, t))
@@ -178,6 +185,11 @@ impl<'a> Button<'a> {
         }
         response
     }
+}
+
+/// How wide `text` is on one line in `role`.
+pub(crate) fn width_of(ui: &Ui, text: &str, role: StyledRole) -> f32 {
+    line(ui, text, role).size().x
 }
 
 /// Between an icon and the words after it.

@@ -104,7 +104,7 @@ fn the_first_frame_shows_the_keep_aside_and_frames_go_on_while_it_is_held() {
     let mut h = launch(&dir, &held.spawn());
     // The first frame: the window is up, and nothing has been read or written yet.
     h.step();
-    assert!(h.query_by_label("Keeping unsaved work safe…").is_some(), "the first frame shows the keep-aside");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Keeping unsaved work safe…").is_some(), "the first frame shows the keep-aside");
     assert!(h.query_by_label("Decide later").is_some());
     let started = Instant::now();
     for _ in 0..30 {
@@ -123,7 +123,7 @@ fn the_first_frame_shows_the_keep_aside_and_frames_go_on_while_it_is_held() {
 
     held.release();
     settle(&mut h);
-    assert!(h.query_by_label("Keeping unsaved work safe…").is_none());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Keeping unsaved work safe…").is_none());
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Recover unsaved work?").is_some(), "then the question is asked");
     assert!(h.query_by_label_contains("1 unsaved change to").is_some());
     assert!(h.state().session.file_status().available, "and the session owns the journal");
@@ -242,7 +242,7 @@ fn a_damaged_earlier_copy_is_skipped_off_the_ui_thread() {
     let held = Held::default();
     let mut h = launch(&dir, &held.spawn());
     h.step();
-    assert!(h.query_by_label("Keeping unsaved work safe…").is_some(), "the window is up before any copy is read");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Keeping unsaved work safe…").is_some(), "the window is up before any copy is read");
     held.release();
     settle(&mut h);
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Recover unsaved work?").is_some(), "the copy that replays is offered");

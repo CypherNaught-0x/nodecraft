@@ -5,6 +5,7 @@
 //! each is one undo step and the canvas shows the same graph.
 use super::NodeCraftApp;
 use crate::card::{EditTarget, EditorState};
+use crate::controls::{self, Look};
 use crate::stock::StockUi as _;
 use crate::theme::Tokens;
 use egui::{Rect, Sense, Vec2};
@@ -462,12 +463,9 @@ impl View<'_> {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            let run = ui.add_enabled(self.form.ready, crate::floating::primary_button("Run", t).min_size(Vec2::new(t.app_thumbnail, 0.0)));
-            if run
-                .on_hover_text("Shows the price, then runs")
-                .on_disabled_hover_text(self.form.blocked.clone().unwrap_or_else(|| "Fill in the inputs this form needs first".to_owned()))
-                .clicked()
-            {
+            let missing = self.form.blocked.as_deref().unwrap_or("Fill in the inputs this form needs first");
+            let run = controls::button("Run").look(Look::Primary).at_least(t.app_thumbnail).enabled((!self.form.ready).then_some(missing)).show(ui, t);
+            if run.on_hover_text("Shows the price, then runs").clicked() {
                 asks.push(Ask::Run);
             }
             if let Some(price) = &self.form.price {

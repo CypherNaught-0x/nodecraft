@@ -23,6 +23,8 @@ pub struct Field<'a> {
     pub empty: Option<&'a str>,
     /// The most characters it takes.
     pub limit: Option<usize>,
+    /// Its own id, for a field whose focus is asked for by name.
+    pub id: Option<egui::Id>,
 }
 
 impl Field<'_> {
@@ -35,6 +37,9 @@ impl Field<'_> {
             }
             if let Some(unit) = self.unit {
                 edit = edit.suffix(Role::Hint.text(unit, t.text_muted));
+            }
+            if let Some(id) = self.id {
+                edit = edit.id(id);
             }
             if let Some(limit) = self.limit {
                 edit = edit.char_limit(limit);
@@ -85,6 +90,8 @@ impl Field<'_> {
             })
             .inner;
         ui.spacing_mut().item_spacing.y = gap;
+        // The parts sit close together; what follows keeps the caller's own distance.
+        ui.add_space((gap - t.space_xs).max(0.0));
         response
     }
 }

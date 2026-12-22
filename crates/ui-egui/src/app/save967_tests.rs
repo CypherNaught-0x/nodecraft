@@ -69,7 +69,7 @@ fn secondary(h: &mut Harness<'static, NodeCraftApp>, position: Pos2) {
 
 fn wait(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while h.query_by_label(label).is_none() {
+    while h.query_all_by_label(label).next().is_none() {
         h.step();
         assert!(std::time::Instant::now() < deadline, "waiting for {label}");
         std::thread::sleep(std::time::Duration::from_millis(2));

@@ -4,6 +4,7 @@
 //! the engine rather than charged. The toolbar over a selected generation card and the image
 //! viewer it opens live here too.
 use super::*;
+use crate::controls::{self, Look};
 use crate::stock::StockChoice as _;
 use nodecraft_types::ParamControl;
 use serde_json::Value as Json;
@@ -492,15 +493,13 @@ impl NodeCraftApp {
         };
         let providers_ready = self.providers_ready();
         let (mut open_keys, mut open_comfy) = (false, false);
-        let modal = egui::Modal::new(egui::Id::new("run_confirm")).frame(crate::theme::panel_frame(&t)).backdrop_color(t.scrim).show(ui.ctx(), |ui| {
-            ui.set_width(t.dialog_width);
-            ui.title(confirm.kind.title());
+        let modal = crate::floating::ask(ui.ctx(), egui::Id::new("run_confirm"), confirm.kind.title(), &t, |ui| {
             // Nothing can generate until a provider is set up (#1119): say so, with the way there.
             if !providers_ready {
                 ui.label(egui::RichText::new(super::empty_canvas::NO_PROVIDER).color(t.stale));
                 ui.horizontal(|ui| {
-                    open_keys = ui.button("Open API keys").clicked();
-                    open_comfy = ui.button("Open ComfyUI").clicked();
+                    open_keys = controls::button("Open API keys").show(ui, &t).clicked();
+                    open_comfy = controls::button("Open ComfyUI").show(ui, &t).clicked();
                 });
             }
             let quote = &confirm.quote;
@@ -520,10 +519,18 @@ impl NodeCraftApp {
                     ui.label(note);
                 }
             } else {
-                ui.label(crate::type_roles::Role::Name.text(quote.price(), t.text));
-                if let Some(runs) = &runs {
-                    ui.label(runs);
-                }
+                crate::floating::facts(ui, &t, |ui| {
+                    ui.label(crate::type_roles::Role::Name.text(quote.price(), t.text));
+                    if let Some(runs) = &runs {
+                        ui.label(runs);
+                    }
+                    if quote.reused > 0 {
+                        ui.label(format!("{} reused, free", quote.reused));
+                    }
+                    if quote.quoted > 0 {
+                        ui.label(format!("{} step(s) are priced by their provider's quote.", quote.quoted));
+                    }
+                });
                 if quote.waiting > 0 {
                     ui.label(format!(
                         "{} card(s) after a batch wait for this run's results: press {} (Run changed) again once it finishes.",
@@ -539,9 +546,6 @@ impl NodeCraftApp {
                         ),
                     );
                 }
-                if quote.reused > 0 {
-                    ui.label(format!("{} reused, free", quote.reused));
-                }
                 if quote.cached_only {
                     ui.label("Uses cached results where needed; results already active stay in place. No generation runs.");
                 }
@@ -550,13 +554,10 @@ impl NodeCraftApp {
                         ui.label(format!("{} job(s) are priced only while they run.", quote.unpriced_jobs));
                     }
                     ui.label("Part of the price is unknown or estimated. The run stops at the amount shown above.");
-                    ui.check(&mut confirm.partial, "Accept the unknown part of the price");
+                    controls::checkbox(ui, &t, "Accept the unknown part of the price", &mut confirm.partial);
                 }
                 if confirm.estimating.is_some() {
                     ui.label("Asking the provider for a price, which sends it this run's inputs (nothing is charged)…");
-                }
-                if quote.quoted > 0 {
-                    ui.label(format!("{} step(s) are priced by their provider's quote.", quote.quoted));
                 }
                 if let Some(note) = &confirm.estimate_note {
                     ui.label(note);
@@ -587,10 +588,12 @@ impl NodeCraftApp {
                 // offered again from here; generating again quotes afresh.
                 ui.label("The run may have started. Check its results before generating again.");
             }
-            ui.horizontal(|ui| {
+            // Enter answers nothing here and no button has the keyboard: a run starts with a click, or
+            // with the Tab key and then Enter.
+            crate::floating::answers(ui, &t, |ui| {
                 let failed = confirm.error.is_some();
                 if stale && !failed {
-                    requote = ui.button("Quote again").clicked();
+                    requote = controls::button("Quote again").look(Look::Primary).show(ui, &t).clicked();
                 } else if quote.allowed && !failed {
                     let title = confirm.kind.title();
                     let label = if quote.cached_only {
@@ -600,15 +603,22 @@ impl NodeCraftApp {
                     } else {
                         format!("{title} for {}", quote.price_after_for())
                     };
-                    start = ui.add_enabled(quote.acceptable(confirm.partial) && busy == 0, egui::Button::new(label)).clicked();
+                    let why_not = if busy > 0 {
+                        Some("Some of these cards are still running")
+                    } else {
+                        (!quote.acceptable(confirm.partial)).then_some("Accept the unknown part of the price first")
+                    };
+                    start = controls::button(label).look(Look::Primary).enabled(why_not).show(ui, &t).clicked();
                 }
                 if quote.no_room && !quote.allowed && !stale {
-                    make_room = ui.button("Project storage…").on_hover_text("See what the project holds and make room for this run").clicked();
+                    let button = controls::button("Project storage…").show(ui, &t);
+                    make_room = button.on_hover_text("See what the project holds and make room for this run").clicked();
                 }
                 if quote.capped && !quote.allowed && !stale {
-                    change_caps = ui.button("Change budgets…").on_hover_text("Raise or remove the cap that blocks this run").clicked();
+                    let button = controls::button("Change budgets…").show(ui, &t);
+                    change_caps = button.on_hover_text("Raise or remove the cap that blocks this run").clicked();
                 }
-                close |= ui.button(if failed { "Close" } else { "Cancel" }).clicked();
+                close |= controls::button(if failed { "Close" } else { "Cancel" }).look(Look::Quiet).show(ui, &t).clicked();
             });
         });
         if change_caps {

@@ -1,6 +1,6 @@
 //! Hold a native close request until the user chooses and the export releases its files.
 use super::NodeCraftApp;
-use crate::stock::StockUi as _;
+use crate::controls::{self, Look};
 use nodecraft_engine::export_job::{ExportPhase, ExportWatch};
 use std::time::Duration;
 
@@ -97,28 +97,25 @@ impl NodeCraftApp {
         let tokens = *self.theme.tokens();
         let mut cancel_and_quit = false;
         let mut stay = false;
-        egui::Modal::new(egui::Id::new("export_close"))
-            .frame(egui::Frame::NONE.fill(tokens.panel_fill).inner_margin(tokens.card_padding))
-            .backdrop_color(tokens.canvas_bg)
-            .show(ctx, |ui| {
-                ui.title(if asking {
-                    "An export is still running."
-                } else if finishing {
-                    "Finishing export before quitting…"
-                } else {
-                    "Cancelling export before quitting…"
-                });
-                ui.label("Completed files will be kept.");
-                if !asking {
-                    ui.label("NodeCraft will quit after the export releases its files.");
+        let title = if asking {
+            "An export is still running."
+        } else if finishing {
+            "Finishing export before quitting…"
+        } else {
+            "Cancelling export before quitting…"
+        };
+        crate::floating::ask(ctx, egui::Id::new("export_close"), title, &tokens, |ui| {
+            ui.label("Completed files will be kept.");
+            if !asking {
+                ui.label("NodeCraft will quit after the export releases its files.");
+            }
+            crate::floating::answers(ui, &tokens, |ui| {
+                if asking {
+                    cancel_and_quit = controls::button("Cancel export and quit").look(Look::Danger).show(ui, &tokens).clicked();
                 }
-                ui.horizontal(|ui| {
-                    if asking {
-                        cancel_and_quit = ui.button("Cancel export and quit").clicked();
-                    }
-                    stay = ui.button(if asking { "Keep exporting" } else { "Keep app open" }).clicked();
-                });
+                stay = controls::button(if asking { "Keep exporting" } else { "Keep app open" }).show(ui, &tokens).clicked();
             });
+        });
         if stay {
             self.exports.closing = Closing::Idle;
         } else if cancel_and_quit {

@@ -4,6 +4,7 @@
 //! members' cards (their noodles end at its header). Everything here is view state except the
 //! commands it dispatches.
 use super::*;
+use crate::controls::{self, Look};
 use nodecraft_graph::Field;
 use nodecraft_types::FieldId;
 
@@ -447,17 +448,14 @@ impl NodeCraftApp {
         let keys = crate::floating::answer_keys(ctx, egui::Id::new("nodecraft.rename_field"), Some(field), crate::floating::Keys::EnterAndEscape);
         let mut keep = !keys.escape;
         let mut save = keys.enter;
-        let modal = crate::floating::question(ctx, egui::Id::new("nodecraft.rename_field"), "Rename field", &t).show(ctx, |ui| {
-            ui.set_max_width(crate::floating::question_width(ctx, &t));
-            ui.title("Rename field");
-            let label = ui.label("Field name");
-            let edit = ui.add_field(egui::TextEdit::singleline(&mut title).id(field).char_limit(4096)).labelled_by(label.id);
+        let modal = crate::floating::ask(ctx, egui::Id::new("nodecraft.rename_field"), "Rename field", &t, |ui| {
+            let edit = controls::Field { label: "Field name", limit: Some(4096), id: Some(field), ..Default::default() }.text(ui, &t, &mut title);
             if !edit.has_focus() && !edit.lost_focus() && ctx.memory(|m| m.focused().is_none()) {
                 edit.request_focus();
             }
-            ui.horizontal(|ui| {
-                save |= ui.button("Save field name").clicked();
-                if ui.button("Cancel rename").clicked() {
+            crate::floating::answers(ui, &t, |ui| {
+                save |= controls::button("Save field name").look(Look::Primary).show(ui, &t).clicked();
+                if controls::button("Cancel rename").look(Look::Quiet).show(ui, &t).clicked() {
                     keep = false;
                 }
             });

@@ -5,6 +5,7 @@
 //! text on the clipboard. Nothing is sent. The desktop app hands over the log it writes with
 //! [`NodeCraftApp::set_diagnostics`]; a window without one shows what it can.
 use super::*;
+use crate::controls::{self, Look};
 #[cfg(not(target_arch = "wasm32"))]
 use nodecraft_engine::diagnostics::Diagnostics;
 use nodecraft_engine::diagnostics_cmds as commands;
@@ -93,13 +94,10 @@ impl NodeCraftApp {
                 });
                 ui.add_space(t.control_gap);
                 ui.horizontal_wrapped(|ui| {
-                    copy = ui.add(crate::floating::primary_button("Copy", t)).on_hover_text("Put this text on the clipboard").clicked();
-                    refresh = ui.button("Refresh").on_hover_text("Read the latest warnings").clicked();
-                    folder = ui
-                        .add_enabled(blocked.is_none(), egui::Button::new("Open log folder"))
-                        .on_hover_text("Show the full log, with the same things left out")
-                        .on_disabled_hover_text(blocked.as_deref().unwrap_or_default())
-                        .clicked();
+                    copy = controls::button("Copy").look(Look::Primary).show(ui, t).on_hover_text("Put this text on the clipboard").clicked();
+                    refresh = controls::button("Refresh").show(ui, t).on_hover_text("Read the latest warnings").clicked();
+                    let button = controls::button("Open log folder").enabled(blocked.as_deref()).show(ui, t);
+                    folder = button.on_hover_text("Show the full log, with the same things left out").clicked();
                 });
             });
         if copy {

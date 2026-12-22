@@ -7,7 +7,7 @@
 //! the shared background export worker; the progress window's Cancel calls `export.cancel`.
 use super::{NodeCraftApp, Target};
 use crate::app::notices::NoticeKind;
-use crate::stock::StockUi as _;
+use crate::controls::{self, Look};
 use nodecraft_engine::{
     export_job::ExportResult,
     local_export::{ExportHost, dispatch_with_host},
@@ -160,26 +160,24 @@ impl NodeCraftApp {
         }
         let t = *self.theme.tokens();
         let mut cancel = false;
-        egui::Modal::new(egui::Id::new("card_export746")).frame(crate::theme::panel_frame(&t)).backdrop_color(t.scrim).backdrop_color(t.canvas_bg).show(
-            ctx,
-            |ui| {
-                ui.set_max_width(t.card_width * 2.0);
-                ui.title(format!("Exporting to {folder}…"));
-                match status.progress {
-                    Some(progress) => {
-                        ui.label(format!("{} of {} files • {} written • {} failed", progress.completed, progress.total, progress.written, progress.failed));
-                        let ratio = if progress.total == 0 { 0.0 } else { progress.completed as f32 / progress.total as f32 };
-                        ui.add(egui::ProgressBar::new(ratio).fill(t.text));
-                    }
-                    None => {
-                        ui.label("Waiting for the background worker…");
-                    }
+        crate::floating::ask(ctx, egui::Id::new("card_export746"), &format!("Exporting to {folder}…"), &t, |ui| {
+            match status.progress {
+                Some(progress) => {
+                    ui.label(format!("{} of {} files • {} written • {} failed", progress.completed, progress.total, progress.written, progress.failed));
+                    let ratio = if progress.total == 0 { 0.0 } else { progress.completed as f32 / progress.total as f32 };
+                    ui.add(egui::ProgressBar::new(ratio).fill(t.text));
                 }
-                ui.label("Cancel stops before the next file; files already written are kept.");
-                let current = self.session.export_watch().is_some_and(|current| current.same_job(&watch));
-                cancel = ui.add_enabled(status.cancellable && current, egui::Button::new("Cancel export")).clicked();
-            },
-        );
+                None => {
+                    ui.label("Waiting for the background worker…");
+                }
+            }
+            ui.label("Cancel stops before the next file; files already written are kept.");
+            let current = self.session.export_watch().is_some_and(|current| current.same_job(&watch));
+            let why_not = (!(status.cancellable && current)).then_some("The export is finishing");
+            crate::floating::answers(ui, &t, |ui| {
+                cancel = controls::button("Cancel export").enabled(why_not).show(ui, &t).clicked();
+            });
+        });
         if cancel && let Err(error) = self.session.dispatch("export.cancel", &json!({"id": status.id})) {
             self.notice = self.notices.error(error.message);
         }
@@ -198,23 +196,15 @@ impl NodeCraftApp {
         let folder = self.grant(canvas, id).map(ExportHost::label);
         let t = *self.theme.tokens();
         let (mut replace, mut cancel) = (false, false);
-        egui::Modal::new(egui::Id::new("card_export746_confirm"))
-            .frame(crate::theme::panel_frame(&t))
-            .backdrop_color(t.scrim)
-            .backdrop_color(t.canvas_bg)
-            .show(ctx, |ui| {
-                ui.set_max_width(t.card_width * 2.0);
-                ui.title("Replace existing files?");
-                let files = if count == 1 { "1 file".to_owned() } else { format!("{count} files") };
-                ui.label(format!("{files} in {} will be replaced by this export.", folder.as_deref().unwrap_or("the chosen folder")));
-                ui.label(
-                    egui::RichText::new("The card is set to replace existing files. Choose Keep or Number on the card to leave them.").color(t.text_muted),
-                );
-                ui.horizontal(|ui| {
-                    replace = ui.button("Replace files").clicked();
-                    cancel = ui.button("Cancel").clicked();
-                });
+        crate::floating::ask(ctx, egui::Id::new("card_export746_confirm"), "Replace existing files?", &t, |ui| {
+            let files = if count == 1 { "1 file".to_owned() } else { format!("{count} files") };
+            ui.label(format!("{files} in {} will be replaced by this export.", folder.as_deref().unwrap_or("the chosen folder")));
+            ui.label(egui::RichText::new("The card is set to replace existing files. Choose Keep or Number on the card to leave them.").color(t.text_muted));
+            crate::floating::answers(ui, &t, |ui| {
+                replace = controls::button("Replace files").look(Look::DangerFinal).show(ui, &t).clicked();
+                cancel = controls::button("Cancel").look(Look::Quiet).show(ui, &t).clicked();
             });
+        });
         if cancel {
             self.exports.confirm = None;
         } else if replace {
