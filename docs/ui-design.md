@@ -711,8 +711,12 @@ page shows on a light window; the current thumbnail is outlined in the accent co
 The agent sidebar (#114, Cmd+/) is a right panel that opens `agent_width` (360 screen points) wide;
 the canvas takes the rest of the window. Its left edge drags it between `agent_min_width` (280
 points) and `agent_max_fraction` (half) of the window, so a small window keeps half its width for
-the canvas (#1115); the sidebar never goes below its minimum. Its header shows the mode (Assist/Auto) and Clear, then a muted line
-with the model and what auto mode has accepted of its budget; notices use `danger`. Steps waiting
+the canvas (#1115); the sidebar never goes below its minimum. Its header shows the mode (Assist or
+Auto, `segmented`) and icons for Settings and Clear, then says what that mode does, the model, and
+what auto mode has accepted of its budget; notices are inline errors. What the person asked stands in
+a `floating::facts` box, what the agent says doesn't. The message and what waits for a yes stay at the
+bottom; in a window too short for a panel's footer only the message does, and the rest scrolls down to
+the question. Steps waiting
 for approval say in words what they would do, a line each: cards by name, values before and after,
 files, what a run runs and its price. Lines that remove or replace something come first, in
 `danger`; all parameters are under Details. Several steps are approved together or one at a time

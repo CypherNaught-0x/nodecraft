@@ -684,3 +684,56 @@ fn the_sidebar_leaves_a_small_window_half_its_canvas_and_keeps_its_bounds() {
         assert!(range.contains(default), "{width}: {default} outside {range:?}");
     }
 }
+
+/// The sidebar with nothing said, with steps that wait for a yes, and with its settings open.
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_agent() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use nodecraft_ui_egui::theme::ThemeKind;
+    let dir = std::path::PathBuf::from(std::env::var_os("NODECRAFT_SHOTS").unwrap());
+    let sizes = [("", egui::vec2(1000.0, 700.0)), ("-small", egui::vec2(640.0, 400.0))];
+    let themes = [("dark", ThemeKind::Dark), ("light", ThemeKind::Light)];
+    for (at, size) in sizes {
+        for (theme, kind) in themes {
+            let (panel, script) = panel(AgentSettings { mode: AgentMode::Assist, ..AgentSettings::default() });
+            let builder = Harness::builder().with_size(size).with_pixels_per_point(2.0).wgpu();
+            let mut h = builder.build_ui_state(frame, shell(panel));
+            h.state_mut().app.theme = kind;
+            h.run_steps(8);
+            let save = |h: &mut Harness<'_, crate::shell::Shell>, name: &str| {
+                h.run_steps(20);
+                h.render().unwrap().save(dir.join(format!("{name}{at}-{theme}.png"))).unwrap();
+            };
+            save(&mut h, "agent-empty");
+            h.get_by_label("Settings").click();
+            save(&mut h, "agent-settings");
+            h.get_by_label("Settings").click();
+            h.run_steps(4);
+            let (node, canvas) = (first_node(&h.state().app), h.state().app.canvas);
+            h.state_mut().app.session.dispatch("node.title", &json!({"canvas": canvas, "id": node, "title": "Harbour at dawn"})).unwrap();
+            h.state_mut().agent.input = "Tidy up, then add a card that writes a caption for the harbour".into();
+            let ctx = h.ctx.clone();
+            let shell = h.state_mut();
+            shell.agent.apply(vec![Intent::Ask], &mut shell.app, &ctx);
+            let run = |id: &str, command: &str, params: serde_json::Value| Part::ToolUse {
+                id: id.into(),
+                name: "command_run".into(),
+                input: json!({"id": command, "params": params}),
+            };
+            let create = json!({"canvas": canvas, "id": NodeId::from_bytes([0x77; 16]), "kind": "generation.text", "pos": {"x": 0.0, "y": 0.0}});
+            script.release.send(reply(vec![run("a", "node.remove", json!({"canvas": canvas, "id": node})), run("b", "node.create", create)])).unwrap();
+            let start = Instant::now();
+            while h.state().agent.agent().status() != Status::Waiting {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                h.run_steps(1);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let shell = h.state_mut();
+            shell.agent.apply(vec![Intent::Mention(node)], &mut shell.app, &ctx);
+            save(&mut h, "agent-waiting");
+            h.get_all_by_label("Details").next().unwrap().click();
+            save(&mut h, "agent-details");
+        }
+    }
+}
