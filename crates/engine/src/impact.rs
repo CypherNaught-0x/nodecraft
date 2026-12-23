@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 
 mod changes;
 pub(crate) use changes::Namer;
+mod since;
+pub(crate) use since::Since;
 
 /// The most lines [`Effects`] lists; what is left out is counted.
 pub const MAX_LINES: usize = 12;
@@ -178,7 +180,12 @@ impl Impact {
                 about(&mut said, params, names);
                 Self::Edit(said.done())
             }
-            Effect::Edit { .. } | Effect::Undo | Effect::Redo | Effect::Place { .. } => Self::Edit(Effects::default()),
+            Effect::Version { request: crate::version_cmds::Request::Compare { .. } } => Self::Read,
+            Effect::Version { request: crate::version_cmds::Request::Keep(_) | crate::version_cmds::Request::Restore { .. } }
+            | Effect::Edit { .. }
+            | Effect::Undo
+            | Effect::Redo
+            | Effect::Place { .. } => Self::Edit(Effects::default()),
             Effect::PreparedRun { prepared } => {
                 let mut said = Gather::default();
                 let steps: Vec<_> = prepared.quote().steps.iter().filter(|step| !step.runs_nothing()).map(|step| step.node).collect();
@@ -198,6 +205,7 @@ impl Impact {
             }
             // A batch export is the same kind of host effect as `history.export`.
             Effect::Open { .. }
+            | Effect::Version { .. }
             | Effect::CancelFile
             | Effect::CancelExport { .. }
             | Effect::Save { .. }
@@ -231,6 +239,12 @@ fn asked(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Effe
     match effect {
         Effect::Open { location, discard_dirty, .. } => {
             said.line(format!("Opens {} in place of this project", place(location)), false);
+            if *discard_dirty {
+                said.line("Throws away changes that aren't saved".into(), true);
+            }
+        }
+        Effect::Version { request: crate::version_cmds::Request::Open { version, discard_dirty, .. } } => {
+            said.line(format!("Opens a copy of the version {} in place of this project", quoted(&version.name)), false);
             if *discard_dirty {
                 said.line("Throws away changes that aren't saved".into(), true);
             }

@@ -11,6 +11,7 @@ use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId};
 use serde_json::Value;
 
 use crate::commands::{Context, Effect, Phase, Registry, Resources, Services, invalid, validate_input_json, validate_json};
+use crate::version_cmds::Request;
 
 /// One completed actual graph stage, with no document/error ownership.
 struct StageObservation {
@@ -34,6 +35,7 @@ pub const MAX_EVENTS: usize = 256;
 mod document_extract;
 mod imports;
 mod starters;
+mod versions;
 pub use imports::PreparedImports;
 mod file_lifecycle;
 pub(crate) mod project_identity;
@@ -178,6 +180,8 @@ enum PendingFile {
     Open(PendingOpen),
     /// Recovered work being restored (#367); it replaces the document as an open does.
     Recover(PendingOpen),
+    /// A copy of a kept state being opened by the named command; it replaces the document too.
+    Copy(PendingOpen, &'static str),
 }
 impl PendingFile {
     /// Why a change is refused while this runs, when it replaces the document: the change would
@@ -185,7 +189,7 @@ impl PendingFile {
     fn replacing(&self) -> Option<Error> {
         match self {
             Self::Save(_) => None,
-            Self::Open(_) => Some(opening()),
+            Self::Open(_) | Self::Copy(..) => Some(opening()),
             Self::Recover(_) => Some(Error::new(ErrorKind::Busy, "recovered work is still being restored; wait for it, or cancel it with file.cancel")),
         }
     }
@@ -625,6 +629,7 @@ impl Session {
             }
             (crate::persistence::Settled::Opened(snapshot), Some(PendingFile::Open(pending))) => Ok(self.install(*snapshot, pending)),
             (crate::persistence::Settled::Recovered(document), Some(PendingFile::Recover(pending))) => Ok(self.restored(*document, pending)),
+            (crate::persistence::Settled::Recovered(document), Some(PendingFile::Copy(pending, command))) => Ok(self.copied(*document, pending, command)),
             (crate::persistence::Settled::Opened(_) | crate::persistence::Settled::Recovered(_), _) => {
                 Err(Error::new(ErrorKind::Internal, "an open finished without the session waiting for it"))
             }
@@ -647,7 +652,7 @@ impl Session {
         self.not_held()?;
         match &self.pending {
             None => Ok(()),
-            Some(pending @ (PendingFile::Open(_) | PendingFile::Recover(_))) => Err(pending.replacing().unwrap_or_else(opening)),
+            Some(pending @ (PendingFile::Open(_) | PendingFile::Recover(_) | PendingFile::Copy(..))) => Err(pending.replacing().unwrap_or_else(opening)),
             Some(PendingFile::Save(_)) if self.never_wait => match self.settle_file(false) {
                 Some(outcome) => {
                     self.settled = Some(outcome);
@@ -943,6 +948,10 @@ impl Session {
     /// Publishes recovered work: the new document, fresh history (a migrated identity keeps its
     /// receipt step) and the recovery's authority, as `file.recover`.
     fn restored(&mut self, document: project_identity::OpenedDocument, pending: PendingOpen) -> Value {
+        self.replaced(document, pending, "file.recover");
+        serde_json::json!({"recovered":true,"read_only":false})
+    }
+    fn replaced(&mut self, document: project_identity::OpenedDocument, pending: PendingOpen, command: &'static str) {
         let project_identity::OpenedDocument { snapshot, migration } = document;
         self.document = snapshot.project;
         self.assets = snapshot.assets;
@@ -952,8 +961,7 @@ impl Session {
         self.state = pending.revision;
         self.adopted_revision = pending.revision;
         self.file_lifecycle.replaced(Arc::clone(&pending.identity));
-        self.publish(pending.revision, "file.recover", pending.next, pending.identity);
-        serde_json::json!({"recovered":true,"read_only":false})
+        self.publish(pending.revision, command, pending.next, pending.identity);
     }
     /// Host boundary for joining a shared project (#698): replaces the document with `project`,
     /// the empty start a joiner takes the shared project in from ([`crate::collab::joining`]).
@@ -1170,6 +1178,7 @@ impl Session {
                 | Effect::Service { .. }
                 | Effect::Export { .. }
                 | Effect::Copy { .. }
+                | Effect::Version { request: Request::Compare { .. } }
                 | Effect::CancelFile
                 | Effect::CancelExport { .. }
                 | Effect::Elements { .. }
@@ -1235,6 +1244,7 @@ impl Session {
                     | Effect::Service { .. }
                     | Effect::Export { .. }
                     | Effect::Copy { .. }
+                    | Effect::Version { request: Request::Compare { .. } }
                     | Effect::CancelFile
                     | Effect::CancelExport { .. }
                     | Effect::Elements { .. }
@@ -1247,6 +1257,11 @@ impl Session {
             Effect::Edit { .. } | Effect::Undo | Effect::Redo => {
                 let prepared = guard(|| self.prepare(effect))?;
                 return Ok(crate::impact::Impact::Edit(names.between(&prepared.document)));
+            }
+            Effect::Version { request: request @ (Request::Keep(_) | Request::Restore { .. }) } => {
+                let mut after = self.document.clone();
+                guard(|| self.version_edit(request)?.changes.apply(&mut after).map(|_| ()))?;
+                return Ok(crate::impact::Impact::Edit(names.between(&after)));
             }
             Effect::Place { media, changes, result, .. } if media.iter().all(|hash| self.assets.contains(hash)) => {
                 let prepared = guard(|| self.prepare(Effect::Edit { changes, result, gesture: None }))?;
@@ -1418,6 +1433,7 @@ impl Session {
                     | Effect::Service { .. }
                     | Effect::Export { .. }
                     | Effect::Copy { .. }
+                    | Effect::Version { request: Request::Compare { .. } }
                     | Effect::CancelFile
                     | Effect::CancelExport { .. }
                     | Effect::Elements { .. }
@@ -1435,6 +1451,7 @@ impl Session {
                     | Effect::Service { .. }
                     | Effect::Export { .. }
                     | Effect::Copy { .. }
+                    | Effect::Version { request: Request::Compare { .. } }
                     | Effect::CancelFile
                     | Effect::CancelExport { .. }
                     | Effect::Elements { .. }
@@ -1508,6 +1525,7 @@ impl Session {
                 }
                 return guard(|| crate::export::write(&self.assets, &what, &path, overwrite));
             }
+            Effect::Version { request } => return self.version_request(spec.id, request),
             Effect::Copy { what } => {
                 let clip = guard(|| crate::copy_cmds::read(&self.assets, what))?;
                 let result = crate::copy_cmds::summary(&clip);
@@ -1843,6 +1861,7 @@ impl Session {
                 (document, inverse, entry.inverse.clone(), entry.state, Direction::Redo, None, Value::Null)
             }
             Effect::None { .. }
+            | Effect::Version { .. }
             | Effect::DocumentExtract { .. }
             | Effect::PreparedRun { .. }
             | Effect::Service { .. }

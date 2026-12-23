@@ -754,6 +754,40 @@ fn a_private_canvas_and_its_files_stay_with_who_keeps_it() {
     assert!(!net.session(2).document().canvases().contains_key(&private_canvas()));
 }
 
+/// Named versions are whoever kept them's: the room never holds them or their state, and what
+/// comes in from the others leaves them alone.
+#[test]
+fn named_versions_stay_with_who_keeps_them() {
+    let (mut session, _) = sharer();
+    let version = nodecraft_types::VersionId::from_bytes([9; 16]);
+    session.dispatch("version.save", &json!({"id": version, "name": "Before sharing", "at_ms": 1})).unwrap();
+    let state = session.document().versions()[&version].state;
+    let mut net = Net::new();
+    let collab = Collab::share(&session, room_id()).unwrap();
+    net.enter(Person { id: 1, collab, session: Some(session) });
+    net.enter(Person { id: 2, collab: Collab::join(room_id()), session: None });
+    assert!(net.session(2).document().versions().is_empty());
+    assert!(!net.session(2).assets().contains(&state));
+
+    // An edit of the other's arrives, and the version is still here.
+    net.session(2).dispatch("node.add", &json!({"canvas": canvas(), "node": Node::new(nid(60), "text")})).unwrap();
+    net.settle();
+    assert!(net.session(1).document().canvases()[&canvas()].nodes().contains_key(&nid(60)));
+    assert_eq!(net.session(1).document().versions().len(), 1);
+
+    // Both may keep versions while sharing; restoring one is an edit everyone sees.
+    let theirs = nodecraft_types::VersionId::from_bytes([10; 16]);
+    net.session(2).dispatch("version.save", &json!({"id": theirs, "name": "Mine", "at_ms": 2})).unwrap();
+    net.settle();
+    assert!(!net.session(1).document().versions().contains_key(&theirs));
+    net.session(1).dispatch("version.restore", &json!({"id": version, "at_ms": 3})).unwrap();
+    net.settle();
+    assert!(!net.session(2).document().canvases()[&canvas()].nodes().contains_key(&nid(60)));
+    assert_eq!(net.session(1).document().versions().len(), 2);
+    assert_eq!(net.session(2).document().versions().keys().collect::<Vec<_>>(), [&theirs]);
+    assert!(net.ended.is_empty(), "{:?}", net.ended);
+}
+
 #[test]
 fn a_canvas_made_private_while_someone_changes_it_leaves_the_room_anyway() {
     let (mut session, _) = sharer();

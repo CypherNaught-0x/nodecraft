@@ -31,7 +31,7 @@ macro_rules! ids {
     )+ };
 }
 
-ids!(ProjectId, CanvasId, NodeId, EdgeId, FieldId, CommentId, TagId, ElementId, GenerationId, TechniqueId, ProviderInstanceId, ItemId, SkillId);
+ids!(ProjectId, CanvasId, NodeId, EdgeId, FieldId, CommentId, TagId, ElementId, GenerationId, TechniqueId, ProviderInstanceId, ItemId, SkillId, VersionId);
 
 #[cfg(test)]
 mod tests {

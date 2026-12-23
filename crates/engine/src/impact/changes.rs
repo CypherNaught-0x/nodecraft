@@ -15,7 +15,7 @@ pub(crate) struct Namer<'a> {
 impl Namer<'_> {
     /// A card's title in quotes, so it can't read as part of the sentence; or what kind of card it
     /// is when it has none.
-    fn card(&self, node: &Node) -> String {
+    pub(super) fn card(&self, node: &Node) -> String {
         if !node.title.trim().is_empty() {
             return quoted(node.title.trim());
         }
@@ -70,6 +70,21 @@ impl Namer<'_> {
         for skill in new.skills().values().filter(|skill| !old.skills().contains_key(&skill.id)) {
             said.line(format!("Adds the skill {}", quoted(&skill.name)), false);
             said.mark(whole(skill));
+        }
+        for (id, version) in old.versions() {
+            match new.versions().get(id) {
+                None => said.line(format!("Deletes the version {}", quoted(&version.name)), true),
+                Some(now) if now != version => {
+                    said.line(format!("Changes the version {}", quoted(&version.name)), false);
+                    said.mark(whole(now));
+                }
+                Some(_) => {}
+            }
+        }
+        for version in new.versions().values().filter(|version| !old.versions().contains_key(&version.id)) {
+            // Not its id or its time, which are new each time it is asked.
+            said.line(format!("Keeps this project as the version {}", quoted(&version.name)), false);
+            said.mark(version.state.to_string());
         }
         for (id, canvas) in old.canvases() {
             match new.canvases().get(id) {

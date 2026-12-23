@@ -11,14 +11,27 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 pub const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 /// Current graph writer/schema declaration, not the greatest supported container version.
-/// Wire 4 is permanently reserved for streaming graph-v3 content. The next graph schema
-/// must skip to 5 and supply a frozen-v3 reader/migration before changing this declaration.
+/// Wire 4 is permanently reserved for streaming graph-v3 content, and wire 5 for graph-v3 with
+/// named project versions. The next graph schema must skip to 6 and supply a frozen-v3
+/// reader/migration before changing this declaration.
 pub(crate) const VERSION: u32 = 3;
 pub(crate) const GRAPH_V3: u32 = 3;
 pub(crate) const STREAMING_V4: u32 = 4;
+/// A project that keeps named versions, in either container. A build from before them reads the
+/// graph and would drop them at its next save, so they get a number it refuses; a project without
+/// any is still written as 3 or 4, which it opens.
+pub(crate) const VERSIONS_V5: u32 = 5;
 
 pub(crate) fn is_classic_wire(version: u32) -> bool {
     matches!(version, 1 | 2 | GRAPH_V3)
+}
+/// The version `project` is written as; `small` while the archive fits the classic limits.
+pub(crate) fn wire_of(project: &Project, small: bool) -> u32 {
+    match (project.versions().is_empty(), small) {
+        (false, _) => VERSIONS_V5,
+        (true, true) => VERSION,
+        (true, false) => STREAMING_V4,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +48,17 @@ struct Manifest {
     #[serde(default)]
     epoch: u64,
     project: Project,
+}
+
+impl Manifest {
+    fn read(json: &[u8]) -> Result<Self, Error> {
+        let manifest: Self = serde_json::from_slice(json).map_err(|_| invalid("invalid project graph or manifest"))?;
+        // No build writes them under an earlier number.
+        if manifest.version != VERSIONS_V5 && !manifest.project.versions().is_empty() {
+            return Err(invalid("named project versions require format v5"));
+        }
+        Ok(manifest)
+    }
 }
 
 pub fn encode(snapshot: &Snapshot) -> Result<Vec<u8>, Error> {
@@ -81,7 +105,7 @@ fn manifest_json(project: &Project, epoch: u64) -> Result<Vec<u8>, Error> {
         epoch: u64,
         project: &'a Project,
     }
-    let json = bounded_json(&ManifestRef { version: VERSION, epoch, project }, MAX_MANIFEST_BYTES)?;
+    let json = bounded_json(&ManifestRef { version: wire_of(project, true), epoch, project }, MAX_MANIFEST_BYTES)?;
     Ok(json)
 }
 
@@ -126,7 +150,7 @@ pub(crate) fn decode_versioned(bytes: &[u8]) -> Result<(Snapshot, u32), Error> {
     }
     let version: Version = serde_json::from_slice(&json).map_err(|_| invalid("invalid project manifest or missing format version"))?;
     let json = migrate(version.version, &json)?;
-    let manifest: Manifest = serde_json::from_slice(json).map_err(|_| invalid("invalid project graph or manifest"))?;
+    let manifest = Manifest::read(json)?;
     assets.validate_project(&manifest.project)?;
     Ok((Snapshot { project: manifest.project, assets, epoch: manifest.epoch }, version.version))
 }
@@ -145,7 +169,7 @@ pub fn decode_indexed(index: &crate::zip_index::ArchiveIndex, context: crate::As
 }
 pub(crate) fn decode_indexed_presence(index: &crate::zip_index::ArchiveIndex, context: crate::AssetContext) -> Result<Snapshot, Error> {
     migrate(index.version(), index.manifest())?;
-    let manifest: Manifest = serde_json::from_slice(index.manifest()).map_err(|_| invalid("invalid project graph or manifest"))?;
+    let manifest = Manifest::read(index.manifest())?;
     let assets = AssetStore::from_index(index, context).map_err(|error| nodecraft_types::Error::new(nodecraft_types::ErrorKind::Conflict, error.message))?;
     assets.validate_project_presence(&manifest.project)?;
     Ok(Snapshot { project: manifest.project, assets, epoch: manifest.epoch })
@@ -274,7 +298,7 @@ fn preflight(bytes: &[u8]) -> Result<usize, Error> {
             }
             let json = bytes.get(data_start..data_end).ok_or_else(|| invalid("invalid manifest extent"))?;
             let version: Version = serde_json::from_slice(json).map_err(|_| invalid("invalid project manifest or missing format version"))?;
-            if !is_classic_wire(version.version) {
+            if !is_classic_wire(version.version) && version.version != VERSIONS_V5 {
                 return Err(Error::new(ErrorKind::Unsupported, "unsupported project format version; use a compatible NodeCraft build"));
             }
         }
@@ -296,7 +320,8 @@ fn preflight(bytes: &[u8]) -> Result<usize, Error> {
 }
 
 /// Route wire families before typed parsing. Legacy roots retain their frozen role guards;
-/// both classic 3 and reserved streaming 4 carry graph-v3, never a mutable "latest" schema.
+/// classic 3, streaming 4 and 5 (which adds named versions) carry graph-v3, never a mutable
+/// "latest" schema.
 fn migrate(from: u32, json: &[u8]) -> Result<&[u8], Error> {
     match from {
         1 => {
@@ -307,7 +332,7 @@ fn migrate(from: u32, json: &[u8]) -> Result<&[u8], Error> {
             crate::v2::validate(json)?;
             Ok(json)
         }
-        GRAPH_V3 | STREAMING_V4 => admit_graph_v3(json, VERSION),
+        GRAPH_V3 | STREAMING_V4 | VERSIONS_V5 => admit_graph_v3(json, VERSION),
         _ => Err(Error::new(ErrorKind::Unsupported, "unsupported project format version; update NodeCraft or use a compatible exporter")),
     }
 }
@@ -316,7 +341,7 @@ fn migrate(from: u32, json: &[u8]) -> Result<&[u8], Error> {
 /// This is a future migration stop, not a claim that current serde freezes all future fields.
 fn admit_graph_v3(json: &[u8], reader_schema: u32) -> Result<&[u8], Error> {
     if reader_schema != GRAPH_V3 {
-        return Err(Error::new(ErrorKind::Unsupported, "graph-v3 migration is required before reading wire families 3 or 4 with this schema"));
+        return Err(Error::new(ErrorKind::Unsupported, "graph-v3 migration is required before reading wire families 3 to 5 with this schema"));
     }
     Ok(json)
 }
@@ -335,5 +360,6 @@ mod wire_family_tests {
         assert!(is_classic_wire(3));
         assert!(!is_classic_wire(4));
         assert!(!is_classic_wire(5));
+        assert_eq!(migrate(6, malformed).unwrap_err().kind, ErrorKind::Unsupported);
     }
 }

@@ -14,6 +14,11 @@ The exact same prepared archive bytes feed Save and its recovery checkpoint. A p
 with a failed checkpoint still reports `saved: true`, adopts its savepoint, and requires another
 successful checkpoint before editing.
 
+A project's [named versions](decisions/2026-12-22-named-versions.md) (`version.*`) are records in the
+manifest whose states are assets, so the media they name is held once and counts as the project's
+wherever assets do. A file that holds any is manifest version 5 in either container; older builds
+refuse it instead of dropping them. Without versions the numbers stay 3 and 4.
+
 Native output selects current graph version v3 when the actual stored-ZIP layout fits every
 small limit and uses no ZIP64 field or footer; otherwise it selects streaming container v4,
 carrying the same current graph vocabulary. Both outputs stay sealed StreamingV2 plans;

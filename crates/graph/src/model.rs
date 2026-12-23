@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 
 use nodecraft_types::{
     BillableUnits, Blake3, CanvasId, CommentId, EdgeId, Error, FieldId, GenerationId, ItemId, NodeId, ParamValues, PortType, ProjectId, ProviderInstanceId,
-    SkillId, TagId, Value,
+    SkillId, TagId, Value, VersionId,
 };
 
-use crate::Skill;
+use crate::{Skill, Version};
 use serde::{Deserialize, Serialize};
 
 /// World coordinates, independent of the UI toolkit. Validation rejects non-finite values.
@@ -609,6 +609,10 @@ pub struct Project {
     /// The project's own agent skills (#168), which travel with the file.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) skills: BTreeMap<SkillId, Skill>,
+    /// The states of this project someone chose to keep, by id. They are this person's own: a
+    /// project shared live leaves them out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) versions: BTreeMap<VersionId, Version>,
 }
 
 #[derive(Deserialize)]
@@ -620,12 +624,14 @@ struct ProjectData {
     canvases: BTreeMap<CanvasId, Canvas>,
     #[serde(default)]
     skills: BTreeMap<SkillId, Skill>,
+    #[serde(default)]
+    versions: BTreeMap<VersionId, Version>,
 }
 
 impl TryFrom<ProjectData> for Project {
     type Error = Error;
     fn try_from(data: ProjectData) -> Result<Self, Self::Error> {
-        let project = Self { id: data.id, title: data.title, canvases: data.canvases, skills: data.skills };
+        let project = Self { id: data.id, title: data.title, canvases: data.canvases, skills: data.skills, versions: data.versions };
         project.validate()?;
         Ok(project)
     }
@@ -633,17 +639,17 @@ impl TryFrom<ProjectData> for Project {
 
 impl Project {
     pub fn new(id: ProjectId, title: impl Into<String>) -> Result<Self, Error> {
-        let project = Self { id, title: title.into(), canvases: BTreeMap::new(), skills: BTreeMap::new() };
+        let project = Self { id, title: title.into(), canvases: BTreeMap::new(), skills: BTreeMap::new(), versions: BTreeMap::new() };
         project.validate()?;
         Ok(project)
     }
 
-    /// A copy holding only the canvases `keep` admits, and no skills: for work on part of the
+    /// A copy holding only the canvases `keep` admits, and no skills or versions: for work on part of the
     /// project (a drag preview, #88) that shouldn't copy the rest. It may not validate as a
     /// whole: staging a change on it checks the copy, not the project.
     pub fn subset(&self, keep: impl Fn(&Canvas) -> bool) -> Project {
         let canvases = self.canvases.iter().filter(|(_, canvas)| keep(canvas)).map(|(id, canvas)| (*id, canvas.clone())).collect();
-        Self { id: self.id, title: self.title.clone(), canvases, skills: BTreeMap::new() }
+        Self { id: self.id, title: self.title.clone(), canvases, skills: BTreeMap::new(), versions: BTreeMap::new() }
     }
 
     pub fn id(&self) -> ProjectId {
@@ -657,5 +663,20 @@ impl Project {
     }
     pub fn skills(&self) -> &BTreeMap<SkillId, Skill> {
         &self.skills
+    }
+    pub fn versions(&self) -> &BTreeMap<VersionId, Version> {
+        &self.versions
+    }
+    /// This project with `other`'s versions in place of its own: a version never holds versions,
+    /// so one that is restored takes on those the project has now.
+    pub fn with_versions_of(mut self, other: &Project) -> Project {
+        self.versions = other.versions.clone();
+        self
+    }
+    /// This project without its versions: what one version keeps of it, and what a project shared
+    /// live shows the others.
+    pub fn without_versions(&self) -> Project {
+        let Self { id, title, canvases, skills, versions: _ } = self;
+        Self { id: *id, title: title.clone(), canvases: canvases.clone(), skills: skills.clone(), versions: BTreeMap::new() }
     }
 }

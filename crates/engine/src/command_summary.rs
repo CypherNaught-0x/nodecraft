@@ -103,6 +103,7 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("usage.ownership", "Charges set aside for review"),
     ("usage.unresolved", "Charges that may have been billed"),
     ("usage.unsettled", "Open charges reconciled with providers"),
+    ("version.list", "The versions kept of this project"),
 ];
 
 /// The one-line summary of the command `id`.

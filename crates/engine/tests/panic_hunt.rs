@@ -516,6 +516,11 @@ fn template(id: &str) -> (Session, Value) {
             session.dispatch("skill.create", &json!({"scope":"project","id":skill,"name":"Storyboard","instructions":"Six panels."})).unwrap();
         }
     }
+    let version = nodecraft_types::VersionId::from_bytes([0x71; 16]);
+    if id.starts_with("version.") && !matches!(id, "version.save" | "version.list") {
+        session.dispatch("version.save", &json!({"id":version,"name":"First","at_ms":1})).unwrap();
+        session.dispatch("node.move", &json!({"canvas":canvas(),"id":node_id(1),"pos":{"x":9,"y":9}})).unwrap();
+    }
     let app_form = matches!(id, "app.form" | "app.input_set");
     if id.starts_with("technique.") || id.starts_with("library.") || app_form {
         let note = nodecraft_nodes::text::kind().descriptor().instantiate(node_id(0x63), &std::collections::BTreeMap::new()).unwrap();
@@ -652,6 +657,13 @@ fn template(id: &str) -> (Session, Value) {
         "technique.list" => json!({}),
         "technique.show" | "technique.remove" => json!({"canvas":technique_canvas}),
         "technique.place" => json!({"canvas":canvas(),"version":technique_canvas,"id":node_id(0x65),"pos":{"x":0,"y":0}}),
+        "version.list" => json!({}),
+        "version.save" => json!({"id":version,"name":"First","note":"Before the client call","at_ms":1}),
+        "version.compare" => json!({"id":version,"with":version}),
+        "version.restore" => json!({"id":version,"keep_current":true,"at_ms":2}),
+        "version.open" => json!({"id":version,"discard_dirty":true}),
+        "version.rename" => json!({"id":version,"name":"Draft"}),
+        "version.delete" => json!({"id":version}),
         "skill.list" => json!({"query":"story"}),
         "skill.read" | "skill.export" => json!({"id":skill}),
         "skill.create" => json!({"scope":"user","id":skill,"name":"Storyboard","instructions":"Six panels.","requires":{"commands":["node.add"]}}),

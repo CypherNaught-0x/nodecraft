@@ -116,12 +116,17 @@ fn available(c: &Context<'_>) -> Result<(), Error> {
         Err(Error::new(ErrorKind::Unsupported, c.file.unavailable_reason.unwrap_or("Project storage is not configured for this session.")))
     }
 }
-fn open(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
-    let p: Open = params(value)?;
+/// Refused unless another project may take this one's place here.
+pub(crate) fn replaceable(c: &Context<'_>, discard_dirty: bool) -> Result<(), Error> {
     available(c)?;
-    if c.file.dirty && !p.discard_dirty {
+    if c.file.dirty && !discard_dirty {
         return Err(Error::new(ErrorKind::Conflict, "save your changes or explicitly set discard_dirty before opening another project"));
     }
+    Ok(())
+}
+fn open(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
+    let p: Open = params(value)?;
+    replaceable(c, p.discard_dirty)?;
     Ok(Effect::Open { location: StorageLocation::from_command(p.location)?, discard_dirty: p.discard_dirty, background: p.background })
 }
 fn cancel(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {

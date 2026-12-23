@@ -216,10 +216,31 @@ fn restore(
     guard(|| storage.checkpoint_plan(&checkpoint, cancel, metrics))?;
     Ok(Restored { document: OpenedDocument { snapshot, migration }, adopted })
 }
+/// Where a copy opened as an untitled project comes from.
+pub(crate) enum CopyFrom {
+    /// A state the project itself keeps.
+    Snapshot(Box<Snapshot>),
+}
 enum Outcome {
-    Saved { location: StorageLocation, epoch: u64, state: u64, result: Result<Published, Error> },
-    Opened { location: StorageLocation, state: u64, result: Result<Opened, OpenFailure> },
-    Recovered { location: Option<StorageLocation>, result: Result<Restored, Error> },
+    Saved {
+        location: StorageLocation,
+        epoch: u64,
+        state: u64,
+        result: Result<Published, Error>,
+    },
+    Opened {
+        location: StorageLocation,
+        state: u64,
+        result: Result<Opened, OpenFailure>,
+    },
+    Recovered {
+        location: Option<StorageLocation>,
+        result: Result<Restored, Error>,
+    },
+    /// A copy of a kept state: a recovery without a file, but the person opened it.
+    Copied {
+        result: Result<Restored, Error>,
+    },
 }
 /// A file operation's work: `Send` where it can run on the runner, and on the web (whose asset
 /// sources aren't `Send`) anything, since it always runs inline there.
@@ -639,7 +660,7 @@ impl Persistence {
     fn finish(&mut self, outcome: Outcome, control: &Control) -> Result<Settled, Error> {
         let kind = match &outcome {
             Outcome::Saved { .. } => FileOperationKind::Save,
-            Outcome::Opened { .. } => FileOperationKind::Open,
+            Outcome::Opened { .. } | Outcome::Copied { .. } => FileOperationKind::Open,
             Outcome::Recovered { .. } => FileOperationKind::Recover,
         };
         let result = self.finish_outcome(outcome, control);
@@ -671,6 +692,11 @@ impl Persistence {
                     }
                     Err(failure.error)
                 }
+            },
+            Outcome::Copied { result } => match result {
+                Ok(restored) => Ok(Settled::Recovered(Box::new(self.recovered(None, restored)))),
+                Err(error) if cancelled(&error) => Err(Error::new(ErrorKind::Conflict, "opening was cancelled; the current project is unchanged")),
+                Err(error) => Err(error),
             },
             Outcome::Recovered { location, result } => match result {
                 Ok(restored) => Ok(Settled::Recovered(Box::new(self.recovered(location, restored)))),
@@ -762,6 +788,35 @@ impl Persistence {
             Started::Started => Ok(Started::Started),
             Started::Done(Settled::Recovered(document)) => Ok(Started::Done(*document)),
             Started::Done(Settled::Saved(_) | Settled::Opened(_)) => Err(Error::new(ErrorKind::Internal, "a recovery finished as another operation")),
+        }
+    }
+    /// Opens a kept state as an untitled, unsaved project, as [`Self::recover`] adopts recovered
+    /// work: nothing is replaced until its checkpoint is published.
+    pub fn open_copy(
+        &mut self,
+        from: CopyFrom,
+        context: nodecraft_format::AssetContext,
+        runner: Option<&dyn SaveRunner>,
+    ) -> Result<Started<Box<OpenedDocument>>, Error> {
+        self.idle()?;
+        let CopyFrom::Snapshot(snapshot) = &from;
+        self.preflight_recover(snapshot, &context)?;
+        let control = Control::new(FilePhase::Preparing);
+        let (capability, metrics) = (self.capability, self.metrics.clone());
+        let work = {
+            let control = control.clone();
+            move |storage: &mut dyn ProjectStorage| {
+                let result = guard(|| {
+                    let CopyFrom::Snapshot(snapshot) = from;
+                    restore(storage, *snapshot, None, context, capability, &control, &metrics)
+                });
+                Outcome::Copied { result }
+            }
+        };
+        match self.run(FileOperationKind::Open, control, runner, work)? {
+            Started::Started => Ok(Started::Started),
+            Started::Done(Settled::Recovered(document)) => Ok(Started::Done(document)),
+            Started::Done(Settled::Saved(_) | Settled::Opened(_)) => Err(Error::new(ErrorKind::Internal, "a copy opened as another operation")),
         }
     }
     /// [`Self::preflight_save`] for a recovery: the media copied into this workspace and the new

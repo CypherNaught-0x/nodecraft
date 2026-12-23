@@ -155,6 +155,7 @@ pub mod provider_routing;
 pub mod provider_setup;
 pub mod shell_view_cmds;
 pub mod variation_cmds;
+pub mod version_cmds;
 
 /// Shipped versioned starter projects and commands (#952).
 pub mod templates;

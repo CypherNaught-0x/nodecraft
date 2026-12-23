@@ -47,6 +47,7 @@ pub mod zip_index;
 #[cfg(any(test, feature = "validation-metrics"))]
 pub use validation_metrics::{ValidationMetrics, take_validation_metrics};
 mod v2;
+pub mod versions;
 
 pub use archive::{MAX_ARCHIVE_BYTES, MAX_MANIFEST_BYTES, Snapshot, decode, decode_indexed, encode, validate_current_project, validate_v1_project};
 pub use archive_plan::{ArchivePlan, StorageCapability};

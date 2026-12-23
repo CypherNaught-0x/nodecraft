@@ -358,6 +358,13 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "skill.edit",
     "skill.delete",
     "skill.export",
+    // Named versions (rec-14): keeping, renaming and restoring one are undoable edits, and a restore
+    // keeps the project as it was first. Opening and deleting one are `HUMAN_ONLY`.
+    "version.list",
+    "version.save",
+    "version.compare",
+    "version.restore",
+    "version.rename",
     // A local export preview resolves names from the document and writes nothing (#98). Running an
     // export is `HUMAN_ONLY`: writing files into a folder is a person's decision.
     "export.local_plan",
@@ -384,6 +391,10 @@ pub const HUMAN_ONLY: &[&str] = &[
     "app.open_log_folder",
     // It drops undo steps, which are the person's way back from what an agent did.
     "project.remove_unused_media",
+    // A version is the person's way back from what an agent did, and opening one closes the project
+    // they have open.
+    "version.delete",
+    "version.open",
     // Moving OS focus belongs to the person; the narrow desktop owner channel uses dispatch.
     "file.focus_owner",
     // The library is shared by every project and outside undo, so only a person changes it.

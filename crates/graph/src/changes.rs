@@ -1,7 +1,7 @@
-use nodecraft_types::{CanvasId, CommentId, EdgeId, Error, ErrorKind, FieldId, GenerationId, NodeId, ProjectId, SkillId, TagId, Value};
+use nodecraft_types::{CanvasId, CommentId, EdgeId, Error, ErrorKind, FieldId, GenerationId, NodeId, ProjectId, SkillId, TagId, Value, VersionId};
 use serde::{Deserialize, Serialize};
 
-use crate::{Canvas, Comment, CommentPin, CommentReply, Edge, Field, Generation, Node, Position, Project, Skill, Tag, validate};
+use crate::{Canvas, Comment, CommentPin, CommentReply, Edge, Field, Generation, Node, Position, Project, Skill, Tag, Version, validate};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -179,6 +179,13 @@ pub enum Change {
     },
     RemoveSkill {
         id: SkillId,
+    },
+    /// Keeps a named version of the project, or replaces the one with its id (renaming it, say).
+    PutVersion {
+        version: Version,
+    },
+    RemoveVersion {
+        id: VersionId,
     },
 }
 
@@ -506,6 +513,7 @@ impl Change {
             Self::PutField { field, .. } => field.validate(),
             Self::PutTag { tag, .. } => tag.validate(),
             Self::PutSkill { skill } => skill.validate(),
+            Self::PutVersion { version } => version.validate(),
             Self::SetNodeFields { assignments, .. } => validate_bulk_ids(assignments.iter().map(|a| a.node), assignments.len()),
             Self::MoveNodes { positions, .. } => {
                 validate_bulk_ids(positions.iter().map(|a| a.node), positions.len())?;
@@ -754,6 +762,11 @@ impl Change {
                 None => Self::RemoveSkill { id: skill.id },
             },
             Self::RemoveSkill { id } => Self::PutSkill { skill: project.skills.remove(id).ok_or_else(missing)? },
+            Self::PutVersion { version } => match project.versions.insert(version.id, version.clone()) {
+                Some(version) => Self::PutVersion { version },
+                None => Self::RemoveVersion { id: version.id },
+            },
+            Self::RemoveVersion { id } => Self::PutVersion { version: project.versions.remove(id).ok_or_else(missing)? },
             Self::PutComment { canvas, comment } => {
                 let target = canvas_mut(project, *canvas)?;
                 if let Some(old) = target.comments.get(&comment.id) {
@@ -917,6 +930,7 @@ fn preflight_inverse(change: &Change, project: &Project, anchors: &Anchors, budg
         SetCommentReplyText { canvas: CanvasId, id: CommentId, reply: CommentId, text: &'a str },
         InsertCommentReply { canvas: CanvasId, id: CommentId, index: usize, reply: &'a CommentReply },
         PutSkill { skill: &'a Skill },
+        PutVersion { version: &'a Version },
     }
     let canvas = |id| project.canvases.get(&id).ok_or_else(missing);
     let node = |c, id| canvas(c)?.nodes.get(&id).ok_or_else(missing);
@@ -966,6 +980,8 @@ fn preflight_inverse(change: &Change, project: &Project, anchors: &Anchors, budg
         }
         Change::RemoveSkill { id } => Some(Borrowed::PutSkill { skill: project.skills.get(id).ok_or_else(missing)? }),
         Change::PutSkill { skill: incoming } => project.skills.get(&incoming.id).map(|skill| Borrowed::PutSkill { skill }),
+        Change::RemoveVersion { id } => Some(Borrowed::PutVersion { version: project.versions.get(id).ok_or_else(missing)? }),
+        Change::PutVersion { version: incoming } => project.versions.get(&incoming.id).map(|version| Borrowed::PutVersion { version }),
         _ => None,
     };
     if let Some(inverse) = inverse {

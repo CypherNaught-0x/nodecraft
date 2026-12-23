@@ -18,6 +18,8 @@ mod image_meta393;
 mod lazy_assets147;
 #[path = "migration.rs"]
 mod migration;
+#[path = "named_versions.rs"]
+mod named_versions;
 #[path = "native_journal147.rs"]
 mod native_journal147;
 #[path = "native_plans147.rs"]
