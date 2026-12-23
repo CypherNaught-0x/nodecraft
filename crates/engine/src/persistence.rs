@@ -20,6 +20,8 @@ use std::sync::{
 
 /// Edits after which the journal is worth compacting: some seconds of replay.
 const COMPACT_EDITS: u64 = 1000;
+/// The unsaved changes an opened copy counts as: being a copy is the one.
+const COPY_CHANGES: u64 = 1;
 
 struct CheckpointState {
     identity: Blake3,
@@ -198,13 +200,17 @@ pub(crate) struct Restored {
 /// A recovery's file work, inline or on the runner (#367): bring the recovered media into this
 /// session's workspace, seal them, and publish the checkpoint, which is the point of no return.
 /// Cancelling stops it before that, and nothing it did is adopted: the copies drop with the
-/// store they were made in, and the journal still holds the current project.
+/// store they were made in, and the journal still holds the current project. With `unsaved` the
+/// checkpoint counts as that many unsaved changes, so that a journal of nothing else is offered
+/// after a crash; without, the work is kept somewhere else until it is saved.
+#[allow(clippy::too_many_arguments)]
 fn restore(
     storage: &mut dyn ProjectStorage,
     snapshot: Snapshot,
     location: Option<&StorageLocation>,
     context: nodecraft_format::AssetContext,
     capability: StorageCapability,
+    unsaved: Option<u64>,
     control: &Control,
     metrics: &StreamMetrics,
 ) -> Result<Restored, Error> {
@@ -219,7 +225,10 @@ fn restore(
     let OpenedDocument { mut snapshot, migration } = project_identity::prepare(snapshot, scope)?;
     snapshot.assets = snapshot.assets.in_context(context, cancel, metrics)?;
     let archive = ArchivePlan::prepare(&snapshot, capability, cancel, metrics)?;
-    let checkpoint = CheckpointPlan::new(archive)?;
+    let checkpoint = match unsaved {
+        Some(changes) => CheckpointPlan::of_unsaved(archive, changes)?,
+        None => CheckpointPlan::new(archive)?,
+    };
     let adopted = CheckpointState::prepare(&checkpoint)?;
     control.progress.set(FilePhase::Checkpointing);
     cancel.check()?;
@@ -734,7 +743,11 @@ impl Persistence {
                 }
             },
             Outcome::Copied { result } => match result {
-                Ok(restored) => Ok(Settled::Recovered(Box::new(self.recovered(None, restored)))),
+                Ok(restored) => {
+                    let document = self.recovered(None, restored);
+                    self.held = COPY_CHANGES;
+                    Ok(Settled::Recovered(Box::new(document)))
+                }
                 Err(error) if cancelled(&error) => Err(Error::new(ErrorKind::Conflict, "opening was cancelled; the current project is unchanged")),
                 Err(error) => Err(error),
             },
@@ -817,7 +830,7 @@ impl Persistence {
             let control = control.clone();
             move |storage: &mut dyn ProjectStorage| {
                 let result = guard(|| {
-                    let restored = restore(storage, snapshot, location.as_ref(), context, capability, &control, &metrics)?;
+                    let restored = restore(storage, snapshot, location.as_ref(), context, capability, None, &control, &metrics)?;
                     if let Some(location) = &location {
                         storage.expect_baseline(location, baseline);
                     }
@@ -1014,7 +1027,7 @@ impl Persistence {
                         CopyFrom::EarlierSave { location, id } => storage.earlier_save(&location, &id, &control.cancel, &metrics)?,
                         CopyFrom::KeptCopy { id } => storage.kept_copy(&id, &control.cancel, &metrics)?,
                     };
-                    restore(storage, snapshot, None, context, capability, &control, &metrics)
+                    restore(storage, snapshot, None, context, capability, Some(COPY_CHANGES), &control, &metrics)
                 });
                 Outcome::Copied { result }
             }

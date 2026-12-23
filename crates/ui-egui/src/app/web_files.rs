@@ -447,7 +447,7 @@ impl NodeCraftApp {
 
     /// Opens a kept state as an unsaved copy in this page, which the person has agreed may replace
     /// what is in it.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn web_open_kept(&mut self, kept: &super::versions::Kept) {
         if self.web_files.blocking() {
             self.notice = self.notices.warning("Wait for the current save or open to finish.");

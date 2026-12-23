@@ -191,9 +191,10 @@ impl Session {
         })
     }
 
-    /// Publishes an opened copy.
+    /// Publishes an opened copy: unsaved work, which nothing may replace or forget without asking.
     pub(super) fn copied(&mut self, document: project_identity::OpenedDocument, pending: PendingOpen, command: &'static str) -> Value {
         self.replaced(document, pending, command);
+        self.adopted_revision = None;
         json!({"opened": true, "read_only": false, "copy": true})
     }
 }

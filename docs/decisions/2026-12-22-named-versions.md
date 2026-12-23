@@ -28,7 +28,10 @@ present, no second one is made. A restore too large for one step is refused and 
 version as a copy.
 
 **A copy is unsaved and keeps the project's identity,** as Save As does: the spending total and the
-jobs of the project go with it. It carries no versions, so it is an ordinary file again.
+jobs of the project go with it. It carries no versions, so it is an ordinary file again. It may be the
+only place its state is in, so it is never taken for a project nobody has touched: opening something else
+asks, and its recovery checkpoint counts as unsaved work from the first moment, so quitting or a crash
+leaves it to be offered at the next start. Copies of earlier saves and recovery copies are the same.
 
 **They aren't shared.** A project shared live sends neither the versions nor their states: what someone
 kept may hold what they removed before sharing. A file sent as a copy does hold them.

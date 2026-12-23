@@ -246,8 +246,9 @@ pub struct Session {
     /// Set by the host while it asks what to do with recovered work: the answer may replace this
     /// document, so nothing may change it, or run from it, meanwhile.
     recovery_hold: bool,
-    /// The revision the current document was adopted at ([`Self::untouched`]).
-    adopted_revision: u64,
+    /// The revision the current document was adopted at ([`Self::untouched`]); none for an opened
+    /// copy, which is unsaved work from the start.
+    adopted_revision: Option<u64>,
     /// The outcome of a background save that an edit waited for, until the host polls it.
     settled: Option<Result<Value, Error>>,
     status_revision: u64,
@@ -311,7 +312,7 @@ impl Session {
             never_wait: false,
             storage_hold: false,
             recovery_hold: false,
-            adopted_revision: 0,
+            adopted_revision: Some(0),
             settled: None,
             status_revision: 0,
             admission_identity: identity,
@@ -693,7 +694,7 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = pending.revision;
-        self.adopted_revision = pending.revision;
+        self.adopted_revision = Some(pending.revision);
         // Adoption, not dispatch, replaces the lineage: a background open may still fail.
         self.file_lifecycle.replaced(Arc::clone(&pending.identity));
         self.publish(pending.revision, "file.open", pending.next, pending.identity);
@@ -847,9 +848,10 @@ impl Session {
     /// Whether nobody has changed this document since it was opened, recovered, joined or started:
     /// no edit here, and none that arrived from someone sharing it, which leaves no undo step.
     /// For a joiner that includes cards that came after the rest, once their images had arrived.
-    /// An edit that was undone still counts, since it can be redone.
+    /// An edit that was undone still counts, since it can be redone. A copy opened from a version, an
+    /// earlier save or a recovery copy never is: it may be the only place left with that state.
     pub fn untouched(&self) -> bool {
-        self.revision == self.adopted_revision && !self.can_undo() && !self.can_redo()
+        self.adopted_revision == Some(self.revision) && !self.can_undo() && !self.can_redo()
     }
     /// What this project's file held when it was last read or written, for the host to keep
     /// beside the recovery journal ([`Self::recover_from`]). `None` while untitled, and where the
@@ -968,7 +970,7 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = pending.revision;
-        self.adopted_revision = pending.revision;
+        self.adopted_revision = Some(pending.revision);
         self.file_lifecycle.replaced(Arc::clone(&pending.identity));
         self.publish(pending.revision, command, pending.next, pending.identity);
     }
@@ -1030,7 +1032,7 @@ impl Session {
         self.redo = History::default();
         self.gesture = None;
         self.state = revision;
-        self.adopted_revision = revision;
+        self.adopted_revision = Some(revision);
         self.file_lifecycle.replaced(Arc::clone(&identity));
         self.publish(revision, "share.adopt", next, identity);
         if self.file_status() != before {

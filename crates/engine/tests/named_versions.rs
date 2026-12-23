@@ -263,3 +263,35 @@ fn a_version_keeps_its_media_through_saves_and_clean_ups() {
     session.dispatch("project.remove_unused_media", &json!({"confirm":true})).unwrap();
     assert!(!session.assets().contains(&hash));
 }
+
+/// An opened copy may be the only place its state is in, so nothing may take it for a project nobody
+/// has touched, and its journal says that it holds unsaved work from the first moment.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_opened_copy_is_unsaved_work_until_it_is_saved() {
+    let root = tempfile::tempdir().unwrap();
+    // What a crash would leave after `next` was done to the opened copy.
+    let left = |name: &str, next: &dyn Fn(&mut Session)| {
+        let journal = root.path().join(name);
+        let snapshot = Snapshot { project: project(), assets: AssetStore::default(), epoch: 0 };
+        let mut session = Session::with_storage(snapshot, Box::new(NativeStorage::new(journal.clone()).unwrap())).unwrap();
+        save(&mut session, FIRST, "First cut", 10);
+        moved(&mut session, 90);
+        session.dispatch("version.open", &json!({"id":FIRST,"discard_dirty":true})).unwrap();
+        next(&mut session);
+        drop(session);
+        let recovered = NativeStorage::new(journal).unwrap().recover().unwrap();
+        (recovered.applied, recovered.changes, recovered.snapshot.project)
+    };
+    let opened = left("opened", &|session| {
+        assert!(!session.untouched());
+        let shared = nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([8; 16]), "Shared").unwrap();
+        assert_eq!(session.adopt_joined(shared).unwrap_err().kind, ErrorKind::Conflict, "joining would lose it");
+    });
+    assert_eq!(opened, (1, 1, project()));
+    let (applied, changes, _) = left("edited", &|session| moved(session, 5));
+    assert_eq!((applied, changes), (2, 2));
+    let file = root.path().join("work.ncraft");
+    let (applied, ..) = left("saved", &|session| drop(session.dispatch("file.save_as", &json!({"location": file})).unwrap()));
+    assert_eq!(applied, 0, "nothing to offer");
+}
