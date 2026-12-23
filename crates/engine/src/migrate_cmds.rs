@@ -1,7 +1,8 @@
 //! `node.migrate` (#173): brings a card made with an older version of its kind (a plugin card
 //! after its package was updated) to the kind's current ports and settings, in one undo step.
 //! `dry_run` only says what would change; the warnings name every input, output and setting the
-//! migration drops, and connections to dropped ports go in the same edit.
+//! migration drops, and connections to dropped ports go in the same edit. A generation card that
+//! holds a choice its model's provider switched off (#1221) takes the replacement the same way.
 use crate::commands::{CommandSpec, Context, Effect, params};
 use nodecraft_graph::{Change, Changeset, Node};
 use nodecraft_nodes::NodeMigration;
@@ -71,7 +72,7 @@ pub fn specs() -> Vec<CommandSpec> {
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: schema,
-        params_doc: "{canvas, node, dry_run?} -> {migrated, pending?, disconnected, warnings: [string]}; brings a card made with an older version of its kind (a plugin card after its package was updated) to the current ports and settings, in one undo step. Connections to dropped ports are removed in the same edit; warnings name everything dropped. dry_run reports without changing anything (pending: true when there is something to migrate). Nothing to migrate is {migrated: false, warnings: []}.",
+        params_doc: "{canvas, node, dry_run?} -> {migrated, pending?, disconnected, warnings: [string]}; brings a card made with an older version of its kind (a plugin card after its package was updated) to the current ports and settings, in one undo step. A generation card that holds a choice its model's provider switched off (an old model version) gets its replacement. Connections to dropped ports are removed in the same edit; warnings name everything dropped. dry_run reports without changing anything (pending: true when there is something to migrate). Nothing to migrate is {migrated: false, warnings: []}.",
         enabled,
         run: migrate,
     }]

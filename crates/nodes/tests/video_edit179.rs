@@ -41,6 +41,7 @@ fn kind() -> GenerationKind {
     };
     let model = GenerationModel {
         style_family: None,
+        retired_values: Vec::new(),
         id: MODEL.into(),
         provider: "mock".into(),
         remote: "mock-swap".into(),

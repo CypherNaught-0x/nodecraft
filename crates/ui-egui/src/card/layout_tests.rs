@@ -137,7 +137,7 @@ fn harness(zoom: f32, ppp: f32, control: ParamControl, enabled: bool) -> Harness
                 video: None,
                 audio: None,
                 mesh: None,
-                outdated: false,
+                outdated: None,
                 bypassed: false,
                 prompt_overlay: true,
                 variations: Default::default(),

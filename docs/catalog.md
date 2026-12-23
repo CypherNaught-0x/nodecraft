@@ -81,6 +81,22 @@ default = { type = "unsigned", value = "1" }
   model's place on a card: the same card kind, no input the retiring one didn't need, and at least
   as many references. Give both models matching `parameter_contract` meanings for the settings that
   mean the same, so the change carries them over.
+- **Choices a provider switched off (#1221).** When only one choice of a setting ends and the model
+  goes on, such as an older version, take it out of the options and list it under the model:
+
+  ```toml
+  [[model.retired_values]]
+  param = "model_version"
+  value = "v2.5-20250123"
+  label = "v2.5"
+  on = "2026-12-01"
+  replacement = "v3.1-20260211"
+  ```
+
+  A card saved with it opens, copies and edits as before, says what happened, and is refused before a
+  run is quoted. **Update card** (`node.migrate`) gives it the replacement; nothing does so by itself.
+  Name a listed choice that costs the same where there is one, not simply the default. `param` must be
+  a choice setting, at most 16 per model.
 - **Parameters** use the node parameter schema (`ParamControl` in `crates/types`): resolutions,
   aspect ratios and durations are `choice` or numeric controls. Integer values are written as
   strings (`"28"`) so 64-bit values survive JSON.

@@ -96,8 +96,29 @@ pub struct GenerationModel {
     pub modes: Vec<GenerationMode>,
     /// The base-model family of the styles it trains or takes (#167).
     pub style_family: Option<String>,
+    /// Choices of its settings the provider has switched off (#1221). Left out of
+    /// [`Self::version`] when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub retired_values: Vec<RetiredValue>,
+}
+/// A choice a setting no longer lists because the model's provider switched it off (#1221). A card
+/// saved with it opens, copies and edits as it is, is refused before a run is quoted, and takes
+/// `replacement` from [`NodeKind::migrate`], never by itself.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct RetiredValue {
+    pub param: String,
+    pub value: String,
+    pub replacement: String,
+    /// What the card says: what happened, and what to do.
+    pub notice: String,
+    /// What it says after taking the replacement.
+    pub replaced: String,
 }
 impl GenerationModel {
+    /// The first setting in `params` that holds a switched-off choice.
+    pub fn retired_value(&self, params: &ParamValues) -> Option<&RetiredValue> {
+        self.retired_values.iter().find(|retired| matches!(params.get(&retired.param), Some(Value::Text(value)) if *value == retired.value))
+    }
     /// A digest of this definition: the same for equal definitions on every machine, and
     /// different once the model's modes, settings or provider name change behind its id.
     fn version(&self) -> Result<String, Error> {
@@ -252,6 +273,7 @@ impl GenerationKind {
                 || model.modes.is_empty()
                 || model.modes.len() > 32
                 || model.style_family.as_deref().is_some_and(|family| !nodecraft_types::style_family(family))
+                || !model.retired_values.iter().all(|retired| retired_fits(&model.parameters.schema, retired))
             {
                 return Err(bad(output, "invalid {noun} model definition"));
             }
@@ -403,6 +425,10 @@ impl GenerationKind {
     pub fn model(&self, id: &str) -> Option<&GenerationModel> {
         self.definitions.get(id).map(|d| &d.model)
     }
+    /// The setting of `node` that holds a choice its model's provider has switched off.
+    pub fn retired_value(&self, node: &Node) -> Option<&RetiredValue> {
+        self.definition(node).ok()?.model.retired_value(&node.params)
+    }
     /// Every model this kind defines, by id.
     pub fn models(&self) -> impl Iterator<Item = &GenerationModel> {
         self.definitions.values().map(|d| &d.model)
@@ -461,6 +487,14 @@ impl GenerationKind {
         Ok(candidate)
     }
 }
+/// Whether `retired` is a choice its setting no longer lists, with a replacement it does.
+fn retired_fits(schema: &ParamSchema, retired: &RetiredValue) -> bool {
+    let lists = |wanted: &str| match schema.params.iter().find(|spec| spec.name == retired.param).map(|spec| &spec.control) {
+        Some(ParamControl::Choice { options }) => Some(options.iter().any(|option| option.value == wanted)),
+        _ => None,
+    };
+    lists(&retired.value) == Some(false) && lists(&retired.replacement) == Some(true)
+}
 impl NodeKind for GenerationKind {
     fn contract(&self, descriptor: &NodeDescriptor) -> NodeContract {
         let mut contract = NodeContract::derive(descriptor);
@@ -488,15 +522,27 @@ impl NodeKind for GenerationKind {
         Ok(earlier(self.output, &self.base, &d.descriptor, node).map_or(Cow::Borrowed(&d.descriptor), Cow::Owned))
     }
     /// A card saved before its model gained an input role (a vision mode, #592) takes the new
-    /// ports; the inputs it had keep their place and wires.
+    /// ports; the inputs it had keep their place and wires. One that holds a switched-off choice
+    /// (#1221) takes its replacement, and the warning says so.
     fn migrate(&self, node: &Node) -> Result<Option<NodeMigration>, Error> {
         let Ok(d) = self.definition(node) else { return Ok(None) };
-        if earlier(self.output, &self.base, &d.descriptor, node).is_none() {
+        let ports = earlier(self.output, &self.base, &d.descriptor, node).is_some();
+        if !ports && d.model.retired_value(&node.params).is_none() {
             return Ok(None);
         }
         let mut node = node.clone();
-        node.inputs = d.descriptor.inputs.clone();
-        Ok(Some(NodeMigration { node, warnings: Vec::new() }))
+        if ports {
+            node.inputs = d.descriptor.inputs.clone();
+        }
+        let mut warnings = Vec::new();
+        // Each replacement is a listed choice, so none is replaced twice.
+        for retired in &d.model.retired_values {
+            if matches!(node.params.get(&retired.param), Some(Value::Text(value)) if *value == retired.value) {
+                node.params.insert(retired.param.clone(), Value::Text(retired.replacement.clone()));
+                warnings.push(retired.replaced.clone());
+            }
+        }
+        Ok(Some(NodeMigration { node, warnings }))
     }
     fn instance_contract(&self, node: &Node) -> Result<NodeContract, Error> {
         node.validate_payload()?;
@@ -513,6 +559,23 @@ impl NodeKind for GenerationKind {
         let inputs = node.inputs == d.descriptor.inputs || saved_earlier(self.output, &self.base.inputs, &d.descriptor.inputs, &node.inputs);
         if node.kind != self.id || !inputs || node.outputs != d.descriptor.outputs {
             return Err(invalid("generation ports do not match the selected model"));
+        }
+        if let Some(retired) = d.model.retired_value(&node.params) {
+            if ready {
+                return Err(Error::new(ErrorKind::Unsupported, retired.notice.clone()));
+            }
+            // The card opens, copies and edits as it was saved, and its results stay as fresh as
+            // they were: everything else is checked, and the choice itself is kept.
+            let mut params = node.params.clone();
+            let mut kept = Vec::new();
+            for retired in &d.model.retired_values {
+                if let Some(value) = params.get_mut(&retired.param).filter(|value| matches!(value, Value::Text(text) if *text == retired.value)) {
+                    kept.push((retired.param.clone(), std::mem::replace(value, Value::Text(retired.replacement.clone()))));
+                }
+            }
+            let mut resolved = d.contract.resolve(&params, ready)?.into_identity(ready)?;
+            resolved.values.extend(kept);
+            return Ok(resolved);
         }
         // Generation submits through submission() in plan; visible is only its identity.
         d.contract.resolve(&node.params, ready)?.into_identity(ready)

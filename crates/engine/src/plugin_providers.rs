@@ -195,6 +195,7 @@ pub fn models(id: &str, provider: &PluginProvider) -> Vec<ModelDescriptor> {
                 price_source: None,
                 price_checked: None,
                 retires: None,
+                retired_values: Vec::new(),
             };
             (is_id(&model.id) && model.validate().is_ok()).then_some(model)
         })

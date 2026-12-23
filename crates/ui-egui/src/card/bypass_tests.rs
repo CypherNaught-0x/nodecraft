@@ -72,7 +72,7 @@ fn scene(kind: ThemeKind, zoom: f32) -> Harness<'static, Scene> {
                     video: None,
                     audio: None,
                     mesh: None,
-                    outdated: false,
+                    outdated: None,
                     bypassed: *bypassed,
                     prompt_overlay: true,
                     variations: Default::default(),

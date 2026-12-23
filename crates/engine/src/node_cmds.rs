@@ -53,7 +53,7 @@ pub(crate) fn parameter(c: &Context<'_>, json: &Json) -> Result<Effect, Error> {
         let contract = kind.instance_contract(node)?;
         // Shared borrowed validation admits aggregate values before the proposed map copy.
         contract.resolve(&node.params, false)?;
-        Some(contract)
+        Some((contract, catalog.retired_value(node).map(|retired| retired.param.clone())))
     } else {
         None
     };
@@ -78,9 +78,9 @@ pub(crate) fn parameter(c: &Context<'_>, json: &Json) -> Result<Effect, Error> {
             proposed.remove(&p.name);
         }
     }
-    if let Some(contract) = generation {
+    if let Some((contract, retired)) = generation {
         let resolution = contract.resolve_with(&proposed, false, crate::option_cmds::lookup(c.resources))?;
-        if let Some(issue) = crate::option_cmds::refusing(&resolution.issues, p.value.as_ref().map(|_| p.name.as_str())) {
+        if let Some(issue) = crate::option_cmds::refusing(&resolution.issues, p.value.as_ref().map(|_| p.name.as_str()), retired.as_deref()) {
             return Err(Error::new(ErrorKind::InvalidInput, issue.message.clone()));
         }
         if p.value.is_some() && !resolution.get(&p.name).is_some_and(|state| state.enabled) {

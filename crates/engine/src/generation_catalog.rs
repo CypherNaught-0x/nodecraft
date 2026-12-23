@@ -8,7 +8,7 @@ use nodecraft_exec::admission::measure::{add, contract, mul, schema};
 use nodecraft_graph::Node;
 use nodecraft_nodes::{
     NodeContract, NodeKind,
-    generation::{GenerationKind, GenerationMode, GenerationModel, GenerationRole, MODEL, is_generation, kind_for},
+    generation::{GenerationKind, GenerationMode, GenerationModel, GenerationRole, MODEL, RetiredValue, is_generation, kind_for},
 };
 use nodecraft_types::{Contract, Error, ErrorKind, Modality, ParamOwner, ParamValues};
 use std::sync::Arc;
@@ -86,6 +86,8 @@ impl GenerationCatalog {
             if let Some(c) = &m.parameter_contract {
                 *charge = add(*charge, mul(3, contract(c)?)?)?;
             }
+            // Bounded by the catalog; each keeps two sentences.
+            *charge = add(*charge, mul(m.retired_values.len(), 4096)?)?;
             let mut ports = std::collections::BTreeSet::from(["prompt"]);
             for mode in m.modes.iter().filter(|mode| mode.output == output) {
                 for role in &mode.inputs {
@@ -150,6 +152,17 @@ impl GenerationCatalog {
                 parameters: m.parameter_contract.clone().unwrap_or_else(|| Contract::from_schema(m.id.clone(), ParamOwner::Model, m.params.clone())),
                 modes,
                 style_family: m.style_family.clone(),
+                retired_values: m
+                    .retired_values
+                    .iter()
+                    .map(|retired| RetiredValue {
+                        param: retired.param.clone(),
+                        value: retired.value.clone(),
+                        replacement: retired.replacement.clone(),
+                        notice: m.retired_value_notice(retired),
+                        replaced: m.retired_value_replaced(retired),
+                    })
+                    .collect(),
             });
         }
         Ok(models)
@@ -193,6 +206,10 @@ impl GenerationCatalog {
     /// Model `id` as a card of `kind` sees it; None when that kind has no such model.
     pub fn model(&self, kind: &str, id: &str) -> Option<&GenerationModel> {
         self.kind(kind).ok()?.model(id)
+    }
+    /// The setting of `node` that holds a choice its model's provider has switched off (#1221).
+    pub fn retired_value(&self, node: &Node) -> Option<&RetiredValue> {
+        self.kind(&node.kind).ok()?.retired_value(node)
     }
     /// The version of model `id`'s definition, as results record it.
     pub(crate) fn version(&self, kind: &str, id: &str) -> Option<String> {
