@@ -48,7 +48,9 @@ fn checking_from_the_palette_offers_a_newer_release_until_it_is_dismissed() {
     answered(&mut h);
     // The stable channel skips the release candidate.
     assert_eq!(banner(&h).as_deref(), Some("99.0.0"));
-    h.get_by_label_contains("NodeCraft 99.0.0 is available");
+    let (words, t) = (h.get_by_label_contains("NodeCraft 99.0.0 is available").rect(), h.state().theme.tokens());
+    let frame = words.top() - t.space_m;
+    assert!(frame >= h.state().topbar_rect().bottom(), "the banner starts at {frame}, over the top bar {:?}", h.state().topbar_rect());
     h.get_by_label("Release notes");
     let status = h.state_mut().session.dispatch("app.update_status", &json!({})).unwrap();
     assert_eq!(status["last"]["available"]["version"], "99.0.0");
