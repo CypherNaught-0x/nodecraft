@@ -513,6 +513,139 @@ fn the_library_is_offered_for_what_it_can_keep() {
     assert!(says(&h, "Kept in your library"), "{:?}", h.state().notice);
 }
 
+/// The rows named `what`, as they are typed.
+fn rows(h: &App, what: &str) -> Vec<String> {
+    h.query_all_by_role_and_label(Role::TextInput, &format!("{what} name")).filter_map(|field| field.value()).collect()
+}
+
+/// The keys the panel would publish with: of the inputs, the outputs and the settings.
+fn keys(h: &App) -> [Vec<Option<String>>; 3] {
+    let Some(super::Publishing { stage: Stage::Fill(form), .. }) = &h.state().publishing else { panic!("the panel is being filled in") };
+    let draft = form.draft();
+    let ports = |ports: Vec<super::TechniqueDraftPort>| ports.into_iter().map(|port| port.key).collect::<Vec<_>>();
+    [ports(draft.inputs), ports(draft.outputs), draft.params.into_iter().map(|param| param.key).collect()]
+}
+
+fn key(name: &str) -> Vec<Option<String>> {
+    vec![Some(name.to_owned())]
+}
+
+/// Publishes the greeting with a setting, and opens its next version from the photo, which has
+/// nothing to do with it.
+fn next_from_another_card(h: &mut App) {
+    open_from_menu(h, &[PLACE, LINE]);
+    retype(h, "Name", "Greeting card");
+    click(h, "Add a setting");
+    click(h, "Template");
+    click(h, "Publish");
+    click(h, "Done");
+    h.state_mut().selection.replace([SOFT].into_iter().collect());
+    h.run_steps(4);
+    right_click(h, SOFT);
+    click(h, "Publish new version…");
+    assert_eq!((rows(h, "Input"), rows(h, "Output"), rows(h, "Setting")), (vec!["Place".into()], vec!["Greeting".into()], vec!["Template".into()]));
+    assert_eq!(keys(h), [key("place"), key("greeting"), key("template")]);
+}
+
+const NEXT: &str = "Version 2 of “Greeting card”";
+const NEW: &str = "A new Technique";
+
+#[test]
+fn rows_typed_in_come_back_from_a_draft_that_does_not_offer_them() {
+    let mut h = harness(postcard());
+    next_from_another_card(&mut h);
+    retype(&mut h, "Input name", "Town");
+    click(&mut h, "Say what Town is for");
+    retype(&mut h, "What Town is for", "Where it is sent from");
+    retype(&mut h, "Output name", "Words");
+    retype(&mut h, "Setting name", "Wording");
+    // Three times there and back: a new one is about the photo alone.
+    for _ in 0..3 {
+        choose_as(&mut h, NEW);
+        assert_eq!((rows(&h, "Input"), rows(&h, "Output"), rows(&h, "Setting")), (vec!["Image".into()], vec!["Soft photo".into()], vec![]));
+        choose_as(&mut h, NEXT);
+        assert_eq!((rows(&h, "Input"), rows(&h, "Output"), rows(&h, "Setting")), (vec!["Town".into()], vec!["Words".into()], vec!["Wording".into()]));
+        assert_eq!(keys(&h), [key("place"), key("greeting"), key("template")]);
+        assert_eq!(value(&h, "What Town is for"), "Where it is sent from");
+    }
+    assert!(says(&h, "The input “Place” is called “Town” now. Its wires stay."));
+    // What a person takes out stays out, wherever they looked in between, and is put back as it was.
+    click(&mut h, "Take out Town");
+    click(&mut h, "Take out Wording");
+    choose_as(&mut h, NEW);
+    choose_as(&mut h, NEXT);
+    assert_eq!((rows(&h, "Input").len(), rows(&h, "Output"), rows(&h, "Setting").len()), (0, vec!["Words".into()], 0));
+    click(&mut h, "Add an input");
+    click(&mut h, "Place");
+    click(&mut h, "Add a setting");
+    click(&mut h, "Template");
+    assert_eq!((rows(&h, "Input"), rows(&h, "Setting")), (vec!["Town".into()], vec!["Wording".into()]));
+    assert_eq!(keys(&h), [key("place"), key("greeting"), key("template")]);
+    choose_as(&mut h, NEW);
+    choose_as(&mut h, NEXT);
+    assert_eq!((rows(&h, "Input"), rows(&h, "Setting")), (vec!["Town".into()], vec!["Wording".into()]), "it isn't taken out any more");
+    click(&mut h, "Publish version 2");
+    assert_eq!(versions(&h).len(), 2, "{:?}", h.state().notice);
+}
+
+#[test]
+fn a_row_set_aside_is_not_a_change_of_the_draft_that_lacks_it() {
+    let mut h = harness(postcard());
+    next_from_another_card(&mut h);
+    retype(&mut h, "Input name", "Town");
+    let edited = |h: &App| {
+        let Some(super::Publishing { stage: Stage::Fill(form), .. }) = &h.state().publishing else { panic!("the panel is being filled in") };
+        form.edited()
+    };
+    assert!(edited(&h));
+    choose_as(&mut h, NEW);
+    assert!(!edited(&h), "nobody changed or took out anything of this one");
+    click(&mut h, "Take out Image");
+    assert!(edited(&h));
+}
+
+#[test]
+fn cards_deleted_and_undone_between_two_drafts_have_their_rows_back() {
+    let mut h = harness(postcard());
+    next_from_another_card(&mut h);
+    retype(&mut h, "Input name", "Town");
+    let remove = |h: &mut App, id: NodeId| {
+        h.state_mut().session.dispatch("node.remove", &json!({"canvas": C, "id": id})).unwrap();
+        h.run_steps(8);
+    };
+    let undo = |h: &mut App| {
+        h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+        h.run_steps(8);
+    };
+    // Deleted here, back while a new one is looked at, which has no such row.
+    remove(&mut h, PLACE);
+    remove(&mut h, LINE);
+    assert_eq!((rows(&h, "Input").len(), rows(&h, "Output").len(), rows(&h, "Setting").len()), (0, 0, 0));
+    choose_as(&mut h, NEW);
+    undo(&mut h);
+    undo(&mut h);
+    assert_eq!(
+        (rows(&h, "Input"), rows(&h, "Output"), rows(&h, "Setting").len()),
+        (vec!["Image".into()], vec!["Soft photo".into()], 0),
+        "nothing of the other one slips in"
+    );
+    choose_as(&mut h, NEXT);
+    assert_eq!((rows(&h, "Input"), rows(&h, "Output"), rows(&h, "Setting")), (vec!["Town".into()], vec!["Greeting".into()], vec!["Template".into()]));
+    assert_eq!(keys(&h), [key("place"), key("greeting"), key("template")]);
+    // Set aside there, deleted, and back once this one is looked at again.
+    choose_as(&mut h, NEW);
+    remove(&mut h, PLACE);
+    choose_as(&mut h, NEXT);
+    assert_eq!(rows(&h, "Input").len(), 0);
+    undo(&mut h);
+    assert_eq!((rows(&h, "Input"), keys(&h)), (vec!["Town".into()], [key("place"), key("greeting"), key("template")]));
+    // One that was taken out isn't put back by its card.
+    click(&mut h, "Take out Town");
+    remove(&mut h, PLACE);
+    undo(&mut h);
+    assert_eq!(rows(&h, "Input").len(), 0);
+}
+
 /// A picture made from a typed prompt by a model with a price, in a session that hasn't set up its provider.
 fn painting() -> NodeCraftApp {
     let snapshot = priced("0.04 USD");
