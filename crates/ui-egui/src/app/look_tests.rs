@@ -348,6 +348,14 @@ fn pictures_of_the_notices() {
     };
     for_both("notices", WINDOW, plain, (Role::Button, "Dismiss notice"), some);
     for_both("notices-small", Vec2::new(320.0, 400.0), plain, (Role::Button, "Dismiss notice"), some);
+    // Beside an open panel, and below one where that is too narrow.
+    for (name, size) in [("notices-beside", Vec2::new(800.0, 520.0)), ("notices-below", SMALL)] {
+        for_both(name, size, plain, (Role::Window, "Budgets"), |h| {
+            press(h, "Budgets");
+            some(h);
+            h.run_steps(20);
+        });
+    }
     for_both("notice-one", WINDOW, plain, (Role::Button, "Dismiss notice"), |h| {
         h.state_mut().notify(NoticeKind::Success, "Exported 2 files.");
         h.run_steps(8);

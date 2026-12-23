@@ -92,6 +92,12 @@ fn mapping947_real_reorder_rename_and_document_replacement_keep_the_editor_bound
 fn pictures_of_the_workflow_fields() {
     use egui::accesskit::Role;
     crate::app::appearance::look_tests::at_every_size("workflow-fields", app, (Role::CheckBox, "Show 2.strength"), |h| h.run_steps(20));
+    let unread = || {
+        let mut app = super::super::comfy_workflow9_tests::app();
+        app.open_comfy_mapping(N);
+        app
+    };
+    crate::app::appearance::look_tests::at_every_size("workflow-fields-unread", unread, (Role::Button, "Read server nodes"), |h| h.run_steps(20));
 }
 
 /// #1116: Workflow fields is a tool, a floating panel kept in the panel area at 640 × 400;

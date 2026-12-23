@@ -266,7 +266,8 @@ impl NodeCraftApp {
             ui.add_space(t.space_xs);
             // Above the list, which can be long: it says what to do before anything else works.
             if let Some(error) = &editor.error {
-                crate::feedback::inline_error(ui, t, error);
+                let error = format!("{}.", crate::palette::sentence(error.trim_end_matches('.')));
+                crate::feedback::inline_error(ui, t, &error);
                 read = broken && controls::button("Read server nodes").size(Size::Card).show(ui, t).clicked();
                 ui.add_space(t.space_xs);
             }
