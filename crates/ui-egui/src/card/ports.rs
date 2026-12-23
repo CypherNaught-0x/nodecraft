@@ -70,6 +70,17 @@ impl PortLinks<'_> {
         Some(title(node, self.kinds.get(&node.kind).ok().map(|kind| kind.descriptor())))
     }
 
+    /// What a row says `edge` comes from: that title, or the kind of the card where the title is a number,
+    /// which beside a port would read as how many there are.
+    fn source(&self, edge: &Edge) -> Option<String> {
+        let title = self.peer(edge, Side::Input)?;
+        if title.chars().any(|c| !c.is_numeric() && !c.is_whitespace()) {
+            return Some(title);
+        }
+        let node = self.canvas.nodes().get(&edge.from.node)?;
+        Some(self.kinds.get(&node.kind).map_or(title, |kind| kind.descriptor().label.clone()))
+    }
+
     fn at(&self, node: NodeId, side: Side, port: &str) -> &[&Edge] {
         self.wires.at(node, side, port)
     }
@@ -180,7 +191,7 @@ impl<'a> Ports<'a> {
             return if rest > 0 && x + LEAST <= room.max { hint(format!("+{rest}"), x) } else { x + APART - t.space_xs };
         }
         let edges = self.edges(Side::Input, &port.name);
-        let Some(first) = self.links.zip(edges.first()).and_then(|(links, edge)| links.peer(edge, Side::Input)) else { return x };
+        let Some(first) = self.links.zip(edges.first()).and_then(|(links, edge)| links.source(edge)) else { return x };
         if x + LEAST > room.max {
             return x;
         }

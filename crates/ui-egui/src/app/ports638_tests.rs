@@ -100,3 +100,18 @@ fn picking_up_a_wire_can_drop_on_a_legacy_cards_new_input() {
     assert_eq!(h.state().session.document(), &before);
     assert!(!h.state().session.can_undo());
 }
+
+#[test]
+fn a_source_titled_with_a_number_is_said_by_its_kind_beside_the_port() {
+    let mut h = harness(true);
+    let kind = h.state().session.kinds().get("source.audio").unwrap().descriptor().label.clone();
+    for (title, shown) in [("Rain 2", "Rain 2"), ("12", kind.as_str()), ("", kind.as_str())] {
+        h.state_mut().session.dispatch("node.title", &json!({"canvas": C, "id": SOUND, "title": title})).unwrap();
+        h.run();
+        let port = point(&h, OTHER, Side::Input, "audio");
+        let row = Rect::from_min_max(port - Vec2::new(0.0, 8.0), port + Vec2::new(200.0, 8.0));
+        let said: Vec<String> = super::overview_tests::texts(&h).into_iter().filter(|(_, at)| row.contains(at.center())).map(|(text, _)| text).collect();
+        assert!(said.iter().any(|text| text == shown), "{title:?}: {said:?}");
+        assert!(title == shown || !said.iter().any(|text| text == title), "{title:?}: {said:?}");
+    }
+}
