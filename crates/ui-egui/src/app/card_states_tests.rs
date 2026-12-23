@@ -116,7 +116,7 @@ fn all_states() -> (NodeCraftApp, Vec<NodeId>) {
 }
 
 /// Every kind of card, in `columns` columns, each in one of the states if `states`.
-fn all_kinds(columns: usize, states: bool) -> NodeCraftApp {
+pub(super) fn all_kinds(columns: usize, states: bool) -> NodeCraftApp {
     let (posed, ids) = all_states();
     let said: Vec<Status> = ids.iter().filter_map(|id| posed.card_states.posed.get(id).cloned()).collect();
     let mut app = NodeCraftApp::headless().unwrap();
@@ -133,8 +133,7 @@ fn all_kinds(columns: usize, states: bool) -> NodeCraftApp {
         // One that can't be made from nothing, such as a workflow's, isn't.
         if app.session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": kind, "pos": {"x": 380.0 * column as f32, "y": *bottom}})).is_ok() {
             let node = &app.session.document().canvases()[&canvas].nodes()[&id];
-            let contract = app.session.kinds().get(kind).unwrap();
-            *bottom += card::world_size(node, Some(contract.descriptor()), crate::theme::ThemeKind::Dark.tokens()).y + 70.0;
+            *bottom += payload_rect(&app.session, canvas, node, crate::theme::ThemeKind::Dark.tokens()).height() + 70.0;
             if states {
                 app.card_states.posed.insert(id, said[i % said.len()].clone());
             }

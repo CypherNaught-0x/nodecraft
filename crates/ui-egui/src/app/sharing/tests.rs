@@ -639,6 +639,21 @@ fn each_person_sees_where_the_others_are_until_they_leave() {
     until(&mut [&mut owner, &mut joiner], |apps| people(apps[0]).is_empty());
 }
 
+/// An app that shares its canvas live, for a picture of what other people do on it.
+pub(in crate::app) fn shared() -> NodeCraftApp {
+    let mut owner = app(&Rc::new(RefCell::new(Vec::new())));
+    owner.session.dispatch("share.start", &json!({"relay": relay()})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    owner.sharing.as_mut().unwrap().panel.open = false;
+    owner
+}
+
+/// Robin points at `at` and has `selection` selected.
+pub(in crate::app) fn robin(app: &mut NodeCraftApp, at: [f32; 2], selection: Vec<NodeId>) {
+    let presence = nodecraft_sync::Presence { canvas: Some(app.canvas), cursor: Some(at), selection };
+    live(app).status.people = vec![nodecraft_sync::Person { peer: 3, name: "Robin".into(), role: Role::Edit, presence }];
+}
+
 /// An owner sharing live, seeing a person called Robin pointing at `at` with `note` selected.
 fn seen_by_owner(opened: &Rc<RefCell<Vec<String>>>, note: NodeId, at: [f32; 2]) -> NodeCraftApp {
     let mut owner = app(opened);

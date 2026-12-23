@@ -246,8 +246,7 @@ fn pictures_of_every_kind_of_card() {
                 continue;
             }
             let node = &app.session.document().canvases()[&canvas].nodes()[&id];
-            let contract = app.session.kinds().get(kind).unwrap();
-            columns[column] += card::world_size(node, Some(contract.descriptor()), crate::theme::ThemeKind::Dark.tokens()).y + 60.0;
+            columns[column] += payload_rect(&app.session, canvas, node, crate::theme::ThemeKind::Dark.tokens()).height() + 60.0;
         }
         pictured(&format!("kinds-{page}"), Vec2::new(2140.0, 1300.0), app, |h| {
             let ctx = h.ctx.clone();

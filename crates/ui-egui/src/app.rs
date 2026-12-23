@@ -482,6 +482,8 @@ pub(crate) mod updates;
 mod web_clipboard;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod web_files;
+#[cfg(test)]
+mod whole_canvas_tests;
 mod wire_body;
 mod wire_rules;
 #[cfg(test)]
@@ -2234,8 +2236,7 @@ impl NodeCraftApp {
                         audio,
                         mesh,
                         outdated,
-                        // Nothing switches a card off yet; how one looks is ready.
-                        bypassed: false,
+                        bypassed: self.card_states.bypassed(node.id),
                         export_folder: export_folders.get(&node.id).cloned(),
                         include_recipe: self.recipes.include,
                         links: Some(card::PortLinks { canvas, kinds, wires: &wires }),

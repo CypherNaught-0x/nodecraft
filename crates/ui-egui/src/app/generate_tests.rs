@@ -1,6 +1,7 @@
 //! Generate from a card (#83): every run is quoted and confirmed before `run.start`, which
 //! reaches a fake run host routed to the mock provider. Nothing here calls a real provider.
 mod card_price;
+mod pictures;
 mod reasons655;
 mod whole965;
 
