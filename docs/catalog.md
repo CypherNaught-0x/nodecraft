@@ -96,7 +96,9 @@ default = { type = "unsigned", value = "1" }
   A card saved with it opens, copies and edits as before, says what happened, and is refused before a
   run is quoted. **Update card** (`node.migrate`) gives it the replacement; nothing does so by itself.
   Name a listed choice that costs the same where there is one, not simply the default. `param` must be
-  a choice setting, at most 16 per model.
+  a choice setting, at most 16 per model. A Technique published with such a choice can still be
+  placed: a setting it exposes starts empty, and a run says why until one is chosen. If it doesn't
+  expose the setting, publish a new version of it with another choice.
 - **Changing a setting without making results stale (#1221).** A result's input hash covers its
   model's setting definitions, so a new choice, bound or default marks every finished result of that
   model as out of date, and running the changed cards buys them again. When the values cards already

@@ -25,7 +25,7 @@ use nodecraft_providers::{
     BoxFuture, Http, HttpMethod, HttpRequest, HttpResponse, JobHandle, JobProgress, Provider, ProviderError, ProviderJob, Submission, secrets::Secret,
     tripo::Tripo,
 };
-use nodecraft_types::{AssetRef, Blake3, CanvasId, EdgeId, GenerationId, NodeId, ParamValues, ProjectId, Unsigned, Value};
+use nodecraft_types::{AssetRef, Blake3, CanvasId, EdgeId, GenerationId, NodeId, ParamValues, ProjectId, TechniqueId, Unsigned, Value};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -463,4 +463,46 @@ fn a_face_limit_the_version_cannot_make_is_refused_before_anything_upstream_runs
         let back = both(&session, "model_version", text(version));
         assert_eq!(session.dispatch("node.params_set_bulk", &back).unwrap_err().message, why);
     }
+}
+
+/// A Technique published while v2.5 was the default can still be placed. It never takes another
+/// version by itself: its setting starts empty, and a run says why until one is chosen.
+#[test]
+fn a_technique_published_with_the_switched_off_version_is_placed_and_asks_for_another() {
+    let (version, placed) = (CanvasId::from_bytes([70; 16]), NodeId::from_bytes([71; 16]));
+    let journal = MemoryJournal::default();
+    let mut first = launch(shipped_before(), Arc::new(Older), older_project(), &journal);
+    let publish = json!({"canvas": C, "published": version, "seed": NodeId::from_bytes([72; 16]), "technique": TechniqueId::from_bytes([73; 16]),
+        "name": "Chair", "inputs": [], "outputs": [{"node": CARD, "name": "Model"}],
+        "params": [{"node": CARD, "param": "model_version", "name": "Model version"}, {"node": CARD, "param": "prompt", "name": "Prompt"}]});
+    first.session.dispatch("technique.publish", &publish).unwrap();
+    let project = first.session.document().clone();
+    drop(first);
+
+    let http = Arc::new(Now::default());
+    let Launch { mut session, .. } = now(&http, project, &MemoryJournal::default());
+    session.dispatch("technique.place", &json!({"canvas": C, "version": version, "id": placed, "pos": {"x": 0.0, "y": 0.0}})).unwrap();
+    let params = |session: &Session| session.document().canvases().get(&C).unwrap().nodes().get(&placed).unwrap().params.clone();
+    assert_eq!(params(&session), [("prompt".to_owned(), text("A red chair"))].into(), "no version is chosen for the person");
+    let canvas = session.document().canvases().get(&C).unwrap();
+    let expanded = nodecraft_exec::technique::expand(session.document().canvases(), canvas, session.kinds()).unwrap();
+    let mut routing = ProviderRouting::new();
+    let binding = routing.bind_default(Arc::new(Untouched("tripo"))).unwrap();
+    for inner in expanded.inner.keys() {
+        routing.select(*inner, "tripo", binding.target()).unwrap();
+    }
+    session.set_provider_routing(routing).unwrap();
+    let run = json!({"canvas": C, "mode": "selected", "nodes": [placed]});
+    let quote = session.dispatch("run.quote", &run).unwrap();
+    assert_eq!(quote["allowed"], false, "{quote}");
+    assert!(quote.to_string().contains(NOTICE), "{quote}");
+    // Choosing a version on the placed card is all it takes, and its price is shown.
+    let choose = json!({"canvas": C, "id": placed, "name": "model_version", "value": text("v3.1-20260211")});
+    session.dispatch("node.param_set", &choose).unwrap();
+    let quote = session.dispatch("run.quote", &run).unwrap();
+    assert_eq!((&quote["allowed"], &quote["totals"]["USD"]["micros"]), (&json!(true), &json!(200_000)), "{quote}");
+    // Upgrading takes the same path and keeps what was chosen.
+    session.dispatch("technique.upgrade", &json!({"canvas": C, "node": placed, "version": version})).unwrap();
+    assert_eq!(params(&session).get("model_version"), Some(&text("v3.1-20260211")));
+    assert!(http.0.lock().unwrap().is_empty(), "nothing was sent");
 }
