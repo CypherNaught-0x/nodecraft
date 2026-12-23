@@ -319,6 +319,23 @@ fn no_click_falls_through_a_piece() {
     }
 }
 
+/// The panel of what is selected pushes a second one down to the map, which is drawn over panels.
+#[test]
+fn the_map_gives_way_to_a_panel_that_reaches_it() {
+    let mut h = harness(WINDOWS[1], ThemeKind::Dark);
+    fill(&mut h);
+    h.run_steps(6);
+    assert!(h.query_by_label("Hide map").is_some());
+    open_entry(&mut h, "Budgets");
+    h.run_steps(8);
+    assert!(h.query_by_label("Hide map").is_none());
+    let save = h.get_by_role_and_label(Role::Button, "Save").rect().center();
+    assert_eq!(h.ctx.layer_id_at(save).map(|layer| layer.order), Some(crate::floating::PANEL_ORDER), "nothing lies on Save");
+    h.state_mut().budgets.open = false;
+    h.run_steps(8);
+    assert!(h.query_by_label("Hide map").is_some(), "and comes back");
+}
+
 #[test]
 fn the_chip_shows_a_filter_and_clears_it() {
     let mut h = harness(WINDOWS[0], ThemeKind::Dark);
