@@ -353,3 +353,6 @@ fn an_example_a_batch_fanned_out_stays_behind() {
     let copied = s.document().canvases().get(&V2).unwrap();
     assert!(copied.nodes().values().all(|node| node.history.is_empty() && node.active.is_none()), "the fanned result names the source's items");
 }
+
+/// `technique.draft`, what a check says about each field, and republishing under stable names.
+mod publishing;

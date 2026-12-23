@@ -520,7 +520,7 @@ fn template(id: &str) -> (Session, Value) {
     if id.starts_with("technique.") || id.starts_with("library.") || app_form {
         let note = nodecraft_nodes::text::kind().descriptor().instantiate(node_id(0x63), &std::collections::BTreeMap::new()).unwrap();
         session.dispatch("node.add", &json!({"canvas":canvas(),"node":note})).unwrap();
-        if !matches!(id, "technique.check" | "technique.publish" | "technique.list") {
+        if !matches!(id, "technique.publish" | "technique.list") {
             let mut publish = json!({"canvas":canvas(),"published":technique_canvas,"seed":node_id(0x64),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63)}]});
             if app_form {
                 // A technique with an input: the note feeding a replace.
@@ -645,7 +645,9 @@ fn template(id: &str) -> (Session, Value) {
         "sheet.expand" => {
             json!({"canvas":sheet,"seed":node_id(0x56),"template":"a {{colour}} fox","variables":[{"name":"colour","text":["red","blue"]}],"copies":2})
         }
-        "technique.check" => json!({"canvas":canvas(),"outputs":[{"node":node_id(0x63)}]}),
+        // Against the version already published, so both compare with it.
+        "technique.draft" => json!({"canvas":canvas(),"nodes":[node_id(0x63)],"technique":technique}),
+        "technique.check" => json!({"canvas":canvas(),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63),"name":"Text"}]}),
         "technique.publish" => {
             json!({"canvas":canvas(),"published":technique_canvas,"seed":node_id(0x64),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63)}]})
         }

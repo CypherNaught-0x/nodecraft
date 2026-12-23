@@ -91,6 +91,7 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("sheet.rows", "The rows of this Batch Generate sheet"),
     ("skill.list", "Skills the agent can use"),
     ("style.list", "Styles trained on this canvas"),
+    ("technique.draft", "Suggests how to publish this canvas as a Technique"),
     ("technique.list", "Techniques published in this project"),
     ("technique.remove", "Removes this Technique version"),
     ("technique.show", "This Technique's inputs, outputs and version"),

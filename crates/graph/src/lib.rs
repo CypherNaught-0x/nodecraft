@@ -24,8 +24,8 @@ pub use skill::{
     Skill, Source as SkillSource, TechniqueRef, name_key as skill_name_key, validate_skills,
 };
 pub use technique::{
-    MAX_TECHNIQUE_DESCRIPTION_BYTES, MAX_TECHNIQUE_NAME_BYTES, MAX_TECHNIQUE_NODES, MAX_TECHNIQUE_PORTS, MAX_TECHNIQUE_TAGS, Technique, TechniqueParam,
-    TechniquePort, upstream_of,
+    MAX_TECHNIQUE_DESCRIPTION_BYTES, MAX_TECHNIQUE_KEY_BYTES, MAX_TECHNIQUE_NAME_BYTES, MAX_TECHNIQUE_NODES, MAX_TECHNIQUE_PORTS, MAX_TECHNIQUE_TAGS,
+    Technique, TechniqueParam, TechniquePort, upstream_of,
 };
 pub use validate::{
     MAX_AUTHOR_BYTES, MAX_CHANGES, MAX_CHANGESET_BYTES, MAX_COMMENT_BYTES, MAX_COMMENT_REPLIES, MAX_EDGES, MAX_HISTORY, MAX_ITEM_AXES, MAX_NODE_BYTES,

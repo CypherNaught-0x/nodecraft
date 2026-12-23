@@ -272,6 +272,7 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "sheet.expand",
         "sheet.place",
         "sheet.rename",
+        "technique.draft",
         "technique.check",
         "technique.publish",
         "technique.list",

@@ -12,13 +12,21 @@
 use crate::commands::{CommandSpec, Context, Effect, Phase, invalid, params};
 use nodecraft_exec::planner::{Planned, RunMode, plan_expanded};
 use nodecraft_graph::{
-    Canvas, CanvasKind, Change, Changeset, Edge, Endpoint, MAX_TECHNIQUE_NODES, MAX_TECHNIQUE_PORTS, Node, Technique, TechniqueParam, TechniquePort,
-    upstream_of,
+    Canvas, CanvasKind, Change, Changeset, Edge, Endpoint, MAX_TECHNIQUE_NAME_BYTES, MAX_TECHNIQUE_NODES, MAX_TECHNIQUE_PORTS, Node, Technique, TechniqueParam,
+    TechniquePort, upstream_of,
 };
-use nodecraft_types::{CanvasId, EdgeId, Error, ErrorKind, GenerationId, NodeId, TechniqueId};
-use serde::Deserialize;
+use nodecraft_types::{CanvasId, EdgeId, Error, ErrorKind, GenerationId, NodeId, TechniqueId, Value};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod draft;
+mod lineage;
+
+use draft::draft as draft_run;
+pub use draft::{TechniqueDraft, TechniqueDraftParam, TechniqueDraftPort, TechniqueParamChoice, TechniquePortChoice, TechniqueSuggestion};
+use lineage::Last;
+pub use lineage::{TechniqueChange, TechniqueChangeKind, TechniquePart};
 
 /// Most jobs one run of a technique may make, counting each batch item: a published technique
 /// can't fan out without bound.
@@ -38,6 +46,10 @@ struct PortParams {
     name: Option<String>,
     #[serde(default)]
     description: String,
+    /// What placed cards call their port for it, to keep one of an earlier version's under
+    /// another name; made from `name` when left out.
+    #[serde(default)]
+    key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +61,9 @@ struct ParamParams {
     name: Option<String>,
     #[serde(default)]
     description: String,
+    /// As a port's.
+    #[serde(default)]
+    key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -108,16 +123,63 @@ struct Draft<'a> {
     params: &'a [ParamParams],
 }
 
+/// Something that keeps a selection from being published, and what it is about.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TechniqueIssue {
+    pub message: String,
+    pub part: TechniquePart,
+    /// Its place in that list, for an input, an output or a setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
+}
+
+/// A card that runs a Technique, and the version it is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TechniqueUse {
+    pub canvas: CanvasId,
+    pub node: NodeId,
+    pub version: u32,
+}
+
+/// The issues found, at most [`MAX_PROBLEMS`], and the same as `problems` names them.
+#[derive(Default)]
+struct Issues {
+    list: Vec<TechniqueIssue>,
+    problems: Vec<String>,
+}
+
+impl Issues {
+    fn add(&mut self, part: TechniquePart, index: Option<usize>, node: Option<NodeId>, message: impl Into<String>) {
+        let message = message.into();
+        self.add_as(part, index, node, message.clone(), message);
+    }
+    /// An issue whose `problem` text says more than its `message`, which stands beside its field.
+    fn add_as(&mut self, part: TechniquePart, index: Option<usize>, node: Option<NodeId>, problem: String, message: String) {
+        if self.list.len() < MAX_PROBLEMS {
+            self.problems.push(problem);
+            self.list.push(TechniqueIssue { message, part, index, node });
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+}
+
 /// A selection, checked, and the version it would publish when it has no problems.
 struct Built {
     /// Everything the outputs are made from, the outputs and inputs included.
     nodes: BTreeSet<NodeId>,
     inputs: Vec<TechniquePort>,
     outputs: Vec<TechniquePort>,
+    params: Vec<TechniqueParam>,
     /// Jobs one run makes, when it could be planned.
     jobs: Option<usize>,
+    /// What those jobs cost, when it was asked for and the catalog is at hand.
+    price: Option<Json>,
     version: u32,
-    problems: Vec<String>,
+    issues: Issues,
     /// The frozen copy, ready to add.
     canvas: Option<Canvas>,
 }
@@ -130,23 +192,32 @@ fn source<'a>(c: &'a Context<'_>, canvas: CanvasId) -> Result<&'a Canvas, Error>
     Ok(found)
 }
 
-fn label(node: &Node) -> &str {
-    if node.title.trim().is_empty() { &node.kind } else { &node.title }
+/// What a person calls `node`: its title, else what its kind is called.
+fn called(kinds: &nodecraft_nodes::Registry, node: &Node) -> String {
+    if !node.title.trim().is_empty() {
+        return node.title.trim().to_owned();
+    }
+    if let Some(pinned) =
+        Some(node).filter(|node| node.kind == nodecraft_nodes::technique::ID).and_then(|node| nodecraft_nodes::technique::interface(node).ok())
+    {
+        return pinned.name;
+    }
+    kinds.get(&node.kind).map_or_else(|_| node.kind.clone(), |kind| kind.descriptor().label.clone())
 }
 
-fn port(canvas: &Canvas, p: &PortParams) -> Result<TechniquePort, String> {
+fn port(c: &Context<'_>, canvas: &Canvas, p: &PortParams) -> Result<TechniquePort, String> {
     let node = canvas.nodes().get(&p.node).ok_or_else(|| format!("Node {} is not on this canvas.", p.node))?;
     let output = match &p.port {
         Some(name) => node.outputs.iter().find(|output| &output.name == name),
         None if node.outputs.len() == 1 => node.outputs.first(),
         None => {
             let names: Vec<&str> = node.outputs.iter().map(|output| output.name.as_str()).collect();
-            return Err(format!("{} has {} outputs; pick one of: {}.", label(node), names.len(), names.join(", ")));
+            return Err(format!("{} has {} outputs; pick one of: {}.", called(c.kinds, node), names.len(), names.join(", ")));
         }
     }
-    .ok_or_else(|| format!("{} has no such output to expose.", label(node)))?;
+    .ok_or_else(|| format!("{} has no such output to expose.", called(c.kinds, node)))?;
     let name = p.name.clone().unwrap_or_else(|| if node.title.trim().is_empty() { output.name.clone() } else { node.title.clone() });
-    Ok(TechniquePort { name, description: p.description.clone(), node: node.id, port: output.name.clone(), port_type: output.port_type })
+    Ok(TechniquePort { name, description: p.description.clone(), node: node.id, port: output.name.clone(), port_type: output.port_type, key: p.key.clone() })
 }
 
 /// Jobs a plan makes: each step's planned jobs when they are known, else one per item.
@@ -181,11 +252,26 @@ fn next_version(c: &Context<'_>, technique: Option<TechniqueId>) -> Result<u32, 
     latest.checked_add(1).ok_or_else(|| Error::new(ErrorKind::Overflow, "this technique has no version numbers left"))
 }
 
+/// Names a caller sees: each needs one of its own.
+fn check_names<'n>(issues: &mut Issues, what: &str, names: impl Iterator<Item = (TechniquePart, usize, &'n str)>) {
+    let mut seen = BTreeSet::new();
+    for (part, index, name) in names {
+        if name.trim().is_empty() {
+            issues.add(part, Some(index), None, "Give it a name.");
+        } else if name.len() > MAX_TECHNIQUE_NAME_BYTES {
+            issues.add(part, Some(index), None, "That name is too long.");
+        } else if !seen.insert(name) {
+            let problem = format!("Two {what}s are called {name:?}; give one another name.");
+            issues.add_as(part, Some(index), None, problem, format!("Another one here is called “{name}” too. Give this its own name."));
+        }
+    }
+}
+
 /// Checks `draft` and, when nothing is wrong, builds the version it publishes on `published`
 /// with ids from `seed`. Check and publish both use this, so publish refuses exactly what check
 /// reports. Only a missing or non-plain canvas and over-long lists are errors; everything else
 /// is a problem.
-fn build(c: &Context<'_>, draft: &Draft<'_>, published: CanvasId, seed: NodeId) -> Result<Built, Error> {
+fn build(c: &Context<'_>, draft: &Draft<'_>, published: CanvasId, seed: NodeId, priced: bool) -> Result<Built, Error> {
     let canvas = source(c, draft.canvas)?;
     if draft.inputs.len() > MAX_TECHNIQUE_PORTS || draft.outputs.len() > MAX_TECHNIQUE_PORTS || draft.params.len() > MAX_TECHNIQUE_PORTS {
         return Err(Error::new(
@@ -194,98 +280,185 @@ fn build(c: &Context<'_>, draft: &Draft<'_>, published: CanvasId, seed: NodeId) 
         ));
     }
     let version = next_version(c, draft.technique)?;
-    let mut problems = Vec::new();
-    let mut resolve = |ports: &[PortParams]| -> Vec<TechniquePort> {
-        ports
-            .iter()
-            .filter_map(|p| match port(canvas, p) {
-                Ok(port) => Some(port),
-                Err(problem) => {
-                    problems.push(problem);
-                    None
+    let mut issues = Issues::default();
+    let mut resolve = |part: TechniquePart, ports: &[PortParams]| {
+        let mut found = Vec::with_capacity(ports.len());
+        // Where each stands in the caller's list, which those that don't resolve leave gaps in.
+        let mut places = Vec::with_capacity(ports.len());
+        for (index, p) in ports.iter().enumerate() {
+            match port(c, canvas, p) {
+                Ok(port) => {
+                    found.push(port);
+                    places.push(index);
                 }
-            })
-            .collect()
+                Err(problem) => issues.add(part, Some(index), Some(p.node), problem),
+            }
+        }
+        (found, places)
     };
-    let inputs = resolve(draft.inputs);
-    let outputs = resolve(draft.outputs);
+    let (mut inputs, input_places) = resolve(TechniquePart::Inputs, draft.inputs);
+    let (mut outputs, output_places) = resolve(TechniquePart::Outputs, draft.outputs);
     let nodes = upstream_of(canvas, outputs.iter().map(|output| output.node));
-    let name = |id: NodeId| canvas.nodes().get(&id).map_or("a missing node", label).to_owned();
+    let name = |id: NodeId| canvas.nodes().get(&id).map_or_else(|| "a missing node".to_owned(), |node| called(c.kinds, node));
     if draft.outputs.is_empty() {
-        problems.push("Pick at least one output.".to_owned());
+        issues.add(TechniquePart::Outputs, None, None, "Pick at least one output.");
     }
-    if draft.name.is_some_and(|name| name.trim().is_empty()) {
-        problems.push("Give the technique a name.".to_owned());
+    if let Some(name) = draft.name {
+        if name.trim().is_empty() {
+            issues.add(TechniquePart::Name, None, None, "Give the technique a name.");
+        } else if name.trim().len() > MAX_TECHNIQUE_NAME_BYTES {
+            issues.add(TechniquePart::Name, None, None, "That name is too long.");
+        }
     }
     let fed: BTreeSet<NodeId> = canvas.edges().values().map(|edge| edge.to.node).collect();
     let given: BTreeSet<NodeId> = outputs.iter().map(|output| output.node).collect();
-    for input in &inputs {
-        if fed.contains(&input.node) {
-            problems.push(format!("{} has incoming wires, so it can't be an input.", name(input.node)));
+    for (input, index) in inputs.iter().zip(&input_places) {
+        let problem = if fed.contains(&input.node) {
+            "has incoming wires, so it can't be an input."
         } else if given.contains(&input.node) {
-            problems.push(format!("{} can't be both an input and an output.", name(input.node)));
+            "can't be both an input and an output."
         } else if !nodes.contains(&input.node) {
-            problems.push(format!("{} doesn't feed any output.", name(input.node)));
-        }
+            "doesn't feed any output."
+        } else {
+            continue;
+        };
+        issues.add(TechniquePart::Inputs, Some(*index), Some(input.node), format!("{} {problem}", name(input.node)));
     }
-    let mut names = BTreeSet::new();
-    for port in inputs.iter().chain(&outputs) {
-        if !names.insert(port.name.as_str()) {
-            problems.push(format!("Two ports are called {:?}; give one another name.", port.name));
-        }
-    }
+    let named_ports = |ports: &'_ [TechniquePort]| -> Vec<String> { ports.iter().map(|port| port.name.clone()).collect() };
+    let (input_names, output_names) = (named_ports(&inputs), named_ports(&outputs));
+    check_names(
+        &mut issues,
+        "port",
+        input_places
+            .iter()
+            .zip(&input_names)
+            .map(|(at, name)| (TechniquePart::Inputs, *at, name.as_str()))
+            .chain(output_places.iter().zip(&output_names).map(|(at, name)| (TechniquePart::Outputs, *at, name.as_str()))),
+    );
     if nodes.len() > MAX_TECHNIQUE_NODES {
-        problems.push(format!("The outputs are made from {} nodes; a technique holds at most {MAX_TECHNIQUE_NODES}.", nodes.len()));
+        issues.add(
+            TechniquePart::Cards,
+            None,
+            None,
+            format!("The outputs are made from {} nodes; a technique holds at most {MAX_TECHNIQUE_NODES}.", nodes.len()),
+        );
+    }
+    for id in &nodes {
+        // A mention names a card by its id, which its copy doesn't have.
+        if canvas.nodes().get(id).is_some_and(mentions_a_card) {
+            let message = format!("The prompt of {} mentions another card with @. Wire that card into it instead, so it comes along.", name(*id));
+            issues.add(TechniquePart::Cards, None, Some(*id), message);
+        }
     }
     let mut exposed = Vec::with_capacity(draft.params.len());
-    for param in draft.params {
+    let mut param_places = Vec::with_capacity(draft.params.len());
+    for (index, param) in draft.params.iter().enumerate() {
+        let mut wrong = |problem: String| issues.add(TechniquePart::Params, Some(index), Some(param.node), problem);
         let Some(node) = canvas.nodes().get(&param.node).filter(|_| nodes.contains(&param.node)) else {
-            problems.push(format!("Node {} isn't part of this technique.", param.node));
+            wrong(format!("Node {} isn't part of this technique.", param.node));
             continue;
         };
         let instance = c.kinds.get(&node.kind).and_then(|kind| kind.resolve_instance(node));
         match instance.as_ref().map(|instance| instance.params.params.iter().find(|spec| spec.name == param.param)) {
-            Ok(Some(spec)) => exposed.push(TechniqueParam {
-                name: param.name.clone().unwrap_or_else(|| spec.label.clone()),
-                description: param.description.clone(),
-                node: param.node,
-                param: param.param.clone(),
-            }),
-            Ok(None) => problems.push(format!("{} has no parameter {}.", label(node), param.param)),
-            Err(error) => problems.push(format!("{}: {}", label(node), error.message)),
+            Ok(Some(spec)) => {
+                exposed.push(TechniqueParam {
+                    name: param.name.clone().unwrap_or_else(|| spec.label.clone()),
+                    description: param.description.clone(),
+                    node: param.node,
+                    param: param.param.clone(),
+                    key: param.key.clone(),
+                });
+                param_places.push(index);
+            }
+            Ok(None) => wrong(format!("{} has no parameter {}.", called(c.kinds, node), param.param)),
+            Err(error) => wrong(format!("{}: {}", called(c.kinds, node), error.message)),
         }
     }
+    check_names(&mut issues, "setting", param_places.iter().zip(&exposed).map(|(at, param)| (TechniquePart::Params, *at, param.name.as_str())));
     // A run of the technique makes every result afresh, so plan as if each traced node were stale.
     let mut jobs = None;
-    if problems.is_empty() {
+    let mut price = None;
+    if issues.is_empty() {
         // Techniques inside the selection run their own versions' nodes.
         let planned = nodecraft_exec::technique::expand(c.document.canvases(), canvas, c.kinds).and_then(|expanded| {
-            plan_expanded(&expanded, c.kinds, &RunMode::WithUpstream, &given, &nodes, c.routing.routing.targets(), &nodecraft_types::NoOptions)
+            let planned = plan_expanded(&expanded, c.kinds, &RunMode::WithUpstream, &given, &nodes, c.routing.routing.targets(), &nodecraft_types::NoOptions)?;
+            Ok((expanded, planned))
         });
         match planned {
-            Ok(Planned::Ready(plan)) => match job_count(&plan.steps) {
-                Some(count) if count <= MAX_TECHNIQUE_JOBS => jobs = Some(count),
-                _ => problems.push(format!("One run would make more than {MAX_TECHNIQUE_JOBS} jobs; make its batches smaller.")),
+            Ok((expanded, Planned::Ready(plan))) => match job_count(&plan.steps) {
+                Some(count) if count <= MAX_TECHNIQUE_JOBS => {
+                    jobs = Some(count);
+                    price = priced.then(|| price_of(c, &plan, &expanded.canvas)).flatten();
+                }
+                _ => issues.add(TechniquePart::Cards, None, None, format!("One run would make more than {MAX_TECHNIQUE_JOBS} jobs; make its batches smaller.")),
             },
-            Ok(Planned::Blocked(blockers)) => problems.extend(blockers.iter().map(|blocker| blocker.message(canvas))),
-            Err(error) => problems.push(error.message.clone()),
+            Ok((_, Planned::Blocked(blockers))) => {
+                let mut said = BTreeSet::new();
+                for blocker in &blockers {
+                    let problem = blocker.message_named(canvas, |node| called(c.kinds, node));
+                    // The card to do something about: the one above, when that is what is wrong.
+                    let about = blocker.upstream.unwrap_or(blocker.node);
+                    let index = inputs.iter().zip(&input_places).find(|(input, _)| input.node == about).map(|(_, at)| *at);
+                    let part = if index.is_some() { TechniquePart::Inputs } else { TechniquePart::Cards };
+                    if !canvas.nodes().get(&about).is_some_and(|node| is_empty_source(c.kinds, node)) {
+                        issues.add(part, index, Some(about), problem);
+                    } else if said.insert(about) {
+                        let message = match index {
+                            Some(_) => "Its card is empty. Put an example in it: that is what people see and try first.".to_owned(),
+                            None => format!("{} is empty. Fill it in, or make it an input.", name(about)),
+                        };
+                        issues.add_as(part, index, Some(about), problem, message);
+                    }
+                }
+            }
+            Err(error) => issues.add(TechniquePart::Cards, None, None, error.message),
         }
     }
-    let mut built = Built { nodes, inputs, outputs, jobs, version, problems, canvas: None };
-    if built.problems.is_empty() {
-        match copy(canvas, draft, &built, exposed, published, seed) {
+    lineage::settle_keys(&mut inputs, &mut outputs, &mut exposed);
+    let mut built = Built { nodes, inputs, outputs, params: exposed, jobs, price, version, issues, canvas: None };
+    if built.issues.is_empty() {
+        match copy(canvas, draft, &built, published, seed) {
             Ok(copy) => built.canvas = Some(copy),
-            Err(error) => built.problems.push(error.message),
+            Err(error) => built.issues.add(TechniquePart::Cards, None, None, error.message),
         }
     }
-    built.problems.truncate(MAX_PROBLEMS);
     Ok(built)
 }
 
+/// Whether a prompt typed on `node` names other cards by their ids.
+fn mentions_a_card(node: &Node) -> bool {
+    matches!(node.params.get(nodecraft_nodes::generation::PROMPT), Some(Value::Text(text)) if !nodecraft_nodes::mention::tokens(text).is_empty())
+}
+
+/// Whether `node` is a source card nothing has been put in yet.
+fn is_empty_source(kinds: &nodecraft_nodes::Registry, node: &Node) -> bool {
+    let Ok(kind) = kinds.get(&node.kind) else { return false };
+    kind.descriptor().category == nodecraft_nodes::Category::Source
+        && kind.descriptor().params.params.iter().filter(|spec| spec.required || spec.name == "text").any(|spec| match node.params.get(&spec.name) {
+            None => true,
+            Some(Value::Text(text)) => text.trim().is_empty(),
+            Some(_) => false,
+        })
+}
+
+/// What the jobs of `plan` cost by the local catalog and the quotes already fetched. Nothing is
+/// asked of a provider; `None` when this host has no catalog or the plan can't be priced.
+fn price_of(c: &Context<'_>, plan: &nodecraft_exec::planner::RunPlan, canvas: &Canvas) -> Option<Json> {
+    let catalog = c.resources.get::<crate::run_cmds::RunCatalog>()?.catalog();
+    let mut quote = nodecraft_exec::admission::quote(plan, canvas, c.kinds, catalog).ok()?;
+    crate::comfy_partner_quotes::apply(c.resources, &c.routing.routing, canvas, &mut quote).ok()?;
+    let found = crate::provider_quotes::found(plan, c.resources, c.routing.nonce).ok()?;
+    crate::provider_quotes::apply(&mut quote, &found).ok()?;
+    crate::custom_endpoints::apply(&c.routing.routing, &mut quote).ok()?;
+    let totals: serde_json::Map<String, Json> = quote.totals.values().map(|amount| (String::from(amount.currency), crate::run_cmds::money(*amount))).collect();
+    Some(json!({"totals": totals, "complete": quote.is_complete(), "up_to": !crate::run_cmds::up_to(catalog, &quote.steps).is_empty()}))
+}
+
 /// The frozen copy of a checked selection, validated as a technique canvas.
-fn copy(canvas: &Canvas, draft: &Draft<'_>, built: &Built, exposed: Vec<TechniqueParam>, published: CanvasId, seed: NodeId) -> Result<Canvas, Error> {
-    // Copies get new ids: ids are unique across a project's canvases.
-    let ids: BTreeMap<NodeId, NodeId> = built.nodes.iter().enumerate().map(|(n, id)| (*id, NodeId::from_bytes(derive(seed, "node", n)))).collect();
+fn copy(canvas: &Canvas, draft: &Draft<'_>, built: &Built, published: CanvasId, seed: NodeId) -> Result<Canvas, Error> {
+    // Copies get new ids: ids are unique across a project's canvases. They say which card each was
+    // made from, which is how the next version finds out what it changes.
+    let ids: BTreeMap<NodeId, NodeId> = built.nodes.iter().map(|id| (*id, lineage::copy_id(published, *id))).collect();
     let copy = |id: NodeId| ids.get(&id).copied().ok_or_else(|| Error::new(ErrorKind::Internal, "a traced node has no copy"));
     let mut nodes = Vec::with_capacity(ids.len());
     for (n, (id, new)) in ids.iter().enumerate() {
@@ -315,7 +488,7 @@ fn copy(canvas: &Canvas, draft: &Draft<'_>, built: &Built, exposed: Vec<Techniqu
     }
     let rebase =
         |ports: &[TechniquePort]| ports.iter().map(|port| Ok(TechniquePort { node: copy(port.node)?, ..port.clone() })).collect::<Result<Vec<_>, Error>>();
-    let params = exposed.into_iter().map(|param| Ok(TechniqueParam { node: copy(param.node)?, ..param })).collect::<Result<Vec<_>, Error>>()?;
+    let params = built.params.iter().map(|param| Ok(TechniqueParam { node: copy(param.node)?, ..param.clone() })).collect::<Result<Vec<_>, Error>>()?;
     let name = draft.name.map_or("Untitled technique", str::trim).to_owned();
     let title = format!("{name} v{}", built.version);
     let technique = Technique {
@@ -358,16 +531,26 @@ fn run_check(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         params: &p.params,
     };
     // Built on a stand-in canvas: only whether it can be built matters here.
-    let built = build(c, &draft, CanvasId::from_bytes([0; 16]), NodeId::from_bytes([0; 16]))?;
+    let built = build(c, &draft, CanvasId::from_bytes([0; 16]), NodeId::from_bytes([0; 16]), true)?;
+    let last = p.technique.and_then(|technique| Last::of(c.document, technique, source(c, p.canvas).ok()?));
+    let changes = match &last {
+        Some(last) if !built.outputs.is_empty() => lineage::changes(c.document, source(c, p.canvas)?, last, &built),
+        _ => Vec::new(),
+    };
     Ok(Effect::None {
         result: json!({
-            "ok": built.problems.is_empty(),
-            "problems": built.problems,
+            "ok": built.issues.is_empty(),
+            "problems": built.issues.problems,
+            "issues": built.issues.list,
             "nodes": built.nodes,
             "inputs": ports_json(&built.inputs),
             "outputs": ports_json(&built.outputs),
             "jobs": built.jobs,
+            "price": built.price,
             "version": built.version,
+            "since": last.map(|last| last.info.version),
+            "changes": changes,
+            "uses": p.technique.map(|technique| lineage::uses(c.document, technique)).unwrap_or_default(),
         }),
     })
 }
@@ -390,9 +573,9 @@ fn publish(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         outputs: &p.outputs,
         params: &p.params,
     };
-    let built = build(c, &draft, p.published, p.seed)?;
-    let Some(published) = built.canvas.filter(|_| built.problems.is_empty()) else {
-        return Err(Error::new(ErrorKind::InvalidInput, format!("can't publish yet: {}", built.problems.join(" "))));
+    let built = build(c, &draft, p.published, p.seed, false)?;
+    let Some(published) = built.canvas.filter(|_| built.issues.is_empty()) else {
+        return Err(Error::new(ErrorKind::InvalidInput, format!("can't publish yet: {}", built.issues.problems.join(" "))));
     };
     let count = published.nodes().len();
     let changes = Changeset::new(vec![Change::AddCanvas { canvas: published }]);
@@ -483,13 +666,16 @@ fn schema(required: &[&str], properties: Json) -> Json {
 fn text(max: usize) -> Json {
     json!({"type": "string", "maxLength": max})
 }
+fn key() -> Json {
+    json!({"type": "string", "pattern": "^[a-z0-9_]{1,128}$"})
+}
 fn params_schema() -> Json {
     json!({"type": "array", "maxItems": MAX_TECHNIQUE_PORTS, "items": {"type": "object", "additionalProperties": false, "required": ["node", "param"],
-        "properties": {"node": uuid(), "param": text(256), "name": text(256), "description": text(4096)}}})
+        "properties": {"node": uuid(), "param": text(256), "name": text(256), "description": text(4096), "key": key()}}})
 }
 fn ports() -> Json {
     json!({"type": "array", "maxItems": MAX_TECHNIQUE_PORTS, "items": {"type": "object", "additionalProperties": false, "required": ["node"],
-        "properties": {"node": uuid(), "port": text(128), "name": text(256), "description": text(4096)}}})
+        "properties": {"node": uuid(), "port": text(128), "name": text(256), "description": text(4096), "key": key()}}})
 }
 
 macro_rules! spec {
@@ -510,6 +696,16 @@ macro_rules! spec {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         spec!(
+            "technique.draft",
+            "Suggest a technique",
+            schema(
+                &["canvas"],
+                json!({"canvas": uuid(), "nodes": {"type": "array", "maxItems": nodecraft_graph::MAX_NODES, "items": uuid()}, "technique": uuid()})
+            ),
+            "{canvas, nodes?: [NodeId], technique?} -> {draft: {canvas, technique?, name, description, category, tags, inputs, outputs, params}, inputs, outputs, params, version, missing}; a first draft for publishing `nodes` (all of the canvas when left out), in the fields technique.check takes: cards nothing is made from are outputs, the text and media sources they are made from inputs, and prompts typed on generation cards settings, named after their cards. With `technique`, its last version again on the cards it was made from, to publish the next one: each input, output and parameter has its `key` from before, `version` is that version and `missing` names what it had and the canvas no longer has. `inputs`, `outputs` and `params` list what else could be chosen, with each card's title and present value. Read-only.",
+            draft_run
+        ),
+        spec!(
             "technique.check",
             "Check a technique",
             schema(
@@ -518,7 +714,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     "tags": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 64}},
                     "inputs": ports(), "outputs": ports(), "params": params_schema()})
             ),
-            "{canvas, technique?, name?, description?, category?, tags?, inputs?: [{node, port?, name?}], outputs: [{node, port?, name?}], params?: [{node, param, name?}]} -> {ok, problems: [text], nodes: [NodeId], inputs, outputs, jobs, version}; whether technique.publish would accept the same fields, with inputs as the nodes a caller replaces (no incoming wires). `port` may be left out for a node with one output. `jobs` counts one run's jobs, batch items included (at most 1000); `version` is the number it would get. Read-only.",
+            "{canvas, technique?, name?, description?, category?, tags?, inputs?: [{node, port?, name?, description?, key?}], outputs: [{node, port?, name?, description?, key?}], params?: [{node, param, name?, description?, key?}]} -> {ok, problems: [text], issues: [{message, part, index?, node?}], nodes: [NodeId], inputs, outputs, jobs, price, version, since, changes: [{part, change, message, affected}], uses: [{canvas, node, version}]}; whether technique.publish would accept the same fields, with inputs as the nodes a caller replaces (no incoming wires). `port` may be left out for a node with one output. `jobs` counts one run's jobs, batch items included (at most 1000); `issues` are the problems again with where each belongs: `part` is name, inputs, outputs, params or cards, and `index` its place in that list. `price` is what those jobs cost by the local catalog, {totals, complete, up_to}, or null; nothing is asked of a provider. `version` is the number it would get. With `technique`, `since` is its last version, `changes` what this one changes, `affected` counting the placed cards that lose a wire or a value by it, and `uses` the cards that run the technique. Read-only.",
             run_check
         ),
         spec!(
@@ -531,7 +727,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     "tags": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 64}},
                     "inputs": ports(), "outputs": ports(), "params": params_schema()})
             ),
-            "{canvas, published: new CanvasId, seed: new UUID, technique: TechniqueId, name, description?, category?, tags?, inputs?, outputs, params?: [{node, param, name?, description?}]} -> {canvas, technique, version, nodes}; publishes what technique.check accepts as the next version of `technique` (1 for a new id): a frozen copy on the new canvas, with each node's result in use as its example. `params` are parameters a caller may override. New ids derive from `seed`. Refused while technique.check reports a problem.",
+            "{canvas, published: new CanvasId, seed: new UUID, technique: TechniqueId, name, description?, category?, tags?, inputs?, outputs, params?: [{node, param, name?, description?, key?}]} -> {canvas, technique, version, nodes}; publishes what technique.check accepts as the next version of `technique` (1 for a new id): a frozen copy on the new canvas, with each node's result in use as its example. `params` are parameters a caller may override. `key` is what placed cards call an input, output or parameter, made from its name when left out: pass on the one technique.draft gives to rename it without cards losing its wires or value when they are upgraded. New ids derive from `published` and `seed`. Refused while technique.check reports a problem.",
             publish
         ),
         spec!(

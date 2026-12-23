@@ -133,6 +133,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "sheet.expand",
     "sheet.place",
     "sheet.rename",
+    "technique.draft",
     "technique.check",
     "technique.publish",
     "technique.list",

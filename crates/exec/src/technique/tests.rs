@@ -80,7 +80,7 @@ fn edge(n: u8, from: (NodeId, &str), to: (NodeId, &str), order: u32) -> Edge {
 }
 
 fn port(name: &str, node: NodeId, port: &str, port_type: PortType) -> TechniquePort {
-    TechniquePort { name: name.into(), description: String::new(), node, port: port.into(), port_type }
+    TechniquePort { name: name.into(), description: String::new(), node, port: port.into(), port_type, key: None }
 }
 
 /// Version 1 of "Shouter": Brief (example "cat") → Shout, giving its text and its letters, its
@@ -95,7 +95,7 @@ fn version(kinds: &Registry) -> Canvas {
         tags: Vec::new(),
         inputs: vec![port("Words", BRIEF, "out", TEXT)],
         outputs: vec![port("Shouted", SHOUT, "out", TEXT), port("Letters", SHOUT, "letters", LIST)],
-        params: vec![TechniqueParam { name: "Ending".into(), description: String::new(), node: SHOUT, param: "suffix".into() }],
+        params: vec![TechniqueParam { name: "Ending".into(), description: String::new(), node: SHOUT, param: "suffix".into(), key: None }],
         source: None,
         retired: false,
     };

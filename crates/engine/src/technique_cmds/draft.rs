@@ -1,0 +1,472 @@
+//! `technique.draft`: what publishing a selection would most likely mean, for a person or an agent
+//! to change and hand to `technique.check` and `technique.publish`. The cards nothing is made
+//! from here are outputs, the sources feeding them inputs, and a prompt typed on a generation card
+//! a setting; the names are the cards' own. For a technique published before, it is the last
+//! version again, on the cards its copies were made from.
+use super::{Last, called, source};
+use crate::commands::{Context, Effect, Phase, invalid, params};
+use nodecraft_graph::{Canvas, MAX_TECHNIQUE_NAME_BYTES, MAX_TECHNIQUE_PORTS, Node, Technique, upstream_of};
+use nodecraft_nodes::{Category, technique};
+use nodecraft_types::{CanvasId, Error, ErrorKind, Modality, NodeId, ParamControl, PortType, TechniqueId, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
+use std::collections::BTreeSet;
+
+/// Most inputs, outputs and settings offered to choose from, each.
+const MAX_CHOICES: usize = 200;
+/// Most characters of a value shown as an example.
+const MAX_EXAMPLE: usize = 160;
+
+/// An input or an output, as `technique.check` and `technique.publish` take it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TechniqueDraftPort {
+    pub node: NodeId,
+    pub port: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// What it was in the version before, so cards using that keep their wires and values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+/// A setting, as the same commands take it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TechniqueDraftParam {
+    pub node: NodeId,
+    pub param: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// What it was in the version before, so cards using that keep their wires and values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+/// The fields `technique.check` takes, and `technique.publish` with its new ids.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TechniqueDraft {
+    pub canvas: CanvasId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub technique: Option<TechniqueId>,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub tags: Vec<String>,
+    pub inputs: Vec<TechniqueDraftPort>,
+    pub outputs: Vec<TechniqueDraftPort>,
+    pub params: Vec<TechniqueDraftParam>,
+}
+
+/// An output of a card that could be an input or an output of the technique.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TechniquePortChoice {
+    pub node: NodeId,
+    pub port: String,
+    /// The name it would get.
+    pub name: String,
+    /// What the card is called.
+    pub card: String,
+    #[serde(rename = "type")]
+    pub port_type: PortType,
+    /// Whether an app can ask for it: a text or a file, held by a source card.
+    pub fillable: bool,
+    /// What the card holds now, if that is text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<String>,
+}
+
+/// A parameter of a card that could be a setting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TechniqueParamChoice {
+    pub node: NodeId,
+    pub param: String,
+    pub name: String,
+    pub card: String,
+    /// What the card calls it.
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<String>,
+}
+
+/// What `technique.draft` answers with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TechniqueSuggestion {
+    pub draft: TechniqueDraft,
+    pub inputs: Vec<TechniquePortChoice>,
+    pub outputs: Vec<TechniquePortChoice>,
+    pub params: Vec<TechniqueParamChoice>,
+    /// The version the draft was filled in from.
+    pub version: Option<u32>,
+    /// The names of what that version had and this canvas no longer has.
+    pub missing: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftParams {
+    canvas: CanvasId,
+    /// The cards to publish; all of the canvas when left out.
+    #[serde(default)]
+    nodes: Vec<NodeId>,
+    /// The technique to publish the next version of.
+    #[serde(default)]
+    technique: Option<TechniqueId>,
+}
+
+fn fillable(node: &Node, port_type: PortType) -> bool {
+    crate::app_cmds::source_kind(port_type).is_ok_and(|(kind, _)| kind == node.kind)
+}
+
+/// What a value of `modality` is called when nothing better is known.
+fn noun(modality: Modality) -> &'static str {
+    match modality {
+        Modality::Text => "Text",
+        Modality::Image => "Image",
+        Modality::Video => "Video",
+        Modality::Audio => "Sound",
+        Modality::Mesh => "3D model",
+        Modality::Style => "Style",
+        Modality::Document => "Document",
+    }
+}
+
+/// Whether a title is only the name of the file that was put on the card.
+fn is_file_name(title: &str) -> bool {
+    title.rsplit_once('.').is_some_and(|(stem, end)| !stem.is_empty() && (2..=5).contains(&end.len()) && end.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// `text` on one line, at most `chars` characters of it.
+fn line(text: &str, chars: usize) -> String {
+    let mut words = String::new();
+    let mut left = chars;
+    for word in text.split_whitespace() {
+        if !words.is_empty() {
+            words.push(' ');
+        }
+        for c in word.chars() {
+            if left == 0 {
+                words.push('…');
+                return words;
+            }
+            words.push(c);
+            left = left.saturating_sub(1);
+        }
+    }
+    words
+}
+
+/// A name of at most as many bytes as a technique's names have.
+fn bounded(name: &str) -> String {
+    let mut end = name.len().min(MAX_TECHNIQUE_NAME_BYTES.saturating_sub(8));
+    while !name.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    name.get(..end).unwrap_or_default().trim().to_owned()
+}
+
+/// `name`, or with the first number that makes it one nobody has.
+fn unique(name: String, taken: &mut BTreeSet<String>) -> String {
+    let mut own = name.clone();
+    let mut n = 1u32;
+    while !taken.insert(own.clone()) {
+        n = n.saturating_add(1);
+        own = format!("{name} {n}");
+    }
+    own
+}
+
+/// A port or parameter's name as words: `last_frame` is "Last frame".
+fn words(name: &str) -> String {
+    let spaced = name.replace(['_', '.'], " ");
+    let mut chars = spaced.trim().chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+fn example(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::Text(text) => {
+            Some(line(&nodecraft_nodes::mention::display_start(text, MAX_EXAMPLE.saturating_add(1)), MAX_EXAMPLE)).filter(|text| !text.is_empty())
+        }
+        Value::Integer(n) => Some(n.0.to_string()),
+        Value::Unsigned(n) => Some(n.0.to_string()),
+        Value::Number(n) => Some(n.get().to_string()),
+        Value::Bool(on) => Some(if *on { "On" } else { "Off" }.into()),
+        Value::Media(_) | Value::List(_) => None,
+    }
+}
+
+/// What an input or output is called: after its card, unless the card is only called after its file.
+fn port_name(c: &Context<'_>, node: &Node, port: &nodecraft_graph::Port) -> String {
+    let title = node.title.trim();
+    let card = if title.is_empty() || is_file_name(title) {
+        match c.kinds.get(&node.kind) {
+            Ok(kind) if kind.descriptor().category == Category::Source => noun(port.port_type.modality).to_owned(),
+            Ok(kind) if title.is_empty() && node.kind != technique::ID => match kind.descriptor().category {
+                // "Image generation" says how it is made; what comes out is an image.
+                Category::Generation => noun(port.port_type.modality).to_owned(),
+                _ => kind.descriptor().label.clone(),
+            },
+            _ => called(c.kinds, node),
+        }
+    } else {
+        title.to_owned()
+    };
+    if node.outputs.len() < 2 {
+        return bounded(&card);
+    }
+    let own = technique::interface(node).ok().filter(|_| node.kind == technique::ID);
+    let own = own.and_then(|pinned| pinned.outputs.into_iter().find(|output| output.port == port.name)).map(|output| output.name);
+    bounded(&own.unwrap_or_else(|| words(&port.name)))
+}
+
+fn port_choices<'n>(c: &Context<'_>, nodes: impl Iterator<Item = &'n Node>) -> Vec<TechniquePortChoice> {
+    nodes
+        .flat_map(|node| node.outputs.iter().map(move |port| (node, port)))
+        .take(MAX_CHOICES)
+        .map(|(node, port)| TechniquePortChoice {
+            node: node.id,
+            port: port.name.clone(),
+            name: port_name(c, node, port),
+            card: called(c.kinds, node),
+            port_type: port.port_type,
+            fillable: fillable(node, port.port_type),
+            example: example(node.params.get("text")).filter(|_| port.port_type.modality == Modality::Text && is_source(c, node)),
+        })
+        .collect()
+}
+
+fn is_source(c: &Context<'_>, node: &Node) -> bool {
+    c.kinds.get(&node.kind).is_ok_and(|kind| kind.descriptor().category == Category::Source)
+}
+
+/// The parameters of cards that make something, those people change most first.
+fn param_choices(c: &Context<'_>, nodes: &[&Node], fed: &BTreeSet<(NodeId, &str)>) -> Vec<TechniqueParamChoice> {
+    let mut found = Vec::new();
+    for node in nodes.iter().filter(|node| !is_source(c, node)) {
+        let Ok(instance) = c.kinds.get(&node.kind).and_then(|kind| kind.resolve_instance(node)) else { continue };
+        let Ok(resolved) = instance.params.resolve(&node.params, false) else { continue };
+        for spec in instance.params.params.iter().filter(|spec| resolved.visible.contains(&spec.name) && !matches!(spec.control, ParamControl::Asset { .. })) {
+            if found.len() >= MAX_CHOICES {
+                return found;
+            }
+            // A prompt that comes in through a wire is what the wired card says.
+            if spec.name == nodecraft_nodes::generation::PROMPT && fed.contains(&(node.id, spec.name.as_str())) {
+                continue;
+            }
+            found.push(TechniqueParamChoice {
+                node: node.id,
+                param: spec.name.clone(),
+                name: bounded(&spec.label),
+                card: called(c.kinds, node),
+                label: spec.label.clone(),
+                example: match (&spec.control, resolved.values.get(&spec.name)) {
+                    (ParamControl::Choice { options }, Some(Value::Text(value))) => {
+                        options.iter().find(|option| &option.value == value).map(|option| option.label.clone())
+                    }
+                    (_, value) => example(value),
+                },
+            });
+        }
+    }
+    found
+}
+
+/// A title somebody gave, rather than the one a new canvas or project starts with.
+fn given_title(title: &str) -> Option<&str> {
+    let title = title.trim();
+    let own = title.strip_prefix("Canvas").or_else(|| title.strip_prefix("Untitled")).unwrap_or(title).trim();
+    (!own.is_empty() && !own.bytes().all(|b| b.is_ascii_digit())).then_some(title)
+}
+
+/// A technique's own name: what its canvas, its project or its result is called, else what it makes.
+fn technique_name(c: &Context<'_>, canvas: &Canvas, whole: bool, outputs: &[&TechniquePortChoice]) -> String {
+    if let Some(title) = given_title(canvas.title()).or_else(|| given_title(c.document.title())).filter(|_| whole) {
+        return bounded(title);
+    }
+    let titled = outputs
+        .first()
+        .and_then(|output| canvas.nodes().get(&output.node))
+        .map(|node| node.title.trim())
+        .filter(|title| !title.is_empty() && !is_file_name(title));
+    match (titled, outputs.first()) {
+        (Some(title), _) => bounded(title),
+        (None, Some(output)) => format!("{} Technique", noun(output.port_type.modality)),
+        (None, None) => String::new(),
+    }
+}
+
+/// The nodes of `ids` on `canvas` as they are read: from left to right, then downwards.
+fn in_order<'n>(canvas: &'n Canvas, ids: impl IntoIterator<Item = NodeId>) -> Vec<&'n Node> {
+    let mut nodes: Vec<&Node> = ids.into_iter().filter_map(|id| canvas.nodes().get(&id)).collect();
+    nodes.sort_by(|a, b| a.pos.y.total_cmp(&b.pos.y).then(a.pos.x.total_cmp(&b.pos.x)).then(a.id.cmp(&b.id)));
+    nodes
+}
+
+fn port_of(choice: &TechniquePortChoice, taken: &mut BTreeSet<String>) -> TechniqueDraftPort {
+    TechniqueDraftPort { node: choice.node, port: choice.port.clone(), name: unique(choice.name.clone(), taken), description: String::new(), key: None }
+}
+
+fn suggest(c: &Context<'_>, p: &DraftParams, last: Option<&Last<'_>>) -> Result<TechniqueSuggestion, Error> {
+    let canvas = source(c, p.canvas)?;
+    if canvas.nodes().is_empty() {
+        return Err(Error::new(ErrorKind::Conflict, "This canvas is empty. Add some cards first."));
+    }
+    let whole = p.nodes.is_empty();
+    let scope: BTreeSet<NodeId> = if whole { canvas.nodes().keys().copied().collect() } else { p.nodes.iter().copied().collect() };
+    if let Some(id) = scope.iter().find(|id| !canvas.nodes().contains_key(id)) {
+        return Err(Error::new(ErrorKind::NotFound, format!("Node {id} is not on this canvas.")));
+    }
+    let gives = |id: NodeId| canvas.nodes().get(&id).is_some_and(|node| !node.outputs.is_empty());
+    // Cards that only take something in, such as an export, don't use a result up.
+    let goes_on: BTreeSet<NodeId> = canvas
+        .edges()
+        .values()
+        .filter(|edge| scope.contains(&edge.from.node) && scope.contains(&edge.to.node) && gives(edge.to.node))
+        .map(|edge| edge.from.node)
+        .collect();
+    let fed: BTreeSet<NodeId> = canvas.edges().values().map(|edge| edge.to.node).collect();
+    let fed_ports: BTreeSet<(NodeId, &str)> = canvas.edges().values().map(|edge| (edge.to.node, edge.to.port.as_str())).collect();
+
+    // A version published before shows every card, as its output may have moved to a new one.
+    let offered = in_order(canvas, if last.is_some() { canvas.nodes().keys().copied().collect() } else { scope.clone() });
+    let ends = |node: &Node| scope.contains(&node.id) && !goes_on.contains(&node.id) && !node.outputs.is_empty() && !is_source(c, node);
+    // What ends here is offered first.
+    let (first, rest): (Vec<&Node>, Vec<&Node>) = offered.iter().copied().partition(|node| ends(node));
+    let outputs = port_choices(c, first.iter().chain(&rest).copied());
+    let ending: BTreeSet<NodeId> = first.iter().map(|node| node.id).collect();
+    let traced = upstream_of(canvas, offered.iter().map(|node| node.id));
+    let traced = in_order(canvas, traced);
+    let inputs = port_choices(c, traced.iter().copied().filter(|node| !fed.contains(&node.id)));
+    let params = param_choices(c, &traced, &fed_ports);
+
+    let draft = match last {
+        Some(last) => return Ok(again(p, canvas, last, inputs, outputs, params)),
+        None => {
+            let ended: Vec<&TechniquePortChoice> = outputs.iter().filter(|choice| ending.contains(&choice.node)).take(MAX_TECHNIQUE_PORTS).collect();
+            let made_from = upstream_of(canvas, ended.iter().map(|choice| choice.node));
+            let mut taken = BTreeSet::new();
+            let ins: Vec<TechniqueDraftPort> = inputs
+                .iter()
+                .filter(|choice| choice.fillable && made_from.contains(&choice.node) && !ending.contains(&choice.node))
+                .take(MAX_TECHNIQUE_PORTS)
+                .map(|choice| port_of(choice, &mut taken))
+                .collect();
+            let name = technique_name(c, canvas, whole, &ended);
+            let outs = ended.into_iter().map(|choice| port_of(choice, &mut taken)).collect();
+            let generates = |id: NodeId| {
+                canvas.nodes().get(&id).and_then(|node| c.kinds.get(&node.kind).ok()).is_some_and(|kind| kind.descriptor().category == Category::Generation)
+            };
+            let mut taken = BTreeSet::new();
+            let settings = params
+                .iter()
+                .filter(|choice| choice.param == nodecraft_nodes::generation::PROMPT && made_from.contains(&choice.node) && generates(choice.node))
+                .take(MAX_TECHNIQUE_PORTS)
+                .map(|choice| TechniqueDraftParam {
+                    node: choice.node,
+                    param: choice.param.clone(),
+                    name: unique(choice.name.clone(), &mut taken),
+                    description: String::new(),
+                    key: None,
+                })
+                .collect();
+            TechniqueDraft {
+                canvas: p.canvas,
+                technique: None,
+                name,
+                description: String::new(),
+                category: String::new(),
+                tags: Vec::new(),
+                inputs: ins,
+                outputs: outs,
+                params: settings,
+            }
+        }
+    };
+    Ok(TechniqueSuggestion { draft, inputs, outputs, params, version: None, missing: Vec::new() })
+}
+
+/// The last version again, on the cards its copies were made from.
+fn again(
+    p: &DraftParams,
+    canvas: &Canvas,
+    last: &Last<'_>,
+    inputs: Vec<TechniquePortChoice>,
+    outputs: Vec<TechniquePortChoice>,
+    params: Vec<TechniqueParamChoice>,
+) -> TechniqueSuggestion {
+    let info: &Technique = last.info;
+    let mut missing = Vec::new();
+    let mut ports = |ports: &[nodecraft_graph::TechniquePort]| -> Vec<TechniqueDraftPort> {
+        ports
+            .iter()
+            .zip(technique::port_keys(ports))
+            .filter_map(|(port, key)| {
+                let node =
+                    last.origin(port.node).and_then(|id| canvas.nodes().get(&id)).filter(|node| node.outputs.iter().any(|output| output.name == port.port));
+                if node.is_none() {
+                    missing.push(port.name.clone());
+                }
+                Some(TechniqueDraftPort {
+                    node: node?.id,
+                    port: port.port.clone(),
+                    name: port.name.clone(),
+                    description: port.description.clone(),
+                    key: Some(key),
+                })
+            })
+            .collect()
+    };
+    let ins = ports(&info.inputs);
+    let outs = ports(&info.outputs);
+    let mut settings = Vec::new();
+    for (param, key) in info.params.iter().zip(technique::param_keys(&info.params)) {
+        match last.origin(param.node) {
+            Some(node) if params.iter().any(|choice| choice.node == node && choice.param == param.param) => {
+                settings.push(TechniqueDraftParam {
+                    node,
+                    param: param.param.clone(),
+                    name: param.name.clone(),
+                    description: param.description.clone(),
+                    key: Some(key),
+                });
+            }
+            _ => missing.push(param.name.clone()),
+        }
+    }
+    let draft = TechniqueDraft {
+        canvas: p.canvas,
+        technique: Some(info.id),
+        name: info.name.clone(),
+        description: info.description.clone(),
+        category: info.category.clone(),
+        tags: info.tags.clone(),
+        inputs: ins,
+        outputs: outs,
+        params: settings,
+    };
+    TechniqueSuggestion { draft, inputs, outputs, params, version: Some(info.version), missing }
+}
+
+pub(super) fn draft(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
+    let p: DraftParams = params(value)?;
+    if p.nodes.len() > nodecraft_graph::MAX_NODES {
+        return Err(invalid("too many cards"));
+    }
+    let canvas = source(c, p.canvas)?;
+    if c.phase == Phase::Preview {
+        if canvas.nodes().is_empty() {
+            return Err(Error::new(ErrorKind::Conflict, "This canvas is empty. Add some cards first."));
+        }
+        return Ok(Effect::None { result: Json::Null });
+    }
+    let last = match p.technique {
+        Some(technique) => {
+            Some(Last::of(c.document, technique, canvas).ok_or_else(|| Error::new(ErrorKind::NotFound, "that technique has no published version here"))?)
+        }
+        None => None,
+    };
+    let suggestion = suggest(c, &p, last.as_ref())?;
+    let result = serde_json::to_value(suggestion).map_err(|_| Error::new(ErrorKind::Internal, "a draft could not be described"))?;
+    Ok(Effect::None { result })
+}

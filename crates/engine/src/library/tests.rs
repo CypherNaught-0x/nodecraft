@@ -20,6 +20,7 @@ fn version(technique: u8, number: u32) -> Canvas {
             node: node.id,
             port: "out".into(),
             port_type: PortType { modality: nodecraft_types::Modality::Text, many: false },
+            key: None,
         }],
         params: Vec::new(),
         source: None,

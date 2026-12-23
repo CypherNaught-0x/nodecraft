@@ -109,6 +109,24 @@ pub(crate) fn slug(label: &str, taken: &mut BTreeSet<String>) -> String {
     name
 }
 
+/// What a node placed from a version calls each of its ports, or its parameters: the stored key, else
+/// one made from the name that no other of them has.
+pub fn keys<'a>(named: impl IntoIterator<Item = (&'a str, Option<&'a str>)> + Clone) -> Vec<String> {
+    // What is stored is taken before anything is made, so a new port never gets the key of another.
+    let mut taken: BTreeSet<String> = named.clone().into_iter().filter_map(|(_, key)| key.map(str::to_owned)).collect();
+    named.into_iter().map(|(name, key)| key.map_or_else(|| slug(name, &mut taken), str::to_owned)).collect()
+}
+
+/// [`keys`] of a version's inputs, or its outputs.
+pub fn port_keys(ports: &[nodecraft_graph::TechniquePort]) -> Vec<String> {
+    keys(ports.iter().map(|port| (port.name.as_str(), port.key.as_deref())))
+}
+
+/// [`keys`] of a version's parameters.
+pub fn param_keys(params: &[nodecraft_graph::TechniqueParam]) -> Vec<String> {
+    keys(params.iter().map(|param| (param.name.as_str(), param.key.as_deref())))
+}
+
 /// The interface the published version on `canvas` gives a node placed now. Its parameters are
 /// the inner nodes' own, as `kinds` describe them, defaulting to the values the version holds.
 pub fn interface_of(canvas: &Canvas, kinds: &Registry) -> Result<Interface, Error> {
@@ -117,17 +135,15 @@ pub fn interface_of(canvas: &Canvas, kinds: &Registry) -> Result<Interface, Erro
         return Err(Error::new(ErrorKind::NotFound, "that technique version was removed"));
     }
     let ports = |ports: &[nodecraft_graph::TechniquePort]| {
-        let mut taken = BTreeSet::new();
-        ports.iter().map(|port| Exposed { port: slug(&port.name, &mut taken), name: port.name.clone(), port_type: port.port_type }).collect()
+        ports.iter().zip(port_keys(ports)).map(|(port, key)| Exposed { port: key, name: port.name.clone(), port_type: port.port_type }).collect()
     };
-    let mut taken = BTreeSet::new();
     let mut params = Vec::with_capacity(info.params.len());
-    for exposed in &info.params {
+    for (exposed, key) in info.params.iter().zip(param_keys(&info.params)) {
         let node = canvas.nodes().get(&exposed.node).ok_or_else(|| invalid("a technique parameter's node is missing"))?;
         let schema = kinds.get(&node.kind)?.resolve_instance(node)?;
         let spec = schema.params.params.iter().find(|spec| spec.name == exposed.param).ok_or_else(|| invalid("a technique parameter is gone"))?;
         params.push(ParamSpec {
-            name: slug(&exposed.name, &mut taken),
+            name: key,
             label: exposed.name.clone(),
             description: if exposed.description.is_empty() { spec.description.clone() } else { Some(exposed.description.clone()) },
             control: spec.control.clone(),
