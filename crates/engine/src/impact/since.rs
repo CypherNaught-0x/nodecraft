@@ -1,6 +1,6 @@
 //! What changed between two states of a project, in plain words, for a person choosing among its
 //! kept versions: which cards were added, removed, changed or only moved, by name.
-use super::{Namer, count, list, quoted};
+use super::{Namer, count, quoted};
 use nodecraft_graph::{Canvas, Node, Project};
 use nodecraft_nodes::Registry;
 use serde_json::{Value as Json, json};
@@ -13,11 +13,11 @@ pub(crate) struct Cards(Vec<String>);
 impl Cards {
     fn say(&self, what: &str, lines: &mut Vec<String>) {
         if !self.0.is_empty() {
-            lines.push(format!("{} {what}: {}", count(self.0.len(), "card"), list(&self.together())));
+            lines.push(format!("{} {what}: {}", count(self.0.len(), "card"), self.names()));
         }
     }
-    /// Each name once, with how many cards have it.
-    fn together(&self) -> Vec<String> {
+    /// The first few names, each once with how many cards have it, and how many cards that leaves out.
+    fn names(&self) -> String {
         let mut names: Vec<(&str, usize)> = Vec::new();
         let mut at = BTreeMap::new();
         for name in &self.0 {
@@ -27,7 +27,11 @@ impl Cards {
                 None => names.push((name, 1)),
             }
         }
-        names.into_iter().map(|(name, times)| if times == 1 { name.to_owned() } else { format!("{name} ({times})") }).collect()
+        let shown: Vec<_> = names.into_iter().take(super::MAX_NAMES).collect();
+        let more = self.0.len().saturating_sub(shown.iter().map(|(_, times)| times).sum());
+        let said = shown.into_iter().map(|(name, times)| if times == 1 { name.to_owned() } else { format!("{name} ({times})") });
+        let said = said.collect::<Vec<_>>().join(", ");
+        if more == 0 { said } else { format!("{said} and {more} more") }
     }
     fn json(&self) -> Json {
         json!({"count": self.0.len(), "names": self.0.iter().take(super::MAX_NAMES).collect::<Vec<_>>()})

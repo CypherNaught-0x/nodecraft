@@ -143,6 +143,19 @@ fn comparing_names_cards_as_their_titles_do() {
     add(&mut session, 25, "", "The harbour before sunrise, mist on the water");
     let since = session.dispatch("version.compare", &json!({"id":second})).unwrap();
     assert_eq!(since["lines"], json!(["1 card added: “The harbour before sunrise, mist on the…”"]));
+
+    // What isn't named is counted in cards, not in names.
+    let third = VersionId::from_bytes([0x53; 16]);
+    save(&mut session, third, "Third cut", 30);
+    for n in 0..8 {
+        add(&mut session, 40 + n, &format!("Shot {n}"), "");
+    }
+    for n in 0..12 {
+        add(&mut session, 60 + n, "", "");
+    }
+    let since = session.dispatch("version.compare", &json!({"id":third})).unwrap();
+    let line = since["lines"][0].as_str().unwrap();
+    assert!(line.starts_with("20 cards added: “Shot 0”, ") && line.ends_with("“Shot 7” and 12 more"), "{line}");
 }
 
 #[test]
