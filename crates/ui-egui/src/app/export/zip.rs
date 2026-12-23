@@ -2,14 +2,14 @@
 //! where folders can't be written (Windows, the browser). The desktop app asks for the file, then
 //! `export.results_zip` or `export.node_zip` writes it on the export worker. The browser can't
 //! write files: the session builds the ZIP in memory, a file for each frame, and it is downloaded.
-use super::{NodeCraftApp, Target};
+use super::{NodeCraftApp, Target, results_save::State};
 use crate::app::library_saved::size;
 use crate::controls;
 use crate::theme::Tokens;
 use crate::type_roles::Role;
-use nodecraft_engine::export_job::{ExportStatus, ExportWatch};
+use nodecraft_engine::export_job::{ExportResult, ExportStatus, ExportWatch};
 use nodecraft_engine::zip_export::MemoryExports;
-use nodecraft_types::{CanvasId, NodeId};
+use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
@@ -101,6 +101,18 @@ impl NodeCraftApp {
         if let (Some(name), Some(bytes)) = (name, made)
             && let Err(message) = self.download_zip(&name, bytes)
         {
+            self.download_failed(message);
+        }
+    }
+
+    /// The ZIP was made but nobody got it. Whoever shows how the export went says that instead: this
+    /// runs before the windows of this frame, which would find it finished.
+    fn download_failed(&mut self, message: String) {
+        if let Some(State::Working(_, zipped)) = &mut self.exports.results {
+            let error = Error::new(ErrorKind::Internal, message);
+            self.exports.results = Some(State::Done(ExportResult::Failed { error, name_taken: false }, zipped.take()));
+        } else {
+            self.exports.card = None;
             self.notice = self.notices.error(message);
         }
     }
@@ -113,6 +125,9 @@ impl NodeCraftApp {
     fn download_zip(&mut self, name: &str, bytes: Vec<u8>) -> Result<(), String> {
         #[cfg(test)]
         {
+            if let Some(message) = self.exports.refused.take() {
+                return Err(message);
+            }
             self.exports.downloaded = Some((name.to_owned(), bytes));
             Ok(())
         }
@@ -159,7 +174,7 @@ impl NodeCraftApp {
     /// Whether a ZIP is being made: unlike a folder export it leaves nothing when it is cancelled.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn zip_running(&self) -> bool {
-        self.exports.card.as_ref().is_some_and(|card| card.zip) || self.exports.results.as_ref().is_some_and(super::results_save::State::zipping)
+        self.exports.card.as_ref().is_some_and(|card| card.zip) || self.exports.results.as_ref().is_some_and(State::zipping)
     }
 }
 

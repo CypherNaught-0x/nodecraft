@@ -282,22 +282,45 @@ fn a_zip_too_large_for_the_browser_is_refused_before_it_starts() {
 }
 
 #[test]
-fn a_disk_that_refuses_the_zip_is_said_and_leaves_nothing() {
+fn a_folder_that_is_gone_is_said_and_nothing_is_saved() {
     let _serial = EXPORT_TESTS.lock().unwrap();
     let mut h = show(app(&png(), "image/png", true));
     let dir = tempfile::tempdir().unwrap();
     h.state_mut().exports.answer = Some(dir.path().join("missing").join("results.zip"));
     open_results(&mut h);
     press_top(&mut h, "Save as ZIP…");
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while h.state().exports.results.as_ref().is_some_and(super::super::results_save::State::zipping) {
-        h.step();
-        assert!(std::time::Instant::now() < end);
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    h.run_steps(4);
-    assert!(h.query_by_label_contains("1 saved").is_none());
+    wait(&mut h, DONE);
+    h.get_by_label("the export folder doesn't exist");
+    assert!(h.query_by_label_contains("saved •").is_none());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_download_the_browser_refuses_is_never_called_saved() {
+    let _serial = EXPORT_TESTS.lock().unwrap();
+    let _browser = NoFolders::new();
+    const WHY: &str = "The browser couldn't start the download.";
+    let mut h = show(app(&png(), "image/png", true));
+    h.state_mut().exports.runner = None;
+    h.state_mut().exports.memory = Some(nodecraft_engine::zip_export::BROWSER_LIMIT);
+    h.state_mut().exports.refused = Some(WHY.into());
+    press(&mut h, "Save as ZIP…");
+    finish(&mut h);
+    assert_eq!(h.state().exports.refused, None, "it was tried");
+    assert_eq!(h.state().notice.as_deref(), Some(WHY));
+    assert!(!h.state().export_pending());
+
+    h.state_mut().exports.refused = Some(WHY.into());
+    open_results(&mut h);
+    press_top(&mut h, "Save as ZIP…");
+    wait(&mut h, DONE);
+    assert_eq!(h.state().exports.refused, None, "it was tried");
+    assert!(h.query_all_by_label(WHY).count() > 0);
+    assert!(h.query_by_label_contains("saved •").is_none() && h.query_by_label_contains(".zip").is_none());
+    evidence(&mut h, "zip-11-download-refused");
+    press(&mut h, "Done");
+    assert!(!h.state().export_pending());
+    assert_eq!(h.state().exports.downloaded, None);
 }
 
 #[test]

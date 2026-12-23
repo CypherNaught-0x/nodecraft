@@ -110,6 +110,9 @@ pub(super) struct Exports {
     /// What tests got in place of a download.
     #[cfg(test)]
     pub(super) downloaded: Option<(String, Vec<u8>)>,
+    /// What a browser that refuses a test's download says.
+    #[cfg(test)]
+    pub(super) refused: Option<String>,
     /// Tests answer the dialog with this path instead of opening one.
     #[cfg(test)]
     pub(super) answer: Option<PathBuf>,
@@ -136,6 +139,8 @@ impl Default for Exports {
             download: None,
             #[cfg(test)]
             downloaded: None,
+            #[cfg(test)]
+            refused: None,
             #[cfg(test)]
             answer: None,
         }
