@@ -174,19 +174,21 @@ impl NodeCraftApp {
         let y = screen.top().clamp(room.top(), (room.bottom() - size.y).max(room.top()));
         // The ports reach out of a card at its sides.
         let aside = t.toolbar_gap + t.min_target / 2.0;
-        let places = [
-            Pos2::new(x, screen.top() - t.toolbar_gap - size.y),
-            Pos2::new(x, screen.bottom() + t.toolbar_gap),
-            Pos2::new(screen.right() + aside, y),
-            Pos2::new(screen.left() - aside - size.x, y),
-        ];
-        let places = places.map(|corner| Rect::from_min_size(corner, size));
+        let over = Pos2::new(x, screen.top() - t.toolbar_gap - size.y);
+        let below = Pos2::new(x, screen.bottom() + t.toolbar_gap);
+        let sides = [Pos2::new(screen.right() + aside, y), Pos2::new(screen.left() - aside - size.x, y)];
+        // On the card, which leaves no room round it: under the title and the ports.
+        let under = screen.top() + crate::noodle::rows_bottom(rows) * self.view.zoom + t.space_xs;
+        let on = Pos2::new(x, under.clamp(room.top(), (room.bottom() - size.y).max(room.top())));
+        // At the same height, but next to what is in the way.
+        let past = |corner: Pos2| {
+            let beside = move |taken: Rect| [taken.left() - t.toolbar_gap - size.x, taken.right() + t.toolbar_gap].map(|x| Pos2::new(x, corner.y));
+            taken.into_iter().flatten().flat_map(beside)
+        };
+        let place = |corner: Pos2| Rect::from_min_size(corner, size);
         let free = |place: &Rect| room.expand(0.5).contains_rect(*place) && !taken.iter().flatten().any(|taken| place.intersects(*taken));
-        places.into_iter().find(free).unwrap_or_else(|| {
-            let under = screen.top() + crate::noodle::rows_bottom(rows) * self.view.zoom + t.space_xs;
-            let y = under.clamp(room.top(), (room.bottom() - size.y).max(room.top()));
-            Rect::from_min_size(Pos2::new(x, y), size)
-        })
+        let round = [over, below].into_iter().chain(sides).chain(past(over)).chain(past(below));
+        round.chain([on]).chain(past(on)).map(place).find(free).unwrap_or_else(|| place(on))
     }
 
     /// ⌘D and the toolbar's copy.

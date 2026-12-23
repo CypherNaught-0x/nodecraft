@@ -45,6 +45,135 @@ fn the_toolbar_covers_neither_its_card_nor_the_bars_wherever_the_card_is() {
     assert!(sides[0] > 0 && sides[1] + sides[2] > 0, "over the card where there is room, elsewhere where there is none: {sides:?}");
 }
 
+/// Window sizes, the interface at 100 % and at 200 %, which leaves half of the points each way.
+#[cfg(not(target_arch = "wasm32"))]
+fn windows() -> impl Iterator<Item = Vec2> {
+    [Vec2::new(1200.0, 850.0), Vec2::new(1000.0, 700.0), Vec2::new(640.0, 400.0)].into_iter().flat_map(|window| [window, window / 2.0])
+}
+
+/// What stands on the canvas for good: the bars, the rail, the dock, and the zoom pill with the map.
+#[cfg(not(target_arch = "wasm32"))]
+fn chrome(h: &Harness<'static, NodeCraftApp>) -> Vec<(&'static str, Rect)> {
+    let app = h.state();
+    let frame = app.shell_frame();
+    let dock = frame.dock.map(|rect| ("dock", rect));
+    frame.pieces().chain(dock).chain(app.corner_piece().map(|rect| ("corner", rect))).filter(|(_, rect)| rect.is_positive()).collect()
+}
+
+/// Card `N` with two results and its toolbar in a window of `size`, its corner this far into the free canvas.
+#[cfg(not(target_arch = "wasm32"))]
+fn put(h: &mut Harness<'static, NodeCraftApp>, size: Vec2, at: Vec2) {
+    // A test's window has a margin of 8 points round what it shows.
+    h.set_size(size + Vec2::splat(16.0));
+    h.state_mut().selection.only(N);
+    h.run_steps(8);
+    let app = h.state_mut();
+    let corner = app.shell_frame().content.min + at;
+    let there = app.view.rect_to_screen(app.viewport.min, app.navigation.geometry.rects[&N]).min;
+    app.view.pan_by(corner - there);
+    h.run_steps(6);
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn the_toolbar_is_clear_of_all_that_stands_there_and_of_its_cards_title() {
+    let (mut h, _) = scene("mock-square");
+    record(&mut h, 1, [8, 16]);
+    let mut wrong = Vec::new();
+    for size in windows() {
+        for (map, dock) in [(false, false), (true, false), (false, true)] {
+            (h.state_mut().navigation.visible, h.state_mut().versions.open) = (map, dock);
+            for x in [-120.0, 4.0, 200.0, size.x - 160.0] {
+                for y in [-40.0, 0.0, 6.0, 30.0, 70.0, size.y - 120.0] {
+                    put(&mut h, size, Vec2::new(x, y));
+                    let what = format!("{size:?}, map {map}, dock {dock}, card at {x}, {y}");
+                    let area = egui::Id::new(("card_toolbar", N));
+                    let shown = h.ctx.memory(|memory| memory.areas().is_visible(&egui::LayerId::new(egui::Order::Middle, area)));
+                    let card = card(&h);
+                    let frame = h.state().shell_frame();
+                    assert_eq!(frame.dock.is_some(), dock, "{what}");
+                    let hidden = !card.intersects(frame.content) || (dock && !frame.beside);
+                    if shown == hidden {
+                        wrong.push(format!("{what}: there is {}toolbar", if shown { "a " } else { "no " }));
+                    }
+                    if !shown {
+                        continue;
+                    }
+                    let bar = bar(&h);
+                    if !frame.content.expand(0.6).contains_rect(bar) {
+                        wrong.push(format!("{what}: {bar:?} leaves {:?}", frame.content));
+                    }
+                    for (name, rect) in chrome(&h) {
+                        if rect.shrink(0.6).intersects(bar) {
+                            wrong.push(format!("{what}: {bar:?} lies on the {name} at {rect:?}"));
+                        }
+                    }
+                    let title = card.with_max_y(card.top() + crate::noodle::rows_bottom(0) * h.state().view.zoom).intersect(frame.content);
+                    // Without its height under the title it can only cover that.
+                    if title.is_positive() && title.bottom() + bar.height() <= frame.content.bottom() && title.shrink(0.6).intersects(bar) {
+                        wrong.push(format!("{what}: {bar:?} covers the title at {title:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn what_a_card_opens_is_clear_of_all_that_stands_there() {
+    let mut wrong = Vec::new();
+    for label in [card::composer::RUN_SETTINGS, "Results: "] {
+        let mut opened = 0;
+        for size in windows() {
+            for map in [false, true] {
+                for at in [Vec2::new(10.0, 10.0), Vec2::new(size.x - 440.0, 10.0), Vec2::new(10.0, size.y - 560.0), Vec2::new(40.0, -260.0)] {
+                    let (mut h, _) = scene("mock-square");
+                    record(&mut h, 1, [8, 16]);
+                    record(&mut h, 2, [8, 16]);
+                    h.state_mut().navigation.visible = map;
+                    put(&mut h, size, at);
+                    let what = format!("{label} in {size:?}, map {map}, card at {at:?}");
+                    let visible = |h: &Harness<'static, NodeCraftApp>| h.ctx.memory(|memory| memory.areas().visible_layer_ids());
+                    let before = visible(&h);
+                    let button = h
+                        .get_all_by_role(Role::Button)
+                        .filter(|node| node.accesskit_node().label().is_some_and(|name| name.starts_with(label)))
+                        .map(|node| node.rect().center())
+                        .find(|at| h.ctx.layer_id_at(*at).is_some_and(|layer| layer.order == egui::Order::Background || layer.order == egui::Order::Middle));
+                    // Out of view, or under something else: nobody presses that.
+                    let in_reach = |at: &Pos2| {
+                        let above = chrome(&h).into_iter().map(|(_, rect)| rect).chain(h.state().toolbar);
+                        h.state().shell_frame().content.contains(*at) && !above.into_iter().any(|rect| rect.contains(*at))
+                    };
+                    let Some(button) = button.filter(in_reach) else { continue };
+                    h.drag_at(button);
+                    h.run_steps(1);
+                    h.drop_at(button);
+                    h.run_steps(12);
+                    let new: Vec<_> = visible(&h).into_iter().filter(|layer| !before.contains(layer) && layer.order == egui::Order::Foreground).collect();
+                    let Some(popup) = new.first().and_then(|layer| h.ctx.memory(|memory| memory.area_rect(layer.id))) else {
+                        wrong.push(format!("{what}: nothing opened"));
+                        continue;
+                    };
+                    opened += 1;
+                    if !h.state().viewport.expand(0.6).contains_rect(popup) {
+                        wrong.push(format!("{what}: {popup:?} leaves the window"));
+                    }
+                    for (name, rect) in chrome(&h) {
+                        if rect.shrink(0.6).intersects(popup) {
+                            wrong.push(format!("{what}: {popup:?} lies on the {name} at {rect:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(opened > 12, "{label}: opened {opened} times: {}", wrong.join("\n"));
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 #[test]
 fn duplicate_does_what_its_shortcut_does() {
     let copy = |by_key: bool| {

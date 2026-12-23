@@ -1341,7 +1341,9 @@ the same header, body and footer, its place and size from the shell, and is take
 The toolbar of a selected card draws in the panel order. It follows the card, so it is not cascaded, and it
 stays on the free canvas: below the bars (#1115), between the rail and the dock or the window's edge, and
 clear of the zoom pill and the map. Where there is no room for it over the card it goes under the card, or
-beside it. A panel that fills the canvas of a small window leaves it out. A comment pin that would lie on the
+beside it, or past what is in the way; on a card with no room round it, under the title and the ports, so that
+it never covers those. **Run settings** and a card's results keep to the same free canvas (`card/popover.rs`)
+and scroll where it is too low for them. A panel that fills the canvas of a small window leaves it out. A comment pin that would lie on the
 toolbar, and take its clicks, stands beside it until the card is let go.
 
 ## Menu and panel inventory (#959, in progress)
