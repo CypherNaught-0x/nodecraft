@@ -587,13 +587,13 @@ impl nodecraft_providers::Provider for OwnAddress {
         Some("https://gateway.example/v1")
     }
     fn submit<'a>(&'a self, _: &'a nodecraft_providers::ProviderJob) -> Refused<'a, nodecraft_providers::Submission> {
-        unreachable!("nothing is run")
+        panic!("nothing is run")
     }
     fn poll<'a>(&'a self, _: &'a nodecraft_providers::JobHandle) -> Refused<'a, nodecraft_providers::JobProgress> {
-        unreachable!("nothing is run")
+        panic!("nothing is run")
     }
     fn cancel<'a>(&'a self, _: &'a nodecraft_providers::JobHandle) -> Refused<'a, ()> {
-        unreachable!("nothing is run")
+        panic!("nothing is run")
     }
 }
 
