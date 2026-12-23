@@ -88,29 +88,10 @@ fn mapping947_real_reorder_rename_and_document_replacement_keep_the_editor_bound
     }
 }
 #[test]
-#[ignore = "manual public-safe GPU evidence; NODECRAFT_MAPPING947_CAPTURE"]
-fn mapping947_visual_evidence() {
-    let folder = std::path::PathBuf::from(std::env::var_os("NODECRAFT_MAPPING947_CAPTURE").unwrap());
-    std::fs::create_dir_all(&folder).unwrap();
-    for (theme, name) in [(crate::theme::ThemeKind::Dark, "dark"), (crate::theme::ThemeKind::Light, "light")] {
-        let mut state = app();
-        state.comfy_mapping = None;
-        state.theme = theme;
-        state.selection.only(N);
-        let mut h = Harness::builder().wgpu().with_size(egui::Vec2::new(1100.0, 850.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), state);
-        crate::theme::apply(&h.ctx, theme);
-        h.run();
-        h.render().unwrap().save(folder.join(format!("before-{name}.png"))).unwrap();
-        h.state_mut().open_comfy_mapping(N);
-        crate::theme::apply(&h.ctx, theme);
-        h.run();
-        h.get_by_label("Show 2.strength").click();
-        h.run();
-        h.render().unwrap().save(folder.join(format!("editor-{name}.png"))).unwrap();
-        h.get_by_label("Apply fields").click();
-        h.run();
-        h.render().unwrap().save(folder.join(format!("after-{name}.png"))).unwrap();
-    }
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_workflow_fields() {
+    use egui::accesskit::Role;
+    crate::app::appearance::look_tests::at_every_size("workflow-fields", app, (Role::CheckBox, "Show 2.strength"), |h| h.run_steps(20));
 }
 
 /// #1116: Workflow fields is a tool, a floating panel kept in the panel area at 640 × 400;
