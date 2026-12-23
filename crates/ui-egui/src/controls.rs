@@ -451,7 +451,7 @@ pub fn switch(ui: &mut Ui, t: &Tokens, name: &str, on: &mut bool) -> Response {
 /// A switch's track and knob in `rect`, for a control that is answered elsewhere.
 fn paint_switch(ui: &Ui, response: &Response, rect: Rect, on: bool, off: bool, t: &Tokens) {
     let radius = rect.height() / 2.0;
-    let slid = ui.ctx().animate_bool_with_time(response.id.with("slid"), on, ui.style().animation_time);
+    let slid = ui.ctx().animate_bool_with_time(response.id.with("slid"), on, crate::theme::press_time(ui.ctx()));
     let painter = ui.painter();
     let (track, knob) = if off {
         (Color32::TRANSPARENT, t.text_off)
@@ -560,9 +560,25 @@ pub fn busy(ui: &mut Ui, t: &Tokens, words: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = t.space_s;
         ui.spacing_mut().interact_size.y = t.min_target;
-        ui.add(egui::Spinner::new().size(t.icon_size).color(t.text_muted));
+        turning(ui, t);
         ui.add(egui::Label::new(Role::Body.text(words, t.text)).wrap());
     });
+}
+
+/// That ring. With less motion it stands still, but still looks now and then whether the work is done, as
+/// what waits for it may only ask while it is drawn.
+pub fn turning(ui: &mut Ui, t: &Tokens) -> Response {
+    if !crate::theme::reduced_motion(ui.ctx()) {
+        return ui.add(egui::Spinner::new().size(t.icon_size).color(t.text_muted));
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(t.icon_size), Sense::hover());
+    response.widget_info(|| WidgetInfo::new(egui::WidgetType::ProgressIndicator));
+    // Three quarters of a circle, as the one that turns has.
+    let radius = rect.width() / 2.0 - t.stroke_strong;
+    let points = (0..=18).map(|step| rect.center() + radius * Vec2::angled(std::f32::consts::TAU * 0.75 * step as f32 / 18.0));
+    ui.painter().add(egui::Shape::line(points.collect(), Stroke::new(t.stroke_strong, t.text_muted)));
+    response
 }
 
 /// How far something is, as a thin line. The words beside it say the same.
@@ -633,7 +649,7 @@ fn state(ui: &Ui, response: &Response) -> State {
 /// A control's ground, which fades to `over` as the pointer arrives and answers a press at once.
 pub(crate) fn fill(ui: &Ui, response: &Response, rest: Color32, over: Color32, pressed: Color32) -> Color32 {
     let state = state(ui, response);
-    let near = ui.ctx().animate_bool_with_time(response.id.with("near"), state != State::Rest, ui.style().animation_time);
+    let near = ui.ctx().animate_bool_with_time(response.id.with("near"), state != State::Rest, crate::theme::press_time(ui.ctx()));
     if state == State::Pressed { pressed } else { rest.lerp_to_gamma(over, near) }
 }
 

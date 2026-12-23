@@ -904,6 +904,11 @@ pub fn set_reduced_motion(ctx: &egui::Context, less: bool) {
     ctx.data_mut(|data| data.insert_temp(motion_id(), less));
 }
 
+/// How long a control's colour takes to follow the pointer: no time at all with less motion.
+pub fn press_time(ctx: &egui::Context) -> f32 {
+    if reduced_motion(ctx) { 0.0 } else { applied(ctx).unwrap_or(ThemeKind::Dark).tokens().motion_press }
+}
+
 /// Text sizes, spacing and motion of egui's own widgets, so one the shell hasn't replaced still
 /// belongs. egui's `Small` text (`.small()`, 9 pt by default) is never smaller than a label (#1124).
 fn style_metrics(style: &mut egui::Style, t: &Tokens, less: bool) {
@@ -915,7 +920,10 @@ fn style_metrics(style: &mut egui::Style, t: &Tokens, less: bool) {
         (TextStyle::Heading, FontId::proportional(t.title_size)),
         (TextStyle::Monospace, FontId::monospace(t.label_size)),
     ]);
-    style.animation_time = if less { 0.0 } else { t.motion_press };
+    // What egui fades by itself is mostly a menu or a panel that opens. The shell's own controls answer
+    // the pointer in `press_time`.
+    style.animation_time = if less { 0.0 } else { t.motion_open };
+    style.scroll_animation = if less { egui::style::ScrollAnimation::none() } else { Default::default() };
     let spacing = &mut style.spacing;
     spacing.item_spacing = vec2(t.space_s, t.space_s);
     spacing.button_padding = vec2(t.space_m, t.button_padding_y);
@@ -1224,7 +1232,7 @@ mod tests {
             assert_eq!(style.spacing.interact_size.y, 32.0, "{kind:?}");
             assert_eq!(style.spacing.button_padding, egui::vec2(12.0, 7.0), "{kind:?}");
             assert_eq!(style.spacing.item_spacing, egui::vec2(8.0, 8.0), "{kind:?}");
-            assert_eq!(style.animation_time, t.motion_press, "{kind:?}");
+            assert_eq!((style.animation_time, press_time(&ctx)), (t.motion_open, t.motion_press), "{kind:?}");
             assert_eq!(style.visuals, visuals(kind), "{kind:?}");
             let w = &style.visuals.widgets;
             assert!([w.inactive, w.hovered, w.active, w.open].iter().all(|widget| widget.expansion == 0.0), "{kind:?} nothing grows under the pointer");

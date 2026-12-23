@@ -585,8 +585,7 @@ impl View<'_> {
         ui.horizontal(|ui| {
             if input.port_type.modality != Modality::Text {
                 if self.loading == Some(input.port.as_str()) {
-                    ui.spinner();
-                    ui.label("Reading the file…");
+                    crate::controls::busy(ui, t, "Reading the file…");
                 } else {
                     let choose = ui.add_enabled(self.loading.is_none(), egui::Button::new(if many { "Add a file…" } else { "Choose a file…" }));
                     if choose.clicked() {

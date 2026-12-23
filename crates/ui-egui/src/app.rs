@@ -4079,6 +4079,8 @@ mod empty_canvas1119_tests;
 #[cfg(test)]
 mod focus1108_tests;
 #[cfg(test)]
+mod motion_tests;
+#[cfg(test)]
 mod names1118_tests;
 #[cfg(test)]
 mod notices1110_tests;
