@@ -229,6 +229,12 @@ pub struct CardView<'a> {
     pub links: Option<PortLinks<'a>>,
 }
 
+/// The layer a card is drawn on, above `canvas`. It doesn't depend on which `Ui` draws the card, so a
+/// card keeps its place among the others while a menu holds the canvas.
+pub(crate) fn layer(canvas: egui::LayerId, node: NodeId) -> egui::LayerId {
+    egui::LayerId::new(canvas.order, egui::Id::new(("nodecraft.card", node)))
+}
+
 pub fn show(
     parent: &mut egui::Ui,
     view: &CanvasView,
@@ -287,7 +293,7 @@ pub fn show(
         editor.mark_hidden();
         return None;
     }
-    let layer = egui::LayerId::new(parent.layer_id().order, parent.id().with(("node_layer", node.id)));
+    let layer = layer(parent.layer_id(), node.id);
     parent.ctx().set_sublayer(parent.layer_id(), layer);
     let transform = egui::emath::TSTransform::new(origin.to_vec2() + view.pan, view.zoom);
     parent.ctx().set_transform_layer(layer, transform);

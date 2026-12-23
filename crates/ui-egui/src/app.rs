@@ -554,6 +554,8 @@ pub struct NodeCraftApp {
     /// World rectangles painted this frame: authoritative for selection, noodle anchors,
     /// port drop targets and scoped host geometry, independent of schema-cache eviction.
     painted: BTreeMap<NodeId, Rect>,
+    /// The selected cards that have come to the front since they were selected: it happens once.
+    raised: BTreeSet<NodeId>,
     input_ports: input_ports::Cache,
     wiring: Option<Wiring>,
     /// A connection started from the keyboard (#1109), separate from a pointer drag.
@@ -1346,6 +1348,7 @@ impl NodeCraftApp {
             marquee: None,
             fields: fields::Fields::default(),
             painted: BTreeMap::new(),
+            raised: BTreeSet::new(),
             input_ports: input_ports::Cache::default(),
             wiring: None,
             key_wiring: None,
@@ -2016,8 +2019,9 @@ impl NodeCraftApp {
             self.mesh_views.retain(|id, _| canvas.nodes().contains_key(id));
             self.schemas.retain(|id| canvas.nodes().contains_key(id));
             self.selection.retain_existing(canvas);
-            // Selected cards draw last, on top.
+            // Selected cards draw last. What lies on top is the order of their layers: see `raised`.
             let selected = self.selection.clone();
+            self.raised.retain(|id| selected.contains(*id));
             self.painted.clear();
             let prompt_wired: BTreeSet<NodeId> =
                 canvas.edges().values().filter(|edge| edge.to.port == nodecraft_nodes::generation::PROMPT).map(|edge| edge.to.node).collect();
@@ -2040,7 +2044,6 @@ impl NodeCraftApp {
             // Pictures of what running cards are making, painted over every card.
             let mut run_pictures = Vec::new();
             self.run_pictures.keep(|node| self.runs.as_ref().is_some_and(|runs| runs.picture(self.canvas, node).is_some()));
-            let mut top_layer = None;
             for node in
                 canvas.nodes().values().filter(|node| !selected.contains(node.id)).chain(canvas.nodes().values().filter(|node| selected.contains(node.id)))
             {
@@ -2231,7 +2234,9 @@ impl NodeCraftApp {
                     let r = result.response;
                     let context = result.context;
                     self.painted.insert(node.id, r.rect);
-                    top_layer = Some(r.layer_id);
+                    if selected.contains(node.id) && self.raised.insert(node.id) {
+                        ui.ctx().move_to_top(r.layer_id);
+                    }
                     let tag_painter = egui::Painter::new(ui.ctx().clone(), r.layer_id, tag_world_clip(&self.view, viewport, ui.clip_rect()));
                     if node.kind == nodecraft_nodes::deck::ID && self.view.zoom >= card::BODY_MIN_ZOOM {
                         let inner = r.rect.shrink(t.card_padding);
@@ -2626,7 +2631,12 @@ impl NodeCraftApp {
                     );
                 }
             }
-            if let Some(layer) = top_layer {
+            // Over every card: on the layer of the topmost one.
+            let top = |ctx: &egui::Context| {
+                let cards: std::collections::HashSet<_> = self.painted.keys().map(|id| card::layer(ui.layer_id(), *id)).collect();
+                ctx.memory(|memory| memory.layer_ids().filter(|layer| cards.contains(layer)).last())
+            };
+            if let Some(layer) = (!run_pictures.is_empty()).then(|| top(ui.ctx())).flatten() {
                 let painter = egui::Painter::new(ui.ctx().clone(), layer, tag_world_clip(&self.view, viewport, ui.clip_rect()));
                 for tile in &run_pictures {
                     tile.paint(ui, &painter, &self.view, viewport.min, t);
@@ -3182,7 +3192,7 @@ impl NodeCraftApp {
                 // Canvas-owned navigation is not a floating Window, so quick-add over a visible
                 // minimap stays available; a *held* minimap gesture is refused by the busy gate.
                 || layer == egui::LayerId::new(egui::Order::Foreground, ui.id().with("navigation_overlay"))
-                || (layer.order == canvas.order && self.painted.keys().any(|id| layer.id == ui.id().with(("node_layer", *id))))
+                || (layer.order == canvas.order && self.painted.keys().any(|id| layer == card::layer(canvas, *id)))
         };
         if ui.ctx().layer_id_at(pointer).is_some_and(|layer| layer.order >= canvas.order && !canvas_family(layer)) {
             return false;
@@ -3873,7 +3883,11 @@ impl NodeCraftApp {
         let target = on_canvas
             .then(|| {
                 best.map(|(_, _, node, input, at)| (node, input, at)).or_else(|| {
-                    wire_body::target(canvas, &self.painted, &self.input_ports, &self.selection, wiring, world, |node, input| accepts(node, input).is_ok())
+                    let front = |node| {
+                        let layer = card::layer(ui.layer_id(), node);
+                        ui.ctx().memory(|memory| memory.layer_ids().position(|other| other == layer))
+                    };
+                    wire_body::target(canvas, &self.painted, &self.input_ports, front, wiring, world, |node, input| accepts(node, input).is_ok())
                 })
             })
             .flatten();
@@ -4263,6 +4277,8 @@ mod held_restart_tests;
 #[cfg(test)]
 mod stale_tests;
 
+#[cfg(test)]
+mod card_surface_tests;
 #[cfg(test)]
 mod floating957_tests;
 #[cfg(test)]

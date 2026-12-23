@@ -434,7 +434,7 @@ action. Hidden conditional fields keep their draft and suppress unresolvable fie
 same notice offers a way to discard. These drafts are not silently committed during rendering.
 
 New sizing tokens cover preview length, editor rows, title minimum size and handle hit/stroke
-sizes. The selected card is painted last. The home bounds are computed only for startup/reset.
+sizes. Selecting a card brings it to the front, once: it stays on top until another one is selected. The home bounds are computed only for startup/reset.
 
 ## Discussion markers
 
