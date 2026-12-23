@@ -879,6 +879,7 @@ fn template(id: &str) -> (Session, Value) {
         // The keys service isn't registered here: dispatch must fail cleanly, never panic.
         "keys.set" => json!({"account":"openai","key":"sk-test-123456789"}),
         "keys.remove" | "keys.status" | "keys.test" => json!({"account":"openai"}),
+        "file.new" => json!({"discard_dirty":true}),
         "file.open" => json!({"location":"template.ncraft","discard_dirty":true}),
         "file.save" => json!({"background":false,"overwrite":true}),
         "file.save_as" => json!({"location":"new.ncraft","overwrite":true}),
@@ -1217,6 +1218,12 @@ fn typed_template_panic_hunt() {
                     if id == "canvas.paste" {
                         assert_ne!(after, before, "a successful paste is a document edit");
                         assert_eq!(session.revision(), revision + 1);
+                    }
+                    if id == "file.new" {
+                        // The one that puts another project in this one's place, with nothing to undo.
+                        assert_ne!(after.id(), before.id());
+                        assert!(!session.can_undo() && !session.can_redo());
+                        continue;
                     }
                     if id.starts_with("file.") || id.starts_with("export.") {
                         // File and export commands write outside the project; neither edits it.

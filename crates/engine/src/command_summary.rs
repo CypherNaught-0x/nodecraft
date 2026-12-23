@@ -15,6 +15,7 @@ impl CommandSpec {
 const SUMMARIES: &[(&str, &str)] = &[
     ("edit.undo", "Takes back the last change"),
     ("edit.redo", "Puts back the change you undid"),
+    ("file.new", "Starts an empty project in this window"),
     ("file.open", "Opens a project file"),
     ("file.save", "Saves the project where it was last saved"),
     ("file.save_as", "Saves the project to a new file"),

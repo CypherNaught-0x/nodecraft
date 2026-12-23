@@ -486,6 +486,9 @@ the same comparison (`docs/decisions/2026-12-22-safe-saving.md`). Undo entries
 carry content state IDs, so undo/redo to the saved state clears dirty even though revision increases.
 `file_status()` plus `status_revision()` notify hosts of save/dirty/recovery changes independently
 of `DocChanged`; saving does not manufacture document edits.
+`file.new {discard_dirty?}` puts a new, untitled project (`engine::starter`, also what a window starts
+with) in place of the open one, under the same refusals as Open and with a project id of its own
+([decision](decisions/2026-12-22-new-project-and-canvases.md)).
 A host that installs a `SaveRunner` (the native app) can pass `background: true` to `file.save`/
 `file.save_as`: the snapshot is taken on the calling thread, the file work runs as a `SaveJob` on
 the host's thread, and the result is `{saved:false,saving:true}` until `Session::poll_file`

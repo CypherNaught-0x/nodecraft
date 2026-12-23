@@ -214,7 +214,8 @@ out and holds the keychain thread for up to 25 seconds. `providers.settings_set`
 provider requests and stored keys are sent, so it is human-only too; `providers.settings_get` can
 read the saved addresses without keys or the installation salt. `file.open`, `file.save`,
 `file.save_as` and `file.cancel` are agent commands, admitted only inside allowed folders (see
-the bridge section above, #423). `history.export` writes a result to a file anywhere on the
+the bridge section above, #423). `file.new` is human-only: it closes the project the person has
+open (#1226). `history.export` writes a result to a file anywhere on the
 machine, so it is human-only for the same reason (#557), as are `timeline.export_interchange` and
 `deck.export` (#692) with `deck.export_images`, and `file.save_copy`, which writes a copy of the whole project.
 `history.copy` puts a result on the person's clipboard, where their next paste takes it from, so it is human-only too (#831). `run.record` writes results the host ran, and

@@ -251,6 +251,10 @@ pub enum Effect {
     Backup {
         request: crate::backup::Request,
     },
+    /// Put a new project ([`crate::starter`]) in this one's place (`file.new`).
+    New {
+        discard_dirty: bool,
+    },
     Open {
         location: nodecraft_format::StorageLocation,
         discard_dirty: bool,

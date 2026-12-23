@@ -407,6 +407,9 @@ pub const HUMAN_ONLY: &[&str] = &[
     "file.forget_versions",
     "recovery.open_copy",
     "recovery.delete",
+    // It closes the project the person has open, for one no file holds yet. An agent that needs a
+    // project of its own runs in a session of its own (`nodecraft-cli mcp`).
+    "file.new",
     // Moving OS focus belongs to the person; the narrow desktop owner channel uses dispatch.
     "file.focus_owner",
     // The library is shared by every project and outside undo, so only a person changes it.

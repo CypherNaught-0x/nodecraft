@@ -349,6 +349,7 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "canvas.search_next",
         "canvas.search_previous",
         "canvas.search_close",
+        "file.new",
         "file.open",
         "file.save",
         "file.save_as",
