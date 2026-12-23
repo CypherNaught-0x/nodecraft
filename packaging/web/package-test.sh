@@ -9,7 +9,7 @@ trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 export CARGO_TARGET_DIR="$TMP/target" DIST="$TMP/dist" NODECRAFT_VERSION=0.0.1 GITHUB_STEP_SUMMARY="$TMP/summary"
-export MAX_FILE_BYTES=100000
+export MAX_FILE_BYTES=100000 WASM_BUDGET_BYTES=50000
 # The messages below are the ones people read outside Actions too.
 unset GITHUB_ACTIONS
 SITE="$CARGO_TARGET_DIR/web-package/nodecraft-web-0.0.1"
@@ -17,11 +17,12 @@ ZIP="$DIST/nodecraft-web-0.0.1.zip"
 mkdir -p "$SITE"
 echo '<!doctype html>' >"$SITE/index.html"
 
-# try <wasm bytes>: package a site with a .wasm of that size; sets `out` and `status`.
+# try <wasm bytes> [option...]: package a site with a .wasm of that size; sets `out` and `status`.
 try() {
   head -c "$1" /dev/zero >"$SITE/app_bg.wasm"
+  shift
   status=0
-  out="$("$HERE/package.sh" --skip-build 2>&1)" || status=$?
+  out="$("$HERE/package.sh" --skip-build "$@" 2>&1)" || status=$?
 }
 
 try 1000
@@ -29,6 +30,19 @@ try 1000
 [ -f "$ZIP" ] || fail "no zip for a small site"
 case "$out" in *warning:*) fail "a small site warned: $out" ;; esac
 grep -q 'app_bg.wasm.*1000 bytes' "$GITHUB_STEP_SUMMARY" || fail "the size is not in the step summary"
+
+try 50000 --check-budget
+[ "$status" = 0 ] || fail "a module within its budget was refused: $out"
+case "$out" in *warning:*) fail "a module within its budget warned: $out" ;; esac
+
+try 50001
+[ "$status" = 0 ] || fail "a module over its budget stopped a package nobody checks: $out"
+[ -f "$ZIP" ] || fail "no zip for a module over its budget"
+case "$out" in *"warning: app_bg.wasm is 50001 bytes, 1 over its budget of 50000 (49999 left"*"raise WASM_BUDGET_BYTES"*) ;; *) fail "no warning over the budget: $out" ;; esac
+
+try 50001 --check-budget
+[ "$status" = 1 ] || fail "a module over its budget passed the check (exit $status): $out"
+case "$out" in *"error: app_bg.wasm is 50001 bytes, 1 over its budget of 50000"*) ;; *) fail "no error over the budget: $out" ;; esac
 
 try 95000
 [ "$status" = 0 ] || fail "a site under the limit was refused: $out"
