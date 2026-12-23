@@ -297,14 +297,17 @@ pub(crate) fn build_request(c: &Context<'_>, request: &Request, for_write: bool)
         return Err(Error::new(ErrorKind::InvalidInput, "an export writes at most 256 results at a time"));
     }
     let host = host(c)?;
-    let destination = host.destination(&request.destination, for_write);
-    let plan = entries(c, request)?;
-    Ok(ExportPlan { destination: destination?, ..plan })
+    planned(c, request, || host.destination(&request.destination, for_write))
 }
 
-/// What [`build_request`] plans, before it is decided where the files go: the plan of a ZIP
-/// (#1224), whose `destination` stays empty.
+/// What [`build_request`] plans for no folder at all: the plan of a ZIP (#1224), whose
+/// `destination` stays empty.
 pub(crate) fn entries(c: &Context<'_>, request: &Request) -> Result<ExportPlan, Error> {
+    planned(c, request, || Ok(PathBuf::new()))
+}
+
+/// A host that can't write folders at all says so before anything about the canvas.
+fn planned(c: &Context<'_>, request: &Request, destination: impl FnOnce() -> Result<PathBuf, Error>) -> Result<ExportPlan, Error> {
     let format = request.format.clone().unwrap_or_default();
     format.validate()?;
     // Refused here, before a single byte: an unimplemented conversion must not write the stored
@@ -317,6 +320,7 @@ pub(crate) fn entries(c: &Context<'_>, request: &Request) -> Result<ExportPlan, 
         Some(value) => Template::parse(value)?,
         None => Template::default(),
     };
+    let destination = destination()?;
     let canvas = c.document.canvases().get(&request.canvas).ok_or_else(|| Error::new(ErrorKind::NotFound, "no canvas with this id is open in this project"))?;
     let nodes = canvas.nodes();
 
@@ -325,7 +329,7 @@ pub(crate) fn entries(c: &Context<'_>, request: &Request) -> Result<ExportPlan, 
         let position = u32::try_from(index).map_err(|_| Error::new(ErrorKind::InvalidInput, "too many results to export"))?.saturating_add(1);
         entries.push(resolve(c, request, nodes, source, position, &template, action));
     }
-    Ok(ExportPlan { destination: PathBuf::new(), collision: request.on_collision.unwrap_or_default(), format, entries })
+    Ok(ExportPlan { destination, collision: request.on_collision.unwrap_or_default(), format, entries })
 }
 
 /// One entry's answer when it cannot become a file: the request that was refused, and why.
