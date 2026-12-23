@@ -140,12 +140,23 @@ fn a_look_at_the_file_keeps_what_is_waiting() {
 fn a_file_that_cannot_be_used_whole_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = window(dir.path());
-    a.update(|s| s.budgets.total_usd_cents = Some(100));
+    a.update(|s| {
+        s.budgets.total_usd_cents = Some(100);
+        s.providers.install_salt = "salt".into();
+    });
     a.flush().unwrap();
-    for bad in ["not [ toml", "schema_version = 2\n[budgets]\ntotal_usd_cents = 900\n[appearance]\ntheme = \"purple\"\n", "schema_version = 99\n"] {
+    for bad in [
+        "",
+        "\n",
+        "# mine\n",
+        "not [ toml",
+        "schema_version = 2\n[budgets]\ntotal_usd_cents = 900\n[appearance]\ntheme = \"purple\"\n",
+        "schema_version = 99\n",
+    ] {
         std::fs::write(dir.path().join("config.toml"), bad).unwrap();
         a.refresh();
         assert_eq!(a.get().budgets.total_usd_cents, Some(100), "{bad}");
+        assert_eq!(a.get().providers.install_salt, "salt", "{bad}");
         assert!(!a.take_merged());
     }
     std::fs::remove_file(dir.path().join("config.toml")).unwrap();
@@ -154,6 +165,69 @@ fn a_file_that_cannot_be_used_whole_changes_nothing() {
     a.update(|s| s.canvas.zoom_speed = 2.0);
     a.flush().unwrap();
     assert_eq!(peek_at(dir.path()).budgets.total_usd_cents, Some(100), "and the file is made again, with everything");
+}
+
+/// An empty file is one an editor or a full disk cut off: the next save writes everything again.
+#[test]
+fn an_emptied_file_is_filled_again_by_the_next_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = window(dir.path());
+    a.update(|s| {
+        s.budgets.total_usd_cents = Some(100);
+        s.providers.install_salt = "salt".into();
+        s.keys.accounts = vec!["fal".into()];
+    });
+    a.flush().unwrap();
+    std::fs::write(dir.path().join("config.toml"), "\n").unwrap();
+    a.update(|s| s.canvas.zoom_speed = 2.0);
+    a.flush().unwrap();
+    assert_eq!(&peek_at(dir.path()), a.get());
+    assert_eq!((a.get().budgets.total_usd_cents, a.get().canvas.zoom_speed), (Some(100), 2.0));
+}
+
+/// Without its salt ComfyUI is off in this window, so one that is gone from the file isn't taken over.
+#[test]
+fn a_salt_that_left_the_file_stays_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = window(dir.path());
+    a.update(|s| s.providers.install_salt = "salt".into());
+    a.flush().unwrap();
+    std::fs::write(dir.path().join("config.toml"), "schema_version = 2\n[appearance]\ntheme = \"light\"\n").unwrap();
+    a.refresh();
+    assert_eq!((a.get().appearance.theme, a.get().providers.install_salt.as_str()), (Theme::Light, "salt"));
+    a.update(|s| s.canvas.zoom_speed = 2.0);
+    a.flush().unwrap();
+    assert_eq!(peek_at(dir.path()).providers.install_salt, "salt");
+}
+
+/// Both windows open a project while the list is full: neither falls out, the oldest do.
+#[test]
+fn a_full_list_of_recent_projects_keeps_what_each_window_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |n: usize| std::env::temp_dir().join(format!("public-{n}.ncraft")).to_str().unwrap().to_owned();
+    let paths = |numbers: &[usize]| numbers.iter().map(|n| path(*n)).collect::<Vec<_>>();
+    let recent = || peek_at(dir.path()).projects.recent;
+    let mut first = window(dir.path());
+    first.update(|s| (1..=ProjectSettings::MAX_RECENT).rev().for_each(|n| s.projects.remember(&path(n))));
+    first.flush().unwrap();
+    let (mut a, mut b) = (window(dir.path()), window(dir.path()));
+    a.update(|s| s.projects.remember(&path(20)));
+    a.flush().unwrap();
+    b.update(|s| s.projects.remember(&path(21)));
+    b.flush().unwrap();
+    assert_eq!(recent(), paths(&[21, 20, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]));
+
+    // One that was in the list already and is opened again counts as opened too, and one that is
+    // removed here stays away.
+    a.refresh();
+    a.update(|s| s.projects.remember(&path(30)));
+    a.flush().unwrap();
+    b.update(|s| {
+        s.projects.forget(&path(1));
+        s.projects.remember(&path(5));
+    });
+    b.flush().unwrap();
+    assert_eq!(recent(), paths(&[5, 30, 21, 20, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13]));
 }
 
 /// Many windows at once, each with a change of its own: the file is whole at every moment, and

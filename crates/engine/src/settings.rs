@@ -600,15 +600,17 @@ pub fn peek_at(dir: &std::path::Path) -> NodeCraftSettings {
 }
 
 /// The settings saved in `dir`, and whether all of the file could be used: not when a section was
-/// invalid (its defaults are given) or a newer build wrote it. `None` without a readable file.
+/// invalid (its defaults are given), a newer build wrote it, or nothing is in it, as when an editor or
+/// a full disk cut it off. `None` without a readable file.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_at(dir: &std::path::Path) -> Option<(NodeCraftSettings, bool)> {
     use craft_settings::migrate::Upgrade;
     let mut doc = craft_settings::document::parse(&read_text(dir)?).ok()?;
+    let empty = doc.is_empty();
     // Upgraded in memory only; a failed step leaves a half-upgraded document, so use defaults.
     let upgrade = craft_settings::migrate::upgrade::<NodeCraftSettings>(&mut doc).ok()?;
     let (settings, errors) = craft_settings::document::deserialize_sections::<NodeCraftSettings>(&doc);
-    Some((settings, errors.is_empty() && !matches!(upgrade, Upgrade::Newer { .. })))
+    Some((settings, !empty && errors.is_empty() && !matches!(upgrade, Upgrade::Newer { .. })))
 }
 
 /// The text of the settings file in `dir`, unless there is none or it is far too long to be one.

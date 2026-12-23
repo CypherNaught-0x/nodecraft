@@ -68,6 +68,27 @@ fn merge_list(mine: &mut Vec<String>, base: &[String], theirs: &[String]) {
     mine.extend(theirs.iter().filter(|item| !base.contains(item) && !have.contains(*item)).cloned());
 }
 
+/// [`merge_list`] for the recent projects, which are newest first and only so many: what this window
+/// opened since `base`, then what the file has, so that the project another window opened last isn't
+/// the first to drop out.
+fn merge_recent(mine: &mut ProjectSettings, base: &ProjectSettings, theirs: &ProjectSettings) {
+    if mine == base || theirs == base {
+        return;
+    }
+    let (ours, was) = (mine.recent(), base.recent());
+    // What wasn't opened here since stands at the end, in the order it had.
+    let mut end = was.len();
+    let same = ours.iter().rev().take_while(|path| {
+        let at = was.iter().take(end).position(|old| old == *path);
+        end = at.unwrap_or_default();
+        at.is_some()
+    });
+    let opened = ours.len().saturating_sub(same.count());
+    let gone = |path: &String| was.contains(path) && !ours.contains(path);
+    let recent = ours.iter().take(opened).cloned().chain(theirs.recent().into_iter().filter(|path| !gone(path))).collect();
+    mine.recent = ProjectSettings { recent }.recent();
+}
+
 /// NodeCraft's settings and the file they are kept in (native only).
 #[derive(Debug)]
 pub struct SettingsStore {
@@ -170,9 +191,13 @@ impl SettingsStore {
     pub fn refresh(&mut self) {
         let Some((theirs, true)) = self.dir().and_then(super::read_at) else { return };
         let mut mine = self.get().clone();
-        merge_list(&mut mine.projects.recent, &self.base.projects.recent, &theirs.projects.recent);
+        merge_recent(&mut mine.projects, &self.base.projects, &theirs.projects);
         merge_list(&mut mine.keys.accounts, &self.base.keys.accounts, &theirs.keys.accounts);
         take_theirs(&mut mine, &self.base, &theirs);
+        // Without it ComfyUI is off, and a new one would forget which runs were this install's.
+        if mine.providers.install_salt.trim().is_empty() {
+            mine.providers.install_salt.clone_from(&self.get().providers.install_salt);
+        }
         self.merged |= self.inner.update(|settings| *settings = mine);
         self.base = theirs;
     }
