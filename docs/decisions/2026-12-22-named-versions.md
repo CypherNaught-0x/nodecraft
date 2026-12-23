@@ -27,6 +27,10 @@ the present as "Before restoring …", because undo ends when the project closes
 present, no second one is made. A restore too large for one step is refused and says to open the
 version as a copy.
 
+**A card put back says nothing about a later run.** What a card says about its last run was about what it
+asked for then. Once a version is restored or opened, a failure or a stop is let go of when the card no
+longer holds what it held at its end. What was or may have been billed stays said.
+
 **A copy is unsaved and keeps the project's identity,** as Save As does: the spending total and the
 jobs of the project go with it. It carries no versions, so it is an ordinary file again. It may be the
 only place its state is in, so it is never taken for a project nobody has touched: opening something else
