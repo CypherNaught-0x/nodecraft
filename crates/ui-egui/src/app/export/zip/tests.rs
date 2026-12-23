@@ -323,7 +323,9 @@ fn a_download_the_browser_refuses_is_never_called_saved() {
 
 #[test]
 fn only_the_places_there_are_get_named() {
-    assert_eq!(super::places(), "to a folder or as one ZIP");
+    // Windows starts out like this.
+    let here = if cfg!(unix) { "to a folder or as one ZIP" } else { "as one ZIP" };
+    assert_eq!(super::places(), here);
     let _windows = NoFolders::new();
     assert_eq!(super::places(), "as one ZIP");
     let mut h = show(app(&png(), "image/png", true));

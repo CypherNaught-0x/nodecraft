@@ -103,7 +103,9 @@ fn save967_each_media_card_writes_only_the_chosen_bytes() {
         let before = h.state().session.document().clone();
         let point = card_point(&h);
         secondary(&mut h, point);
-        assert!(h.query_by_label("Save to folder…").is_some(), "{kind} context at {point:?}, popup {}", egui::Popup::is_any_open(&h.ctx));
+        // Where folders can't be written (Windows) the same row makes a ZIP.
+        let row = if folder_saving_unavailable().is_none() { "Save to folder…" } else { zip_button_label() };
+        assert!(h.query_by_label(row).is_some(), "{kind} context at {point:?}, popup {}", egui::Popup::is_any_open(&h.ctx));
         h.get_by_label("Save as…").click();
         finish_file(&mut h);
         assert_eq!(std::fs::read(&path).unwrap(), bytes, "{kind}: {:?}", h.state().notice);
@@ -239,7 +241,7 @@ fn save967_nested_collection_card_menu_saves_one_exact_media_leaf() {
     h.state_mut().exports.answer = Some(dir.path().join("nested.png"));
     let point = card_point(&h);
     secondary(&mut h, point);
-    h.get_by_label_contains("Save as").click();
+    h.get_by_label("Save as").click();
     h.run();
     h.get_by_label(&format!("{port}: item 3 of 3")).click();
     finish_file(&mut h);
