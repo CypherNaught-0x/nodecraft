@@ -19,3 +19,6 @@ own editor sends when its preview setting is automatic.
 
 **Never on the wrong card.** Older servers send a picture without saying whose it is. It is shown
 only when exactly one tracked prompt is running; otherwise it is dropped.
+
+**Since changed:** the picture is in the card, where its result will be; see
+[a card's state is on the card](2026-12-22-a-cards-state-is-on-the-card.md).

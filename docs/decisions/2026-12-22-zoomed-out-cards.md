@@ -21,3 +21,6 @@ accessibility tree beyond the card's own name.
 **Videos, sounds and 3D models show their kind here, not a picture.** Their players decode ahead
 and hold memory per card, and an overview can have a thousand cards on screen. Images come from
 the preview cache, which decodes the smallest size (128 px) and is bounded.
+
+**Since changed:** the picture fills the card and the name lies on it; see
+[a card's state is on the card](2026-12-22-a-cards-state-is-on-the-card.md).

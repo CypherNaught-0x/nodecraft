@@ -38,8 +38,8 @@ bypassed cards. The light theme has the same structure. Why it looks this way:
 | `accent_text`, `selection_text` | as `text` | as `text` | status words, links, a highlighted row's text |
 | `selection_fill` | `#393940` | `#e2e2e6` | a highlighted row: the palette's, the top bar's open panel |
 | `done` | `#72cf8e` | `#15733c` | finished and in order: a success notice, a key the provider accepted |
-| `stale` | `#f5b34c` | `#8d5406` | needs attention: warnings, the badge on a card whose result no longer matches its inputs (its text is `card_fill`) |
-| `danger` | `#fd827b` | `#be2323` | errors and failed states; the **Can't check** badge (its text is `card_fill`) |
+| `stale` | `#f5b34c` | `#8d5406` | needs attention: warnings, the icon of a card whose result no longer matches its inputs, can't be checked or waits for you |
+| `danger` | `#fd827b` | `#be2323` | errors and failed states |
 | `danger_fill` / `_hover` / `_pressed` | `#cf3631` / `#d1403b` / `#b6302b` | `#be2323` / `#c12e2e` / `#a71f1f` | the last step of something that can't be undone; its text is `danger_ink`, white |
 | `current` | `#fffdf6` | `#0b3f63` | the light along a wire while its job runs |
 | `handle_fill` / `handle_glyph` | canvas / text | canvas / text | the `+` handle |
@@ -260,8 +260,8 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | Enter on a focused generation card, ⌘/Ctrl+Enter in its prompt, or its run button with the price | quote a run of that card (`run.quote`) and show its price, anything blocking it and any unknown part (a by-usage step whose provider can quote it is asked first, `run.estimate`, and the price shown again with its answer); **Generate for …** starts priced work (`run.start` with the quote's token and totals). The confirmation counts cached reuse as **N reused, free**; with only cached results, it says results are used where needed, already-active results stay in place, and nothing generates. Its button is **Continue without generating**: `run.start` applies any needed cached results but does nothing when they are already active. Cancel or Escape starts nothing. An edit after the quote makes it stale: nothing starts until it is quoted again. If the start fails, the dialog offers only Close, since the host may have taken the run. F2 or double-click still renames a generation card |
 | ⌘/Ctrl+Enter outside text fields, or **Run changed** in the palette | quote a run of every card that changed or hasn't run (`run.changed`, mode `pending`): each generation, action and technique card whose result is stale, part-made or missing, with the upstream it needs, in dependency order (notes, decks, routers, batches and sources have nothing to run). The confirmation, titled **Run changed**, names the cards that run (**Runs N cards: …**), the total, anything blocking it and any unknown part, as a card's own run does; **Run changed for …** starts exactly the quoted cards (`run.start`, mode `pending`), and Cancel or Escape starts nothing. A card with work between two cards of the run runs too, in order. Cards after a batch the run feeds wait for its results; the dialog says so, and the next ⌘/Ctrl+Enter runs them. A card still running from an earlier run keeps the start button off until it finishes, so nothing is charged twice. When everything is up to date it says **Nothing to run** and opens no dialog. A focused field keeps its own ⌘/Ctrl+Enter (a prompt quotes its card; multiline text commits), and the key yields to drags, open menus, the palette, panels, dialogs and the recovery question. Free actions still recompute on their own when their inputs change, without a quote (#965) |
 | **Run workflow** in the palette | the same, for the whole workflow (`run.workflow`, mode `workflow`): every generation and technique card, fresh or not, plus everything **Run changed** would run; a fresh action keeps its result. Never starts without the confirmation |
-| Click a card's **Stale ↻** badge (shown when its result no longer matches its inputs) | quote a refresh of that card with whatever upstream is stale or missing (`run.quote`, mode `with_upstream`) and confirm it as above, in a dialog titled **Refresh** |
-| Hover a card's **Can't check** badge (`danger`, shown on the first checked card `canvas.stale` could not hash) | the tooltip says its inputs can't be checked, names the failing upstream card by its title (or the card itself), the error kind and the engine's reason, bounded to 512 bytes with control and bidirectional characters blanked, and how many more results can't be checked. It offers no refresh, since a run would fail the same way; **List stale results** gives the full report |
+| Click a card's **Out of date** (shown when its result no longer matches its inputs) | quote a refresh of that card with whatever upstream is stale or missing (`run.quote`, mode `with_upstream`) and confirm it as above, in a dialog titled **Refresh** |
+| Hover a card's **Can't check** (shown on the first checked card `canvas.stale` could not hash) | the tooltip says its inputs can't be checked, names the failing upstream card by its title (or the card itself), the error kind and the engine's reason, bounded to 512 bytes with control and bidirectional characters blanked, and how many more results can't be checked. It offers no refresh, since a run would fail the same way; **List stale results** gives the full report |
 | Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. The × beside a running card's status stops that card the same way: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (`text_muted`, why on hover), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held or to be continued) and **Finished**, each row with a small picture of what that job made (not of what its card shows now) or its kind's icon. While a job can be stopped every row keeps room at its right for that button, so prices and statuses end at one edge, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Retry** (records it on its card), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). Cards show their own status under them (**Queued**, **Generating 40%**, **Run failed: API key**, with the full error and a hint on hover). Once earlier runs show how long a model usually takes, a running job says so (**Generating 1:40, usually about 2 min**). A failed job has **Show details**, which writes out its error and what the provider or tool said; the same link by a failed card's status opens the queue there. The card's link sits under the status where a badge leaves no room beside it, and is gone below 55% zoom, like the card's other controls |
 | Click **Plugins** (top-right, beside **API keys**) | open the plugins panel (#172); in the browser it says packages last only for the session and can't run there (#823): every installed package with its version, state, licence, signer and grant. Type or **Choose…** a `.ncraft-plugin` file and **Check** it: a dry run shows who signed it (or that nobody did), its licence and the text of its licence and notice files, the IDs it adds and the capabilities and addresses it asks for (and, for an update, what is new), with nothing installed; **Install** or **Update** then imports it disabled. **Grant…** shows what a grant would allow, required capabilities ticked and fixed, optional ones to tick, before **Grant**; a data package says it needs none. **Enable**, **Disable**, **Revoke**, **Roll back to …** (a kept version, while disabled), **Uninstall** (asks to confirm) and **Remove unused versions** each dispatch one `plugins.*` command |
 | `−` / `+` under a generation card's prompt | one variation fewer or more. How many images one request makes (the parameter tagged `generated_image_count`) and **Variations as cards** are in **Run settings** |
@@ -332,9 +332,8 @@ make an incompatible model available. These menus do not fetch additional parame
 
 Pointer targets are at least 24 × 24 screen points (#1114, WCAG 2.5.8): a noodle's hit band is
 `noodle_hit` (12) either side of its line in screen points, whatever its painted width, and a card
-under the pointer wins over a noodle; stale, mask and "Can't check" badges and presence avatars hit
-in a `min_target` (24) square around their painted shape (`theme::at_least`; a badge grows down
-and sideways only, never into the card above it, `theme::badge_hit`), at any zoom, painted as before. Ports already reach 26 points. A card's controls (a row is `body_size +
+under the pointer wins over a noodle; the words and icons for a card's state and presence avatars hit
+in a `min_target` (24) square around their painted shape (`theme::at_least`), at any zoom. Ports already reach 26 points. A card's controls (a row is `body_size +
 control_gap`, 19 world points) take clicks only while a row is at least `control_min_screen` (16)
 points on screen, that is at or above `card::edit_min_zoom` (about 84%). Zoomed out further, down
 to where the body hides (55%), they keep their look but are disabled: a click or drag on one goes
@@ -399,12 +398,9 @@ any zoom. See [the decision](decisions/2026-12-18-card-controls-editing-zoom.md)
   grid skips every other dot (`canvas::grid_step`), so it never turns into a haze; at most 120,000
   dots are drawn per frame, and they are tiny squares (4 vertices) rather than circles.
 - Card text is laid out at whole-point sizes so continuous zooming doesn't rasterise a new glyph
-  size every frame. Below 55% zoom a card shows its title and, instead of its controls, an overview:
-  a thumbnail of its image, or else its kind and whether it has a result (`card::poster`).
-  Titles, the overview's words, the run status and the stale badge (which the status ends before)
-  stay at least 9 screen points
-  even at 15%; body controls appear only at readable scale. A line that no longer fits is left out,
-  down to a bar in the colour of what the card makes.
+  size every frame. Below 55% zoom a card is a poster (`card/poster.rs`): its picture over all of it, or
+  else its sign and whether it has a result, with its name in 11-point letters at its foot. Below 22% there
+  are no letters, only the picture or the colour of what the card makes.
 - Icons on the canvas are rasterised at steps of √2, not at every zoom (`Icon::paint`), so that zooming doesn't
   make a texture per frame.
 - Cards outside the viewport are not painted.
@@ -415,7 +411,7 @@ From 55 % zoom up a card is one solid object: its title row, `card_head` over a 
 `card_fill`, with two shadows under both. The title row takes the space above the body that a title always
 had and the first 8 points of the body's own margin, so card sizes, ports and saved positions are what they
 were; `card::object` is the whole of it and what is drawn round a card goes round that. Further out there is
-only the body with a thin border, and the title stands above it on the canvas. See
+only the body, as a poster. See
 [the decision](decisions/2026-12-22-a-card-is-one-object.md).
 
 - **Title row.** A tile with the icon of what the card makes, in that type's colour (actions show sliders;
@@ -423,7 +419,32 @@ only the body with a thin border, and the title stands above it on the canvas. S
   written. Its accessible name is **Rename** and that title. The row is a part of the card: click it to
   select, drag it to move, right-click it for the menu, double-click it to rename.
 - **State.** What is said about a card stands at the right end of the title row, an icon in the state's
-  colour and a word (`title::state`), and is a part of the accessible name: **Not saved**, **Bypassed**.
+  colour and a word, and its detail where the result goes; nothing stands under a card
+  ([decision](decisions/2026-12-22-a-cards-state-is-on-the-card.md)). `app/card_states.rs` works it out
+  and `card/states.rs` draws it:
+
+  | State | Title row | Where the result goes |
+  |---|---|---|
+  | Waiting | clock, **Waiting** | why |
+  | Running | a ring that fills, **42 %** or **Running** | the picture the job sends, how long it still takes, a 4-point bar |
+  | Done | check, **Done in 14 s**, for three seconds | the result |
+  | Out of date | arrow, **Out of date**; click it to refresh | the old result, undimmed, and what changed |
+  | Mask image changed | warning, or an error where nothing runs until it is settled; click it for the mask editor | the old result |
+  | Can't check | warning, **Can't check**, the reason on hover | the old result |
+  | Failed | error, **Failed**; click it for the details | the cause, what it cost, **Try again**, **Details** |
+  | Stopped | square, **Stopped** | what it cost as far as known, **Run again** |
+  | A paid result waits | wallet, **Needs you**; click it for the queue | **Keep result**, **Details** |
+
+  The first that holds has its word, the others are icons. **Not saved** and **Bypassed** stand there too
+  (`title::state`) and are part of the accessible name. While a card runs its run button is the stop button,
+  with what the run was admitted at; a card without one, or too far out to press it, has a square in the
+  title row.
+- **Several results** are a chip on the result, "2 of 3" with an arrow either side (`card/results.rs`). Press
+  it for the strip with all of them; ← and → step through them while the card has the focus.
+- **On a picture** a chip is `chip_fill` with `chip_text`, 24 high, and stands on the picture itself; without
+  one it looks like the card's controls.
+- **Far out** (below 55 %) the state is its icon on a 20-point disc in the corner and 3 points of progress
+  along the top; below 22 % a 2-point outline for what failed or needs attention.
 - **Selected.** An `accent` ring 2 screen points wide (`selection_ring`), outside the card and touching it, so
   it covers nothing. The keyboard's focus ring stands off, outside that one. Ports are painted over both.
 - **Under the pointer** the edge fades to `card_stroke_hover`, and stays while the pointer is over anything
@@ -470,7 +491,7 @@ one node.move on release, avoiding full-document work for each pointer sample.
 Cards have accessible names and focusable Rename actions; F2 or Enter on a focused card/title
 opens its title editor. Titles use the first nonblank line, trim whitespace and display an
 ellipsis. A whitespace-only explicit title restores the automatic title. Overview labels use a
-9-point minimum screen size, and below 55% zoom an overview with nothing to click replaces the body. AccessKit control rectangles are
+9-point minimum screen size, and below 55% zoom a poster, on which only the name and the state take clicks, replaces the body. AccessKit control rectangles are
 tested at 2x; LOD/culling tests assert that hidden controls expose no input nodes.
 
 Sliders defer typed changes until Enter/blur and commit pointer drafts on release. Optional
@@ -1181,7 +1202,7 @@ kind is chosen beside the summary. Run events from the engine map to a kind in o
 success); several in one frame show the first message with the most severe kind.
 
 An error that belongs to one control (a card's parameter, the model picker's or model review's
-choice) is not a notice: it uses `feedback::inline_error`, the `Error` icon in `danger` beside the message. A failed run's status under its card and its row in the queue panel lead with the
+choice) is not a notice: it uses `feedback::inline_error`, the `Error` icon in `danger` beside the message. A failed run's message on its card and its row in the queue panel lead with the
 `Error` icon too.
 
 ## Keyboard shortcuts
