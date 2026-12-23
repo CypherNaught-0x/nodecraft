@@ -22,14 +22,15 @@ pub const FIRST_ROW: f32 = 52.0;
 /// How tall a row of ports is.
 pub const ROW: f32 = 24.0;
 
-/// How tall a card is that holds nothing but its title and `rows` rows of ports, which has at least one.
+/// How tall a card is that holds nothing but its title and `rows` rows of ports.
 pub fn rows_height(rows: usize) -> f32 {
     rows_bottom(rows) + 4.0
 }
 
-/// Where the rows of ports end, from the card's top.
+/// Where the rows of ports end, from the card's top; without any, where its title row does.
 pub fn rows_bottom(rows: usize) -> f32 {
-    FIRST_ROW + ROW * (rows.max(1) as f32 - 0.5)
+    // Between the title row and the first of them there are four points.
+    if rows == 0 { FIRST_ROW - ROW / 2.0 - 4.0 } else { FIRST_ROW + ROW * (rows as f32 - 0.5) }
 }
 
 /// Where port `index` of `count` sits on a card's edge: inputs on the left, outputs on the right, each on
@@ -236,7 +237,7 @@ mod tests {
             assert_eq!(anchor(card, Side::Input, 9, 2), Pos2::new(10.0, 96.0));
             assert_eq!(anchor(card, Side::Input, usize::MAX, 0), Pos2::new(10.0, 72.0));
         }
-        assert_eq!([0, 1, 2, 3].map(rows_height), [68.0, 68.0, 92.0, 116.0]);
+        assert_eq!([0, 1, 2, 3].map(rows_height), [40.0, 68.0, 92.0, 116.0]);
     }
 
     #[test]

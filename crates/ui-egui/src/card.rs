@@ -453,7 +453,7 @@ pub fn show(
     let now = {
         let mut now = plan;
         // The inputs a migration would add have their rows too.
-        now.rows = ports.rows();
+        now.rows = plan.rows.max(ports.rows());
         now.settings = settings.height(width, editor.error(), &ui, t);
         now.prompt = block.as_ref().map(|block| block.height(editor, t));
         now.slot = match (plan.slot, &message, &status.going) {

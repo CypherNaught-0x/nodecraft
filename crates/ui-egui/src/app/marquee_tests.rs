@@ -20,7 +20,8 @@ impl NodeKind for Tall {
     }
 }
 fn fixture(failure: &str) -> (Harness<'static, NodeCraftApp>, Arc<AtomicUsize>, Rect) {
-    let params = (0..8)
+    // So many that the card is far taller than its placeholder, which has no room for any of them.
+    let params = (0..10)
         .map(|i| ParamSpec {
             name: format!("p{i}"),
             label: format!("P{i}"),

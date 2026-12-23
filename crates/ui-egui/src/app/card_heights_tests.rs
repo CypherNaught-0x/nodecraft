@@ -184,6 +184,25 @@ fn no_card_of_a_canvas_with_results_and_wires_reaches_lower_than_it_did() {
     }
 }
 
+/// The same for a new card of every kind there is, and on a new canvas they stay within what commands
+/// leave between cards.
+#[test]
+fn no_new_card_of_any_kind_reaches_lower_than_it_did() {
+    use nodecraft_engine::card_layout_cmds::CARD_STEP;
+    let mut app = super::card_states_tests::all_kinds(7, false);
+    let canvas = app.canvas;
+    app.navigation.geometry.refresh(&mut app.session, canvas, app.theme);
+    for (id, node) in app.session.document().canvases()[&canvas].nodes() {
+        assert!(app.navigation.geometry.rects[id].height() <= CARD_STEP, "{} is {}", node.kind, app.navigation.geometry.rects[id].height());
+    }
+    app.session.dispatch("canvas.set_card_layout", &json!({"canvas": canvas, "layout": "compact"})).unwrap();
+    let edges = bottoms(&mut app, canvas);
+    assert!(edges.len() > 50, "{}", edges.len());
+    for (name, now, before) in edges {
+        assert!(now <= before + 0.01, "{name}: {now}, before {before}");
+    }
+}
+
 /// The cap a saved canvas rests on is what cards measured when it was arranged. A token that changes must
 /// not change it.
 #[test]

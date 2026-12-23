@@ -248,7 +248,7 @@ fn a_deck_without_slides_says_so_in_the_middle_of_its_slot() {
     assert!((words.center().y - sign / 2.0 - slot.center().y).abs() < 2.0, "{words:?} in {slot:?}");
     let body = |id| h.state().view.rect_to_screen(h.state().viewport.min, h.state().painted[&id]);
     let count = said(&h, "3 of 4 slides");
-    // Its place begins under the title and one row of ports; its settings come after it.
-    let foot = body(DECK).top() + 72.0 * zoom + slot.height();
+    // Its place begins under the title, for a deck has no ports; its settings come after it.
+    let foot = body(DECK).top() + 44.0 * zoom + slot.height();
     assert!(body(DECK).contains_rect(count) && (0.0..16.0).contains(&(foot - count.bottom())), "{count:?} {:?} {slot:?}", body(DECK));
 }

@@ -41,8 +41,8 @@ fn a_card_is_as_tall_as_what_it_shows_and_never_without_an_end() {
     let mut node = Node::new(NodeId::from_bytes([77; 16]), "test.layout");
     let mut d = descriptor(slider());
     let size = world_size(&node, Some(&d), t);
-    // Its title, a row of ports and one setting.
-    assert_eq!(size, Vec2::new(t.card_width, 72.0 + t.card_row_height + 8.0));
+    // Its title and one setting; without ports it has no row for them.
+    assert_eq!(size, Vec2::new(t.card_width, 44.0 + t.card_row_height + 8.0));
     d.params.params = (0..100)
         .map(|i| {
             let mut p = d.params.params[0].clone();
