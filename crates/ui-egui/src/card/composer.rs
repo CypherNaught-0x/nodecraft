@@ -45,6 +45,8 @@ pub(super) struct Composer<'a> {
     /// What a run costs, as far as it is known.
     pub price: Price<'a>,
     pub selected: bool,
+    /// Its run, while that goes on: the button stops it.
+    pub going: Option<&'a states::Going>,
 }
 
 /// Something about a run that is said above the footer.
@@ -101,7 +103,7 @@ fn footer_room(t: &Tokens) -> f32 {
 
 /// Draws the block in `area`. What it holds is left out of the card's rows.
 pub(super) fn show(ui: &mut egui::Ui, area: Rect, composer: Composer<'_>, editor: &mut EditorState, intents: &mut Vec<Intent>, t: &Tokens) {
-    let Composer { node, wired, descriptor, roles, visible, enabled, elements, mentions, blocked, variations, price, selected } = composer;
+    let Composer { node, wired, descriptor, roles, visible, enabled, elements, mentions, blocked, variations, price, selected, going } = composer;
     let shown = |name: &str| visible.is_some_and(|names| names.contains(name));
     let editable = |name: &str| enabled.is_none_or(|names| names.contains(name));
     let param = |name: &str| descriptor.params.params.iter().find(|spec| spec.name == name).filter(|spec| shown(&spec.name));
@@ -143,7 +145,9 @@ pub(super) fn show(ui: &mut egui::Ui, area: Rect, composer: Composer<'_>, editor
         }
     }
     let aspect = aspect(ui, node, descriptor, roles, visible, t);
-    let run = Footer { node, aspect, counted, variations, price, selected };
+    // While it runs the button says what that run costs, not what the next one would.
+    let price = going.map_or(price, |going| going.cost.price());
+    let run = Footer { node, aspect, counted, variations, price, selected, going };
     run.show(ui, footer, &editable, intents, t);
 }
 
@@ -306,6 +310,7 @@ struct Footer<'a> {
     variations: Variations,
     price: Price<'a>,
     selected: bool,
+    going: Option<&'a states::Going>,
 }
 
 impl Footer<'_> {
@@ -353,6 +358,9 @@ impl Footer<'_> {
 
     /// The run button.
     fn key(&self, ui: &mut egui::Ui, intents: &mut Vec<Intent>, t: &Tokens) {
+        if let Some(going) = self.going {
+            return states::stop_key(ui, going, intents, t);
+        }
         // With nothing set up to generate, the tooltip names the missing setup (#1119).
         let ready = ui.ctx().data(|data| data.get_temp::<bool>(crate::app::empty_canvas::providers_ready_id())).unwrap_or(true);
         let hover = if ready {

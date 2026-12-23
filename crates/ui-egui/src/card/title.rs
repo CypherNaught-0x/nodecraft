@@ -73,25 +73,37 @@ pub(super) fn state(ui: &egui::Ui, row: Rect, icon: crate::icons::Icon, ink: egu
     mark.left() - t.space_s
 }
 
-/// Shows the title in `row`, or the field that edits it, with the card's tile before it where there is
-/// a title row (`framed`). `response` is the whole card's. Returns the title's own, unless it is being
-/// edited.
+/// What a title row is about.
+pub(super) struct Head<'a> {
+    pub node: &'a Node,
+    pub descriptor: Option<&'a NodeDescriptor>,
+    /// Enter on the card generates.
+    pub composes: bool,
+    pub bypassed: bool,
+    pub status: &'a states::Status,
+    /// A run that goes on is stopped here.
+    pub stop: bool,
+    /// Too far out for a title row, the title lies on the card's picture.
+    pub on_picture: bool,
+    pub zoom: f32,
+}
+
+/// Shows the title in `row`, or the field that edits it, with the card's tile before it and its state
+/// after it where there is a title row (`framed`). `response` is the whole card's. Returns the title's
+/// own, unless it is being edited.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show(
     ui: &mut egui::Ui,
     row: Rect,
     framed: bool,
-    node: &Node,
-    descriptor: Option<&NodeDescriptor>,
-    composes: bool,
-    bypassed: bool,
+    head: Head<'_>,
     response: &egui::Response,
-    zoom: f32,
     editor: &mut EditorState,
     intents: &mut Vec<Intent>,
     t: &Tokens,
 ) -> Option<egui::Response> {
-    let size = title_size(zoom, t);
+    let Head { node, descriptor, composes, bypassed, status, stop, on_picture, zoom } = head;
+    let size = if framed { title_size(zoom, t) } else { poster::NAME / zoom };
     let mut row = row;
     if framed {
         let place = Rect::from_center_size(Pos2::new(row.left() + t.space_s + t.card_tile / 2.0, row.center().y), Vec2::splat(t.card_tile));
@@ -143,29 +155,37 @@ pub(super) fn show(
         }
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &name));
         let mut room = row;
+        if framed {
+            room.max.x = states::marks(ui, room, status, stop, size, zoom, intents, t);
+        }
         if framed && bypassed {
             room.max.x = state(ui, room, crate::icons::Icon::Bypass, t.text, bypass::BYPASSED, size, t);
         }
-        if editor.hidden_dirty {
+        if editor.hidden_dirty && zoom >= poster::NAME_MIN_ZOOM {
             room.max.x = state(ui, room, crate::icons::Icon::Warning, t.stale, UNSAVED, size, t);
         }
-        let ink = if bypassed { t.text_muted } else { t.text };
+        let ink = if on_picture {
+            t.chip_text
+        } else if bypassed {
+            t.text_muted
+        } else {
+            t.text
+        };
         let mut format = Role::Name.weight(600.0).format(ink);
         format.font_id.size = size;
         // Its own line: the row it is centred in is what gives it room.
         format.line_height = None;
         let mut job = egui::text::LayoutJob::single_section(label, format);
         job.wrap = egui::text::TextWrapping { max_width: room.width().max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-        let galley = ui.painter().layout_job(job);
-        let top = if framed {
-            room.center().y - galley.size().y / 2.0
+        // No letters where they would only be specks.
+        let shown = if zoom < poster::NAME_MIN_ZOOM {
+            room
         } else {
-            // On the canvas above the card. The ring of a selected one fits under the letters.
-            room.bottom() - galley.size().y
+            let galley = ui.painter().layout_job(job);
+            let shown = Rect::from_min_size(Pos2::new(room.left(), room.center().y - galley.size().y / 2.0), galley.size());
+            ui.painter().galley(shown.min, galley, ink);
+            shown
         };
-        let at = Pos2::new(room.left(), top);
-        let shown = Rect::from_min_size(at, galley.size());
-        ui.painter().galley(at, galley, ink);
         crate::focus::ring_if_focused(ui, ui.painter(), &r, shown, f32::from(t.key_radius), 1.0 / zoom, t);
         // Enter on a focused generation card generates; elsewhere it renames, as F2 does.
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -175,6 +195,8 @@ pub(super) fn show(
         } else if r.double_clicked() || focused && (enter || ui.input(|i| i.key_pressed(egui::Key::F2))) {
             editor.title = Some(Draft { original: node.title.clone(), text: node.title.clone(), focus: true, was_focused: false });
         }
-        Some(r.on_hover_text("Double-click or press F2 to rename. Clear the title to use the prompt."))
+        // What stands at the right end explains itself.
+        let elsewhere = r.hover_pos().is_some_and(|at| at.x > room.right());
+        Some(if elsewhere { r } else { r.on_hover_text("Double-click or press F2 to rename. Clear the title to use the prompt.") })
     }
 }

@@ -144,6 +144,8 @@ fn harness(zoom: f32, ppp: f32, control: ParamControl, enabled: bool) -> Harness
                 links: None,
                 model: None,
                 price: crate::controls::Price::Pending,
+                status: &states::IDLE,
+                sketch: None,
             };
             if let Some(r) = show(ui, &view, &state.node, card, &mut state.editor, false, t) {
                 for (side, name, response) in r.ports {
@@ -275,20 +277,36 @@ fn full_width_slider_and_entry_fit_actual_card_and_drag_commits_on_release() {
 }
 
 #[test]
-fn compact_history_chips_stay_in_their_reserved_region_at_zoom_and_scale() {
+fn the_results_chip_stays_in_its_reserved_region_at_zoom_and_scale() {
     for zoom in [0.75, 1.0, 2.0] {
         let mut h = harness(zoom, 2.0, slider(), true);
+        let click = |h: &mut Harness<'static, State>, label: &str| {
+            let at = h.get_by_label(label).rect().center();
+            pointer_click(h, at);
+        };
         for index in 1..=100_u8 {
             let id = nodecraft_types::GenerationId::from_bytes([index; 16]);
             h.state_mut().node.history.push(nodecraft_graph::Generation::new(id, vec![Value::Text("Take".into())]));
             h.state_mut().node.active = Some(id);
         }
         h.run();
-        let chip = h.get_by_label("Result 100 of 100, active").rect();
-        let inner = h.state().body.shrink(layout::MARGIN * zoom);
-        assert!(inner.contains_rect(chip), "chip {chip:?} outside {inner:?}");
+        let inner = h.state().body.shrink(layout::MARGIN * zoom - 0.01);
         let entry = h.get_by_role(egui::accesskit::Role::Slider).rect();
-        assert!(entry.bottom() < chip.top(), "history overlaps parameter entry");
+        for part in ["Previous result", "Results: 100 of 100", "Next result"] {
+            let chip = h.get_by_label(part).rect();
+            assert!(inner.contains_rect(chip), "{part} {chip:?} outside {inner:?}");
+            assert!(!entry.intersects(chip), "{part} overlaps parameter entry");
+        }
+        // Every result is behind it, once the card is near enough to use.
+        if zoom < 1.0 {
+            continue;
+        }
+        click(&mut h, "Results: 100 of 100");
+        click(&mut h, "Result 99 of 100");
+        assert!(
+            matches!(&h.state().intents[..], [Intent::History(HistoryIntent::Select(id))] if *id == nodecraft_types::GenerationId::from_bytes([99; 16])),
+            "a result in the strip is used"
+        );
     }
 }
 

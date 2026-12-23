@@ -81,6 +81,8 @@ fn scene(kind: ThemeKind, zoom: f32) -> Harness<'static, Scene> {
                     links: None,
                     model: None,
                     price: crate::controls::Price::Pending,
+                    status: &states::IDLE,
+                    sketch: None,
                 };
                 show(&mut ui, &view, node, card, editor, false, t);
             }
@@ -116,16 +118,24 @@ fn only_a_bypassed_card_is_see_through() {
                 (0..12).map(|i| at(Pos2::new(body.left() + 5.0 * zoom, body.top() + (120.0 + 13.0 * i as f32) * zoom))).collect::<Vec<_>>()
             };
             let count = |id, color| margin(id).into_iter().filter(|seen| *seen == color).count();
-            assert_eq!(count(ON, t.card_fill), 12, "{kind:?} at {zoom}: a card is solid");
-            for id in [OFF, WORDS] {
+            if zoom >= BODY_MIN_ZOOM {
+                assert_eq!(count(ON, t.card_fill), 12, "{kind:?} at {zoom}: a card is solid");
+            } else {
+                // Its picture is all over it, and faint when bypassed.
+                assert_eq!(count(ON, egui::Color32::from_rgb(200, 90, 60)), 12, "{kind:?} at {zoom}: {:?}", margin(ON));
+                let faint = t.canvas_bg.lerp_to_gamma(egui::Color32::from_rgb(200, 90, 60), t.bypass_picture);
+                let near = |seen: &egui::Color32| seen.to_array().iter().zip(faint.to_array()).all(|(a, b)| a.abs_diff(b) <= 3);
+                assert!(margin(OFF).iter().filter(|seen| near(seen)).count() >= 9, "{kind:?} at {zoom}: the canvas shows through: {:?}", margin(OFF));
+            }
+            for id in [OFF, WORDS].into_iter().filter(|id| zoom >= BODY_MIN_ZOOM || *id == WORDS) {
                 assert!(count(id, t.canvas_bg) >= 9, "{kind:?} at {zoom}: the canvas shows through: {:?}", margin(id));
             }
 
             // Down its left edge the outline comes and goes.
             let object = object(
                 Rect::from_min_max(
-                    ((body(&h, OFF, zoom, t).min - PAN).to_vec2() / zoom).to_pos2(),
-                    ((body(&h, OFF, zoom, t).max - PAN).to_vec2() / zoom).to_pos2(),
+                    ((body(&h, WORDS, zoom, t).min - PAN).to_vec2() / zoom).to_pos2(),
+                    ((body(&h, WORDS, zoom, t).max - PAN).to_vec2() / zoom).to_pos2(),
                 ),
                 zoom,
                 t,

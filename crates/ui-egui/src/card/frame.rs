@@ -116,7 +116,8 @@ pub(super) fn rings(ui: &egui::Ui, body: Rect, response: &egui::Response, select
     crate::focus::ring_if_focused(ui, ui.painter(), response, object, radius, 1.0 / zoom, t);
 }
 
-/// The ports on the card's edges, always painted last.
+/// The ports on the card's edges, always painted last. Too far out for a title row they are painted only
+/// under the pointer or with the focus, though they take wires as ever.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ports(
     ui: &egui::Ui,
@@ -130,11 +131,14 @@ pub(super) fn ports(
 ) -> Vec<(Side, String, egui::Response)> {
     let mut ports = Vec::new();
     let hit = PORT_HIT / zoom;
+    let shown = |r: &egui::Response| zoom >= BODY_MIN_ZOOM || r.contains_pointer() || r.has_focus() || r.dragged();
     for (index, port) in inputs.iter().enumerate() {
         let c = noodle::anchor(rect, Side::Input, index, inputs.len());
         let radius = t.port_radius.max(t.port_min_radius / zoom);
-        ui.painter().circle(c, radius, t.card_fill, Stroke::new(t.port_stroke / zoom, t.wire(port.port_type.modality)));
         let r = ui.interact(port_hit_rect(rect, c, radius + hit, index, inputs.len()), ui.id().with(("in", &port.name)), Sense::drag());
+        if shown(&r) {
+            ui.painter().circle(c, radius, t.card_fill, Stroke::new(t.port_stroke / zoom, t.wire(port.port_type.modality)));
+        }
         r.widget_info(|| port_info(links, node, Side::Input, port, descriptor));
         if r.has_focus() {
             focus_ring(ui, c, radius, zoom, t);
@@ -149,12 +153,14 @@ pub(super) fn ports(
     let radius = t.handle_radius.max(t.handle_min_screen_radius / zoom);
     for (index, port) in node.outputs.iter().enumerate() {
         let c = noodle::anchor(rect, Side::Output, index, node.outputs.len());
-        ui.painter().circle(c, radius, t.handle_fill, Stroke::new(t.handle_stroke / zoom, t.wire(port.port_type.modality)));
-        for axis in [Vec2::X, Vec2::Y] {
-            let arm = axis * radius * 0.5;
-            ui.painter().line_segment([c - arm, c + arm], Stroke::new(t.handle_stroke / zoom, t.handle_glyph));
-        }
         let r = ui.interact(port_hit_rect(rect, c, radius + hit, index, node.outputs.len()), ui.id().with(("out", &port.name)), Sense::drag());
+        if shown(&r) {
+            ui.painter().circle(c, radius, t.handle_fill, Stroke::new(t.handle_stroke / zoom, t.wire(port.port_type.modality)));
+            for axis in [Vec2::X, Vec2::Y] {
+                let arm = axis * radius * 0.5;
+                ui.painter().line_segment([c - arm, c + arm], Stroke::new(t.handle_stroke / zoom, t.handle_glyph));
+            }
+        }
         r.widget_info(|| port_info(links, node, Side::Output, port, descriptor));
         if r.has_focus() {
             focus_ring(ui, c, radius, zoom, t);

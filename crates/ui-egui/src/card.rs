@@ -29,6 +29,7 @@ mod layout_tests;
 pub(crate) mod listed;
 pub(crate) mod mention;
 pub(crate) mod poster;
+mod results;
 mod rows;
 mod settings;
 mod slot;
@@ -129,6 +130,8 @@ pub enum Intent {
     IncludeRecipe(bool),
     /// Show the recipes an Export to folder card's images would hold.
     PreviewRecipe,
+    /// What a card's state offers to do about it.
+    State(states::Act),
 }
 
 pub struct CardResponse {
@@ -243,7 +246,14 @@ pub struct CardView<'a> {
     pub model: Option<&'a str>,
     /// What a run of the card costs, as far as it is known (`app/price_cache.rs`).
     pub price: crate::controls::Price<'a>,
+    /// What the card says about its run and its result (`app/card_states.rs`).
+    pub(crate) status: &'a states::Status,
+    /// Draws the picture a running job sent of what it is making, where the result will be. Returns
+    /// whether there was one to draw.
+    pub(crate) sketch: Option<Sketch<'a>>,
 }
+
+pub(crate) type Sketch<'a> = &'a mut dyn FnMut(&egui::Ui, Rect) -> bool;
 
 /// The layer a card is drawn on, above `canvas`. It doesn't depend on which `Ui` draws the card, so a
 /// card keeps its place among the others while a menu holds the canvas.
@@ -290,6 +300,8 @@ pub fn show(
         links,
         model,
         price,
+        status,
+        sketch,
     } = card;
     let solid = t;
     let ghost = bypassed.then(|| bypass::tokens(t));
@@ -321,11 +333,7 @@ pub fn show(
     parent.ctx().set_transform_layer(layer, transform);
     let framed = view.zoom >= BODY_MIN_ZOOM;
     let object = frame::object(rect, view.zoom, t);
-    let title_row = if framed {
-        frame::head(object, rect, t)
-    } else {
-        Rect::from_min_max(rect.left_top() - Vec2::new(0.0, outer_insets(t, view.zoom, false).1), rect.right_top())
-    };
+    let title_row = if framed { frame::head(object, rect, t) } else { poster::name_row(rect, view.zoom, t) };
     let mut ui = parent.new_child(egui::UiBuilder::new().id_salt(("node", node.id)).layer_id(layer).max_rect(rect.union(title_row)));
     // Egui layer transforms affect painting and pointer input, but AccessKit bounds remain
     // in world coordinates. Transform the card's accessibility subtree as well.
@@ -384,7 +392,23 @@ pub fn show(
         frame::ground(&ui, rect, &response, view.zoom, t);
     }
     frame::rings(&ui, rect, &response, selected, view.zoom, solid);
-    let title = title::show(&mut ui, title_row, framed, node, descriptor, composer.is_some(), bypassed, &response, view.zoom, editor, &mut intents, t);
+    if !framed {
+        let picture = images.0.first().and_then(|row| row.first());
+        poster::show(&mut ui, rect, node, descriptor, picture, bypassed, view.zoom, t);
+    }
+    // The run button is where a run stops too, while it is there and takes clicks.
+    let run_button = draw_composer.is_some() && view.zoom >= edit_min_zoom(t);
+    let head = title::Head {
+        node,
+        descriptor,
+        composes: composer.is_some(),
+        bypassed,
+        status,
+        stop: !run_button,
+        on_picture: !framed && poster::on_picture(images.0.first().and_then(|row| row.first())),
+        zoom: view.zoom,
+    };
+    let title = title::show(&mut ui, title_row, framed, head, &response, editor, &mut intents, t);
     // A click on the title is a click on its card. One from the keyboard is the title's own.
     if let Some(title) = title.filter(|title| title.clicked_by(egui::PointerButton::Primary) || title.secondary_clicked() || title.long_touched()) {
         if title.clicked_by(egui::PointerButton::Primary) {
@@ -427,15 +451,27 @@ pub fn show(
         if metrics.preview <= 0.0 {
             settings.missing = settings.missing_file();
         }
-        let wanted = settings.height(rect.width() - layout::MARGIN * 2.0, editor.error(), &ui, t);
-        let want = slot::want(node, descriptor, &metrics, composer.is_some(), settings.missing.is_some());
-        let parts = layout::share(rect, metrics.history, want, wanted, draw_composer.is_some(), t);
-        if let Some(results) = parts.history {
-            let mut strip_ui = ui.new_child(egui::UiBuilder::new().id_salt("history").max_rect(results));
-            strip_ui.set_clip_rect(results.intersect(ui.clip_rect()));
-            if let Some(intent) = history::strip(&mut strip_ui, node, response.has_focus(), t) {
-                intents.push(Intent::History(intent));
-            }
+        let width = rect.width() - layout::MARGIN * 2.0;
+        let wanted = settings.height(width, editor.error(), &ui, t);
+        let place = slot::want(node, descriptor, &metrics, composer.is_some(), settings.missing.is_some());
+        let message = status.message.as_ref().map(|message| (message, states::height(&ui, message, width, t)));
+        let holds = !images.0.is_empty() || video.is_some() || audio.is_some() || mesh.is_some() || partial.is_some() || generate::answer_of(node).is_some();
+        // What a run says needs a place even on a card that has shown nothing yet.
+        let want = match (place, &message, &status.going) {
+            (layout::Want::Nothing | layout::Want::Spare, Some((_, tall)), _) => layout::Want::Row(*tall),
+            (layout::Want::Row(_), Some((_, tall)), _) if !holds => layout::Want::Row(*tall),
+            (layout::Want::Row(least), Some((_, tall)), _) => layout::Want::Row(least + layout::MARGIN + tall),
+            (layout::Want::Spare, None, Some(_)) => layout::Want::Shown,
+            (want, ..) => want,
+        };
+        // The chip for the results lies on what they are, where that is a picture or words.
+        let on_slot = want == layout::Want::Shown && node.kind != nodecraft_nodes::deck::ID;
+        let row = if node.history.is_empty() || on_slot { 0.0 } else { states::CHIP + t.control_gap };
+        let parts = layout::share(rect, row, want, wanted, draw_composer.is_some(), t);
+        if let Some(row) = parts.history {
+            let chip = results::width(&ui, node);
+            states::line(&ui, row.with_max_x(row.right() - chip - t.space_s).with_min_x(row.left() + t.space_s), status, t);
+            intents.extend(results::chip(&mut ui, row.right_bottom(), false, node, response.has_focus(), t).map(Intent::History));
         }
         // The rows of what opens from here on are menu rows, not lines of text.
         ui.spacing_mut().interact_size.y = t.icon_button_height;
@@ -452,6 +488,7 @@ pub fn show(
                 audio: audio.as_ref(),
                 mesh,
                 missing: settings.missing,
+                making: status.going.is_some(),
             };
             // A bypassed card keeps its picture, faintly; words stay as readable as any.
             let faint = bypassed && !crate::text_preview::eligible(descriptor) && node.kind != nodecraft_nodes::generation::TEXT_KIND;
@@ -459,9 +496,42 @@ pub fn show(
             if faint {
                 ui.multiply_opacity(t.bypass_picture);
             }
-            slot::show(&mut ui, area, slot, want == layout::Want::Spare, view.zoom, save_pointer, &mut save_hit, &mut context, &mut intents, t);
+            let (content, said) = message.map_or((Some(area), None), |(message, tall)| {
+                let (content, said) = states::split(area, tall, holds, t);
+                (content, said.map(|(place, form)| (place, form, message)))
+            });
+            if let Some(area) = content {
+                let words = slot.is_words();
+                // Words keep a line free for what would lie on a picture.
+                let foot = if words && on_slot && (!node.history.is_empty() || status.note.is_some() || status.going.is_some()) {
+                    states::CHIP + t.space_s
+                } else {
+                    0.0
+                };
+                let floor = slot.floor(area, t);
+                let drawn = sketch.is_some_and(|sketch| sketch(&ui, area));
+                if !drawn {
+                    let spare = place == layout::Want::Spare && status.going.is_none();
+                    slot::show(&mut ui, area, foot, slot, spare, view.zoom, save_pointer, &mut save_hit, &mut context, &mut intents, t);
+                }
+                ui.set_opacity(opacity);
+                let chip = if on_slot { results::width(&ui, node) } else { 0.0 };
+                if words && !drawn {
+                    let line = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - foot), area.max).shrink2(Vec2::new(t.space_s, 0.0));
+                    states::line(&ui, line.with_max_y(area.bottom() - t.space_s).with_max_x(line.right() - chip - t.space_s), status, t);
+                } else {
+                    states::over(&ui, if drawn { area } else { floor }, status, chip, t);
+                }
+                if on_slot {
+                    let corner = if drawn { area } else { floor }.right_bottom() - Vec2::splat(t.space_s);
+                    intents.extend(results::chip(&mut ui, corner, !words || drawn, node, response.has_focus(), t).map(Intent::History));
+                }
+            }
             ui.set_opacity(opacity);
-            slot_area = Some(area);
+            if let Some((place, form, message)) = said {
+                states::say(&mut ui, place, form, message, &mut intents, t);
+            }
+            slot_area = content;
         }
         if let Some(area) = parts.settings {
             settings::show(&mut ui, area, &settings, editor, &mut intents, t);
@@ -480,6 +550,7 @@ pub fn show(
                 variations,
                 price,
                 selected,
+                going: status.going.as_ref(),
             };
             runs = true;
             composer::show(&mut ui, area, composer, editor, &mut intents, t);
@@ -492,13 +563,8 @@ pub fn show(
             response.clone().on_hover_text(ZOOM_TO_EDIT);
         }
     }
-    if view.zoom < BODY_MIN_ZOOM {
-        let opacity = ui.opacity();
-        if bypassed && images.0.first().is_some_and(|row| !row.is_empty()) {
-            ui.multiply_opacity(t.bypass_picture);
-        }
-        poster::show(&ui, rect, node, descriptor, images.0.first().and_then(|row| row.first()), view.zoom, t);
-        ui.set_opacity(opacity);
+    if !framed {
+        poster::state(&ui, rect, status, view.zoom, &mut intents, t);
         editor.mark_hidden();
     }
     let ports = frame::ports(&ui, rect, node, descriptor, inputs, links, view.zoom, solid);

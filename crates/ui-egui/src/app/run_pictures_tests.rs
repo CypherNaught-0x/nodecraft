@@ -122,7 +122,7 @@ fn is_shown(h: &Harness<'static, NodeCraftApp>) -> bool {
 }
 
 #[test]
-fn a_running_jobs_picture_shows_under_its_card_and_changes_nothing_else() {
+fn a_running_jobs_picture_shows_where_the_result_will_be_and_changes_nothing_else() {
     let mut h = scene(Harness::builder(), vec![sketch(1), sketch(4)], u32::MAX);
     let t = *h.state().theme.tokens();
     let size = card::world_size(node(h.state()), None, &t);
@@ -134,7 +134,8 @@ fn a_running_jobs_picture_shows_under_its_card_and_changes_nothing_else() {
     assert_eq!(card::world_size(node(app), None, &t), size, "the card keeps its size, so its ports and wires stay put");
     let card = app.view.rect_to_screen(app.viewport.min, *app.painted.get(&N).unwrap());
     let tile = h.get_by_role_and_label(Role::Image, LABEL).rect();
-    assert!(tile.top() >= card.bottom() && tile.left() >= card.left() - 1.0 && tile.right() <= card.right() + 1.0, "{tile:?} under {card:?}");
+    let stop = h.get_by_role_and_label(Role::Button, super::queue_panel::STOP).rect();
+    assert!(card.contains_rect(tile) && tile.bottom() <= stop.top(), "{tile:?} in {card:?}, over {stop:?}");
     assert!((tile.width() / tile.height() - 1.5).abs() < 0.05, "in its own shape: {tile:?}");
     assert!(node(app).history.is_empty(), "it isn't a result");
     assert_eq!((app.session.revision(), app.session.can_undo()), (revision, undo), "and nothing is recorded");
@@ -145,7 +146,7 @@ fn a_running_jobs_picture_shows_under_its_card_and_changes_nothing_else() {
     assert!(node(h.state()).history.is_empty(), "a cancelled job leaves the card as it was");
 }
 
-/// The status line's stop button stays clear of the picture under it, and stops the card.
+/// The run button stops the card, clear of the picture over it.
 #[test]
 fn a_card_with_a_picture_can_still_be_stopped() {
     let mut h = scene(Harness::builder(), vec![sketch(1)], u32::MAX);

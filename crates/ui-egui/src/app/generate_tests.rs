@@ -262,6 +262,8 @@ fn same_contract_renderer_uses_optional_composer_ownership() {
                     links: None,
                     model: None,
                     price: crate::controls::Price::Pending,
+                    status: &card::states::IDLE,
+                    sketch: None,
                 };
                 *body = card::show(ui, &CanvasView::default(), &node, card, &mut editor, false, &theme::DARK).unwrap().response.rect;
             },
@@ -383,6 +385,7 @@ fn an_already_active_cached_result_confirms_without_promising_an_edit_or_running
     let revision = h.state().session.revision();
     let quote = h.state_mut().session.dispatch("run.quote", &json!({"canvas": C, "mode": "selected", "nodes": [N]})).unwrap();
     assert_eq!((quote["reused"].clone(), quote["steps"].clone()), (json!([N]), json!([])));
+    h.run();
     press(&mut h, Role::Button, "Generate");
     assert!(h.query_by_label_contains("1 reused, free").is_some());
     assert!(h.query_by_label_contains("results already active stay in place").is_some(), "the dialog must not promise an edit for a no-op");

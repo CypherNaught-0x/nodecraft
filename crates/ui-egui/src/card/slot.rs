@@ -20,6 +20,8 @@ pub(super) struct Slot<'a> {
     pub mesh: Option<crate::mesh_view::CardMesh<'a>>,
     /// The file a source holds none of yet.
     pub missing: Option<&'a ParamSpec>,
+    /// A run is making something to show here.
+    pub making: bool,
 }
 
 /// How tall a sound is where the card has something else to show too.
@@ -44,12 +46,14 @@ pub(super) fn want(node: &Node, descriptor: Option<&NodeDescriptor>, metrics: &l
     }
 }
 
-/// Draws it in `area`, which is `spare` where nothing has asked for it yet. What takes the pointer itself joins `context`, so that its secondary click
-/// opens the card's menu too.
+/// Draws it in `area`, which is `spare` where nothing has asked for it yet. Words leave the last `foot`
+/// of it free. What takes the pointer itself joins `context`, so that its secondary click opens the
+/// card's menu too.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show(
     ui: &mut egui::Ui,
     area: Rect,
+    foot: f32,
     slot: Slot<'_>,
     spare: bool,
     zoom: f32,
@@ -60,16 +64,16 @@ pub(super) fn show(
     t: &Tokens,
 ) {
     use crate::result_save::Hit;
-    let Slot { node, descriptor, images, grid, partial, connected: connected_media, local_text, video, audio, mesh, missing } = slot;
+    let Slot { node, descriptor, images, grid, partial, connected: connected_media, local_text, video, audio, mesh, missing, making } = slot;
     let over = save_pointer.is_some_and(|point| area.contains(point));
     if crate::text_preview::eligible(descriptor) {
         ground(ui.painter(), area, t);
-        if let Some(row) = crate::text_preview::show(ui, area, local_text, t) {
+        if let Some(row) = crate::text_preview::show(ui, area.with_max_y(area.bottom() - foot), local_text, t) {
             intents.push(Intent::InspectLocalText(row));
         }
     } else if node.kind == nodecraft_nodes::generation::TEXT_KIND {
         ground(ui.painter(), area, t);
-        let rest = connected::show(ui, area.shrink(t.space_s), &connected_media.0, connected_media.1, zoom, t);
+        let rest = connected::show(ui, area.with_max_y(area.bottom() - foot).shrink(t.space_s), &connected_media.0, connected_media.1, zoom, t);
         answer(ui, rest, generate::answer_of(node), partial, intents, t);
     } else if node.kind == nodecraft_nodes::deck::ID {
         // The shell paints cached live slide thumbnails here.
@@ -115,13 +119,29 @@ pub(super) fn show(
     } else if let Some(state) = super::states::state(node, descriptor).filter(|_| spare) {
         // The poster and the title row say it for a screen reader.
         empty(ui, area, icon(descriptor), state, t);
+    } else if making && node.active.is_none() {
+        // What is said on it says so.
+        empty(ui, area, icon(descriptor), "", t);
     } else {
         picture(ui, area, &crate::preview::Preview::Unavailable(NO_PREVIEW), None, (0, 0), t);
     }
 }
 
+impl Slot<'_> {
+    /// It shows words, which nothing may lie on.
+    pub fn is_words(&self) -> bool {
+        self.node.kind == nodecraft_nodes::generation::TEXT_KIND || crate::text_preview::eligible(self.descriptor)
+    }
+
+    /// The part of `area` something can lie on: a video's controls stay free.
+    pub fn floor(&self, area: Rect, t: &Tokens) -> Rect {
+        let plays = self.images.0.is_empty() && matches!(self.video, Some(crate::video::VideoView::Frame { .. }));
+        if plays { area.with_max_y(area.bottom() - t.control_height - t.space_xs) } else { area }
+    }
+}
+
 /// The sign of what `descriptor`'s card makes.
-fn icon(descriptor: Option<&NodeDescriptor>) -> Icon {
+pub(super) fn icon(descriptor: Option<&NodeDescriptor>) -> Icon {
     descriptor.and_then(|d| d.outputs.first()).map_or(Icon::Image, |port| Icon::of(port.port_type.modality))
 }
 
@@ -221,12 +241,12 @@ fn gallery(
     }
     if count > shown {
         let more = format!("+{} more", count - shown);
-        let at = area.right_bottom() - Vec2::splat(gap);
+        let at = area.right_top() + Vec2::new(-t.space_s, t.space_s);
         let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-        let text = painter.layout_no_wrap(more.clone(), FontId::proportional(t.caps_size), t.text);
-        let backdrop = egui::Align2::RIGHT_BOTTOM.anchor_size(at, text.size()).expand(gap / 2.0);
-        painter.rect_filled(backdrop, t.tile_radius, t.card_fill);
-        painter.galley(backdrop.min + Vec2::splat(gap / 2.0), text, t.text);
+        let text = painter.layout_job(egui::text::LayoutJob::single_section(more, Role::Label.weight(500.0).format(t.chip_text)));
+        let backdrop = egui::Align2::RIGHT_TOP.anchor_size(at, Vec2::new(text.size().x + t.space_s * 2.0, states::CHIP));
+        painter.rect_filled(backdrop, states::CHIP / 2.0, t.chip_fill);
+        painter.galley(backdrop.center() - text.size() / 2.0, text, t.chip_text);
         let response = ui.interact(backdrop, ui.id().with("gallery_more"), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{} more images", count - shown)));
     }

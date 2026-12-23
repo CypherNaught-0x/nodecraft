@@ -45,6 +45,7 @@ fn with_image() -> (Harness<'static, NodeCraftApp>, Vec<u8>) {
 
 fn begin_export(h: &mut Harness<'static, NodeCraftApp>, answer: Option<std::path::PathBuf>) {
     h.state_mut().exports.answer = answer;
+    super::history_tests::open_results(h, "Results");
     h.get_by_label("Result 1 of 1, active").click_secondary();
     h.run();
     h.get_by_label("Export…").click();

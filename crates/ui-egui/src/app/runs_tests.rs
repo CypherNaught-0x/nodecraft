@@ -777,7 +777,7 @@ fn a_job_that_is_slow_to_stop_says_it_was_asked_to() {
     open_queue(&mut h);
     click(&mut h, "Cancel all");
     frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|view| view.stopping)));
-    h.get_by_label("Asked to stop; still running (may be billed)");
+    assert_eq!(h.query_all_by_label("Asked to stop; still running (may be billed)").count(), 2, "in the queue and on its card");
     let status = h.state().runs.as_ref().and_then(|runs| runs.card_status(C, N));
     assert_eq!(status.as_deref(), Some("Cancelling…"));
     assert!(h.query_by_label_contains("efused").is_none());
@@ -946,10 +946,10 @@ fn shoot(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
     }
 }
 
-/// Zoomed out, the reason a card failed ends before the badge in its other corner, whichever form
-/// the badge takes.
+/// Zoomed out, that a card failed and that its old result is out of date are two signs side by side,
+/// each big enough to press.
 #[test]
-fn a_failure_ends_before_the_badge_beside_it() {
+fn a_failure_stands_beside_the_badge_of_a_zoomed_out_card() {
     let provider = stubborn();
     provider.go.store(true, Ordering::SeqCst);
     let made = provider.clone();
@@ -961,23 +961,24 @@ fn a_failure_ends_before_the_badge_beside_it() {
     frames_until(&mut h, |app| app.run_confirm.is_some());
     accept(&mut h);
     frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
-    for forms in [["Stale ↻", "↻"], ["Can't check", "?"]] {
+    for badge in ["Stale result: refresh", "Inputs can't be checked"] {
         for zoom in [0.3, 0.35, 0.4, 0.45, 0.5, 0.54] {
             h.state_mut().view.zoom = zoom;
             h.run();
-            if forms[0] == "Can't check" {
+            if badge != "Stale result: refresh" {
                 let badges = h.state_mut().stale_badges.as_mut().unwrap();
                 badges.nodes.clear();
                 badges.unchecked = Some((N, "It can't be checked".into()));
                 h.run();
             }
-            let texts = super::overview_tests::texts(&h);
-            let badge =
-                texts.iter().find(|(text, _)| forms.contains(&text.as_str())).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("no badge at {zoom}: {texts:?}"));
-            // The status is the other text on the badge's line.
-            let status = texts.iter().find(|(text, rect)| text.starts_with('R') && rect.y_range().intersects(badge.y_range())).map(|(_, rect)| *rect);
-            let status = status.unwrap_or_else(|| panic!("no status at {zoom}: {texts:?}"));
-            assert!(status.right() <= badge.left(), "the reason runs under {forms:?} at {zoom}: {status:?} {badge:?}");
+            let card = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&N).unwrap());
+            let failed = h.get_by_role_and_label(Role::Link, "Show details").rect();
+            let other = h.get_by_label(badge).rect();
+            for place in [failed, other] {
+                assert!(place.width() >= 23.9 && place.height() >= 23.9, "{place:?} at {zoom}");
+                assert!(card.expand(1.0).contains_rect(place), "{place:?} leaves {card:?} at {zoom}");
+            }
+            assert!(!failed.shrink(0.1).intersects(other), "{failed:?} runs under {badge} at {zoom}: {other:?}");
         }
     }
     shoot(&mut h, "failed-and-stale-zoomed-out.png");
@@ -1707,6 +1708,13 @@ fn a_finished_job_shows_done_next_to_its_recorded_image() {
     frames_until(&mut h, |app| app.run_confirm.is_some());
     accept(&mut h);
     frames_until(&mut h, |app| idle(app) && !node(app).history.is_empty());
+    // Until its picture is read and its card has stopped saying that it is done: a frame counts as a
+    // quarter of a second here, so one that waits for something is too long for a click.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while h.output().viewport_output.values().any(|view| view.repaint_delay < Duration::from_secs(5)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
     open_queue(&mut h);
     h.get_by_label("Done");
     h.get_by_label("0.04 USD est.");
@@ -1773,40 +1781,31 @@ fn a_failed_card_shows_its_details_in_the_queue() {
     assert_eq!(in_queue, 2, "one on the card, one in the queue");
 }
 
-/// The link follows the rules of the status it belongs to: readable, clear of the badge in the
-/// card's other corner, and gone where the card's other controls are.
+/// What failed is readable in the title row whatever else stands there, and leads to its details at
+/// every zoom that shows a sign.
 #[test]
-fn a_failed_cards_link_stays_readable_and_clear_of_the_badge() {
+fn a_failed_cards_word_stays_readable_and_clear_of_the_badge() {
     let mut h = failed_render();
-    let badges = |h: &mut Harness<'static, NodeCraftApp>| {
+    for zoom in [1.0, 0.8, 0.7, 0.6, super::card::BODY_MIN_ZOOM, 0.54, 0.4, 0.3] {
+        h.state_mut().view.zoom = zoom;
+        h.run();
         let badges = h.state_mut().stale_badges.as_mut().unwrap();
         badges.nodes.clear();
         badges.unchecked = Some((N, "It can't be checked".into()));
         h.run();
-    };
-    for zoom in [1.0, 0.8, 0.7, 0.6, super::card::BODY_MIN_ZOOM] {
-        h.state_mut().view.zoom = zoom;
-        h.run();
-        badges(&mut h);
-        let texts = super::overview_tests::texts(&h);
-        let find = |what: &str, is: &dyn Fn(&str) -> bool| {
-            texts.iter().find(|(text, _)| is(text)).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("no {what} at {zoom}: {texts:?}"))
-        };
-        let status = find("status", &|text| text.starts_with("Run f"));
-        let link = find("link", &|text| text == super::queue_panel::SHOW_DETAILS);
-        let badge = find("badge", &|text| text == "Can't check" || text == "?");
-        assert!(!link.intersects(badge), "the link runs under the badge at {zoom}: {link:?} {badge:?}");
-        assert!(!link.intersects(status), "the link runs over the status at {zoom}: {link:?} {status:?}");
-        // 59 points wide at 100%, in 11-point letters; card text is never under 9.
-        assert!(link.width() >= 59.0 * 9.0 / 11.0 - 1.0, "the link is too small to read at {zoom}: {link:?}");
+        let link = h.get_by_role_and_label(Role::Link, "Show details").rect();
+        let badge = h.get_by_label("Inputs can't be checked").rect();
+        assert!(!link.shrink(0.1).intersects(badge), "the badge is over the link at {zoom}: {link:?} {badge:?}");
+        assert!(link.height() >= 23.9, "{link:?} at {zoom}");
+        if zoom >= super::card::BODY_MIN_ZOOM {
+            let texts = super::overview_tests::texts(&h);
+            let word = texts.iter().find(|(text, _)| text == "Failed").map(|(_, rect)| *rect).unwrap_or_else(|| panic!("no word at {zoom}: {texts:?}"));
+            // 33 points wide at 100%, in 12-point letters; a card's title row is never under 9.
+            assert!(word.width() >= 33.0 * 8.5 / 12.0 - 1.0, "too small to read at {zoom}: {word:?}");
+            assert!(link.expand(1.0).contains_rect(word) && !word.intersects(badge), "{word:?} {link:?} {badge:?} at {zoom}");
+        }
         shoot(&mut h, &format!("failed-link-{}.png", (zoom * 100.0).round()));
     }
-    for zoom in [0.54, 0.4, 0.3] {
-        h.state_mut().view.zoom = zoom;
-        h.run();
-        assert!(h.query_by_role_and_label(Role::Link, "Show details").is_none(), "nothing to hit at {zoom}");
-    }
-    shoot(&mut h, "failed-link-zoomed-out.png");
 }
 
 #[test]
