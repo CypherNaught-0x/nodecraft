@@ -419,6 +419,36 @@ fn remains_a_card_names_or_a_shared_project_holds_are_left_alone() {
     s.dispatch("canvas.create", &json!({"canvas": D})).unwrap();
 }
 
+/// With the remains of version 1 gone, upgrading and numbering go by the versions there are.
+#[test]
+fn making_room_changes_nothing_for_upgrades_and_numbers() {
+    let technique = TechniqueId::from_bytes([0x7e; 16]);
+    let (v1, v2, v3) = (canvas_id(0x81), canvas_id(0x82), canvas_id(0x83));
+    let limit = u8::try_from(MAX_CANVASES).unwrap();
+    let mut canvases = vec![Canvas::new(C, "Canvas"), version(0x81, 1, true), version(0x82, 2, false), version(0x83, 3, false)];
+    canvases.extend((0..limit - 4).map(|n| Canvas::new(canvas_id(0x10 + n), format!("Filler {n}"))));
+    let mut s = session_of(canvases);
+    place(&mut s, C, v2, 0x20);
+    s.dispatch("node.create", &json!({"canvas": C, "id": id(0x21), "kind": "source.text", "pos": {"x": 0.0, "y": 0.0}})).unwrap();
+
+    let next = canvas_id(0x84);
+    let publish = json!({"canvas": C, "published": next, "seed": id(0x22), "technique": technique, "name": "Swap", "outputs": [{"node": id(0x21)}]});
+    assert_eq!(s.dispatch("technique.publish", &publish).unwrap()["version"], 4, "the next number, in the place of version 1's remains");
+    let there = |s: &Session, canvas| s.document().canvases().contains_key(&canvas);
+    assert!(!there(&s, v1) && there(&s, v2) && there(&s, v3) && s.document().canvases().len() == MAX_CANVASES);
+
+    let made = s.dispatch("technique.upgrade_all", &json!({"version": v3})).unwrap();
+    assert_eq!((made["nodes"].as_array().unwrap().len(), &made["left"]), (1, &json!(0)));
+    let pinned = |s: &Session| nodecraft_nodes::technique::interface(&s.document().canvases()[&C].nodes()[&id(0x20)]).unwrap().version;
+    assert_eq!(pinned(&s), 3);
+
+    // Undone, the remains are back in their place and the number is free again.
+    s.dispatch("edit.undo", &json!({})).unwrap();
+    s.dispatch("edit.undo", &json!({})).unwrap();
+    assert!(there(&s, v1) && !there(&s, next) && pinned(&s) == 2);
+    assert_eq!(s.dispatch("technique.publish", &publish).unwrap()["version"], 4);
+}
+
 #[test]
 fn a_canvas_undo_could_not_hold_is_neither_copied_nor_removed() {
     let kinds = kinds();
