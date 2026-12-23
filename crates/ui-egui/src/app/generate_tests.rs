@@ -253,6 +253,7 @@ fn same_contract_renderer_uses_optional_composer_ownership() {
                     audio: None,
                     mesh: None,
                     outdated: false,
+                    bypassed: false,
                     prompt_overlay: true,
                     variations: Default::default(),
                     export_folder: None,

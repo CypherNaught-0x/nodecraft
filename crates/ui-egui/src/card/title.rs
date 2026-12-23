@@ -84,6 +84,7 @@ pub(super) fn show(
     node: &Node,
     descriptor: Option<&NodeDescriptor>,
     composes: bool,
+    bypassed: bool,
     response: &egui::Response,
     zoom: f32,
     editor: &mut EditorState,
@@ -95,7 +96,11 @@ pub(super) fn show(
     if framed {
         let place = Rect::from_center_size(Pos2::new(row.left() + t.space_s + t.card_tile / 2.0, row.center().y), Vec2::splat(t.card_tile));
         let tile = tile(node, descriptor, t);
-        tile.paint(ui, place, t);
+        if bypassed {
+            tile.outline(ui, place, t)
+        } else {
+            tile.paint(ui, place, t)
+        }
         row.min.x = place.right() + t.space_s;
         row.max.x -= t.space_m;
     }
@@ -132,16 +137,20 @@ pub(super) fn show(
         // The whole row is the title to a pointer, whatever stands at its right.
         let r = ui.interact(row, ui.id().with("title"), Sense::click());
         let mut name = format!("Rename {label}");
-        if editor.hidden_dirty {
+        for word in [(bypassed, bypass::BYPASSED), (editor.hidden_dirty, UNSAVED)].into_iter().filter_map(|(so, word)| so.then_some(word)) {
             name.push_str(", ");
-            name.push_str(&UNSAVED.to_lowercase());
+            name.push_str(&word.to_lowercase());
         }
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &name));
         let mut room = row;
+        if framed && bypassed {
+            room.max.x = state(ui, room, crate::icons::Icon::Bypass, t.text, bypass::BYPASSED, size, t);
+        }
         if editor.hidden_dirty {
             room.max.x = state(ui, room, crate::icons::Icon::Warning, t.stale, UNSAVED, size, t);
         }
-        let mut format = Role::Name.weight(600.0).format(t.text);
+        let ink = if bypassed { t.text_muted } else { t.text };
+        let mut format = Role::Name.weight(600.0).format(ink);
         format.font_id.size = size;
         // Its own line: the row it is centred in is what gives it room.
         format.line_height = None;
@@ -156,7 +165,7 @@ pub(super) fn show(
         };
         let at = Pos2::new(room.left(), top);
         let shown = Rect::from_min_size(at, galley.size());
-        ui.painter().galley(at, galley, t.text);
+        ui.painter().galley(at, galley, ink);
         crate::focus::ring_if_focused(ui, ui.painter(), &r, shown, f32::from(t.key_radius), 1.0 / zoom, t);
         // Enter on a focused generation card generates; elsewhere it renames, as F2 does.
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));

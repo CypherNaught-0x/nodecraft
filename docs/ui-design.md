@@ -22,6 +22,7 @@ bypassed cards. The light theme has the same structure. Why it looks this way:
 | `card_fill` / `card_head` | `#202024` / `#19191c` | `#ffffff` / `#f7f7f8` | node card body and its title row |
 | `card_edge` | white 6 % | black 8 % | the fine line that gives a card its edge: along the top in the dark theme, all the way round in the light one (`card_edge_round`) |
 | `card_stroke` / `_hover` / `_selected` | `#2d2d31` / `#7e7e89` / `#f4f0e7` | `#d9d9de` / `#82828c` / `#1d1c1a` | a card's border while it is too small on screen for a shadow / under the pointer / the ring of a selected card |
+| `bypass_row` | `#33333a` | `#cacad0` | the rows and controls of a bypassed card, which are outlines |
 | `prompt_fill` | `#161619` | `#f2f2f4` | fields: text boxes, a generation card's prompt, checkboxes |
 | `panel_fill` / `panel_stroke` | `#26262b` / `#3e3e46` | `#ffffff` / `#d9d9de` | what floats over the canvas: bars, menus, panels, dialogs |
 | `hairline` | `#33333a` | `#e2e2e6` | dividers and groups inside a surface |
@@ -419,13 +420,17 @@ only the body with a thin border, and the title stands above it on the canvas. S
   written. Its accessible name is **Rename** and that title. The row is a part of the card: click it to
   select, drag it to move, right-click it for the menu, double-click it to rename.
 - **State.** What is said about a card stands at the right end of the title row, an icon in the state's
-  colour and a word (`title::state`), and is a part of the accessible name: **Not saved**.
+  colour and a word (`title::state`), and is a part of the accessible name: **Not saved**, **Bypassed**.
 - **Selected.** An `accent` ring 2 screen points wide (`selection_ring`), outside the card and touching it, so
   it covers nothing. The keyboard's focus ring stands off, outside that one. Ports are painted over both.
 - **Under the pointer** the edge fades to `card_stroke_hover`, and stays while the pointer is over anything
   the card holds.
 - **On top.** Selecting a card brings it to the front, once. It stays there when it is let go, until another
   one is selected. Clicks, wire drops and running pictures all go by that same order.
+- **Bypassed.** The only card that is see-through: a dashed outline (`bypass_dash`), no fill and no shadow, an
+  outlined tile, muted words, a picture at 40 % (`bypass_picture`), and dots (`bypass_dots`) in the type's
+  colour from the first input to the first output of the same type, along the margin. Ports and controls keep
+  their full strength and still work. Nothing switches a card off yet; only the drawing exists.
 
 ## Review corrections for graph cards
 

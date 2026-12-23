@@ -234,6 +234,11 @@ pub struct Tokens {
     pub card_lift: f32,
     /// A bypassed card's outline: width, dash and gap, in `control_stroke`.
     pub bypass_dash: [f32; 3],
+    /// Its rows, which are outlines too, how much of its picture is left, and the dots that carry a
+    /// wire through it: their size and how far apart they are.
+    pub bypass_row: Color32,
+    pub bypass_picture: f32,
+    pub bypass_dots: [f32; 2],
     /// The icon tile before a card's title.
     pub card_tile: f32,
     /// How much of its type's colour an icon tile's fill takes.
@@ -562,6 +567,9 @@ pub const DARK: Tokens = Tokens {
     shadow_float: shadows((2, 6, 102), (16, 40, 115)),
     card_lift: 18.0,
     bypass_dash: [1.5, 5.0, 5.0],
+    bypass_row: rgb(0x33333a),
+    bypass_picture: 0.4,
+    bypass_dots: [2.5, 8.0],
     card_tile: 22.0,
     tile_tint: 0.16,
     wire_rest: 0.72,
@@ -725,6 +733,7 @@ pub const LIGHT: Tokens = Tokens {
     control_fill_pressed: rgb(0xd5d5da),
     shadow_card: shadows((2, 3, 26), (10, 28, 31)),
     shadow_float: shadows((2, 6, 26), (16, 40, 31)),
+    bypass_row: rgb(0xcacad0),
     tile_tint: 0.12,
     wire_rest: 0.86,
     ..DARK

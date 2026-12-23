@@ -21,3 +21,6 @@ order isn't fought over every frame and a card that is let go stays where it is.
 the canvas's layer and the node, not from the `Ui` that draws it: under an open menu another `Ui` does, and
 cards would have changed their order whenever a menu opened. Anything that asks which card is on top reads the
 order of the layers (`card::layer`), and never the selection.
+
+**See-through means bypassed, and nothing else does.** `card::bypass` draws the whole state by handing the rest
+of the card another set of tokens, so no other part of a card needs to know about it.

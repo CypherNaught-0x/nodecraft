@@ -2213,6 +2213,8 @@ impl NodeCraftApp {
                         audio,
                         mesh,
                         outdated,
+                        // Nothing switches a card off yet; how one looks is ready.
+                        bypassed: false,
                         export_folder: export_folders.get(&node.id).cloned(),
                         include_recipe: self.recipes.include,
                         links: Some(card::PortLinks { canvas, kinds, peers: &port_peers }),

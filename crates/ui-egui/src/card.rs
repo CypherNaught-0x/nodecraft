@@ -15,6 +15,9 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
 };
 
+mod bypass;
+#[cfg(test)]
+mod bypass_tests;
 mod chips;
 mod composer;
 pub(crate) mod connected;
@@ -218,6 +221,9 @@ pub struct CardView<'a> {
     /// A plugin card its plugin's current version would change (#173): another version's
     /// ports, lock or settings.
     pub outdated: bool,
+    /// The card is switched off and passes on what it is given: the one state that is drawn
+    /// see-through.
+    pub bypassed: bool,
     /// Where the canvas puts extra variations, and whether this card pins a seed (#808).
     pub variations: generate::Variations,
     /// The name of the folder a person chose for an Export to folder card (#746), when one is
@@ -268,11 +274,15 @@ pub fn show(
         audio,
         mesh,
         outdated,
+        bypassed,
         variations,
         export_folder,
         include_recipe,
         links,
     } = card;
+    let solid = t;
+    let ghost = bypassed.then(|| bypass::tokens(t));
+    let t = ghost.as_ref().unwrap_or(t);
     let (images, video, audio, mesh) =
         if crate::text_preview::eligible(descriptor) { ((Vec::new(), 0), None, None, None) } else { (images, video, audio, mesh) };
     let composer = descriptor.filter(|d| generate::has_composer(node, d));
@@ -328,6 +338,9 @@ pub fn show(
     ui.style_mut().spacing.button_padding = Vec2::new(t.space_xs, around);
     ui.style_mut().spacing.icon_width = t.icon_size;
     ui.style_mut().spacing.icon_spacing = t.space_xs;
+    if bypassed {
+        bypass::style(&mut ui, t);
+    }
     // The title row is part of the card, to take hold of as well.
     let mut response = ui.interact(object, ui.id().with("card"), Sense::click_and_drag());
     // What the rest of the shell places by a card goes by its body.
@@ -349,9 +362,16 @@ pub fn show(
             intents.push(Intent::Move(pos));
         }
     }
-    frame::ground(&ui, rect, &response, view.zoom, t);
-    frame::rings(&ui, rect, &response, selected, view.zoom, t);
-    let title = title::show(&mut ui, title_row, framed, node, descriptor, composer.is_some(), &response, view.zoom, editor, &mut intents, t);
+    if bypassed {
+        bypass::outline(ui.painter(), object, view.zoom, solid);
+        if framed {
+            bypass::through(ui.painter(), rect, inputs, &node.outputs, solid);
+        }
+    } else {
+        frame::ground(&ui, rect, &response, view.zoom, t);
+    }
+    frame::rings(&ui, rect, &response, selected, view.zoom, solid);
+    let title = title::show(&mut ui, title_row, framed, node, descriptor, composer.is_some(), bypassed, &response, view.zoom, editor, &mut intents, t);
     // A click on the title is a click on its card. One from the keyboard is the title's own.
     if let Some(title) = title.filter(|title| title.clicked_by(egui::PointerButton::Primary) || title.secondary_clicked() || title.long_touched()) {
         if title.clicked_by(egui::PointerButton::Primary) {
@@ -399,7 +419,14 @@ pub fn show(
             audio: audio.as_ref(),
             mesh,
         };
+        // A bypassed card keeps its picture, faintly; words stay as readable as any.
+        let faint = bypassed && !crate::text_preview::eligible(descriptor) && node.kind != nodecraft_nodes::generation::TEXT_KIND;
+        let opacity = ui.opacity();
+        if faint {
+            ui.multiply_opacity(t.bypass_picture);
+        }
         inner = slot::show(&mut ui, inner, &metrics, slot, view.zoom, save_pointer, &mut save_hit, &mut context, &mut intents, t);
+        ui.set_opacity(opacity);
         // The controls, below any preview: where hovering at overview zoom gives the hint.
         let controls = inner;
         if let Some(d) = draw_composer {
@@ -444,10 +471,15 @@ pub fn show(
         }
     }
     if view.zoom < BODY_MIN_ZOOM {
+        let opacity = ui.opacity();
+        if bypassed && images.0.first().is_some_and(|row| !row.is_empty()) {
+            ui.multiply_opacity(t.bypass_picture);
+        }
         poster::show(&ui, rect, node, descriptor, images.0.first().and_then(|row| row.first()), view.zoom, t);
+        ui.set_opacity(opacity);
         editor.mark_hidden();
     }
-    let ports = frame::ports(&ui, rect, node, descriptor, inputs, links, view.zoom, t);
+    let ports = frame::ports(&ui, rect, node, descriptor, inputs, links, view.zoom, solid);
     Some(CardResponse { response, context, save_hit, intents, ports })
 }
 
