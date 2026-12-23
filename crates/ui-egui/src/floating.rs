@@ -200,6 +200,16 @@ pub fn open_panels(ctx: &Context) -> Vec<Rect> {
     drawn_since(ctx, ctx.cumulative_pass_nr().saturating_sub(1)).into_iter().map(|(_, rect)| rect).filter(|rect| rect.is_positive()).collect()
 }
 
+/// Whether nothing of panel `id` is in sight, as it was last drawn: another panel lies over all of it, or
+/// one that is docked where the dock has all the room.
+pub fn covered(ctx: &Context, id: Id) -> bool {
+    let Some(rect) = egui::AreaState::load(ctx, id).map(|state| state.rect()) else { return false };
+    let order: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+    let height = |id: Id| order.iter().position(|shown| *shown == layer(id));
+    let hides = |(other, over): &(Id, Rect)| over.contains_rect(rect) || docked(ctx, *other).is_some_and(|dock| !dock.beside);
+    drawn_since(ctx, ctx.cumulative_pass_nr().saturating_sub(1)).iter().any(|other| other.0 != id && height(other.0) > height(id) && hides(other))
+}
+
 /// Records a fixed surface drawn in the panel layer this pass (the Shared parameters panel), so
 /// a panel opening over it steps below its header like it does for any open panel.
 pub fn occupy(ctx: &Context, id: Id) {
@@ -1415,6 +1425,42 @@ mod tests {
         }
         let margins = 2.0 * (t.dialog_padding + t.stroke_hairline);
         assert_eq!(sizes.last().map(|s| s.0 + margins), Some(t.dialog_width), "in a large window the box is as wide as a dialog is");
+    }
+
+    /// Only a panel over all of another hides it; the dock does where it has all the room.
+    #[test]
+    fn a_panel_is_covered_by_one_that_leaves_nothing_of_it_in_sight() {
+        let ctx = Context::default();
+        let (one, two) = (Id::new("one"), Id::new("two"));
+        let draw = |over: Rect, dock: Option<Dock>, front: Id| {
+            let mut covered = [false; 2];
+            // Shown, measured, put in order, and then asked about as the shell does: before they are drawn.
+            for _ in 0..4 {
+                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0));
+                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let ctx = ui.ctx();
+                    set_dock(ctx, dock);
+                    covered = [one, two].map(|id| super::covered(ctx, id));
+                    for (id, rect) in [(one, Rect::from_min_size(Pos2::new(300.0, 300.0), Vec2::splat(100.0))), (two, over)] {
+                        occupy(ctx, id);
+                        egui::Area::new(id).order(PANEL_ORDER).fixed_pos(rect.min).constrain(false).show(ctx, |ui| ui.allocate_space(rect.size()));
+                    }
+                    ctx.move_to_top(layer(front));
+                });
+                output.textures_delta.clear();
+            }
+            covered
+        };
+        let around = Rect::from_min_size(Pos2::new(200.0, 200.0), Vec2::splat(400.0));
+        let partly = around.translate(Vec2::new(120.0, 0.0));
+        assert_eq!(draw(around, None, two), [true, false]);
+        assert_eq!(draw(around, None, one), [false, false], "it lies over the larger one");
+        assert_eq!(draw(partly, None, two), [false, false], "some of it is in sight");
+        let dock = |beside| Some(Dock { id: two, rect: partly, beside });
+        assert_eq!(draw(partly, dock(true), two), [false, false]);
+        assert_eq!(draw(partly, dock(false), two), [true, false], "the dock fills the window");
+        assert_eq!(draw(partly, dock(false), one), [false, false], "it was opened over the dock");
     }
 
     #[test]

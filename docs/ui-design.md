@@ -1305,8 +1305,10 @@ the same header, body and footer, its place and size from the shell, and is take
 - A **problem** is said by `feedback::remark` (`inline_error` for an error): a warning or error icon in
   `stale` or `danger`, then the sentence in `text`. Whole sentences are not amber or red.
 - A **tool** the person works alongside is a floating panel (`floating::panel`); the fixed Shared
-  parameters panel is `floating::pinned`. Escape closes the frontmost of Workflow fields, Batch
-  items and Keyboard shortcuts, taken before the canvas reads it, but only when no other Escape owner is active: a
+  parameters panel is `floating::pinned`. Escape closes the frontmost of Workflow fields, Publish
+  as Technique, Batch items and Keyboard shortcuts, taken before the canvas reads it. One with nothing in sight
+  (`floating::covered`: a docked panel fills a small window, or a larger panel lies over it) stays, as Escape
+  doesn't close what is over it. It also waits until no other Escape owner is active: a
   question, a popup, quick-add or Turn into, a text field (Escape leaves it first), the keyboard
   connect flow, Search, Discussions, the Tag filter, any drag or gesture, or a browser file read
   each take Escape first and the tool stays open. On a sheet Escape closes Keyboard shortcuts the

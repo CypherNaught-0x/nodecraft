@@ -366,6 +366,13 @@ fn it_takes_the_place_of_the_dock_in_a_small_window() {
         h.state_mut().keys.open = true;
         h.run();
         assert!(has(&h, Role::Window, "Publish as Technique"), "{size}: the draft is kept");
+        if !stays {
+            // The first leaves the field, the second is meant for what lies over the draft.
+            h.key_press(egui::Key::Escape);
+            h.run();
+            h.key_press(egui::Key::Escape);
+            h.run();
+        }
         h.state_mut().keys.open = false;
         h.run();
         assert_eq!(value(&h, "Name"), "Postcard", "{size}");

@@ -2940,8 +2940,9 @@ impl NodeCraftApp {
         })
     }
 
-    /// Which open tool panel this frame's Escape closes: the frontmost of Workflow fields,
-    /// Batch items and Keyboard shortcuts, when nothing else owns the key. Every other Escape owner comes first: a
+    /// Which open tool panel this frame's Escape closes: the frontmost in sight of Workflow fields,
+    /// Publish as Technique, Batch items and Keyboard shortcuts, when nothing else owns the key. One that a docked
+    /// panel lies over stays, as Escape doesn't close that. Every other Escape owner comes first: a
     /// question, a popup, the quick-add palette or Turn into, a text field (Escape leaves it
     /// first), the keyboard connect flow, Search (unless something blocks it), Discussions, the
     /// Tag filter while it has the focus, any drag or gesture (card, box, wire, reorder, field,
@@ -2989,9 +2990,11 @@ impl NodeCraftApp {
             self.batch_review.as_ref().map(|_| (ToolEscape::Batch, egui::Id::new(batch_review::BATCH_REVIEW_ID))),
             self.shortcuts_open.then(|| (ToolEscape::Shortcuts, egui::Id::new(shortcuts::PANEL_ID))),
         ];
+        // One that can't be seen isn't what the person means to close, and may hold what they typed.
+        let open = open.into_iter().flatten().filter(|(_, id)| !crate::floating::covered(ctx, *id));
         let front = ctx.memory(|m| {
             let order: Vec<egui::LayerId> = m.layer_ids().collect();
-            open.into_iter().flatten().max_by_key(|(_, id)| order.iter().position(|layer| *layer == crate::floating::layer(*id)))
+            open.max_by_key(|(_, id)| order.iter().position(|layer| *layer == crate::floating::layer(*id)))
         });
         let (tool, _) = front?;
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)).then_some(tool)
@@ -3001,7 +3004,7 @@ impl NodeCraftApp {
     /// there to own the key, and its other tool panels aren't drawn.
     fn take_sheet_escape(&mut self, ctx: &egui::Context, blocked: bool) -> Option<ToolEscape> {
         let owned = blocked || self.text_focused || canvas::text_input_focused(ctx) || egui::Popup::is_any_open(ctx) || ctx.dragged_id().is_some();
-        if owned || !self.shortcuts_open {
+        if owned || !self.shortcuts_open || crate::floating::covered(ctx, egui::Id::new(shortcuts::PANEL_ID)) {
             return None;
         }
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)).then_some(ToolEscape::Shortcuts)
@@ -4026,3 +4029,5 @@ mod floating957_tests;
 mod router949_tests;
 #[cfg(test)]
 mod templates952_tests;
+#[cfg(test)]
+mod tool_escape_tests;

@@ -71,4 +71,5 @@
   before. This one is opened for cards, as Batch items and Workflow fields are, and holds a draft that opening the
   queue must not close. So it is a tool in the panel area the frame leaves, beside the dock. Where a window is so small that the
   dock fills it, the later of the two stays, as with the tag filter: publishing from the Techniques panel
-  closes that, while a panel opened over the draft leaves it where it was.
+  closes that, while a panel opened over the draft leaves it where it was. So does Escape, which closes no
+  docked panel but Keyboard shortcuts and Comments: it never closes a draft that is out of sight below one.
