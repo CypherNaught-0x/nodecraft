@@ -29,6 +29,22 @@ fn save(h: &mut Shell, name: &str) {
     h.render().unwrap().save(std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
 }
 
+/// Saves what the window shows in both themes, as `{name}-dark.png` and `{name}-light.png` in `folder`.
+pub(in crate::app) fn save_both(h: &mut Shell, folder: &std::path::Path, name: &str) {
+    std::fs::create_dir_all(folder).unwrap();
+    let before = h.state().theme;
+    for (kind, theme) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        h.state_mut().theme = kind;
+        for _ in 0..8 {
+            h.step();
+            // What is decoded on another thread arrives meanwhile.
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.render().unwrap().save(folder.join(format!("{name}-{theme}.png"))).unwrap();
+    }
+    h.state_mut().theme = before;
+}
+
 fn press(h: &mut Shell, label: &str) {
     reveal(h, label);
     h.get_all_by_label(label).next().unwrap().click();

@@ -182,22 +182,12 @@ fn a_picture_that_cant_be_drawn_shows_nothing() {
     assert!(!is_shown(&h));
 }
 
-/// The running card with its picture, dark and light: `NODECRAFT_REVIEW_EVIDENCE=/abs/folder`.
 #[test]
-#[ignore = "renders review evidence"]
-fn render_run_picture_review_evidence() {
-    let folder = std::path::PathBuf::from(std::env::var_os("NODECRAFT_REVIEW_EVIDENCE").unwrap());
-    std::fs::create_dir_all(&folder).unwrap();
-    let mut h = scene(Harness::builder().wgpu(), vec![sketch(1), sketch(8)], u32::MAX);
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_a_running_card() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    let mut h = scene(Harness::builder().with_pixels_per_point(2.0).wgpu(), vec![sketch(1), sketch(8)], u32::MAX);
     generate(&mut h);
     frames_until(&mut h, is_shown);
-    for (kind, name) in [(crate::theme::ThemeKind::Dark, "run-picture-dark.png"), (crate::theme::ThemeKind::Light, "run-picture-light.png")] {
-        crate::theme::apply(&h.ctx, kind);
-        h.state_mut().theme = kind;
-        for _ in 0..10 {
-            h.step();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        h.render().unwrap().save(folder.join(name)).unwrap();
-    }
+    appearance::look_tests::save_both(&mut h, std::path::Path::new(&folder), "run-picture");
 }

@@ -86,7 +86,7 @@ fn app(bytes: &[u8], mime: &str, recorded: bool) -> NodeCraftApp {
 
 fn show(app: NodeCraftApp) -> Harness<'static, NodeCraftApp> {
     let builder = Harness::builder().with_size(Vec2::new(1200.0, 800.0));
-    let builder = if std::env::var_os("NODECRAFT_RECIPE_EVIDENCE").is_some() { builder.wgpu() } else { builder };
+    let builder = if std::env::var_os("NODECRAFT_RECIPE_EVIDENCE").is_some() { builder.with_pixels_per_point(2.0).wgpu() } else { builder };
     let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     h.run();
     h
@@ -95,11 +95,7 @@ fn show(app: NodeCraftApp) -> Harness<'static, NodeCraftApp> {
 /// A picture for a person to look at, when `NODECRAFT_RECIPE_EVIDENCE` names a folder.
 pub(in crate::app) fn evidence(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
     if let Some(dir) = std::env::var_os("NODECRAFT_RECIPE_EVIDENCE") {
-        for _ in 0..6 {
-            h.step();
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        h.render().unwrap().save(std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+        crate::app::appearance::look_tests::save_both(h, std::path::Path::new(&dir), name);
     }
 }
 

@@ -120,6 +120,14 @@ fn pictures_of_the_queue_and_the_run_question() {
     let mut h = sharp(chain_running(making(image(slow))), WINDOW);
     h.state_mut().queue_open = true;
     save(&mut h, "queue-behind");
+    let provider = Stubborn { agrees: true, ..stubborn() };
+    let made = provider.clone();
+    let mut h = chain_running(Box::new(move |_, _| Ok(Arc::new(made.clone()))));
+    open_queue(&mut h);
+    click(&mut h, "Cancel all");
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|view| view.stopping)));
+    let mut h = sharp(h, WINDOW);
+    save(&mut h, "queue-stopping");
     let mut h = sharp(chain_asked(making(image(MockModel::new(MockOutput::Image)))), WINDOW);
     save(&mut h, "run-question-partly");
 }

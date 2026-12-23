@@ -573,10 +573,11 @@ fn the_comfy_key_goes_to_a_server_only_when_its_turned_on() {
 
 /// The panel with a server that gets the Comfy key.
 #[test]
-#[ignore = "manual panel evidence; set NODECRAFT_COMFY_KEY_SCREENSHOT"]
-fn capture_the_comfy_key_choice() {
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_comfy_key_choice() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::builder()
+        .with_pixels_per_point(2.0)
         .wgpu()
         .with_size(egui::vec2(1100.0, 760.0))
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), NodeCraftApp::headless().unwrap());
@@ -590,7 +591,8 @@ fn capture_the_comfy_key_choice() {
     h.state_mut().comfy_server.open = true;
     h.state_mut().notice = None;
     h.run();
-    h.render().unwrap().save(std::env::var("NODECRAFT_COMFY_KEY_SCREENSHOT").unwrap()).unwrap();
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    crate::app::appearance::look_tests::save_both(&mut h, std::path::Path::new(&folder), "comfyui-key");
 }
 
 /// The panel with a server whose token would cross the network unencrypted.
