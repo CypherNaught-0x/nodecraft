@@ -136,7 +136,6 @@ fn a_prompt_and_a_setting_leave_the_ports_where_they_are() {
     h.run();
     assert_eq!(places(&h), before, "a prompt");
 
-    let node = h.state().session.document().canvases()[&canvas].nodes()[&FROM].clone();
     let seed = json!({"canvas": canvas, "id": FROM, "name": "output_format", "value": Value::Text("webp".into())});
     h.state_mut().session.dispatch("node.param_set", &seed).unwrap();
     h.run();
