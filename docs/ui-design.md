@@ -982,7 +982,7 @@ An empty canvas shows a quiet panel in its middle (#1119): **Double-click anywhe
 middle of the canvas, **Open a Technique…** the Techniques panel. It keeps clear of the bars, and in the smallest windows it
 is the two buttons alone. While the canvas holds
 only the sample Text card with nothing wired, a tip beside it says **Drag from + to connect to a
-model** until it is dismissed or something is wired. A canvas with nodes has the rail's `+` for the next one. With no API key and no ComfyUI server set up,
+model** until it is dismissed or something is wired; where the frame leaves it no room there it waits. A canvas with nodes has the rail's `+` for the next one. With no API key and no ComfyUI server set up,
 a generation card's submit tooltip and the run quote say so, and the quote offers **Open API keys**
 and **Open ComfyUI**. All of it is view state drawn by the shell: the CLI, MCP and control channel
 never see it, and a shared-room viewer who can't add nodes gets no prompt to.

@@ -127,20 +127,25 @@ fn a_double_click_still_places_the_card_at_the_pointer() {
     assert!((centre - world).length() < 1.0, "{centre:?} {world:?}");
 }
 
-/// The tip follows its card but never goes under the bars, the rail or the map.
+/// The tip follows its card but never goes under the bars, the rail or the map: it is gone while there is
+/// no room for it beside the +, rather than over the card.
 #[test]
 fn the_tip_stays_clear_of_the_frame() {
     let mut h = super::tests::harness();
     h.state_mut().guidance = true;
     h.run();
-    for by in [Vec2::new(300.0, 300.0), Vec2::new(-500.0, -320.0)] {
+    let tip = |h: &egui_kittest::Harness<'static, NodeCraftApp>| h.query_by_label("Drag from + to connect to a model").map(|tip| tip.rect());
+    let first = tip(&h).unwrap();
+    // Its close button and margin are right of its words.
+    let edge = h.state().usable_canvas(h.state().theme.tokens()).right() - first.right() - 50.0;
+    for (by, there) in [(Vec2::new(edge - 20.0, 100.0), true), (Vec2::new(edge + 30.0, 0.0), false), (Vec2::new(-500.0, -320.0), false)] {
         let before = h.state().view.pan;
         h.state_mut().view.pan = before + by;
         h.run();
-        let tip = h.get_by_label("Drag from + to connect to a model").rect();
         let free = h.state().usable_canvas(h.state().theme.tokens());
-        assert!(free.expand(1.0).contains_rect(tip), "{tip:?} in {free:?}");
+        assert_eq!(tip(&h).map(|tip| free.contains_rect(tip)), there.then_some(true), "{by:?}: {:?} in {free:?}", tip(&h));
         h.state_mut().view.pan = before;
         h.run();
+        assert_eq!(tip(&h), Some(first));
     }
 }

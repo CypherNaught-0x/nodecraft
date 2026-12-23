@@ -26,6 +26,17 @@ fn callout_dismissed_id() -> egui::Id {
 /// What a generation card says when no provider is set up yet (#1119).
 pub(crate) const NO_PROVIDER: &str = "No provider is set up yet: add an API key, or a ComfyUI server, before generating";
 
+/// How large area `id` was when it was last drawn.
+fn size_of(ctx: &egui::Context, id: egui::Id) -> Vec2 {
+    egui::AreaState::load(ctx, id).map(|state| state.rect().size()).filter(|size| size.is_finite()).unwrap_or_default()
+}
+
+/// The corner of `rect` once it is moved into `free`. An area told to stay in there would end there
+/// itself, and cut off its own shadow.
+fn kept_in(free: Rect, rect: Rect) -> Pos2 {
+    rect.min.min(free.max - rect.size()).max(free.min)
+}
+
 impl NodeCraftApp {
     /// Is any way to generate set up: a stored API key account, a ComfyUI server, a LiteLLM proxy
     /// or a provider's own base URL (a local server needs no key)?
@@ -119,16 +130,18 @@ impl NodeCraftApp {
         let free = self.clear_of_the_frame(viewport, t);
         let small = free.height() < t.card_width / 2.0;
         let (padding, size) = if small { (t.space_s, Size::Card) } else { (t.space_l, Size::Panel) };
+        let frame = if small { crate::theme::bar_frame(t) } else { crate::theme::panel_frame(t) };
         let mut add = false;
         let mut techniques = false;
-        egui::Area::new(egui::Id::new("nodecraft.empty_canvas"))
+        let id = egui::Id::new("nodecraft.empty_canvas");
+        let middle = if small { free.center() } else { viewport.center() };
+        egui::Area::new(id)
             .order(egui::Order::Background)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .fixed_pos(if small { free.center() } else { viewport.center() })
-            .constrain_to(free)
+            .fixed_pos(kept_in(free, Rect::from_center_size(middle, size_of(ctx, id))))
+            .constrain(false)
             .interactable(!blocked)
             .show(ctx, |ui| {
-                crate::theme::panel_frame(t).inner_margin(padding).show(ui, |ui| {
+                frame.inner_margin(padding).show(ui, |ui| {
                     let most = (free.width() - (padding + t.stroke_hairline) * 2.0).max(1.0);
                     let buttons = ["Add a node", "Open a Technique…"].map(|words| controls::button(words).size(size));
                     let [first, second] = buttons.each_ref().map(|button| button.width(ui, t));
@@ -169,26 +182,30 @@ impl NodeCraftApp {
         }
     }
 
-    /// The one-time callout beside the sample card.
+    /// The one-time callout beside the sample card's +, while there is room for it there.
     fn sample_callout(&mut self, ctx: &egui::Context, viewport: Rect, card: Rect, t: &Tokens) {
         let card = self.view.rect_to_screen(viewport.min, card);
         if !card.is_finite() || !viewport.intersects(card) {
             return;
         }
+        let id = egui::Id::new("nodecraft.sample_callout");
+        let (free, size) = (self.clear_of_the_frame(viewport, t), size_of(ctx, id));
+        let beside = card.right_center() + Vec2::new(t.handle_radius * 2.0 + t.control_gap * 2.0, 0.0);
+        if beside.x < free.left() || beside.x + size.x > free.right() || !free.y_range().contains(beside.y) {
+            return;
+        }
         let mut dismiss = false;
-        egui::Area::new(egui::Id::new("nodecraft.sample_callout"))
-            .order(egui::Order::Background)
-            .pivot(egui::Align2::LEFT_CENTER)
-            .fixed_pos(card.right_center() + Vec2::new(t.handle_radius * 2.0 + t.control_gap * 2.0, 0.0))
-            .constrain_to(self.clear_of_the_frame(viewport, t))
-            .show(ctx, |ui| {
+        egui::Area::new(id).order(egui::Order::Background).fixed_pos(kept_in(free, egui::Align2::LEFT_CENTER.anchor_size(beside, size))).constrain(false).show(
+            ctx,
+            |ui| {
                 crate::theme::bar_frame(t).inner_margin(t.control_gap * 2.0).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Drag from + to connect to a model").color(t.text));
                         dismiss = controls::icon_button(ui, t, Icon::Close, "Dismiss the tip", None, Size::Card, false).clicked();
                     });
                 });
-            });
+            },
+        );
         if dismiss {
             ctx.data_mut(|data| data.insert_temp(callout_dismissed_id(), true));
         }
