@@ -180,6 +180,45 @@ fn cards_that_look_alike_are_told_apart_by_what_they_are_wired_to() {
     assert_ne!(content(&one), content(&made(10, [(0, 2), (1, 3), (1, 4)])));
 }
 
+/// Two chains that are the same but for what their cards are exposed as.
+#[test]
+fn cards_that_look_alike_are_told_apart_by_what_they_are_exposed_as() {
+    use nodecraft_graph::{Edge, Endpoint, TechniqueParam};
+    use nodecraft_types::EdgeId;
+    let kinds = nodecraft_nodes::Registry::builtins().unwrap();
+    let id = |n: u8| NodeId::from_bytes([n; 16]);
+    let port_type = PortType { modality: nodecraft_types::Modality::Text, many: false };
+    // Cards 0 and 1 are texts, which 2 and 3 change. `given` is the input and `set` has the setting. `turned`
+    // gives the cards their ids in the other order.
+    let made = |first: u8, turned: bool, given: usize, set: usize| {
+        let places = if turned { [3, 2, 1, 0] } else { [0, 1, 2, 3] };
+        let at = |n: usize| id(first + places[n]);
+        let nodes = [(0, "source.text"), (1, "source.text"), (2, "text.replace"), (3, "text.replace")]
+            .map(|(n, kind)| kinds.get(kind).unwrap().instantiate_instance(at(n), Default::default(), &Default::default()).unwrap());
+        let wire = |n: usize, from: usize, to: usize| Edge {
+            id: EdgeId::from_bytes([first + places[n]; 16]),
+            from: Endpoint { node: at(from), port: "out".into() },
+            to: Endpoint { node: at(to), port: "text".into() },
+            order: 0,
+        };
+        let port =
+            |name: &str, n: usize| TechniquePort { name: name.into(), description: String::new(), node: at(n), port: "out".into(), port_type, key: None };
+        let info = Technique {
+            inputs: vec![port("Text", given)],
+            outputs: vec![port("One", 2), port("Two", 3)],
+            params: vec![TechniqueParam { name: "Find".into(), description: String::new(), node: at(set), param: "find".into(), key: None }],
+            ..version(1, 1).technique_info().unwrap().clone()
+        };
+        Canvas::technique(CanvasId::from_bytes([first; 16]), "Say v1", info, nodes.into(), vec![wire(0, 0, 2), wire(1, 1, 3)]).unwrap()
+    };
+    let one = content(&made(10, false, 0, 2));
+    let others = [(0, 3), (1, 2), (1, 3)].map(|(given, set)| content(&made(10, false, given, set)));
+    assert!(!others.contains(&one), "the input or the setting is about the other output");
+    assert_eq!(others.iter().collect::<BTreeSet<_>>().len(), 3);
+    assert_eq!(one, content(&made(50, false, 0, 2)), "a copy has ids of its own");
+    assert_eq!(one, content(&made(50, true, 0, 2)), "in any order");
+}
+
 /// A backup from a project that holds a copy of a version kept here has nothing else to restore.
 #[test]
 fn a_copy_in_a_backup_is_kept_not_different() {

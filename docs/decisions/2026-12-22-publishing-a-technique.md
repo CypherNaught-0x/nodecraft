@@ -58,7 +58,7 @@
   project, remove a Technique's version whole, and the next one gets its number. Inside a project that
   is consistent, as nothing there refers to the other. The library outlives it, so outside one project a
   number isn't enough: `library::content` is a hash of what a version says and does, without ids, examples
-  and positions, and `library.list` gives it for each version. `library.add` refuses another version of a number the
+  and positions (cards that look alike are told apart by what they are exposed as and wired to), and `library.list` gives it for each version. `library.add` refuses another version of a number the
   library has (publishing again gives the next number), `library.place` refuses the library's where the
   project has another one of that number, and a backup's copy counts as kept only when it is the same. The
   Techniques panel says "In library" of the same content only, and of two that share a number that they

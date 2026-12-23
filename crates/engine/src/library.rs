@@ -179,8 +179,22 @@ pub fn entry(canvas: &Canvas) -> Result<Canvas, Error> {
 /// (see `docs/decisions/2026-12-22-publishing-a-technique.md`); this tells them apart.
 pub fn content(canvas: &Canvas) -> String {
     let hash = |said: Json| blake3::hash(said.to_string().as_bytes()).to_hex().to_string();
-    let nodes = canvas.nodes();
-    let mut cards: BTreeMap<NodeId, String> = nodes.values().map(|node| (node.id, hash(json!([node.kind, node.title, node.params, node.config])))).collect();
+    // What each card is exposed as: that alone may tell two apart that are the same and wired the same.
+    let mut exposed: BTreeMap<NodeId, Vec<[&str; 3]>> = BTreeMap::new();
+    if let Some(info) = canvas.technique_info() {
+        let ports = [("in", &info.inputs), ("out", &info.outputs)].into_iter().flat_map(|(as_a, ports)| ports.iter().map(move |port| (as_a, port)));
+        let ports = ports.map(|(as_a, port)| (port.node, [as_a, port.port.as_str(), port.name.as_str()]));
+        let params = info.params.iter().map(|param| (param.node, ["param", param.param.as_str(), param.name.as_str()]));
+        for (node, said) in ports.chain(params) {
+            exposed.entry(node).or_default().push(said);
+        }
+    }
+    let first = |node: &nodecraft_graph::Node| {
+        let mut exposed = exposed.get(&node.id).cloned().unwrap_or_default();
+        exposed.sort_unstable();
+        (node.id, hash(json!([node.kind, node.title, node.params, node.config, exposed])))
+    };
+    let mut cards: BTreeMap<NodeId, String> = canvas.nodes().values().map(first).collect();
     let distinct = |cards: &BTreeMap<NodeId, String>| cards.values().collect::<BTreeSet<_>>().len();
     // Cards that look alike are told apart by what they are wired to, one wire further each time.
     for _ in 0..MAX_WIRES_APART {
