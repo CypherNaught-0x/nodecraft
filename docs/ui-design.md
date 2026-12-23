@@ -297,7 +297,7 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | **Run workflow** in the palette | the same, for the whole workflow (`run.workflow`, mode `workflow`): every generation and technique card, fresh or not, plus everything **Run changed** would run; a fresh action keeps its result. Never starts without the confirmation |
 | Click a card's **Stale ↻** badge (shown when its result no longer matches its inputs) | quote a refresh of that card with whatever upstream is stale or missing (`run.quote`, mode `with_upstream`) and confirm it as above, in a dialog titled **Refresh** |
 | Hover a card's **Can't check** badge (`danger`, shown on the first checked card `canvas.stale` could not hash) | the tooltip says its inputs can't be checked, names the failing upstream card by its title (or the card itself), the error kind and the engine's reason, bounded to 512 bytes with control and bidirectional characters blanked, and how many more results can't be checked. It offers no refresh, since a run would fail the same way; **List stale results** gives the full report |
-| Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. The × beside a running card's status stops that card the same way: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (`text_muted`, why on hover), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held or to be continued) and **Finished**, each row with a small picture of what that job made (not of what its card shows now) or its kind's icon. While a job can be stopped every row keeps room at its right for that button, so prices and statuses end at one edge, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Retry** (records it on its card), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). Cards show their own status under them (**Queued**, **Generating 40%**, **Run failed: API key**, with the full error and a hint on hover). Once earlier runs show how long a model usually takes, a running job says so (**Generating 1:40, usually about 2 min**). A failed job has **Show details**, which writes out its error and what the provider or tool said; the same link by a failed card's status opens the queue there. The card's link sits under the status where a badge leaves no room beside it, and is gone below 55% zoom, like the card's other controls |
+| Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. The × beside a running card's status stops that card the same way: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (`text_muted`, why on hover), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held or to be continued) and **Finished**, each row with a small picture of what that job made (not of what its card shows now) or its kind's icon. While a job can be stopped every row keeps room at its right for that button, so prices and statuses end at one edge, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Keep result** (records it on its card; not called Retry, which on a failed job runs the card again), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). Cards show their own status under them (**Queued**, **Generating 40%**, **Run failed: API key**, with the full error and a hint on hover). Once earlier runs show how long a model usually takes, a running job says so (**Generating 1:40, usually about 2 min**). A failed job has **Show details**, which writes out its error and what the provider or tool said; the same link by a failed card's status opens the queue there. The card's link sits under the status where a badge leaves no room beside it, and is gone below 55% zoom, like the card's other controls |
 | Click **Plugins** (top-right, beside **API keys**) | open the plugins panel (#172); in the browser it says packages last only for the session and can't run there (#823): every installed package with its version, state, licence, signer and grant. Type or **Choose…** a `.ncraft-plugin` file and **Check** it: a dry run shows who signed it (or that nobody did), its licence and the text of its licence and notice files, the IDs it adds and the capabilities and addresses it asks for (and, for an update, what is new), with nothing installed; **Install** or **Update** then imports it disabled. **Grant…** shows what a grant would allow, required capabilities ticked and fixed, optional ones to tick, before **Grant**; a data package says it needs none. **Enable**, **Disable**, **Revoke**, **Roll back to …** (a kept version, while disabled), **Uninstall** (asks to confirm) and **Remove unused versions** each dispatch one `plugins.*` command |
 | `−` / `+` beside a generation card's prompt | step the model's image count (the parameter tagged `generated_image_count`) within its range |
 | Select one generation card | a toolbar above it: the model (opens the model picker), the aspect ratio (the choice tagged `aspect_ratio`, or else one whose options are all `W:H`), and Expand once it has an image |
@@ -338,7 +338,9 @@ map where the window has room for that, then at the size it was left, and its li
 height. A model is one `ObjectRow`: its name and what it is for, its rate and usual time at the right,
 an outline and **In use** on the card's own. A click anywhere on the row chooses it. A rate that is
 only the start of a price says "From", one that is a limit "Up to", and the unit is below the figure;
-the words the provider's rate has in full are in the details.
+the words the provider's rate has in full are in the details. Under its provider's head a row doesn't
+say the provider again, and its second line leaves out the model's name and ends where a phrase does; a
+screen reader and the hover have all of it.
 
 The **Model details** button in the header opens a pane under the list about the highlighted row: the
 provider and the model's ID, the whole rate and the day it was checked, the description, limits and
@@ -357,7 +359,7 @@ LoRAs, VAEs, text encoders, diffusion models and upscalers. Only Generate image 
 The heading says the list comes from the server, not the catalog, and **Refresh** beside it
 reads the server again. The open picker rebuilds the section, keeping the search text, the filter,
 the details and the highlighted choice, when a read lands or the default server
-changes; a list that can't be read says why under the heading, in the `danger` colour. With
+changes; a list that can't be read says why under the heading, after an error sign. With
 **All**, entries the app can't run are listed, switched off, with the reason on the
 row. A runnable entry whose fit is a guess shows its warning instead of the workflow it runs
 through. The arrow keys and Enter reach server rows as well as catalog models. A checkpoint on
@@ -729,9 +731,10 @@ a `floating::facts` box, what the agent says doesn't. The message and what waits
 bottom; in a window too short for a panel's footer only the message does, and the rest scrolls down to
 the question. Steps waiting
 for approval say in words what they would do, a line each: cards by name, values before and after,
-files, what a run runs and its price. Lines that remove or replace something come first, in
-`danger`; all parameters are under Details. Several steps are approved together or one at a time
-(Approve all, Approve next), or declined ([decision](decisions/2026-12-22-agent-approval-words.md)). Esc or Cancel stops the agent while it works.
+files, what a run runs and its price. Lines that remove or replace something come first, after a red
+sign; all parameters are under Details. Several steps are approved together or one at a time
+(Approve all, Approve next), or declined ([decision](decisions/2026-12-22-agent-approval-words.md)). Esc or
+Cancel, beside Send, stops the agent while it works or waits.
 
 ## Local text action previews
 
@@ -868,11 +871,12 @@ draws more than a page.
 **Ticking entries.** In Assets and History, each entry's title is a tick box; up to 32 entries
 per tab can be ticked across pages (the ticks are forgotten when the project or canvas changes,
 and an entry the document no longer holds is unticked). The panel's
-footer then says how many are ticked and offers **Place on canvas** (`library.attach`:
+footer then says in one row how many are ticked and offers **Place on canvas** (`library.attach`:
 every entry as a source card in a grid centred in the view, selected, one undo step, each card
-titled after where it came from), **Export…** (the workflow-result save with the ticked results
-as targets, after a folder is picked; disabled for an asset that is a card's own file rather
-than a result on this canvas) and **Clear ticks**. A disabled button says why on hover.
+titled after where it came from), **Clear ticks** and a menu, **More for the ticked**: **Export…** (the
+workflow-result save with the ticked results as targets, after a folder is picked; disabled for an
+asset that is a card's own file rather than a result on this canvas) and **Save to My library**, or
+in My library **Remove from My library**. What is disabled says why.
 
 **Import files…** (Assets, desktop only; the browser build says to drop files on the canvas)
 opens the system's file picker. The files are read on their own thread while a foreground
@@ -981,7 +985,9 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
    Turn into, mention lists, egui menus and combo boxes, and question dialogs.
 5. **Notices** (`Foreground`, bottom-left): the notice and staleness check, update banner,
    pending drop, folder import, library import and background export progress. They are above panels and
-   chrome. The quick-add palette and Turn into menu are raised over a notice while open (2026-10-18
+   chrome, but not on a panel's controls: the stack stays left of an open panel, or, where that leaves it
+   too narrow, takes a few lines at the bottom, which panels leave free while it is there
+   (`Notices::make_room`). The quick-add palette and Turn into menu are raised over a notice while open (2026-10-18
    staleness decision), so a menu the keyboard owns is never under a notice.
 6. **Tooltips** (`Tooltip`): egui's own, above everything.
 
@@ -996,10 +1002,12 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
   where the content does. It stays while the body scrolls, except in a small panel area, where it
   ends the body so that the body has room.
 - **Body**: 16 points from the edges (8 in a small panel area). Its scroll bar stands in that margin, so
-  words never run under it and the content is as wide with it as without.
+  words never run under it and the content is as wide with it as without. Without a footer it scrolls to
+  the panel's bottom edge, with the margin after its last line. A body has one scroll bar: a long list
+  in it draws the rows in sight with `controls::rows_in_view` instead of scrolling by itself.
 - **Move** by dragging the header (title bar). Dragging inside the body never moves a panel.
 - **Width**: a panel at the right is 360 wide (`side_panel_width`), whatever it holds; the pinned
-  Comments panel is too. Viewers and choosers in the middle are as wide as what they show.
+  Comments panel (`floating::fixed`, with the same header and footer) is too. Viewers and choosers in the middle are as wide as what they show.
 - **Tabs** (Techniques, Workflow fields) are a `segmented` that stays while the body scrolls. What can be
   done with ticked rows stands in the footer with their number, and only while something is ticked.
 - **Resize** from the right or bottom edge or the bottom-right corner, never larger than the
@@ -1041,8 +1049,9 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
   Close without a copy, Cancel export and quit. Three cases differ. Changed on disk has a second one,
   Save anyway, which replaces the other version: it stands beyond Cancel, never beside the main
   answer. Recover unsaved work has up to two, Discard these changes and Start from last save, which
-  come and go as the file does: they are on a line of their own below Recover, each in its own place
-  even while the other is away (one below the other in a narrow window). No answer there that loses the
+  come and go as the file does: they are on a line of their own below Recover, under "Or lose the
+  unsaved work:", Start from last save first, each in its own place even while the other is away (one
+  below the other in a narrow window). No answer there that loses the
   work can be pressed until the question has stood unchanged for a second, whether it has just opened,
   is asked again after an answer failed or was cancelled, or changed with the file; Recover never
   waits. And where the question only confirms the one thing that was
