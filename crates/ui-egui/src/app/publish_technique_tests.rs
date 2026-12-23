@@ -948,6 +948,63 @@ fn pictures_of_publishing() {
     }
 }
 
+/// The panel from the first version to upgrading what uses it, beside the cards and nothing else.
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_a_technique_and_its_next_version() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    let start = |app: NodeCraftApp| {
+        let mut h = look_tests::shell(app, Vec2::new(1500.0, 1000.0), ThemeKind::Dark);
+        h.key_press(egui::Key::Num1);
+        h.run_steps(20);
+        h
+    };
+    let save = |h: &mut Shell, title: &str, name: &str| {
+        h.state_mut().selection.clear();
+        settle(h);
+        assert!(has(h, Role::Window, title), "{name}");
+        assert!(!has(h, Role::Window, "Shared parameters"), "{name}");
+        look_tests::save_both(h, std::path::Path::new(&folder), name);
+    };
+    let mut h = start(postcard());
+    h.state_mut().selection.replace([LINE, PLACE, PHOTO, SOFT].into_iter().collect());
+    h.state_mut().publish_selection(None);
+    h.run_steps(8);
+    retype(&mut h, "Name", "Postcard");
+    save(&mut h, "Publish as Technique", "1-filled-in");
+    h.get_by_role_and_label(Role::TextInput, "Name").click();
+    h.run_steps(4);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(8);
+    assert!(h.get_by_role_and_label(Role::Button, "Publish").accesskit_node().is_disabled());
+    save(&mut h, "Publish as Technique", "2-problem");
+    retype(&mut h, "Name", "Postcard");
+    click(&mut h, "Publish");
+    save(&mut h, "Published", "3-published");
+
+    let mut h = start(postcard());
+    with_a_use(&mut h);
+    let technique = versions(&h)[0].0;
+    h.state_mut().selection.replace([LINE, PLACE, PHOTO, SOFT].into_iter().collect());
+    h.state_mut().publish_selection(Some(technique));
+    h.run_steps(8);
+    click(&mut h, "Take out Place");
+    save(&mut h, "Publish new version", "4-next-version");
+    click(&mut h, "Publish version 2");
+    save(&mut h, "Published", "5-upgrade");
+
+    let mut h = start(switched_off());
+    let technique = versions(&h)[0].0;
+    h.state_mut().selection.replace([PHOTO].into_iter().collect());
+    h.state_mut().publish_selection(Some(technique));
+    h.run_steps(8);
+    h.get_by_role_and_label(Role::Button, "Show the card").scroll_to_me();
+    h.run_steps(12);
+    save(&mut h, "Publish new version", "6-switched-off-setting");
+}
+
 /// Lets what is decoded on another thread arrive.
 fn settle(h: &mut App) {
     for _ in 0..20 {
