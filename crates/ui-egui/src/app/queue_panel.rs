@@ -346,7 +346,7 @@ impl NodeCraftApp {
         ui.add_space(t.space_xs);
         let hint = cause.or_else(|| cause_of(reason)).map(|cause| failure_hint(cause, reason));
         let id = details_id(view.key);
-        let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+        let mut unfolded = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = t.space_xs;
             // The error icon beside the danger colour: colour is never the only cue (#1110).
@@ -355,12 +355,17 @@ impl NodeCraftApp {
             ui.add_space(t.space_xs);
             // A selectable link is read out as plain text.
             ui.style_mut().interaction.selectable_labels = false;
-            if ui.text_link(if open { HIDE_DETAILS } else { SHOW_DETAILS }).clicked() {
-                open = !open;
-                ui.data_mut(|data| data.insert_temp(id, open));
+            let link = if unfolded { HIDE_DETAILS } else { SHOW_DETAILS };
+            // In one piece: a link broken over two lines has no middle to press.
+            if controls::width_of(ui, link, Role::Hint.weight(400.0)) > ui.available_size_before_wrap().x {
+                ui.end_row();
+            }
+            if ui.text_link(link).clicked() {
+                unfolded = !unfolded;
+                ui.data_mut(|data| data.insert_temp(id, unfolded));
             }
         });
-        if open {
+        if unfolded {
             ui.add_space(t.space_xs);
             crate::floating::facts(ui, t, |ui| details(ui, view, reason, hint, t));
         }

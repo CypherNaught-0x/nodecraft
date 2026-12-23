@@ -255,6 +255,36 @@ fn a_settled_charge_needs_nobody() {
     assert!(h.query_by_label("Needs you").is_none() && h.query_by_label("Finished").is_some());
 }
 
+/// What a failed job's row says of its cost, with its details folded and then shown.
+fn said_of_cost(h: &mut Harness<'static, NodeCraftApp>) -> [Option<&'static str>; 2] {
+    h.state_mut().queue_open = true;
+    h.run_steps(8);
+    ["Show details", "Hide details"].map(|details| {
+        let said =
+            |cost: &&str| h.query_all_by_label_contains("Failed: ").any(|status| status.accesskit_node().value().is_some_and(|said| said.contains(cost)));
+        let cost = ["cost unresolved", "cost settled"].into_iter().find(said);
+        // The card has such a link too.
+        let dock = h.state().shell_frame().dock.unwrap();
+        h.query_all_by_role_and_label(Role::Link, details).find(|link| dock.contains_rect(link.rect())).unwrap().click();
+        h.run_steps(4);
+        cost
+    })
+}
+
+/// The charge decides what a failed job's row says of it, not whether its details are shown.
+#[test]
+fn a_failed_jobs_charge_is_open_until_it_is_settled() {
+    let mut h = generated(MockModel { fail: Some(MockFailure::Job(nodecraft_providers::ErrorKind::Timeout)), ..MockModel::new(MockOutput::Image) });
+    assert_eq!(yours(&h).as_deref(), Some("1 needs you"), "it was sent, so it may be billed");
+    assert_eq!(said_of_cost(&mut h), [Some("cost unresolved"); 2]);
+    settle_charge(&mut h);
+    assert_eq!(yours(&h), None);
+    assert_eq!(said_of_cost(&mut h), [Some("cost settled"); 2]);
+
+    let mut h = generated(MockModel { fail: Some(MockFailure::Refused(nodecraft_providers::ErrorKind::Auth)), ..MockModel::new(MockOutput::Image) });
+    assert_eq!(said_of_cost(&mut h), [None; 2], "nothing was taken");
+}
+
 /// As a person does after a look at the provider's records.
 fn settle_charge(h: &mut Harness<'static, NodeCraftApp>) {
     let session = &mut h.state_mut().session;

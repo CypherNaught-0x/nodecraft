@@ -1697,7 +1697,8 @@ fn a_failed_job_names_its_cause_and_retry_quotes_again_first() {
     frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
     h.get_by_label("Run failed: API key");
     open_queue(&mut h);
-    h.get_by_label("Failed: API key");
+    // The answer doesn't prove that nothing was taken, so the spending log keeps the charge open.
+    h.get_by_label("Failed: API key (cost unresolved)");
     assert_eq!(mock.requests().len(), 1);
     press(&mut h, Role::Button, "Retry");
     frames_until(&mut h, |app| app.run_confirm.is_some());
