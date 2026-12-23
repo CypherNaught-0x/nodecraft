@@ -175,8 +175,11 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
     status.marks.push(mark(Kind::Stopped, "Stopped", None));
     if status.message.is_none() {
         let unsent = runs.stopped(canvas, node) == Some(true);
+        // Whether the run that was stopped had sent something, as far as it is still listed.
+        let sent = mine().find(|job| !job.skipped).is_none_or(|last| mine().any(|job| job.sent && job.key.run == last.key.run));
         let (title, about) = match bill(mine, runs.card(canvas, node).maybe_charged, false) {
             _ if unsent => ("It never started", "It was stopped, or a card it waits for was. Nothing was sent or charged."),
+            Some(MAYBE) if !sent => ("It didn't finish", "It was stopped before it was sent. An earlier request may still be billed."),
             Some(MAYBE) => ("It was already sent", "It was stopped after that, so it may still be billed."),
             Some(BILLED) => ("It didn't finish", "It was stopped. A request that finished was billed."),
             _ => ("It didn't finish", "It was stopped. Your settings are kept."),
@@ -218,7 +221,8 @@ pub(super) fn bill<'a, I: Iterator<Item = &'a JobView>>(jobs: impl Fn() -> I, ch
     // What costs nothing may have been sent too: that alone is no charge to be unsure about.
     let free = || jobs().any(|job| !job.priced && job.may_have_been_charged());
     let unanswered = |job: &JobView| job.priced && job.sent && job.state != JobState::Done;
-    if mine().any(doubtful) || charged && (!free() || mine().any(unanswered)) {
+    // Neither a free request since nor a run that starts afresh settles what a paid one may have cost.
+    if jobs().any(doubtful) || charged && (!free() || mine().any(unanswered)) {
         Some(MAYBE)
     } else if unsent {
         None

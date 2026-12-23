@@ -195,9 +195,38 @@ fn a_failed_card_is_judged_by_all_the_jobs_of_its_run() {
     jobs(&mut h, vec![first.clone(), unsent(first.clone(), 1)]);
     h.get_by_label_contains("It may still be billed.");
     assert!(h.query_by_label_contains("Not charged.").is_none());
+    // Nor does a free one in between that wasn't answered either.
+    let mut free = first.clone();
+    (free.priced, free.key.run) = (false, first.key.run + 1);
+    let three = [first.clone(), free, unsent(first.clone(), 2)];
+    jobs(&mut h, three.to_vec());
+    h.get_by_label_contains("It may still be billed.");
+    assert!(h.query_by_label_contains("Not charged.").is_none());
+    // The host counts a card that starts again afresh; the request is still listed.
+    assert_eq!(super::super::card_states::bill(|| three.iter().rev(), false, false), Some("It may still be billed."));
     // Nor does clearing the list.
     jobs(&mut h, Vec::new());
     h.get_by_label_contains("It may still be billed.");
+}
+
+/// A card stopped before its request went out says so, and not that it was sent, whatever an earlier
+/// request of it may have cost.
+#[test]
+fn a_card_stopped_before_it_was_sent_only_says_an_earlier_request_may_be_billed() {
+    let mut h = running(&slow());
+    let earlier = h.state().runs.as_ref().unwrap().jobs()[0].clone();
+    h.state_mut().runs.as_mut().unwrap().cancel(earlier.key).unwrap();
+    frames_until(&mut h, idle);
+    h.run();
+    h.get_by_label("It was already sent");
+    h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| {
+        let mut later = jobs[0].clone();
+        (later.sent, later.key.run) = (false, later.key.run + 1);
+        jobs.push(later);
+    });
+    h.run();
+    assert!(h.query_by_label("It was already sent").is_none());
+    h.get_by_label("It was stopped before it was sent. An earlier request may still be billed.");
 }
 
 /// Letting go of a paid result doesn't take back what was paid for it.
