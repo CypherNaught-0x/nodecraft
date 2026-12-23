@@ -84,8 +84,9 @@ fn a_page_has_its_shape_and_a_finished_sound_takes_no_more_room() {
         let after = plan(&speech, None, layout);
         assert_eq!(before.slot.unwrap().height, layout::SOUND);
         assert_eq!(after.slot.map(|slot| slot.height), before.slot.map(|slot| slot.height));
-        // Its results have a chip, which has no picture to lie on.
-        assert!(after.strip && !before.strip);
+        // The chip for its results stands beside it.
+        assert_eq!((after.slot.map(|slot| slot.chips), after.strip), (Some(layout::Chips::Beside), false));
+        assert_eq!(after.height(&crate::theme::DARK), before.height(&crate::theme::DARK));
     }
 }
 

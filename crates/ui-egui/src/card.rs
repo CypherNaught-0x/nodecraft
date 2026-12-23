@@ -137,6 +137,13 @@ pub enum Intent {
     State(states::Act),
 }
 
+impl Intent {
+    /// Whether it may come from what a card opens over itself, which reaches past the card.
+    pub(crate) fn from_popup(&self) -> bool {
+        matches!(self, Self::History(_) | Self::Variations(_) | Self::VariationCards(_) | Self::Cache(_))
+    }
+}
+
 /// What a card's button for its menu is called.
 pub(crate) const MENU: &str = "Card menu";
 
@@ -440,6 +447,7 @@ pub fn show(
     });
     let width = layout::width(t);
     let message = status.message.as_ref().map(|message| (message, states::height(&ui, message, width, t)));
+    let made = !node.history.is_empty();
     // An earlier result stays in sight, and with it the way to the others.
     let holds = !images.0.is_empty()
         || video.is_some()
@@ -448,7 +456,7 @@ pub fn show(
         || partial.is_some()
         || generate::answer_of(node).is_some()
         || local_text.is_some_and(|rows| rows.iter().any(crate::text_preview::Row::holds_value))
-        || plan.slot.is_some_and(|slot| slot.chips) && !node.history.is_empty();
+        || plan.slot.is_some_and(|slot| slot.chips == layout::Chips::Over) && made;
     // What it holds right now, of which some passes: the card grows for it, downwards, as far as it may.
     let now = {
         let mut now = plan;
@@ -457,14 +465,22 @@ pub fn show(
         now.settings = settings.height(width, editor.error(), &ui, t);
         now.prompt = block.as_ref().map(|block| block.height(editor, t));
         now.slot = match (plan.slot, &message, &status.going) {
-            (Some(slot), Some((_, tall)), _) if holds && slot.chips => Some(layout::Slot { height: slot.height + layout::MARGIN + tall, ..slot }),
-            (Some(slot), Some((_, tall)), _) if holds => Some(layout::Slot::said(slot.height + layout::MARGIN + tall)),
-            (Some(slot), Some((_, tall)), _) => Some(layout::Slot { height: slot.height.max(*tall), least: *tall, ..slot }),
+            (Some(slot), Some((_, tall)), _) if holds && slot.chips == layout::Chips::Over => {
+                Some(layout::Slot { height: slot.height + layout::MARGIN + tall, ..slot })
+            }
+            (Some(slot), Some((_, tall)), _) if holds => {
+                Some(layout::Slot { height: slot.height + layout::MARGIN + tall, least: slot.height + layout::MARGIN + tall, ..slot })
+            }
+            (Some(slot), Some((_, tall)), _) if slot.chips == layout::Chips::Over => {
+                Some(layout::Slot { height: slot.height.max(*tall), least: *tall, ..slot })
+            }
+            (Some(slot), Some((_, tall)), _) => Some(layout::Slot::said(slot.height.max(*tall))),
             (None, Some((_, tall)), _) => Some(layout::Slot::said(*tall)),
             (None, None, Some(_)) => Some(layout::Slot::making()),
             (slot, None, _) => slot,
         };
-        now.strip = plan.strip && !now.slot.is_some_and(|slot| slot.chips);
+        // What is said about a result lies on its picture; without one it has a line, while there is something to say.
+        now.strip = made && !now.slot.is_some_and(|slot| slot.chips == layout::Chips::Over) && (plan.strip || status.note.is_some());
         now
     };
     // What is the matter with a card is said in sight, on one that is too low for it as well.
@@ -477,6 +493,11 @@ pub fn show(
         editor.mark_hidden();
         return None;
     }
+    // The chip for the results lies on what they are, where that is a picture or words. A sound has room beside
+    // it, and any other card on a row of its ports.
+    let parts = layout::share(rect, &now, t);
+    let chips = now.slot.filter(|_| parts.slot.is_some()).map_or(layout::Chips::Elsewhere, |slot| slot.chips);
+    let on_slot = chips == layout::Chips::Over;
     let title_row = if framed { frame::head(rect, t) } else { poster::name_row(rect, status.marks.len(), view.zoom, t) };
     let mut response = ui.interact(rect, ui.id().with("card"), Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), format!("Node {}", title(node, descriptor))));
@@ -505,8 +526,11 @@ pub fn show(
     }
     frame::rings(&ui, rect, &response, selected, view.zoom, solid);
     let mut port_row = None;
+    let mut chip_row = None;
     if framed {
-        let free = ports.names(&ui, rect, t);
+        let chip = if made && chips == layout::Chips::Elsewhere { results::width(&ui, node) } else { 0.0 };
+        let (free, at) = ports.names(&ui, rect, chip, t);
+        chip_row = at;
         port_row = free.get(&0).copied();
         if bypassed {
             bypass::through(ui.painter(), rect, inputs, &node.outputs, &free, solid);
@@ -572,13 +596,20 @@ pub fn show(
                 intents.push(Intent::Parameter { name: spec.name.clone(), value });
             }
         }
-        // The chip for the results lies on what they are, where that is a picture or words.
-        let on_slot = now.slot.is_some_and(|slot| slot.chips);
-        let parts = layout::share(rect, &now, t);
-        if let Some(row) = parts.strip {
-            let chip = results::width(&ui, node);
-            states::line(&ui, row.with_max_x(row.right() - chip - t.space_s).with_min_x(row.left() + t.space_s), status, t);
-            intents.extend(results::chip(&mut ui, row.right_bottom(), false, node, response.has_focus(), t).map(Intent::History));
+        let mut line = parts.strip;
+        // Without a row of ports it has the line about the result.
+        let chip = chip_row.or_else(|| {
+            let row = line.filter(|_| chips == layout::Chips::Elsewhere && ports.rows() == 0)?;
+            line = Some(row.with_max_x(row.right() - results::width(&ui, node) - t.space_s));
+            Some(row.right_center())
+        });
+        if let Some(row) = line {
+            states::line(&ui, row.with_min_x(row.left() + t.space_s), status, t);
+        }
+        if let Some(at) = chip {
+            let below = Rect::from_x_y_ranges(rect.shrink(layout::MARGIN).x_range(), egui::Rangef::point(at.y).expand(states::CHIP / 2.0));
+            let corner = Pos2::new(at.x, below.bottom());
+            intents.extend(results::chip(&mut ui, corner, below, false, node, response.has_focus(), t).map(Intent::History));
         }
         // The rows of what opens from here on are menu rows, not lines of text.
         ui.spacing_mut().interact_size.y = t.icon_button_height;
@@ -597,6 +628,7 @@ pub fn show(
                 missing: settings.missing,
                 making: status.going.is_some(),
                 note: status.note.as_deref(),
+                chip: if made && chips == layout::Chips::Beside { results::width(&ui, node) } else { 0.0 },
             };
             // A bypassed card keeps its picture, faintly; words stay as readable as any.
             let faint = bypassed && !crate::text_preview::eligible(descriptor) && node.kind != nodecraft_nodes::generation::TEXT_KIND;
@@ -611,8 +643,7 @@ pub fn show(
             if let Some(area) = content {
                 let words = slot.is_words();
                 // Words keep a line free for what would lie on a picture.
-                let foot =
-                    if on_slot && (!node.history.is_empty() || status.note.is_some() || status.going.is_some()) { states::CHIP + t.space_s } else { 0.0 };
+                let foot = if on_slot && (made || status.note.is_some() || status.going.is_some()) { states::CHIP + t.space_s } else { 0.0 };
                 let (floor, on_picture) = slot.floor(area, t);
                 let drawn = sketch.and_then(|sketch| sketch(&ui, area));
                 let (floor, on_picture) = drawn.map_or((floor, on_picture), |picture| (slot::on(area, picture), true));
@@ -632,7 +663,10 @@ pub fn show(
                     // Words have no bar at their foot.
                     let bar = if words && drawn.is_none() { 0.0 } else { states::bar_room(status, t) };
                     let corner = floor.right_bottom() - Vec2::new(t.space_s, t.space_s + bar);
-                    intents.extend(results::chip(&mut ui, corner, on_picture, node, response.has_focus(), t).map(Intent::History));
+                    intents.extend(results::chip(&mut ui, corner, area, on_picture, node, response.has_focus(), t).map(Intent::History));
+                } else if chips == layout::Chips::Beside {
+                    let corner = slot::chip_corner(area, t);
+                    intents.extend(results::chip(&mut ui, corner, area, false, node, response.has_focus(), t).map(Intent::History));
                 }
             }
             ui.set_opacity(opacity);

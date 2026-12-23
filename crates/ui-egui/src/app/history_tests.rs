@@ -110,7 +110,8 @@ fn clicking_elsewhere_after_a_chip_takes_focus_and_arrows_back() {
     h.run();
     assert_eq!(card(h.state()).active, Some(g(1)), "the chip steps");
     // Now the card's text field: it gets focus, and ← moves its cursor, not the history.
-    let field = screen_rect(h.state()).min + Vec2::new(50.0, crate::noodle::rows_bottom(1) + 26.0);
+    // It reaches lower than the results, which hang under the row with their chip.
+    let field = screen_rect(h.state()).left_bottom() + Vec2::new(50.0, -20.0);
     h.hover_at(field);
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton { pos: field, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
@@ -175,12 +176,52 @@ fn the_context_menu_deletes_and_extracts_and_clear_is_undoable() {
 }
 
 #[test]
-fn a_card_grows_by_the_chip_for_its_results_only_when_it_has_some() {
+fn the_chip_for_results_makes_no_card_taller() {
     let empty = harness();
     let t = *empty.state().theme.tokens();
     let before = payload_rect(&empty.state().session, empty.state().canvas, card(empty.state()), &t).height();
     let h = with_results(1);
     let after = payload_rect(&h.state().session, h.state().canvas, card(h.state()), &t).height();
-    // The strip itself is in the popover the chip opens.
-    assert_eq!(after - before, crate::card::states::CHIP + t.control_gap);
+    assert_eq!(after, before, "it has a place on the row of the card's port");
+    let (chip, card) = (h.get_by_label("Results").rect(), screen_rect(h.state()));
+    let port = card.top() + crate::noodle::anchor(Rect::from_min_size(Pos2::ZERO, card.size()), Side::Output, 0, 1).y;
+    assert!((chip.center().y - port).abs() < 0.5 && chip.right() < card.right() - 18.0, "{chip:?} {card:?}");
+}
+
+#[test]
+fn the_only_result_offers_all_that_can_be_done_with_it_at_once() {
+    let mut h = with_results(1);
+    for name in ["Use this result", "Extract to canvas", "Export…", "Copy", "Delete result", "Clear results"] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
+    assert!(h.query_by_label("Result 1 of 1, active").is_none(), "there is nothing to choose from");
+    h.get_by_label("Clear results").click();
+    h.run();
+    assert!(card(h.state()).history.is_empty());
+    assert!(h.query_by_label("Results").is_none());
+    h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
+    h.run();
+    // From the keyboard too.
+    h.get_by_label("Results").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.get_by_label("Extract to canvas").click();
+    h.run();
+    assert_eq!(h.state().session.document().canvases()[&h.state().canvas].nodes().len(), 2);
+}
+
+#[test]
+fn the_results_hang_under_what_they_are_of_and_say_nothing_twice() {
+    let h = with_results(3);
+    let card = screen_rect(h.state()).shrink(8.0);
+    let clear = h.get_by_label("Clear results").rect();
+    let one = h.get_by_label("Result 1 of 3").rect();
+    let areas = h.ctx.memory(|memory| memory.layer_ids().filter_map(|layer| memory.area_rect(layer.id)).collect::<Vec<_>>());
+    let popover = areas.into_iter().filter(|area| area.contains_rect(one)).min_by(|a, b| a.area().total_cmp(&b.area())).unwrap();
+    assert!((popover.left() - card.left()).abs() <= 1.0 && (popover.right() - card.right()).abs() <= 1.0, "{popover:?} under {card:?}");
+    assert!((clear.center().y - one.center().y).abs() < 0.5, "one row");
+    let chip = h.get_by_label("Results: 3 of 3").rect();
+    assert!((4.0..=8.0).contains(&(popover.top() - chip.bottom())), "{popover:?} {chip:?}");
+    assert_eq!(h.query_all_by_label("Previous result").count(), 1);
 }

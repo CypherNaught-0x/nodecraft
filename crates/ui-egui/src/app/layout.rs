@@ -1091,11 +1091,14 @@ mod tests {
             let ctx = egui::Context::default();
             let plain = app.layout_context(&ctx, None, &Json::Null).extents;
             let canvas = app.canvas;
+            // A picture takes room on its card.
+            let hash = app.session.import_asset(&nodecraft_media::encode_png(4, 4, &[90; 64], &Default::default()).unwrap()).unwrap();
+            let picture = nodecraft_types::Value::Media(nodecraft_types::AssetRef { hash, mime: "image/png".parse().unwrap(), meta: Default::default() });
             app.session
                 .dispatch(
                     "run.record",
                     &json!({"canvas":canvas,"results":[{"node":id(3),"generation":{
-                "id":"29292929-2929-4929-8929-292929292929","outputs":[{"type":"text","value":"Public layout history"}]}}]}),
+                "id":"29292929-2929-4929-8929-292929292929","outputs":[picture]}}]}),
                 )
                 .unwrap();
             let history = app.layout_context(&ctx, None, &Json::Null).extents;

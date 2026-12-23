@@ -262,6 +262,17 @@ fn text_height(text: &str, between: [usize; 2], t: &Tokens) -> f32 {
     lines(text, between[1]).max(between[0]) as f32 * Role::Body.line_height() + t.space_s * 2.0
 }
 
+/// Where the chip for a card's results goes when its place is this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Chips {
+    /// On it, for it is a picture or words.
+    Over,
+    /// In it, beside a sound.
+    Beside,
+    /// On a row of the card's ports, as without any place.
+    Elsewhere,
+}
+
 /// The place a card gives to what it made or holds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Slot {
@@ -270,18 +281,18 @@ pub(super) struct Slot {
     pub least: f32,
     /// There is nothing in it yet.
     pub empty: bool,
-    /// The chips for a result lie on it, for it is a picture or words.
-    pub chips: bool,
+    pub chips: Chips,
     /// It is left out where it wouldn't have [`SPARE_LEAST`].
     pub optional: bool,
 }
 
 impl Slot {
     fn new(height: f32) -> Self {
-        Self { height, least: height.min(SLOT_LEAST), empty: false, chips: true, optional: false }
+        Self { height, least: height.min(SLOT_LEAST), empty: false, chips: Chips::Over, optional: false }
     }
-    fn row(height: f32) -> Self {
-        Self { least: height, chips: false, ..Self::new(height) }
+    /// For a sound.
+    fn sound() -> Self {
+        Self { least: SOUND, chips: Chips::Beside, ..Self::new(SOUND) }
     }
     /// For a picture of this shape across the card.
     fn shaped(size: [u32; 2], t: &Tokens) -> Self {
@@ -292,7 +303,7 @@ impl Slot {
     }
     /// For what is said in place of a result.
     pub fn said(height: f32) -> Self {
-        Self { least: height, chips: false, ..Self::new(height) }
+        Self { least: height, chips: Chips::Elsewhere, ..Self::new(height) }
     }
     /// For what is being made, where the card had no place for it.
     pub fn making() -> Self {
@@ -325,7 +336,7 @@ fn slot(node: &Node, basis: &Basis<'_>, settings: &Settings<'_>, t: &Tokens) -> 
         return Some(Slot::new(answer.max(SLOT_LEAST)));
     }
     if node.kind == nodecraft_nodes::deck::ID {
-        return Some(Slot { chips: false, ..Slot::shaped(chosen(node, Some(basis)).unwrap_or(WIDE), t) });
+        return Some(Slot { chips: Chips::Elsewhere, ..Slot::shaped(chosen(node, Some(basis)).unwrap_or(WIDE), t) });
     }
     let (rows, _) = nodecraft_engine::split::image_rows(node);
     if let Some(first) = rows.first().and_then(|row| row.first()) {
@@ -349,7 +360,7 @@ fn slot(node: &Node, basis: &Basis<'_>, settings: &Settings<'_>, t: &Tokens) -> 
         return Some(Slot { height: (picture.height + slot::video_controls(t)).min(SLOT[1]), ..picture });
     }
     if node.kind == generation::AUDIO_KIND || crate::audio::audio_of(node).is_some() {
-        return Some(Slot::row(SOUND));
+        return Some(Slot::sound());
     }
     if crate::mesh_view::mesh_of(node).is_some() {
         return Some(Slot::shaped(LANDSCAPE, t));
@@ -365,7 +376,7 @@ fn slot(node: &Node, basis: &Basis<'_>, settings: &Settings<'_>, t: &Tokens) -> 
             _ => LANDSCAPE,
         });
         match modality {
-            Modality::Audio => Slot { chips: false, ..Slot::row(SOUND) },
+            Modality::Audio => Slot::sound(),
             _ => Slot::shaped(shape, t),
         }
         .empty()
@@ -389,7 +400,8 @@ pub(super) struct Plan {
     /// All the rows of its settings; 0 without any.
     pub settings: f32,
     pub prompt: Option<f32>,
-    /// It has results and no picture for their chip to lie on.
+    /// A line of its own for what is said about its result, or for the chip of its results without any row
+    /// of ports to have it.
     pub strip: bool,
     /// The most a card on a compact canvas may have.
     cap: Option<f32>,
@@ -410,12 +422,13 @@ impl Plan {
             });
             prompt_height(if let Some(Value::Text(text)) = text { text } else { "" })
         });
+        let rows = inputs.max(outputs).min(MAX_LAYOUT_PORTS);
         Self {
-            rows: inputs.max(outputs).min(MAX_LAYOUT_PORTS),
+            rows,
             slot,
             settings: settings.rows_height(t),
             prompt,
-            strip: !node.history.is_empty() && !slot.is_some_and(|slot| slot.chips),
+            strip: !node.history.is_empty() && rows == 0 && slot.is_none_or(|slot| slot.chips == Chips::Elsewhere),
             cap: (layout == CardLayout::Compact).then(|| Legacy::of(node, descriptor, roles, t).height(t) + t.card_lift),
         }
     }
@@ -474,7 +487,7 @@ pub(super) struct Parts {
     pub slot: Option<Rect>,
     pub settings: Option<Rect>,
     pub prompt: Option<Rect>,
-    /// Where the chip for the results is, without a picture for it to lie on.
+    /// Where a line about the result is, without a picture for it to lie on.
     pub strip: Option<Rect>,
 }
 
@@ -564,7 +577,7 @@ mod tests {
 
     #[test]
     fn the_parts_fill_the_card_without_touching() {
-        for slot in [None, Some(picture([3, 2])), Some(Slot::row(SOUND)), Some(Slot::said(100.0)), Some(Slot::making())] {
+        for slot in [None, Some(picture([3, 2])), Some(Slot::sound()), Some(Slot::said(100.0)), Some(Slot::making())] {
             for settings in [0.0, 28.0, 124.0, 700.0] {
                 for prompt in [None, Some(PROMPT_LEAST), Some(164.0)] {
                     for strip in [false, true] {

@@ -1932,8 +1932,8 @@ impl NodeCraftApp {
         let layout_blocks = if model_blocks { true } else { self.layout_overlay(ui) };
         #[cfg(not(target_arch = "wasm32"))]
         let file_owns_input = file_owns_input || self.files.owns_input();
-        let overlay_blocks = self.navigation_overlay(ui, minimap_press)
-            || model_blocks
+        let over_navigation = self.navigation_overlay(ui, minimap_press);
+        let panel_blocks = model_blocks
             || bulk_blocks
             || search_blocks
             || layout_blocks
@@ -1942,6 +1942,7 @@ impl NodeCraftApp {
             || file_owns_input
             || file_menu_owns_input
             || drop_blocks;
+        let overlay_blocks = over_navigation || panel_blocks;
         // Any popup owns canvas gestures, but its own card controls must still deliver edits.
         let canvas_blocks = overlay_blocks || popup_owned || file_owns_input || file_menu_owns_input || recovery_owns_input;
         let shift = ui.input(|i| i.modifiers.shift);
@@ -2450,7 +2451,11 @@ impl NodeCraftApp {
                                 !model_blocks
                                     && !file_owns_input
                                     && !file_menu_owns_input
-                                    && (!overlay_blocks || self.text_focused || (popup_owned && matches!(intent, Intent::Parameter { .. })))
+                                    && (!overlay_blocks
+                                        || self.text_focused
+                                        || (popup_owned && matches!(intent, Intent::Parameter { .. }))
+                                        // What a card opens can lie over the zoom bar, which isn't what was clicked then.
+                                        || (!panel_blocks && intent.from_popup()))
                                     && (!canvas_blocks || !matches!(intent, Intent::Move(_)))
                             })
                             .map(|intent| (node.id, intent)),

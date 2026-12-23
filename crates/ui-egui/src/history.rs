@@ -5,12 +5,11 @@ use crate::controls::{self, Chip};
 use crate::icons::Icon;
 use crate::stock::StockUi as _;
 use crate::theme::Tokens;
-use crate::type_roles::Role;
 use nodecraft_graph::{Generation, Node};
 use nodecraft_types::{GenerationId, Value};
 
-/// Rows of controls the strip draws: the step controls, then the results.
-pub const ROWS: usize = 2;
+/// The rows of controls that stood at a card's foot.
+const ROWS: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HistoryIntent {
@@ -55,7 +54,7 @@ pub enum HistoryIntent {
     Clear,
 }
 
-/// The strip's drawn height: two rows of controls.
+/// How tall those were. A saved canvas was arranged with cards that much taller.
 pub fn height(t: &Tokens) -> f32 {
     (t.body_size + t.control_gap) * ROWS as f32 + t.control_gap
 }
@@ -190,11 +189,11 @@ pub fn window(count: usize, active: Option<usize>, fit: usize) -> std::ops::Rang
     start..start.saturating_add(shown).min(count)
 }
 
-/// How many chips of the widest label (`count`'s digits) fit in `ui`'s row.
-fn chips_that_fit(ui: &egui::Ui, count: usize, t: &Tokens) -> usize {
+/// How many chips of the widest label (`count`'s digits) fit in a row of `ui` this wide.
+fn chips_that_fit(ui: &egui::Ui, count: usize, width: f32, t: &Tokens) -> usize {
     let spacing = ui.spacing().item_spacing.x;
     let chip = Chip::Words(&"0".repeat(count.to_string().len())).width(ui, t) + spacing;
-    let room = ui.available_width() + spacing;
+    let room = width + spacing;
     if !(chip.is_finite() && chip > 0.0 && room.is_finite() && room > 0.0) {
         return 1;
     }
@@ -216,8 +215,8 @@ fn focus_on_click(response: &egui::Response) -> bool {
     response.has_focus()
 }
 
-/// Draws the strip. ←/→ step through results while the card (`card_focused`) or any control
-/// of the strip has keyboard focus.
+/// Draws the strip: the results by number, and what clears them. ←/→ step through results while the card or
+/// its chip (`card_focused`) or any control of the strip has keyboard focus.
 pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> Option<HistoryIntent> {
     let count = node.history.len();
     if count == 0 {
@@ -232,32 +231,12 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
     // window may have moved). Only then: clicking elsewhere must be able to take focus away.
     let follow_key = ui.id().with(("history_chip_focus", node.id));
     let follow = ui.data(|d| d.get_temp::<bool>(follow_key)).unwrap_or(false);
-    let mut button_focus = false;
-    ui.horizontal(|ui| {
-        let previous = controls::chip(ui, t, Chip::Icon(Icon::Left), "Previous result", false, !older);
-        button_focus |= focus_on_click(&previous);
-        if previous.on_hover_text("Previous result (←)").clicked() {
-            intent = Some(HistoryIntent::Previous);
-        }
-        let position = active.map_or_else(|| format!("– / {count}"), |index| format!("{} / {count}", index + 1));
-        ui.label(Role::Label.text(position, t.text_muted));
-        let next = controls::chip(ui, t, Chip::Icon(Icon::Right), "Next result", false, !newer);
-        button_focus |= focus_on_click(&next);
-        if next.on_hover_text("Next result (→)").clicked() {
-            intent = Some(HistoryIntent::Next);
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let clear = controls::chip(ui, t, Chip::Words("Clear"), "Clear results", false, false);
-            button_focus |= clear.has_focus();
-            if clear.on_hover_text("Remove every result of this node (undoable)").clicked() {
-                intent = Some(HistoryIntent::Clear);
-            }
-        });
-    });
-    focused |= button_focus;
     let mut chip_focus = false;
+    let mut clear_focus = false;
     ui.horizontal(|ui| {
-        let shown = window(count, active, chips_that_fit(ui, count, t));
+        let clear = Chip::Words("Clear");
+        let room = ui.available_width() - clear.width(ui, t) - ui.spacing().item_spacing.x;
+        let shown = window(count, active, chips_that_fit(ui, count, room, t));
         for (index, generation) in node.history.iter().enumerate().skip(shown.start).take(shown.len()) {
             let is_active = active == Some(index);
             // Keyed by the result, so focus stays with it when the window moves.
@@ -269,7 +248,7 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
                 chip
             });
             let chip = chip.inner;
-            if is_active && follow && !button_focus && !chip.has_focus() {
+            if is_active && follow && !card_focused && !chip.has_focus() {
                 chip.request_focus();
             }
             chip_focus |= focus_on_click(&chip);
@@ -285,8 +264,15 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
                 }
             });
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let clear = controls::chip(ui, t, clear, CLEAR, false, false);
+            clear_focus = clear.has_focus();
+            if clear.on_hover_text(CLEAR_ABOUT).clicked() {
+                intent = Some(HistoryIntent::Clear);
+            }
+        });
     });
-    focused |= chip_focus;
+    focused |= chip_focus || clear_focus;
     let mut stepped = false;
     if focused && intent.is_none() {
         let (left, right) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
@@ -299,6 +285,17 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
     }
     ui.data_mut(|d| d.insert_temp(follow_key, stepped && chip_focus));
     intent
+}
+
+const CLEAR: &str = "Clear results";
+const CLEAR_ABOUT: &str = "Remove every result of this node (undoable)";
+
+/// What the chip of a card with a single result opens: all that can be done with that one.
+pub fn only(ui: &mut egui::Ui, node: &Node, t: &Tokens) -> Option<HistoryIntent> {
+    let result = node.history.first()?;
+    let chosen = result_menu(ui, node, result, node.active == Some(result.id), t);
+    let clear = ui.menu_row(Icon::Close, CLEAR, None).on_hover_text(CLEAR_ABOUT).clicked();
+    if clear { Some(HistoryIntent::Clear) } else { chosen }
 }
 
 /// What a right click on a result offers.

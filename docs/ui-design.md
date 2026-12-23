@@ -503,8 +503,11 @@ Further out it is a poster. See the decisions on
   with what the run was admitted at; a card without one, or too far out to press it, has a square in the
   title row.
 - **Several results** are a chip on the result, "2 of 3" with an arrow either side (`card/results.rs`). Press
-  the number for the strip with all of them; ← and → step through them while the card has the focus. The
-  card has no row for them.
+  the number for all of them, in one row under the picture and as wide as it, with **Clear**; ← and → step
+  through them while the card has the focus. **One result** has an icon there instead (`Icon::History`), which
+  opens what can be done with it. The chip never makes a card taller: it stands on the picture, beside the time
+  of a sound, or, where a card has neither, on its first row of ports without an output (`layout::Chips`).
+- **A sound** says how long it is beside its waveform, and how far it has played while it plays.
 - **On a picture** a chip is `chip_fill` with `chip_text`, 24 high, and stands on the picture itself; without
   one it looks like the card's controls.
 - **Far out** (below 55 %) the state is its icon on a 20-point disc in the corner and 3 points of progress

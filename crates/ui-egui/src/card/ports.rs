@@ -103,11 +103,21 @@ impl<'a> Ports<'a> {
         self.inputs.len().max(self.node.outputs.len())
     }
 
-    /// Names the ports on the rows of `card`, and says beside an input what is wired to it. Returns what
-    /// each row leaves free between its names, for the rows on screen.
-    pub fn names(&self, ui: &egui::Ui, card: Rect, t: &Tokens) -> BTreeMap<usize, egui::Rangef> {
+    /// Names the ports on the rows of `card`, and says beside an input what is wired to it. One row keeps
+    /// room for a chip this wide, if any: the first without an output, or else the first. Returns what
+    /// each row leaves free between its names, for the rows on screen, and the middle of the chip's right end.
+    pub fn names(&self, ui: &egui::Ui, card: Rect, chip: f32, t: &Tokens) -> (BTreeMap<usize, egui::Rangef>, Option<Pos2>) {
         let clip = ui.clip_rect();
         let mut free = BTreeMap::new();
+        let mut chip_at = None;
+        let outputs = self.node.outputs.len();
+        let chip_row = if chip <= 0.0 {
+            None
+        } else if outputs < self.rows() {
+            Some(outputs)
+        } else {
+            Some(0)
+        };
         for index in 0..self.rows() {
             let y = noodle::anchor(card, Side::Input, index, self.rows()).y;
             if y + noodle::ROW < clip.top() || y - noodle::ROW > clip.bottom() {
@@ -121,6 +131,13 @@ impl<'a> Ports<'a> {
                 room.max -= name.size().x;
                 put(ui, Pos2::new(room.max, y), name, t);
                 room.max -= APART;
+            } else if chip_row == Some(index) {
+                // Nothing reaches out of the card's edge here.
+                room.max = card.right() - layout::MARGIN;
+            }
+            if chip_row == Some(index) {
+                chip_at = Some(Pos2::new(room.max, y));
+                room.max -= chip + APART;
             }
             if let Some(port) = input {
                 let name = self.name(ui, Side::Input, port, room.span(), t);
@@ -131,7 +148,7 @@ impl<'a> Ports<'a> {
             }
             free.insert(index, room);
         }
-        free
+        (free, chip_at)
     }
 
     fn name(&self, ui: &egui::Ui, side: Side, port: &Port, width: f32, t: &Tokens) -> std::sync::Arc<egui::Galley> {
