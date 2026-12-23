@@ -45,7 +45,9 @@ pub(in crate::app) fn file_popup<R>(ctx: &egui::Context, anchor: Rect, open: &mu
     let screen = ctx.content_rect();
     // The menu frame's own margins and stroke sit outside the scrolled body: leave room for them
     // too, or a short window would push the menu up over File.
-    let frame = egui::Frame::menu(&ctx.global_style()).total_margin().sum().y;
+    let mut style = (*ctx.global_style()).clone();
+    crate::stock::menu_rows(&mut style);
+    let frame = egui::Frame::menu(&style).total_margin().sum().y;
     let gap = t.space_xs;
     let room = (screen.bottom() - anchor.bottom() - gap - t.space_s - frame).max(t.navigation_toolbar_height);
     let width = t.project_menu_width.min((screen.width() - t.navigation_margin * 2.0).max(t.navigation_toolbar_height));

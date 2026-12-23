@@ -279,6 +279,8 @@ pub(crate) fn menu_rows(style: &mut egui::Style) {
     menu_style(style);
     let [_, wide] = t.shadow_float;
     style.visuals.popup_shadow = wide;
+    style.visuals.menu_corner_radius = t.panel_radius.into();
+    style.spacing.menu_margin = t.space_xs.into();
     style.spacing.button_padding = egui::vec2(t.space_s, 0.0);
     style.spacing.item_spacing.y = 0.0;
     style.spacing.interact_size.y = t.control_height;
@@ -546,16 +548,19 @@ mod tests {
         assert!(inks.into_iter().all(|ink| ink == t.text), "the words stay the colour of all words");
     }
 
-    /// A tooltip is too low for the wide shadow, which egui would draw with lines through its corners.
+    /// A tooltip is too low for the wide shadow, which egui would draw with lines through its corners, and
+    /// its words need more room around them than the rows of a menu.
     #[test]
-    fn menus_cast_the_wide_shadow_and_tooltips_the_near_one() {
+    fn menus_and_tooltips_have_their_own_shadow_and_margin() {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx, ThemeKind::Light);
         let mut style = (*ctx.global_style()).clone();
         let [near, wide] = ThemeKind::Light.tokens().shadow_float;
         assert_eq!(style.visuals.popup_shadow, near);
+        assert_eq!((style.spacing.menu_margin, style.visuals.menu_corner_radius), (egui::Margin::symmetric(10, 6), 8.into()));
         menu_rows(&mut style);
         assert_eq!(style.visuals.popup_shadow, wide);
+        assert_eq!((style.spacing.menu_margin, style.visuals.menu_corner_radius), (4.into(), 12.into()));
     }
 
     /// A menu at the pointer is as wide as the others, not as wide as what it was opened on, and never

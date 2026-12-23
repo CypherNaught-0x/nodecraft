@@ -764,7 +764,7 @@ pub fn visuals(kind: ThemeKind) -> egui::Visuals {
     v.window_fill = t.panel_fill;
     v.window_stroke = Stroke::new(t.stroke_hairline, t.panel_stroke);
     v.window_corner_radius = CornerRadius::same(t.panel_radius);
-    v.menu_corner_radius = CornerRadius::same(t.panel_radius);
+    v.menu_corner_radius = CornerRadius::same(t.control_radius);
     // Edges resize a panel, and the pointer says so: no hatched corner.
     v.resize_corner_size = 0.0;
     // egui frames take one shadow, so its own windows get the wide one. A tooltip is one line high,
@@ -895,7 +895,8 @@ fn style_metrics(style: &mut egui::Style, t: &Tokens, less: bool) {
     spacing.button_padding = vec2(t.space_m, t.button_padding_y);
     spacing.interact_size.y = t.control_height;
     spacing.window_margin = egui::Margin::from(t.space_l);
-    spacing.menu_margin = egui::Margin::from(t.space_xs);
+    // A tooltip's: menus have their own (`stock::menu_rows`).
+    spacing.menu_margin = egui::Margin::symmetric(10, 6);
     spacing.menu_spacing = t.space_xs;
     spacing.icon_width = t.check_size;
     spacing.icon_width_inner = t.check_mark_size;

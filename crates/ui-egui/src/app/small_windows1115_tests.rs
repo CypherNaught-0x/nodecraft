@@ -143,6 +143,7 @@ fn file1123_menu_opens_below_file_lists_recent_and_escape_closes_only_it() {
     let open = h.get_by_label("Open… (Ctrl+O)").rect();
     let menu = egui::AreaState::load(&h.ctx, shell::project_menu::file_popup_id()).unwrap().rect();
     assert!((menu.top() - bar.bottom() - 4.0).abs() < 0.6 && open.top() > menu.top(), "it opens just below the bar: {menu:?} {bar:?}");
+    assert!(menu.bottom() <= 392.6, "it keeps the margin of the frame below it: {menu:?}");
     // Submenus are rows like the others: the words of all of them start in one column.
     for label in ["Open recent", "Appearance", "Save (Ctrl+S)", "Save as… (Ctrl+Shift+S)"] {
         let row = h.get_by_label(label).rect();

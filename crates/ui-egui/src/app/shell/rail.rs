@@ -107,12 +107,14 @@ impl NodeCraftApp {
     }
 }
 
-/// What the button is, and what it is for, to its right: below it is the next button.
+/// What the button is, and why it can't be used when it can't, to its right: below it is the next button.
 fn tip(response: egui::Response, name: &str, hint: &str, t: &Tokens) {
     let mut tooltip = if response.enabled() { egui::Tooltip::for_enabled(&response) } else { egui::Tooltip::for_disabled(&response) };
     tooltip.popup = tooltip.popup.align(egui::RectAlign::RIGHT).gap(t.space_s);
     tooltip.show(|ui| {
         ui.label(crate::type_roles::Role::Name.text(name, t.text));
-        ui.label(crate::type_roles::Role::Hint.text(hint, t.text_muted));
+        if !response.enabled() {
+            ui.label(crate::type_roles::Role::Hint.text(hint, t.text_muted));
+        }
     });
 }

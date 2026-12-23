@@ -101,7 +101,7 @@ lays out its own content. One row of controls over the canvas, and a notice, is 
 or `theme::paint_bar`, with the tight shadow only: the wide one is broader than such a bar is high,
 and `theme::wide_shadow` limits its blur to what fits. What lies over panels (the bars, the rail,
 the map, Search) paints the wide one on the canvas with `theme::lift`, below every panel, so that it
-never darkens a panel's header. Menus have the wide shadow, tooltips (one line high) the tight one. A group inside a panel is `theme::group_frame(t)`, which has no shadow.
+never darkens a panel's header. Menus have the wide shadow, tooltips (one line high) the tight one, a radius of 8 and 10 × 6 of padding. A group inside a panel is `theme::group_frame(t)`, which has no shadow.
 
 **egui's own widgets** are styled in full by `theme::apply`, which the app's frame calls: colours,
 corners, the shadow of menus, text sizes (small 12, body and buttons 13, headings 15), 8 points
