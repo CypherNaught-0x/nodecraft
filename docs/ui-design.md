@@ -527,7 +527,8 @@ Further out it is a poster. See the decisions on
     there is none, the icon of its type and a few words. What is missing is said there too, such as a file
     that isn't found. An empty Folder card has its **Import folder…** button there; a filled one names the folder
     in a row with **Import again…**.
-  - **Settings,** a row each: the model first, then the kind's parameters from its schema. A slider's whole
+  - **Settings,** a row each: the model first, then the kind's parameters from its schema. Where they scroll,
+    the bar stands in the card's margin and the rows stay as wide as they are. A slider's whole
     row is the slider; double-click it, or press Enter on it, to type the number. What is typed stays in the
     row until it is a value the setting takes, with what is wrong below the rows.
   - **The prompt,** and in the same block a row with what changes a run: the aspect ratio, the variations,

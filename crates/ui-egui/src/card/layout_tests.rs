@@ -443,6 +443,32 @@ fn four_slider_and_empty_image_bodies_end_at_actual_content() {
 }
 
 #[test]
+fn rows_that_scroll_are_whole_beside_their_bar() {
+    let t = &crate::theme::DARK;
+    let mut h = harness(1.0, 1.0, slider(), true);
+    let one = h.state().descriptor.params.params[0].clone();
+    h.state_mut().descriptor.params.params = (0..40).map(|i| ParamSpec { name: format!("p{i}"), ..one.clone() }).collect();
+    h.run();
+    let body = h.state().body;
+    let width = body.width() - layout::MARGIN * 2.0;
+    // By where each begins; a slider paints its row twice, once only as far as its value goes.
+    let mut rows = BTreeMap::new();
+    let mut bar = None;
+    for shape in &h.output().shapes {
+        if let egui::Shape::Rect(rect) = &shape.shape {
+            if (rect.rect.width() - width).abs() < 0.5 && rect.rect.height() <= t.card_row_height + 1.0 {
+                *rows.entry(rect.rect.top().round() as i32).or_insert(false) |= shape.clip_rect.right() >= rect.rect.right();
+            } else if rect.rect.width() <= t.space_s && rect.rect.height() > t.card_row_height && body.contains_rect(rect.rect) {
+                bar = Some(rect.rect);
+            }
+        }
+    }
+    assert!(rows.len() > 3 && rows.values().all(|whole| *whole), "a row's right end is cut: {rows:?}");
+    let bar = bar.expect("so many rows scroll");
+    assert!(bar.left() >= body.right() - layout::MARGIN && bar.right() <= body.right(), "the bar stands in the margin: {bar:?} in {body:?}");
+}
+
+#[test]
 fn exact_slider_entry_defers_typing_and_retains_invalid_drafts() {
     // Interacting, so above the zoom where controls stop taking clicks (#1114).
     for zoom in [0.9, 2.0] {

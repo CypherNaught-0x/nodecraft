@@ -204,8 +204,10 @@ fn error_height(ui: &egui::Ui, error: &str, width: f32, t: &Tokens) -> f32 {
 pub(super) fn show(ui: &mut egui::Ui, area: Rect, settings: &Settings<'_>, editor: &mut EditorState, intents: &mut Vec<Intent>, t: &Tokens) {
     let below = editor.error().map_or(0.0, |error| error_height(ui, error, area.width(), t)).min(area.height());
     let (area, problem) = area.split_top_bottom_at_y(area.bottom() - below);
-    let mut body = ui.new_child(egui::UiBuilder::new().id_salt("body").max_rect(area));
-    body.set_clip_rect(area.intersect(ui.clip_rect()));
+    // The bar of rows that scroll stands in the card's margin: the rows are as wide with it as without.
+    let wide = area.with_max_x(area.right() + layout::MARGIN);
+    let mut body = ui.new_child(egui::UiBuilder::new().id_salt("body").max_rect(wide));
+    body.set_clip_rect(wide.intersect(ui.clip_rect()));
     body.spacing_mut().item_spacing.y = rows::GAP;
     if let Some(spec) = settings.sole_text() {
         body.push_id(&spec.name, |ui| {
