@@ -130,6 +130,8 @@ fn plain(c: char) -> char {
 fn clip(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max).map(plain).collect();
     if text.chars().nth(max).is_some() {
+        // Cut between words, no space stands before the dots.
+        out.truncate(out.trim_end().len());
         out.push('…');
     }
     out

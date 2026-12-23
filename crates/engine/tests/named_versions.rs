@@ -136,6 +136,13 @@ fn comparing_names_cards_as_their_titles_do() {
     add(&mut session, 24, "", "");
     let since = session.dispatch("version.compare", &json!({"id":FIRST})).unwrap();
     assert_eq!(since["lines"], json!(["4 cards added: “A noisy harbour at noon.”, Text (2), “Ending”"]));
+
+    // Long ones are cut, with no space left before the dots.
+    let second = VersionId::from_bytes([0x52; 16]);
+    save(&mut session, second, "Second cut", 20);
+    add(&mut session, 25, "", "The harbour before sunrise, mist on the water");
+    let since = session.dispatch("version.compare", &json!({"id":second})).unwrap();
+    assert_eq!(since["lines"], json!(["1 card added: “The harbour before sunrise, mist on the…”"]));
 }
 
 #[test]
