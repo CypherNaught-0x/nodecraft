@@ -273,7 +273,9 @@ pub fn layout(viewport: Rect, visible: bool, t: &Tokens) -> Layout {
     let map = if map_shown { Rect::from_min_max(foot - Vec2::new(t.minimap_width, t.minimap_height), foot) } else { Rect::from_min_size(foot, Vec2::ZERO) };
     Layout { overlay: if map_shown { toolbar.union(map) } else { toolbar }, map, toolbar, map_shown }
 }
+#[derive(Default)]
 pub struct Navigation {
+    /// The map is open.
     pub visible: bool,
     /// An open panel has the room of the map and its row this frame, so neither is drawn.
     pub covered: bool,
@@ -282,11 +284,6 @@ pub struct Navigation {
     pub geometry: Geometry,
     pub drag: Option<Mapping>,
     pub pointer_owned: bool,
-}
-impl Default for Navigation {
-    fn default() -> Self {
-        Self { visible: false, covered: false, away: false, geometry: Geometry::default(), drag: None, pointer_owned: false }
-    }
 }
 pub struct OverlayInput<'a> {
     pub view: CanvasView,
