@@ -251,6 +251,8 @@ mod templates952_author;
 mod template_updates954;
 #[path = "templates952.rs"]
 mod templates952;
+#[path = "tripo_v3_1221.rs"]
+mod tripo_v3_1221;
 
 #[path = "magnific38.rs"]
 mod magnific38;

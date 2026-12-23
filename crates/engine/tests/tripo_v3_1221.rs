@@ -1,0 +1,322 @@
+//! Tripo's move to version 3 of its API (#1221): a card saved with the version Tripo switched off
+//! says so before anything is quoted and takes its replacement only from `node.migrate`, and a task
+//! an older NodeCraft created is followed to its result, never bought again. No live calls.
+#![cfg(not(target_arch = "wasm32"))]
+use futures::future::{AbortHandle, abortable};
+use nodecraft_catalog::Catalog;
+use nodecraft_engine::{
+    Session,
+    commands::{Registry, Resources, Services},
+    generation_catalog::GenerationCatalog,
+    jobs::JobBudget,
+    provider_routing::{ProviderRouting, RegisteredProvider},
+    run_cmds::RunCatalog,
+    run_host::{RunHost, RunNotice},
+    run_journal::MemoryJournal,
+};
+use nodecraft_exec::{
+    cost::{Basis, Charge, UsageLog},
+    driver::{Runtime, TaskFuture},
+    scheduler::RetryPolicy,
+};
+use nodecraft_graph::{Canvas, Change, Project};
+use nodecraft_nodes::generation::MESH_KIND;
+use nodecraft_providers::{
+    BoxFuture, Http, HttpMethod, HttpRequest, HttpResponse, JobHandle, JobProgress, Provider, ProviderError, ProviderJob, Submission, secrets::Secret,
+    tripo::Tripo,
+};
+use nodecraft_types::{CanvasId, NodeId, ProjectId, Unsigned, Value};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const C: CanvasId = CanvasId::from_bytes([61; 16]);
+const CARD: NodeId = NodeId::from_bytes([1; 16]);
+const PROJECT: ProjectId = ProjectId::from_bytes([62; 16]);
+const MODEL: &str = "tripo.text-to-3d";
+const OFF: &str = "v2.5-20250123";
+const NOTICE: &str = "Model version v2.5 was switched off by its provider on 1 December 2026. Update the card to use v3.1, or choose another.";
+const TASK: &str = "3b0c7a52-5d0e-4d43-9f3e-6a1d2c4b5e6f";
+const LINK: &str = "https://tripo-data.cdn.example.com/result/model.glb?sig=abc";
+const GLB: &[u8] = include_bytes!("../../providers/src/fal/fixtures/triangle.glb");
+
+/// Each task on its own thread; `kill` aborts every task, as a process exit would.
+#[derive(Default)]
+struct Killable(Mutex<Vec<AbortHandle>>);
+impl Killable {
+    fn kill(&self) {
+        for task in self.0.lock().unwrap().drain(..) {
+            task.abort();
+        }
+    }
+}
+impl Runtime for Killable {
+    fn spawn(&self, task: TaskFuture<()>) {
+        let (task, handle) = abortable(task);
+        self.0.lock().unwrap().push(handle);
+        std::thread::spawn(move || {
+            let _ = futures::executor::block_on(task);
+        });
+    }
+    fn sleep(&self, _: u64) -> TaskFuture<()> {
+        let (tx, rx) = futures::channel::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            let _ = tx.send(());
+        });
+        Box::pin(async move {
+            let _ = rx.await;
+        })
+    }
+    fn now_ms(&self) -> u64 {
+        0
+    }
+}
+
+/// What the adapter of an older NodeCraft did: it created the task with version 2 and saved a
+/// handle without a mark. The task runs on.
+struct Older;
+impl Provider for Older {
+    fn id(&self) -> &str {
+        "tripo"
+    }
+    fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+        assert_eq!(job.params.get("model_version"), Some(&json!(OFF)));
+        Box::pin(async { Ok(Submission::Queued(JobHandle { remote_id: TASK.into(), data: json!({"v": 1, "type": "text_to_model"}) })) })
+    }
+    fn poll<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
+        Box::pin(async { Ok(JobProgress::Queued { position: None }) })
+    }
+    fn cancel<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// Tripo as it answers now: version 2 still knows the old task. Every request is noted.
+#[derive(Default)]
+struct Now(Mutex<Vec<(HttpMethod, String)>>);
+impl Http for Now {
+    fn send(&self, _: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+        panic!("legacy send must not run")
+    }
+    fn send_no_redirect(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+        self.0.lock().unwrap().push((request.method, request.url.clone()));
+        let body = if request.url == LINK {
+            GLB.to_vec()
+        } else if request.url == format!("https://api.tripo3d.ai/v2/openapi/task/{TASK}") {
+            // The older name for the credits, and an amount other than the estimate.
+            let data = json!({"task_id": TASK, "status": "success", "consumed_credit": 25, "output": {"pbr_model": LINK}});
+            serde_json::to_vec(&json!({"code": 0, "data": data})).unwrap()
+        } else {
+            br#"{"code": 2001, "message": "no such task"}"#.to_vec()
+        };
+        Box::pin(async move { Ok(HttpResponse { status: 200, headers: vec![], body }) })
+    }
+}
+
+/// The Tripo text model as an older NodeCraft offered it.
+fn older_catalog() -> GenerationCatalog {
+    let catalog = Catalog::from_toml(&format!(
+        r#"[[model]]
+id = "{MODEL}"
+provider = "tripo"
+provider_model = "text_to_model"
+label = "Tripo text to 3D"
+description = "As offered before the change"
+quality = 4
+latency_s = 90
+pricing = {{ type = "per_call", price = "0.20 USD" }}
+[[model.modes]]
+id = "text-to-mesh"
+output = "mesh"
+inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }}]
+[[model.params.params]]
+name = "model_version"
+label = "Model version"
+control = {{ type = "choice", options = [{{ value = "{OFF}", label = "v2.5" }}, {{ value = "v3.1-20260211", label = "v3.1" }}] }}
+default = {{ type = "text", value = "{OFF}" }}
+"#
+    ))
+    .unwrap();
+    GenerationCatalog::new(RunCatalog::new(catalog).unwrap()).unwrap()
+}
+/// A project an older NodeCraft saved with one Tripo card at its defaults.
+fn older_project() -> Project {
+    let kinds = older_catalog().registry().unwrap();
+    let params = [("model".into(), Value::Text(MODEL.into())), ("prompt".into(), Value::Text("A red chair".into()))].into();
+    let card = kinds.get(MESH_KIND).unwrap().instantiate_instance(CARD, Default::default(), &params).unwrap();
+    assert_eq!(card.params.get("model_version"), Some(&Value::Text(OFF.into())), "a card holds the version it was made with");
+    let mut project = Project::new(PROJECT, "Saved with v2.5").unwrap();
+    Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
+    Change::AddNode { canvas: C, node: card }.apply(&mut project).unwrap();
+    project
+}
+
+struct Launch {
+    session: Session,
+    host: RunHost,
+    runtime: Arc<Killable>,
+    binding: RegisteredProvider,
+    budget: JobBudget,
+}
+fn launch(snapshot: GenerationCatalog, provider: Arc<dyn Provider>, project: Project, journal: &MemoryJournal) -> Launch {
+    let kinds = snapshot.registry().unwrap();
+    let mut resources = Resources::default();
+    resources.insert(snapshot.clone());
+    resources.insert(snapshot.run_catalog());
+    let budget = JobBudget {
+        log: Arc::new(Mutex::new(UsageLog::default())),
+        budgets: Arc::new(Mutex::new(Default::default())),
+        session: "tripo".into(),
+        wall_clock_ms: Arc::new(|| 0),
+    };
+    let runtime = Arc::new(Killable::default());
+    let mut host = RunHost::new(runtime.clone(), budget.clone()).with_retry(RetryPolicy { max_attempts: 1, ..Default::default() });
+    host.open_journal(Box::new(journal.clone())).unwrap();
+    let mut services = Services::default();
+    host.register(&mut services).unwrap();
+    let mut routing = ProviderRouting::new();
+    let binding = routing.bind_default(provider).unwrap();
+    routing.select(CARD, "tripo", binding.target()).unwrap();
+    let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
+    session.set_provider_routing(routing).unwrap();
+    host.install(&mut session);
+    Launch { session, host, runtime, binding, budget }
+}
+/// The app as it is now, over `http`.
+fn now(http: &Arc<Now>, project: Project, journal: &MemoryJournal) -> Launch {
+    let tripo = Tripo::new(Secret::new("tripo-fixture-key-not-real").unwrap(), http.clone());
+    launch(GenerationCatalog::builtin().unwrap(), Arc::new(tripo), project, journal)
+}
+fn request() -> serde_json::Value {
+    json!({"canvas": C, "mode": "selected", "nodes": [CARD]})
+}
+fn card(session: &Session) -> &nodecraft_graph::Node {
+    session.document().canvases().get(&C).unwrap().nodes().get(&CARD).unwrap()
+}
+fn version(session: &Session) -> &Value {
+    card(session).params.get("model_version").unwrap()
+}
+fn quoted(session: &mut Session) -> serde_json::Value {
+    let quote = session.dispatch("run.quote", &request()).unwrap();
+    assert_eq!(quote["allowed"], true, "{quote}");
+    quote["totals"]["USD"]["micros"].clone()
+}
+
+#[test]
+fn a_card_saved_with_the_switched_off_version_says_so_and_changes_only_when_asked() {
+    let http = Arc::new(Now::default());
+    let Launch { mut session, .. } = now(&http, older_project(), &MemoryJournal::default());
+    let refused = |session: &mut Session| {
+        let said = match session.dispatch("run.quote", &request()) {
+            Ok(quote) => {
+                assert_eq!(quote["allowed"], false, "{quote}");
+                quote.to_string()
+            }
+            Err(error) => error.message,
+        };
+        assert!(said.contains(NOTICE), "{said}");
+    };
+    refused(&mut session);
+    // The rest of the card can still be edited, and the card copied, and both keep the version.
+    for (name, value) in [("prompt", Value::Text("A blue chair".into())), ("face_limit", Value::Unsigned(Unsigned(20_000)))] {
+        session.dispatch("node.param_set", &json!({"canvas": C, "id": CARD, "name": name, "value": value})).unwrap();
+    }
+    let mut copy = card(&session).clone();
+    copy.id = NodeId::from_bytes([2; 16]);
+    session.dispatch("canvas.paste", &json!({"canvas": C, "nodes": [copy]})).unwrap();
+    let both = json!({"canvas": C, "ids": [CARD, copy.id], "revision": session.revision(), "name": "face_limit", "value": Value::Unsigned(Unsigned(30_000))});
+    session.dispatch("node.params_set_bulk", &both).unwrap();
+    assert_eq!(version(&session), &Value::Text(OFF.into()));
+    // It can't be chosen again.
+    let again = json!({"canvas": C, "id": CARD, "name": "model_version", "value": {"type": "text", "value": OFF}});
+    assert!(session.dispatch("node.param_set", &again).is_err());
+
+    let migrate = json!({"canvas": C, "node": CARD});
+    let said = json!(["Model version changed from v2.5, which its provider switched off, to v3.1."]);
+    let mut dry = migrate.clone();
+    dry["dry_run"] = json!(true);
+    assert_eq!(session.dispatch("node.migrate", &dry).unwrap(), json!({"migrated": false, "pending": true, "disconnected": 0, "warnings": said}));
+    assert_eq!(version(&session), &Value::Text(OFF.into()), "asking changes nothing");
+    assert_eq!(session.dispatch("node.migrate", &migrate).unwrap(), json!({"migrated": true, "disconnected": 0, "warnings": said}));
+    assert_eq!(version(&session), &Value::Text("v3.1-20260211".into()));
+    assert_eq!(card(&session).params.get("face_limit"), Some(&Value::Unsigned(Unsigned(30_000))), "nothing else changes");
+    assert_eq!(quoted(&mut session), json!(200_000), "at the price v2.5 was estimated at");
+    assert_eq!(session.dispatch("node.migrate", &migrate).unwrap(), json!({"migrated": false, "warnings": []}));
+    // One undo step puts it back.
+    session.dispatch("edit.undo", &json!(null)).unwrap();
+    assert_eq!(version(&session), &Value::Text(OFF.into()));
+    refused(&mut session);
+    // Any other version can be chosen on the card instead, and the price follows it.
+    for (chosen, micros) in [("v3.5-20261108", 400_000), ("P2-20260801", 1_100_000), ("v3.0-20250812", 200_000)] {
+        let choose = json!({"canvas": C, "id": CARD, "name": "model_version", "value": {"type": "text", "value": chosen}});
+        session.dispatch("node.param_set", &choose).unwrap();
+        assert_eq!(quoted(&mut session), json!(micros), "{chosen}");
+    }
+    assert!(http.0.lock().unwrap().is_empty(), "nothing was sent");
+}
+
+#[test]
+fn a_new_card_uses_the_recommended_version_and_a_card_on_v3_1_is_left_alone() {
+    let kinds = GenerationCatalog::builtin().unwrap().registry().unwrap();
+    let kind = kinds.get(MESH_KIND).unwrap();
+    for model in [MODEL, "tripo.image-to-3d", "tripo.multiview-to-3d"] {
+        let new = kind.instantiate_instance(CARD, Default::default(), &[("model".into(), Value::Text(model.into()))].into()).unwrap();
+        assert_eq!(new.params.get("model_version"), Some(&Value::Text("v3.5-20261108".into())), "{model}");
+        let mut saved = new.clone();
+        for version in ["v3.1-20260211", "v3.0-20250812"] {
+            saved.params.insert("model_version".into(), Value::Text(version.into()));
+            assert!(kind.prepare_migration(&saved).unwrap().is_none(), "{model} {version}");
+            kind.validate_instance(&saved, true).unwrap();
+        }
+        saved.params.insert("model_version".into(), Value::Text(OFF.into()));
+        let kept = kind.validate_instance(&saved, false).unwrap();
+        assert_eq!(kept.values.get("model_version"), Some(&Value::Text(OFF.into())), "{model}: an old result stays the card's own");
+        assert_eq!(kind.validate_instance(&saved, true).unwrap_err().message, NOTICE);
+    }
+}
+
+#[test]
+fn a_task_of_an_older_nodecraft_is_followed_on_version_2_and_charged_once() {
+    let journal = MemoryJournal::default();
+    let mut first = launch(older_catalog(), Arc::new(Older), older_project(), &journal);
+    let quote = first.session.dispatch("run.quote", &request()).unwrap();
+    let mut start = request();
+    start["accept"] = json!({"token": quote["token"], "partial": false, "unpriced_jobs": 0, "amounts": {"USD": quote["totals"]["USD"]["micros"]}});
+    first.session.dispatch("run.start", &start).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while journal.saved().is_none_or(|saved| saved.submitted.is_empty()) {
+        first.host.pump(&mut first.session);
+        assert!(Instant::now() < deadline, "the job's handle was never saved");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    first.runtime.kill();
+    let project = first.session.document().clone();
+    drop(first);
+    assert_eq!(journal.saved().unwrap().submitted[0].handle.data, json!({"v": 1, "type": "text_to_model"}), "as an older NodeCraft wrote it");
+
+    // The new NodeCraft opens the same project. Its card can't run again as it is, and its task is
+    // followed all the same.
+    let http = Arc::new(Now::default());
+    let mut second = now(&http, project, &journal);
+    assert!(second.host.has_waiting());
+    let binding = second.binding.clone();
+    second.host.resume(&second.session, &binding);
+    let mut notices = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while second.host.is_busy() {
+        notices.extend(second.host.pump(&mut second.session));
+        assert!(Instant::now() < deadline, "the followed task never ended: {notices:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let sent = http.0.lock().unwrap().clone();
+    let expected = [(HttpMethod::Get, format!("https://api.tripo3d.ai/v2/openapi/task/{TASK}")), (HttpMethod::Get, LINK.to_owned())];
+    assert_eq!(sent, expected, "one status check on version 2 and the download; no new task");
+    let log = second.budget.log.lock().unwrap().clone();
+    let rows: Vec<_> = log.entries().map(|entry| (entry.cost.micros, entry.status, entry.basis)).collect();
+    assert_eq!(rows, [(250_000, Charge::Actual, Some(Basis::Reported))], "charged once, what Tripo says it took");
+    assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: CARD }), "{notices:?}");
+    assert_eq!(card(&second.session).history.len(), 1);
+    assert_eq!(version(&second.session), &Value::Text(OFF.into()));
+    assert!(journal.saved().unwrap().submitted.is_empty());
+}

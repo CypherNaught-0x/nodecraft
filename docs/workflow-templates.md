@@ -159,6 +159,10 @@ The author now writes `openai.gpt-6-luna` where version 1 of eight starters uses
 the pin before that day; see `docs/decisions/2026-12-22-model-retirement.md`. An authored starter that
 uses a model with an announced end fails `templates952_authored_starters_use_no_model_with_an_announced_end`.
 
+Version 1 of `generate-3d` holds Tripo's v2.5, which Tripo switched off on December 1, 2026. It still
+opens, and its card offers the update to v3.1; the author writes v3.5. Publish its version 2 with the
+others; see `docs/decisions/2026-12-23-tripo-api-v3.md`.
+
 ## Updates, offline availability and validation
 
 A fresh native or browser installation embeds the complete pinned set from the data-only

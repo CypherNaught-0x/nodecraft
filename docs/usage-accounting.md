@@ -186,7 +186,7 @@ describes such a field and gives its price; otherwise the charge is an estimate,
 | Provider | Field | Price |
 |---|---|---|
 | Runway | the task's `cost.credits` ([API](https://docs.dev.runwayml.com/api)) | [0.01 USD a credit](https://docs.dev.runwayml.com/guides/pricing/) |
-| Tripo | the task's `consumed_credit` ([API](https://developers.tripo3d.ai/en/docs/task-query)) | [0.01 USD a credit](https://developers.tripo3d.ai/en/docs/billing) |
+| Tripo | the finished task's `credits_consumed` (`consumed_credit` for one created with version 2) ([API](https://developers.tripo3d.ai/en/docs/task-query)) | [0.01 USD a credit](https://developers.tripo3d.ai/en/docs/billing) |
 | Black Forest Labs | the receipt's `cost` in credits ([API](https://docs.bfl.ai/api-reference/)) | [0.01 USD a credit](https://docs.bfl.ai/quick_start/pricing) |
 | xAI (chat) | `usage.cost_in_usd_ticks` ([cost tracking](https://docs.x.ai/developers/cost-tracking)) | 10,000,000,000 ticks a dollar |
 | LiteLLM | the `x-litellm-response-cost` header | US dollars |

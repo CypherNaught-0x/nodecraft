@@ -3919,6 +3919,8 @@ mod recraft35_tests;
 #[cfg(test)]
 mod retired_model_tests;
 #[cfg(test)]
+mod retired_value_tests;
+#[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod run_pictures_tests;
 #[cfg(test)]
