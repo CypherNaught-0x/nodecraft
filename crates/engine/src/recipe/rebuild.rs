@@ -114,7 +114,7 @@ pub(super) fn changes(c: &Context<'_>, canvas: CanvasId, seed: NodeId, at: Posit
 pub(crate) fn fit(
     mut base: ParamValues,
     wanted: Vec<(String, Value)>,
-    make: impl Fn(&ParamValues) -> Result<Node, Error>,
+    make: &dyn Fn(&ParamValues) -> Result<Node, Error>,
 ) -> Result<(Node, Vec<String>), Error> {
     let mut all = base.clone();
     all.extend(wanted.iter().cloned());
@@ -214,7 +214,7 @@ pub(crate) fn again(c: &Context<'_>, again: Again<'_>) -> Result<Made, Error> {
     let kinds = c.kinds.get(kind)?;
     let mut base = ParamValues::from([(MODEL.into(), Value::Text(model.id.clone()))]);
     base.extend(prompt.map(|text| (PROMPT.to_owned(), Value::Text(text.to_owned()))));
-    let (mut node, dropped) = fit(base, settings, |values| kinds.instantiate_instance(id, BTreeMap::new(), values))?;
+    let (mut node, dropped) = fit(base, settings, &|values| kinds.instantiate_instance(id, BTreeMap::new(), values))?;
     node.pos = at;
     // What an Element named in the prompt brings needs no wire: the new card names it too.
     let brought = brought(target, c.kinds, &node);
@@ -274,7 +274,7 @@ impl Builder<'_> {
         if let Some(text) = prompt {
             supplied.insert(PROMPT.into(), Value::Text(text.to_owned()));
         }
-        let (mut node, dropped) = fit(supplied, wanted, |values| kinds.instantiate_instance(id, BTreeMap::new(), values))?;
+        let (mut node, dropped) = fit(supplied, wanted, &|values| kinds.instantiate_instance(id, BTreeMap::new(), values))?;
         for name in dropped {
             self.dropped(model, &name);
         }

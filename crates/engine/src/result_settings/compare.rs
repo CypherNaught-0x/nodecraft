@@ -4,7 +4,8 @@ use super::*;
 use std::collections::BTreeMap;
 
 /// One thing two results were made with differently, in words; `None` where one has none.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct Difference {
     pub name: String,
     pub label: String,

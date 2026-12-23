@@ -75,11 +75,15 @@ fn settings_schema() -> Json {
 
 fn restore_schema() -> Json {
     let coordinate = json!({"type": "number", "minimum": -MAX_COORDINATE, "maximum": MAX_COORDINATE});
-    json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
-        "required": ["canvas", "id", "generation"],
-        "properties": {"canvas": uuid(), "id": uuid(), "generation": uuid(), "call": {"type": "integer", "minimum": 0, "maximum": MAX_CALL},
-            "what": {"type": "string", "enum": ["settings", "seed", "both"]}, "node": uuid(),
-            "pos": {"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}}}})
+    // Names a result the same way.
+    let mut schema = settings_schema();
+    if let Some(properties) = schema.get_mut("properties").and_then(Json::as_object_mut) {
+        properties.insert("what".into(), json!({"type": "string", "enum": ["settings", "seed", "both"]}));
+        properties.insert("node".into(), uuid());
+        let pos = json!({"type": "object", "required": ["x", "y"], "additionalProperties": false, "properties": {"x": coordinate, "y": coordinate}});
+        properties.insert("pos".into(), pos);
+    }
+    schema
 }
 
 pub fn specs() -> Vec<CommandSpec> {

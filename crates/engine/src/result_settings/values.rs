@@ -5,7 +5,8 @@ use nodecraft_types::{Integer, Number, Unsigned};
 use serde_json::Value as Json;
 
 /// Who chose a seed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "snake_case")]
 pub enum Chosen {
     /// The run drew it, because the card asked for a new one.
@@ -17,7 +18,8 @@ pub enum Chosen {
 }
 
 /// One recorded setting, as it is shown.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct Setting {
     pub name: String,
     pub label: String,
@@ -26,10 +28,12 @@ pub struct Setting {
     /// Whether the model or the workflow still has this setting.
     pub known: bool,
     /// Set for a seed only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, serde(default))]
     pub seed: Option<Chosen>,
     /// The text is longer than what is given here.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, serde(default))]
     pub cut: bool,
 }
 
@@ -79,8 +83,7 @@ pub(super) fn kept(node: &Node, job: &JobSettings, model: Option<&GenerationMode
         return workflow(node, job);
     }
     let specs = model.map(|model| model.parameters.schema.params.as_slice()).unwrap_or_default();
-    let of = |name: &String, value: &Value| {
-        let spec = specs.iter().find(|spec| spec.name == *name);
+    let of = |name: &String, value: &Value, spec: Option<&ParamSpec>| {
         // A model that is gone can't say which of its settings was the seed; its name does.
         let seed = spec.map_or(named_seed(name), is_seed);
         let drawable = spec.is_none_or(|spec| matches!(spec.control, ParamControl::Seed { .. }));
@@ -93,10 +96,15 @@ pub(super) fn kept(node: &Node, job: &JobSettings, model: Option<&GenerationMode
         };
         Kept { name: name.clone(), value: value.clone(), spec: spec.cloned(), seed: seed.then_some(chosen), mode: None }
     };
-    let place = |name: &String| specs.iter().position(|spec| spec.name == *name).unwrap_or(usize::MAX);
-    let mut kept: Vec<Kept> = job.params.iter().map(|(name, value)| of(name, value)).collect();
-    // Stable: those that are gone stay in the order of their names.
-    kept.sort_by_key(|kept| place(&kept.name));
+    let mut kept = Vec::new();
+    for spec in specs {
+        kept.extend(job.params.get(&spec.name).map(|value| of(&spec.name, value, Some(spec))));
+    }
+    for (name, value) in &job.params {
+        if !specs.iter().any(|spec| spec.name == *name) {
+            kept.push(of(name, value, None));
+        }
+    }
     kept
 }
 
@@ -126,7 +134,7 @@ fn workflow(node: &Node, job: &JobSettings) -> Vec<Kept> {
     kept
 }
 
-fn sent(job: &JobSettings) -> serde_json::Map<String, Json> {
+pub(super) fn sent(job: &JobSettings) -> serde_json::Map<String, Json> {
     let values = job.inputs.iter().find(|input| input.role == comfy_workflow::VALUES_ROLE);
     let Some(Value::Text(text)) = values.map(|input| &input.value) else { return Default::default() };
     serde_json::from_str(text).unwrap_or_default()

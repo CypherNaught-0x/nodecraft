@@ -13,7 +13,7 @@ use nodecraft_graph::{Canvas, Change, Changeset, Edge, Endpoint, Position};
 use nodecraft_nodes::generation::{MAX_PROMPT_BYTES, MODEL, PROMPT, is_generation};
 use nodecraft_nodes::{NodeContract, comfy_workflow, mention};
 use nodecraft_types::{Blake3, EdgeId, IssueCode, ParamValues};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 /// The settings of a workflow card's seed that make it stay as it is.
 const FIXED: &str = "fixed";
@@ -208,8 +208,10 @@ impl<'a> Edit<'a> {
         let node = self.node;
         let stored = contract.resolve(&node.params, false)?.issues;
         let retired = self.c.resources.get::<GenerationCatalog>().and_then(|catalog| catalog.retired_value(node)).map(|retired| retired.param.clone());
-        let base: ParamValues = node.params.iter().filter(|(name, _)| !clear.contains(name)).map(|(name, value)| (name.clone(), value.clone())).collect();
-        let labels = labels(&contract);
+        let mut base = node.params.clone();
+        for name in &clear {
+            base.remove(name);
+        }
         let make = |values: &ParamValues| {
             let resolution = contract.resolve_with(values, false, crate::option_cmds::lookup(self.c.resources))?;
             let edited = |name: &str| values.contains_key(name) && values.get(name) != node.params.get(name);
@@ -229,15 +231,15 @@ impl<'a> Edit<'a> {
             }
             Ok(next)
         };
-        let (next, dropped) = fit(base, values, make)?;
+        let (next, dropped) = fit(base, values, &make)?;
         self.next = next;
-        self.drop(dropped, &labels, owner);
+        self.drop(dropped, &specs(&contract).collect::<Vec<_>>(), owner);
         Ok(())
     }
 
-    fn drop(&mut self, dropped: Vec<String>, labels: &BTreeMap<String, String>, owner: &str) {
+    fn drop(&mut self, dropped: Vec<String>, specs: &[&ParamSpec], owner: &str) {
         for name in dropped {
-            let label = labels.get(&name).cloned().unwrap_or_else(|| words(&name));
+            let label = label(specs, &name);
             self.left_out.push(LeftOut { name, label, why: format!("{owner} doesn\u{2019}t take the value it had now") });
         }
     }
@@ -275,10 +277,15 @@ impl<'a> Edit<'a> {
         }
         let mut wanted = wanted(kept, what, "The workflow");
         let mapping = comfy_workflow::mapping(self.node)?;
-        let sent: BTreeSet<&String> = wanted.values.iter().map(|(name, _)| name).collect();
-        let unset = mapping.params.iter().map(|param| &param.spec.name).filter(|name| !sent.contains(name) && param_unsent(self.job, &mapping, name));
-        let unset: Vec<String> = unset.cloned().collect();
-        wanted.clear.extend(unset);
+        // Not sent, so the card had no value of its own.
+        if self.job.inputs.iter().any(|input| input.role == comfy_workflow::VALUES_ROLE && matches!(input.value, Value::Text(_))) {
+            let sent = super::values::sent(self.job);
+            for param in mapping.params.iter().filter(|param| !sent.contains_key(&format!("{}.{}", param.node, param.input))) {
+                if !wanted.values.iter().any(|(name, _)| *name == param.spec.name) {
+                    wanted.clear.push(param.spec.name.clone());
+                }
+            }
+        }
         self.apply(wanted, "The workflow")?;
         self.files();
         Ok(())
@@ -325,10 +332,9 @@ impl<'a> Edit<'a> {
             taken(c, &next, values)?;
             Ok(next)
         };
-        let (next, dropped) = fit(ParamValues::new(), values, make)?;
+        let (next, dropped) = fit(ParamValues::new(), values, &make)?;
         self.next = next;
-        let labels = model.parameters.schema.params.iter().map(|spec| (spec.name.clone(), crate::recipe::shown(&spec.label))).collect();
-        self.drop(dropped, &labels, owner);
+        self.drop(dropped, &model.parameters.schema.params.iter().collect::<Vec<_>>(), owner);
         Ok(())
     }
 
@@ -377,7 +383,11 @@ impl<'a> Edit<'a> {
         if texts.is_empty() {
             return None;
         }
-        mention::substitute(prompt, &texts.iter().map(|(id, text)| (*id, text.as_str())).collect()).ok()
+        let mut values = BTreeMap::new();
+        for (id, text) in &texts {
+            values.insert(*id, text.as_str());
+        }
+        mention::substitute(prompt, &values).ok()
     }
 
     /// The text a wire brings now, when it is a single one.
@@ -407,17 +417,14 @@ impl<'a> Edit<'a> {
         let before = c.kinds.get(&node.kind)?.instance_contract(node)?;
         let after = c.kinds.get(&next.kind)?.instance_contract(&next)?;
         let default = |contract: &NodeContract, name: &str| specs(contract).find(|spec| spec.name == name).and_then(|spec| spec.default.clone());
-        let labels = labels(&after);
         // As the card shows them: the model, the prompt, then its settings in their order.
-        let order: Vec<&str> = specs(&after).map(|spec| spec.name.as_str()).collect();
-        let place = |name: &String| match name.as_str() {
-            MODEL => 0,
-            PROMPT => 1,
-            name => order.iter().position(|spec| *spec == name).map_or(usize::MAX, |at| at.saturating_add(2)),
-        };
-        let names: BTreeSet<&String> = node.params.keys().chain(next.params.keys()).collect();
-        let mut names: Vec<&String> = names.into_iter().collect();
-        names.sort_by_key(|name| place(name));
+        let known: Vec<&ParamSpec> = specs(&after).collect();
+        let mut names: Vec<&str> = vec![MODEL, PROMPT];
+        for name in known.iter().map(|spec| &spec.name).chain(node.params.keys()).chain(next.params.keys()) {
+            if !names.contains(&name.as_str()) {
+                names.push(name);
+            }
+        }
         let same_model = node.params.get(MODEL) == next.params.get(MODEL);
         let mut changed = Vec::new();
         let mut changes = Vec::new();
@@ -429,13 +436,13 @@ impl<'a> Edit<'a> {
             }
             // What another model has no setting for isn't something that was put back.
             if now.is_some() || same_model {
-                changed.push(match name.as_str() {
+                changed.push(match name {
                     MODEL => "Model".into(),
                     PROMPT => "Prompt".into(),
-                    _ => labels.get(name).cloned().unwrap_or_else(|| words(name)),
+                    _ => label(&known, name),
                 });
             }
-            changes.push(Change::SetParam { canvas, id: node.id, name: name.clone(), value: now.cloned() });
+            changes.push(Change::SetParam { canvas, id: node.id, name: name.to_owned(), value: now.cloned() });
         }
         if !same_model {
             changes = vec![Change::SetNode { canvas, node: next }];
@@ -443,15 +450,6 @@ impl<'a> Edit<'a> {
         let restored = Restored { id: node.id, changed, left_out, notes, sources: Vec::new() };
         Ok((Changeset::new(changes), restored))
     }
-}
-
-/// Whether the workflow setting `name` exists and wasn't sent with `job`.
-fn param_unsent(job: &JobSettings, mapping: &comfy_workflow::Mapping, name: &str) -> bool {
-    let values = job.inputs.iter().find(|input| input.role == comfy_workflow::VALUES_ROLE);
-    let Some(Value::Text(values)) = values.map(|input| &input.value) else { return false };
-    let sent: BTreeSet<String> =
-        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(values).unwrap_or_default().into_iter().map(|(name, _)| name).collect();
-    mapping.params.iter().find(|param| param.spec.name == name).is_some_and(|param| !sent.contains(&format!("{}.{}", param.node, param.input)))
 }
 
 /// Refuses a value in `values` that isn't on the list the host fetched for it, or that the others
@@ -473,8 +471,9 @@ fn specs(contract: &NodeContract) -> impl Iterator<Item = &ParamSpec> {
     contract.parameter_groups().flat_map(|group| &group.schema.params)
 }
 
-fn labels(contract: &NodeContract) -> BTreeMap<String, String> {
-    specs(contract).map(|spec| (spec.name.clone(), crate::recipe::shown(&spec.label))).collect()
+/// What the setting `name` is called: by its label, or in words where it has none.
+fn label(specs: &[&ParamSpec], name: &str) -> String {
+    specs.iter().find(|spec| spec.name == name).map_or_else(|| words(name), |spec| crate::recipe::shown(&spec.label))
 }
 
 /// What one wire (or mention) brings to a card now.
@@ -539,9 +538,12 @@ fn new_card(
     }
     let Made { changes, sources, dropped, notes: more } =
         again(c, Again { canvas: canvas.id(), id, at: pos, kind, model, job, settings: values, feeds: wired })?;
-    let label =
-        |name: &str| model.parameters.schema.params.iter().find(|spec| spec.name == name).map_or_else(|| words(name), |spec| crate::recipe::shown(&spec.label));
-    left_out.extend(dropped.into_iter().map(|name| LeftOut { label: label(&name), name, why: format!("{owner} doesn\u{2019}t take the value it had now") }));
+    let specs: Vec<&ParamSpec> = model.parameters.schema.params.iter().collect();
+    left_out.extend(dropped.into_iter().map(|name| LeftOut {
+        label: label(&specs, &name),
+        name,
+        why: format!("{owner} doesn\u{2019}t take the value it had now"),
+    }));
     notes.extend(more);
     if prompt(job).is_none() && job.inputs.is_empty() {
         notes.push("No prompt or inputs were stored with this result, so the new card has none.".into());

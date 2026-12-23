@@ -118,7 +118,9 @@ fn card(session: &Session, id: NodeId) -> &Node {
 }
 fn read(session: &mut Session, generation: GenerationId, call: usize) -> Details {
     let said = session.dispatch("history.settings", &json!({"canvas": C, "id": CARD, "generation": generation, "call": call})).unwrap();
-    serde_json::from_value(said).unwrap()
+    let said = serde_json::from_value(said).unwrap();
+    assert_eq!(session.result_settings(Recorded { canvas: C, id: CARD, generation, call }).unwrap(), said, "the app is told what the command says");
+    said
 }
 fn ask(extra: Json) -> Json {
     let mut params = json!({"canvas": C, "id": CARD, "generation": OLD});

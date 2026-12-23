@@ -423,13 +423,13 @@ fn a_randomised_seed_differs_on_every_run_and_is_recorded() {
 /// back (#1232): the seed only when asked, since the run drew it.
 #[test]
 fn a_workflow_results_settings_are_shown_and_put_back() {
-    use nodecraft_engine::result_settings::{Chosen, Details, ModelState};
+    use nodecraft_engine::result_settings::{Chosen, ModelState, Recorded};
     let (mut studio, server) = fake(1, NOISE);
     studio.run();
     let (used, _) = studio.used_seed();
     let result = studio.card().history[0].id;
     let at = json!({"canvas": C, "id": CARD, "generation": result});
-    let said: Details = serde_json::from_value(studio.session.dispatch("history.settings", &at).unwrap()).unwrap();
+    let said = studio.session.result_settings(Recorded { canvas: C, id: CARD, generation: result, call: 0 }).unwrap();
     let model = said.model.unwrap();
     assert_eq!((model.name.as_str(), model.state, said.provider.as_deref()), ("ComfyUI workflow", ModelState::Here, Some("ComfyUI")));
     let seed = said.settings.iter().find(|setting| setting.seed.is_some()).unwrap();

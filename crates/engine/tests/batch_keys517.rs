@@ -590,8 +590,8 @@ fn a_job_sent_again_under_its_old_key_keeps_its_seed() {
 /// What `history.settings` says about the active result (#1232).
 fn details(f: &mut Fixture, call: usize) -> nodecraft_engine::result_settings::Details {
     let generation = active(f).id;
-    let said = f.session.dispatch("history.settings", &json!({"canvas": C, "id": PAINTER, "generation": generation, "call": call})).unwrap();
-    serde_json::from_value(said).unwrap()
+    let at = nodecraft_engine::result_settings::Recorded { canvas: C, id: PAINTER, generation, call };
+    f.session.result_settings(at).unwrap()
 }
 
 /// A result says which seeds its run drew and what the run was charged (#1232), and putting its

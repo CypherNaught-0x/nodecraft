@@ -38,6 +38,13 @@ pub struct Recorded {
     pub call: usize,
 }
 
+impl crate::Session {
+    /// What `history.settings` answers for `at`, as it is.
+    pub fn result_settings(&self, at: Recorded) -> Result<Details, Error> {
+        crate::session::guard(|| read::details(&self.context(crate::commands::Phase::Preview), at))
+    }
+}
+
 /// A result found in the document, with the call that is asked about.
 struct Found<'a> {
     node: &'a Node,

@@ -8,7 +8,8 @@ use nodecraft_types::Money;
 use std::collections::{BTreeSet, HashMap};
 
 /// The charges recorded for the run that made a result.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct Cost {
     /// All of them together, one amount per currency; empty when none is recorded.
     pub amounts: Vec<Money>,
@@ -54,8 +55,10 @@ pub(super) fn of(c: &Context<'_>, id: NodeId, generation: &Generation) -> Cost {
         }
     }
     cost.calls = jobs.len();
-    let unpriced = log.iter().flat_map(|log| log.unpriced()).filter(|job| job.node == id).filter_map(|job| behind(&job.idempotency_key));
-    cost.unpriced = unpriced.collect::<BTreeSet<_>>().difference(&jobs).count();
+    for job in log.iter().flat_map(|log| log.unpriced()).filter(|job| job.node == id) {
+        // Counted once, and not when it has a charge after all.
+        cost.unpriced = cost.unpriced.saturating_add(usize::from(behind(&job.idempotency_key).is_some_and(|job| jobs.insert(job))));
+    }
     cost.says = says(&cost, generation.settings.len());
     cost
 }

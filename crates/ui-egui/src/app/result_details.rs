@@ -190,9 +190,7 @@ impl NodeCraftApp {
         };
         let editable = self.session.enabled("node.title", &json!({"canvas": at.canvas, "id": at.id, "title": "x"})).err().map(|error| error.message);
         if self.details.shown.as_ref().is_none_or(|shown| shown.key != key) {
-            let params = json!({"canvas": at.canvas, "id": at.id, "generation": at.generation, "call": at.call});
-            let details = self.session.dispatch("history.settings", &params).map_err(|error| error.message);
-            let details = details.and_then(|details| serde_json::from_value(details).map_err(|_| "The details couldn\u{2019}t be read.".to_owned()));
+            let details = self.session.result_settings(at).map_err(|error| crate::palette::sentence(&error.message));
             self.details.shown = Some(Shown { key, details, picture: self.picture_of(at), offers: None });
         }
         let offers = self.details.shown.as_ref().and_then(|shown| shown.offers.as_ref());

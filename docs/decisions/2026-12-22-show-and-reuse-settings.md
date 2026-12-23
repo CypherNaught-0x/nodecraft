@@ -47,6 +47,8 @@ whose price isn't known are each said.
 **One panel, many ways in.** Result details is a panel in the dock, not a window per place. It
 shows one result; comparing two is a separate task. `result_settings::differences` already lists
 which recorded settings differ between two results, by the same reading, for that.
+The panel asks `Session::result_settings`, which gives what the command answers before it is JSON:
+reading that JSON back took room in the browser module. The whole feature adds 108,710 bytes to it.
 
 **The history search reads prompts.** `library.history` matches the cleaned text, so a search can't
 confirm what was taken out. It no longer fills in the card's model now for a result that recorded

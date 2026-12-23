@@ -14,7 +14,8 @@ const MAX_ANSWER: usize = 640 * 1024;
 const MAX_TEXT: usize = 32 * 1024;
 
 /// What is known about one result, for one of its model calls.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct Details {
     /// Its place in the card's history, counted from 1 for the oldest, and how many there are.
     pub index: usize,
@@ -46,7 +47,8 @@ pub struct Details {
 }
 
 /// The model a call used.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct Model {
     /// Its catalog id, when the catalog has it or the result recorded it.
     pub id: Option<String>,
@@ -54,7 +56,8 @@ pub struct Model {
     pub state: ModelState,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "snake_case")]
 pub enum ModelState {
     /// It is in the catalog as it was, as far as is known.
@@ -68,7 +71,8 @@ pub enum ModelState {
 }
 
 /// The prompt a call was sent, as it may be shown.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct Prompt {
     pub text: String,
     /// What looks like a key, an address or a file path was taken out.
@@ -78,23 +82,28 @@ pub struct Prompt {
 }
 
 /// One input besides the prompt.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct Input {
     pub role: String,
     pub label: String,
     /// `None` for a value that is neither text nor a file.
     pub kind: Option<Modality>,
     /// A text input's text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, serde(default))]
     pub text: Option<String>,
     /// The card in this project that holds the file, by its title.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, serde(default))]
     pub from: Option<String>,
     /// The file's content hash, when the project still has it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, serde(default))]
     pub asset: Option<Blake3>,
     /// What kind of file that is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, serde(default))]
     pub mime: Option<Mime>,
 }
 
