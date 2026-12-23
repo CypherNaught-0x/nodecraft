@@ -404,15 +404,20 @@ fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, in
     let time = format!("{} / {}", clock(*position_us), clock(*duration_us));
     let time_width = controls::width_of(&row, &time, Role::Hint.weight(400.0)) + t.space_xs;
     row.spacing_mut().slider_width = (row.available_width() - time_width - 2.0 * row.spacing().item_spacing.x).max(t.control_row_height);
+    row.visuals_mut().selection.bg_fill = t.text_muted;
+    row.visuals_mut().widgets.inactive.fg_stroke = Stroke::new(t.stroke_strong, t.text);
     let mut seconds = *position_us as f64 / 1_000_000.0;
     let end = *duration_us as f64 / 1_000_000.0;
-    let slider = row.add(egui::Slider::new(&mut seconds, 0.0..=end).show_value(false));
+    let slider = row.add(egui::Slider::new(&mut seconds, 0.0..=end).show_value(false).trailing_fill(true).handle_shape(HANDLE));
     slider.widget_info(|| egui::WidgetInfo::slider(true, seconds, "Video position"));
     if slider.changed() && seconds.is_finite() {
         intents.push(Intent::Video(VideoIntent::Seek((seconds.max(0.0) * 1_000_000.0).min(u64::MAX as f64) as u64)));
     }
     row.label(Role::Hint.text(time, t.text_muted));
 }
+
+/// Where a clip is on its line: a mark, not a knob as large as the button beside it.
+const HANDLE: egui::style::HandleShape = egui::style::HandleShape::Rect { aspect_ratio: 0.1 };
 
 /// A round play or pause button in `place`, named `name`.
 fn play_button(ui: &egui::Ui, place: Rect, playing: bool, name: &str, t: &Tokens) -> egui::Response {

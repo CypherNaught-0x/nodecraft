@@ -534,7 +534,7 @@ Further out it is a poster. See the decisions on
     A Deck card's place is as tall as its first three slides side by side with how many there are under them.
   - **Settings,** a row each: the model first, then the kind's parameters from its schema. Where they scroll,
     the bar stands in the card's margin and the rows stay as wide as they are. A slider's whole
-    row is the slider; double-click it, or press Enter on it, to type the number. What is typed stays in the
+    row is the slider, and where its mark meets the name or the number only its two ends are drawn; double-click it, or press Enter on it, to type the number. What is typed stays in the
     row until it is a value the setting takes, with what is wrong below the rows.
   - **The prompt,** and in the same block a row with what changes a run: the aspect ratio, the variations,
     **Run settings** (which mode the wiring chooses, how many images each request makes, reuse, and what had no
