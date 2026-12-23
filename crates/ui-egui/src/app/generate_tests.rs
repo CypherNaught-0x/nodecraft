@@ -243,7 +243,7 @@ fn same_contract_renderer_uses_optional_composer_ownership() {
                     roles: ownership.as_ref(),
                     listed: None,
                     lists: None,
-                    prompt_wired: false,
+                    prompt_wired: None,
                     elements: &BTreeMap::new(),
                     mentions: &[],
                     mention_blocked: None,

@@ -2224,7 +2224,7 @@ impl NodeCraftApp {
                         roles: schema.map(|cached| &cached.roles),
                         listed: schema.map(|cached| &cached.listed),
                         lists: self.session.option_lists(),
-                        prompt_wired: prompt_wired.contains(&node.id),
+                        prompt_wired: prompt_wired.contains(&node.id).then(|| self.text_previews.wired(node.id)),
                         prompt_overlay: self.prompt_overlays,
                         elements: &element_names,
                         mentions: mention_cards,

@@ -14,6 +14,8 @@ pub const STYLE_STRENGTH: &str = "style_strength";
 const MAX_RATIO_DIGITS: usize = 5;
 /// Shown beside a wired prompt's label.
 pub(crate) const WIRED: &str = "from connected text";
+/// The same where that text is empty, which leaves the card its own prompt.
+pub(crate) const WIRED_EMPTY: &str = "connected text is empty";
 
 /// The parameters a generation card gives their own controls, found by meaning tag in the
 /// node's contract rather than by name, so a model's `n` and another's `num_images` both count.

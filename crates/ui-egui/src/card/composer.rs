@@ -2,12 +2,13 @@
 //! variations, the run settings) and the run button with its price. The button, Command+Enter in the
 //! prompt and Enter on the focused card ask the app to generate; the app quotes the run and asks before
 //! anything is spent.
-use super::generate::{Variations, WIRED, count_of, step_count};
+use super::generate::{Variations, WIRED, WIRED_EMPTY, count_of, step_count};
 use super::rows::{ground, pick};
 use super::settings::{Place, entry};
 use super::*;
 use crate::controls::{self, KeyState, Price, Setting};
 use crate::icons::Icon;
+use crate::text_preview::Wired;
 use crate::type_roles::Role;
 use nodecraft_exec::variations::MAX_VARIATIONS;
 use nodecraft_nodes::generation::PROMPT;
@@ -28,9 +29,9 @@ const USUAL_PRICE: Price<'static> = Price::UpTo("0.00 USD");
 
 pub(super) struct Composer<'a> {
     pub node: &'a Node,
-    /// A wire feeds the prompt port: connected text replaces the prompt, so it is locked and its
+    /// What a wire brings the prompt port: that text replaces the prompt, which is locked and its
     /// draft kept for when the wire goes.
-    pub wired: bool,
+    pub wired: Option<&'a Wired>,
     pub descriptor: &'a NodeDescriptor,
     pub roles: Option<&'a Roles>,
     pub visible: Option<&'a BTreeSet<String>>,
@@ -116,7 +117,12 @@ pub(super) fn show(ui: &mut egui::Ui, area: Rect, composer: Composer<'_>, editor
 
     let prompt = param(PROMPT);
     // A screen reader hears that a wire feeds it, too.
-    let name = prompt.map(|spec| if wired { format!("{} · {WIRED}", spec.label) } else { spec.label.clone() }).unwrap_or_default();
+    let name = prompt.map_or_else(String::new, |spec| match wired {
+        None => spec.label.clone(),
+        // Its own prompt is what is used then, though it can't be changed here.
+        Some(Wired::Empty) => format!("{} · {WIRED_EMPTY}", spec.label),
+        Some(_) => format!("{} · {WIRED}", spec.label),
+    });
     let value = prompt.and_then(|spec| node.params.get(PROMPT).or(spec.default.as_ref()));
     let counted = roles.and_then(|roles| roles.count.as_deref()).and_then(param);
     let aspect = aspect(ui, node, descriptor, roles, visible, t);
@@ -127,30 +133,58 @@ pub(super) fn show(ui: &mut egui::Ui, area: Rect, composer: Composer<'_>, editor
     let mut notes = Vec::new();
     // What a run costs more for comes first: it is what must not be cut.
     run_notes(node, counted, variations, steps, &mut notes);
-    // A wired prompt replaces the text, so its mentions feed nothing.
-    if let (false, Some(Value::Text(prompt))) = (wired, value) {
+    // Connected text replaces the prompt, whose mentions then feed nothing.
+    if let (None | Some(Wired::Empty), Some(Value::Text(prompt))) = (wired, value) {
         mention_notes(prompt, elements, &mut notes);
         super::mention::notes(prompt, mentions, node.id, blocked, &mut notes);
     }
 
     let mut top = inner.top();
-    if wired && prompt.is_some() {
+    if wired.is_some() && prompt.is_some() {
         let row = Rect::from_min_size(inner.min, Vec2::new(inner.width(), Role::Hint.line_height()));
-        line_in(ui, row, Role::Hint.text(&name, t.text_muted)).on_hover_text(
-            "A wire feeds this prompt: its text, when not empty, is used instead of what you typed. Your prompt is kept for when you disconnect.",
-        );
+        line_in(ui, row, Role::Hint.text(&name, t.text_muted)).on_hover_ui(|ui| {
+            ui.set_max_width(t.card_width);
+            ui.label("A wire feeds this prompt: its text, when not empty, is used instead of what you typed. Your prompt is kept for when you disconnect.");
+            if let Some(Value::Text(own)) = value.filter(|value| matches!(value, Value::Text(own) if !own.is_empty()) && wired != Some(&Wired::Empty)) {
+                ui.label(format!("Yours: {}", nodecraft_nodes::mention::display_start(own, t.preview_chars)));
+            }
+        });
         top = row.bottom() + t.space_xs;
     }
     let bottom = say(ui, Rect::from_min_max(Pos2::new(inner.left(), top + Role::Body.line_height()), Pos2::new(inner.right(), footer.top())), notes, t);
     let text = Rect::from_min_max(Pos2::new(inner.left(), top), Pos2::new(inner.right(), bottom.max(top)));
     if let Some(spec) = prompt {
         let mut place = ui.new_child(egui::UiBuilder::new().id_salt("prompt").max_rect(text));
-        words(&mut place, node, (spec, &name), value, (editable(PROMPT) && !wired, wired), mentions, editor, intents, t);
+        match wired {
+            Some(wired) => connected(&mut place, &name, wired, value, editor, t),
+            None => words(&mut place, node, (spec, &name), value, editable(PROMPT), mentions, editor, intents, t),
+        }
         if editor.text.get(PROMPT).is_some_and(|draft| draft.was_focused) {
             ui.painter().rect_stroke(area, t.control_radius, Stroke::new(t.stroke_hairline, t.control_stroke), StrokeKind::Inside);
         }
     }
     run.show(ui, footer, steps, &editable, intents, t);
+}
+
+/// The text a run is asked with where a wire brings it, in the room `ui` has. It is read here, not typed;
+/// what was typed on the card stays as it was.
+fn connected(ui: &mut egui::Ui, name: &str, wired: &Wired, own: Option<&Value>, editor: &mut EditorState, t: &Tokens) {
+    if let Some(draft) = editor.text.get_mut(PROMPT) {
+        draft.was_focused = false;
+        editor.hidden_dirty |= draft.text != draft.original;
+    }
+    let (text, hint) = match wired {
+        Wired::Text(text) => (text.clone(), String::new()),
+        Wired::Missing(source) => (String::new(), format!("No text from “{source}” yet")),
+        Wired::Unread => (String::new(), "The connected text can't be shown here".to_owned()),
+        Wired::Empty => match own {
+            Some(Value::Text(own)) => (nodecraft_nodes::mention::display_start(own, t.preview_chars), String::new()),
+            _ => (String::new(), String::new()),
+        },
+    };
+    let place = Place::Block { label: name, height: ui.available_height(), hint: &hint, off: false };
+    // It is what counts, so it isn't dimmed.
+    crate::stock::waiting(ui, true, |ui| ui.push_id(PROMPT, |ui| ui.add_enabled_ui(false, |ui| place.show(ui, text, true, t))));
 }
 
 /// The prompt itself in the room `ui` has.
@@ -160,7 +194,7 @@ fn words(
     node: &Node,
     (spec, name): (&ParamSpec, &str),
     value: Option<&Value>,
-    (open, wired): (bool, bool),
+    open: bool,
     mentions: &[super::mention::Candidate],
     editor: &mut EditorState,
     intents: &mut Vec<Intent>,
@@ -171,7 +205,6 @@ fn words(
         let focused = editor.text.get(PROMPT).is_some_and(|draft| draft.was_focused);
         let run = focused && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
         let hint = match node.kind.as_str() {
-            _ if wired => "",
             nodecraft_nodes::generation::KIND => "Describe the picture",
             nodecraft_nodes::generation::VIDEO_KIND => "Describe the clip",
             nodecraft_nodes::generation::TEXT_KIND => "Say what to write",

@@ -62,7 +62,7 @@ fn scene(kind: ThemeKind, zoom: f32) -> Harness<'static, Scene> {
                     roles: None,
                     listed: None,
                     lists: None,
-                    prompt_wired: false,
+                    prompt_wired: None,
                     elements: &BTreeMap::new(),
                     mentions: &[],
                     mention_blocked: None,

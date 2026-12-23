@@ -162,9 +162,12 @@ read from it: a source's (or an Element's) current value, else the upstream card
 result; a batch's items, which exist only once a run plans them, aren't shown. Only the squares
 drawn ask for a preview. The row takes room from the answer, so wiring media never changes
 the card's size. While a wire feeds a
-card's prompt the prompt is shown disabled, a line above it says that it comes from connected text
-(the card keeps its size), and its hover text explains that nonempty connected
-text is used instead; the typed prompt is kept and comes back when the wire is removed. A
+card's prompt the block shows the connected text itself, as a run would read it now, and can't be typed
+in; a line above it says where it comes from (the card keeps its size). Several texts stand below each
+other and a list says how many it holds. A card that has made no text yet is named (**No text from “Mood”
+yet**), and where the connected text is empty the line says so and the typed prompt is shown, since that is
+what is used then. On hover the line also gives the typed prompt, which is kept and comes back when the
+wire is removed. A
 generation kind other than images is offered only when the catalog has a model for it. A media
 card's overlay — its prompt with the row under it and the run button — can be hidden for a
 clean board with `H`; that is view state, so the document, the card's size and its other
@@ -462,7 +465,7 @@ only the body, as a poster. See
   - **The prompt,** and in the same block a row with what changes a run: the aspect ratio, the variations,
     **Run settings**, and the run button. Where they don't fit side by side the aspect ratio gets a setting
     row and the variations go into **Run settings**; the price is never cut. What a run does that isn't seen
-    there is said above the row: several images for each request, reused results, one seed for all variations,
+    there is said above the row: the variations where their counter had no room, several images for each request, reused results, one seed for all variations,
     Elements and mentions.
 - **The price** on the run button is the one the confirmation will ask for, and says how
   sure it is: **0.04 USD est.**, **up to 0.08 USD**, **0.04 USD so far**, **Free**, or **Price not known**.
@@ -759,16 +762,18 @@ files, what a run runs and its price. Lines that remove or replace something com
 ## Local text action previews
 
 Join text, Template, Split text, Replace text and other Action descriptors with only Text
-outputs show their computed output and connected inputs on the card. Each input names its port,
-ordered slot and source; routers retain the planner's feed ordering. The preview reads existing
+outputs show their computed output and connected inputs on the card. The output is called
+**Result** (with its port where there are several) and each input **Input 1** and its source, or by its port
+where a kind has more than one; routers retain the planner's feed ordering. The preview reads existing
 results, and refreshes its cached summaries only after document changes. An older result is
 labelled updating while the next live computation runs.
 
 The two sections together reserve twice `card_preview_height` (2 × 180 points), independent of
 result content. Each summary is limited to `preview_chars` (256 characters) and three displayed
 lines; a virtualized list scrolls longer input collections. Empty text/list placeholders differ
-from a missing output. A missing connection is said inline, muted, and an action's error in the theme's
-`danger` colour, each with its input port. Fixing a parameter or input removes its obsolete error.
+from a missing output. A card with neither a result nor a wire says only what to connect first, in the
+middle; otherwise a missing connection is said in its row, muted, and an action's error in the theme's
+`danger` colour. When a run fails the last value and the chip for the results stay. Fixing a parameter or input removes its obsolete error.
 
 Each available value has an Expand action. Its modal lays out at most the first 64 KiB of text,
 cut at a Unicode character boundary. A notice gives the displayed and retained byte counts;

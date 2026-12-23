@@ -451,7 +451,7 @@ pub(super) enum Place<'a> {
 
 impl Place<'_> {
     /// The value while it isn't being typed.
-    fn show(self, ui: &mut egui::Ui, preview: String, multiline: bool, t: &Tokens) -> egui::Response {
+    pub(super) fn show(self, ui: &mut egui::Ui, preview: String, multiline: bool, t: &Tokens) -> egui::Response {
         let response = match self {
             Self::Below(label) => {
                 let response = if multiline {

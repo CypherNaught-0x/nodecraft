@@ -69,6 +69,11 @@ pub(super) fn show(
     let Slot { node, descriptor, images, grid, partial, connected: connected_media, local_text, video, audio, mesh, missing, making, note } = slot;
     let over = save_pointer.is_some_and(|point| area.contains(point));
     if crate::text_preview::eligible(descriptor) {
+        if let Some(words) = crate::text_preview::nothing(local_text) {
+            empty(ui, area, Icon::Text, words, t);
+            ui.interact(area, ui.id().with("nothing"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, words));
+            return;
+        }
         ground(ui.painter(), area, t);
         if let Some(row) = crate::text_preview::show(ui, area.with_max_y(area.bottom() - foot), local_text, t) {
             intents.push(Intent::InspectLocalText(row));

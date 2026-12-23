@@ -202,8 +202,8 @@ pub struct CardView<'a> {
     /// host has fetched.
     pub listed: Option<&'a BTreeMap<String, Listed>>,
     pub lists: Option<&'a nodecraft_types::OptionLists>,
-    /// A wire feeds the card's prompt port (#84).
-    pub prompt_wired: bool,
+    /// What a wire brings the card's prompt port, where one does (#84).
+    pub(crate) prompt_wired: Option<&'a crate::text_preview::Wired>,
     /// Whether the card may draw its prompt overlay at all (#321). `H` clears this to hide the
     /// overlays on media cards for a clean board; it is view state, and only a media card obeys
     /// it: a text card's composer is its editor, not an overlay, so it is never hidden.
@@ -455,7 +455,15 @@ pub fn show(
         let wanted = settings.height(width, editor.error(), &ui, t);
         let place = slot::want(node, descriptor, &metrics, composer.is_some(), settings.missing.is_some());
         let message = status.message.as_ref().map(|message| (message, states::height(&ui, message, width, t)));
-        let holds = !images.0.is_empty() || video.is_some() || audio.is_some() || mesh.is_some() || partial.is_some() || generate::answer_of(node).is_some();
+        // An earlier result stays in sight, and with it the way to the others.
+        let holds = !images.0.is_empty()
+            || video.is_some()
+            || audio.is_some()
+            || mesh.is_some()
+            || partial.is_some()
+            || generate::answer_of(node).is_some()
+            || local_text.is_some_and(|rows| rows.iter().any(crate::text_preview::Row::holds_value))
+            || place == layout::Want::Shown && !node.history.is_empty();
         // What a run says needs a place even on a card that has shown nothing yet.
         let want = match (place, &message, &status.going) {
             (layout::Want::Nothing | layout::Want::Spare, Some((_, tall)), _) => layout::Want::Row(*tall),

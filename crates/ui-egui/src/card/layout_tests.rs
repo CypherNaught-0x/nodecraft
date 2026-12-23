@@ -105,6 +105,8 @@ struct State {
     body: Rect,
     wire_starts: Vec<(Side, String)>,
     preview_inputs: Option<Vec<nodecraft_graph::Port>>,
+    rows: Option<Vec<crate::text_preview::Row>>,
+    status: states::Status,
 }
 fn harness(zoom: f32, ppp: f32, control: ParamControl, enabled: bool) -> Harness<'static, State> {
     let mut h = Harness::builder().with_max_steps(120).with_step_dt(1.0 / 60.0).with_size(Vec2::new(1200.0, 1100.0) * ppp).build_ui_state(
@@ -125,13 +127,13 @@ fn harness(zoom: f32, ppp: f32, control: ParamControl, enabled: bool) -> Harness
                 roles: None,
                 listed: None,
                 lists: None,
-                prompt_wired: false,
+                prompt_wired: None,
                 elements: &BTreeMap::new(),
                 mentions: &[],
                 mention_blocked: None,
                 partial: None,
                 connected: (Vec::new(), 0),
-                local_text: None,
+                local_text: state.rows.as_deref(),
                 video: None,
                 audio: None,
                 mesh: None,
@@ -144,7 +146,7 @@ fn harness(zoom: f32, ppp: f32, control: ParamControl, enabled: bool) -> Harness
                 links: None,
                 model: None,
                 price: crate::controls::Price::Pending,
-                status: &states::IDLE,
+                status: &state.status,
                 sketch: None,
             };
             if let Some(r) = show(ui, &view, &state.node, card, &mut state.editor, false, t) {
@@ -174,6 +176,8 @@ fn harness(zoom: f32, ppp: f32, control: ParamControl, enabled: bool) -> Harness
             body: Rect::NOTHING,
             wire_starts: vec![],
             preview_inputs: None,
+            rows: None,
+            status: states::Status::default(),
         },
     );
     h.ctx.set_pixels_per_point(ppp);
@@ -308,6 +312,32 @@ fn the_results_chip_stays_in_its_reserved_region_at_zoom_and_scale() {
             "a result in the strip is used"
         );
     }
+}
+
+#[test]
+fn a_text_action_that_fails_keeps_what_it_made_and_the_way_to_the_rest() {
+    let mut h = harness(1.0, 1.0, slider(), true);
+    let state = h.state_mut();
+    state.descriptor.params.params.clear();
+    state.descriptor.category = nodecraft_nodes::Category::Action;
+    state.descriptor.outputs = vec![port("out".into())];
+    for index in [1, 2] {
+        let id = nodecraft_types::GenerationId::from_bytes([index; 16]);
+        state.node.history.push(nodecraft_graph::Generation::new(id, vec![Value::Text("Take".into())]));
+        state.node.active = Some(id);
+    }
+    state.rows = Some(vec![crate::text_preview::Row::value("Result", "The last good text")]);
+    let message = states::Message { title: "It failed".into(), about: "The template asks for a third text.".into(), main: None, more: None };
+    state.status.message = Some(message);
+    h.run();
+    let slot = |h: &Harness<'static, State>, label: &str| h.get_by_label(label).rect();
+    assert!(slot(&h, "The last good text").bottom() <= slot(&h, "It failed").top());
+    slot(&h, "Results: 2 of 2");
+    // One that never made anything has all the room to say why.
+    h.state_mut().rows = Some(Vec::new());
+    h.state_mut().node.history.clear();
+    h.run();
+    slot(&h, "It failed");
 }
 
 #[test]

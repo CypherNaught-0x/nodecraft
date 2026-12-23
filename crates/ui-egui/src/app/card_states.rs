@@ -326,7 +326,8 @@ fn cost<'a>(jobs: impl Iterator<Item = &'a JobView>) -> Cost {
         let Some(sum) = total.checked_add(estimate.micros) else { return Cost::Unknown };
         *total = sum;
     }
-    let amounts: Vec<String> = totals.into_iter().map(|(currency, micros)| nodecraft_exec::cost::format_money(nodecraft_types::Money { currency, micros })).collect();
+    let amounts: Vec<String> =
+        totals.into_iter().map(|(currency, micros)| nodecraft_exec::cost::format_money(nodecraft_types::Money { currency, micros })).collect();
     price_cache::on_card(&generate::price_words(&amounts, complete, most))
 }
 
