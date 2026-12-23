@@ -190,6 +190,9 @@ size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.
 | `section_head` | the head of a part of a list, with a word about it at the right | 30 |
 | `loading` / `empty` / `cant_load` | a list that is being read / has nothing in it / couldn't be read | the rows to come / any |
 | `tile` | the icon square that says what kind of thing a row is | any |
+| `chip` | one of a strip of small buttons on a card, such as its results | as high as its row |
+| `name_link` | the name of a thing in a row, which goes to it | 24 |
+| `progress` | how far something is, as a thin line below words that say the same | 2 |
 
 | `Look` | Rest | Use |
 |---|---|---|
@@ -199,10 +202,18 @@ size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.
 | `Danger` | no fill, `danger` | takes something away, but asks first or can be undone |
 | `DangerFinal` | `danger_fill` with `danger_ink` | the last step of something that can't be undone |
 
+Every test that draws a bar, panel, menu or question also checks that it has at most one `Primary`
+button: painting a second one on the same surface fails the test.
+
 **Rows.** The whole row is the button: nothing else in it can be pressed, and it has one name for a
 screen reader, with its other words as its value. `lit` is the row the keyboard is on. A row that
 can't be chosen now stays in its place with `why_not` where its second line was. Words that don't fit
 end in an ellipsis and are said in full on hover; a row that shows them all has no tooltip.
+
+A `MenuRow` can stand for a colour (`dot`), be one of several (`chosen`, a check in the icon's place) or
+be a checkbox (`ticked`). A menu's groups have a head (`StockUi::menu_head`) and a line between them, and
+a row that is off says why on hover. A card's menu lists, in this order: save its result, what only this
+kind of card can do, what every card can do, select, and lay the selection out.
 
 **A list with nothing to show** says which of three it is. `loading` draws grey bars as high as the
 rows that will come, so that nothing jumps, and does not move. `empty` names what isn't there, says
@@ -622,7 +633,7 @@ capability before widgets render; keyboard, scroll, other buttons and popup owne
 
 ### Colour tags
 
-Colour tags use `Tokens::tag_colors` (eight named palette entries), `tag_marker_width`, `tag_panel_width`, `tag_panel_height`, `tag_row_height`, `tag_definition_row_height` and `tag_identity_size`. Dark and light colors are deliberately distinct; unknown/missing palette identifiers use `text_muted`. A marker identifies the tag independently of the selected border. Filter matches use the existing accent token plus dashed inset corners, while nonmatches use the quiet panel stroke without fading text. Selected-card borders remain intact. Tag lists use themed two-line entries, with the exact stable ID above the bounded title; definition controls are on the row’s context menu. Behavior, command inventory and persistence compatibility are specified in [color-tags.md](color-tags.md).
+Colour tags use `Tokens::tag_colors` (eight named palette entries), `tag_marker_width`, `tag_panel_width`, `tag_panel_height` and `tag_row_height`. Dark and light colors are deliberately distinct; unknown/missing palette identifiers use `text_muted`. A marker identifies the tag independently of the selected border. Filter matches use the existing accent token plus dashed inset corners, while nonmatches use the quiet panel stroke without fading text. Selected-card borders remain intact. A row of a tag list is a checkbox, the tag's colour and its title; the end of its ID is shown only where another tag has the same title, and its accessible name always has the whole ID. Definition controls are on the row’s context menu. Behavior, command inventory and persistence compatibility are specified in [color-tags.md](color-tags.md).
 
 ### Presence
 
@@ -1119,9 +1130,11 @@ handlers read Escape without consuming it.
 ### Notices
 
 A notice says what just happened (#1110). It has one of four kinds, and colour is never its only
-cue: each kind has its own icon and a coloured edge `notice_edge` wide.
+cue: each kind has its own icon, and the words keep the colour of all words. A notice is at most
+`notice_width` wide; several stand in one frame with a line between them. An editor that fills the
+window says the latest one on a line below its title, with the same icon.
 
-| Kind | Icon | Edge | Stays | Screen reader (AccessKit live region) |
+| Kind | Icon | Its colour | Stays | Screen reader (AccessKit live region) |
 |---|---|---|---|---|
 | Information | `Info` | `text_muted` | 6 s while visible | polite |
 | Success | `Success` | `done` | 6 s while visible | polite |
