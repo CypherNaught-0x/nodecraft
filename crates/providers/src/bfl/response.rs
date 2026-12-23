@@ -6,6 +6,9 @@ use url::Url;
 pub(super) struct Receipt {
     pub id: String,
     pub polling_url: String,
+    /// "Cost in credits for this request": see [`super::Bfl::create`].
+    #[serde(default)]
+    pub cost: serde_json::Value,
 }
 #[derive(Deserialize)]
 struct StatusReply {

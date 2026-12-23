@@ -9,7 +9,7 @@ mod tests;
 use crate::reason::About;
 use crate::secrets::Secret;
 use crate::{
-    BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission,
+    BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission, Usage,
 };
 use std::sync::Arc;
 
@@ -131,9 +131,10 @@ impl Tripo {
         }
         let reply = self.send(HttpRequest::get(format!("{API}/task/{}", handle.remote_id)).timeout_ms(30_000), About::Status).await?;
         match response::status(&reply.body, &handle.remote_id, &self.key)? {
-            response::Status::Done(url) => {
+            response::Status::Done { url, usage } => {
                 drop(reply);
-                self.download(&url).await.map(|bytes| JobProgress::Done(Completed::new(vec![Output::Bytes { mime: GLB.into(), bytes }])))
+                let bytes = self.download(&url).await?;
+                Ok(JobProgress::Done(Completed { usage, ..Completed::new(vec![Output::Bytes { mime: GLB.into(), bytes }]) }))
             }
             response::Status::Progress(progress) => Ok(progress),
         }

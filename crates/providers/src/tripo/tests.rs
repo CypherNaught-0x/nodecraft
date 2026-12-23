@@ -286,6 +286,24 @@ fn polling_reports_queue_progress_and_downloads_the_pbr_model_without_the_key() 
 }
 
 #[test]
+fn a_finished_task_is_charged_the_credits_tripo_deducted() {
+    let cost = |credits: Value| {
+        let mut data = json!({"task_id": TASK, "status": "success", "output": {"pbr_model": LINK}});
+        data["consumed_credit"] = credits;
+        let http = Transport::new(vec![ok(json!({"code": 0, "data": data})), file(GLB_FIXTURE)]);
+        let JobProgress::Done(done) = block_on(Tripo::new(key(), http).poll(&handle(TEXT))).unwrap() else { panic!("done") };
+        assert_eq!((done.usage.billable_units, done.outputs.len()), (None, 1));
+        done.usage.cost.map(|money| (money.currency, money.micros))
+    };
+    assert_eq!(cost(json!(30)), Some((nodecraft_types::Currency::USD, 300_000)), "$0.01 a credit");
+    assert_eq!(cost(json!(20.25)), Some((nodecraft_types::Currency::USD, 202_500)));
+    // Nothing usable said: the estimate stands, and the model is kept.
+    for bad in [json!(null), json!(0), json!(-30), json!("free"), json!(1e300)] {
+        assert_eq!(cost(bad.clone()), None, "{bad}");
+    }
+}
+
+#[test]
 fn terminal_failures_and_hostile_status_replies_are_errors_not_results() {
     let tripo = |reply| Tripo::new(key(), Transport::new(vec![reply]));
     for (state, kind) in [

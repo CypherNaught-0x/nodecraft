@@ -177,10 +177,28 @@ Actual. Completed output still carries its typed accounting result exactly once.
 [provider delivery contracts](providers.md) for audited LLM/native opt-in and conservative
 legacy, Comfy and browser paths.
 
+## What the provider really charged
+
+A finished job is charged what its provider says it cost when the provider's public documentation
+describes such a field and gives its price; otherwise the charge is an estimate, and is called one
+(see `docs/decisions/2026-12-22-what-a-charge-is-based-on.md`). `providers::Usage::cost` carries it:
+
+| Provider | Field | Price |
+|---|---|---|
+| Runway | the task's `cost.credits` ([API](https://docs.dev.runwayml.com/api)) | [0.01 USD a credit](https://docs.dev.runwayml.com/guides/pricing/) |
+| Tripo | the task's `consumed_credit` ([API](https://developers.tripo3d.ai/en/docs/task-query)) | [0.01 USD a credit](https://developers.tripo3d.ai/en/docs/billing) |
+| Black Forest Labs | the receipt's `cost` in credits ([API](https://docs.bfl.ai/api-reference/)) | [0.01 USD a credit](https://docs.bfl.ai/quick_start/pricing) |
+| xAI (chat) | `usage.cost_in_usd_ticks` ([cost tracking](https://docs.x.ai/developers/cost-tracking)) | 10,000,000,000 ticks a dollar |
+| LiteLLM | the `x-litellm-response-cost` header | US dollars |
+
+Read on 2026-12-23. From Tripo, Black Forest Labs and xAI a missing, zero, negative or absurd value
+reads as nothing said, so the estimate stands: a reply can't make a paid job free. Their amounts are read as exact decimals and rounded up to a
+micro-dollar. A server at a custom base URL is never believed about costs.
+
 ## Billable-unit evidence
 
 A provider may report how many of its own units it billed a job (fal's `X-Fal-Billable-Units`,
-#437) without saying what they cost. `providers::Usage::billable_units` carries that count as a
+#437; Meshy's credits; Kling's units) without saying what they cost. `providers::Usage::billable_units` carries that count as a
 `nodecraft_types::BillableUnits`: millionths of a unit, at most a billion units, a decimal string
 in JSON. The run records it as `billable_units` on the job's `JobSettings` in the result's history
 entry, beside the provider and model that give it meaning, and a result recorded after a restart

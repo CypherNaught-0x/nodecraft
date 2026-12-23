@@ -159,6 +159,20 @@ fn an_access_key_pair_signs_a_short_lived_hs256_token() {
 }
 
 #[test]
+fn a_finished_task_notes_the_units_deducted_and_never_money() {
+    for (deducted, units) in [(json!("1.4"), Some(1_400_000)), (json!(2), Some(2_000_000)), (json!(""), None), (json!("-1"), None), (json!(null), None)] {
+        let task = json!({"task_id": TASK, "task_status": "succeed", "final_unit_deduction": deducted,
+            "final_balance_deduction": {"quota": "0.42", "list_price": "0.42"},
+            "task_result": {"videos": [{"id": "v1", "url": "https://cdn.klingai.example.com/out/v1.mp4", "duration": "5"}]}});
+        let t = Transport::new(vec![receipt(), envelope(task), bytes(mp4())]);
+        let p = provider(&t);
+        let handle = submit(&p, &job("kling-v2-5-turbo", vec![text("prompt", "A paper boat")], json!({})));
+        let JobProgress::Done(done) = block_on(p.poll(&handle)).unwrap() else { panic!("expected the video") };
+        assert_eq!((done.usage.cost, done.usage.billable_units.map(|units| units.millionths())), (None, units), "{deducted}");
+    }
+}
+
+#[test]
 fn start_and_end_frames_go_inline_and_the_shape_comes_from_the_frame() {
     let t = Transport::new(vec![receipt(), finished("videos"), bytes(mp4())]);
     let p = provider(&t);

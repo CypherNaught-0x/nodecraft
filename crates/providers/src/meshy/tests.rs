@@ -277,6 +277,16 @@ fn polling_reports_queue_progress_and_downloads_the_glb_without_the_key() {
 }
 
 #[test]
+fn a_finished_task_notes_its_credits_as_units_and_never_as_money() {
+    for (credits, units) in [(json!(20), Some(20_000_000)), (json!(null), None), (json!(0), None), (json!(-5), None)] {
+        let task = json!({"id": TASK, "status": "SUCCEEDED", "model_urls": {"glb": LINK}, "consumed_credits": credits});
+        let http = Transport::new(vec![ok(task), file(GLB_FIXTURE)]);
+        let JobProgress::Done(done) = block_on(Meshy::new(key(), http).poll(&handle(TEXT))).unwrap() else { panic!("done") };
+        assert_eq!((done.usage.cost, done.usage.billable_units.map(|units| units.millionths())), (None, units), "{credits}");
+    }
+}
+
+#[test]
 fn terminal_failures_and_hostile_status_replies_are_errors_not_results() {
     let meshy = |reply| Meshy::new(key(), Transport::new(vec![reply]));
     for (task, kind, said) in [
