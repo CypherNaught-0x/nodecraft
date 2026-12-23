@@ -272,6 +272,12 @@ hover, selection highlights and uncommitted editor drafts. Cards read the engine
 node-kind descriptors directly. All accepted title, parameter and position edits dispatch commands;
 rendering never writes automatic titles into the document. Each card has a transformed egui layer
 so its schema widgets use world coordinates while pointer hit tests follow canvas pan/zoom.
+How large a card is and where its ports are follow from the document in one place each, and everything that
+asks (drawing, hit tests, wires, the map, arranging) goes through them: `card/layout.rs` for the height,
+`noodle::anchor` for a port, `card::place` and `card::position` between a node's saved position and its
+rectangle. The engine has no heights; commands that stack cards use the distances in
+`engine::card_layout_cmds`. See the decisions on [ports](decisions/2026-12-22-ports-sit-in-rows.md) and
+[heights](decisions/2026-12-22-cards-as-tall-as-what-they-show.md).
 
 Native dropped-file acquisition is a private shell service with one process-wide worker and one
 occupied request. It opens, checks metadata on, reads and closes the same file off the UI thread.

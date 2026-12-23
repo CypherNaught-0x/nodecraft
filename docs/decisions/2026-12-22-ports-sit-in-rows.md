@@ -9,7 +9,8 @@ row of 24: input 1 beside output 1, input 2 beside output 2. `noodle::anchor` is
 is the only place that knows; the dot, what takes the pointer, the end of a wire, the keyboard's connections
 and the comments pinned to a card all ask it. The row names the port and says what is wired to it: up to
 three pictures and how many more, or the name of the card it comes from. What a card holds begins under the
-last row.
+last row. A card without ports has no empty row for them; keeping one would have put every card's body at the
+same height, but on a note it read as something missing.
 
 **`world_rect` is now the whole card.** This replaces the first part of
 [a card is one solid object](2026-12-22-a-card-is-one-object.md), where the title was painted above the

@@ -477,7 +477,10 @@ Further out it is a poster. See the decisions on
   of the card it comes from. The dot sits on the card's edge in a half-round recess in the canvas's colour,
   filled when wired and a ring when not, 4 points longer where a port takes several. An output opens to a
   `+` under the pointer, with the focus, while it is dragged and while its card is selected. Nothing but the
-  order of the ports decides where they are (`noodle::anchor`).
+  order of the ports decides where they are (`noodle::anchor`). A card without ports, such as a note, has no
+  row for them: what it holds begins under its title.
+- **Wires beside a selection.** While something is selected, the wires that touch it keep their colour and the
+  others stand back to `wire_rest` of it. With nothing selected all are alike.
 - **State.** What is said about a card stands at the right end of the title row, an icon in the state's
   colour and a word, and its detail where the result goes; nothing stands under a card
   ([decision](decisions/2026-12-22-a-cards-state-is-on-the-card.md)). `app/card_states.rs` works it out
@@ -505,7 +508,8 @@ Further out it is a poster. See the decisions on
 - **On a picture** a chip is `chip_fill` with `chip_text`, 24 high, and stands on the picture itself; without
   one it looks like the card's controls.
 - **Far out** (below 55 %) the state is its icon on a 20-point disc in the corner and 3 points of progress
-  along the top; below 22 % a 2-point outline for what failed or needs attention.
+  along the top; below 22 % a 2-point outline for what failed or needs attention. The disc covers nothing
+  that is written: on a poster too low for both, the sign or the words under it are left out.
 - **Selected.** An `accent` ring 2 screen points wide (`selection_ring`), outside the card and touching it, so
   it covers nothing. The keyboard's focus ring stands off, outside that one. Ports are painted over both.
 - **Under the pointer** the edge fades to `card_stroke_hover`, and stays while the pointer is over anything
@@ -525,8 +529,8 @@ Further out it is a poster. See the decisions on
     row until it is a value the setting takes, with what is wrong below the rows.
   - **The prompt,** and in the same block a row with what changes a run: the aspect ratio, the variations,
     **Run settings** (which mode the wiring chooses, how many images each request makes, reuse, and what had no
-    room here), and the run button. Where they don't fit side by side the aspect ratio gets a setting
-    row and the variations go into **Run settings**; the price is never cut. What a run does that isn't seen
+    room here), and the run button. Where they don't fit side by side the aspect ratio goes into **Run
+    settings** first and the variations next; the price is never cut. What a run does that isn't seen
     there is said above the row: that no mode takes what is wired in, the variations where their counter had no room, several images for each request, reused results, one seed for all variations,
     Elements and mentions.
 - **The price** on the run button is the one the confirmation will ask for, and says how
@@ -1212,7 +1216,8 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 
 The toolbar of a selected card draws in the panel order. It follows the card, so it is not clamped or
 cascaded: where there is no room for it over the card below the application row (#1115), it goes under the
-card, or beside it.
+card, or beside it. A comment pin that would lie on the toolbar, and take its clicks, stands beside it
+until the card is let go.
 
 ## Menu and panel inventory (#959, in progress)
 
