@@ -62,6 +62,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 mod assets;
+mod charges;
 mod estimates;
 mod held;
 #[cfg(test)]
@@ -390,6 +391,10 @@ pub struct RunHost {
     next_run: u64,
     /// Jobs that ended, oldest first, at most [`MAX_RECENT`].
     recent: VecDeque<JobView>,
+    /// A charge of a job in `recent` isn't settled yet or wasn't looked up, and how many decisions about charges the
+    /// log held when they were last looked up.
+    charges_open: bool,
+    decisions: (usize, u64),
     /// Cards whose latest job ended possibly charged with no result kept
     /// ([`JobView::may_have_been_charged`]), until the card runs again (#163). Kept apart from
     /// `recent`, which forgets old views, so "retry failed" never loses track of one.
@@ -536,6 +541,8 @@ impl RunHost {
             journal_changed: false,
             save_failed: None,
             checked_at: 0,
+            charges_open: false,
+            decisions: (0, 0),
             lanes: nodecraft_exec::lanes::SharedLanes::default(),
             times: Default::default(),
             results,
@@ -693,6 +700,7 @@ impl RunHost {
         if !entry.ended {
             let view = self.resumes.never_followed(&entry, up_to);
             keep_recent(&mut self.recent, &mut self.charged, std::iter::once(view));
+            self.charges_open = true;
             self.held.push(RunNotice::Cancelled { canvas: entry.canvas, node: entry.node });
         }
         let decided = lock(&self.budget.log).is_decided(&entry.target, &entry.sent_key());
@@ -1320,6 +1328,7 @@ impl RunHost {
         // reports reach the queue panel.
         let deferred = session.file_status().saving;
         let recent = &mut self.recent;
+        let mut any_ended = false;
         let charged = &mut self.charged;
         let finished = &mut self.finished;
         let times = &mut self.times;
@@ -1350,6 +1359,7 @@ impl RunHost {
                 }
             }
             tick(session, &mut active.jobs, times, clock);
+            any_ended |= !active.jobs.ended.is_empty();
             keep_recent(recent, charged, active.jobs.ended.drain(..));
             if ended {
                 // A run torn down before its steps ended (its runtime stopped) holds what it had.
@@ -1389,7 +1399,9 @@ impl RunHost {
                 resume::Ended::Settled => {}
             }
         }
+        any_ended |= !self.resumes.jobs.ended.is_empty();
         keep_recent(&mut self.recent, &mut self.charged, self.resumes.jobs.ended.drain(..));
+        self.note_charges(any_ended);
         if !deferred {
             act_on_held(session, &self.results, &mut notices, &self.runtime, &mut self.held_preparation);
         }
@@ -1552,6 +1564,7 @@ impl RunHost {
         notices.push(RunNotice::Started { canvas, nodes: active.live.values().copied().collect::<BTreeSet<_>>().into_iter().collect() });
         notices.extend(started);
         keep_recent(&mut self.recent, &mut self.charged, active.jobs.ended.drain(..));
+        self.charges_open = true;
         let events = Arc::clone(&active.mailbox);
         let ended = Ended(Arc::clone(&active.mailbox));
         let runner: Arc<dyn JobRunner> = active.runner.clone();
@@ -1921,6 +1934,7 @@ fn prepare(session: &Session, active: &mut Active, budget: &JobBudget, spec: &mu
                 view.provider = Some(queued.provider.target().adapter().to_owned());
                 view.model = Some(queued.job.model.clone());
                 view.estimate = estimate;
+                view.charged_as = Some((queued.provider.target().clone(), spec.idempotency_key.clone()));
                 view.up_to = estimate.is_some() && bounded(session, queued.provider.target().adapter(), &queued.job.model);
             }
             let template = Submitted {

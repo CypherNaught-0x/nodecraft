@@ -380,6 +380,7 @@ fn view(entry: &Submitted, id: JobId, up_to: bool) -> JobView {
         estimate: entry.estimate,
         priced: entry.is_paid(),
         up_to: up_to && entry.estimate.is_some(),
+        charged_as: Some((entry.target.clone(), entry.key.clone())),
         sent: true,
         reported_sent: true,
         ..JobView::new(JobKey { run: RESUMED_RUN, job: id }, entry.canvas, entry.node, false)

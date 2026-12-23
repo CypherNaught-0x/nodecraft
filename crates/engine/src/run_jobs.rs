@@ -125,6 +125,27 @@ pub struct JobView {
     pub detail: Option<String>,
     /// How long it has been working, and how long its model usually takes.
     pub timing: Timing,
+    /// What the usage log says it cost, once it ended. `None` while it runs, for a job without a
+    /// price, and when the log doesn't say.
+    pub charge: Option<JobCharge>,
+    /// The provider and the key its charge is under, before any failed generation of it.
+    pub(crate) charged_as: Option<(nodecraft_types::ProviderTarget, String)>,
+}
+
+/// What an ended job cost, from the usage log. All its amounts are in one currency.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JobCharge {
+    /// What it was charged when it finished.
+    pub settled: Option<Money>,
+    /// [`Self::settled`] is what the provider said it charged, or a person found in its records;
+    /// otherwise it is NodeCraft's own estimate.
+    pub reported: bool,
+    /// What it may have been billed besides, at its estimate, until a person decides.
+    pub unresolved: Option<Money>,
+    /// A person found that it was never billed.
+    pub released: bool,
+    /// A newer job followed it to its end, and has its charge.
+    pub moved: bool,
 }
 
 /// How long a job has been working. Waiting in a queue, here or at the provider, doesn't count.
@@ -259,7 +280,15 @@ impl JobView {
             note: None,
             detail: None,
             timing: Timing::default(),
+            charge: None,
+            charged_as: None,
         }
+    }
+
+    /// A job of `node` in `state`, for tests of what shows it.
+    #[doc(hidden)]
+    pub fn fixture(canvas: CanvasId, node: NodeId, state: JobState) -> Self {
+        Self { state, ..Self::new(JobKey { run: 1, job: JobId(1) }, canvas, node, false) }
     }
 
     /// The time a running job has taken, against what is usual, once it has taken a while:
@@ -769,6 +798,8 @@ mod tests {
             note: None,
             detail: None,
             timing: Timing::default(),
+            charge: None,
+            charged_as: None,
         }
     }
 

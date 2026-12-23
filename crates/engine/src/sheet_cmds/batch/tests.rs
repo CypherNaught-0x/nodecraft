@@ -121,6 +121,8 @@ fn job(canvas: CanvasId, node: NodeId, n: u64, state: JobState, sent: bool) -> J
         made: None,
         detail: None,
         timing: Default::default(),
+        charge: None,
+        charged_as: None,
     }
 }
 
