@@ -56,10 +56,8 @@ fn png() -> Vec<u8> {
 
 fn open(h: &mut Harness<'static, NodeCraftApp>) {
     h.state_mut().selection.only(PLACED);
-    // The top bar grows to fit the button, then settles.
     h.run();
-    h.run();
-    crate::app::topbar_tests::open_entry(h, "Open as app");
+    crate::app::card_toolbar::press(h, "Open as app");
     h.run();
     assert!(h.state().app_mode.is_some(), "{:?}", h.state().notice);
 }

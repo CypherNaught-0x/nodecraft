@@ -2215,6 +2215,7 @@ fn last_shared_descriptor_removal_and_replacement_release_accounting() {
     let bytes = first.descriptor_bytes;
     let identity = first.borrowed_identity.unwrap();
     let entry = |descriptor: Arc<NodeDescriptor>, identity, descriptor_bytes| CachedSchema {
+        mode: None,
         descriptor,
         visible: BTreeSet::new(),
         enabled: None,

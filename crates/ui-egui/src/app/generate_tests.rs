@@ -21,8 +21,8 @@ use nodecraft_types::EdgeId;
 use std::sync::Mutex;
 
 const C: CanvasId = CanvasId::from_bytes([81; 16]);
-const N: NodeId = NodeId::from_bytes([82; 16]);
-type Runs = Arc<Mutex<Vec<PreparedRun>>>;
+pub(super) const N: NodeId = NodeId::from_bytes([82; 16]);
+pub(super) type Runs = Arc<Mutex<Vec<PreparedRun>>>;
 
 /// A public mock image model: a priced call with an inline prompt and an aspect choice; an image
 /// model with an edit mode; and a text model for Improve prompt (#582).
@@ -110,7 +110,7 @@ control = { type = "slider", min = 0.0, max = 1.0, step = 0.05 }
 default = { type = "number", value = 0.7 }
 "#;
 
-fn scene(model: &str) -> (Harness<'static, NodeCraftApp>, Runs) {
+pub(super) fn scene(model: &str) -> (Harness<'static, NodeCraftApp>, Runs) {
     scene_with(model, false)
 }
 
@@ -271,6 +271,7 @@ fn same_contract_renderer_uses_optional_composer_ownership() {
                     price: crate::controls::Price::Pending,
                     status: &card::states::IDLE,
                     sketch: None,
+                    mode: None,
                 };
                 *body = card::show(ui, &CanvasView::default(), &node, card, &mut editor, false, &theme::DARK).unwrap().response.rect;
             },
@@ -501,28 +502,23 @@ fn without_run_resources_generate_reports_why_instead_of_spending() {
 }
 
 #[test]
-fn the_toolbar_over_a_selected_card_opens_the_model_picker() {
+fn the_toolbar_is_over_a_selected_card_whose_model_row_opens_the_picker() {
     let (mut h, _) = scene("mock-square");
-    assert!(h.query_by_label_contains("Model mock-square").is_none(), "no toolbar without a selection");
+    assert!(h.query_by_label("Duplicate").is_none(), "no toolbar without a selection");
     h.state_mut().selection.only(N);
     h.run();
-    press(&mut h, Role::Button, "Model mock-square");
-    assert!(h.state().model_choice.is_some(), "the chip opens the same model picker as the card");
+    assert!(h.query_by_label("Duplicate").is_some());
+    press(&mut h, Role::Button, "Change model…");
+    assert!(h.state().model_choice.is_some(), "what the toolbar once offered is on the card");
     assert!(h.query_by_label("Expand").is_none(), "nothing to expand before a result");
 }
 
 #[test]
-fn the_toolbar_sets_the_aspect_ratio_found_by_its_options() {
+fn the_footer_sets_the_aspect_ratio_found_by_its_options() {
     let (mut h, runs) = scene("mock-square");
     h.state_mut().selection.only(N);
     h.run();
-    // The toolbar's menu is the one above the card's own.
-    let combo = h
-        .get_all_by_role(Role::ComboBox)
-        .filter(|node| node.accesskit_node().label().as_deref() == Some("Aspect"))
-        .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
-        .unwrap()
-        .rect();
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Aspect").rect();
     let pos = combo.center();
     h.hover_at(pos);
     h.run();
@@ -537,10 +533,11 @@ fn the_toolbar_sets_the_aspect_ratio_found_by_its_options() {
 }
 
 #[test]
-fn the_toolbar_names_the_mode_the_wired_inputs_choose() {
+fn the_run_settings_name_the_mode_the_wired_inputs_choose() {
     let (mut h, _) = scene("mock-edit");
     h.state_mut().selection.only(N);
     h.run();
+    press(&mut h, Role::Button, "Run settings");
     assert!(h.query_by_label("Text to image").is_some(), "only a prompt: text to image");
     let png = nodecraft_media::encode_png(16, 8, &[200; 16 * 8 * 4], &Default::default()).unwrap();
     const PICTURE: NodeId = NodeId::from_bytes([84; 16]);
@@ -565,6 +562,14 @@ fn the_toolbar_names_the_mode_the_wired_inputs_choose() {
     h.run();
     assert!(h.query_by_label("Edit").is_some(), "a wired reference image chooses the edit mode");
     assert!(h.query_by_label("Text to image").is_none());
+    assert!(h.query_by_label_contains("No mode fits").is_none());
+    // Inputs that no mode, or more than one, would take.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let why = "these inputs fit more than one mode";
+    h.state_mut().schemas.entries.get_mut(&N).unwrap().mode = Some(card::generate::Mode::NoFit(why.into()));
+    h.run_steps(3);
+    assert!(h.query_by_label_contains(&format!("No mode fits: {why}")).is_some(), "in sight on the card, with the menu closed");
 }
 
 #[test]
@@ -616,12 +621,8 @@ fn variations81_visual() {
     h.render().unwrap().save(dir.join("variations81-confirm.png")).unwrap();
 }
 
-fn toolbar_slider(h: &Harness<'static, NodeCraftApp>) -> egui::Rect {
-    h.get_all_by_role(Role::Slider)
-        .filter(|node| node.accesskit_node().label().as_deref() == Some("Strength"))
-        .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
-        .unwrap()
-        .rect()
+fn strength_slider(h: &Harness<'static, NodeCraftApp>) -> egui::Rect {
+    h.get_by_role_and_label(Role::Slider, "Strength").rect()
 }
 
 #[test]
@@ -633,7 +634,7 @@ fn showing_a_strength_the_slider_snaps_edits_nothing() {
     for _ in 0..4 {
         h.run();
     }
-    toolbar_slider(&h);
+    strength_slider(&h);
     assert_eq!(h.state().session.revision(), revision, "selecting the card never edits it");
     assert_eq!(node(h.state()).params.get("strength").and_then(|v| if let Value::Number(n) = v { Some(n.get()) } else { None }), Some(0.7));
 }
@@ -643,7 +644,7 @@ fn escape_during_a_strength_drag_sets_nothing() {
     let (mut h, _) = scene("mock-edit");
     h.state_mut().selection.only(N);
     h.run();
-    let slider = toolbar_slider(&h);
+    let slider = strength_slider(&h);
     let revision = h.state().session.revision();
     let (from, to) = (slider.center(), egui::pos2(slider.right() - 1.0, slider.center().y));
     h.hover_at(from);
@@ -660,11 +661,11 @@ fn escape_during_a_strength_drag_sets_nothing() {
 }
 
 #[test]
-fn the_toolbar_strength_slider_sets_the_strength_once_a_drag_ends() {
+fn the_strength_slider_sets_the_strength_once_a_drag_ends() {
     let (mut h, runs) = scene("mock-edit");
     h.state_mut().selection.only(N);
     h.run();
-    let slider = toolbar_slider(&h);
+    let slider = strength_slider(&h);
     let revision = h.state().session.revision();
     let (from, to) = (slider.center(), egui::pos2(slider.right() - 1.0, slider.center().y));
     h.hover_at(from);

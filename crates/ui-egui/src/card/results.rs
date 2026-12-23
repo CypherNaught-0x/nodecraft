@@ -125,6 +125,7 @@ pub(super) fn chip(ui: &mut egui::Ui, corner: Pos2, over: bool, node: &Node, car
             .open_bool(&mut keeps)
             .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
             .align(egui::RectAlign::BOTTOM_END)
+            .gap(t.space_s)
             .width(t.card_width - t.space_l * 2.0)
             .frame(egui::Frame::popup(ui.style()).inner_margin(t.space_s))
             .show(|ui| {

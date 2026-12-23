@@ -65,7 +65,7 @@ fn text(words: &str) -> Value {
     Value::Text(words.into())
 }
 
-fn gallery(layout: CardLayout) -> NodeCraftApp {
+pub(super) fn gallery(layout: CardLayout) -> NodeCraftApp {
     let mut g = Gallery::new(layout);
     let model = ("model", text("openai-images.sunburst"));
     let prompt = ("prompt", text("Same ridge, ten minutes later. Keep the haze."));

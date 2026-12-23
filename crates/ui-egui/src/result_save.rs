@@ -68,12 +68,21 @@ pub(crate) fn active(node: &Node) -> Targets {
     })
 }
 
-/// Pin the menu to the result that was right-clicked, even if a running job finishes while
+/// Pin the menu to the result that was right-clicked, or when it was `opened` by a button, even if a running job finishes while
 /// the menu is open. A transient live-action preview has no saved result to export yet.
-pub(crate) fn pinned(ctx: &egui::Context, response: &egui::Response, node: &Node, hit: Option<Hit>, transient: bool, session: &Arc<()>) -> Targets {
+pub(crate) fn pinned(
+    ctx: &egui::Context,
+    response: &egui::Response,
+    node: &Node,
+    opened: bool,
+    hit: Option<Hit>,
+    transient: bool,
+    session: &Arc<()>,
+) -> Targets {
     // One aggregate slot for the active context menu, regardless of cards/projects visited.
     let key = egui::Id::new("result_save_context_targets");
-    if !response.secondary_clicked()
+    if !opened
+        && !response.secondary_clicked()
         && !response.long_touched()
         && let Some(pinned) = ctx.data_mut(|data| data.get_temp::<PinnedTargets>(key))
         && pinned.owner == response.id

@@ -364,7 +364,7 @@ impl NodeCraftApp {
                 self.fields.drag = Some(FieldDrag { id: field.id, revision: self.session.revision(), start, delta: Vec2::ZERO, resize: false, base });
             }
             if !blocked || egui::Popup::is_any_open(ui.ctx()) {
-                crate::stock::context_menu(&response, |ui| {
+                crate::stock::context_menu(&response, None, |ui| {
                     if ui.menu_row(Icon::Text, "Rename field…", None).clicked() {
                         rename = Some((field.id, field.title.clone()));
                         ui.close();

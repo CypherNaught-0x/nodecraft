@@ -278,7 +278,7 @@ pub fn strip(ui: &mut egui::Ui, node: &Node, card_focused: bool, t: &Tokens) -> 
             }
             // Built only while hovered: a preview walks the result's text.
             let chip = if chip.hovered() { chip.on_hover_text(preview(generation, t)) } else { chip };
-            crate::stock::context_menu(&chip, |ui| {
+            crate::stock::context_menu(&chip, None, |ui| {
                 if let Some(chosen) = result_menu(ui, node, generation, is_active, t) {
                     intent = Some(chosen);
                     ui.close();

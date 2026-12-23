@@ -1,20 +1,14 @@
 //! Generate from a card (#83). Generate quotes a run of exactly that card, shows its price and
 //! anything blocking it, and starts it only when the person accepts. `run.start` carries the
 //! quote's token and totals, so a canvas or price that changed after the quote is refused by
-//! the engine rather than charged. The toolbar over a selected generation card and the image
-//! viewer it opens live here too.
+//! the engine rather than charged. The image viewer lives here too.
 use super::*;
-use crate::controls::{self, Look, Size};
+use crate::controls::{self, Look};
 use crate::feedback::{Tone, remark};
-use crate::icons::Icon;
-use crate::stock::StockChoice as _;
-use crate::type_roles::Role as Type;
-use nodecraft_types::ParamControl;
 use serde_json::Value as Json;
 
 const MAX_LINES: usize = 8;
 const MAX_LINE_CHARS: usize = 240;
-const MAX_MODEL_CHARS: usize = 32;
 
 /// The queue's button that runs a failed card and what was waiting for it.
 pub(super) const CONTINUE: &str = "Retry and continue";
@@ -836,199 +830,9 @@ impl NodeCraftApp {
         Some(line(&format!("Runs {count}: {}{tail}.", names.join(", "))))
     }
 
-    /// The toolbar over the one selected generation card: its model and mode, aspect ratio,
-    /// strengths, Improve prompt and the image viewer. Edits go through the card intents, so they
-    /// share the card's dispatch path.
-    pub(super) fn generation_toolbar(&mut self, ui: &mut egui::Ui, viewport: Rect, interactive: bool) -> Vec<(NodeId, Intent)> {
-        let mut intents = Vec::new();
-        let ids = self.selection.nodes();
-        let (Some(&id), 1, true) = (ids.first(), ids.len(), self.selection.edges().is_empty()) else {
-            return intents;
-        };
-        if self.drag.is_some() || self.marquee.is_some() || self.wiring.is_some() {
-            return intents;
-        }
-        let (Some(rect), Some(node), Some(cached)) = (
-            self.painted.get(&id).copied(),
-            self.session.document().canvases().get(&self.canvas).and_then(|canvas| canvas.nodes().get(&id)),
-            self.schemas.get(&id),
-        ) else {
-            return intents;
-        };
-        if !card::generate::has_composer(node, &cached.descriptor) {
-            return intents;
-        }
-        let t = self.theme.tokens();
-        let screen = self.view.rect_to_screen(viewport.min, rect);
-        // Painted includes the cull margin; a card out of view gets no floating toolbar.
-        if !screen.intersects(viewport) {
-            return intents;
-        }
-        let above = t.toolbar_gap + t.toolbar_height;
-        // Held below the application row, which spans the canvas's top at most widths (#1115).
-        let top = viewport.top().max(self.topbar_rect().bottom() + t.navigation_gap).min(viewport.bottom());
-        let pos = Pos2::new(screen.left(), (screen.top() - above).max(top));
-        let shown = |name: &str| cached.visible.contains(name);
-        let editable = |name: &str| cached.enabled.as_ref().is_none_or(|names| names.contains(name));
-        let canvas = self.session.document().canvases().get(&self.canvas);
-        let mode = canvas.and_then(|canvas| mode_of(&self.session, canvas, node));
-        // A Generate audio card says its prompt as written, so it has nothing to improve (#672).
-        let assist = canvas.filter(|_| node.kind != nodecraft_nodes::generation::AUDIO_KIND).map(|canvas| assistable(canvas, node));
-        let retiring = match node.params.get(nodecraft_nodes::generation::MODEL) {
-            Some(Value::Text(id)) => self.session.retiring(id),
-            _ => None,
-        };
-        let mut expand = false;
-        let mut improve = false;
-        // The shown result's media, for Download (#581).
-        let shown_result = node.history.iter().find(|generation| Some(generation.id) == node.active);
-        let result = shown_result.map(|generation| crate::history::export_targets(node, generation)).transpose();
-        let downloads = result.as_ref().ok().and_then(Option::as_deref).unwrap_or_default();
-        let mut download_all = false;
-        let mut save_intent = None;
-        egui::Area::new(egui::Id::new(("generation_toolbar", id))).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
-            crate::stock::live_ui(ui, interactive, |ui| {
-                crate::theme::bar_frame(t).inner_margin(t.control_gap)
-                    .show(ui, |ui| {
-                        crate::stock::compact(ui, t);
-                        ui.set_min_height(t.toolbar_height - 2.0 * t.control_gap);
-                        ui.horizontal(|ui| {
-                            let model = match node.params.get(nodecraft_nodes::generation::MODEL) {
-                                Some(Value::Text(id)) => line(id),
-                                _ => "Choose model".into(),
-                            };
-                            let mut short: String = model.chars().take(MAX_MODEL_CHARS).collect();
-                            if model.chars().nth(MAX_MODEL_CHARS).is_some() {
-                                short.push('…');
-                            }
-                            let editable_model = editable(nodecraft_nodes::generation::MODEL);
-                            let tool = |words: &str| controls::button(words).look(Look::Quiet).size(Size::Card);
-                            let (name, why_not) = (format!("Model {short}"), format!("Model: {model}. It can't be changed here right now."));
-                            let r = tool(&short).name(&name).enabled((!editable_model).then_some(why_not.as_str())).show(ui, t);
-                            if r.on_hover_text(format!("Model: {model}. Click to change it.")).clicked() {
-                                intents.push((id, Intent::Model));
-                            }
-                            if let Some(retiring) = &retiring {
-                                let (text, look) = if retiring.over { ("Model switched off", Look::Danger) } else { ("Model ending soon", Look::Secondary) };
-                                let off = (!editable_model).then_some(retiring.notice.as_str());
-                                let r = controls::button(text).look(look).icon(Icon::Warning).size(Size::Card).enabled(off).show(ui, t);
-                                let r = r.on_hover_text(format!("{} Click to review the change.", retiring.notice));
-                                if r.clicked() {
-                                    // Without a named replacement the person chooses one.
-                                    intents.push((id, retiring.replacement.clone().map_or(Intent::Model, Intent::ReplaceModel)));
-                                }
-                            }
-                            match &mode {
-                                Some(Mode::Chosen { label, references }) => {
-                                    let hover = if *references {
-                                        "The model's mode, chosen by what is wired in: connect reference images to edit from them"
-                                    } else {
-                                        "The model's mode, chosen by what is wired in"
-                                    };
-                                    ui.label(Type::Label.text(label, t.text_muted)).on_hover_text(hover);
-                                }
-                                Some(Mode::NoFit(why)) => {
-                                    controls::mark(ui, t, Icon::Error, t.danger, Type::Label.line_height());
-                                    ui.label(Type::Label.text("No mode fits", t.text)).on_hover_text(why);
-                                }
-                                None => {}
-                            }
-                            if let Some(spec) = cached
-                                .roles
-                                .aspect
-                                .as_deref()
-                                .filter(|name| shown(name))
-                                .and_then(|name| cached.descriptor.params.params.iter().find(|spec| spec.name == name))
-                                && let ParamControl::Choice { options } = &spec.control
-                            {
-                                let current = match node.params.get(&spec.name).or(spec.default.as_ref()) {
-                                    Some(Value::Text(value)) => value.as_str(),
-                                    _ => "",
-                                };
-                                let mut selected = current.to_owned();
-                                ui.add_enabled_ui(editable(&spec.name), |ui| {
-                                    let label = ui.label(Type::Label.text(&spec.label, t.text_muted));
-                                    egui::ComboBox::from_id_salt(("toolbar_aspect", id))
-                                        .selected_text(options.iter().find(|o| o.value == current).map_or("Choose…", |o| o.label.as_str()))
-                                        .show_choice(ui, |ui| {
-                                            for option in options {
-                                                let row = controls::MenuRow { name: &option.label, chosen: Some(option.value == current), ..Default::default() };
-                                                if row.show(ui, t).clicked() {
-                                                    selected = option.value.clone();
-                                                }
-                                            }
-                                        })
-                                        .response
-                                        .labelled_by(label.id);
-                                });
-                                if selected != current {
-                                    intents.push((id, Intent::Parameter { name: spec.name.clone(), value: Some(Value::Text(selected)) }));
-                                }
-                            }
-                            for name in [&cached.roles.strength, &cached.roles.style_strength].into_iter().flatten().filter(|name| shown(name)) {
-                                if let Some(spec) = cached.descriptor.params.params.iter().find(|spec| spec.name == *name)
-                                    && let Some(value) = strength(ui, id, node, spec, editable(name), t)
-                                {
-                                    intents.push((id, Intent::Parameter { name: spec.name.clone(), value: Some(value) }));
-                                }
-                            }
-                            if let Some(assist) = &assist {
-                                let r = tool("Improve prompt").icon(Icon::Wand).enabled(assist.err()).show(ui, t);
-                                let hint = "Add a text card that rewrites this prompt and feeds the rewrite in. Run it to see the rewrite; edit the prompt there from then on";
-                                improve = r.on_hover_text(hint).clicked();
-                            }
-                            if nodecraft_engine::split::preview_image_of(node).is_some() {
-                                expand = tool("Expand").icon(Icon::Expand).show(ui, t).on_hover_text("Show this image larger").clicked();
-                            }
-                            match downloads {
-                                [] => {
-                                    if let Err(error) = &result {
-                                        tool("Download").icon(Icon::Download).enabled(Some(error.message.as_str())).show(ui, t);
-                                    }
-                                }
-                                [(_, port, item, name)] => {
-                                    if tool("Download").icon(Icon::Download).show(ui, t).on_hover_text("Save this result to a file").clicked() {
-                                        save_intent = shown_result.map(|generation| crate::result_save::Target {
-                                            generation: generation.id, port: port.clone(), item: *item, label: name.clone(), name: name.clone(), image: false,
-                                        }.file());
-                                    }
-                                }
-                                many => {
-                                    let button = tool("Download").icon(Icon::Download).show(ui, t);
-                                    crate::stock::menu_popup(egui::Popup::menu(&button)).show(|ui| {
-                                        let targets = crate::result_save::active(node);
-                                        save_intent = crate::result_save::menu(ui, &targets, self.recipes.include, t);
-                                        ui.separator();
-                                        if ui.menu_row(Icon::Open, &format!("All {} to a folder…", many.len()), None).clicked() {
-                                            download_all = true;
-                                            ui.close();
-                                        }
-                                    });
-                                }
-                            }
-                        });
-                    });
-            });
-        });
-        if expand && interactive {
-            self.viewer = Some(id);
-        }
-        if let Some(intent) = save_intent.filter(|_| interactive) {
-            intents.push((id, Intent::History(intent)));
-        }
-        if let (true, Some(generation), true) = (download_all, node.active, interactive) {
-            let targets = downloads.iter().map(|(_, port, item, name)| (port.clone(), *item, name.clone())).collect();
-            self.start_export_all(self.canvas, id, generation, targets);
-        }
-        if improve && interactive {
-            self.improve_prompt(id);
-        }
-        if interactive { intents } else { Vec::new() }
-    }
-
     /// Puts a text card that rewrites `id`'s prompt in front of it (#582), selects it, and reports
     /// a refusal as a notice. Nothing runs until the person runs the new card.
-    fn improve_prompt(&mut self, id: NodeId) {
+    pub(super) fn improve_prompt(&mut self, id: NodeId) {
         let document = self.session.document();
         let seed = ("prompt-assist", id, self.session.revision());
         let (Some(node), Some(edge)) = (ids::node_id(document, seed), ids::edge_id(document, seed)) else {
@@ -1092,17 +896,9 @@ impl NodeCraftApp {
     }
 }
 
-/// A multi-mode model's mode, as the toolbar names it.
-enum Mode {
-    /// The mode the wired inputs choose, humanised; `references` when some mode reads media.
-    Chosen { label: String, references: bool },
-    /// No mode takes what is wired, and why.
-    NoFit(String),
-}
-
 /// Whether Improve prompt can act on `node`, or why not, cheaply enough for every frame; the
 /// command checks the rest (the model takes a prompt, a text model is installed) when clicked.
-fn assistable(canvas: &Canvas, node: &Node) -> Result<(), &'static str> {
+pub(super) fn assistable(canvas: &Canvas, node: &Node) -> Result<(), &'static str> {
     use nodecraft_nodes::generation::PROMPT;
     if canvas.edges().values().any(|edge| edge.to.node == node.id && edge.to.port == PROMPT) {
         return Err("The prompt comes from a connected card");
@@ -1118,14 +914,14 @@ fn assistable(canvas: &Canvas, node: &Node) -> Result<(), &'static str> {
 /// The mode `node`'s inputs choose, counted as the planner counts them: the items each wired
 /// output holds now, or one for an output with no result yet. `None` for a single-mode model, or
 /// one the card can't read (the card says why).
-fn mode_of(session: &Session, canvas: &Canvas, node: &Node) -> Option<Mode> {
+pub(super) fn mode_of(session: &Session, canvas: &Canvas, node: &Node) -> Option<card::generate::Mode> {
     let contract = session.kinds().get(&node.kind).and_then(|kind| kind.instance_contract(node)).ok()?;
     if contract.modes.len() < 2 {
         return None;
     }
     let counts = match admission::wire_counts(canvas, session.kinds(), &contract, node) {
         Ok(counts) => counts,
-        Err(error) => return Some(Mode::NoFit(error.message)),
+        Err(error) => return Some(card::generate::Mode::NoFit(error.message)),
     };
     let media = |port: &str| node.inputs.iter().any(|input| input.name == port && input.port_type.modality != nodecraft_types::Modality::Text);
     let references = contract.modes.iter().any(|mode| mode.inputs.iter().any(|input| media(&input.port)));
@@ -1134,15 +930,15 @@ fn mode_of(session: &Session, canvas: &Canvas, node: &Node) -> Option<Mode> {
             let words = mode.as_str().replace(['-', '_'], " ");
             let mut chars = words.chars();
             let label = chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect());
-            Some(Mode::Chosen { label, references })
+            Some(card::generate::Mode::Chosen { label, references })
         }
         Ok(None) => None,
-        Err(error) => Some(Mode::NoFit(error.message)),
+        Err(error) => Some(card::generate::Mode::NoFit(error.message)),
     }
 }
 
 /// Why no mode of a multi-mode model would take what is wired into `node`, with one more source
-/// on `extra` when given (#163): a quote refuses the node then. Unlike the toolbar's [`mode_of`],
+/// on `extra` when given (#163): a quote refuses the node then. Unlike the card's [`mode_of`],
 /// a wiring that fits no mode yet counts as not fitting, since a sheet row runs as it is wired.
 pub(super) fn misfit<'a>(
     session: &Session,
@@ -1167,50 +963,6 @@ pub(super) fn misfit<'a>(
         Ok(None) => Some("no mode of this model accepts these inputs".into()),
         Err(error) => Some(error.message),
     }
-}
-
-/// A strength slider in the toolbar. A drag is one edit, made when it ends: the value being
-/// dragged lives in egui memory until then, with the value it started from, and is dropped if
-/// that value changes meanwhile (an undo, an agent) or Escape is pressed. Only a drag or a key
-/// on the focused slider sets a value: the slider snapping a stored value to its step never does.
-/// Returns the value to set.
-fn strength(ui: &mut egui::Ui, id: NodeId, node: &Node, spec: &nodecraft_types::ParamSpec, editable: bool, t: &Tokens) -> Option<Value> {
-    let ParamControl::Slider { min: Some(min), max: Some(max), step } = &spec.control else { return None };
-    let (low, high) = (min.get(), max.get());
-    if !(low.is_finite() && high.is_finite() && low < high) {
-        return None;
-    }
-    let stored = match node.params.get(&spec.name).or(spec.default.as_ref()) {
-        Some(Value::Number(n)) => n.get(),
-        _ => low,
-    };
-    let memory = egui::Id::new(("toolbar_strength", id, spec.name.as_str()));
-    // (the stored value the drag started from, the dragged value)
-    let draft: Option<(f64, f64)> = ui.data(|data| data.get_temp(memory)).filter(|(from, _): &(f64, f64)| *from == stored);
-    let mut value = draft.map_or(stored, |(_, value)| value);
-    let mut out = None;
-    ui.add_enabled_ui(editable, |ui| {
-        let label = ui.label(egui::RichText::new(&spec.label).color(t.text_muted));
-        let step = step.get();
-        let mut slider = egui::Slider::new(&mut value, low..=high).show_value(true).update_while_editing(false);
-        if step.is_finite() && step > 0.0 {
-            slider = slider.step_by(step);
-        }
-        let r = ui.add(slider).labelled_by(label.id);
-        let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        if r.dragged() && !cancelled {
-            ui.data_mut(|data| data.insert_temp(memory, (stored, value)));
-            return;
-        }
-        ui.data_mut(|data| data.remove::<(f64, f64)>(memory));
-        let by_user = (r.drag_stopped() && draft.is_some()) || (r.changed() && (r.has_focus() || r.lost_focus()));
-        // Snapping to the step moves a value by a rounding error, not a step.
-        let moved = (value - stored).abs() > (high - low) * 1e-9;
-        if by_user && !cancelled && moved {
-            out = nodecraft_types::Number::new(value).ok().map(Value::Number);
-        }
-    });
-    out
 }
 
 #[cfg(test)]

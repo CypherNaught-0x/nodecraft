@@ -38,6 +38,8 @@ struct CachedSchema {
     enabled: Option<BTreeSet<String>>,
     roles: card::Roles,
     listed: BTreeMap<String, card::Listed>,
+    /// How a model with several modes runs with what is wired in.
+    mode: Option<card::generate::Mode>,
     catalog: Option<nodecraft_engine::generation_catalog::GenerationCatalogStamp>,
     descriptor_bytes: usize,
     borrowed_identity: Option<usize>,
@@ -207,9 +209,12 @@ fn cached_schema<'a>(cache: &'a mut SchemaCache, session: &Session, node: &nodec
         }
         Cow::Owned(descriptor) => (Arc::new(descriptor), None, bytes),
     };
+    let scene = session.document().canvases().values().find(|canvas| canvas.nodes().contains_key(&node.id));
+    let mode = scene.filter(|_| catalog.is_some()).and_then(|canvas| generate::mode_of(session, canvas, node));
     cache.insert(
         node.id,
         CachedSchema {
+            mode,
             descriptor,
             visible,
             enabled,
@@ -420,6 +425,7 @@ mod project_storage;
 mod recipe;
 use notices::NoticeKind;
 pub(crate) use recipe::{INCLUDE as INCLUDE_RECIPE, INCLUDE_HINT as INCLUDE_RECIPE_HINT, PREVIEW as PREVIEW_RECIPE};
+mod card_toolbar;
 mod option_fetch;
 mod order;
 #[cfg(not(target_arch = "wasm32"))]
@@ -442,7 +448,6 @@ mod queue_panel;
 mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 mod recovery;
-mod result_save967;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal;
 mod reverse_wiring;
@@ -634,6 +639,8 @@ pub struct NodeCraftApp {
     model_choice: Option<models::ModelChoice>,
     /// The price confirmation a card's Generate opened (#83).
     run_confirm: Option<generate::RunConfirm>,
+    /// The card whose menu a button opened, and where.
+    menu_at: Option<card_toolbar::MenuAt>,
     /// The node whose image the toolbar's Expand shows.
     viewer: Option<NodeId>,
     /// The PDF reader, when open (#590).
@@ -1404,6 +1411,7 @@ impl NodeCraftApp {
             topbar: Default::default(),
             model_choice: None,
             run_confirm: None,
+            menu_at: None,
             viewer: None,
             reader: None,
             mask_editor: None,
@@ -1863,14 +1871,14 @@ impl NodeCraftApp {
                 });
                 (copy, cut, pasted, duplicate)
             });
-            if copy || cut || duplicate {
+            if duplicate {
+                self.duplicate_selection(t);
+            } else if copy || cut {
                 match self.selection_payload() {
                     Err(error) => self.notice = self.notices.error(error.message),
                     Ok(None) => {}
                     Ok(Some(payload)) => {
-                        if duplicate {
-                            self.duplicate_payload(payload, t);
-                        } else if let Some(text) = clipboard::to_text(&payload) {
+                        if let Some(text) = clipboard::to_text(&payload) {
                             if cut {
                                 self.cut_payload(ui.ctx(), payload, text);
                             } else {
@@ -2238,6 +2246,7 @@ impl NodeCraftApp {
                         price: self.prices.shown(node.id),
                         status: &status,
                         sketch: sketch.as_mut().map(|sketch| sketch as card::Sketch<'_>),
+                        mode: schema.and_then(|cached| cached.mode.as_ref()),
                         variations: card::generate::Variations {
                             cards: canvas.variation_cards(),
                             alike: nodecraft_exec::variations::requested(node) > 1
@@ -2327,13 +2336,25 @@ impl NodeCraftApp {
                         && (!overlay_blocks || egui::Popup::is_any_open(ui.ctx()))
                         && (!self.text_focused && !canvas::text_input_focused(ui.ctx()) || egui::Popup::is_any_open(ui.ctx()))
                     {
-                        crate::stock::context_menu(&context, |ui| {
+                        if let Some(at) = result.menu.filter(|_| !canvas_blocks) {
+                            if !self.selection.contains(node.id) {
+                                self.selection.only(node.id);
+                            }
+                            self.menu_at = Some(card_toolbar::MenuAt { node: node.id, at: self.view.to_screen(viewport.min, at), asked: true });
+                        }
+                        // A secondary click opens it where the pointer is.
+                        if context.secondary_clicked() || context.long_touched() {
+                            self.menu_at = None;
+                        }
+                        let from = self.menu_at.filter(|from| from.node == node.id);
+                        let shown = crate::stock::context_menu(&context, from.map(|from| (from.at, from.asked)), |ui| {
                             let owner = egui::Popup::context_menu(&context).get_id();
                             let owned = egui::Popup::is_id_open(ui.ctx(), owner);
                             let targets = crate::result_save::pinned(
                                 ui.ctx(),
                                 &context,
                                 node,
+                                from.is_some_and(|from| from.asked),
                                 result.save_hit,
                                 self.live.preview(&self.session, self.canvas, node.id).is_some()
                                     || (matches!(result.save_hit, Some(crate::result_save::Hit::Audio)) && sound_so_far.is_some()),
@@ -2366,6 +2387,14 @@ impl NodeCraftApp {
                                 None => {}
                             }
                         });
+                        if let (Some(from), Some(menu)) = (from, &mut self.menu_at) {
+                            // It has no place of its own once it is closed.
+                            if shown.is_some() {
+                                menu.asked = false
+                            } else if !from.asked {
+                                self.menu_at = None
+                            }
+                        }
                     }
                     if !canvas_blocks && r.drag_started_by(egui::PointerButton::Primary) {
                         if let Some(serial) = self.next_gesture.checked_add(1) {
@@ -2594,8 +2623,7 @@ impl NodeCraftApp {
         // Drawn while a popup is open too, so its own aspect menu stays alive; it acts only
         // when nothing else owns the frame.
         let toolbar_live = !overlay_blocks && !file_owns_input && !file_menu_owns_input && !recovery_owns_input;
-        intents.extend(self.generation_toolbar(ui, viewport, toolbar_live));
-        intents.extend(self.result_save_toolbar(ui, viewport, toolbar_live));
+        intents.extend(self.card_toolbar(ui, viewport, toolbar_live));
         self.image_viewer(ui.ctx());
         self.pdf_reader(ui.ctx());
         if let Some(action) = menu_action {
@@ -3821,6 +3849,8 @@ mod audio_tests;
 mod batch_review_tests;
 #[cfg(test)]
 mod card_export746_tests;
+#[cfg(test)]
+mod card_toolbar_tests;
 #[cfg(test)]
 mod comfy_workflow9_tests;
 #[cfg(test)]

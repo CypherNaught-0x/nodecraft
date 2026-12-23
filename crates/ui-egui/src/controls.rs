@@ -73,7 +73,12 @@ impl Size {
         }
     }
 
-    /// The side of a button that is only an icon, and of its icon.
+    /// The side of a button that is only an icon.
+    pub fn side(self, t: &Tokens) -> f32 {
+        self.icon(t).0
+    }
+
+    /// The same, and that of its icon.
     fn icon(self, t: &Tokens) -> (f32, f32) {
         match self {
             Self::Card => (t.icon_button_height, t.icon_size),
@@ -263,6 +268,17 @@ pub fn icon_button(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, keys: Option
     let response = glyph(ui, t, icon, name, size, on, false);
     let tip = keys.map_or_else(|| name.to_owned(), |keys| crate::shortcut::with_shortcut(ui.ctx(), name, keys));
     response.on_hover_text(&tip).on_disabled_hover_text(tip)
+}
+
+/// An [`icon_button`] of a toolbar, which says what it is `about` on hover. A reason switches it off.
+pub fn tool(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, keys: Option<&str>, about: &str, why_not: Option<&str>) -> Response {
+    let response = switched(ui, why_not, |ui| glyph(ui, t, icon, name, Size::Panel, false, why_not.is_some()));
+    let name = keys.map_or_else(|| name.to_owned(), |keys| crate::shortcut::with_shortcut(ui.ctx(), name, keys));
+    response.on_hover_ui(|ui| {
+        ui.set_max_width(t.tooltip_width);
+        ui.label(name);
+        ui.label(Role::Hint.text(about, t.text_muted));
+    })
 }
 
 /// [`icon_button`] without its tooltip; `off` is painted as what can't be used now.
@@ -660,7 +676,7 @@ pub fn count_row(ui: &mut Ui, t: &Tokens, label: &str, shown: &str, can: [bool; 
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().max(t.min_target), t.card_row_height), Sense::hover());
     ui.painter().rect_filled(rect, t.control_radius, t.control_fill);
     let name = line(ui, label, Role::Label.weight(500.0));
-    ui.painter().galley(pos2(rect.left() + t.space_s, rect.center().y - name.size().y / 2.0), name, t.text_muted);
+    ui.painter().galley(pos2(rect.left() + t.space_s + t.inset, rect.center().y - name.size().y / 2.0), name, t.text_muted);
     let words = line(ui, shown, Role::Name.weight(500.0));
     let side = t.min_target;
     let number = words.size().x.max(side);

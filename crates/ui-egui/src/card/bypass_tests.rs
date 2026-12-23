@@ -84,6 +84,7 @@ fn scene(kind: ThemeKind, zoom: f32) -> Harness<'static, Scene> {
                     price: crate::controls::Price::Pending,
                     status: &states::IDLE,
                     sketch: None,
+                    mode: None,
                 };
                 show(&mut ui, &view, node, card, editor, false, t);
             }

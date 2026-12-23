@@ -42,6 +42,8 @@ pub(super) struct Composer<'a> {
     pub mentions: &'a [super::mention::Candidate],
     /// Why the prompt's mentions block the run, when they do.
     pub blocked: Option<&'a str>,
+    /// How its model runs, for one with several modes.
+    pub mode: Option<&'a super::generate::Mode>,
     pub variations: Variations,
     /// What a run costs, as far as it is known.
     pub price: Price<'a>,
@@ -113,7 +115,7 @@ pub(super) struct Block<'a> {
 
 impl<'a> Block<'a> {
     pub fn new(ui: &egui::Ui, composer: Composer<'a>, t: &Tokens) -> Self {
-        let Composer { node, wired, descriptor, roles, visible, elements, mentions, blocked, variations, price, selected, going, live, .. } = composer;
+        let Composer { node, wired, descriptor, roles, visible, elements, mentions, blocked, mode, variations, price, selected, going, live, .. } = composer;
         let param =
             |name: &str| descriptor.params.params.iter().find(|spec| spec.name == name).filter(|spec| visible.is_some_and(|names| names.contains(&spec.name)));
         let prompt = param(PROMPT);
@@ -129,9 +131,12 @@ impl<'a> Block<'a> {
         // While it runs the button says what that run costs, not what the next one would.
         let price = going.map_or(price, |going| going.cost.price());
         let aspect = aspect(descriptor, roles, visible);
-        let mut footer = Footer { node, aspect, shape: false, steps: false, counted, variations, price, selected, going, live };
+        let mut footer = Footer { node, aspect, shape: false, steps: false, counted, mode, variations, price, selected, going, live };
         footer.fit(ui, footer_room(t), t);
         let mut notes = Vec::new();
+        if let Some(super::generate::Mode::NoFit(why)) = mode {
+            notes.push(Note::new(Tone::Problem, format!("No mode fits: {why}"), None));
+        }
         // What a run costs more for comes first: it is what must not be cut.
         run_notes(node, counted, variations, footer.steps, &mut notes);
         // Connected text replaces the prompt, whose mentions then feed nothing.
@@ -378,6 +383,7 @@ struct Footer<'a> {
     /// The variations are counted here, not in the run settings.
     steps: bool,
     counted: Option<&'a ParamSpec>,
+    mode: Option<&'a super::generate::Mode>,
     variations: Variations,
     price: Price<'a>,
     selected: bool,
@@ -479,6 +485,17 @@ impl Footer<'_> {
         };
         said(ui, Role::Name.text(RUN_SETTINGS, t.text));
         let hint = |ui: &mut egui::Ui, text: &str| said(ui, Role::Hint.text(text, t.text_muted));
+        match self.mode {
+            Some(super::generate::Mode::Chosen { label, references }) => {
+                super::rows::fact(ui, "Mode", Ok(label), 0.0, t);
+                hint(ui, if *references { "Chosen by what is wired in: connect reference images to edit from them" } else { "Chosen by what is wired in" });
+            }
+            Some(super::generate::Mode::NoFit(why)) => {
+                crate::feedback::remark(ui, t, crate::feedback::Tone::Error, why);
+                ui.add_space(t.space_xs);
+            }
+            None => {}
+        }
         if let Some((spec, ParamControl::Choice { options })) = self.aspect.filter(|_| !self.shape).map(|spec| (spec, &spec.control)) {
             hint(ui, &spec.label);
             let can = editable(&spec.name);

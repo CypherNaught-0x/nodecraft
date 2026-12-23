@@ -1916,8 +1916,8 @@ fn the_toolbar_downloads_the_shown_result_once_there_is_one() {
     let mut h = scene(making(mock));
     h.state_mut().selection.only(N);
     h.run();
-    assert!(h.query_by_label_contains("Model ").is_some(), "the toolbar is up");
-    assert!(h.query_by_label("Download").is_none(), "nothing to save before a result");
+    assert!(h.query_by_label("Duplicate").is_some(), "the toolbar is up");
+    assert!(h.query_by_label("Save result").is_none(), "nothing to save before a result");
     generated(&mut h);
     h.state_mut().selection.only(N);
     h.run();
@@ -1925,7 +1925,7 @@ fn the_toolbar_downloads_the_shown_result_once_there_is_one() {
     let path = dir.path().join("take.png");
     h.state_mut().exports.answer = Some(path.clone());
     // The export asks for frames until its worker is done, so this click is stepped, not settled.
-    let pos = h.get_by_role_and_label(Role::Button, "Download").rect().center();
+    let pos = h.get_by_role_and_label(Role::Button, "Save result").rect().center();
     h.hover_at(pos);
     h.run();
     for pressed in [true, false] {

@@ -137,8 +137,13 @@ pub enum Intent {
     State(states::Act),
 }
 
+/// What a card's button for its menu is called.
+pub(crate) const MENU: &str = "Card menu";
+
 pub struct CardResponse {
     pub response: egui::Response,
+    /// The button for its menu was pressed: where the menu goes, in the card's coordinates.
+    pub(crate) menu: Option<Pos2>,
     /// Includes interactive media bodies so their secondary click opens the card menu too.
     pub(crate) context: egui::Response,
     pub(crate) save_hit: Option<crate::result_save::Hit>,
@@ -289,6 +294,8 @@ pub struct CardView<'a> {
     /// Draws the picture a running job sent of what it is making, where the result will be. Returns
     /// where it is, if there was one to draw.
     pub(crate) sketch: Option<Sketch<'a>>,
+    /// How its model runs, for one with several modes.
+    pub mode: Option<&'a generate::Mode>,
 }
 
 pub(crate) type Sketch<'a> = &'a mut dyn FnMut(&egui::Ui, Rect) -> Option<Rect>;
@@ -341,6 +348,7 @@ pub fn show(
         price,
         status,
         sketch,
+        mode,
     } = card;
     let solid = t;
     let ghost = bypassed.then(|| bypass::tokens(t));
@@ -421,6 +429,7 @@ pub fn show(
             elements,
             mentions,
             blocked: mention_blocked,
+            mode,
             variations,
             price,
             selected,
@@ -505,6 +514,21 @@ pub fn show(
     } else {
         let picture = images.0.first().and_then(|row| row.first());
         poster::show(&mut ui, rect, node, descriptor, picture, bypassed, view.zoom, t);
+    }
+    // Where a button can be hit, one opens the menu a secondary click opens.
+    let mut title_row = title_row;
+    let mut menu = None;
+    if view.zoom >= edit_min_zoom(t) && framed {
+        let side = t.icon_button_height;
+        let place = Rect::from_center_size(Pos2::new(title_row.right() - t.space_xs - side / 2.0, title_row.center().y), Vec2::splat(side));
+        let mut corner = ui.new_child(egui::UiBuilder::new().id_salt("menu").max_rect(place));
+        if crate::controls::icon_button(&mut corner, solid, crate::icons::Icon::More, MENU, None, crate::controls::Size::Card, false).clicked() {
+            menu = Some(place.left_bottom());
+        }
+        title_row.max.x = place.left() + t.space_s;
+    } else {
+        // So that what is being dragged or typed in below stays the same control at another zoom.
+        ui.skip_ahead_auto_ids(1);
     }
     let head = title::Head {
         node,
@@ -633,7 +657,7 @@ pub fn show(
         editor.mark_hidden();
     }
     let ports = ports.sockets(&ui, rect, selected, bypassed, view.zoom, solid);
-    Some(CardResponse { response, context, save_hit, intents, slot: slot_area, runs, ports })
+    Some(CardResponse { response, menu, context, save_hit, intents, slot: slot_area, runs, ports })
 }
 
 impl EditorState {
