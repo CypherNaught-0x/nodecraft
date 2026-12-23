@@ -281,3 +281,48 @@ fn pictures_of_the_card_menu_and_the_tags() {
     for_both("tags-none", WINDOW, plain, (Role::Button, "Close tags"), filter);
     for_both("tags-small", SMALL, || with_tags(plain()), (Role::CheckBox, "Hero shots"), filter);
 }
+
+/// Three discussions, one with an answer and one resolved.
+fn discussed() -> NodeCraftApp {
+    let mut app = plain();
+    let canvas = app.canvas;
+    let node = *app.session.document().canvases().get(&canvas).unwrap().nodes().keys().next().unwrap();
+    let id = |n: u8| nodecraft_types::CommentId::from_bytes([n; 16]);
+    let texts = [
+        "The mist is lovely here. Can the second version keep it, with a little more light on the path?",
+        "Which of these goes on the poster?",
+        "Colours are settled: teal and warm grey.",
+    ];
+    for (n, text) in (1u8..).zip(texts) {
+        let mut comment = serde_json::json!({"canvas": canvas, "id": id(n), "text": text, "pos": {"x": 40.0 * f32::from(n), "y": 260}});
+        if n == 1 {
+            comment["node"] = serde_json::json!(node);
+        }
+        app.session.dispatch("comment.create", &comment).unwrap();
+    }
+    let reply = serde_json::json!({"canvas": canvas, "id": id(1), "reply": id(9), "text": "Yes. I'll ask for morning light and keep the seed."});
+    app.session.dispatch("comment.reply", &reply).unwrap();
+    app.session.dispatch("comment.resolve", &serde_json::json!({"canvas": canvas, "id": id(3), "resolved": true})).unwrap();
+    app
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_comments() {
+    let open = |h: &mut Shell| {
+        h.state_mut().comments.open = true;
+        h.state_mut().comments.active = Some(nodecraft_types::CommentId::from_bytes([1; 16]));
+        h.run_steps(20);
+    };
+    for (size, name) in [(Vec2::new(1200.0, 900.0), "comments-open"), (SMALL, "comments-open-small")] {
+        for_both(name, size, discussed, (Role::Button, "Edit reply 1"), open);
+    }
+    for_both("comments-reply", Vec2::new(1200.0, 900.0), discussed, (Role::Button, "Save message"), |h| {
+        open(h);
+        h.get_by_label("Reply").click();
+        h.run_steps(8);
+        h.event(egui::Event::Text("Morning light it is.".into()));
+        h.run_steps(20);
+    });
+    for_both("comments", WINDOW, plain, (Role::Button, "Close comments"), |h| press(h, "Comments"));
+}

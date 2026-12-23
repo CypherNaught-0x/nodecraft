@@ -6,7 +6,6 @@
 1 crates/ui-egui/src/app/browser_providers.rs
 7 crates/ui-egui/src/app/comfy_mapping.rs
 5 crates/ui-egui/src/app/comfy_server.rs
-28 crates/ui-egui/src/app/comments.rs
 10 crates/ui-egui/src/app/deck_editor.rs
 3 crates/ui-egui/src/app/deck_presenter.rs
 1 crates/ui-egui/src/app/drop.rs
