@@ -533,17 +533,8 @@ fn the_footer_sets_the_aspect_ratio_found_by_its_options() {
     assert!(runs.lock().unwrap().is_empty());
 }
 
-#[test]
-fn the_run_settings_name_the_mode_the_wired_inputs_choose() {
-    let (mut h, _) = scene("mock-edit");
-    h.state_mut().selection.only(N);
-    h.run();
-    press(&mut h, Role::Button, "Run settings");
-    assert!(h.query_by_label("Text to image").is_some(), "only a prompt: text to image");
-    let png = nodecraft_media::encode_png(16, 8, &[200; 16 * 8 * 4], &Default::default()).unwrap();
-    const PICTURE: NodeId = NodeId::from_bytes([84; 16]);
-    let at = nodecraft_graph::Position { x: -300.0, y: 120.0 };
-    import_files(&mut h.state_mut().session, C, at, 200.0, &[Incoming { name: "pic.png", bytes: &png }], &[PICTURE]).unwrap();
+/// Wires what `from` makes into the input of the card that takes pictures.
+fn wire_in(h: &mut Harness<'static, NodeCraftApp>, from: NodeId) {
     let port = h
         .state()
         .session
@@ -558,19 +549,43 @@ fn the_run_settings_name_the_mode_the_wired_inputs_choose() {
         .unwrap()
         .port
         .clone();
-    let edge = json!({"id": EdgeId::from_bytes([85; 16]), "from": {"node": PICTURE, "port": "out"}, "to": {"node": N, "port": port}, "order": 1});
+    let edge = json!({"id": EdgeId::from_bytes([85; 16]), "from": {"node": from, "port": "out"}, "to": {"node": N, "port": port}, "order": 1});
     h.state_mut().session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
     h.run();
+}
+
+#[test]
+fn the_run_settings_name_the_mode_the_wired_inputs_choose() {
+    let (mut h, _) = scene("mock-edit");
+    h.state_mut().selection.only(N);
+    h.run();
+    press(&mut h, Role::Button, "Run settings");
+    assert!(h.query_by_label("Text to image").is_some(), "only a prompt: text to image");
+    let png = nodecraft_media::encode_png(16, 8, &[200; 16 * 8 * 4], &Default::default()).unwrap();
+    const PICTURE: NodeId = NodeId::from_bytes([84; 16]);
+    let at = nodecraft_graph::Position { x: -300.0, y: 120.0 };
+    import_files(&mut h.state_mut().session, C, at, 200.0, &[Incoming { name: "pic.png", bytes: &png }], &[PICTURE]).unwrap();
+    wire_in(&mut h, PICTURE);
     assert!(h.query_by_label("Edit").is_some(), "a wired reference image chooses the edit mode");
     assert!(h.query_by_label("Text to image").is_none());
     assert!(h.query_by_label_contains("No mode fits").is_none());
-    // Inputs that no mode, or more than one, would take.
-    h.key_press(egui::Key::Escape);
-    h.run_steps(3);
-    let why = "these inputs fit more than one mode";
-    h.state_mut().schemas.entries.get_mut(&N).unwrap().mode = Some(card::generate::Mode::NoFit(why.into()));
-    h.run_steps(3);
-    assert!(h.query_by_label_contains(&format!("No mode fits: {why}")).is_some(), "in sight on the card, with the menu closed");
+}
+
+#[test]
+fn a_card_says_that_what_is_wired_in_fits_no_mode() {
+    let (mut h, _) = scene("mock-edit");
+    // No input takes more than 255 pictures.
+    const MADE: NodeId = NodeId::from_bytes([86; 16]);
+    let source = Node { id: MADE, pos: nodecraft_graph::Position { x: -300.0, y: 120.0 }, ..node(h.state()).clone() };
+    let hash = h.state_mut().session.import_asset(&nodecraft_media::encode_png(16, 8, &[200; 16 * 8 * 4], &Default::default()).unwrap()).unwrap();
+    let picture = Value::Media(nodecraft_types::AssetRef { hash, mime: "image/png".parse().unwrap(), meta: Default::default() });
+    h.state_mut().session.dispatch("node.add", &json!({"canvas": C, "node": source})).unwrap();
+    let made = nodecraft_graph::Generation::new(nodecraft_types::GenerationId::from_bytes([87; 16]), vec![Value::List(vec![picture; 256])]);
+    h.state_mut().session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": MADE, "generation": made}]})).unwrap();
+    h.run();
+    assert!(h.query_by_label_contains("No mode fits").is_none());
+    wire_in(&mut h, MADE);
+    assert!(h.query_by_label_contains("No mode fits: ").is_some(), "in sight on the card, with no menu open");
 }
 
 #[test]
