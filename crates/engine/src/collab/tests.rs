@@ -1572,7 +1572,13 @@ fn canvases_made_copied_and_removed_reach_everyone() {
     let both = same(&mut net);
     assert_eq!((both.canvases().len(), both.canvases()[&copy].nodes().len()), (3, 1));
 
-    // One removes the canvas the other is working on: the removal stands for both.
+    // A removal reaches the other, and so does taking it back.
+    net.session(1).dispatch("canvas.remove", &json!({"canvas": copy})).unwrap();
+    assert!(!same(&mut net).canvases().contains_key(&copy));
+    net.session(1).dispatch("edit.undo", &json!({})).unwrap();
+    assert_eq!(same(&mut net), both);
+
+    // One removes the canvas the other is working on: both end with the same, whichever stands.
     net.session(1).dispatch("canvas.remove", &json!({"canvas": copy})).unwrap();
     net.session(2).dispatch("canvas.rename", &json!({"canvas": copy, "title": "Still here"})).unwrap();
     let after = same(&mut net);
