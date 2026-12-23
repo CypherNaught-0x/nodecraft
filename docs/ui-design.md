@@ -527,6 +527,7 @@ Further out it is a poster. See the decisions on
     there is none, the icon of its type and a few words. What is missing is said there too, such as a file
     that isn't found. An empty Folder card has its **Import folder…** button there; a filled one names the folder
     in a row with **Import again…**.
+    A Deck card's place is as tall as its first three slides side by side with how many there are under them.
   - **Settings,** a row each: the model first, then the kind's parameters from its schema. Where they scroll,
     the bar stands in the card's margin and the rows stay as wide as they are. A slider's whole
     row is the slider; double-click it, or press Enter on it, to type the number. What is typed stays in the

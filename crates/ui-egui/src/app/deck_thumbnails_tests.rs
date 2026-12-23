@@ -62,6 +62,39 @@ fn headless() -> Harness<'static, NodeCraftApp> {
     h
 }
 
+/// The slides fill the width of their place, and the place is as tall as they are.
+#[test]
+fn a_deck_has_the_room_its_slides_take() {
+    let mut heights = Vec::new();
+    for keep in [4, 2, 1, 0] {
+        let mut app = NodeCraftApp::headless().unwrap();
+        populate(&mut app);
+        let canvas = app.canvas;
+        app.session.dispatch("canvas.set_card_layout", &json!({"canvas": canvas, "layout": "roomy"})).unwrap();
+        let deck = |app: &NodeCraftApp| app.session.document().canvases().get(&canvas).unwrap().nodes().get(&DECK).unwrap().clone();
+        while let Some(slide) = nodecraft_engine::deck_cmds::stored(&deck(&app)).unwrap().slides.get(keep) {
+            app.session.dispatch("deck.slide_remove", &json!({"canvas":canvas,"id":DECK,"slide":slide.id})).unwrap();
+        }
+        let mut h = Harness::builder().with_size(Vec2::new(1400.0, 850.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        h.run_steps(4);
+        let app = h.state();
+        let card = app.view.rect_to_screen(app.viewport.min, *app.painted.get(&DECK).unwrap());
+        heights.push(card.height() / app.view.zoom);
+        let slides: Vec<Rect> = (1..=4).filter_map(|n| h.query_by_label(&format!("Deck slide {n}")).map(|slide| slide.rect())).collect();
+        assert_eq!(slides.len(), keep.min(3));
+        if let (Some(first), Some(last)) = (slides.first(), slides.last()) {
+            // The card's margin and the place's own.
+            let side = (first.left() - card.left()) / app.view.zoom;
+            assert!((side - 16.0).abs() < 1.0 && ((card.right() - last.right()) / app.view.zoom - 16.0).abs() < 1.0, "{keep}: {side}, {slides:?} in {card:?}");
+            assert!((first.width() / first.height() - 16.0 / 9.0).abs() < 0.05);
+        } else {
+            assert!(h.query_by_label("No slides yet").is_some());
+        }
+    }
+    let [three, two, one, none] = heights[..] else { panic!("{heights:?}") };
+    assert!(three < two && two < one && none < one, "{heights:?}");
+}
+
 #[test]
 fn deck695_zoom_rasterizes_from_held_font_bytes_without_reading_them_again() {
     let mut app = NodeCraftApp::headless().unwrap();
@@ -226,7 +259,7 @@ fn deck695_real_duplicate_and_paste_follow_copied_sources_as_one_undo_step() {
 }
 
 /// A deck without slides says so where every other empty card does: in the middle of its slot, under
-/// its sign. The count stays at the bottom of one that has some.
+/// its sign. The count stays under the slides of one that has some.
 #[test]
 fn a_deck_without_slides_says_so_in_the_middle_of_its_slot() {
     const EMPTY: NodeId = NodeId::from_bytes([98; 16]);
@@ -246,9 +279,7 @@ fn a_deck_without_slides_says_so_in_the_middle_of_its_slot() {
     let sign = (t.icon_large_size + t.space_s) * zoom;
     assert!((words.center().x - slot.center().x).abs() < 2.0, "{words:?} in {slot:?}");
     assert!((words.center().y - sign / 2.0 - slot.center().y).abs() < 2.0, "{words:?} in {slot:?}");
-    let body = |id| h.state().view.rect_to_screen(h.state().viewport.min, h.state().painted[&id]);
     let count = said(&h, "3 of 4 slides");
-    // Its place begins under the title, for a deck has no ports; its settings come after it.
-    let foot = body(DECK).top() + 44.0 * zoom + slot.height();
-    assert!(body(DECK).contains_rect(count) && (0.0..16.0).contains(&(foot - count.bottom())), "{count:?} {:?} {slot:?}", body(DECK));
+    let slide = h.get_by_label("Deck slide 1").rect();
+    assert!((0.0..16.0 * zoom).contains(&(count.top() - slide.bottom())), "{count:?} {slide:?}");
 }

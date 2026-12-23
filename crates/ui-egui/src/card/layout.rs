@@ -316,6 +316,19 @@ fn shaped([w, h]: [u32; 2], width: f32) -> f32 {
     width * h.max(1) as f32 / w.max(1) as f32
 }
 
+/// The most slides a deck's card shows.
+pub(crate) const SLIDES: usize = 3;
+
+/// How wide each of `count` slides side by side is.
+pub(crate) fn slide_width(room: f32, count: usize, t: &Tokens) -> f32 {
+    (room - t.control_gap * count.saturating_sub(1) as f32) / count.max(1) as f32
+}
+
+/// How much is under them, for how many there are.
+pub(crate) fn slides_foot(t: &Tokens) -> f32 {
+    t.label_size + t.control_gap
+}
+
 /// How wide what a card holds is.
 pub(super) fn width(t: &Tokens) -> f32 {
     t.card_width - MARGIN * 2.0
@@ -336,7 +349,15 @@ fn slot(node: &Node, basis: &Basis<'_>, settings: &Settings<'_>, t: &Tokens) -> 
         return Some(Slot::new(answer.max(SLOT_LEAST)));
     }
     if node.kind == nodecraft_nodes::deck::ID {
-        return Some(Slot { chips: Chips::Elsewhere, ..Slot::shaped(chosen(node, Some(basis)).unwrap_or(WIDE), t) });
+        let slot = match nodecraft_nodes::deck::first_slides(node, SLIDES) {
+            0 => Slot::new(SLOT_LEAST),
+            // Side by side, with how many there are under them.
+            slides => {
+                let slide = shaped(chosen(node, Some(basis)).unwrap_or(WIDE), slide_width(width(t) - t.space_s * 2.0, slides, t));
+                Slot::new((slide + slides_foot(t) + t.space_s * 2.0).clamp(SLOT[0], SLOT[1]))
+            }
+        };
+        return Some(Slot { chips: Chips::Elsewhere, ..slot });
     }
     let (rows, _) = nodecraft_engine::split::image_rows(node);
     if let Some(first) = rows.first().and_then(|row| row.first()) {

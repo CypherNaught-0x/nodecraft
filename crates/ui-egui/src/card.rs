@@ -40,6 +40,7 @@ pub use frame::{cull_margin, outer_insets};
 pub(crate) use frame::{tag_marker, under_head};
 pub use generate::Roles;
 pub use layout::Basis;
+pub(crate) use layout::{SLIDES, slide_width, slides_foot};
 pub use listed::Listed;
 pub use ports::{PICTURE, PICTURES, PORT_HIT, PortLinks, Wired, Wires};
 pub(crate) use settings::control_with_mode;
