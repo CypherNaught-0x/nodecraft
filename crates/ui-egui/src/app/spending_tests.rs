@@ -295,6 +295,26 @@ fn the_days_shown_are_saved_as_a_file_and_a_failure_leaves_the_old_one() {
 }
 
 #[test]
+fn a_failed_save_says_what_to_do_about_it() {
+    use std::io::{Error, ErrorKind};
+    let said = |error: Error| not_saved("spending.csv", &error);
+    for kind in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
+        assert!(said(kind.into()).ends_with("Free some space or choose another folder."), "{kind}");
+    }
+    for kind in [ErrorKind::PermissionDenied, ErrorKind::ResourceBusy] {
+        let said = said(kind.into());
+        assert!(said.starts_with(&format!("Couldn't save spending.csv: {kind}. ")) && said.contains("open in another program"), "{said}");
+        assert!(!said.contains("space"), "{said}");
+    }
+    assert!(said(ErrorKind::ReadOnlyFilesystem.into()).ends_with("Choose another name or folder."));
+    // Another program has the file open or locked.
+    #[cfg(windows)]
+    for code in [32, 33] {
+        assert!(said(Error::from_raw_os_error(code)).starts_with("Couldn't save spending.csv: it may be open in another program."));
+    }
+}
+
+#[test]
 fn it_stays_usable_in_the_smallest_window_and_at_twice_the_size() {
     for (size, percent) in [(Vec2::new(640.0, 400.0), 100), (Vec2::new(1280.0, 800.0), 200)] {
         let mut h = harness(month, size);

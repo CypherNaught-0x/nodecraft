@@ -125,7 +125,7 @@ impl NodeCraftApp {
                 Ok(Ok(())) => self.notice = self.notices.success(format!("Saved {name}.")),
                 Ok(Err(error)) => {
                     log::warn!("saving spending: {}", error.kind());
-                    self.notice = self.notices.error(format!("Couldn't save {name}: {}. Choose another folder or free some space.", error.kind()));
+                    self.notice = self.notices.error(not_saved(&name, &error));
                 }
                 Err(TryRecvError::Disconnected) => self.notice = self.notices.error(format!("Couldn't save {name}. Try again.")),
             },
@@ -147,6 +147,22 @@ impl NodeCraftApp {
             Err(_) => self.notice = self.notices.error(format!("Couldn't save {name}. Try again.")),
         }
     }
+}
+
+/// Why `name` wasn't saved and what helps against that.
+#[cfg(not(target_arch = "wasm32"))]
+fn not_saved(name: &str, error: &std::io::Error) -> String {
+    use std::io::ErrorKind as K;
+    // Windows' own numbers for a file another program has open or locked; they have no kind.
+    if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) {
+        return format!("Couldn't save {name}: it may be open in another program. Close it there or choose another name.");
+    }
+    let help = match error.kind() {
+        K::StorageFull | K::QuotaExceeded => "Free some space or choose another folder.",
+        K::PermissionDenied | K::ResourceBusy => "If it is open in another program, close it there. Otherwise choose another name or folder.",
+        _ => "Choose another name or folder.",
+    };
+    format!("Couldn't save {name}: {}. {help}", error.kind())
 }
 
 /// Writes `path` through a file beside it, so that a failure leaves what was there.
