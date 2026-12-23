@@ -15,7 +15,7 @@ pub const CANVAS_TITLE: &str = "Canvas";
 pub fn project(kinds: &Registry, id: ProjectId) -> Result<(Project, CanvasId), Error> {
     let canvas = CanvasId::from_bytes([1; 16]);
     let mut document = Project::new(id, TITLE)?;
-    Change::AddCanvas { canvas: Canvas::new(canvas, CANVAS_TITLE) }.apply(&mut document)?;
+    Change::AddCanvas { canvas: Canvas::roomy(canvas, CANVAS_TITLE) }.apply(&mut document)?;
     let mut values = BTreeMap::new();
     values.insert("text".into(), Value::Text("A quiet forest at dawn, soft light through the trees.".into()));
     let mut node = kinds.get("source.text")?.descriptor().instantiate(NodeId::from_bytes([3; 16]), &values)?;

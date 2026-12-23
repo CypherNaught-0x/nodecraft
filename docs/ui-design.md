@@ -42,14 +42,14 @@ bypassed cards. The light theme has the same structure. Why it looks this way:
 | `danger` | `#fd827b` | `#be2323` | errors and failed states |
 | `danger_fill` / `_hover` / `_pressed` | `#cf3631` / `#d1403b` / `#b6302b` | `#be2323` / `#c12e2e` / `#a71f1f` | the last step of something that can't be undone; its text is `danger_ink`, white |
 | `current` | `#fffdf6` | `#0b3f63` | the light along a wire while its job runs |
-| `handle_fill` / `handle_glyph` | canvas / text | canvas / text | the `+` handle |
+| `handle_fill` | canvas | canvas | the Layer Editor's handles |
 | `marquee_fill` | `accent` at 10 % | `accent` at 10 % | box-select rectangle fill |
 | `mask_overlay` | `#4cc38a` at 60 % | `#1f9d63` at 60 % | the painted area in the mask editor, scaled by mask strength: a tool's colour over pictures, so it stays green |
 | `mention_fill` | `#2d2d33` | `#e2e2e6` | behind an `@` mention chip in a prompt being edited (text ≥ 7:1 against it) |
 | `wire_text` / `_image` / `_video` | `#d6bf7c` / `#5eb6f8` / `#c097f5` | `#7c6a2b` / `#1476b2` / `#8059b0` | data types, on wires, ports and icons: one lightness per theme |
 | `wire_audio` / `_mesh` / `_document` / `_style` | `#f68e69` / `#56c6a0` / `#aaadbd` / `#f087b4` | `#af4f2c` / `#007f60` / `#6a6c7a` / `#aa4a75` | |
 | `tile_tint` / `wire_rest` | 0.16 / 0.72 | 0.12 / 0.86 | how much of its type's colour an icon tile takes / a wire keeps beside a selection it doesn't touch |
-| `waveform` | `#6e6e78` | `#9a9aa3` | a sound card's waveform still to play (≥ 2:1 against the canvas); what has played is `wire_audio` |
+| `waveform` | `#7b4c3d` | `#cd9886` | a sound card's waveform still to play: `wire_audio`, fainter (≥ 2:1 against its ground); what has played is `wire_audio` |
 | `shadow_card` / `shadow_float` | 40 % and 45 % black | 10 % and 12 % black | two shadows each, a tight one and a wide one: (0,2) blur 3 and (0,10) blur 28 / (0,2) blur 6 and (0,16) blur 40 |
 | `duplicate_offset` | 40 world points | 40 world points | duplicate displacement on both axes, independent of zoom |
 
@@ -136,8 +136,8 @@ result, row 2"), and a tag marker carries its tag's name ("Tag: Hero shots") rat
 punctuation; kittests run it on the element library, a sheet and a tagged card.
 
 Sizes (points at 100% zoom): grid spacing 20, dot radius 1 (fixed on screen), card padding 16,
-label gap 6, a card's title 13 pt in weight 600 beside a 22-point type tile (`card_tile`), labels and hints 12 pt (`label_size`), body 13 pt, handle radius 9, input port radius 5. Noodles are 2 points wide (3.5 selected, over a `card_stroke_selected` halo), at any zoom. Cards are 320 points wide. Ordinary parameter bodies use deterministic, control-specific row metrics plus padding, rather than a 220-point minimum plus 64 points per schema field. Longer bodies scroll internally at the 720-point parameter-body cap. The separate `composer_body_height` token reserves 220 points for a generation composer; `card_min_height` remains only a legacy deterministic creation-ID seed, not a card geometry input. Previews and answers retain their separate 180-point regions. Conditional controls keep their declared space so changing a value does not move ports and wires. Composer prompts, admitted generated-image count controls and hidden workflow-model fields do not reserve duplicate rows. Renderer, payload admission, navigation, formatting and creation geometry share the admitted composer roles; descriptor-only callers retain conservative bounds. Count ownership follows the contract meaning, independent of provider parameter names, current count or composer visibility. Control gaps are 6 points; `control_vertical_padding` is 2 points so native button rows agree with the logical metrics. Image actions reserve their 180-point preview before the first live result, and PDF source previews reserve the same region. History uses two compact rows rather than an extra 64-point parameter row. Multi-port cards retain a port-spacing height floor without enlarging the parameter viewport; vertical hit cells keep adjacent ports independently selectable at overview zoom and during legacy-input previews. Sliders use the full content width, with an exact numeric input below; text inputs and choice buttons also fill that width. The composer's submit button is 28
-points across; the generation toolbar is 36 high, 10 above its card; the image viewer opens 720 wide. A sheet's table has 32-wide checkbox and number columns and
+label gap 6, a card's title 13 pt in weight 600 beside a 22-point type tile (`card_tile`), labels and hints 12 pt (`label_size`), body 13 pt, port dot radius 5 in a recess of 9 (`socket_radius`), the `+` of an output 10 (`handle_radius`). Noodles are 2 points wide (3.5 selected, over a `card_stroke_selected` halo), at any zoom. Cards are 320 points wide. How tall one is follows from what it shows ([How tall a card is](#how-tall-a-card-is)); `card_min_height`, `composer_body_height` and `card_preview_height` are what it used to be made of, and count only for the most a card on an older canvas may have. Renderer, payload admission, navigation, formatting and creation geometry share the admitted composer roles; descriptor-only callers retain conservative bounds. Count ownership follows the contract meaning, independent of provider parameter names, current count or composer visibility. Control gaps are 6 points; `control_vertical_padding` is 2 points so native button rows agree with the logical metrics. The title row is 36 high (`card_head_height`) and each row of ports 24 (`noodle::ROW`); a port takes the pointer on the whole height of its row, so adjacent ones stay apart at any zoom. Sliders use the full content width, with an exact numeric input below; text inputs and choice buttons also fill that width. The composer's submit button is 28
+points across; the toolbar of a selected card is 36 high, 10 above it; the image viewer opens 720 wide. A sheet's table has 32-wide checkbox and number columns and
 120-wide model, aspect, references, result, status and button columns, the prompt taking the
 rest but never less than 180; Row settings opens at the right edge five control rows down; its
 review grid's result thumbnails are 160 across (`sheet_thumbnail`), each with its status badge in
@@ -150,8 +150,7 @@ is 84 high under a 22-high time ruler, and a clip's edge trims within 6 points.
 The batch items review (#92) opens `batch_review_width` (520) wide; its Cross grid draws each
 result `batch_review_cell` (96) across, with the first batch's items as rows and the second's as
 columns.
-A card's image preview, and a text card's answer, take `card_preview_height` (180) above the
-composer; a long answer scrolls inside it and can be selected and copied. Media wired into a text
+A text card's answer scrolls where it is longer than its place, and can be selected and copied. Media wired into a text
 card (images, a PDF's first page, clips and sounds) show along the top of that answer area as
 `connected_thumb` (40) squares, in port then wire order, `control_gap` apart; pictures fill the
 square from their middle, other media show their kind's name, and when they don't all fit the last
@@ -228,7 +227,7 @@ place as a `floating::facts` box.
 A `MenuRow` can stand for a colour (`dot`), be one of several (`chosen`, a check in the icon's place) or
 be a checkbox (`ticked`). A menu's groups have a head (`StockUi::menu_head`) and a line between them, and
 a row that is off says why on hover. A card's menu lists, in this order: save its result, what only this
-kind of card can do, what every card can do, select, and lay the selection out.
+kind of card can do, what every card can do, select, lay the selection out, and, under **Canvas**, what is about every card.
 
 **A list with nothing to show** says which of three it is. `loading` draws grey bars as high as the
 rows that will come, so that nothing jumps, and does not move. `empty` names what isn't there, says
@@ -279,7 +278,7 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | Shift-drag empty canvas | box select: cards the box touches join the selection (live while dragging); Escape cancels the box |
 | Click empty canvas, or Escape outside text fields | clear the selection (Escape closes an open menu or cancels a box select first) |
 | ⌘/Ctrl+A outside text fields | select every node on the canvas |
-| Drag from a card's `+` output | draw a noodle; compatible inputs get rings and an accepting hovered card gets a theme outline. Precise port hits keep priority. Elsewhere inside a card, drop onto its first free compatible input (a list may append), or the nearest compatible occupied input if all are taken. Connect with `edge.connect`, or replace the old noodle atomically with `edge.rewire`. One undo restores the graph; one output can fan out to many inputs. Refused card/overlay drops preserve a picked-up wire; only empty canvas disconnects it. See the [slot rule](decisions/2026-10-27-body-drop-wiring.md) |
+| Drag from a card's `+` output | draw a noodle; compatible inputs get rings, and the card that would take it gets the outline of a selected one. The wire goes over the cards and under every bar and panel (`app/wiring_paint.rs`). Precise port hits keep priority. On the row of a free compatible input it goes to that one. Elsewhere inside a card, drop onto its first free compatible input (a list may append), or the nearest compatible occupied input if all are taken. Connect with `edge.connect`, or replace the old noodle atomically with `edge.rewire`. One undo restores the graph; one output can fan out to many inputs. Refused card/overlay drops preserve a picked-up wire; only empty canvas disconnects it. See the [slot rule](decisions/2026-10-27-body-drop-wiring.md) |
 | Drag from a connected input | pick up its (last) noodle: drop it on another input to reroute (`edge.rewire`), or on empty canvas to disconnect |
 | Drag from an unconnected input | compatible outputs get a ring. Drop on an output to connect, or on empty canvas to choose a compatible upstream node. Its output side lands at the drop point; creation and connection are one `node.create_connected` undo step. Escape cancels without editing |
 | Escape while dragging a noodle | drop it without changing anything |
@@ -306,7 +305,9 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | Click **Queue** in the run bar (or **2 running**, **1 needs you**, which is the same button) | open the queue panel in the dock: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. A running card's run button is a square that stops that card the same way; where the button takes no clicks (55 to 84 % zoom, or a hidden prompt block) the square is in the title row and the price stands alone: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (why on the card), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held, to be continued, or perhaps billed) and **Finished**, each row with a small picture of what that job made (not of what its card shows now) or its kind's icon. While a job can be stopped every row keeps room at its right for that button, so prices and statuses end at one edge, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as its price and, below it, **cost unresolved**, and stands under **Needs you** until the charge is settled. Once a job ended, its price is what the spending log has: **0.35 USD charged** where the provider said so or a person confirmed it, with the estimate beside its status when it differs (**Done (est. 0.50 USD)**), and otherwise still **0.35 USD est.** A job its provider asks nothing for is **Free**. A row says each thing once: the price column how much, the status whether anybody knows that it was billed. Where the list holds others too, **All**, **Running**, **Failed** and **Unresolved** list some of the jobs; with more than one job, **Total** above them adds up the listed ones, each currency on its own and charged, estimated, running and unresolved amounts apart. The filter is view state, forgotten when the panel closes. Under the same head **N charges may have been billed** counts every open charge of the spending log, also of jobs that were cleared or ran before a restart, and **Review charges** opens the panel that settles them (`usage.unresolved`). A price that is the most the job can cost shows as **Up to 0.08 USD**, open or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Keep result** (records it on its card; not called Retry, which on a failed job runs the card again), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). A card says its own state in its title row, an icon and a word (**Waiting**, **42 %**, **Failed**), with the time left or why it failed and what can be done where its result goes ([decision](decisions/2026-12-22-a-cards-state-is-on-the-card.md)). Once earlier runs show how long a model usually takes, a running card says about how much is left. A failed job in the queue has **Show details**, which writes out its error and what the provider or tool said; a press on **Failed** in the card's title row, or on **Details** below it, opens the queue there. Below 55% zoom the state is an icon in the card's corner, with the same press |
 | Click **Plugins** in the project menu | open the plugins panel (#172); in the browser it says packages last only for the session and can't run there (#823): every installed package with its version, state, licence, signer and grant. Type or **Choose…** a `.ncraft-plugin` file and **Check** it: a dry run shows who signed it (or that nobody did), its licence and the text of its licence and notice files, the IDs it adds and the capabilities and addresses it asks for (and, for an update, what is new), with nothing installed; **Install** or **Update** then imports it disabled. **Grant…** shows what a grant would allow, required capabilities ticked and fixed, optional ones to tick, before **Grant**; a data package says it needs none. **Enable**, **Disable**, **Revoke**, **Roll back to …** (a kept version, while disabled), **Uninstall** (asks to confirm) and **Remove unused versions** each dispatch one `plugins.*` command |
 | `−` / `+` under a generation card's prompt | one variation fewer or more. How many images one request makes (the parameter tagged `generated_image_count`) and **Variations as cards** are in **Run settings** |
-| Select one generation card | a toolbar above it: the model (opens the model picker), the aspect ratio (the choice tagged `aspect_ratio`, or else one whose options are all `W:H`), and Expand once it has an image |
+| Select one card | a toolbar above it with what acts on the card: **Expand** (it has an image), **Save result**, **Duplicate** (⌘/Ctrl+D), **Improve prompt** (a generation card), **Open as app** (a Technique card) and the card's menu. With several results **Save result** is a menu. A model that is switched off or about to be has a warning there that opens the model picker or its replacement |
+| `⋯` in a card's title row or its toolbar | the menu a right-click on the card opens |
+| **Tidy up all cards** in a card's menu or the palette | make every card as tall as what it shows and arrange them all for it, along their wires where there are any (`canvas.auto_format` with `card_layout: roomy`, one undo step). Each field keeps its cards: they are arranged inside it, its frame is fitted to them and it is placed as one. A card that can't be shown here goes along at the size of what stands in for it |
 | Edit a parameter | schema-typed value through `node.param_set`; Enter or blur commits, ⌘/Ctrl+Enter for multiline text |
 | ⌘/Ctrl+Z / ⌘/Ctrl+Shift+Z outside text fields | undo / redo document edits |
 
@@ -459,17 +460,30 @@ any zoom. See [the decision](decisions/2026-12-18-card-controls-editing-zoom.md)
 
 ## A card as an object
 
-From 55 % zoom up a card is one solid object: its title row, `card_head` over a hairline, then its body,
-`card_fill`, with two shadows under both. The title row takes the space above the body that a title always
-had and the first 8 points of the body's own margin, so card sizes, ports and saved positions are what they
-were; `card::object` is the whole of it and what is drawn round a card goes round that. Further out there is
-only the body, as a poster. See
-[the decision](decisions/2026-12-22-a-card-is-one-object.md).
+From 55 % zoom up a card is one solid object: its title row, `card_head` over a hairline, then its ports and
+what it holds on `card_fill`, with two shadows under all of it. `card::world_rect` is the whole card. It
+begins `card_lift` (18) above the node's saved position, so go through `card::place` and `card::position`.
+Further out it is a poster. See the decisions on
+[the object](decisions/2026-12-22-a-card-is-one-object.md) and
+[its ports](decisions/2026-12-22-ports-sit-in-rows.md).
 
 - **Title row.** A tile with the icon of what the card makes, in that type's colour (actions show sliders;
   Elements, Techniques, exports, folders and decks have an icon of their own), then the title as it is
   written. Its accessible name is **Rename** and that title. The row is a part of the card: click it to
   select, drag it to move, right-click it for the menu, double-click it to rename.
+- **Ports.** Under the title a row for each, 24 high: inputs on the left, outputs on the right of the same
+  rows (`card/ports.rs`). A row has the port's name, `text` when it is wired and `text_muted` when it isn't,
+  and beside an input what is wired to it: up to three 20-point pictures and "+2" for the rest, or the name
+  of the card it comes from. The dot sits on the card's edge in a half-round recess in the canvas's colour,
+  filled when wired and a ring when not, 4 points longer where a port takes several. An output opens to a
+  `+` under the pointer, with the focus, while it is dragged and while its card is selected. Nothing but the
+  order of the ports decides where they are (`noodle::anchor`). A card without ports, such as a note, has no
+  row for them: what it holds begins under its title.
+- **Wires beside a selection.** While something is selected, the wires that touch it keep their colour and the
+  others stand back to `wire_rest` of it. With nothing selected all are alike.
+- **The order of a list** is a number on each of its wires, near the input or in the middle of a short one.
+  Between cards too close for it the number is there under the pointer and while another is dragged, so that it
+  never covers a port.
 - **State.** What is said about a card stands at the right end of the title row, an icon in the state's
   colour and a word, and its detail where the result goes; nothing stands under a card
   ([decision](decisions/2026-12-22-a-cards-state-is-on-the-card.md)). `app/card_states.rs` works it out
@@ -492,18 +506,24 @@ only the body, as a poster. See
   with what the run was admitted at; a card without one, or too far out to press it, has a square in the
   title row.
 - **Several results** are a chip on the result, "2 of 3" with an arrow either side (`card/results.rs`). Press
-  it for the strip with all of them; ← and → step through them while the card has the focus.
+  the number for all of them, in one row under the picture and as wide as it, with **Clear**; ← and → step
+  through them while the card has the focus. **One result** has an icon there instead (`Icon::History`), which
+  opens what can be done with it. The chip never makes a card taller: it stands on the picture, beside the time
+  of a sound, or, where a card has neither, on its first row of ports without an output (`layout::Chips`).
+- **A sound** says how long it is beside its waveform, and how far it has played while it plays.
 - **On a picture** a chip is `chip_fill` with `chip_text`, 24 high, and stands on the picture itself; without
   one it looks like the card's controls.
 - **Far out** (below 55 %) the state is its icon on a 20-point disc in the corner and 3 points of progress
-  along the top; below 22 % a 2-point outline for what failed or needs attention.
+  along the top; below 22 % a 2-point outline for what failed or needs attention. The disc covers nothing
+  that is written: on a poster too low for both, the sign or the words under it are left out. A bypassed card has
+  the bypass icon there.
 - **Selected.** An `accent` ring 2 screen points wide (`selection_ring`), outside the card and touching it, so
   it covers nothing. The keyboard's focus ring stands off, outside that one. Ports are painted over both.
 - **Under the pointer** the edge fades to `card_stroke_hover`, and stays while the pointer is over anything
   the card holds.
 - **On top.** Selecting a card brings it to the front, once. It stays there when it is let go, until another
   one is selected. Clicks, wire drops and running pictures all go by that same order.
-- **What it holds**, from the top, 8 points from the edge (`card/layout.rs` shares out the height a card has;
+- **What it holds**, under its ports, 8 points from the edge, or down to 4 on a card so low that a setting would be cut off (`card/layout.rs` shares out the height a card has;
   what is left over goes to the picture or the prompt, and room too small for a picture is left out):
   - **The slot:** the picture, clip, sound, answer or 3D view on `prompt_fill`, whole and never cropped; beside
     a picture of another shape that ground has a third of the picture's average colour in it, and a hairline
@@ -511,13 +531,19 @@ only the body, as a poster. See
     there is none, the icon of its type and a few words. What is missing is said there too, such as a file
     that isn't found. An empty Folder card has its **Import folder…** button there; a filled one names the folder
     in a row with **Import again…**.
-  - **Settings,** a row each: the model first, then the kind's parameters from its schema. A slider's whole
-    row is the slider; double-click it, or press Enter on it, to type the number. What is typed stays in the
+    A Deck card's place is as tall as its first three slides side by side with how many there are under them.
+  - **Settings,** a row each: the model first, then the kind's parameters from its schema. Where they scroll,
+    the bar stands in the card's margin and the rows stay as wide as they are. A slider's whole
+    row is the slider, and where its mark meets the name or the number only its two ends are drawn; double-click it, or press Enter on it, to type the number. What is typed stays in the
     row until it is a value the setting takes, with what is wrong below the rows.
   - **The prompt,** and in the same block a row with what changes a run: the aspect ratio, the variations,
-    **Run settings**, and the run button. Where they don't fit side by side the aspect ratio gets a setting
-    row and the variations go into **Run settings**; the price is never cut. What a run does that isn't seen
-    there is said above the row: the variations where their counter had no room, several images for each request, reused results, one seed for all variations,
+    **Run settings** (which mode the wiring chooses, how many images each request makes, reuse, and what had no
+    room here), and the run button. All of them have room beside every usual price, **Price not known** too.
+    Beside a longer one the variations go into **Run settings** first and the aspect ratio next; the price is
+    never cut. **Run settings** opens over that row, else under it, else beside the card, and scrolls where
+    it must, so that it stays inside the canvas and the price in sight (`card/popover.rs`).
+    What a run does that isn't seen
+    there is said above the row: that no mode takes what is wired in, the variations where their counter had no room, several images for each request, reused results, one seed for all variations,
     Elements and mentions.
 - **The price** on the run button is the one the confirmation will ask for, and says how
   sure it is: **0.04 USD est.**, **up to 0.08 USD**, **0.04 USD so far**, **Free**, or **Price not known**.
@@ -699,6 +725,31 @@ events, with one exception: stepping to a card inside a collapsed field expands 
 one `field.update` undo step (which, like any edit, clears redo). If the field can't be expanded,
 its header is selected and framed and a notice says the match is inside. Search width 420, expanded height 128 and collapsed width 130 points are theme tokens.
 
+### How tall a card is
+
+`card/layout.rs` works out a card's height from the document alone: its ports, its settings, its prompt and
+the *stored* size of its picture. A picture that hasn't loaded, the zoom or a draft never changes it, so
+everything that asks (drawing, the map, arranging, dropping a wire) gets one answer. What a card shows for a
+moment, such as an error or what a run says, may make it up to 56 points taller, downwards.
+
+| It holds | Its place (**slot**) |
+|---|---|
+| a picture or clip | its own shape across the card, 72 to 380 high; beyond that it has bars beside it |
+| nothing yet, on a card that makes a picture | the shape its ratio or size setting asks for, so the first result changes nothing |
+| nothing yet, on an action | the shape of the picture wired into it |
+| a sound | 56 |
+| text | what it has, 3 to 14 lines; longer text scrolls |
+| a 3D model, a PDF page | 3:2, the page |
+
+A canvas says how much of that its cards may take (`Canvas::card_layout`):
+
+- **Roomy**, for every new canvas. All of it; more than 12 settings scroll.
+- **Compact**, for a canvas saved before there was a choice. No card reaches lower than it did when the
+  canvas was arranged, and one with nothing to show has no place for it. The slot gives way first, down to 120, then the prompt, then the settings scroll.
+
+`canvas.set_card_layout` changes it, and **Tidy up all cards** changes it and moves the cards apart. Commands
+that stack cards without knowing how tall they are use the distances in `engine::card_layout_cmds`.
+
 ### Format selection
 
 The selection bar (beside the project bar, or below it where there is no room) and the selected-card
@@ -715,7 +766,9 @@ this is the layout policy for stable repeated formatting, not coordinate clampin
 left/top insets are added to each cell origin to position the body. Body positions outside the
 canvas coordinate domain reject the entire action. Grid defaults to ceil(sqrt(selection count));
 programmatic callers can supply columns. Dependency order ranks the whole DAG, including paths
-through unselected nodes, then places selected ranks in left-to-right columns. It does not move
+through unselected nodes, then places selected ranks in left-to-right columns. When every node of the
+canvas is arranged, a field and its nodes are placed as one block; a smaller selection leaves fields where
+they are. It does not move
 unselected obstacles or promise optimal edge crossings. Reapplication with unchanged selection,
 logical extents and topology is a no-op, including after camera zoom changes and at large legal coordinates.
 Grid ordering groups connected positive vertical-overlap intervals, then orders each group by
@@ -744,7 +797,8 @@ nothing is said about where you are while a private canvas is open.
 
 Fields (#66) draw on the canvas layer, under the noodles and cards, in their palette colour
 (`Tokens::tag_color`) at `field_fill_opacity` (0.10, doubled for the header band). The header is
-`field_header_height` (32) tall, or taller at low zoom so its title stays readable; the selected
+`field_header_height` (32) tall, or taller at low zoom so its title stays readable: an arrow that says
+whether it is open, its name, and how many cards it has, muted; the selected
 field's outline uses `accent`. `F` pads the selection by `field_padding` (32) plus the header;
 a resize stops at `field_min_width` × `field_min_height` (160 × 96). Membership is explicit:
 moving a card over a zone doesn't join it. A collapsed field shows only its header: members
@@ -856,7 +910,7 @@ Bars float over the canvas, 12 points from the window's edge and from each other
 | Tag chip | beside it, while a tag filter is active | how many cards match, and the way to clear the filter |
 | Selection bar | beside that, or below where there is no room, while several cards are selected | Format selection |
 | Rail | left, 48 wide, buttons 36 | `+` (the only lit one), Search, Techniques, Elements, Canvases, Comments, and below a line the Agent where the host has one |
-| Run bar | top right, 44 high | who else is here, Queue, Share, **Run changed** with its price; with a Technique selected also Open as app |
+| Run bar | top right, 44 high | who else is here, Queue, Share, **Run changed** with its price |
 | Dock | right, below the run bar, 360 wide | one panel at a time |
 | Zoom pill, and the map above it | bottom right of the canvas, 36 high | the map, Fit, the zoom ([above](#minimap-and-fit-navigation)) |
 | Notices | bottom centre, at most 420 wide | what just happened ([Notices](#notices)) |
@@ -1359,7 +1413,7 @@ the same header, body and footer, its place and size from the shell, and is take
 | Shared parameters (bulk) | fixed: pinned top-right while several nodes are selected; panels opening over it step below its header | no | no | change the selection |
 | Project bar, rail, run bar, Tag filter and its chip, Format selection, Search, zoom pill, map | pinned chrome | no | no | its own control |
 | Discussions | docked | no | left edge | close button or its own control |
-| Comment pins, generation toolbar, Save result toolbar | attached to their card or comment | with the canvas | no | deselect |
+| Comment pins, toolbar of the selected card | attached to their card or comment | with the canvas | no | deselect |
 | Project menu, quick-add, Turn into, mentions, context menus | menu | no | no | Esc or click outside |
 | Model preview changed, Review model change, Rename field | question (`floating::question`), above panels | no (centred) | no | its buttons, Enter (primary), Escape or the backdrop (cancel) |
 | Unsaved changes (browser) | question (`floating::question`), above panels | no (centred) | no | its buttons; Escape or the backdrop cancels; Enter does nothing |
@@ -1371,10 +1425,13 @@ the same header, body and footer, its place and size from the shell, and is take
 | Run quote, export and the other modals | modal, above panels | no (centred) | no | their buttons only (Escape where noted); Enter is never wired to a paid run |
 | Notice, update banner, pending drop, folder import, library import, background export | notice | no | no | its own button |
 
-The generation and Save result toolbars draw in the panel order while their card is selected;
-they follow the card and are not cascaded. The generation toolbar stays on the free canvas: below the
-bars (#1115), and between the rail and the dock or the window's edge. A panel that fills the canvas of a
-small window leaves it out.
+The toolbar of a selected card draws in the panel order. It follows the card, so it is not cascaded, and it
+stays on the free canvas: below the bars (#1115), between the rail and the dock or the window's edge, and
+clear of the zoom pill and the map. Where there is no room for it over the card it goes under the card, or
+beside it, or past what is in the way; on a card with no room round it, under the title and the ports, so that
+it never covers those. **Run settings** and a card's results keep to the same free canvas (`card/popover.rs`)
+and scroll where it is too low for them. A panel that fills the canvas of a small window leaves it out. A comment pin that would lie on the
+toolbar, and take its clicks, stands beside it until the card is let go.
 
 ## Menu and panel inventory (#959, in progress)
 
@@ -1538,12 +1595,14 @@ several outputs offers a choice. An open menu keeps the historical result that w
 even when a new run finishes. A transient live-action preview cannot be saved as a finished
 result. With no saved media, the disabled actions explain how to obtain one.
 
-The selected card's hover toolbar offers Save result; generation cards retain Download.
+The selected card's toolbar has **Save result**: at once for one result, a menu for several.
 These actions share the existing `history.export` background file writer and its native dialog,
 which suggests the stored media's extension. Saving one file writes nothing beside it (except a
 recipe the person asked for, below) and does not edit the document or history selection. Save to folder passes the same exact historical
 selector to the workflow-result preview, manifest and worker (#966). The secure folder writer
 supports macOS and Linux; where folders can't be written the menu has **Save as ZIP…** instead.
+The browser can't ask where to save a file either: its menus have only **Download as ZIP**, and
+**Save result** and a result's **Export…** open the window of that ZIP (#1224).
 Individual Save as remains available on desktop Windows.
 
 **Save workflow results** (`app/results_save.rs`) shows what would be saved before it asks where:
@@ -1637,7 +1696,7 @@ Our own, in `assets/icons/nodecraft/`:
 | `Text`, `Image`, `Video`, `Audio`, `Mesh`, `Document`, `Style` | data types, in tiles and rows (`Icon::of`) |
 | `Plus`, `Minus`, `Check`, `Up`, `Down`, `Left`, `Right` | steppers, ticks, choices, submenus and headings that fold |
 | `Run`, `Play`, `Pause`, `Stop`, `Retry`, `Clock`, `Expand` | running, playing and waiting |
-| `Copy`, `Download`, `Publish`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent` | actions on a card or a selection |
+| `Copy`, `Download`, `Publish`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent`, `History`, `Tidy` | actions on a card, its results, a selection or the whole canvas |
 | `Fit`, `Map`, `Keyboard`, `Sun`, `Sliders`, `Ratio` | the view, settings and parameters |
 | `Chart` | the Spending button |
 | `Canvas` | the Canvases button, and a canvas in its list |

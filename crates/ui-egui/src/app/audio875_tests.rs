@@ -176,9 +176,7 @@ fn save967_streaming_preview_never_saves_the_previous_finished_take() {
     assert!(h.get_by_label(crate::result_save::folder_row()).accesskit_node().is_disabled());
     h.key_press(egui::Key::Escape);
     h.run();
-    let app = h.state();
-    let rect = app.view.rect_to_screen(app.viewport.min, *app.painted.get(&N).unwrap());
-    let pos = rect.left_top() + Vec2::splat(3.0);
+    let pos = super::tests::card_grip(h.state(), N);
     h.hover_at(pos);
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });

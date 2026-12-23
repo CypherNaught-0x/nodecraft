@@ -140,6 +140,7 @@ fn place(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         return Err(invalid("position is outside the canvas"));
     }
     let target = c.document.canvases().get(&p.canvas).ok_or_else(|| Error::new(ErrorKind::NotFound, "canvas does not exist"))?;
+    let down = crate::card_layout_cmds::source_step(target, step);
     let mut fresh = HashSet::new();
     for id in &p.ids {
         if target.nodes().contains_key(id) || !fresh.insert(*id) {
@@ -156,7 +157,7 @@ fn place(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let (mut changes, mut placed, mut media) = (Vec::new(), Vec::new(), Vec::new());
     for (index, (entry, id)) in entries.into_iter().zip(&p.ids).enumerate() {
         let (column, row) = (index % columns, index / columns);
-        let pos = Position { x: p.at.x + step * column as f32, y: p.at.y + step * row as f32 };
+        let pos = Position { x: p.at.x + step * column as f32, y: p.at.y + down * row as f32 };
         if !(within(pos.x) && within(pos.y)) {
             return Err(invalid("the cards would go outside the canvas"));
         }
@@ -283,7 +284,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: place_schema,
-            params_doc: "{canvas, items: [{hash}] (1-32), ids: [NodeId] (one new card id per item), at: {x, y}, step?: grid spacing (320)} -> {placed: [{id, kind, hash, name, origin}]}; puts My library's entries on `canvas` as source cards titled with their names, in a grid from `at`, as one undo step. Files the project lacks are copied in through the import checks (hash, type, size caps). Reads the library as last listed (library.saved reads it afresh); refused whole if any entry is unknown or an id is taken.",
+            params_doc: "{canvas, items: [{hash}] (1-32), ids: [NodeId] (one new card id per item), at: {x, y}, step?: grid spacing (320); on a roomy canvas rows are at least 480 apart} -> {placed: [{id, kind, hash, name, origin}]}; puts My library's entries on `canvas` as source cards titled with their names, in a grid from `at`, as one undo step. Files the project lacks are copied in through the import checks (hash, type, size caps). Reads the library as last listed (library.saved reads it afresh); refused whole if any entry is unknown or an id is taken.",
             enabled: enabled_place,
             run: place,
         },

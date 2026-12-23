@@ -157,6 +157,7 @@ pub mod usage_summary_cmds;
 
 pub use session::{DocChanged, PreparedImports, PreparedStorage, Session};
 
+pub mod card_layout_cmds;
 pub mod provider_routing;
 pub mod provider_setup;
 pub mod shell_view_cmds;

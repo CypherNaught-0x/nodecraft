@@ -253,7 +253,7 @@ impl NodeCraftApp {
             ui.set_width(t.file_menu_width.min(ui.ctx().content_rect().width() - t.navigation_margin * 2.0));
             ask = ask.take().or(self.canvas_row_menu(ui, t, row));
         });
-        crate::stock::context_menu(&shown, |ui| ask = ask.take().or(self.canvas_row_menu(ui, t, row)));
+        crate::stock::context_menu(&shown, None, |ui| ask = ask.take().or(self.canvas_row_menu(ui, t, row)));
         ask
     }
 

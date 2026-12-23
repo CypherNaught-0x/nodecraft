@@ -61,20 +61,32 @@ pub(super) fn outline(painter: &egui::Painter, object: Rect, zoom: f32, t: &Toke
 }
 
 /// The wire that goes on through the card: from the first input to the first output of its type, along
-/// the margins so that it never runs through a word. `body` is the card without its title.
-pub(super) fn through(painter: &egui::Painter, body: Rect, inputs: &[nodecraft_graph::Port], outputs: &[nodecraft_graph::Port], t: &Tokens) {
-    let Some((output, input)) = outputs.iter().enumerate().find_map(|(n, out)| {
+/// their rows, in what each leaves `free` between the names of its ports.
+pub(super) fn through(
+    painter: &egui::Painter,
+    card: Rect,
+    inputs: &[nodecraft_graph::Port],
+    outputs: &[nodecraft_graph::Port],
+    free: &BTreeMap<usize, egui::Rangef>,
+    t: &Tokens,
+) {
+    let Some((output, input, modality)) = outputs.iter().enumerate().find_map(|(n, out)| {
         let modality = out.port_type.modality;
-        inputs.iter().position(|port| port.port_type.modality == modality).map(|input| (n, (input, modality)))
+        inputs.iter().position(|port| port.port_type.modality == modality).map(|input| (n, input, modality))
     }) else {
         return;
     };
-    let (input, modality) = input;
-    let from = noodle::anchor(body, Side::Input, input, inputs.len());
-    let to = noodle::anchor(body, Side::Output, output, outputs.len());
-    // In the middle of the card's margin, and of what lies between its title row and its first part.
-    let lane = body.shrink2(Vec2::new(t.space_xs, t.space_m));
-    let path = [Pos2::new(lane.left(), from.y), lane.left_top(), lane.right_top(), Pos2::new(lane.right(), to.y)];
-    let [size, apart] = t.bypass_dots;
-    painter.extend(egui::Shape::dotted_line(&path, t.wire(modality), apart, size / 2.0));
+    let (Some(from), Some(to)) = (free.get(&input), free.get(&output)) else { return };
+    let enter = noodle::anchor(card, Side::Input, input, inputs.len()).y;
+    let leave = noodle::anchor(card, Side::Output, output, outputs.len()).y;
+    // Between two rows it goes before the names of the outputs there.
+    let turn = free.range(input.min(output)..=input.max(output)).map(|(_, row)| row.max).fold(f32::INFINITY, f32::min);
+    let mut path = vec![Pos2::new(from.min, enter), Pos2::new(turn, enter)];
+    if input != output {
+        path.extend([Pos2::new(turn, leave), Pos2::new(to.max, leave)]);
+    }
+    if from.min < turn {
+        let [size, apart] = t.bypass_dots;
+        painter.extend(egui::Shape::dotted_line(&path, t.wire(modality), apart, size / 2.0));
+    }
 }

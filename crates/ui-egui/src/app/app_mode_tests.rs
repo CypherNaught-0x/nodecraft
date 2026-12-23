@@ -56,10 +56,25 @@ fn png() -> Vec<u8> {
 
 fn open(h: &mut Harness<'static, NodeCraftApp>) {
     h.state_mut().selection.only(PLACED);
-    // The top bar grows to fit the button, then settles.
     h.run();
+    crate::app::card_toolbar::press(h, "Open as app");
     h.run();
-    crate::app::topbar_tests::open_entry(h, "Open as app");
+    assert!(h.state().app_mode.is_some(), "{:?}", h.state().notice);
+}
+
+/// One place for it on the screen, the toolbar over the card, and one in the palette.
+#[test]
+fn a_selected_technique_has_one_way_to_its_form_in_sight_and_one_in_the_palette() {
+    let mut h = with_app();
+    assert_eq!(h.query_all_by_label("Open as app").count(), 0);
+    h.state_mut().selection.only(PLACED);
+    h.run();
+    assert_eq!(h.query_all_by_label("Open as app").count(), 1);
+    let command = nodecraft_engine::shell_view_cmds::View::App.id();
+    let entries = h.state().palette_entries();
+    let entry = entries.iter().find(|entry| entry.label == "Open as app").unwrap();
+    assert_eq!((&entry.target, entry.unavailable.as_deref()), (&crate::palette::Target::Command(command), None));
+    h.state_mut().session.dispatch(command, &json!({})).unwrap();
     h.run();
     assert!(h.state().app_mode.is_some(), "{:?}", h.state().notice);
 }

@@ -84,15 +84,43 @@ fn the_run_button_says_what_the_confirmation_will_ask_for() {
 
 #[test]
 fn how_many_a_run_makes_is_on_the_card_when_the_price_takes_the_counters_room() {
-    let dear = MOCK_IMAGE.replace(r#"price = "0.04 USD" }"#, "price = \"123456.78 USD\" }\nup_to = true");
+    let dear = MOCK_IMAGE.replace(r#"price = "0.04 USD" }"#, "price = \"123456789.01 USD\" }\nup_to = true");
     let (mut h, _) = scene_in_catalog("mock-square", false, &dear);
     settle(&mut h);
     assert!(h.query_by_label_contains(" variations").is_none(), "one for one press goes without saying");
     h.state_mut().session.dispatch("node.variations_set", &json!({"canvas": C, "id": N, "count": 4})).unwrap();
     settle(&mut h);
-    assert_eq!(on_the_key(&h).as_deref(), Some("up to 493827.12 USD"));
+    assert_eq!(on_the_key(&h).as_deref(), Some("up to 493827156.04 USD"));
     assert!(h.query_by_label("More variations").is_none(), "the counter is in the run settings");
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Aspect").is_some(), "what the ratio is nothing else says");
     assert!(h.get_by_label("4 variations").rect().bottom() <= h.get_by_role_and_label(Role::Button, "Generate").rect().top());
+}
+
+#[test]
+fn the_ratio_and_the_counter_have_room_beside_every_usual_price() {
+    let bound = MOCK_IMAGE.replace(r#"price = "0.04 USD" }"#, "price = \"0.04 USD\" }\nup_to = true");
+    let unsure = MOCK_IMAGE.replace(r#"{ type = "per_call", price = "0.04 USD" }"#, r#"{ type = "by_usage", currency = "USD" }"#);
+    let mut places = Vec::new();
+    for catalog in [MOCK_IMAGE, &bound, &unsure] {
+        let (mut h, _) = scene_in_catalog("mock-square", false, catalog);
+        for ratio in ["1:1", "16:9"] {
+            let set = json!({"canvas": C, "id": N, "name": "aspect", "value": {"type": "text", "value": ratio}});
+            h.state_mut().session.dispatch("node.param_set", &set).unwrap();
+            settle(&mut h);
+            let choice = h.get_by_role_and_label(Role::ComboBox, "Aspect");
+            assert_eq!(choice.accesskit_node().value().as_deref(), Some(ratio));
+            let more = h.get_by_label("More variations").rect();
+            let settings = h.get_by_label("Run settings").rect();
+            let key = h.get_by_role_and_label(Role::Button, "Generate").rect();
+            let parts = [choice.rect(), h.get_by_label("Fewer variations").rect(), more, settings, key];
+            for pair in parts.windows(2) {
+                assert!(pair[0].right() <= pair[1].left() + 0.5, "{ratio}: {:?} is over what follows it: {parts:?}", pair[0]);
+            }
+            places.push((ratio, choice.rect().left(), settings.left()));
+        }
+    }
+    let first = &places[..2];
+    assert!(places.chunks(2).all(|one| one == first), "whatever a run costs, they stay where they are: {places:?}");
 }
 
 /// Every variation is in the price, and a run that is refused has none.
@@ -265,7 +293,7 @@ fn pictures_of_cards_with_prices() {
     let picture = Value::Media(nodecraft_types::AssetRef {
         hash: app.session.import_asset(&super::super::card_surface_tests::picture()).unwrap(),
         mime: "image/png".parse().unwrap(),
-        meta: Default::default(),
+        meta: nodecraft_types::MediaMeta { width: Some(480), height: Some(270), ..Default::default() },
     });
     let answer = text("Low sun over a long ridge. The wind has just dropped, and the haze sits in the hollows between the dunes.");
     let cards = [

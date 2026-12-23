@@ -926,6 +926,7 @@ fn template(id: &str) -> (Session, Value) {
         "node.cache_set" => json!({"canvas":canvas(),"id":node_id(1),"enabled":true}),
         "node.variations_set" => json!({"canvas":canvas(),"id":node_id(1),"count":3}),
         "canvas.set_variation_cards" => json!({"canvas":canvas(),"cards":true}),
+        "canvas.set_card_layout" => json!({"canvas":canvas(),"layout":"roomy"}),
         "node.mask_set" => json!({"canvas":canvas(),"id":node_id(1),"strokes":[{"size":0.1,"hardness":0.5,"points":[[0.5,0.5]]}]}),
         "mask.create" => json!({"canvas":canvas(),"from":{"node":node_id(1),"port":"out"},"expand":node_id(7),"mask":node_id(8),
             "edges":[nodecraft_types::EdgeId::from_bytes([0x77; 16]),nodecraft_types::EdgeId::from_bytes([0x78; 16])],"pos":{"x":1,"y":2}}),

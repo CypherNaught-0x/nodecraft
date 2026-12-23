@@ -66,7 +66,7 @@ fn a_running_card_says_how_far_it_is_and_what_stopping_it_leaves() {
     let square = h
         .get_all_by_role_and_label(Role::Button, "Stop this card")
         .map(|node| node.rect())
-        .find(|rect| rect.center().y < card.top())
+        .find(|rect| rect.center().y < card.top() + 36.0 * 0.7)
         .expect("a stop button in the title row");
     assert_eq!(h.query_all_by_role_and_label(Role::Button, "Stop this card").count(), 1, "one square, the one that works");
     assert!(h.query_by_label("0.04 USD est.").is_some(), "and the price where it was");

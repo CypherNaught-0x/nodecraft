@@ -44,11 +44,10 @@ fn a_sound_card_has_room_for_its_waveform() {
     let kind = kinds.get("source.audio").unwrap();
     let configured = kind.resolve_instance(&sound).unwrap();
     let unconfigured = kind.resolve_instance(&empty).unwrap();
-    let grown = crate::card::world_size(&sound, Some(&configured), &t).y - crate::card::world_size(&empty, Some(&unconfigured), &t).y;
-    // A configured asset adds its real Remove button row as well as the media region.
-    let remove_row = t.body_size + t.control_gap * 2.0;
-    assert_eq!(remove_row, 25.0);
-    assert_eq!(grown, t.card_preview_height + remove_row);
+    let height = |node: &nodecraft_graph::Node, kind: &nodecraft_nodes::NodeDescriptor| crate::card::world_size(node, Some(kind), &t).y;
+    // Under its port: the waveform and a margin.
+    assert_eq!(height(&sound, &configured), 72.0 + 56.0 + 8.0);
+    assert!(height(&empty, &unconfigured) < height(&sound, &configured));
 }
 
 #[test]

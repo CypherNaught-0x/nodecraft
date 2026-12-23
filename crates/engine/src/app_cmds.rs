@@ -18,7 +18,7 @@ const MAX_COORDINATE: f32 = 10_000_000.0;
 const MAX_VALUES: usize = 64;
 /// Where form sources sit, relative to the technique node: one column to its left.
 const SOURCE_OFFSET_X: f32 = -360.0;
-const SOURCE_STEP_Y: f32 = 160.0;
+const SOURCE_STEP_Y: f32 = crate::card_layout_cmds::LOW_SOURCE_STEP;
 
 fn canvas<'a>(c: &'a Context<'_>, id: CanvasId) -> Result<&'a Canvas, Error> {
     c.document.canvases().get(&id).ok_or_else(|| Error::new(ErrorKind::NotFound, "canvas does not exist"))
@@ -200,6 +200,7 @@ fn input_set(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         return Err(Error::new(ErrorKind::Conflict, "this input is wired on the canvas; take its wires off to fill it from the form"));
     }
     let kind = c.kinds.get(kind_id)?;
+    let down = crate::card_layout_cmds::source_step(canvas, SOURCE_STEP_Y);
     let mut changes = Vec::new();
     let mut sources = Vec::with_capacity(p.values.len());
     for (n, value) in p.values.iter().enumerate() {
@@ -222,7 +223,7 @@ fn input_set(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         }
         let mut source = kind.instantiate_instance(id, Default::default(), &supplied)?;
         let row = f32::from(u16::try_from(n).unwrap_or(u16::MAX));
-        source.pos = Position { x: node.pos.x + SOURCE_OFFSET_X, y: node.pos.y + row * SOURCE_STEP_Y };
+        source.pos = Position { x: node.pos.x + SOURCE_OFFSET_X, y: node.pos.y + row * down };
         if !(source.pos.x.is_finite() && source.pos.y.is_finite() && source.pos.x.abs() <= MAX_COORDINATE && source.pos.y.abs() <= MAX_COORDINATE) {
             return Err(invalid("the form's input would land outside the canvas"));
         }

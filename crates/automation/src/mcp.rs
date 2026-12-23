@@ -275,6 +275,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "node.cache_set",
     "node.variations_set",
     "canvas.set_variation_cards",
+    // How tall a canvas's cards may be: one undoable edit that moves nothing.
+    "canvas.set_card_layout",
     // Refills a Folder card with files already in the project; one undoable edit.
     "folder.fill",
     "node.shader_set",

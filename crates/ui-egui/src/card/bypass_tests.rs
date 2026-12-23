@@ -79,10 +79,12 @@ fn scene(kind: ThemeKind, zoom: f32) -> Harness<'static, Scene> {
                     export_folder: None,
                     include_recipe: false,
                     links: None,
+                    wired: &[],
                     model: None,
                     price: crate::controls::Price::Pending,
                     status: &states::IDLE,
                     sketch: None,
+                    mode: None,
                 };
                 show(&mut ui, &view, node, card, editor, false, t);
             }
@@ -93,7 +95,7 @@ fn scene(kind: ThemeKind, zoom: f32) -> Harness<'static, Scene> {
     h
 }
 
-/// The part of the screen a card takes, body only.
+/// The part of the screen a card takes.
 fn body(h: &Harness<'_, Scene>, id: NodeId, zoom: f32, t: &Tokens) -> Rect {
     let (node, ..) = h.state().cards.iter().find(|(node, ..)| node.id == id).unwrap();
     let descriptor = h.state().kinds.get(&node.kind).unwrap().descriptor();
@@ -115,7 +117,10 @@ fn only_a_bypassed_card_is_see_through() {
             // dots of the grid don't matter.
             let margin = |id| {
                 let body = body(&h, id, zoom, t);
-                (0..12).map(|i| at(Pos2::new(body.left() + 5.0 * zoom, body.top() + (120.0 + 13.0 * i as f32) * zoom))).collect::<Vec<_>>()
+                // Of a poster, the part above the shade its name stands on.
+                let (from, to) = if zoom >= BODY_MIN_ZOOM { (80.0 * zoom, body.height() - 20.0 * zoom) } else { (20.0 * zoom, 90.0 * zoom) };
+                let (from, to) = (body.top() + from, body.top() + to);
+                (0..12).map(|i| at(Pos2::new(body.left() + 5.0 * zoom, from + (to - from) * i as f32 / 11.0))).collect::<Vec<_>>()
             };
             let count = |id, color| margin(id).into_iter().filter(|seen| *seen == color).count();
             if zoom >= BODY_MIN_ZOOM {
@@ -132,15 +137,7 @@ fn only_a_bypassed_card_is_see_through() {
             }
 
             // Down its left edge the outline comes and goes.
-            let object = object(
-                Rect::from_min_max(
-                    ((body(&h, WORDS, zoom, t).min - PAN).to_vec2() / zoom).to_pos2(),
-                    ((body(&h, WORDS, zoom, t).max - PAN).to_vec2() / zoom).to_pos2(),
-                ),
-                zoom,
-                t,
-            );
-            let edge = CanvasView { zoom, pan: PAN }.rect_to_screen(Pos2::ZERO, object);
+            let edge = body(&h, WORDS, zoom, t);
             let line: Vec<bool> = (0..(120.0 * zoom) as u32 * 2)
                 .map(|i| at(Pos2::new(edge.left() + 0.6 * zoom, edge.top() + 40.0 * zoom + i as f32 / 2.0)) != t.canvas_bg)
                 .collect();

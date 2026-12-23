@@ -24,9 +24,23 @@ pub(super) struct CardStates {
     /// What cards are made to say, for a picture of it.
     #[cfg(test)]
     pub(super) posed: BTreeMap<NodeId, Status>,
+    /// Cards that are bypassed, for a picture of it.
+    #[cfg(test)]
+    pub(super) off: BTreeSet<NodeId>,
 }
 
 impl CardStates {
+    /// Nothing switches a card off yet; how one looks is ready.
+    #[cfg(not(test))]
+    pub(super) fn bypassed(&self, _: NodeId) -> bool {
+        false
+    }
+
+    #[cfg(test)]
+    pub(super) fn bypassed(&self, node: NodeId) -> bool {
+        self.off.contains(&node)
+    }
+
     /// Notes which cards finished since the last frame. Call before the cards are drawn.
     pub(super) fn refresh(&mut self, runs: Option<&Runs>, canvas: CanvasId, ctx: &egui::Context) {
         if self.canvas != Some(canvas) {

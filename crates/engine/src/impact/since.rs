@@ -144,4 +144,5 @@ fn rest_differs(old: &Canvas, new: &Canvas) -> bool {
         || old.comments() != new.comments()
         || old.is_private() != new.is_private()
         || old.variation_cards() != new.variation_cards()
+        || old.card_layout() != new.card_layout()
 }

@@ -36,8 +36,9 @@ fn id(n: u8) -> NodeId {
     NodeId::from_bytes([n; 16])
 }
 
-/// Four results, all wired into an Export to folder card, and `extra`. Two titles are one file
-/// name but for their case, and one image is of a kind that can't hold its recipe.
+/// Four results, all wired into an Export to folder card, and `extra`. Two of them ask for one file
+/// name, and one image is of a kind that can't hold its recipe. No two names differ only by case:
+/// a folder takes both of those on some systems, and a ZIP never does.
 fn session(extra: Option<(&str, &[u8])>) -> (Session, Arc<Held>) {
     session_with(extra.map(|(title, bytes)| (title, bytes, "image/png", "image")))
 }
@@ -46,7 +47,7 @@ fn session_with(extra: Option<(&str, &[u8], &str, &str)>) -> (Session, Arc<Held>
     let (one, two, photo) = (png(10), png(200), jpeg());
     let mut files: Vec<(&str, &[u8], &str, &str)> = vec![
         ("Fox", &one, "image/png", "image"),
-        ("fox", &two, "image/png", "image"),
+        ("Fox", &two, "image/png", "image"),
         ("fox", &photo, "image/jpeg", "image"),
         ("Sound", SOUND, "audio/wav", "audio"),
     ];
@@ -195,6 +196,7 @@ fn names_differ_by_more_than_case_and_are_safe_on_every_system() {
     let gone = png(77);
     let (mut s, _) = session(Some(("con", &gone)));
     s.import_asset(&gone).unwrap();
+    s.dispatch("node.title", &json!({"canvas": C, "id": id(2), "title": "fox"})).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("results.zip");
     s.dispatch("export.results_zip", &results_args(&path)).unwrap();
@@ -287,7 +289,7 @@ fn a_file_named_like_an_earlier_recipe_costs_only_itself() {
     assert_eq!((&last["file"], &last["state"]), (&json!("fox.jpg.recipe.json"), &json!("failed")), "{result}");
     assert!(last["reason"].as_str().unwrap().contains("already"), "{last}");
     let saved = unzipped(&std::fs::read(&path).unwrap());
-    assert_eq!(names(&saved), ["Fox.png", "fox (2).png", "fox.jpg", "fox.jpg.recipe.json", "Sound.wav"]);
+    assert_eq!(names(&saved), ["Fox.png", "Fox (2).png", "fox.jpg", "fox.jpg.recipe.json", "Sound.wav"]);
     assert_ne!(saved[3].1, notes);
     // Without recipes the name is free.
     args["recipe"] = json!(false);

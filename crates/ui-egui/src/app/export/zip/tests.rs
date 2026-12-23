@@ -3,7 +3,7 @@
 use super::super::card::NO_FOLDERS;
 use crate::app::NodeCraftApp;
 use crate::app::export_tests::{EXPORT_TESTS, Held, finish, request_close, with_image};
-use crate::app::recipe::tests::{CARD, app, evidence, menu, png, press, press_top, recipe_in, show};
+use crate::app::recipe::tests::{C, CARD, PICTURE, app, evidence, menu, png, press, press_top, recipe_in, show};
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
@@ -316,6 +316,64 @@ fn a_card_is_downloaded_in_the_browser() {
     assert!(name.ends_with(".zip"), "{name}");
     assert_eq!(files(&bytes)[0].0, "Fox-out-1.png");
     assert_eq!(h.state().notice.as_deref(), Some(format!("Exported 1 file to {name}.").as_str()));
+}
+
+/// No save button is a dead end where no dialog can ask for a file: one result and all of them.
+#[test]
+fn a_cards_toolbar_downloads_its_results_in_the_browser() {
+    let _serial = EXPORT_TESTS.lock().unwrap();
+    let _browser = NoFolders::new();
+    let mut h = show(app(&png(), "image/png", false));
+    h.state_mut().exports.runner = None;
+    h.state_mut().exports.memory = Some(nodecraft_engine::zip_export::BROWSER_LIMIT);
+    for count in [1, 2] {
+        if count == 2 {
+            let image = |shade| {
+                let png = nodecraft_media::encode_png(8, 8, &[shade; 256], &Default::default()).unwrap();
+                (png, "image/png".parse().unwrap())
+            };
+            let made = [image(90), image(200)].map(|(png, mime)| {
+                let hash = h.state_mut().session.import_asset(&png).unwrap();
+                nodecraft_types::Value::Media(nodecraft_types::AssetRef { hash, mime, meta: Default::default() })
+            });
+            let made = Generation::new(GenerationId::from_bytes([0x5a; 16]), vec![nodecraft_types::Value::List(made.to_vec())]);
+            h.state_mut().session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": PICTURE, "generation": made}]})).unwrap();
+        }
+        h.state_mut().selection.only(PICTURE);
+        h.run_steps(3);
+        crate::app::card_toolbar::press(&mut h, "Save result");
+        if count == 2 {
+            assert!(h.query_by_label("All 2 to a folder…").is_none());
+            h.get_by_label("All 2 as one ZIP…").click();
+        }
+        h.run_steps(4);
+        h.get_by_label("Only the chosen historical result items.");
+        press_top(&mut h, "Save as ZIP…");
+        wait(&mut h, DONE);
+        let (_, bytes) = h.state_mut().exports.downloaded.take().unwrap();
+        let saved = files(&bytes);
+        assert_eq!(saved.iter().filter(|(name, _)| name.ends_with(".png")).count(), count, "{:?}", saved.iter().map(|(name, _)| name).collect::<Vec<_>>());
+        press(&mut h, "Done");
+    }
+}
+
+/// A Technique's form stays open while another canvas is shown, and saves from the one it is on.
+#[test]
+fn a_result_is_downloaded_from_its_own_canvas_whichever_is_open() {
+    let _serial = EXPORT_TESTS.lock().unwrap();
+    let _browser = NoFolders::new();
+    let mut h = show(app(&png(), "image/png", false));
+    h.state_mut().exports.runner = None;
+    h.state_mut().exports.memory = Some(nodecraft_engine::zip_export::BROWSER_LIMIT);
+    assert!(h.state_mut().create_canvas(false) && h.state().canvas != C);
+    let made = h.state().session.document().canvases()[&C].nodes()[&PICTURE].active.unwrap();
+    h.state_mut().start_export(C, PICTURE, made, None, None, "picture.png");
+    h.run_steps(4);
+    assert_eq!(h.state().notice, None);
+    press_top(&mut h, "Save as ZIP…");
+    wait(&mut h, DONE);
+    let (_, bytes) = h.state_mut().exports.downloaded.take().unwrap();
+    assert_eq!(files(&bytes).iter().filter(|(name, _)| name.ends_with(".png")).count(), 1);
 }
 
 #[test]

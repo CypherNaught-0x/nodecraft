@@ -24,12 +24,8 @@ fn with_images() -> Harness<'static, NodeCraftApp> {
 }
 
 fn right_click(h: &mut Harness<'static, NodeCraftApp>, id: NodeId) {
-    let pos = {
-        let app = h.state();
-        let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
-        let descriptor = app.session.kinds().get(&node.kind).ok().map(|k| k.descriptor());
-        app.view.rect_to_screen(app.viewport.min, card::world_rect(node, descriptor, app.theme.tokens())).left_center() + Vec2::new(6.0, 0.0)
-    };
+    // In its left margin: its foot is under the minimap here.
+    let pos = super::tests::card_on_screen(h.state(), id).left_center() + Vec2::new(4.0, 0.0);
     h.hover_at(pos);
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });

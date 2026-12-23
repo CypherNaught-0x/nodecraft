@@ -101,6 +101,10 @@ impl NodeCraftApp {
         }
         self.preview_results(params);
     }
+    /// Saves `targets`, results of cards on `canvas`, which need not be the one that is open.
+    pub(super) fn start_results_save_from(&mut self, canvas: nodecraft_types::CanvasId, targets: Vec<nodecraft_engine::results_export::ResultSelector>) {
+        self.preview_results(json!({"canvas": canvas, "history": "all", "targets": targets}));
+    }
     /// Saves `nodes`' results, starting on their active results only when `active` (a Batch
     /// Generate sheet's rows, #163); the dialog still offers their whole history.
     pub(in crate::app) fn start_results_save_nodes(&mut self, nodes: Vec<nodecraft_types::NodeId>, active: bool) {

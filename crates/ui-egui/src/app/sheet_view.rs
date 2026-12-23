@@ -362,6 +362,7 @@ impl NodeCraftApp {
         self.sheet.renaming = None;
         self.palette = None;
         self.turn_into = None;
+        self.menu_at = None;
         self.return_to_place();
     }
 

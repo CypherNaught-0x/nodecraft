@@ -180,7 +180,7 @@ fn create(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: Create = params(value)?;
     free(c, p.canvas)?;
     let title = p.title.as_deref().map_or_else(|| Ok(new_title(c.document)), titled)?;
-    let changes = with_room(c, vec![Change::AddCanvas { canvas: Canvas::new(p.canvas, title.clone()) }])?;
+    let changes = with_room(c, vec![Change::AddCanvas { canvas: Canvas::roomy(p.canvas, title.clone()) }])?;
     edit(c, changes, json!({"canvas": p.canvas, "title": title}))
 }
 

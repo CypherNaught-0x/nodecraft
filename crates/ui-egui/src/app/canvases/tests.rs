@@ -471,3 +471,45 @@ fn pictures_of_the_canvases_panel() {
         save_both(&mut h, &folder, &format!("canvases-none{at}"));
     }
 }
+
+/// A card's menu that was asked for belongs to that card, not to one with its id in the next project: every new
+/// project's first card has the same.
+#[test]
+fn a_cards_menu_doesnt_open_after_another_canvas_or_project_was() {
+    let mut app = app();
+    app.session.attach_storage(Box::new(nodecraft_format::MemoryStorage::default())).unwrap();
+    let mut h = harness(app);
+    let ctx = h.ctx.clone();
+    let at = h.state().viewport.center();
+    h.state_mut().open_card_menu(&ctx, NodeId::from_bytes([1; 16]), at);
+    h.state_mut().open_canvas(D);
+    h.run_steps(4);
+    h.state_mut().open_canvas(C);
+    h.run_steps(4);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+
+    assert!(h.state_mut().start_new_project(true));
+    h.run_steps(4);
+    let first = h.state().session.document().canvases()[&h.state().canvas].nodes().keys().next().copied().unwrap();
+    h.state_mut().open_card_menu(&ctx, first, at);
+    assert!(h.state_mut().start_new_project(true));
+    h.run_steps(4);
+    assert!(h.state().session.document().canvases()[&h.state().canvas].nodes().contains_key(&first));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    // Asked for again, it opens.
+    h.state_mut().open_card_menu(&ctx, first, at);
+    h.run_steps(4);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+}
+
+/// New here means roomy: from the panel, and in a new project.
+#[test]
+fn canvases_made_here_have_room_for_tall_cards() {
+    let mut app = app();
+    app.session.attach_storage(Box::new(nodecraft_format::MemoryStorage::default())).unwrap();
+    let mut h = harness(app);
+    assert!(h.state_mut().create_canvas(false));
+    assert_eq!(h.state().card_heights(), nodecraft_graph::CardLayout::Roomy);
+    assert!(h.state_mut().start_new_project(true));
+    assert_eq!(h.state().card_heights(), nodecraft_graph::CardLayout::Roomy);
+}

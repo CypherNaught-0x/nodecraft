@@ -309,7 +309,7 @@ pub(super) fn stop_key(ui: &mut egui::Ui, going: &Going, live: bool, intents: &m
 }
 
 /// How tall a chip on a picture is.
-pub(super) const CHIP: f32 = 24.0;
+pub(crate) const CHIP: f32 = 24.0;
 /// What a chip stands on: dark on a `picture`, and like the card's controls elsewhere.
 pub(super) fn chip_ground(painter: &egui::Painter, chip: Rect, picture: bool, t: &Tokens) {
     if picture {
@@ -526,12 +526,13 @@ pub(super) fn corner_size(marks: usize, t: &Tokens) -> Vec2 {
 }
 
 /// The state's icon on a disc in the corner of a card too small for words, a dark one on a `picture`.
-pub(super) fn corner(ui: &egui::Ui, card: Rect, picture: bool, status: &Status, zoom: f32, intents: &mut Vec<Intent>, t: &Tokens) {
+/// Returns where another would go, if there is room.
+pub(super) fn corner(ui: &egui::Ui, card: Rect, picture: bool, status: &Status, zoom: f32, intents: &mut Vec<Intent>, t: &Tokens) -> Option<Rect> {
     let (disc, icon, gap) = (DISC / zoom, 12.0 / zoom, t.space_xs / zoom);
     let mut center = Pos2::new(card.right() - gap - disc / 2.0, card.top() + gap + disc / 2.0);
     for mark in &status.marks {
         if center.x - disc / 2.0 < card.left() + gap {
-            break;
+            return None;
         }
         let place = Rect::from_center_size(center, Vec2::splat(disc));
         let response = respond(ui, crate::theme::at_least(place, t.min_target / zoom), mark, intents);
@@ -547,6 +548,7 @@ pub(super) fn corner(ui: &egui::Ui, card: Rect, picture: bool, status: &Status, 
         crate::focus::ring_if_focused(ui, ui.painter(), &response, place, disc / 2.0, 1.0 / zoom, t);
         center.x -= disc + gap;
     }
+    (center.x - disc / 2.0 >= card.left() + gap).then(|| Rect::from_center_size(center, Vec2::splat(disc)))
 }
 
 #[cfg(test)]

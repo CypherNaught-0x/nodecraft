@@ -4,8 +4,8 @@ use crate::commands::Services;
 use crate::session::Session;
 use nodecraft_exec::{fanout, staleness};
 use nodecraft_graph::{
-    CanvasContents, Comment, CommentReply, Edge, Endpoint, Field, Generation, Incomplete, JobSettings, Missing, MissingItem, Node, Position, SentKey, Tag,
-    Technique,
+    CanvasContents, CardLayout, Comment, CommentReply, Edge, Endpoint, Field, Generation, Incomplete, JobSettings, Missing, MissingItem, Node, Position,
+    SentKey, Tag, Technique,
 };
 use nodecraft_types::{CommentId, EdgeId, FieldId, GenerationId, NodeId, ProjectId, TagId, Value};
 use std::cell::Cell;
@@ -86,6 +86,7 @@ fn busy_canvas() -> Canvas {
         tags: vec![Tag { id: tag, title: "Keep".into(), color: None }],
         private: true,
         variation_cards: true,
+        card_layout: CardLayout::Roomy,
     };
     let bare = Canvas::holding(C, "Mood board", CanvasKind::Canvas, contents.clone()).unwrap();
     let mut nodes = contents.nodes.clone();
@@ -134,6 +135,34 @@ fn a_canvas_is_created_with_the_next_free_name_and_one_undo_takes_it_back() {
     }
 }
 
+/// A new canvas has room for cards as tall as what they show. One from before keeps its low cards: so does
+/// its copy, whose cards are placed as they were, and it is saved as it was after going and coming back.
+#[test]
+fn a_new_canvas_is_roomy_and_a_copy_or_an_undo_keeps_the_card_heights() {
+    let layouts = |s: &Session| s.document().canvases().values().map(|canvas| (canvas.id(), canvas.card_layout())).collect::<Vec<_>>();
+    let mut s = session();
+    let old = serde_json::to_vec(s.document()).unwrap();
+    assert!(!String::from_utf8_lossy(&old).contains("card_layout"));
+    s.dispatch("canvas.create", &json!({"canvas": D})).unwrap();
+    s.dispatch("canvas.duplicate", &json!({"canvas": C, "copy": COPY})).unwrap();
+    s.dispatch("canvas.duplicate", &json!({"canvas": D, "copy": canvas_id(10)})).unwrap();
+    let (compact, roomy) = (CardLayout::Compact, CardLayout::Roomy);
+    let all = [(C, compact), (D, roomy), (COPY, compact), (canvas_id(10), roomy)];
+    assert_eq!(layouts(&s), all);
+    for id in [C, D] {
+        s.dispatch("canvas.remove", &json!({"canvas": id})).unwrap();
+        s.dispatch("edit.undo", &json!({})).unwrap();
+        assert_eq!(layouts(&s), all);
+    }
+    for _ in 0..3 {
+        s.dispatch("edit.undo", &json!({})).unwrap();
+    }
+    assert_eq!(serde_json::to_vec(s.document()).unwrap(), old, "the same bytes as before");
+
+    let (project, canvas) = crate::starter::project(&kinds(), ProjectId::from_bytes([7; 16])).unwrap();
+    assert_eq!(project.canvases()[&canvas].card_layout(), roomy, "a new project's too");
+}
+
 #[test]
 fn canvases_and_sheets_are_renamed_and_a_technique_version_is_not() {
     let mut s = session_of(vec![Canvas::new(C, "Canvas"), Canvas::sheet(D, "Mugs"), version(3, 1, false)]);
@@ -160,6 +189,7 @@ fn a_copy_has_everything_under_ids_of_its_own() {
     assert_eq!(s.document().canvases()[&C], original, "the original is as it was");
     assert!(copy.is_private(), "a copy of a private canvas is private too");
     assert!(copy.variation_cards());
+    assert_eq!(copy.card_layout(), CardLayout::Roomy);
 
     // In id order, as the originals: 1 to 5.
     let old: Vec<&Node> = original.nodes().values().collect();

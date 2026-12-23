@@ -347,6 +347,28 @@ fn a_preview_survives_positions_no_card_should_have() {
     assert!(Preview::of(&empty, None, &t).cards.is_empty());
 }
 
+/// The little picture shows the cards as tall as the canvas does, in either layout.
+#[test]
+fn a_preview_has_the_cards_as_tall_as_their_canvas() {
+    let mut app = NodeCraftApp::headless().unwrap();
+    let t = *app.theme.tokens();
+    let canvas = app.canvas;
+    let model = json!({"canvas": canvas, "id": NodeId::from_bytes([90; 16]), "kind": "image.flip", "pos": {"x": 0.0, "y": 0.0}});
+    app.session.dispatch("node.create", &model).unwrap();
+    note(&mut app, 2);
+    let mut aspects = Vec::new();
+    for layout in ["roomy", "compact"] {
+        app.session.dispatch("canvas.set_card_layout", &json!({"canvas": canvas, "layout": layout})).unwrap();
+        app.navigation.geometry.refresh(&mut app.session, canvas, app.theme);
+        let all = app.navigation.geometry.rects.values().copied().reduce(|all, rect| all.union(rect)).unwrap();
+        let preview = Preview::of(app.session.document(), Some(app.session.kinds()), &t);
+        assert_eq!(preview.cards.len(), 3);
+        assert!((preview.aspect - all.height() / all.width()).abs() < 1e-3, "{layout}: {} is not {all:?}", preview.aspect);
+        aspects.push(preview.aspect);
+    }
+    assert!(aspects[0] != aspects[1], "the two layouts differ here: {aspects:?}");
+}
+
 #[test]
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
 fn pictures_of_the_recovery_window() {

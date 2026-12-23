@@ -24,7 +24,17 @@ impl NodeCraftApp {
         let clear = crate::navigation::layout(self.beside_dock(), self.navigation.visible, t).overlay.top() - t.navigation_gap - top;
         let opens = if clear >= t.card_width { clear.min(area.height()) } else { area.height() };
         let window = self.viewport.bottom() - frame.top.min(frame.content.top());
-        crate::floating::Bounds { area, opens, window, home: Pos2::new(home.max(area.left()).min(area.right()), begins.min(top)) }
+        crate::floating::Bounds { area, opens, window, corner: self.corner_piece(), home: Pos2::new(home.max(area.left()).min(area.right()), begins.min(top)) }
+    }
+
+    /// What stands in a corner of the canvas: the zoom pill with the map, or in the smallest windows the
+    /// button that adds a node.
+    pub(super) fn corner_piece(&self) -> Option<Rect> {
+        let frame = self.shell_frame();
+        if frame.room == super::shell::Room::Tiny {
+            return frame.rail;
+        }
+        (!self.on_sheet()).then(|| crate::navigation::layout(self.beside_dock(), self.navigation.visible, self.theme.tokens()).overlay)
     }
 
     /// Publishes [`Self::floating_bounds`]; call once a frame before drawing any panel.

@@ -77,7 +77,5 @@ fn the_chip_menu_copies_text_and_image_results() {
 fn a_video_result_offers_no_copy() {
     let mut h = with_results();
     super::history_tests::open_results(&mut h, "Results");
-    h.get_by_label("Result 1 of 1").click_secondary();
-    h.run();
     assert!(h.get_by_label("Copy").accesskit_node().is_disabled());
 }

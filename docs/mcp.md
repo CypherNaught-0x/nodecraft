@@ -433,7 +433,9 @@ list (2..=MAX_CHANGES unique IDs on the shown canvas); it frames those cards, us
 field headers for hidden cards, without changing the person's selection. Without it, the command
 frames the selection. Format selection takes an optional `nodes` list, so an agent can arrange
 cards without touching the person's selection; it moves cards in one undoable
-step. A standalone stdio session lists these commands as not ready, says where they run, and
+step. With `card_layout` (`roomy` or `compact`) it also sets how tall the canvas's cards may be and arranges
+them for that; it needs all nodes of the canvas then. `canvas.set_card_layout` sets it without moving
+anything, headless too. A standalone stdio session lists these commands as not ready, says where they run, and
 refuses them without opening a window or changing the document. `mcp::LIVE_ONLY` lists them, and
 a test checks the app routes exactly those (#360). `comment.compose` stays human-only: it opens an
 empty draft and takes the person's keyboard focus. Agents write a discussion with

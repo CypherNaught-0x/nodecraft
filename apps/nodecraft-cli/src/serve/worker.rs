@@ -465,7 +465,7 @@ impl Worker {
     fn new(mut loaded: Loaded, spend: Spend) -> Result<(Self, Vec<Entry>), Error> {
         let mut new_id = crate::random_bytes();
         let canvas = CanvasId::from_bytes(new_id());
-        Change::AddCanvas { canvas: Canvas::new(canvas, "Served runs") }.apply(&mut loaded.snapshot.project)?;
+        Change::AddCanvas { canvas: Canvas::roomy(canvas, "Served runs") }.apply(&mut loaded.snapshot.project)?;
         let mut worker = Self { loaded, canvas, new_id: Box::new(new_id), spend };
         let entries = worker.entries()?;
         Ok((worker, entries))

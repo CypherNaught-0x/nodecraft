@@ -32,9 +32,7 @@ fn harness_for(render: bool, zoom: f32, target_kind: &str) -> Harness<'static, N
 fn source(h: &Harness<'static, NodeCraftApp>) -> Pos2 {
     let app = h.state();
     let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&SOURCE).unwrap();
-    let rect = app.painted.get(&SOURCE).copied().unwrap();
-    let at = noodle::port_anchor(node, rect, Side::Output, &node.outputs.first().unwrap().name).unwrap();
-    app.view.to_screen(app.viewport.min, at)
+    super::tests::port_at(app, SOURCE, Side::Output, &node.outputs.first().unwrap().name)
 }
 
 fn body(h: &Harness<'static, NodeCraftApp>) -> Pos2 {
@@ -50,21 +48,20 @@ fn body_of(h: &Harness<'static, NodeCraftApp>, id: NodeId) -> Pos2 {
 }
 
 fn point(h: &Harness<'static, NodeCraftApp>, id: NodeId, side: Side, name: &str) -> Pos2 {
-    let app = h.state();
-    let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
-    let rect = app.painted.get(&id).copied().unwrap();
-    app.view.to_screen(app.viewport.min, noodle::port_anchor(node, rect, side, name).unwrap())
+    super::tests::port_at(h.state(), id, side, name)
 }
 
 fn highlighted(h: &Harness<'static, NodeCraftApp>, id: NodeId) -> bool {
     let app = h.state();
     let t = app.theme.tokens();
-    let expected = app.view.rect_to_screen(app.viewport.min, card::object(*app.painted.get(&id).unwrap(), app.view.zoom, t)).expand(t.drop_ring_gap);
-    h.output().shapes.iter().any(|shape| {
+    let expected = app.view.rect_to_screen(app.viewport.min, *app.painted.get(&id).unwrap());
+    let outlines = h.output().shapes.iter().filter(|shape| {
         matches!(&shape.shape, egui::epaint::Shape::Rect(rect)
-        if rect.stroke.color == t.accent && rect.stroke.width == t.drop_ring_width
+        if rect.stroke.color == t.accent && rect.stroke.width == t.selection_ring && rect.stroke_kind == egui::StrokeKind::Outside
             && rect.rect.min.distance(expected.min) < 0.01 && rect.rect.max.distance(expected.max) < 0.01)
-    })
+    });
+    // A selected card has that very ring of its own.
+    outlines.count() > usize::from(app.selection.contains(id))
 }
 
 fn pair_harness() -> Harness<'static, NodeCraftApp> {
@@ -153,6 +150,22 @@ fn compatible_hover_uses_the_theme_outline_at_every_zoom_without_editing() {
             assert!(!highlighted(&h, TARGET));
             assert_eq!(h.state().session.document(), &before);
         }
+    }
+}
+
+#[test]
+fn a_wire_being_made_goes_over_the_cards_and_under_the_bars() {
+    for reverse in [false, true] {
+        let mut h = harness(false, 1.0);
+        let (from, to) = if reverse { (point(&h, TARGET, Side::Input, "in"), body_of(&h, SOURCE)) } else { (source(&h), body(&h)) };
+        hover_wire(&mut h, from, to);
+        let shapes = &h.output().shapes;
+        let last_text = |what: &str| shapes.iter().rposition(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains(what)));
+        let wire = shapes.iter().rposition(|shape| matches!(&shape.shape, egui::Shape::CubicBezier(_))).unwrap();
+        let card = last_text(if reverse { "Text" } else { "Router" }).unwrap();
+        assert!(wire > card, "{reverse}: over what the cards say: {wire} {card}");
+        let bar = last_text("100 %").unwrap();
+        assert!(wire < bar, "{reverse}: under the zoom bar: {wire} {bar}");
     }
 }
 

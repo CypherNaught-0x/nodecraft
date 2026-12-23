@@ -81,3 +81,5 @@ Seven changes used up the room of the first budget. Each was measured as it was 
 None of it is a copy or a dependency that could go: `web-pack` folds 380 equal functions, 15 more than
 before, and no new crate came in. What was cheap to cut is cut (above). A change of this size costs 45 to
 210 kB, about 100 on average, so the new budget has room for about ten more and stays 2.2 MB below the cap.
+The warning at 90 % of the cap (23,592,960 bytes) comes about halfway there. It stops nothing; it is
+the time to look for the next saving.

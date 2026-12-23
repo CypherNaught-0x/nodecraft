@@ -15,6 +15,10 @@ fn png() -> Vec<u8> {
 
 /// An image card with one result, wired into an Export to folder card.
 fn scene() -> Harness<'static, NodeCraftApp> {
+    scene_with(nodecraft_graph::CardLayout::Compact)
+}
+
+fn scene_with(layout: nodecraft_graph::CardLayout) -> Harness<'static, NodeCraftApp> {
     let canvas = CanvasId::from_bytes([0x77; 16]);
     let bytes = png();
     let hash = Session::new(Project::new(ProjectId::from_bytes([0x78; 16]), "Scratch").unwrap()).unwrap().import_asset(&bytes).unwrap();
@@ -41,6 +45,7 @@ fn scene() -> Harness<'static, NodeCraftApp> {
     Change::Connect { canvas, edge }.apply(&mut project).unwrap();
     let mut session = Session::new(project).unwrap();
     session.import_asset(&bytes).unwrap();
+    session.dispatch("canvas.set_card_layout", &json!({"canvas": canvas, "layout": layout})).unwrap();
     let app = NodeCraftApp::from_session(session, canvas).unwrap();
     let builder = Harness::builder().with_size(Vec2::new(1200.0, 800.0));
     let builder = if std::env::var_os("NODECRAFT_CARD_EXPORT746_EVIDENCE").is_some() { builder.wgpu() } else { builder };
@@ -159,6 +164,18 @@ fn card746_the_card_draws_its_schema_parameters() {
     let error = h.state_mut().session.dispatch("run.quote", &json!({"canvas": canvas, "mode": "selected", "nodes": [CARD]}));
     assert!(error.is_err() || error.as_ref().is_ok_and(|quote| !quote.to_string().contains(&CARD.to_string())), "{error:?}");
     h.run();
+}
+
+/// A card as tall as what it shows has room for the ZIP's row too (#1224).
+#[test]
+fn card746_a_roomy_card_shows_its_last_setting() {
+    let h = scene_with(nodecraft_graph::CardLayout::Roomy);
+    let app = h.state();
+    let card = app.view.rect_to_screen(app.viewport.min, app.painted[&CARD]);
+    for label in ["File names", "If a file exists", "Format", "Subfolder"] {
+        let row = h.get_by_label(label).rect();
+        assert!(row.bottom() <= card.bottom(), "{label}: {row:?} in {card:?}");
+    }
 }
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]

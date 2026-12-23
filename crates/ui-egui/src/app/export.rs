@@ -6,6 +6,7 @@
 //! `timeline.export_interchange`, and a Deck's slides (#692) by `deck.export` to one file, or by
 //! `deck.export_images` as PNGs into a folder.
 use super::NodeCraftApp;
+use nodecraft_engine::results_export::ResultSelector;
 use nodecraft_engine::session::DocumentLineage;
 use nodecraft_types::{CanvasId, GenerationId, NodeId};
 use serde_json::json;
@@ -171,8 +172,12 @@ impl NodeCraftApp {
         self.exports.pending.is_some() || self.exports.work.is_some() || self.exports.results.is_some() || self.exports.card.is_some()
     }
     /// Asks where to save output `port` (item `item`) of result `generation` of node `id`,
-    /// suggesting `name`.
+    /// suggesting `name`. The browser has no such dialog and downloads it in a ZIP.
     pub(super) fn start_export(&mut self, canvas: CanvasId, id: NodeId, generation: GenerationId, port: Option<String>, item: Option<usize>, name: &str) {
+        if self.exports.memory.is_some() {
+            self.start_results_save_from(canvas, vec![ResultSelector { node: id, generation, port, item }]);
+            return;
+        }
         let mut params = export_params(canvas, id, generation, port, item);
         params["recipe"] = json!(self.include_recipe());
         self.pick_export(Target::File("history.export", params), name);
@@ -184,8 +189,14 @@ impl NodeCraftApp {
     }
 
     /// Asks for a folder and saves each of `targets` (output port, item, suggested name) of
-    /// result `generation` of node `id` into it, numbered in order past files already there.
+    /// result `generation` of node `id` into it, numbered in order past files already there. The
+    /// browser downloads them as one ZIP.
     pub(super) fn start_export_all(&mut self, canvas: CanvasId, id: NodeId, generation: GenerationId, targets: Vec<(Option<String>, Option<usize>, String)>) {
+        if self.exports.memory.is_some() {
+            let targets = targets.into_iter().map(|(port, item, _)| ResultSelector { node: id, generation, port, item });
+            self.start_results_save_from(canvas, targets.collect());
+            return;
+        }
         let recipe = self.include_recipe();
         let files = targets
             .into_iter()

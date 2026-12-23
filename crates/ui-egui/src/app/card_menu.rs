@@ -15,6 +15,7 @@ use nodecraft_types::{NodeId, TagId};
 pub(super) enum Action {
     Save(NodeId, crate::history::HistoryIntent),
     Layout(&'static str, egui::Id),
+    Tidy(egui::Id),
     Comment(NodeId, egui::Id),
     Tag(tags::TagAction),
     Field(fields::FieldAction),
@@ -44,6 +45,7 @@ pub(super) enum Action {
 pub(super) struct Allowed {
     pub save: bool,
     pub layout: bool,
+    pub tidy: bool,
     pub comment: bool,
     pub tag: bool,
 }
@@ -101,6 +103,13 @@ impl CardMenu<'_> {
                 if row.clicked() {
                     action = Some(Action::Layout(mode, self.owner));
                 }
+            }
+        });
+        ui.menu_line();
+        ui.menu_head("Canvas");
+        ui.add_enabled_ui(self.allowed.tidy, |ui| {
+            if ui.menu_row(Icon::Tidy, super::layout::TIDY, None).on_hover_text(super::layout::ABOUT_TIDY).clicked() {
+                action = Some(Action::Tidy(self.owner));
             }
         });
         // A choice of a whole card is over with the click, whatever the row was.
@@ -280,6 +289,9 @@ impl NodeCraftApp {
         match action {
             Action::Save(..) => {}
             Action::Layout(mode, owner) => self.apply_layout_menu(ctx, mode, owner),
+            Action::Tidy(owner) => {
+                self.tidy_up(ctx, Some(owner));
+            }
             Action::Comment(node, owner) => self.compose_on_node(ctx, node, Some(owner)),
             Action::Tag(action) => {
                 if let Err(error) = self.apply_tag_action(action) {

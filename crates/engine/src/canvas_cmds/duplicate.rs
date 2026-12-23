@@ -179,6 +179,7 @@ impl Ids {
             tags: canvas.tags().values().map(|tag| Ok(Tag { id: new(&self.tags, tag.id)?, ..tag.clone() })).collect::<Result<_, Error>>()?,
             private: canvas.is_private(),
             variation_cards: canvas.variation_cards(),
+            card_layout: canvas.card_layout(),
         })
     }
 }
