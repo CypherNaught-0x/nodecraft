@@ -54,7 +54,7 @@ impl NodeCraftApp {
     }
 
     fn card_watch(&self) -> Option<ExportWatch> {
-        self.exports.card.as_ref().map(|(watch, _)| watch).filter(|watch| watch.status().result.is_none()).cloned()
+        self.exports.card.as_ref().map(|card| &card.watch).filter(|watch| watch.status().result.is_none()).cloned()
     }
 
     fn cancel_export_and_close(&mut self, ctx: &egui::Context) {
@@ -109,7 +109,13 @@ impl NodeCraftApp {
             "Cancelling export before quitting…"
         };
         crate::floating::ask(ctx, egui::Id::new("export_close"), title, &tokens, |ui| {
-            let kept = if restoring { "Nothing is restored if you cancel it." } else { "Completed files will be kept." };
+            let kept = if restoring {
+                "Nothing is restored if you cancel it."
+            } else if self.zip_running() {
+                "Nothing is saved if you cancel it."
+            } else {
+                "Completed files will be kept."
+            };
             ui.label(Role::Body.text(kept, tokens.text));
             if !asking {
                 ui.add(egui::Label::new(Role::Hint.text("NodeCraft will quit after the export releases its files.", tokens.text_muted)).wrap());

@@ -124,6 +124,8 @@ pub enum Intent {
     ImportFolder,
     /// Choose the folder an Export to folder card writes into (#746): a person's grant.
     ChooseExportFolder,
+    /// Save what an Export to folder card describes as one ZIP (#1224).
+    ExportZip,
     /// Write what an Export to folder card describes into its chosen folder (#746).
     Export,
     /// Whether exported images hold their recipe from now on, everywhere.

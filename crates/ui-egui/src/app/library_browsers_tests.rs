@@ -279,9 +279,8 @@ fn ticked_assets_are_placed_and_only_results_on_this_canvas_export() {
     assert_eq!(holding(&h, &photo).len(), 2, "the photo again, from the project's stored bytes");
     // Ticking a painting alone allows Export: an entry labelled with its card was found in a result.
     click_nth_shown(&mut h, "Painter", 0);
-    let no_folder = super::folder_saving_unavailable().is_some();
     more(&mut h);
-    assert_eq!(h.get_by_label("Export…").accesskit_node().is_disabled(), no_folder, "only where folders can't be saved to");
+    assert!(!h.get_by_label("Export…").accesskit_node().is_disabled(), "to a folder, or as a ZIP where folders can't be written");
     more(&mut h);
     h.get_by_label("Clear ticks").click();
     h.run();
@@ -307,7 +306,7 @@ fn ticked_results_export_through_the_workflow_result_save_after_a_folder_is_chos
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Save workflow results").is_some(), "{:?}", h.state().notice);
     assert!(h.query_by_label("Only the chosen historical result items.").is_some());
     assert!(h.query_by_label("2 media files; 2 ready").is_some());
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing is written before Save files");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing is written before a folder is chosen");
     h.get_by_label("Cancel").click();
     h.run_steps(2);
 }

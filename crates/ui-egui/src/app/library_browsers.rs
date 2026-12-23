@@ -471,9 +471,8 @@ impl Ticked {
     /// Where else a project's ticked files can go.
     fn save_rows(&mut self, ui: &mut egui::Ui, too_many: Option<&str>) {
         let exports: Option<Vec<ResultSelector>> = self.picks.iter().map(|pick| pick.export.clone()).collect();
-        let why_not = super::folder_saving_unavailable()
-            .or_else(|| exports.is_none().then_some("Only media results made on this canvas export to files; place an asset and run, or open its canvas"));
-        let hover = "Save the ticked results' original files, with their run settings, to a folder you choose";
+        let why_not = exports.is_none().then_some("Only media results made on this canvas export to files; place an asset and run, or open its canvas");
+        let hover = "Save the ticked results' original files, with their run settings, to a folder or as one ZIP";
         if ui.menu_row(Icon::Download, "Export…", why_not).on_hover_text(hover).clicked()
             && let Some(exports) = exports
         {

@@ -139,22 +139,20 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t
         return None;
     }
     let mut intent = None;
-    let no_folder = crate::app::folder_saving_unavailable();
+    // The same window either way; where folders can't be written it offers a ZIP (#1224).
+    let folders = crate::app::folder_saving_unavailable().is_none();
     if let [target] = targets {
         if ui.menu_row(Icon::Save, "Save as…", None).clicked() {
             intent = Some(target.file());
         }
-        if ui.menu_row(Icon::Open, "Save to folder…", no_folder).clicked() {
+        if ui.menu_row(Icon::Open, if folders { "Save to folder…" } else { crate::app::zip_button_label() }, None).clicked() {
             intent = Some(target.folder());
         }
     } else {
         // A submenu takes no ellipsis; its items open the dialog (#1118).
         intent = each(ui, Icon::Save, "Save as", targets.iter(), Target::file, t);
-        if no_folder.is_some() {
-            ui.menu_row(Icon::Open, "Save to folder", no_folder);
-        } else {
-            intent = each(ui, Icon::Open, "Save to folder", targets.iter(), Target::folder, t).or(intent);
-        }
+        let place = if folders { "Save to folder" } else { "Save as ZIP" };
+        intent = each(ui, Icon::Open, place, targets.iter(), Target::folder, t).or(intent);
     }
     if intent.is_none() && !cfg!(target_arch = "wasm32") {
         intent = recipe_items(ui, targets, include_recipe, t);

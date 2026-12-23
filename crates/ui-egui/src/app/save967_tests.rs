@@ -345,7 +345,7 @@ fn save967_exact_result_folder_action_uses_the_shared_batch_preview_and_worker()
     h.run_steps(3);
     assert!(h.query_by_label("Only the chosen historical result items.").is_some());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "preview is not permission to start copying");
-    h.get_by_label("Save files").click();
+    h.get_by_label("Save to folder…").click();
     wait(&mut h, "Workflow result save finished");
     h.get_by_label("Done").click();
     h.run_steps(2);

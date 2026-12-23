@@ -410,6 +410,7 @@ impl NodeCraftApp {
         let mut chosen = None;
         let mut storage = false;
         let mut versions = false;
+        let mut results = false;
         let mut appearance = None;
         let mut open = self.web_files.menu_open;
         let mut diagnostics = false;
@@ -421,14 +422,21 @@ impl NodeCraftApp {
             }
             versions = super::topbar::versions_item(ui, t).clicked();
             ui.separator();
+            results = super::topbar::menu_item(ui, Some(crate::icons::Icon::Download), "Save workflow results…", None, None, t)
+                .on_hover_text("Download all history for selected nodes, or all nodes when none are selected, as one ZIP")
+                .clicked();
+            ui.separator();
             appearance = self.appearance_menu(ui);
             storage = super::topbar::storage_item(ui, t).clicked();
             diagnostics = super::topbar::diagnostics_item(ui, t).clicked();
         });
-        self.web_files.menu_open = open && chosen.is_none() && !versions && !storage && appearance.is_none() && !diagnostics;
-        let owns = was_open || self.web_files.menu_open || chosen.is_some() || versions || storage || appearance.is_some() || diagnostics;
+        self.web_files.menu_open = open && chosen.is_none() && !versions && !results && !storage && appearance.is_none() && !diagnostics;
+        let owns = was_open || self.web_files.menu_open || chosen.is_some() || versions || results || storage || appearance.is_some() || diagnostics;
         if versions {
             self.versions.open();
+        }
+        if results {
+            self.start_results_save(None);
         }
         if storage {
             self.project_storage.open();

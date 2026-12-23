@@ -480,6 +480,7 @@ mod wire_rules;
 #[cfg(test)]
 mod wiring951_tests;
 pub(crate) use export::card_unavailable as folder_saving_unavailable;
+pub(crate) use export::zip_button_label;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web_files::pick_package;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -2691,6 +2692,10 @@ impl NodeCraftApp {
                     self.export_card(id);
                     continue;
                 }
+                Intent::ExportZip => {
+                    self.export_card_zip(id, ui.ctx());
+                    continue;
+                }
                 Intent::IncludeRecipe(include) => {
                     self.set_include_recipe(include);
                     continue;
@@ -2812,6 +2817,11 @@ impl NodeCraftApp {
                         self.open_restore_backup()
                     }
                     palette::remember(ui.ctx(), &palette::Target::Command(id));
+                }
+                // Its window shows what would be saved, and asks for a folder or a ZIP (#1224).
+                palette::Outcome::Chosen(palette::Target::Command("export.results_zip")) => {
+                    self.start_results_save(None);
+                    palette::remember(ui.ctx(), &palette::Target::Command("export.results_zip"));
                 }
                 palette::Outcome::Chosen(palette::Target::Command(id @ ("version.list" | "file.versions"))) => {
                     self.versions.open();
@@ -3527,6 +3537,14 @@ impl NodeCraftApp {
     fn palette_entries(&self) -> Vec<palette::Entry> {
         let mut entries: Vec<palette::Entry> = self.session.kinds().descriptors().map(palette::Entry::kind).collect();
         for spec in self.session.registry().specs() {
+            // It is what the window of `export.results_zip` shows first.
+            if spec.id == "export.results_zip_plan" {
+                continue;
+            }
+            if spec.id == "export.results_zip" {
+                entries.push(palette::Entry::command(spec, None));
+                continue;
+            }
             // Live view commands are admitted separately with fresh shell context.
             if Self::is_navigation_command(spec.id) || spec.id == nodecraft_engine::shell_view_cmds::PALETTE {
                 continue;
