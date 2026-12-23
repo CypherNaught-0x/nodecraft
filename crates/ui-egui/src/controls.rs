@@ -642,12 +642,13 @@ pub(crate) fn cut(ui: &Ui, text: &str, role: StyledRole, width: f32) -> Arc<Gall
     ui.painter().layout_job(job)
 }
 
-/// A shortcut, as [`key_cap`] and the rows of a menu write it.
+/// A shortcut, as [`key_cap`] and the rows of a menu write it: "Equals" and "Minus" are for ears.
 fn keys(ui: &Ui, t: &Tokens, text: &str) -> Arc<Galley> {
     let mut format = Role::Caps.format(Color32::PLACEHOLDER);
     format.font_id.size = t.key_cap_size;
     format.extra_letter_spacing = 0.0;
-    ui.painter().layout_job(LayoutJob::single_section(text.to_owned(), format))
+    let text = text.replace("Equals", "=").replace("Minus", "−");
+    ui.painter().layout_job(LayoutJob::single_section(text, format))
 }
 
 #[cfg(test)]

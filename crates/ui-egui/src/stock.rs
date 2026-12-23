@@ -179,9 +179,12 @@ impl StockUi for Ui {
 
     fn menu_problem(&mut self, text: &str) {
         let t = tokens(self);
-        note(self, t, |ui| {
+        // Its sign stands where the rows have theirs, and its words where they have their names.
+        egui::Frame::NONE.inner_margin(egui::vec2(t.space_s, t.space_xs)).show(self, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.style_mut().override_text_style = Some(egui::TextStyle::Small);
-            crate::feedback::inline_error(ui, t, text)
+            ui.spacing_mut().item_spacing.x = t.space_s;
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| crate::feedback::inline_error(ui, t, text));
         });
     }
 
