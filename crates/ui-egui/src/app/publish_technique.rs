@@ -276,7 +276,7 @@ impl Section {
     /// card, and is back where it was once that is.
     fn follow(&mut self, source: &Canvas, now: Option<Self>, again: bool) {
         let there = |node: NodeId| source.nodes().contains_key(&node);
-        let (mut back, out): (Vec<Line>, Vec<Line>) = std::mem::take(&mut self.out).into_iter().partition(|row| row.gone.is_some() && there(row.node));
+        let (back, out): (Vec<Line>, Vec<Line>) = std::mem::take(&mut self.out).into_iter().partition(|row| row.gone.is_some() && there(row.node));
         self.out = out;
         for (at, mut row) in std::mem::take(&mut self.rows).into_iter().enumerate() {
             if there(row.node) {
@@ -286,7 +286,6 @@ impl Section {
                 self.out.push(row);
             }
         }
-        back.sort_by_key(|row| row.gone);
         for mut row in back {
             let at = row.gone.take().map_or(self.rows.len(), |at| at.min(self.rows.len()));
             self.rows.insert(at, row);
@@ -1158,7 +1157,7 @@ impl NodeCraftApp {
         let made = self.session.dispatch("technique.publish", &params)?;
         let version = made.get("version").and_then(Json::as_u64).and_then(|version| u32::try_from(version).ok()).unwrap_or(1);
         let entry = self.session.document().canvases().get(&canvas).map(nodecraft_engine::library::entry);
-        let unkeepable = entry.and_then(Result::err).map(|error| crate::palette::sentence(&error.message));
+        let unkeepable = entry.and_then(Result::err).map(|error| format!("{}.", crate::palette::sentence(&error.message)));
         Ok(Published { name: draft.name.clone(), technique, version, canvas, kept: false, unkeepable, upgraded: None, error: None })
     }
 }
