@@ -206,7 +206,7 @@ impl NodeCraftApp {
         let rows = hashes.len().div_ceil(columns);
         let at = self.free_corner(Vec2::new(step * columns as f32, self.source_step(step) * rows as f32))?;
         let items: Vec<serde_json::Value> = hashes.iter().map(|hash| json!({"hash": hash})).collect();
-        let params = json!({"canvas": self.canvas, "items": items, "ids": fresh, "at": {"x": at.x, "y": at.y}, "step": step});
+        let params = json!({"canvas": self.canvas, "items": items, "ids": fresh, "at": card::position(at, t), "step": step});
         self.session.dispatch("library.place_saved", &params)?;
         self.bring_into_view(&fresh);
         self.selection.replace(fresh.into_iter().collect());

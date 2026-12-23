@@ -1139,7 +1139,7 @@ impl NodeCraftApp {
         let columns = nodecraft_engine::library_attach_cmds::columns(items.len());
         let rows = items.len().div_ceil(columns);
         let at = self.free_corner(Vec2::new(step * columns as f32, self.source_step(step) * rows as f32))?;
-        let params = json!({"canvas": self.canvas, "items": items, "ids": fresh, "at": {"x": at.x, "y": at.y}, "step": step});
+        let params = json!({"canvas": self.canvas, "items": items, "ids": fresh, "at": card::position(at, t), "step": step});
         self.session.dispatch("library.attach", &params)?;
         self.bring_into_view(&fresh);
         self.selection.replace(fresh.into_iter().collect());

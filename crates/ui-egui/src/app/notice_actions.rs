@@ -45,7 +45,7 @@ impl NodeCraftApp {
             return;
         };
         let t = self.theme.tokens();
-        let at = payload_rect(&self.session, self.canvas, card, t).center();
+        let at = payload_rect(&self.session, canvas, card, t).center();
         self.open_canvas(canvas);
         self.selection.only(node);
         let mut view = self.view;
