@@ -7,7 +7,7 @@ use std::{
 };
 
 use nodecraft_graph::{Changeset, Project};
-use nodecraft_types::{Error, ErrorKind};
+use nodecraft_types::{CanvasId, Error, ErrorKind, ProjectId};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -38,6 +38,20 @@ impl Resources {
 
 type RunHandler = Box<dyn FnMut(crate::run_cmds::PreparedRun) -> Result<Value, Error>>;
 
+/// What still needs a canvas of a project, if anything.
+type CanvasCheck = Box<dyn Fn(ProjectId, CanvasId) -> Option<CanvasUse>>;
+
+/// What the run host still has to put on a canvas, so that taking the canvas away would lose it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CanvasUse {
+    /// A run is going there, or was accepted and starts with the host's next frame.
+    Running,
+    /// A job from an earlier session is still followed there, or waits for its provider.
+    Followed,
+    /// Results that couldn't go on their cards wait there for a decision (`run.held`).
+    Held,
+}
+
 type ServiceHandler = Box<dyn FnMut(&Value) -> Result<Value, Error>>;
 /// Puts what `history.copy` read on the OS clipboard.
 type ClipboardHandler = Box<dyn FnMut(crate::copy_cmds::Clip) -> Result<(), Error>>;
@@ -55,6 +69,8 @@ pub struct Services {
     run_host_media: Option<Box<dyn Fn() -> u64>>,
     /// Whether a run is waiting or going, or a restored job is followed.
     run_host_busy: Option<Box<dyn Fn() -> bool>>,
+    /// What a run or a held result still has to do with a project's canvas.
+    run_host_canvas: Option<CanvasCheck>,
     handlers: BTreeMap<&'static str, ServiceHandler>,
     /// The OS clipboard (`history.copy`, #831); a host without one refuses the command.
     clipboard: Option<ClipboardHandler>,
@@ -105,6 +121,17 @@ impl Services {
         }
         self.run_host_busy = Some(Box::new(busy));
         Ok(())
+    }
+    /// Says what of a project's canvas the run host still needs, which `canvas.remove` waits for.
+    pub fn register_run_host_canvas(&mut self, check: impl Fn(ProjectId, CanvasId) -> Option<CanvasUse> + 'static) -> Result<(), Error> {
+        if self.run_host_canvas.is_some() {
+            return Err(Error::new(ErrorKind::Conflict, "run host canvas check already registered"));
+        }
+        self.run_host_canvas = Some(Box::new(check));
+        Ok(())
+    }
+    pub(crate) fn run_host_canvas(&self, project: ProjectId, canvas: CanvasId) -> Option<CanvasUse> {
+        self.run_host_canvas.as_ref().and_then(|check| check(project, canvas))
     }
     pub(crate) fn run_host_busy(&self) -> bool {
         self.run_host_busy.as_ref().is_some_and(|busy| busy())
@@ -353,6 +380,7 @@ impl Registry {
             crate::keys_cmds::specs,
             crate::browser_providers::specs,
             crate::stale_cmds::specs,
+            crate::canvas_cmds::specs,
             crate::sheet_cmds::specs,
             crate::technique_cmds::specs,
             crate::technique_node_cmds::specs,

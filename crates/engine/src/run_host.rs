@@ -41,7 +41,7 @@
 use crate::Session;
 use crate::action_exec::LocalActions;
 use crate::billing_cmds::{self, BILLING_SERVICE};
-use crate::commands::Services;
+use crate::commands::{CanvasUse, Services};
 use crate::jobs::{CompletionAccounting, JobBudget, ProviderRunner, Sent, Stage, WriteAhead};
 use crate::ownership_cmds::{self, OWNERSHIP_SERVICE};
 use crate::provider_routing::RegisteredProvider;
@@ -114,6 +114,8 @@ struct Inbox {
     media: u64,
     /// A run is going or a restored job is followed.
     going: bool,
+    /// The canvases runs are going on, and those jobs of an earlier session are followed for.
+    canvases: BTreeMap<(ProjectId, CanvasId), CanvasUse>,
 }
 
 /// An accepted run, and the cards stopped since: they are stopped in it before it sends anything.
@@ -305,6 +307,7 @@ impl JobRunner for Either {
 struct Active {
     /// The run's number in start order, for [`JobKey`]s.
     seq: u64,
+    project: ProjectId,
     canvas: CanvasId,
     run: AuthorizedRun,
     runner: Arc<Either>,
@@ -961,6 +964,20 @@ impl RunHost {
             let inbox = lock(&inbox);
             inbox.going || !inbox.waiting.is_empty()
         })?;
+        let (inbox, results) = (Arc::clone(&self.inbox), Arc::clone(&self.results));
+        services.register_run_host_canvas(move |project, canvas| {
+            let on = (project, canvas);
+            {
+                let inbox = lock(&inbox);
+                if inbox.waiting.iter().any(|run| (run.prepared.project(), run.prepared.canvas_id()) == on) {
+                    return Some(CanvasUse::Running);
+                }
+                if let Some(used) = inbox.canvases.get(&on) {
+                    return Some(*used);
+                }
+            }
+            lock(&results).on_canvas(project, canvas).then_some(CanvasUse::Held)
+        })?;
         held::register(&self.results, services)?;
         crate::run_job_cmds::register(&self.job_board, self.accepted(), services)
     }
@@ -1438,7 +1455,17 @@ impl RunHost {
     /// anything is going with the session.
     fn publish_following(&self) {
         let busy = !self.runs.is_empty() || !self.resumes.live.is_empty();
-        lock(&self.inbox).going = busy;
+        let followed = self.parked.iter().chain(self.resumes.live.values().map(|(entry, _)| entry));
+        // A run going on a canvas is what is said of it, whatever else is.
+        let canvases = followed
+            .map(|entry| ((entry.project, entry.canvas), CanvasUse::Followed))
+            .chain(self.runs.iter().map(|active| ((active.project, active.canvas), CanvasUse::Running)))
+            .collect();
+        {
+            let mut inbox = lock(&self.inbox);
+            inbox.going = busy;
+            inbox.canvases = canvases;
+        }
         let keys = self
             .parked
             .iter()
@@ -1519,6 +1546,7 @@ impl RunHost {
         let (driver, handle) = driver(Scheduler::sharing(lane_limits, &self.lanes));
         let mut active = Active {
             seq,
+            project: session.document().id(),
             canvas,
             run,
             runner,

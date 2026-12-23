@@ -602,3 +602,32 @@ fn a_paid_result_past_what_a_run_keeps_is_held_and_never_sent_again() {
     assert_eq!(f.budget.log.lock().unwrap().entries().count(), 1, "charged once");
     assert!(f.host.held_results().is_empty());
 }
+
+/// Taking a canvas away would leave what was paid for nowhere to go (#1226).
+#[test]
+fn a_canvas_stays_while_its_run_goes_and_while_a_result_is_held_for_it() {
+    let mut f = fixture();
+    let other = CanvasId::from_bytes([70; 16]);
+    f.session.dispatch("canvas.create", &json!({"canvas": other})).unwrap();
+    f.canned.answer(vec![text("one"), text("two")]);
+    f.canned.gated.store(true, Ordering::SeqCst);
+    let remove = json!({"canvas": C});
+    let refused = |f: &mut Fixture, says: &str| {
+        let error = f.session.dispatch("canvas.remove", &remove).unwrap_err();
+        assert_eq!(error.kind, nodecraft_types::ErrorKind::Busy);
+        assert!(error.message.contains(says), "{}", error.message);
+        f.session.enabled("canvas.remove", &json!({"canvas": other})).unwrap();
+    };
+    start(&mut f, WRITER);
+    refused(&mut f, "a run is still going");
+    until_sent(&mut f);
+    refused(&mut f, "a run is still going");
+    f.canned.gated.store(false, Ordering::SeqCst);
+    drive(&mut f);
+    let held = f.host.held_results();
+    let [view] = held.as_slice() else { panic!("{held:?}") };
+    refused(&mut f, "results are held for this canvas");
+    f.session.dispatch("run.held_discard", &json!({"id": view.id})).unwrap();
+    f.session.dispatch("canvas.remove", &remove).unwrap();
+    assert!(!f.session.document().canvases().contains_key(&C));
+}

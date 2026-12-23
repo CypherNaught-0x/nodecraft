@@ -19,7 +19,8 @@ pub const MAX_NODE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_HISTORY: usize = 1024;
 pub const MAX_CHANGESET_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PROJECT_BYTES: usize = 256 * 1024 * 1024;
-pub(crate) const MAX_CANVASES: usize = 64;
+/// Most canvases a project holds: plain ones, sheets and Technique versions, removed ones too.
+pub const MAX_CANVASES: usize = 64;
 /// Most nodes on one canvas.
 pub const MAX_NODES: usize = 10_000;
 /// Most edges on one canvas.

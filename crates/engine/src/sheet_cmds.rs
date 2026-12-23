@@ -113,7 +113,9 @@ fn create(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     if c.document.canvases().contains_key(&p.canvas) {
         return Err(Error::new(ErrorKind::Conflict, "that canvas id is taken"));
     }
-    edit(c, vec![Change::AddCanvas { canvas: Canvas::sheet(p.canvas, p.title) }], json!({"canvas": p.canvas}))
+    let changes = crate::canvas_cmds::with_room(c, vec![Change::AddCanvas { canvas: Canvas::sheet(p.canvas, p.title) }])?;
+    c.preview_changes(&changes)?;
+    Ok(Effect::Edit { changes, result: json!({"canvas": p.canvas}), gesture: None })
 }
 
 // ---- sheet.list / sheet.rows ----

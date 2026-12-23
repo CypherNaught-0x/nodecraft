@@ -763,6 +763,16 @@ Grid and whole-DAG dependency modes move selected nodes only, with one undo step
 
 The graph’s compact `SetNodeTags` operation stores only per-node tag IDs and their inverse. Its aggregate inner-assignment limit is independent of the outer changeset operation count, and generated inverses use the same validator. Engine `tag.put`, `node.tag_set` and `tag.remove` own document mutation through Session transactions. Scoped `canvas.tag_filter_*` commands delegate view state to the live host; headless persistent edits remain available. See [color-tags.md](color-tags.md) for strict command schemas, version3 persisted color metadata, filter/jump semantics and resource bounds.
 
+## Canvases (#1226)
+
+`canvas.create`, `canvas.rename`, `canvas.duplicate` and `canvas.remove` (engine `canvas_cmds`) are one
+undo step each and work on sheets too. A copy gets ids of its own for everything on it, derived
+from the copy's id; `canvas_cmds::duplicate` rewrites what names something on the canvas. A removal asks the
+run host (`Services::run_host_canvas`) whether a run, a followed job or a held result still needs the canvas.
+Whatever adds a canvas goes through `canvas_cmds::with_room`, which keeps the project within
+`graph::MAX_CANVASES` and lets the stubs of removed Technique versions go when room is needed. See
+[the decision](decisions/2026-12-22-new-project-and-canvases.md).
+
 ## Batch Generate sheets (#163)
 
 A sheet is a canvas whose `kind` is `sheet` (`graph::CanvasKind`). Format v1 can't represent

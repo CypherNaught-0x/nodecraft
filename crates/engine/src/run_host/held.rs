@@ -543,6 +543,11 @@ pub(super) fn hold_spared(held: &Mutex<Held>, mut result: HeldResult, spares: Ve
 }
 
 impl Held {
+    /// Whether a result is held for a card of this canvas.
+    pub(super) fn on_canvas(&self, project: ProjectId, canvas: CanvasId) -> bool {
+        self.entries.iter().any(|entry| (entry.result.project, entry.result.canvas) == (project, canvas))
+    }
+
     pub(super) fn is_saving(&self) -> bool {
         self.saving > 0
     }

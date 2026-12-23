@@ -1,0 +1,53 @@
+## 2026-12-22 · A new project in the same window, and canvases as commands (#1226)
+
+**A new project is a new identity.** `file.new` puts the project a first start shows
+(`engine::starter`) in place of the open one, unsaved and without a file, with a random project id.
+Budgets, saved jobs, held results and unsettled charges are kept by project id, so all of them stay with
+the project they belong to. A run that is still going isn't stopped: it was paid for, and its results are
+held for its own project until that one is opened again. Undo starts over, and the recovery checkpoint is
+the new project's from the first moment.
+
+**It asks as Open does, and only the window asks.** The command refuses unsaved changes with a conflict
+unless `discard_dirty` says so, and never opens a dialog. It is one of the commands only a person runs:
+it closes the project the person has open. Being shared live is said before it ends.
+A program that needs an empty project starts a session of its own.
+
+**Canvases are changed by commands.** `canvas.create`, `canvas.rename`, `canvas.duplicate` and
+`canvas.remove` are one undo step each and are open to agents, because undo takes every one of them
+back. Sheets are canvases, so all but the first work on them too; `sheet.create` and `sheet.rename` stay.
+
+**A copy owes nothing to its original.** Everything on it gets an id derived from the copy's id, in the
+order of the old ids, because rows, wires at one place and mentions fall back on that order. An id written
+in a text (an `@mention`, a deck's or a layer's source, the settings a result was made with) is replaced
+when it names something on the copied canvas, and left alone when it doesn't. Results come along as
+history, naming the same media, and one that was up to date stays so: its recipe is recorded again, since
+the recipe holds the mentions' ids. Not copied are runs, queued jobs and held results, and the keys a partly
+failed result keeps for jobs that may have been charged. Two cards holding one key would ask a provider for
+one job twice; running such an item on the copy is therefore a new purchase, and stays free on the original.
+
+**What a removal refuses, undo couldn't put right.** A canvas stays while a run goes there, while a job of
+an earlier session is followed for it and while results are held for it, since what was paid for would have
+nowhere to go. It stays when it is the last plain canvas. A Technique version stays while a card on any canvas
+uses it; one nothing uses becomes a stub, exactly as `technique.remove` makes it. A plain canvas a Technique
+was published from may go: the version is a copy of its own. A canvas too large for one undo step
+(16 MiB) is neither removed nor copied, rather than changed for good without a word.
+
+**Shared live, the last canvas can still go.** Two people may each remove one of the last two canvases
+at once. Both removals are valid where they are made, and refusing one on arrival would leave the two
+copies different. The project then has none; every window says so and offers a new one.
+
+**The limit of 64 stays, and spent stubs make room.** The limit guards every reader of the format, and
+raising it would give files older builds refuse. The stub of a removed Technique version only holds its
+number, so that the next version doesn't take it again. When a command needs room (a new canvas,
+sheet, copy, Technique version or template), stubs go in the same undo step, and only those that:
+
+- are older than another version of the same Technique in the project, which holds the numbering, and
+- no card names; one that does says "removed" because of its stub, and an older file or a pasted card
+  may hold such a card.
+
+They are never cleaned up at open or in the background, so a file nobody changes is not changed, and any
+build that knows Techniques reads the result. Undo goes back through the step that took the stubs before it
+reaches the one that removed their version. While a project is shared live nothing is cleaned up
+(`canvas_cmds::SharedLive`), because someone else's undo may still bring that version back into its stub's
+place. A named version kept before holds its own state, stubs included.
+A Technique all of whose versions are removed keeps its last stub.

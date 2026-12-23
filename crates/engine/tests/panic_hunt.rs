@@ -461,6 +461,10 @@ fn template(id: &str) -> (Session, Value) {
         }));
         session.register_host_service(nodecraft_engine::tag_filter_cmds::SERVICE, |_| Ok(json!({"accepted":true}))).unwrap();
     }
+    if id == "canvas.remove" {
+        // The last canvas is refused, so the one to go needs company.
+        session.dispatch("canvas.create", &json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x53; 16])})).unwrap();
+    }
     // A Batch Generate sheet with two rows and a text source to wire into them.
     let sheet = nodecraft_types::CanvasId::from_bytes([0x51; 16]);
     let sheet_rows: Vec<Value> = if id.starts_with("sheet.") && id != "sheet.create" {
@@ -639,6 +643,10 @@ fn template(id: &str) -> (Session, Value) {
         // The fixture's inputs take one noodle each, so this is refused; the hunt checks it never panics.
         "edge.reorder" => json!({"canvas":canvas(),"to":{"node":node_id(2),"port":"in"},"edges":[edge().id]}),
         "canvas.stale" => json!({"canvas":canvas()}),
+        "canvas.create" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x51; 16]),"title":"Second"}),
+        "canvas.rename" => json!({"canvas":canvas(),"title":"Renamed"}),
+        "canvas.duplicate" => json!({"canvas":canvas(),"copy":nodecraft_types::CanvasId::from_bytes([0x52; 16]),"title":"Copy"}),
+        "canvas.remove" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x53; 16])}),
         "sheet.create" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x50; 16]),"title":"Sheet"}),
         "sheet.list" => json!({}),
         "sheet.rows" => json!({"canvas":sheet}),

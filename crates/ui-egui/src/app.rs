@@ -18,7 +18,9 @@ use nodecraft_engine::{
     Session,
     settings::{CanvasSettings, NodeCraftSettings, Theme},
 };
-use nodecraft_graph::{Canvas, Change, Endpoint, Node, Project};
+#[cfg(test)]
+use nodecraft_graph::Change;
+use nodecraft_graph::{Canvas, Endpoint, Node, Project};
 use nodecraft_types::{CanvasId, EdgeId, Error, ErrorKind, FieldId, Modality, NodeId, PortType, ProjectId, Value};
 use serde_json::json;
 use std::{
@@ -1254,15 +1256,7 @@ impl NodeCraftApp {
 
     /// The project a new window starts with: one canvas holding a sample Text node.
     fn starter_document(kinds: &nodecraft_nodes::Registry) -> Result<(Project, CanvasId), Error> {
-        let canvas = CanvasId::from_bytes([1; 16]);
-        let mut document = Project::new(ProjectId::from_bytes(starter_id()), "Untitled")?;
-        Change::AddCanvas { canvas: Canvas::new(canvas, "Canvas") }.apply(&mut document)?;
-        let mut values = BTreeMap::new();
-        values.insert("text".into(), Value::Text("A quiet forest at dawn, soft light through the trees.".into()));
-        let mut node = kinds.get("source.text")?.descriptor().instantiate(NodeId::from_bytes([3; 16]), &values)?;
-        node.pos = nodecraft_graph::Position { x: -160.0, y: -110.0 };
-        Change::AddNode { canvas, node }.apply(&mut document)?;
-        Ok((document, canvas))
+        nodecraft_engine::starter::project(kinds, ProjectId::from_bytes(starter_id()))
     }
     pub fn from_session(mut session: Session, canvas: CanvasId) -> Result<Self, Error> {
         if !session.document().canvases().contains_key(&canvas) {

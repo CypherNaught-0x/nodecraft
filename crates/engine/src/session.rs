@@ -1998,6 +1998,10 @@ fn media(values: &[nodecraft_types::Value], out: &mut Vec<nodecraft_types::Blake
     }
 }
 
+/// Whether undo can hold `changes` as one step.
+pub(crate) fn fits_history(changes: &[Change]) -> bool {
+    history_bytes(&Changeset::new(changes.to_vec())).is_ok()
+}
 fn history_bytes(changes: &Changeset) -> Result<usize, Error> {
     struct Counter(usize);
     impl Write for Counter {

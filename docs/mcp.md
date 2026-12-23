@@ -201,6 +201,11 @@ opening the PDF, so corrupt content and empty text can still be refused when dis
 A command that fails comes back as a tool result with `isError: true` and a message the model can
 act on. Protocol mistakes (an unknown tool, malformed arguments) are JSON-RPC errors.
 
+`canvas.create`, `canvas.rename`, `canvas.duplicate` and `canvas.remove` manage the project's canvases, each
+as one undo step (#1226); rename, copy and removal take a sheet's id too. A copy keeps the results without
+running anything. A removal is refused while a run, a followed job or a held result needs the canvas, and
+for the project's last canvas; the error says which.
+
 **Every command is classified.** Commands in `mcp::AGENT_COMMANDS` are listed and run. Commands
 in `mcp::HUMAN_ONLY` are neither: `keys.set` would pass an API key through the agent's context,
 and `keys.remove` deletes a key with no undo. `keys.test` is human-only too (#237): in the app it
