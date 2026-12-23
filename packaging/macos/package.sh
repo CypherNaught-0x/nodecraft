@@ -9,7 +9,7 @@
 # Usage: packaging/macos/package.sh [--arch arm64] [--build-only | --skip-build]
 #
 # --build-only compiles and stops there. The release workflow compiles that way first and packages
-# with --skip-build, so no dependency's build script runs while a signing secret can be read.
+# with --skip-build, so no dependency's build script runs in a step that has a signing secret.
 #
 # Apple Silicon only (docs/decisions/2026-12-18-macos-apple-silicon-only.md); `aarch64` is accepted
 # as another name for arm64.
