@@ -292,6 +292,7 @@ impl PluginsPanel {
             Ask::Check { update, location } => {
                 self.status = None;
                 self.preview = Some(Preview { update, location, report: answer });
+                self.consent = None;
                 self.reveal = true;
             }
             Ask::Install { digest, update, granted } => {
@@ -325,6 +326,8 @@ impl PluginsPanel {
                     return;
                 }
                 self.reveal = true;
+                // One question at a time: the other's answers would stand in its place.
+                self.preview = None;
                 self.consent = Some(Consent {
                     package_id: text("package_id"),
                     digest: text("digest"),
@@ -475,7 +478,12 @@ impl PluginsPanel {
         let mut open = self.open;
         let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
         let panel = crate::floating::panel(ctx, "Plugins", egui::Id::new("nodecraft.plugins"), crate::floating::Home::RightTop, t);
-        panel.open(&mut open).default_width(width).show(ctx, |ui| {
+        // Answered below what scrolls, where there is the room, so that the answers are in sight.
+        let footer = crate::floating::has_footer(ctx, t);
+        let question = self.question();
+        let mut answer = None;
+        let below = question.as_ref().filter(|_| footer).map(|question| |ui: &mut egui::Ui| answer = question.answers(ui, t));
+        let body = |ui: &mut egui::Ui| {
             if !available {
                 controls::empty(ui, t, Icon::Plugin, "Plugin packages aren't available here.", "", None);
                 return;
@@ -499,7 +507,9 @@ impl PluginsPanel {
                 controls::standing(ui, t, Icon::Info, t.text_muted, status);
             }
             self.package_list(ui, session, t);
-        });
+        };
+        panel.open(&mut open).default_width(width).show_with(ctx, body, below);
+        self.answer(session, answer);
         if !open {
             self.preview = None;
             self.consent = None;
@@ -547,18 +557,7 @@ impl PluginsPanel {
             if self.drops_grant(&preview) {
                 remark(ui, t, Tone::Warning, "Updating removes its grant: it can't run until you grant it again.");
             }
-            let (mut install, mut cancel) = (false, false);
-            crate::floating::answers(ui, t, |ui| {
-                let label = if preview.update { "Update" } else { "Install" };
-                let why_not = self.checking().then_some("Wait for the check to finish");
-                install = controls::button(label).look(Look::Primary).enabled(why_not).show(ui, t).clicked();
-                cancel = controls::button("Cancel").look(Look::Quiet).show(ui, t).clicked();
-            });
-            if install {
-                self.install(session);
-            } else if cancel {
-                self.preview = None;
-            }
+            self.answers_here(ui, session, t);
         });
         self.show_from(ui, top, t);
     }
@@ -695,18 +694,40 @@ impl PluginsPanel {
                 });
             }
         }
-        // The file being checked above has the main button, while there is one.
-        let look = if self.preview.is_some() { Look::Secondary } else { Look::Primary };
-        let (mut grant, mut cancel) = (false, false);
-        crate::floating::answers(ui, t, |ui| {
-            grant = controls::button("Grant").look(look).show(ui, t).clicked();
-            cancel = controls::button("Cancel").look(Look::Quiet).show(ui, t).clicked();
-        });
         self.consent = Some(consent);
-        if grant {
-            self.grant(session);
-        } else if cancel {
-            self.consent = None;
+        self.answers_here(ui, session, t);
+    }
+
+    /// The question the panel asks now, if any: there is one at a time.
+    fn question(&self) -> Option<Question> {
+        if let Some(consent) = &self.consent {
+            return Some(Question { about: consent.package_id.clone(), yes: "Grant", why_not: None });
+        }
+        let preview = self.preview.as_ref()?;
+        Some(Question {
+            about: preview.report.get("package_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            yes: if preview.update { "Update" } else { "Install" },
+            why_not: self.checking().then_some("Wait for the check to finish"),
+        })
+    }
+
+    fn answer(&mut self, session: &mut Session, answer: Option<bool>) {
+        match answer {
+            Some(true) if self.consent.is_some() => self.grant(session),
+            Some(true) => self.install(session),
+            Some(false) => (self.consent, self.preview) = (None, None),
+            None => {}
+        }
+    }
+
+    /// The answers under the question itself, in a window too short for a footer.
+    fn answers_here(&mut self, ui: &mut egui::Ui, session: &mut Session, t: &Tokens) {
+        if crate::floating::has_footer(ui.ctx(), t) {
+            return;
+        }
+        if let Some(question) = self.question() {
+            let answer = crate::floating::answers(ui, t, |ui| question.answers(ui, t));
+            self.answer(session, answer);
         }
     }
 
@@ -726,6 +747,26 @@ impl PluginsPanel {
             },
             pick::Polled::Failed(message) => self.notice = Some(message),
         }
+    }
+}
+
+/// Something to say yes or no to: whether to install a file, or to let a package run.
+struct Question {
+    /// The package it is about.
+    about: String,
+    yes: &'static str,
+    why_not: Option<&'static str>,
+}
+
+impl Question {
+    /// Its answers in a row laid out from the right, and what they are about. Whether it was yes.
+    fn answers(&self, ui: &mut egui::Ui, t: &Tokens) -> Option<bool> {
+        let yes = controls::button(self.yes).look(Look::Primary).enabled(self.why_not).show(ui, t).clicked();
+        let no = controls::button("Cancel").look(Look::Quiet).show(ui, t).clicked();
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(Role::Hint.text(&self.about, t.text_muted)).truncate());
+        });
+        yes.then_some(true).or(no.then_some(false))
     }
 }
 

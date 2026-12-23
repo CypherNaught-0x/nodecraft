@@ -465,3 +465,27 @@ fn a_pick_needs_a_host_that_holds_picked_files() {
     panel.choose_bytes("x.ncraft-plugin", vec![1]);
     assert!(panel.location.is_empty() && panel.notice.is_some());
 }
+
+/// One question at a time: asked to grant while a file waits to be installed, the panel shows the grant
+/// and its answers, and the file has to be checked again.
+#[test]
+fn a_grant_takes_the_place_of_a_file_that_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(direct());
+    check(&mut h, &package(dir.path(), "text_actions", "MIT License\n"));
+    h.get_by_label("Install").click();
+    settle(&mut h);
+    h.state_mut().panel.update = true;
+    check(&mut h, &package(dir.path(), "text_actions", "MIT, second version\n"));
+    assert!(h.state().panel.preview().is_some(), "{:?}", h.state().panel.notice);
+    h.get_by_label("Grant…").click();
+    settle(&mut h);
+    assert!(h.state().panel.preview().is_none(), "the file no longer waits");
+    let head = h.get_by_label_contains("Let io.example.text run?").rect();
+    let yes = h.get_by_label("Grant").rect();
+    let screen = h.ctx.content_rect();
+    assert!(screen.contains_rect(head) && screen.contains_rect(yes), "in sight without scrolling: {head:?} {yes:?}");
+    assert!(h.query_by_label("Install").is_none() && h.query_by_label("Update").is_none());
+    check(&mut h, &package(dir.path(), "text_actions", "MIT, second version\n"));
+    assert!(h.state().panel.consent().is_none(), "and the other way round");
+}
