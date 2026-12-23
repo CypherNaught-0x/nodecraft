@@ -94,12 +94,10 @@ fn shape<'a>(spec: &'a ParamSpec, node: &Node) -> Option<&'a str> {
     options.iter().find(|option| option.value == *current).map(|option| option.label.as_str())
 }
 
-fn stepper_width(t: &Tokens) -> f32 {
-    t.min_target * 3.0
-}
-
+/// How much the footer has: from the block's padding, or so far left that the words of its first control
+/// start where the prompt's do.
 fn footer_room(t: &Tokens) -> f32 {
-    t.card_width - (super::layout::MARGIN + t.space_s) * 2.0
+    t.card_width - (super::layout::MARGIN + t.space_s) * 2.0 + t.space_xs
 }
 
 /// The block with all that it says worked out, which how tall it is depends on.
@@ -169,7 +167,7 @@ impl<'a> Block<'a> {
         block.set_clip_rect(area.intersect(ui.clip_rect()));
         let ui = &mut block;
         let inner = area.shrink(t.space_s);
-        let footer = Rect::from_min_max(Pos2::new(inner.left(), (inner.bottom() - controls::price_key_height(t)).max(inner.top())), inner.max);
+        let footer = Rect::from_min_max(Pos2::new(inner.left() - t.space_xs, (inner.bottom() - controls::price_key_height(t)).max(inner.top())), inner.max);
 
         let mut top = inner.top();
         if wired.is_some() && prompt.is_some() {
@@ -392,14 +390,16 @@ struct Footer<'a> {
 }
 
 impl Footer<'_> {
-    /// Finds room in a row `width` wide. The price is never cut, nor what opens the run settings: the
-    /// ratio gives way first and the variations next.
+    /// Finds room in a row `width` wide. The price is never cut, nor what opens the run settings. Where they
+    /// don't all fit the variations give way first: how many there are is said above the row, and the ratio
+    /// nowhere else.
     fn fit(&mut self, ui: &egui::Ui, width: f32, t: &Tokens) {
         let price = controls::price_key_width(ui, t, self.price).max(controls::price_key_width(ui, t, USUAL_PRICE));
         let room = width - price - t.min_target - FOOTER_GAP;
         let shape = self.aspect.and_then(|spec| shape(spec, self.node)).map(|shown| controls::small_choice_width(ui, t, shown) + FOOTER_GAP);
-        self.shape = shape.is_some_and(|shape| shape + stepper_width(t) + FOOTER_GAP <= room);
-        self.steps = stepper_width(t) + FOOTER_GAP <= room;
+        self.shape = shape.is_some_and(|shape| shape <= room);
+        let steps = controls::stepper_width(t) + FOOTER_GAP;
+        self.steps = steps <= room - shape.filter(|_| self.shape).unwrap_or(0.0);
     }
 
     fn show(&self, ui: &mut egui::Ui, area: Rect, editable: &dyn Fn(&str) -> bool, intents: &mut Vec<Intent>, t: &Tokens) {
@@ -408,7 +408,6 @@ impl Footer<'_> {
         let ui = &mut row;
         if let Some((spec, shown)) = self.aspect.filter(|_| self.shape).and_then(|spec| Some((spec, shape(spec, self.node)?))) {
             ui.push_id(&spec.name, |ui| {
-                // Its words start where the prompt's do.
                 let can = editable(&spec.name);
                 let button = controls::small_choice(ui, t, &spec.label, shown, (!can).then_some("Another setting switches this one off"));
                 if let ParamControl::Choice { options } = &spec.control

@@ -533,8 +533,9 @@ Further out it is a poster. See the decisions on
     row until it is a value the setting takes, with what is wrong below the rows.
   - **The prompt,** and in the same block a row with what changes a run: the aspect ratio, the variations,
     **Run settings** (which mode the wiring chooses, how many images each request makes, reuse, and what had no
-    room here), and the run button. Where they don't fit side by side the aspect ratio goes into **Run
-    settings** first and the variations next; the price is never cut. What a run does that isn't seen
+    room here), and the run button. All of them have room beside every usual price, **Price not known** too.
+    Beside a longer one the variations go into **Run settings** first and the aspect ratio next; the price is
+    never cut. What a run does that isn't seen
     there is said above the row: that no mode takes what is wired in, the variations where their counter had no room, several images for each request, reused results, one seed for all variations,
     Elements and mentions.
 - **The price** on the run button is the one the confirmation will ask for, and says how

@@ -494,6 +494,14 @@ fn tick_box(ui: &Ui, response: &Response, middle: egui::Pos2, on: bool, t: &Toke
     tick
 }
 
+/// Between them a [`stepper`] keeps this much for its number: the plus stays under the pointer.
+const COUNT: f32 = 18.0;
+
+/// How wide a [`stepper`] is.
+pub fn stepper_width(t: &Tokens) -> f32 {
+    t.min_target * 2.0 + COUNT
+}
+
 /// How many: a number between a minus and a plus, named by `names` ("Fewer variations", "More
 /// variations"). Returns the step asked for: -1, 0 or 1. A button is off at its end of `range`.
 pub fn stepper(ui: &mut Ui, t: &Tokens, value: u32, range: std::ops::RangeInclusive<u32>, names: [&str; 2]) -> i32 {
@@ -509,8 +517,8 @@ pub fn stepper(ui: &mut Ui, t: &Tokens, value: u32, range: std::ops::RangeInclus
             step = step.saturating_sub(1);
         }
         let words = line(ui, &format!("{value}×"), Role::Name.weight(500.0));
-        // As wide as two digits, so that the plus stays under the pointer.
-        let (rect, number) = ui.allocate_exact_size(vec2(words.size().x.max(t.min_target), t.min_target), Sense::hover());
+        // Two digits lean into the blank round the signs.
+        let (rect, number) = ui.allocate_exact_size(vec2(COUNT, t.min_target), Sense::hover());
         number.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{value}×")));
         ui.painter().galley(rect.center() - words.size() / 2.0, words, t.text);
         if end(ui, Icon::Plus, more, value < *range.end()) {
@@ -645,7 +653,8 @@ fn keys(ui: &Ui, t: &Tokens, text: &str) -> Arc<Galley> {
 
 /// How wide [`small_choice`] is.
 pub fn small_choice_width(ui: &Ui, t: &Tokens, shown: &str) -> f32 {
-    line(ui, shown, Role::Label.weight(500.0)).size().x + t.space_xs * 3.0 + t.icon_small_size
+    // The arrow has its own blank round it.
+    line(ui, shown, Role::Label.weight(500.0)).size().x + t.space_xs * 2.0 + t.icon_small_size
 }
 
 /// One of several where there is no room for a label: `shown`, the one in use, and a small arrow.
