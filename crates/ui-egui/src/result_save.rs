@@ -155,7 +155,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t
     } else {
         // A submenu takes no ellipsis; its items open the dialog (#1118).
         intent = each(ui, Icon::Save, "Save as", targets.iter(), Target::file, t);
-        let place = if crate::app::folder_saving_unavailable().is_none() { "Save to folder" } else { "Save as ZIP" };
+        let place = folder_row().trim_end_matches('…');
         intent = each(ui, Icon::Open, place, targets.iter(), Target::folder, t).or(intent);
     }
     if intent.is_none() && !cfg!(target_arch = "wasm32") {
