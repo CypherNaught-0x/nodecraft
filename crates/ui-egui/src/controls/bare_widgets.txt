@@ -29,8 +29,6 @@
 6 crates/ui-egui/src/card/generate.rs
 2 crates/ui-egui/src/card/listed.rs
 1 crates/ui-egui/src/card/mention.rs
-5 crates/ui-egui/src/keys.rs
-2 crates/ui-egui/src/keys/endpoints.rs
 3 crates/ui-egui/src/mesh_view.rs
 1 crates/ui-egui/src/navigation.rs
 14 crates/ui-egui/src/plugins.rs

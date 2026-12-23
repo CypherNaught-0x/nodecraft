@@ -107,15 +107,16 @@ fn two_panels_and_a_menu_stack_predictably_and_a_panel_moves_by_its_header() {
     h.key_press(egui::Key::Escape);
     h.run();
 
-    // Dragging the header moves the panel; dragging its body does not.
-    let before = rect(&h, keys());
-    let from = header(&h, keys());
+    // Dragging the header moves the panel (the one in front: both are as wide, so it covers the
+    // other's header); dragging its body does not.
+    let before = rect(&h, budgets());
+    let from = header(&h, budgets());
     drag(&mut h, from, Vec2::new(-4.0, 120.0));
-    let moved = rect(&h, keys());
+    let moved = rect(&h, budgets());
     assert!((moved.min - (before.min + Vec2::new(-4.0, 120.0))).length() < 2.0, "{before:?} moved by its header to {moved:?}");
     let body = moved.center();
     drag(&mut h, body, Vec2::new(0.0, -80.0));
-    assert_eq!(rect(&h, keys()).min, moved.min, "dragging inside the body does not move the panel");
+    assert_eq!(rect(&h, budgets()).min, moved.min, "dragging inside the body does not move the panel");
 
     // None of it is a document change.
     assert_eq!(h.state().session.document(), &document);

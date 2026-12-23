@@ -35,8 +35,11 @@ use nodecraft_engine::settings::KeySettings;
 use nodecraft_types::Error;
 use serde_json::{Value, json};
 
-use crate::stock::StockUi as _;
+use crate::controls::{self, Field, Look, MenuRow, Size, Tile};
+use crate::feedback::inline_error;
+use crate::icons::Icon;
 use crate::theme::Tokens;
+use crate::type_roles::Role as Type;
 
 mod endpoints;
 pub use endpoints::EndpointChange;
@@ -443,108 +446,20 @@ impl KeysPanel {
         self.load(settings);
         self.prune(settings);
         let mut open = self.open;
-        crate::floating::panel(ctx, "API keys", egui::Id::new("nodecraft.keys"), crate::floating::Home::RightTop, t).open(&mut open).show(ctx, |ui| {
-            ui.label(egui::RichText::new(STORED_WHERE).color(t.text_muted));
-            ui.add_space(t.control_gap);
+        let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
+        let panel = crate::floating::panel(ctx, "API keys", egui::Id::new("nodecraft.keys"), crate::floating::Home::RightTop, t);
+        panel.open(&mut open).default_width(width).show(ctx, |ui| {
+            explain(ui, t, STORED_WHERE);
+            controls::section_head(ui, t, "Your keys", "");
             let rows = self.rows.clone();
             if rows.is_empty() {
-                ui.label(egui::RichText::new("No keys yet.").color(t.text_muted));
+                controls::note(ui, t, "No keys yet.");
             }
-            egui::Grid::new("nodecraft.keys.rows").num_columns(3).spacing([t.control_gap * 2.0, t.control_gap]).show(ui, |ui| {
-                for (account, status) in &rows {
-                    ui.label(egui::RichText::new(account.as_str()).color(t.text).monospace());
-                    let (text, color) = match status {
-                        KeyStatus::Unchecked => ("Not checked".to_owned(), t.text_muted),
-                        KeyStatus::Waiting => ("Waiting for the keychain…".to_owned(), t.text_muted),
-                        KeyStatus::Stored(masked) => (format!("Stored {masked}"), t.text),
-                        KeyStatus::Missing => ("No key".to_owned(), t.text_muted),
-                        KeyStatus::Testing => ("Asking the provider…".to_owned(), t.text_muted),
-                        KeyStatus::Verified(masked) => (format!("Stored {masked}, works: the provider accepted it"), t.done),
-                        KeyStatus::Unverifiable(masked, why) => (format!("Stored {masked}, can't verify: {why}"), t.text_muted),
-                        KeyStatus::Failed(why) => (why.clone(), t.danger),
-                        KeyStatus::Unknown(what) => (what.clone(), t.text),
-                    };
-                    ui.label(egui::RichText::new(text).color(color));
-                    ui.horizontal(|ui| {
-                        let waiting = matches!(status, KeyStatus::Waiting | KeyStatus::Testing);
-                        if ui.add_enabled(!waiting, egui::Button::new("Check")).clicked() {
-                            changes.extend(self.send(session, Op::Status, account, json!({"account": account.as_str()})));
-                        }
-                        // The browser can't send the check (keys.test is unsupported there).
-                        if cfg!(not(target_arch = "wasm32"))
-                            && ui
-                                .add_enabled(!waiting, egui::Button::new("Test"))
-                                .on_hover_text("Ask the provider whether it accepts this key (free)")
-                                .on_disabled_hover_text("Waiting for the keychain or the provider; try again once it answers")
-                                .clicked()
-                        {
-                            changes.extend(self.send(session, Op::Test, account, json!({"account": account.as_str()})));
-                        }
-                        let confirming = self.confirm_remove.as_ref() == Some(account);
-                        let label = if confirming { "Confirm remove" } else { "Remove" };
-                        if ui.add_enabled(!waiting, egui::Button::new(label)).clicked() {
-                            if confirming {
-                                self.confirm_remove = None;
-                                changes.extend(self.send(session, Op::Remove, account, json!({"account": account.as_str()})));
-                            } else {
-                                self.confirm_remove = Some(account.clone());
-                            }
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
-            ui.separator();
-            ui.label(egui::RichText::new("Add or replace a key").color(t.text));
-            // The quick picks wrap at a fixed width, not the panel's, so widening the panel never
-            // reflows them into fewer rows and shortens it under the pointer.
-            ui.scope(|ui| {
-                crate::stock::compact(ui, t);
-                ui.set_max_width(ui.available_width().min(t.card_width * 1.25));
-                ui.horizontal_wrapped(|ui| {
-                    let aws = self.account == "bedrock" || BEDROCK_AWS.contains(&self.account.as_str());
-                    for preset in PRESETS {
-                        let more = if *preset == "bedrock" && aws { BEDROCK_AWS } else { &[] };
-                        for preset in std::iter::once(preset).chain(more) {
-                            if ui.selectable_label(self.account == *preset, *preset).clicked() {
-                                self.account = (*preset).to_owned();
-                            }
-                        }
-                    }
-                });
-            });
-            if self.account == "runway" {
-                ui.hyperlink_to(egui::RichText::new("Powered by Runway").underline(), "https://runwayml.com");
+            for (account, status) in &rows {
+                changes.extend(self.row(ui, session, account, status, t));
             }
-            if let Some(hint) = account_hint(&self.account) {
-                ui.label(egui::RichText::new(hint).color(t.text_muted));
-            }
-            // Beside its label and Save, inside a narrow window's panel.
-            let field = t.card_width.min(crate::floating::body_width(ui.ctx(), t) * 0.6);
-            egui::Grid::new("nodecraft.keys.add").num_columns(2).spacing([t.control_gap * 2.0, t.control_gap]).show(ui, |ui| {
-                let label = ui.label(egui::RichText::new("Account").color(t.text_muted));
-                ui.add_field(egui::TextEdit::singleline(&mut self.account).hint_text("e.g. openai").desired_width(field)).labelled_by(label.id);
-                ui.end_row();
-                let label = ui.label(egui::RichText::new("Key").color(t.text_muted));
-                ui.horizontal(|ui| {
-                    ui.add_field(
-                        egui::TextEdit::singleline(&mut self.key).id(Self::key_field()).password(true).hint_text("paste the key").desired_width(field),
-                    )
-                    .labelled_by(label.id);
-                    if ui.add_enabled(!self.key.trim().is_empty(), egui::Button::new("Save")).clicked() {
-                        // The field (and its undo history) is cleared whatever happens: the key
-                        // lives only in the keychain.
-                        let key = std::mem::take(&mut self.key);
-                        self.forget_typed(ui.ctx());
-                        let name = self.account.clone();
-                        changes.extend(self.save(session, settings, &name, key));
-                    }
-                });
-                ui.end_row();
-            });
-            if let Some(notice) = &self.notice {
-                ui.label(egui::RichText::new(notice).color(t.danger));
-            }
+            controls::section_head(ui, t, "Add or replace a key", "");
+            changes.extend(self.add_key(ui, session, settings, t));
             self.endpoints.show(ui, t);
         });
         if !open {
@@ -555,6 +470,100 @@ impl KeysPanel {
         }
         self.open = open;
         changes
+    }
+
+    /// A stored key: whose it is, what is known about it, and what can be done with it.
+    fn row(&mut self, ui: &mut egui::Ui, session: &mut Session, account: &Account, status: &KeyStatus, t: &Tokens) -> Option<AccountChange> {
+        let (icon, color, text) = match status {
+            KeyStatus::Unchecked => (None, t.text_muted, "Not checked".to_owned()),
+            KeyStatus::Waiting => (Some(Icon::Clock), t.text_muted, "Waiting for the keychain…".to_owned()),
+            KeyStatus::Stored(masked) => (Some(Icon::Lock), t.text_muted, format!("Stored {masked}")),
+            KeyStatus::Missing => (None, t.text_muted, "No key".to_owned()),
+            KeyStatus::Testing => (Some(Icon::Clock), t.text_muted, "Asking the provider…".to_owned()),
+            KeyStatus::Verified(masked) => (Some(Icon::Success), t.done, format!("Stored {masked}, works: the provider accepted it")),
+            KeyStatus::Unverifiable(masked, why) => (Some(Icon::Info), t.text_muted, format!("Stored {masked}, can't verify: {why}")),
+            KeyStatus::Failed(why) => (Some(Icon::Error), t.danger, why.clone()),
+            KeyStatus::Unknown(what) => (Some(Icon::Warning), t.stale, what.clone()),
+        };
+        let (name, id) = (account_name(account.as_str()), account.as_str());
+        let mut change = None;
+        controls::entry(ui, t, Tile::Letter(name), 0.0, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(Type::Name.text(name, t.text));
+                if !name.eq_ignore_ascii_case(id) {
+                    ui.add(egui::Label::new(Type::Hint.text(id, t.text_muted)).truncate()).on_hover_text("The name this key is kept under");
+                }
+            });
+            match icon {
+                Some(icon) => controls::standing(ui, t, icon, color, &text),
+                None => controls::note(ui, t, &text),
+            };
+            controls::entry_buttons(ui, t, |ui| {
+                let busy =
+                    matches!(status, KeyStatus::Waiting | KeyStatus::Testing).then_some("Waiting for the keychain or the provider; try again once it answers");
+                let ask = |text| controls::button(text).size(Size::Card).enabled(busy);
+                let params = || json!({"account": id});
+                if ask("Check").show(ui, t).on_hover_text("Look whether a key is stored").clicked() {
+                    change = self.send(session, Op::Status, account, params());
+                }
+                // The browser can't send the check (keys.test is unsupported there).
+                if cfg!(not(target_arch = "wasm32")) && ask("Test").show(ui, t).on_hover_text("Ask the provider whether it accepts this key (free)").clicked() {
+                    change = self.send(session, Op::Test, account, params());
+                }
+                if self.confirm_remove.as_ref() != Some(account) {
+                    if ask("Remove").look(Look::Danger).show(ui, t).clicked() {
+                        self.confirm_remove = Some(account.clone());
+                    }
+                } else if ask("Confirm remove").look(Look::DangerFinal).show(ui, t).clicked() {
+                    self.confirm_remove = None;
+                    change = self.send(session, Op::Remove, account, params());
+                }
+            });
+        });
+        change
+    }
+
+    /// The form for a key: whose it is, and the key.
+    fn add_key(&mut self, ui: &mut egui::Ui, session: &mut Session, settings: &KeySettings, t: &Tokens) -> Option<AccountChange> {
+        ui.spacing_mut().item_spacing.y = t.space_m;
+        let shown = if self.account.is_empty() { "Choose a provider" } else { account_name(&self.account) };
+        let mut chosen = None;
+        Field { label: "Provider", ..Default::default() }.choice(ui, t, shown, |ui| {
+            let aws = self.account == "bedrock" || BEDROCK_AWS.contains(&self.account.as_str());
+            for preset in PRESETS {
+                let more = if *preset == "bedrock" && aws { BEDROCK_AWS } else { &[] };
+                for id in std::iter::once(preset).chain(more) {
+                    let row = MenuRow { name: account_name(id), detail: Some(id), chosen: Some(self.account == *id), ..Default::default() };
+                    if row.show(ui, t).clicked() {
+                        chosen = Some(*id);
+                    }
+                }
+            }
+        });
+        if let Some(id) = chosen {
+            self.account = id.to_owned();
+        }
+        let field =
+            Field { label: "Account", hint: Some(account_hint(&self.account).unwrap_or(ACCOUNT_HINT)), empty: Some("e.g. openai"), ..Default::default() };
+        field.text(ui, t, &mut self.account);
+        if self.account == "runway" {
+            ui.hyperlink_to(egui::RichText::new("Powered by Runway").underline(), "https://runwayml.com");
+        }
+        Field { label: "Key", empty: Some("Paste the key"), secret: true, id: Some(Self::key_field()), ..Default::default() }.text(ui, t, &mut self.key);
+        ui.spacing_mut().item_spacing.y = t.space_s;
+        if let Some(notice) = &self.notice {
+            inline_error(ui, t, notice);
+        }
+        let empty = self.key.trim().is_empty().then_some("Paste a key first");
+        if !crate::floating::answers(ui, t, |ui| controls::button("Save").look(Look::Primary).enabled(empty).show(ui, t).clicked()) {
+            return None;
+        }
+        // The field (and its undo history) is cleared whatever happens: the key lives only in the
+        // keychain.
+        let key = std::mem::take(&mut self.key);
+        self.forget_typed(ui.ctx());
+        let name = self.account.clone();
+        self.save(session, settings, &name, key)
     }
 
     /// The key field's id, so its undo history can be cleared.
@@ -595,6 +604,30 @@ impl KeysPanel {
                 self.set_status(&account, KeyStatus::Unknown(unknown_outcome(op).into()));
             }
         }
+    }
+}
+
+/// A sentence that explains, as wide as the panel opens: a wider panel doesn't wrap it into fewer
+/// lines, which would make the panel shorter under the pointer that widens it.
+fn explain(ui: &mut egui::Ui, t: &Tokens, text: &str) {
+    ui.scope(|ui| {
+        ui.set_max_width(ui.available_width().min(t.side_panel_width - t.space_l * 2.0));
+        controls::note(ui, t, text);
+    });
+}
+
+/// What the account field is for.
+const ACCOUNT_HINT: &str = "Choosing a provider fills this in.";
+
+/// What people call an account: the provider's name, or what a credential of its own is.
+fn account_name(account: &str) -> &str {
+    match account {
+        "bedrock:aws-access-key-id" => "AWS access key ID",
+        "bedrock:aws-secret-access-key" => "AWS secret access key",
+        "bedrock:aws-session-token" => "AWS session token",
+        "bedrock:aws-expiration" => "AWS expiry time",
+        // An endpoint's own key is named after its provider.
+        _ => nodecraft_engine::provider_names::provider_name(account),
     }
 }
 

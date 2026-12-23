@@ -1362,6 +1362,23 @@ fn box_select_ignores_the_static_shape_of_an_undrawn_short_card() {
     assert!(h.state().selection.is_empty());
 }
 
+/// Brings what is called `name` into view and clicks it.
+fn reach(h: &mut Harness<'static, NodeCraftApp>, role: Role, name: &str) {
+    h.get_by_role_and_label(role, name).scroll_to_me();
+    h.run();
+    h.get_by_role_and_label(role, name).click();
+    h.run();
+}
+
+/// Chooses OpenAI in the open keys panel and types `key`.
+fn type_openai_key(h: &mut Harness<'static, NodeCraftApp>, key: &str) {
+    for (role, name) in [(Role::ComboBox, "Provider"), (Role::RadioButton, "OpenAI"), (Role::PasswordInput, "Key")] {
+        reach(h, role, name);
+    }
+    h.event(egui::Event::Text(key.into()));
+    h.run();
+}
+
 #[test]
 fn the_keys_button_opens_the_keys_panel() {
     let mut h = harness();
@@ -1373,14 +1390,8 @@ fn the_keys_button_opens_the_keys_panel() {
     assert!(h.state().keys.open);
     assert!(h.query_by_label("No keys yet.").is_some(), "headless: no accounts in settings");
     // No keychain service in the headless app: checking or saving says so instead of failing silently.
-    h.get_by_label("openai").click();
-    h.run();
-    h.get_by_role_and_label(Role::PasswordInput, "Key").click();
-    h.run();
-    h.event(egui::Event::Text("sk-proj-abcdefghij1234".into()));
-    h.run();
-    h.get_by_label("Save").click();
-    h.run();
+    type_openai_key(&mut h, "sk-proj-abcdefghij1234");
+    reach(&mut h, Role::Button, "Save");
     assert!(h.state().keys.notice.as_deref().is_some_and(|n| n.contains("unavailable")), "{:?}", h.state().keys.notice);
 }
 
@@ -1485,12 +1496,7 @@ fn secret_editor_owns_shifted_navigation_events_and_key_service_survives_navigat
     h.run();
     crate::app::topbar_tests::open_entry(&mut h, "API keys");
     h.run();
-    h.get_by_label("openai").click();
-    h.run();
-    h.get_by_role_and_label(Role::PasswordInput, "Key").click();
-    h.run();
-    h.event(egui::Event::Text("sk-proj-integration-fixture1234".into()));
-    h.run();
+    type_openai_key(&mut h, "sk-proj-integration-fixture1234");
     let view = h.state().view;
     let visible = h.state().navigation.visible;
     let document = h.state().session.document().clone();
@@ -1512,8 +1518,7 @@ fn secret_editor_owns_shifted_navigation_events_and_key_service_survives_navigat
         assert!(!h.state().session.can_undo() && !h.state().session.can_redo());
         assert!(h.state_mut().navigation_enabled(&ctx, "canvas.fit_all", &json!({})).is_err());
     }
-    h.get_by_label("Save").click();
-    h.run();
+    reach(&mut h, Role::Button, "Save");
     let stored = store.get(&Account::new("openai").unwrap()).unwrap().unwrap();
     assert!(stored.expose() == "sk-proj-integration-fixture1234!@M", "secret editor retained its text while navigation stayed inactive");
     assert_eq!(h.state().session.document(), &document);
