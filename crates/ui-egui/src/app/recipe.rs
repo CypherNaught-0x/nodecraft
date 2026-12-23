@@ -3,7 +3,6 @@
 //! it was made. The engine builds, reads and checks recipes; this only asks and shows.
 use super::NodeCraftApp;
 use crate::controls::{self, Look, Size};
-use crate::stock::StockUi as _;
 use crate::type_roles::Role;
 use crate::{app::notices::NoticeKind, feedback, floating, ids, theme::Tokens};
 use egui::{Pos2, Rect, Vec2};
@@ -223,10 +222,10 @@ impl NodeCraftApp {
         let (mut close, mut step, mut again, mut include) = (false, None, false, self.recipes.include);
         let keys = floating::answer_keys(ctx, egui::Id::new(QUESTION), None, floating::Keys::EnterAndEscape);
         close |= keys.enter || keys.escape;
-        let modal = floating::question(ctx, egui::Id::new(QUESTION), "Recipe", &t).show(ctx, |ui| {
-            ui.set_width(floating::question_width(ctx, &t));
-            ui.spacing_mut().item_spacing.y = t.space_s;
-            ui.title("Recipe");
+        // The heading, the steps and the two rows below stay on the screen while the recipe between them
+        // scrolls. A window too small for that scrolls the whole question instead.
+        let room = Some(floating::question_height(ctx, &t) - 5.0 * t.toolbar_height).filter(|room| *room >= 3.0 * t.toolbar_height);
+        let modal = floating::ask(ctx, egui::Id::new(QUESTION), "Recipe", &t, |ui| {
             if preview.images.len() > 1 {
                 ui.horizontal(|ui| {
                     let first = (at == 0).then_some("This is the first image");
@@ -241,15 +240,16 @@ impl NodeCraftApp {
                 });
             }
             match preview.shown.as_ref().map(|(_, shown)| shown) {
-                Some(Ok(shown)) => {
-                    // The heading, the steps and the two rows below stay on the screen.
-                    let room = (floating::question_height(ctx, &t) - 5.0 * t.toolbar_height).max(t.toolbar_height);
-                    egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(room).show(ui, |ui| {
-                        // The scroll bar floats over the content's edge.
-                        ui.set_max_width((ui.available_width() - t.card_padding).max(0.0));
-                        again = contents(ui, name, shown, &t);
-                    });
-                }
+                Some(Ok(shown)) => match room {
+                    Some(room) => {
+                        egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(room).show(ui, |ui| {
+                            // The scroll bar floats over the content's edge.
+                            ui.set_max_width((ui.available_width() - t.card_padding).max(0.0));
+                            again = contents(ui, name, shown, &t);
+                        });
+                    }
+                    None => again = contents(ui, name, shown, &t),
+                },
                 Some(Err(error)) => {
                     feedback::inline_error(ui, &t, error);
                 }
