@@ -91,10 +91,20 @@ fn charge<'a>(log: &UsageLog, ended: &mut VecDeque<JobView>, live: impl Iterator
             None if (0..=GENERATIONS).any(|generation| log.is_decided(target, &crate::jobs::sent_key(base, generation))) => {
                 Some(JobCharge { released: true, ..JobCharge::default() })
             }
+            None if let_go(view) => Some(JobCharge { released: true, ..JobCharge::default() }),
             None => None,
         };
     }
     open
+}
+
+/// Whether the log let the job's reservation go. One with a price has its amount reserved before it is
+/// sent, and only a job that was never sent, or that its provider proved it didn't take, loses that again
+/// (see `crate::jobs`). Not said of a job the provider reported or that is followed after a restart, nor
+/// after an attempt whose reply was lost: there a missing entry proves nothing.
+fn let_go(view: &JobView) -> bool {
+    let reserved = view.estimate.is_some_and(|estimate| estimate.micros > 0);
+    reserved && view.state.is_final() && view.state != JobState::Done && !view.reported_sent && !view.unrefused_attempt
 }
 
 #[cfg(test)]
@@ -208,6 +218,30 @@ mod tests {
         log.resolve_unresolved(&decision, 1).unwrap();
         assert_ne!(decisions(&log), before, "so the queue is looked at again");
         assert_eq!(noted(&log, &[ended(1, "lost")]).0, [Some(JobCharge { released: true, ..NONE })]);
+    }
+
+    /// Nothing was sent, or its provider proved that it took nothing: the reservation is gone.
+    #[test]
+    fn a_job_whose_reservation_was_let_go_is_no_charge() {
+        let mut log = UsageLog::default();
+        reserve(&mut log, "a");
+        log.release_target(&target(), "a").unwrap();
+        let job = |state| JobView { state, ..ended(1, "a") };
+        let failed = || job(JobState::Failed { reason: "it wasn't sent: 16 results are waiting".into(), cause: None });
+        let gone = Some(JobCharge { released: true, ..NONE });
+        assert_eq!(noted(&log, &[failed()]).0, [gone]);
+        assert_eq!(noted(&log, &[job(JobState::Cancelled)]).0, [gone]);
+        // Here an entry that isn't there proves nothing.
+        let unsure = [
+            job(JobState::Done),
+            JobView { reported_sent: true, ..failed() },
+            JobView { unrefused_attempt: true, ..failed() },
+            JobView { estimate: None, ..failed() },
+            JobView { charged_as: None, ..failed() },
+        ];
+        for view in unsure {
+            assert_eq!(noted(&log, &[view.clone()]).0, [None], "{view:?}");
+        }
     }
 
     #[test]

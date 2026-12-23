@@ -208,6 +208,13 @@ fn what_cost_nothing_needs_nobody() {
     assert_eq!(h.state().runs.as_ref().unwrap().jobs().len(), 1);
     assert_eq!(yours(&h), None, "it was refused");
 
+    // Its kind alone wouldn't say so; the spending log let the reservation go.
+    let mut h = generated(MockModel { fail: Some(MockFailure::Refused(nodecraft_providers::ErrorKind::NotFound)), ..MockModel::new(MockOutput::Image) });
+    assert_eq!(yours(&h), None, "its provider proved that it took nothing");
+    assert_eq!(said_of_cost(&mut h), [None; 2]);
+    h.get_by_label("Not charged");
+    assert!(h.query_by_label("Unresolved").is_none(), "there is nothing to settle");
+
     let free = MOCK_IMAGE.replace(r#"pricing = { type = "per_call", price = "0.04 USD" }"#, r#"pricing = { type = "free" }"#);
     let mut h = scene_in(&free, "mock-square", making(image(slow())), |_, _| {});
     press(&mut h, Role::Button, "Generate");

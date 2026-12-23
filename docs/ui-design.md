@@ -895,8 +895,8 @@ also opens every full-window editor over the frame.
 **The run bar** (`shell::run_bar`). Queue says what is under way ("2 running", with a ring that fills as
 far as the jobs are) and, in amber, what waits for the person: paid results without a card and charges
 nobody has settled ("1 needs you"). The spending log says which charges those are (`shell::open_charges`), not the
-queue's rows: one stays after **Clear finished** and after a restart, and goes when it is settled. A job that a
-provider refused without taking anything isn't counted; it stands in the queue as failed. A job that never had a price has
+queue's rows: one stays after **Clear finished** and after a restart, and goes when it is settled. A job that
+wasn't sent, or that a provider refused without taking anything, isn't counted; it stands in the queue as failed, **Not charged**. A job that never had a price has
 no charge in the log, so its row speaks for it until it is cleared. The browser can't settle charges, so there the rows decide.
 These signs stay in the bar at every size, one alone too; where the bar gives up its other entries, the project
 menu also lists Queue and says it in words. **Run changed** runs what is out of
