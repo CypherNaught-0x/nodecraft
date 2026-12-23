@@ -1284,6 +1284,8 @@ fn unresolved_charge() -> nodecraft_exec::cost::UsageLog {
         cost,
         idempotency_key: "lost".into(),
         status: Charge::Estimate,
+        basis: None,
+        quoted: None,
     })
     .unwrap();
     log.settle("t", "lost", cost, Charge::Unresolved).unwrap();

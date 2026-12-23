@@ -75,7 +75,7 @@ fn project_totals_round_trip_with_finalized_metadata_and_the_csv_names_the_proje
     assert_eq!(back, log);
     assert_eq!((this_project(&back, A), this_project(&back, B)), (Some(usd(7)), Some(usd(5))));
     let csv = log.to_csv();
-    assert!(csv.lines().nth(1).unwrap().ends_with(&format!(",a1,{A}")), "{csv}");
+    assert!(csv.lines().nth(1).unwrap().ends_with(&format!(",a1,{A},,,")), "{csv}");
     // A log with no project totals writes none, so older logs keep their shape.
     let mut plain = UsageLog::default();
     plain.record(charge("k", 1, Charge::Actual)).unwrap();

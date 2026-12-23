@@ -1732,8 +1732,17 @@ fn stopped(active: &mut Active, node: NodeId) -> RunNotice {
 /// where quotes read them.
 fn refresh(session: &mut Session, budget: &JobBudget) {
     let budgets: Budgets = lock(&budget.budgets).clone();
-    let log = Arc::new(lock(&budget.log).clone());
     let project = session.document().id();
+    let log = {
+        let mut log = lock(&budget.log);
+        // What the person calls the project: its file. One that was never saved has no name yet.
+        if let Some(nodecraft_format::StorageLocation::Path(path)) = &session.file_status().location
+            && let Some(name) = path.file_stem()
+        {
+            log.name_project(project, &name.to_string_lossy());
+        }
+        Arc::new(log.clone())
+    };
     session.swap_resource(Some(BudgetState::from_usage(budgets, &log, &budget.session, Some(project))));
     session.swap_resource(Some(UsageSnapshot(log)));
 }

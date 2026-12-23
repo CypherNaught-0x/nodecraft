@@ -195,6 +195,15 @@ Read on 2026-12-23. From Tripo, Black Forest Labs and xAI a missing, zero, negat
 reads as nothing said, so the estimate stands: a reply can't make a paid job free. Their amounts are read as exact decimals and rounded up to a
 micro-dollar. A server at a custom base URL is never believed about costs.
 
+A settled charge notes what its amount is based on (`UsageEntry::basis`): `reported` by the provider,
+`measured` from its token counts at the catalog's rates, or `confirmed` by a person from the
+provider's records. No basis means an estimate. The estimate it was reserved at stays beside it as
+`quoted`. Neither changes what a budget counts.
+
+A job whose price isn't known has no amount at all. Once it was sent it is noted in the log's
+`unpriced` list, `unknown` until it finishes and `finished` when it ended without a cost, and it is
+only ever counted. The log also keeps the file name of each charged project, never its folder.
+
 ## Billable-unit evidence
 
 A provider may report how many of its own units it billed a job (fal's `X-Fal-Billable-Units`,

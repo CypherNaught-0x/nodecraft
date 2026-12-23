@@ -25,7 +25,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use nodecraft_exec::cost::{
-    Budgets, Charge, ChargeOwnership, LedgerIdentity, MAX_METADATA_SHELLS, MetadataPermit, StepQuote, UsageEntry, UsageLog, UsageMetadata, check,
+    Basis, Budgets, Charge, ChargeOwnership, LedgerIdentity, MAX_METADATA_SHELLS, MetadataPermit, StepQuote, UnpricedOutcome, UsageEntry, UsageLog,
+    UsageMetadata, check,
 };
 
 mod accounting;
@@ -134,27 +135,46 @@ pub struct JobPrice {
     pub(crate) up_to: bool,
 }
 
+/// What a finished job is charged, and where the amount comes from (`None`: nobody stands for it,
+/// so it is an estimate).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Amount {
+    cost: Money,
+    basis: Option<Basis>,
+}
+
 /// What a finished job is charged as reported: the provider's own cost, or else its measured
 /// tokens at the model's catalog rates (#595). `None` (charge the estimate) when neither is known.
-fn measured(price: Option<&JobPrice>, usage: &nodecraft_providers::Usage) -> Option<Money> {
-    usage.cost.or_else(|| {
+fn measured(price: Option<&JobPrice>, usage: &nodecraft_providers::Usage) -> Option<Amount> {
+    let reported = usage.cost.map(|cost| Amount { cost, basis: Some(Basis::Reported) });
+    reported.or_else(|| {
         let rates = price?.rates.as_ref()?;
-        rates.cost(usage.input_tokens?, usage.output_tokens?).ok()
+        let cost = rates.cost(usage.input_tokens?, usage.output_tokens?).ok()?;
+        Some(Amount { cost, basis: Some(Basis::Measured) })
     })
 }
 
 /// [`measured`] for the provider that ran the job. A server at a custom base URL (#960) reports
 /// usage NodeCraft can't check, so it may raise the charge but never lower it below the
-/// estimate: a job there is settled at the larger of the two.
-fn settled(price: Option<&JobPrice>, usage: &nodecraft_providers::Usage, custom_endpoint: bool) -> Option<Money> {
+/// estimate: a job there is settled at the larger of the two, and either stays an estimate.
+fn settled(price: Option<&JobPrice>, usage: &nodecraft_providers::Usage, custom_endpoint: bool) -> Option<Amount> {
     let reported = measured(price, usage)?;
     if !custom_endpoint {
         return Some(reported);
     }
-    match price.and_then(|price| price.estimate) {
-        Some(estimate) if estimate.currency == reported.currency && estimate.micros > reported.micros => Some(estimate),
-        Some(estimate) if estimate.currency != reported.currency => Some(estimate),
-        _ => Some(reported),
+    let cost = match price.and_then(|price| price.estimate) {
+        Some(estimate) if estimate.currency == reported.cost.currency && estimate.micros > reported.cost.micros => estimate,
+        Some(estimate) if estimate.currency != reported.cost.currency => estimate,
+        _ => reported.cost,
+    };
+    Some(Amount { cost, basis: None })
+}
+
+/// Notes in the usage log that a job of unknown price (one holding `permit`) may be billed. It is
+/// no amount, so no budget changes.
+fn note_sent(budget: Option<&JobBudget>, permit: Option<&MetadataPermit>) {
+    if let (Some(budget), Some(permit)) = (budget, permit) {
+        lock_log(budget).note_unpriced(permit, UnpricedOutcome::Unknown);
     }
 }
 
@@ -506,6 +526,8 @@ fn reserve(budget: &JobBudget, attempt: &Attempt, price: &JobPrice, resumed: boo
         cost: estimate,
         idempotency_key: key.into(),
         status: Charge::Estimate,
+        basis: None,
+        quoted: None,
     };
     // A log that can't take the charge (it is at its ceiling) refuses new work; an adopted job
     // already ran, so it goes ahead uncharged rather than being abandoned.
@@ -1192,6 +1214,8 @@ impl JobRunner for ProviderRunner {
                         if let Some(r) = s.reserved.get_mut(&job_id).filter(|r| r.matches(&attempt)) {
                             r.maybe_billed = true;
                         }
+                        drop(s);
+                        note_sent(budget.as_ref(), guard.metadata.as_ref());
                     }
                     on_update(job_id, Sent { key: &key, base: &start.idempotency_key, generation, target: &provider_id, attempt: start.attempt }, update);
                 };
@@ -1337,6 +1361,9 @@ impl JobRunner for ProviderRunner {
                         };
                         if let (Some(budget), Some(r)) = (&budget, reserved) {
                             close(budget, &r);
+                        }
+                        if failure.handle.is_some() || lost {
+                            note_sent(budget.as_ref(), guard.metadata.as_ref());
                         }
                         guard.retry = will_retry;
                         if will_retry && let Some(permit) = guard.metadata.take() {
@@ -2403,6 +2430,7 @@ mod tests {
     mod refused_submit_tests;
     mod reregister_retry_tests;
     mod restore_tests;
+    mod spending_tests;
     mod stale_handle_tests;
     mod strict257_tests;
 }

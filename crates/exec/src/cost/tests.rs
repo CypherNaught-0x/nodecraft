@@ -254,6 +254,8 @@ fn the_usage_log_counts_each_charge_once_and_exports_safe_csv() {
         cost: usd(micros),
         idempotency_key: key.into(),
         status: Charge::Actual,
+        basis: None,
+        quoted: None,
     };
     assert!(log.record(entry("nodecraft:run:1", 40_000, "now", "test.img")).unwrap());
     // A retry under the same key is the same charge.
@@ -266,9 +268,9 @@ fn the_usage_log_counts_each_charge_once_and_exports_safe_csv() {
     assert_eq!(spent.project, [(Currency::USD, usd(1_540_000))].into_iter().collect());
     let csv = log.to_csv();
     let lines: Vec<&str> = csv.split("\r\n").collect();
-    assert_eq!(lines.first(), Some(&"time_ms,session,node,provider,model,amount,currency,status,idempotency_key,project"));
-    // An entry with no project leaves the column empty.
-    assert!(lines.get(1).unwrap().ends_with(",test,test.img,0.04,USD,actual,nodecraft:run:1,"));
+    assert_eq!(lines.first(), Some(&"time_ms,session,node,provider,model,amount,currency,status,idempotency_key,project,project_name,basis,quoted"));
+    // An entry with no project leaves its columns empty, and one of unknown basis those.
+    assert!(lines.get(1).unwrap().ends_with(",test,test.img,0.04,USD,actual,nodecraft:run:1,,,,"));
     // Formula-looking text is neutralised and quoted.
     assert!(lines.get(2).unwrap().contains(",\"'=HYPERLINK(\"\"evil\"\")\",1.5,USD,actual,"));
     assert_eq!(log.entries().count(), 2);
@@ -309,6 +311,8 @@ fn eviction_never_lowers_what_was_spent() {
             cost: usd(1),
             idempotency_key: format!("k{n}"),
             status: Charge::Actual,
+            basis: None,
+            quoted: None,
         })
         .unwrap();
     }
@@ -438,6 +442,8 @@ fn the_same_key_from_another_provider_is_another_charge() {
         cost: usd(10),
         idempotency_key: "nodecraft:run:1".into(),
         status: Charge::Actual,
+        basis: None,
+        quoted: None,
     };
     assert!(log.record(entry("fal")).unwrap());
     assert!(log.record(entry("replicate")).unwrap());
@@ -458,6 +464,8 @@ fn charge(key: &str, micros: u64, status: Charge) -> UsageEntry {
         cost: usd(micros),
         idempotency_key: key.into(),
         status,
+        basis: None,
+        quoted: None,
     }
 }
 
@@ -658,6 +666,8 @@ fn entry(session: &str, key: &str, cost: u64) -> UsageEntry {
         cost: usd(cost),
         idempotency_key: key.into(),
         status: Charge::Actual,
+        basis: None,
+        quoted: None,
     }
 }
 
@@ -1009,6 +1019,7 @@ mod legacy255;
 mod project847;
 mod reconcile325;
 mod resolve332;
+mod spending;
 
 #[test]
 fn csv_row_admission_never_writes_rejected_rows_and_preserves_writer_errors() {

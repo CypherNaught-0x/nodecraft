@@ -1340,6 +1340,8 @@ mod plugin_maker_tests {
                 idempotency_key: nodecraft_engine::jobs::sent_key("k", 0),
                 status: Charge::Estimate,
                 project: Some(P),
+                basis: None,
+                quoted: None,
             })
             .unwrap();
         let job = Submitted {

@@ -97,6 +97,8 @@ fn legacy_files_open_with_separate_project_totals_and_one_replayable_undo_step()
             cost: Money { currency: Currency::USD, micros },
             idempotency_key: key.into(),
             status: Charge::Actual,
+            basis: None,
+            quoted: None,
         })
         .unwrap();
     }
@@ -227,6 +229,8 @@ fn legacy_reopen_discard_and_read_only_keep_the_project_cap() {
             cost: Money::new(Currency::USD, 100),
             idempotency_key: "spent".into(),
             status: Charge::Actual,
+            basis: None,
+            quoted: None,
         })
         .unwrap();
         let budgets = Budgets { this_project: Some(Money::new(Currency::USD, 100)), ..Default::default() };

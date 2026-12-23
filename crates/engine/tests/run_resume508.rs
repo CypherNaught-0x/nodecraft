@@ -299,6 +299,8 @@ fn an_estimate_left_open_without_a_handle_is_charged_as_unresolved() {
         cost: Money::new(Currency::USD, 10_000),
         idempotency_key: key.into(),
         status: Charge::Estimate,
+        basis: None,
+        quoted: None,
     };
     log.record(entry("lost")).unwrap();
     let journal = MemoryJournal::default();

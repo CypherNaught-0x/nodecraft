@@ -280,6 +280,8 @@ fn left_open(key: &str) -> UsageLog {
         cost: usd(40),
         idempotency_key: key.into(),
         status: Charge::Estimate,
+        basis: None,
+        quoted: None,
     })
     .unwrap();
     log
