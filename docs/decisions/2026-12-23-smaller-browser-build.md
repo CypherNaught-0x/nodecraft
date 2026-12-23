@@ -8,7 +8,8 @@ app, everything is still in the one file, and the desktop app is built as before
 |---|---|
 | before | 25,713,151 |
 | wasm-opt knows that nothing lives in the lowest kilobyte (`--low-memory-unused`) | 25,580,768 |
-| the model catalog is packed as JSON, so no TOML parser (0.3 MB); `regex` without its literal searches (0.1 MB) | 25,190,313 |
+| the model catalog is packed as JSON, so no TOML parser | 25,310,719 |
+| `regex` without its literal searches | 25,190,313 |
 | `cargo xtask web-pack` keeps one copy of 365 functions that do the same (0.28 MB) | about 24,910,000 |
 | `cargo xtask web-pack` deflates the module's data, 5.26 MB to 2.57 MB | 22,271,671 |
 
@@ -29,6 +30,9 @@ app, everything is still in the one file, and the desktop app is built as before
 - **Start-up doesn't change measurably.** Creating the module takes 13 to 16 ms instead of 1 to 3 on an
   M-series Mac. `cargo xtask web-boot` took 5.2 to 6.1 s with the packed module and 5.3 to 6.3 s before
   (five runs each, 3 s of which it waits for the page to settle).
+- **The canvas isn't noticeably slower.** With 64 cards in headless Chrome, a frame took the app 4.4 ms
+  while panning and 4.4 ms while zooming, against 4.35 and 4.2 before: the middle of six runs each,
+  whose own medians went from 3.4 to 4.7 ms on a busy machine.
 - **The download is smaller with gzip and slightly larger with the strongest brotli**, which packed the
   raw data better than deflate does:
 
@@ -51,6 +55,7 @@ app, everything is still in the one file, and the desktop app is built as before
   - LLVM: inline thresholds of 0 and 25 (+0.2 and +1.5 MB), the IR outliner (nothing), global function
     merging (wasm-bindgen can't read the result), less jump threading (+25 kB).
   - `opt-level = "s"` for everything (+5.4 MB) or for `nodecraft-media` alone (+0.1 MB).
+  - Zopfli for the data: larger than what `flate2` makes of it (2.67 instead of 2.58 MB).
   - LZMA for the data: 0.3 MB less, but slower to unpack at every start.
   - Telling wasm-opt that traps never happen: it could then drop checks that stop a bug early.
 - **What is next.** The font stack's extra copies (0.6 to 0.7 MB) still wait on craft-libs and egui, as
