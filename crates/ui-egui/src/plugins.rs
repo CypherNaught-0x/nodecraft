@@ -147,11 +147,11 @@ pub struct PluginsPanel {
 /// Publisher claims shown before the rest fold away.
 const SHOWN_CLAIMS: usize = 6;
 
-/// The publisher's claims in a rights answer, as lines to show.
 fn panel_id() -> egui::Id {
     egui::Id::new("nodecraft.plugins")
 }
 
+/// The publisher's claims in a rights answer, as lines to show.
 fn claim_lines(v: Option<&Value>) -> Vec<String> {
     let mut lines = Vec::new();
     for claim in v.and_then(Value::as_array).into_iter().flatten().take(16) {
