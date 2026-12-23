@@ -287,8 +287,8 @@ impl NodeCraftApp {
             }
             Asked::Open(copy) => {
                 let name = match window.held.get(&copy.id) {
-                    Some(Ok(held)) => format!("The recovery copy of {}", held.name),
-                    _ => "The recovery copy".to_owned(),
+                    Some(Ok(held)) => format!("the recovery copy of {}", held.name),
+                    _ => "the recovery copy".to_owned(),
                 };
                 window.close();
                 window.set_aside = self.recovery.take().map(|mut offer| {

@@ -288,6 +288,7 @@ fn saving_recovered_work_first_leaves_the_copy_it_came_from_to_open() {
     from_the_menu(&mut h);
     button(&h, "Open as copy, work-1.ncraft").click();
     h.run();
+    h.get_by_label_contains("Discard opens the recovery copy of ");
     h.get_by_role_and_label(Role::Button, "Save").click();
     wait(&mut h, |app| app.session.file_status().operation.is_none() && !app.files.owns_input() && !app.recovery_deciding());
     assert_eq!(cards(&h), before + 2, "the copy, without the later card: {:?}", h.state().notice);
