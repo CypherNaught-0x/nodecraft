@@ -421,7 +421,7 @@ impl super::NodeCraftApp {
         let mut chosen = None;
         egui::Area::new(ui.id().with("update_banner"))
             .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(viewport.center().x, viewport.min.y + t.navigation_margin + t.navigation_toolbar_height + t.navigation_gap))
+            .fixed_pos(egui::pos2(viewport.center().x, self.topbar_rect().max.y.max(viewport.min.y) + t.space_s))
             .pivot(egui::Align2::CENTER_TOP)
             .show(ui.ctx(), |ui| {
                 crate::theme::bar_frame(t).inner_margin(egui::Vec2::splat(t.space_m)).show(ui, |ui| {
