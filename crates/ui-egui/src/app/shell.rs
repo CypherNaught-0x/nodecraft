@@ -114,9 +114,14 @@ impl Frame {
 
         // The run bar keeps its words as long as the project's name keeps a few letters of its own.
         let beside = |chip: f32| if chip > 0.0 { chip + gap } else { 0.0 };
-        let (chip_full, chip_least) = wants.chip.map_or((0.0, 0.0), |chip| (chip.full, chip.least));
-        let most = right - left - gap - wants.project.least - beside(chip_least);
-        let (fold, actions) = run_bar::fit(&wants.actions, room, most);
+        let (chip_full, mut chip_least) = wants.chip.map_or((0.0, 0.0), |chip| (chip.full, chip.least));
+        let fit = |chip: f32| run_bar::fit(&wants.actions, room, right - left - gap - wants.project.least - beside(chip));
+        let (mut fold, mut actions) = fit(chip_least);
+        // Before the run bar leaves out a number, the chip is its sign alone.
+        if fold > run_bar::Fold::Few && chip_least > height {
+            chip_least = height;
+            (fold, actions) = fit(chip_least);
+        }
         let actions = width(actions, right - left);
         let free = (right - left - gap - actions).max(0.0);
         let chip = if wants.project.full + beside(chip_full) <= free { chip_full } else { chip_least };
@@ -204,6 +209,9 @@ pub(super) struct Shell {
     offered: Vec<nodecraft_engine::shell_view_cmds::View>,
     /// What of the zoom pill was chosen in the project menu, done once that has closed.
     pub view_asked: Option<&'static str>,
+    /// What the project bar says in a test whose session has no file.
+    #[cfg(test)]
+    pub words: Option<fn(Room) -> project_bar::Words>,
 }
 
 impl Shell {

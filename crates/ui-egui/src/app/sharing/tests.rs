@@ -639,6 +639,21 @@ fn each_person_sees_where_the_others_are_until_they_leave() {
     until(&mut [&mut owner, &mut joiner], |apps| people(apps[0]).is_empty());
 }
 
+/// Live sharing with these people in the room, for a window that never ticks it.
+pub(in crate::app) fn crowd(names: &[&str]) -> Sharing {
+    let mut owner = app(&Rc::default());
+    owner.session.dispatch("share.start", &json!({"relay": relay()})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    let person = |(peer, name): (usize, &&str)| nodecraft_sync::Person {
+        peer: peer as u64 + 3,
+        name: (*name).to_owned(),
+        role: Role::Edit,
+        presence: Default::default(),
+    };
+    live(&mut owner).status.people = names.iter().enumerate().map(person).collect();
+    owner.sharing.take().unwrap()
+}
+
 /// An owner sharing live, seeing a person called Robin pointing at `at` with `note` selected.
 fn seen_by_owner(opened: &Rc<RefCell<Vec<String>>>, note: NodeId, at: [f32; 2]) -> NodeCraftApp {
     let mut owner = app(opened);

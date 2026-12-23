@@ -519,8 +519,9 @@ fn scrolling<R>(ui: &mut egui::Ui, height: f32, below: f32, t: &Tokens, add: imp
     scroll.floating_allocated_width = 0.0;
     // Under the pointer it widens as far as the margin has room.
     scroll.bar_width = scroll.bar_width.min(margin - scroll.bar_inner_margin - scroll.bar_outer_margin).max(scroll.floating_width);
-    let mut list =
-        egui::ScrollArea::vertical().max_height(height).content_margin(egui::Margin { right: margin as i8, bottom: below as i8, ..egui::Margin::ZERO });
+    // A row of it at least, where egui would keep 64 points and leave the window with them.
+    let list = egui::ScrollArea::vertical().max_height(height).min_scrolled_height(t.icon_button_height);
+    let mut list = list.content_margin(egui::Margin { right: margin as i8, bottom: below as i8, ..egui::Margin::ZERO });
     if below > 0.0 {
         // The bar stays clear of the panel's round corner.
         list = list.scroll_bar_rect(room.with_max_y((room.bottom() - f32::from(t.panel_radius)).max(room.top())));
@@ -929,9 +930,11 @@ pub struct Pinned {
 impl Pinned {
     pub fn show<R>(self, ctx: &Context, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> Option<egui::InnerResponse<Option<R>>> {
         let Pinned { window, title, t } = self;
+        let short = tight(bounds(ctx, &t).area, &t);
         window.show(ctx, |ui| {
             header_row(ui, [&title, ""], 0, &t);
-            add_contents(ui)
+            // Where there is hardly room for a row, what stands above the list scrolls with it.
+            if short { to_the_end(ui, &t, add_contents) } else { add_contents(ui) }
         })
     }
 }

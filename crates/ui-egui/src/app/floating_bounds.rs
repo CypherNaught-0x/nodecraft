@@ -40,14 +40,19 @@ impl NodeCraftApp {
     /// before the canvas is drawn, and again once the panels are (`drawn`), which asks for another
     /// frame when that changed.
     pub(super) fn cover_navigation(&mut self, ctx: &egui::Context, drawn: bool) {
-        let overlay = crate::navigation::layout(self.beside_dock(), self.navigation.visible, self.theme.tokens()).overlay;
         let frame = self.shell_frame();
+        let tiny = frame.room == super::shell::Room::Tiny;
         let filled = frame.dock.is_some() && !frame.beside;
-        // In the smallest windows the button that adds a node stands in the other corner.
-        let corner = frame.rail.filter(|_| frame.room == super::shell::Room::Tiny);
-        let reached = || [Some(overlay), corner].into_iter().flatten().any(|rect| crate::floating::reaches(ctx, rect, !drawn));
-        let covered = !self.on_sheet() && (filled || self.notices.strip() > 0.0 || reached());
-        self.navigation.away = frame.room == super::shell::Room::Tiny;
+        // The smallest windows have the button that adds a node instead, in the other corner; notices
+        // stand beside it.
+        let (corner, taken) = if tiny {
+            (frame.rail, false)
+        } else {
+            (Some(crate::navigation::layout(self.beside_dock(), self.navigation.visible, self.theme.tokens()).overlay), self.notices.strip() > 0.0)
+        };
+        let reached = || corner.is_some_and(|rect| crate::floating::reaches(ctx, rect, !drawn));
+        let covered = !self.on_sheet() && (filled || taken || reached());
+        self.navigation.away = tiny;
         if !drawn {
             self.navigation.covered = covered;
         } else if self.navigation.covered != covered {

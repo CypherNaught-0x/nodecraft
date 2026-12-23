@@ -47,7 +47,8 @@ fn assert_apart(frame: &Frame, viewport: Rect, what: &str) {
 #[test]
 fn the_pieces_stand_where_the_design_puts_them() {
     let t = ThemeKind::Dark.tokens();
-    let wants = Wants { project: Want { full: 180.0, least: 120.0 }, actions: [200.0, 180.0, 140.0, 120.0, 80.0, 40.0], agent: true, ..Default::default() };
+    let wants =
+        Wants { project: Want { full: 180.0, least: 120.0 }, actions: [200.0, 180.0, 140.0, 120.0, 80.0, 70.0, 60.0, 40.0], agent: true, ..Default::default() };
     let lay = |width: f32, height: f32, wants: &Wants| Frame::lay(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height)), wants, t);
     let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
     for width in [1440.0, 1000.0] {
@@ -65,13 +66,36 @@ fn the_pieces_stand_where_the_design_puts_them() {
     assert_eq!(lay(320.0, 200.0, &Wants { sheet: true, ..wants }).rail, None);
 }
 
+/// The chip of a tag filter becomes its sign before the run bar leaves out a number, and gives the
+/// price its room.
+#[test]
+fn a_tag_filter_makes_way_for_what_runs_and_what_it_costs() {
+    use crate::app::shell::run_bar::Fold;
+    let t = ThemeKind::Dark.tokens();
+    let wants = |chip| Wants {
+        project: Want { full: 60.0, least: 60.0 },
+        chip,
+        actions: [400.0, 350.0, 300.0, 250.0, 200.0, 180.0, 160.0, 40.0],
+        ..Default::default()
+    };
+    let lay = |width: f32, chip| Frame::lay(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 200.0)), &wants(chip), t);
+    let chip = Some(Want { full: 90.0, least: 80.0 });
+    let folds = |width: f32, chip| (lay(width, chip).fold, lay(width, chip).chip.map(|chip| chip.width()));
+    assert_eq!(folds(320.0, None), (Fold::Few, None));
+    assert_eq!(folds(400.0, chip), (Fold::Few, Some(90.0)));
+    assert_eq!(folds(372.0, chip), (Fold::Few, Some(80.0)));
+    assert_eq!(folds(330.0, chip), (Fold::Few, Some(36.0)));
+    assert_eq!(folds(320.0, chip), (Fold::Signs, Some(36.0)));
+    assert_eq!(folds(290.0, chip), (Fold::Cost, Some(36.0)));
+}
+
 #[test]
 fn no_piece_lies_on_another_at_any_size() {
     let t = ThemeKind::Dark.tokens();
     let want = |full: f32, least: f32| Want { full, least };
     for project in [want(64.0, 64.0), want(180.0, 120.0), want(900.0, 210.0)] {
         for chip in [None, Some(want(130.0, 84.0))] {
-            for actions in [[180.0, 150.0, 120.0, 100.0, 80.0, 40.0], [420.0, 360.0, 300.0, 180.0, 120.0, 40.0]] {
+            for actions in [[180.0, 150.0, 120.0, 100.0, 80.0, 70.0, 60.0, 40.0], [420.0, 360.0, 300.0, 180.0, 120.0, 100.0, 90.0, 40.0]] {
                 for format in [None, Some(150.0)] {
                     for agent in [false, true] {
                         let wants = Wants { project, chip, actions, format, agent, ..Default::default() };
@@ -88,7 +112,7 @@ fn no_piece_lies_on_another_at_any_size() {
     }
     // Hostile measures and windows never panic.
     for bad in [f32::NAN, f32::INFINITY, -5.0, 0.0] {
-        let wants = Wants { project: want(bad, bad), chip: Some(want(bad, bad)), actions: [bad; 6], format: Some(bad), agent: true, ..Default::default() };
+        let wants = Wants { project: want(bad, bad), chip: Some(want(bad, bad)), actions: [bad; 8], format: Some(bad), agent: true, ..Default::default() };
         for size in [Vec2::ZERO, Vec2::splat(1.0), Vec2::new(60.0, 900.0), Vec2::splat(700.0)] {
             let _ = Frame::lay(Rect::from_min_size(Pos2::ZERO, size), &wants, t);
         }

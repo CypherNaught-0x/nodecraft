@@ -2288,3 +2288,5 @@ fn with_no_provider_set_up_the_submit_tooltip_and_quote_say_so() {
 
 #[path = "shell/run_bar_tests.rs"]
 mod run_bar;
+#[path = "shell/whole_tests.rs"]
+mod whole;

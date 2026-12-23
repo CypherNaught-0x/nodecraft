@@ -25,12 +25,16 @@ pub(in crate::app) enum Fold {
     Price,
     /// What has nothing to tell is in the project menu.
     Few,
+    /// What runs and what waits are signs without their numbers.
+    Signs,
+    /// Run changed is its price alone.
+    Cost,
     /// Not even the price: only where the bar would leave the window otherwise.
     Least,
 }
 
 impl Fold {
-    const ALL: [Self; 6] = [Self::Full, Self::Alone, Self::Icons, Self::Price, Self::Few, Self::Least];
+    const ALL: [Self; 8] = [Self::Full, Self::Alone, Self::Icons, Self::Price, Self::Few, Self::Signs, Self::Cost, Self::Least];
 
     /// Where a window of this size starts.
     fn first(room: Room) -> Self {
@@ -43,7 +47,7 @@ impl Fold {
 }
 
 /// How wide the bar is at each [`Fold`].
-pub(in crate::app) type Steps = [f32; 6];
+pub(in crate::app) type Steps = [f32; 8];
 
 /// The first step the room allows that fits into `most`, and how wide it is.
 pub(in crate::app) fn fit(steps: &Steps, room: Room, most: f32) -> (Fold, f32) {
@@ -98,15 +102,16 @@ pub(in crate::app) const FACES: usize = 3;
 impl Says {
     fn parts(&self, fold: Fold, t: &Tokens) -> Vec<Part> {
         let short = fold >= Fold::Icons;
+        let count = |n: usize| if fold >= Fold::Signs { String::new() } else { n.to_string() };
         let under = self.under;
         let mut parts = Vec::new();
         if under.live > 0 {
-            let words = if short { under.live.to_string() } else { format!("{} running", under.live) };
+            let words = if short { count(under.live) } else { format!("{} running", under.live) };
             parts.push(Part { mark: Mark::Ring(under.done), words, color: None });
         }
         if under.yours > 0 {
             let words = match (short, under.yours) {
-                (true, n) => n.to_string(),
+                (true, n) => count(n),
                 (false, 1) => "1 needs you".to_owned(),
                 (false, n) => format!("{n} need you"),
             };
@@ -124,6 +129,11 @@ impl Says {
 
     fn run_words(fold: Fold) -> &'static str {
         if fold < Fold::Price { Entry::Run.label() } else { "" }
+    }
+
+    /// Whether Run changed has its sign: always, but where there is room for the price only.
+    fn run_sign(&self, fold: Fold) -> bool {
+        fold != Fold::Cost || self.price(fold).is_none()
     }
 }
 
@@ -170,7 +180,7 @@ fn parts_width(ui: &egui::Ui, parts: &[Part], room: Room, t: &Tokens) -> f32 {
 fn run_width(ui: &egui::Ui, says: &Says, fold: Fold, room: Room, t: &Tokens) -> f32 {
     let words = Says::run_words(fold);
     let price = says.price(fold);
-    let mut wide = t.icon_size;
+    let mut wide = if says.run_sign(fold) { t.icon_size } else { -GAP };
     if !words.is_empty() {
         wide += GAP + controls::width_of(ui, words, Role::Name.weight(500.0)).ceil();
     }
@@ -432,8 +442,10 @@ fn run(ui: &mut egui::Ui, says: &Says, name: &str, fold: Fold, room: Room, off: 
     });
     let title = Says::run_words(fold);
     let mut at = Pos2::new(rect.left() + padding(!title.is_empty() || price.is_some(), room, t), rect.center().y);
-    Icon::Play.paint(ui.ctx(), ui.painter(), Rect::from_center_size(at + Vec2::new(t.icon_size / 2.0, 0.0), Vec2::splat(t.icon_size)), ink, t);
-    at.x += t.icon_size + GAP;
+    if says.run_sign(fold) {
+        Icon::Play.paint(ui.ctx(), ui.painter(), Rect::from_center_size(at + Vec2::new(t.icon_size / 2.0, 0.0), Vec2::splat(t.icon_size)), ink, t);
+        at.x += t.icon_size + GAP;
+    }
     if !title.is_empty() {
         at.x += words(ui, at, title, 500.0, ink) + t.space_s;
     }

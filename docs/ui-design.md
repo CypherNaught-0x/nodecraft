@@ -792,8 +792,23 @@ wide with buttons of 32, and the chip shows only its number; "Saved" goes, "Not 
 480 wide or 320 high (640 × 400 at 200 %) the project bar is its mark and arrow, with a dot for
 unsaved work and an amber one for storage, the rail is only its `+`, at the bottom left, and the rest of the rail is in the
 project menu. The run bar says less where it has less room (`run_bar::Fold`): the people go
-first, then words become icons with a number, then Run changed its icon and price, and at last what has
-nothing to tell moves into the project menu.
+first, then words become icons with a number, then Run changed its icon and price, then what has nothing to
+tell moves into the project menu. Where even that is too wide, the tag chip becomes its sign alone (the panel
+it opens clears the filter), then what runs and what waits are signs without numbers, and at last Run
+changed is its price alone. The numbers are still in each button's accessible value. Every step keeps the price.
+
+| Window | What gives way |
+|---|---|
+| 1000 × 700 | nothing: a dock of 360 leaves 616 of canvas |
+| 640 × 400 | words, people and "Saved"; a panel fills the window under the bars |
+| 320 × 200 (640 × 400 at 200 %) | the name and the rail but for `+`; a panel fills the window, and `+` goes while one does |
+
+In a window under 320 high a panel's padding is 8 and its header 32, and Shared parameters and the tag filter scroll
+as a whole, so that a panel is never taller than its place, even with notices below it.
+`shell/whole_tests.rs` opens each kind of panel in 1440 × 900, 1000 × 700 and 640 × 400 at 80 to 200 % with everything
+there can be at once: a long name, a filter, seven people, a running job, a held paid result and three
+notices. No two pieces may touch, and the job, the result and the price have to be in sight and on top. It
+also opens every full-window editor over the frame.
 
 **The run bar** (`shell::run_bar`). Queue says what is under way ("2 running", with a ring that fills as
 far as the jobs are) and, in amber, what waits for the person: paid results without a card and charges
@@ -1185,7 +1200,7 @@ and no crossing controls inside their `Dialog` node.
 | Unsaved changes (browser) | File, Open… over unsaved changes | question | `web_files::tests` (on screen at 640 × 400, Escape keeps the project, Enter does nothing) |
 | Search | rail, Ctrl/⌘+F | pinned chrome | `menus959_tests` (open, Escape), `topbar_tests` (focus) |
 | Comments (Discussions) | rail | docked | `menus959_tests` (open, close), `comment_layout_tests` |
-| Zoom pill, map | always there; the pill, Shift+M | pinned chrome | `shell::zoom_pill_tests` (clear of everything at every size, no click falls through, remembered, the project menu in the smallest window) |
+| Zoom pill, map | always there; the pill, Shift+M | pinned chrome | `shell::zoom_pill_tests` (clear of everything at every size, no click falls through, remembered, the project menu in the smallest window), `shell::whole_tests` |
 | Quick-add, Turn into | canvas | menus | `palette_scroll_tests`, `palette1121_tests` (sections, ranking, unavailable commands, on screen from the bottom-right corner at 1440 × 900 and 640 × 400), `turn_into_tests` |
 
 Since #1116 there are no windows outside `floating.rs`: questions are modals sized to the window,

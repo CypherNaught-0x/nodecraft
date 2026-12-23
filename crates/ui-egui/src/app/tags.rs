@@ -63,6 +63,17 @@ pub(super) fn tag_menu(ui: &mut egui::Ui, canvas: &Canvas, selection: &Selection
     })
     .flatten()
 }
+/// What the panel holds; in a `short` one all of it scrolls, not only the tags.
+fn whole(ui: &mut egui::Ui, rect: Rect, short: bool, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::NONE.inner_margin(t.space_s).show(ui, |ui| {
+        if !short {
+            return add(ui);
+        }
+        let room = (rect.height() - t.space_s * 2.0).max(1.0);
+        egui::ScrollArea::vertical().id_salt("tag_filter").min_scrolled_height(room).max_height(room).show(ui, add).inner
+    });
+}
+
 impl NodeCraftApp {
     fn sync_tag_session(&mut self) {
         let identity = self.session.view_identity();
@@ -242,6 +253,7 @@ impl NodeCraftApp {
         }
         let rect = self.tag_rect();
         let t = self.theme.tokens();
+        let short = rect.height() < t.tag_panel_height * 0.65;
         let allowed = !self.tag_context(&ctx).blocked;
         if !allowed {
             self.tag_focus_pending = false;
@@ -272,7 +284,7 @@ impl NodeCraftApp {
                 ui.set_max_size(rect.size());
                 crate::theme::paint_panel(ui.painter(), rect, t);
                 ui.set_clip_rect(rect);
-                egui::Frame::NONE.inner_margin(t.space_s).show(ui, |ui| {
+                whole(ui, rect, short, t, |ui| {
                     crate::stock::live_ui(ui, allowed, |ui| {
                         ui.spacing_mut().item_spacing = Vec2::splat(t.space_xs);
                         let mut keep = |r: &egui::Response| {
@@ -352,7 +364,7 @@ impl NodeCraftApp {
                             return;
                         }
                         let hint = Type::Hint.line_height() + t.space_xs;
-                        let room = (rect.bottom() - ui.cursor().min.y - t.space_s - hint).max(1.0);
+                        let room = (rect.bottom() - ui.cursor().min.y - t.space_s - hint).max(if short { t.control_height * 3.0 } else { 1.0 });
                         egui::ScrollArea::vertical().id_salt("filter_tags").min_scrolled_height(room).max_height(room).auto_shrink([false; 2]).show_rows(
                             ui,
                             t.control_height,

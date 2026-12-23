@@ -98,6 +98,10 @@ fn title(location: Option<&StorageLocation>) -> String {
 
 impl NodeCraftApp {
     pub(in crate::app) fn project_words(&self, room: Room) -> Words {
+        #[cfg(test)]
+        if let Some(words) = self.shell.words {
+            return words(room);
+        }
         let status = self.session.file_status();
         #[cfg(target_arch = "wasm32")]
         let unsaved = self.web_unsaved();
@@ -153,6 +157,8 @@ impl NodeCraftApp {
         let Some((rect, control)) = frame.chip.zip(controls.iter().find(|control| control.entry == Entry::Tags)) else { return };
         let matches = self.tag_filter.results.len();
         let folded = frame.room != Room::Wide || rect.width() + 0.5 < self.shell.chip.full;
+        // Its sign alone: the panel it opens clears the filter, too.
+        let bare = rect.width() + 0.5 < self.shell.chip.least;
         let name = format!("{} ({matches} matches)", Entry::Tags.label());
         let mut clear = false;
         let mut off = None;
@@ -162,11 +168,17 @@ impl NodeCraftApp {
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(around)).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
                 let words = chip_words(matches, folded);
                 let filter = control.gate(ui, |ui, off| {
+                    if bare {
+                        return controls::icon_button(ui, t, Icon::Tag, &name, None, size, control.active);
+                    }
                     let look = if control.active { Look::Secondary } else { Look::Quiet };
                     controls::button(words).icon(Icon::Tag).look(look).size(size).name(&name).enabled(off.then_some("")).show(ui, t)
                 });
                 if filter.on_hover_text("An active tag filter: choose other tags").clicked() {
                     *action = Some(Entry::Tags);
+                }
+                if bare {
+                    return;
                 }
                 let remove = control.gate(ui, |ui, _| controls::icon_button(ui, t, Icon::Close, "Clear the tag filter", None, Size::Card, false));
                 clear = remove.clicked();

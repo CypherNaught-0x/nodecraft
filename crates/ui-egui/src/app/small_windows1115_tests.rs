@@ -83,15 +83,17 @@ fn every_zoom_fits_the_pill() {
 fn the_run_bar_takes_the_first_step_that_fits() {
     use shell::Room;
     use shell::run_bar::{Fold, fit};
-    let steps = [500.0, 420.0, 300.0, 200.0, 150.0, 40.0];
+    let steps = [500.0, 420.0, 300.0, 200.0, 150.0, 130.0, 110.0, 40.0];
     assert_eq!(fit(&steps, Room::Wide, 500.0), (Fold::Full, 500.0));
     assert_eq!(fit(&steps, Room::Wide, 499.0), (Fold::Alone, 420.0));
     assert_eq!(fit(&steps, Room::Wide, 199.0), (Fold::Few, 150.0));
+    assert_eq!(fit(&steps, Room::Wide, 149.0), (Fold::Signs, 130.0));
+    assert_eq!(fit(&steps, Room::Wide, 129.0), (Fold::Cost, 110.0));
     assert_eq!(fit(&steps, Room::Small, 900.0), (Fold::Icons, 300.0));
     assert_eq!(fit(&steps, Room::Tiny, 900.0), (Fold::Few, 150.0));
     // With no room at all it is the last step, and hostile widths never panic.
     assert_eq!(fit(&steps, Room::Wide, -3.0), (Fold::Least, 40.0));
-    assert_eq!(fit(&[f32::NAN; 6], Room::Wide, f32::NAN).0, Fold::Least);
+    assert_eq!(fit(&[f32::NAN; 8], Room::Wide, f32::NAN).0, Fold::Least);
 }
 
 #[test]
