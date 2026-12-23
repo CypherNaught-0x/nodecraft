@@ -142,8 +142,11 @@ impl Preview {
         let says = format!("{count} card{} on {}", if count == 1 { "" } else { "s" }, super::plain(canvas.title()));
         let finite = |rect: &Rect| rect.min.is_finite() && rect.max.is_finite() && rect.is_positive();
         let kind = |node: &nodecraft_graph::Node| kinds.and_then(|kinds| kinds.get(&node.kind).ok()).map(|kind| kind.descriptor());
+        // As tall as the canvas itself lays them out.
+        let wires = crate::card::Wires::of(canvas);
+        let rect = |node| crate::card::rect(node, &crate::card::Basis::on(Some(canvas), Some(&wires), node, kind(node), None, None), t);
         let nodes = canvas.nodes().values().take(MAX_DRAWN);
-        let rects: BTreeMap<_, Rect> = nodes.map(|node| (node.id, crate::card::world_rect(node, kind(node), t))).filter(|(_, rect)| finite(rect)).collect();
+        let rects: BTreeMap<_, Rect> = nodes.map(|node| (node.id, rect(node))).filter(|(_, rect)| finite(rect)).collect();
         let all = rects.values().copied().reduce(|all, rect| all.union(rect)).filter(finite);
         let Some(all) = all else { return Self { says, ..Default::default() } };
         let unit = |at: Pos2| Pos2::new((at.x - all.left()) / all.width(), (at.y - all.top()) / all.height());
