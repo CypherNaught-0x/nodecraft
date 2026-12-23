@@ -91,8 +91,9 @@ if [ "$SKIP_BUILD" = 1 ]; then
   echo "wasm-opt and web-pack: skipped (--skip-build reuses the already optimised site)"
 elif command -v wasm-opt >/dev/null; then
   before="$(wc -c <"${wasm[0]}" | tr -d ' ')"
-  # The features rustc enables by default for wasm32, so wasm-opt accepts the module.
-  wasm-opt -Oz --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int \
+  # The features rustc enables by default for wasm32, so wasm-opt accepts the module. Nothing lives
+  # in the first kilobyte of memory (the stack ends there), so constant offsets fold into loads.
+  wasm-opt -Oz --low-memory-unused --enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int \
     --enable-sign-ext --enable-reference-types --enable-multivalue \
     -o "${wasm[0]}.opt" "${wasm[0]}"
   mv "${wasm[0]}.opt" "${wasm[0]}"
