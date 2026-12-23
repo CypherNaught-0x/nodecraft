@@ -305,7 +305,7 @@ fn ticked_results_export_through_the_workflow_result_save_after_a_folder_is_chos
     h.run_steps(3);
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Save workflow results").is_some(), "{:?}", h.state().notice);
     assert!(h.query_by_label("Only the chosen historical result items.").is_some());
-    assert!(h.query_by_label("2 media files; 2 ready").is_some());
+    assert!(h.query_by_label("2 files, all ready").is_some());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing is written before a folder is chosen");
     h.get_by_label("Cancel").click();
     h.run_steps(2);

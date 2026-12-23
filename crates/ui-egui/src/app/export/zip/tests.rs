@@ -382,9 +382,9 @@ fn a_selection_is_all_a_zip_holds() {
     h.state_mut().exports.answer = Some(path.clone());
     h.state_mut().selection.only(MANY);
     open_results(&mut h);
-    h.get_by_label("3 media files; 3 ready");
+    h.get_by_label("3 files, all ready");
     press(&mut h, "Active results only");
-    h.get_by_label("1 media files; 1 ready");
+    h.get_by_label("1 file, ready");
     press(&mut h, "All history");
     press_top(&mut h, "Save as ZIP…");
     wait(&mut h, DONE);

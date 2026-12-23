@@ -43,6 +43,19 @@ fn quiet(ui: &mut egui::Ui, words: impl Into<String>, t: &Tokens) {
     ui.add(egui::Label::new(Role::Hint.text(words, t.text_muted)).wrap());
 }
 
+/// "3 files, all ready": how many of the results can be saved.
+fn how_many(total: u64, ready: u64) -> String {
+    let files = zip::files(total);
+    match (total, ready) {
+        (0, _) => files,
+        (1, 0) => format!("{files}, not ready"),
+        (1, _) => format!("{files}, ready"),
+        (_, 0) => format!("{files}, none ready"),
+        _ if ready == total => format!("{files}, all ready"),
+        _ => format!("{files}, {ready} ready"),
+    }
+}
+
 /// What a finished save did, file by file. `outcome` holds the same fields for both places.
 fn finished(ui: &mut egui::Ui, outcome: &Value, zip: Option<&str>, t: &Tokens) {
     let entries = &outcome["entries"];
@@ -207,7 +220,8 @@ impl NodeCraftApp {
                 match preview {
                     Ok(preview) => {
                         crate::floating::facts(ui, &t, |ui| {
-                            ui.label(Role::Name.text(format!("{} media files; {} ready", preview["total"], preview["ready"]), t.text));
+                            let count = |of: &str| preview[of].as_u64().unwrap_or(0);
+                            ui.label(Role::Name.text(how_many(count("total"), count("ready")), t.text));
                             quiet(ui, size(preview["bytes"].as_u64().unwrap_or(0)), &t);
                             if include {
                                 let count = preview["recipes"].as_u64().unwrap_or(0);
@@ -340,5 +354,14 @@ impl NodeCraftApp {
             self.exports.results = Some(state);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn files_are_counted_in_words() {
+        let said = [(1, 1), (1, 0), (3, 3), (3, 2), (3, 0), (0, 0)].map(|(total, ready)| super::how_many(total, ready));
+        assert_eq!(said, ["1 file, ready", "1 file, not ready", "3 files, all ready", "3 files, 2 ready", "3 files, none ready", "0 files"]);
     }
 }

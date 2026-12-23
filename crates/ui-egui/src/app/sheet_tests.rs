@@ -762,7 +762,7 @@ fn export_asks_for_a_folder_and_saves_the_chosen_rows_active_results() {
     press(&mut h, Role::Button, "Export 1");
     frames_until(&mut h, |app| app.export_pending() && app.notice.is_none());
     h.run();
-    assert!(h.query_by_label_contains("1 media files; 1 ready").is_some(), "only the selected row's active result");
+    assert!(h.query_by_label("1 file, ready").is_some(), "only the selected row's active result");
     // The save repaints while its worker writes, so this click is stepped, not settled.
     let pos = h.get_by_role_and_label(Role::Button, "Save to folder…").rect().center();
     h.hover_at(pos);

@@ -184,7 +184,13 @@ impl NodeCraftApp {
                 _ if zip => super::zip::progress(ui, &status, &t),
                 Some(progress) => {
                     ui.label(Role::Name.text(
-                        format!("{} of {} files • {} written • {} failed", progress.completed, progress.total, progress.written, progress.failed),
+                        format!(
+                            "{} of {} • {} written • {} failed",
+                            progress.completed,
+                            super::zip::files(progress.total as u64),
+                            progress.written,
+                            progress.failed
+                        ),
                         t.text,
                     ));
                     let ratio = if progress.total == 0 { 0.0 } else { progress.completed as f32 / progress.total as f32 };
