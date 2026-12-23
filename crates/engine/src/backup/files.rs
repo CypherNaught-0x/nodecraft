@@ -479,7 +479,10 @@ fn ascii(name: &str) -> String {
 
 /// `name` as a file can be called on any computer, or `other` when nothing of it can.
 fn file_stem(name: &str, other: &str) -> String {
-    let plain: String = name.chars().map(|c| if c.is_alphanumeric() || " -_.()".contains(c) { c } else { ' ' }).take(80).collect();
+    // A name on disk has at most 255 bytes, of which " backup.ncbackup" or a number and ".ncraft" need some.
+    let mut room = 200_usize;
+    let fits = |c: &char| room.checked_sub(c.len_utf8()).map(|left| room = left).is_some();
+    let plain: String = name.chars().map(|c| if c.is_alphanumeric() || " -_.()".contains(c) { c } else { ' ' }).take(80).take_while(fits).collect();
     let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     let plain = plain.trim_matches(['.', ' ']);
     if plain.is_empty() || reserved(plain) { ascii(other) } else { plain.to_owned() }

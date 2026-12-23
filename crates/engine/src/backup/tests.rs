@@ -438,4 +438,7 @@ fn a_backup_is_named_like_a_file_can_be() {
     ] {
         assert_eq!(files::suggested_name(name), file);
     }
+    // A disk takes names of up to 255 bytes, and these letters have four each.
+    let long = files::suggested_name(&"\u{20000}".repeat(500));
+    assert!(long.len() <= 255 && long.starts_with('\u{20000}'), "{}", long.len());
 }
