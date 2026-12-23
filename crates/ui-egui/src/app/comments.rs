@@ -1251,7 +1251,7 @@ mod tests {
         h.run();
         assert!(!h.state().comments.open);
         assert!(h.state().comments.drafts.is_empty());
-        // In overflow, the same editor admission disables the More entry itself.
+        // The same editor admission disables the entry wherever it stands.
         if let Some(button) = h.query_by_role_and_label(Role::Button, "Comments") {
             button.click();
         } else {

@@ -1,4 +1,4 @@
-//! Interface size (#1107): the shell draws its panels, menus, dialogs, top bar and minimap at the
+//! Interface size (#1107): the shell draws its panels, menus, dialogs, bars and minimap at the
 //! size the `view.ui_scale.*` commands set, from 80 % to 200 %, as egui's zoom factor.
 //!
 //! The session and the shell share one [`UiScale`] (installed in `from_session`). The commands set

@@ -55,7 +55,7 @@ pub struct Tokens {
     /// Status words and links. The same as `text`: a state's colour goes on its icon, not its word,
     /// and a link is told apart by its underline.
     pub accent_text: Color32,
-    /// Background of a highlighted row (the palette's, the top bar's open panel).
+    /// Background of a highlighted row (the palette's).
     pub selection_fill: Color32,
     /// Text on `selection_fill`: at least 4.5:1 against it.
     pub selection_text: Color32,
@@ -350,7 +350,7 @@ pub struct Tokens {
     /// says to zoom in; the inspector edits the same parameters at full size.
     pub control_min_screen: f32,
     /// A button at rest, under the pointer and held down (#1112): its fill, and a soft outline.
-    /// Quiet buttons (the top bar, menus) opt out with `frame_when_inactive(false)`.
+    /// Quiet buttons (the bars, menus) opt out with `frame_when_inactive(false)`.
     pub control_fill: Color32,
     pub button_stroke: Color32,
     /// The outline of what takes a value (fields, checkboxes, switches): at least 3:1 on every
