@@ -168,7 +168,13 @@ pub(crate) fn dock_edge(ui: &egui::Ui, t: &Tokens) {
 pub fn bounds(ctx: &Context, t: &Tokens) -> Bounds {
     ctx.data(|data| data.get_temp::<Bounds>(bounds_id())).unwrap_or_else(|| {
         let area = ctx.content_rect();
-        Bounds { area, home: area.right_top() + Vec2::new(-t.navigation_margin, t.navigation_margin), opens: area.height(), window: area.height(), corner: None }
+        Bounds {
+            area,
+            home: area.right_top() + Vec2::new(-t.navigation_margin, t.navigation_margin),
+            opens: area.height(),
+            window: area.height(),
+            corner: None,
+        }
     })
 }
 

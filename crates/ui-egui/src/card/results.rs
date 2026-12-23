@@ -38,7 +38,15 @@ pub(super) fn width(ui: &egui::Ui, node: &Node) -> f32 {
 /// Draws the chip with its bottom right corner at `corner`, on a picture or (not `over`) on the card. What
 /// it opens hangs under the place `under` on the `card`, as wide as that.
 /// ← and → step through the results while the card or a part of the chip has the keyboard's focus.
-pub(super) fn chip(ui: &mut egui::Ui, corner: Pos2, (under, card): (Rect, Rect), over: bool, node: &Node, card_focused: bool, t: &Tokens) -> Option<HistoryIntent> {
+pub(super) fn chip(
+    ui: &mut egui::Ui,
+    corner: Pos2,
+    (under, card): (Rect, Rect),
+    over: bool,
+    node: &Node,
+    card_focused: bool,
+    t: &Tokens,
+) -> Option<HistoryIntent> {
     let count = node.history.len();
     if count == 0 {
         return None;

@@ -147,7 +147,9 @@ mod tests {
     fn it_keeps_clear_of_the_zoom_pill_and_stays_put_there() {
         // 640 by 400 with a map as well, and with the pill alone.
         let free = Rect::from_min_max(Pos2::new(56.0, 52.0), Pos2::new(640.0, 400.0));
-        for taken in [Rect::from_min_max(Pos2::new(460.0, 356.0), Pos2::new(632.0, 392.0)), Rect::from_min_max(Pos2::new(424.0, 220.0), Pos2::new(632.0, 392.0))] {
+        for taken in
+            [Rect::from_min_max(Pos2::new(460.0, 356.0), Pos2::new(632.0, 392.0)), Rect::from_min_max(Pos2::new(424.0, 220.0), Pos2::new(632.0, 392.0))]
+        {
             for hangs in [false, true] {
                 for x in [-100.0, 80.0, 250.0, 420.0, 600.0] {
                     for y in [-200.0, 60.0, 200.0, 340.0] {

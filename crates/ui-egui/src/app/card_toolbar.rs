@@ -131,7 +131,9 @@ impl NodeCraftApp {
                         tool = Some(Tool::Improve);
                     }
                 }
-                if app && controls::tool_button(ui, t, Icon::Apps, "Open as app", None, "Fill its inputs, set it up and run it from a simple form", None).clicked() {
+                if app
+                    && controls::tool_button(ui, t, Icon::Apps, "Open as app", None, "Fill its inputs, set it up and run it from a simple form", None).clicked()
+                {
                     tool = Some(Tool::App);
                 }
                 let (mark, _) = ui.allocate_exact_size(Vec2::new(line, side), Sense::hover());
