@@ -844,7 +844,7 @@ threshold. Cache admission limits and rationale are in the
 ## Application menu
 
 The application row (#956) uses one icon-and-label control style for File, Tag filter, Sheets,
-Techniques, Elements, Queue, Share, Budgets, API keys, ComfyUI, Plugins, Search and Comments.
+Techniques, Elements, Queue, Share, Budgets, Spending, API keys, ComfyUI, Plugins, Search and Comments.
 File and Tag filter lead the row (#1123); navigation, activity and settings/services follow,
 separated by dividers, with Search and Comments on the right.
 Browser server settings add Providers, and a selected Technique adds Open as app. Every entry
@@ -1162,7 +1162,7 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 
 | Surface | Kind | Moves | Resizes | Dismiss |
 |---|---|---|---|---|
-| Sheets, Techniques, Elements, Queue, Share live, Budgets, Project storage, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation | floating panel | header | right/bottom edges, corner | close button or its row control |
+| Sheets, Techniques, Elements, Queue, Share live, Budgets, Spending, Project storage, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation | floating panel | header | right/bottom edges, corner | close button or its row control |
 | Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
 | Shared parameters (bulk) | fixed: pinned top-right while several nodes are selected; panels opening over it step below its header | no | no | change the selection |
 | Application row, Tag filter, Format selection, Search, Discussions, minimap | pinned chrome | no | no | its own control |
@@ -1196,7 +1196,7 @@ and no crossing controls inside their `Dialog` node.
 
 | Surface | Opens from | Kind | Covered by |
 |---|---|---|---|
-| Sheets, Techniques, Elements, Budgets, API keys | top bar | floating panel | `menus959_tests` (open, area, overlap, close) |
+| Sheets, Techniques, Elements, Budgets, Spending, API keys | top bar | floating panel | `menus959_tests` (open, area, overlap, close) |
 | ComfyUI servers, Plugins | top bar (disabled without their service) | floating panel | `menus959_tests` (opened through their state), `topbar_tests` (disabled state) |
 | Queue | top bar (disabled without runs) | floating panel | `held_restart_tests` (with the layout check) |
 | Automation | top bar (with an MCP host) | floating panel | `automation::tests` (with the layout check, server running) |
@@ -1241,6 +1241,30 @@ states, tokens), before-and-after screenshots, and Escape closing a floating pan
 The dialogs migrated in #1116 consume their Escape (each test checks the canvas selection
 survives it); the remaining top-bar panels still close only by their button, since several canvas
 handlers read Escape without consuming it.
+
+### Spending
+
+**Spending** in the top bar (or **Show spending** in the palette) shows what jobs cost in the last 7,
+30 or 90 days, or in all, from the [usage log](usage-accounting.md#what-was-spent)
+(`crate::spending`). It changes nothing. From the top: the total, a bar for each day, what the total
+is made of, and a table by model, provider, project or day. **Save CSV…** saves a line for each job of
+the time shown.
+
+- **One currency at a time.** With several, a choice beside the time says which. They are never added
+  and never share a scale; a row that was also charged in another says so.
+- **How sure an amount is** has its own line and its own fill, the same in the bars and beside the
+  name: charged is solid `accent`, estimated solid `control_stroke`, running an outline of it, and
+  what may have been billed a `stale` outline with stripes. Strength and pattern tell them apart, not
+  hue; `chart::tests::fills_stand_out_in_both_themes` holds each at 3:1 against the panel and the two
+  solid ones at 3:1 against each other. Parts of a bar have the panel showing between them.
+- **Nothing needs a hover.** The scale and the days are written out, and so is every bar's amount
+  where all have the room, else the highest one's. The table by day has every value, and each bar has
+  a name for a screen reader; pointing at it shows the same.
+- **Jobs without a known price** and charges whose day is no longer kept have lines of their own,
+  outside the chart. The second are in the total only when all is shown.
+- Past 92 days a bar stands for whole weeks, and a line says how many days.
+- What may have been billed has **Review…**, which opens Charges to review (desktop). A model whose
+  provider keeps charging something else than quoted is named, since its price is probably out of date.
 
 ### Notices
 
@@ -1402,6 +1426,7 @@ Our own, in `assets/icons/nodecraft/`:
 | `Run`, `Play`, `Pause`, `Stop`, `Retry`, `Clock`, `Expand` | running, playing and waiting |
 | `Copy`, `Download`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent` | actions on a card or a selection |
 | `Fit`, `Map`, `Keyboard`, `Sun`, `Sliders`, `Ratio` | the view, settings and parameters |
+| `Chart` | the Spending button |
 
 Use `Icon::button` for an icon beside action text; it retains the ordinary Button label,
 keyboard behavior and disabled state. For an icon-only control use `Icon::icon_button`, which

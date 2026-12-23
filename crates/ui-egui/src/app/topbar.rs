@@ -30,6 +30,7 @@ pub(super) enum Entry {
     Queue,
     Share,
     Budgets,
+    Spending,
     Keys,
     #[cfg(not(target_arch = "wasm32"))]
     Comfy,
@@ -52,6 +53,7 @@ impl Entry {
             Self::Queue => Icon::Queue,
             Self::Share => Icon::Share,
             Self::Budgets => Icon::Wallet,
+            Self::Spending => Icon::Chart,
             Self::Keys => Icon::Key,
             #[cfg(not(target_arch = "wasm32"))]
             Self::Comfy => Icon::Server,
@@ -74,6 +76,7 @@ impl Entry {
             Self::Queue => "Queue",
             Self::Share => "Share",
             Self::Budgets => "Budgets",
+            Self::Spending => "Spending",
             Self::Keys => "API keys",
             #[cfg(not(target_arch = "wasm32"))]
             Self::Comfy => "ComfyUI",
@@ -89,7 +92,7 @@ impl Entry {
         match self {
             Self::File | Self::Tags => LEAD,
             Self::Sheets | Self::Techniques | Self::Elements | Self::OpenApp => 0,
-            Self::Queue | Self::Share | Self::Budgets => 1,
+            Self::Queue | Self::Share | Self::Budgets | Self::Spending => 1,
             Self::Keys | Self::Providers | Self::Automation | Self::Plugins => 2,
             #[cfg(not(target_arch = "wasm32"))]
             Self::Comfy => 2,
@@ -380,6 +383,7 @@ impl NodeCraftApp {
                 self.sharing.as_ref().map_or_else(|| "Live sharing is unavailable in this host".to_owned(), |sharing| sharing.chip()),
             ),
             (Budgets, true, self.budgets.open, None, "The most runs may spend per call, per session and in total".to_owned()),
+            (Spending, true, self.spending.open(), None, "What jobs cost: by day, model, provider and project".to_owned()),
             (Keys, true, self.keys.open, None, "Add, check and remove provider keys".to_owned()),
         ]);
         #[cfg(not(target_arch = "wasm32"))]
@@ -632,6 +636,7 @@ impl NodeCraftApp {
                     self.budgets.open();
                 }
             }
+            Entry::Spending => self.spending.toggle(),
             Entry::Keys => self.keys.open = !self.keys.open,
             #[cfg(not(target_arch = "wasm32"))]
             Entry::Comfy => self.comfy_server.open = !self.comfy_server.open,

@@ -105,6 +105,11 @@ fn request(value: &Value, now: impl Fn() -> u64) -> Result<Request, Error> {
     Ok(Request { by, period, offset_ms, limit })
 }
 
+/// The usage log as it stands, for a host's own view of it.
+pub fn usage_log(session: &crate::session::Session) -> Option<&std::sync::Arc<UsageLog>> {
+    session.resource::<UsageSnapshot>().map(|usage| &usage.0)
+}
+
 /// The [`Summary::drift`] worth telling a person about: a model whose quote is only the most a job can
 /// cost is expected to cost less, so that isn't named.
 pub fn notable_drift(summary: &Summary, catalog: Option<&Catalog>) -> Vec<Drift> {

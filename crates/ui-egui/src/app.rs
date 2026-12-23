@@ -449,6 +449,7 @@ mod sheet_view;
 mod shortcuts;
 #[cfg(test)]
 mod small_windows1115_tests;
+mod spending_view;
 mod split;
 mod stale;
 mod stale_badges;
@@ -681,6 +682,7 @@ pub struct NodeCraftApp {
     pub guidance: bool,
     /// The Budgets panel, and the caps runs are checked against (from settings, #201).
     pub budgets: crate::budgets::BudgetsPanel,
+    spending: spending_view::Spending,
     project_storage: project_storage::ProjectStoragePanel,
     /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
     pub automation: automation::AutomationPanel,
@@ -1430,6 +1432,7 @@ impl NodeCraftApp {
             key_accounts: nodecraft_engine::settings::KeySettings::default(),
             guidance: false,
             budgets: crate::budgets::BudgetsPanel::default(),
+            spending: Default::default(),
             project_storage: Default::default(),
             automation: automation::AutomationPanel::default(),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
@@ -2827,6 +2830,7 @@ impl NodeCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.comfy_server_panel(ctx, t);
         self.budgets_panel(ctx, t);
+        self.spending_panel(ctx, t);
         self.project_storage_panel(ctx, t);
         self.automation_panel(ctx, t);
         self.diagnostics_panel(ctx, t);

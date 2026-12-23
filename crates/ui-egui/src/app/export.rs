@@ -123,7 +123,7 @@ impl Default for Exports {
     }
 }
 
-struct Repaint(egui::Context);
+pub(super) struct Repaint(pub(super) egui::Context);
 impl Wake for Repaint {
     fn wake(self: Arc<Self>) {
         self.0.request_repaint();
