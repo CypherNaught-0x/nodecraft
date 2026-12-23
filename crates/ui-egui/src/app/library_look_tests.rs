@@ -99,6 +99,7 @@ fn pictures_of_the_browsers() {
         made(h);
         show(h, Tab::Assets);
         click(h, "Holiday photo");
+        click(h, "More for the ticked");
         click(h, "Save to My library");
         click(h, "My library");
         seen(h);

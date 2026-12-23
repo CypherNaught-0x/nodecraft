@@ -429,59 +429,52 @@ impl Browsers {
 }
 
 impl Ticked {
-    /// How many, and what can be done with them all.
+    /// How many, and what can be done with them all: a row laid out from the right.
     pub(super) fn show(&mut self, ui: &mut egui::Ui, t: &Tokens) {
-        // Two rows of buttons, as tall as a footer is taken to be before it is measured.
-        let size = Vec2::new(ui.available_width(), t.card_row_height * 2.0 + t.space_s);
-        ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.spacing_mut().interact_size.y = t.card_row_height;
-            ui.horizontal(|ui| {
-                ui.label(Role::Name.text(format!("{} ticked", self.picks.len()), t.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.clear = controls::button("Clear ticks").look(Look::Quiet).size(Size::Card).show(ui, t).clicked();
-                });
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::splat(t.space_xs);
-                self.buttons(ui, t);
-            });
-        });
-    }
-
-    fn buttons(&mut self, ui: &mut egui::Ui, t: &Tokens) {
         const TOO_MANY: &str = "At most 32 entries are handled at once; clear some ticks";
         // Ticking stops at the most one request takes; this holds even if that ever changes.
         let fits = self.picks.len() <= MAX_ITEMS;
-        let mut button = |text: &str, look: Look, why_not: Option<&str>, hover: &str| {
-            controls::button(text).look(look).size(Size::Card).enabled(why_not).show(ui, t).on_hover_text(hover).clicked()
+        let place = |ui: &mut egui::Ui, why_not: Option<&str>, hover: &str| {
+            controls::button("Place on canvas").look(Look::Primary).enabled(why_not).show(ui, t).on_hover_text(hover).clicked()
         };
         if self.mine {
             let hashes: Vec<Blake3> = self.picks.iter().filter_map(|pick| pick.asset).collect();
             let why_not = (!fits).then_some(TOO_MANY);
             const PLACES: &str = "Each ticked file as a source card in the middle of the view, copied into this project; one undo step";
-            if button("Place on canvas", Look::Primary, why_not, PLACES) {
+            if place(ui, why_not, PLACES) {
                 self.action = Some(Browse::PlaceSaved(hashes.clone()));
             }
-            let hover = "Take them out of My library; cards placed from them keep their own copies";
-            if button("Remove from My library", Look::Danger, why_not, hover) {
-                self.action = Some(Browse::Unsave(hashes));
+            more(ui, t, |ui| {
+                let hover = "Take them out of My library; cards placed from them keep their own copies";
+                if ui.menu_row(Icon::Trash, "Remove from My library", why_not).on_hover_text(hover).clicked() {
+                    self.action = Some(Browse::Unsave(hashes));
+                }
+            });
+        } else {
+            let places: Option<Vec<serde_json::Value>> = self.picks.iter().map(|pick| pick.place.clone()).collect();
+            let why_not = places
+                .is_none()
+                .then_some("A ticked entry can't become a source card: a trained style, a result made for other outputs, or a file missing from the project");
+            if place(ui, why_not, "Each ticked entry as a source card in the middle of the view; one undo step")
+                && let Some(places) = places
+            {
+                self.action = Some(Browse::Attach(places));
             }
-            return;
+            more(ui, t, |ui| self.save_rows(ui, (!fits).then_some(TOO_MANY)));
         }
-        let places: Option<Vec<serde_json::Value>> = self.picks.iter().map(|pick| pick.place.clone()).collect();
-        let why_not = places
-            .is_none()
-            .then_some("A ticked entry can't become a source card: a trained style, a result made for other outputs, or a file missing from the project");
-        if button("Place on canvas", Look::Primary, why_not, "Each ticked entry as a source card in the middle of the view; one undo step")
-            && let Some(places) = places
-        {
-            self.action = Some(Browse::Attach(places));
-        }
+        self.clear = controls::button("Clear ticks").look(Look::Quiet).show(ui, t).clicked();
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(Role::Name.text(format!("{} ticked", self.picks.len()), t.text)).truncate());
+        });
+    }
+
+    /// Where else a project's ticked files can go.
+    fn save_rows(&mut self, ui: &mut egui::Ui, too_many: Option<&str>) {
         let exports: Option<Vec<ResultSelector>> = self.picks.iter().map(|pick| pick.export.clone()).collect();
         let why_not = super::folder_saving_unavailable()
             .or_else(|| exports.is_none().then_some("Only media results made on this canvas export to files; place an asset and run, or open its canvas"));
         let hover = "Save the ticked results' original files, with their run settings, to a folder you choose";
-        if button("Export…", Look::Secondary, why_not, hover)
+        if ui.menu_row(Icon::Download, "Export…", why_not).on_hover_text(hover).clicked()
             && let Some(exports) = exports
         {
             self.action = Some(Browse::Export(exports));
@@ -489,18 +482,25 @@ impl Ticked {
         let saves: Option<Vec<Blake3>> = self.picks.iter().map(|pick| pick.save).collect();
         let why_not = if !self.can_save {
             Some("This window has no My library")
-        } else if !fits {
-            Some(TOO_MANY)
         } else {
-            saves.is_none().then_some("Only images, videos, sounds, 3D models and PDFs this project holds can be saved")
+            too_many.or(saves.is_none().then_some("Only images, videos, sounds, 3D models and PDFs this project holds can be saved"))
         };
         let hover = "Copy the ticked files into the library every project shares; only their names and this project's title go with them";
-        if button("Save to My library", Look::Secondary, why_not, hover)
+        if ui.menu_row(Icon::Copy, "Save to My library", why_not).on_hover_text(hover).clicked()
             && let Some(saves) = saves
         {
             self.action = Some(Browse::SaveToLibrary(saves));
         }
     }
+}
+
+/// The button that opens the rest of what can be done with the ticked entries.
+fn more(ui: &mut egui::Ui, t: &Tokens, rows: impl FnOnce(&mut egui::Ui)) {
+    let button = controls::icon_button(ui, t, Icon::More, "More for the ticked", None, Size::Panel, false);
+    crate::stock::menu_popup(egui::Popup::menu(&button)).show(|ui| {
+        ui.set_min_width(t.choice_menu_width);
+        rows(ui);
+    });
 }
 
 /// The last library import's report: each file and what became of it, with Retry and Dismiss.
@@ -875,7 +875,7 @@ pub(super) fn show(
 
 /// What stands over the Assets tab's list: whose files, how to add some, and which of them.
 fn assets_head(ui: &mut egui::Ui, t: &Tokens, browsers: &mut Browsers, action: &mut Option<Browse>) {
-    if controls::segmented(ui, t, "Files of", &mut browsers.scope, &[(Scope::Project, "This project"), (Scope::Mine, "My library")]).changed() {
+    if chips(ui, t, &mut browsers.scope, &[(Scope::Project, "This project"), (Scope::Mine, "My library")]) {
         browsers.listed = None;
     }
     if browsers.scope == Scope::Mine {
@@ -905,19 +905,28 @@ fn assets_head(ui: &mut egui::Ui, t: &Tokens, browsers: &mut Browsers, action: &
     if controls::search_field(ui, t, &mut browsers.query, "Find an asset", MAX_QUERY_BYTES, room).changed() {
         *browsers.offset() = 0;
     }
+    if chips(ui, t, &mut browsers.kind, &KINDS) {
+        *browsers.offset() = 0;
+    }
+}
+
+/// Which of a list to show: small, so that they read as a part of the tab they are in. Whether another
+/// was chosen.
+fn chips<T: PartialEq + Copy>(ui: &mut egui::Ui, t: &Tokens, value: &mut T, items: &[(T, &str)]) -> bool {
+    let before = *value;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = t.space_xs;
         ui.spacing_mut().interact_size.y = t.min_target;
-        for (kind, label) in KINDS {
-            let on = browsers.kind == kind;
+        for (item, label) in items {
+            let on = before == *item;
             let chip = controls::chip(ui, t, Chip::Words(label), label, on, false);
-            chip.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, label));
-            if chip.clicked() && !on {
-                browsers.kind = kind;
-                *browsers.offset() = 0;
+            chip.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, *label));
+            if chip.clicked() {
+                *value = *item;
             }
         }
     });
+    *value != before
 }
 
 #[allow(clippy::too_many_arguments)]

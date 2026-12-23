@@ -221,6 +221,14 @@ pub(super) fn with_paintings(h: &mut Harness<'static, NodeCraftApp>) {
     h.run();
 }
 
+const MORE: &str = "More for the ticked";
+
+/// Opens or closes the menu with the rest of what can be done with the ticked entries.
+fn more(h: &mut Harness<'static, NodeCraftApp>) {
+    h.get_by_label(MORE).click();
+    h.run();
+}
+
 #[test]
 fn ticked_results_go_on_the_canvas_together_in_one_undo_step() {
     let mut h = harness();
@@ -257,7 +265,9 @@ fn ticked_assets_are_placed_and_only_results_on_this_canvas_export() {
     assert!(wait_for(&mut h, "Thumbnail of Holiday photo"));
     h.get_by_label("Holiday photo").click();
     h.run();
+    more(&mut h);
     assert!(h.get_by_label("Export…").accesskit_node().is_disabled(), "a card's own asset is not a result to export");
+    more(&mut h);
     let painted: Vec<_> = h.query_all_by_label("Painter").collect();
     assert_eq!(painted.len(), 2);
     click_nth_shown(&mut h, "Painter", 0);
@@ -270,10 +280,12 @@ fn ticked_assets_are_placed_and_only_results_on_this_canvas_export() {
     // Ticking a painting alone allows Export: an entry labelled with its card was found in a result.
     click_nth_shown(&mut h, "Painter", 0);
     let no_folder = super::folder_saving_unavailable().is_some();
+    more(&mut h);
     assert_eq!(h.get_by_label("Export…").accesskit_node().is_disabled(), no_folder, "only where folders can't be saved to");
+    more(&mut h);
     h.get_by_label("Clear ticks").click();
     h.run();
-    assert!(h.query_by_label("Export…").is_none());
+    assert!(h.query_by_label(MORE).is_none());
 }
 
 #[test]
@@ -289,6 +301,7 @@ fn ticked_results_export_through_the_workflow_result_save_after_a_folder_is_chos
     h.run();
     let dir = tempfile::tempdir().unwrap();
     h.state_mut().exports.answer = Some(dir.path().to_path_buf());
+    more(&mut h);
     h.get_by_label("Export…").click();
     h.run_steps(3);
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Save workflow results").is_some(), "{:?}", h.state().notice);
@@ -334,10 +347,11 @@ fn a_ticked_asset_is_saved_to_my_library_placed_from_it_and_removed() {
     open(&mut h, "Assets");
     h.get_by_label("Holiday photo").click();
     h.run();
+    more(&mut h);
     h.get_by_label("Save to My library").click();
     h.run();
     assert_eq!(h.state().notice.as_deref(), Some("1 saved to My library"));
-    assert!(h.query_by_label("Save to My library").is_none(), "the ticks were cleared");
+    assert!(h.query_by_label(MORE).is_none(), "the ticks were cleared");
 
     h.get_by_label("My library").click();
     h.run();

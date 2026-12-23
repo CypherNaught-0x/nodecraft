@@ -43,10 +43,10 @@ pub(super) fn url_button(ui: &mut egui::Ui, t: &Tokens, browsers: &mut Browsers,
 pub(super) fn url_row(ui: &mut egui::Ui, t: &Tokens, browsers: &mut Browsers, busy: bool, action: &mut Option<Browse>) {
     let Some(address) = browsers.url.as_mut() else { return };
     // Checked once a frame; the row says why when it won't do.
-    let refusal = nodecraft_engine::url_import::check(address).err().map(|error| error.message);
+    let refusal = nodecraft_engine::url_import::check(address).err().map(|error| format!("{}.", crate::palette::sentence(error.message.trim_end_matches('.'))));
     let said = refusal.as_deref().filter(|_| !address.trim().is_empty()).map(str::to_owned);
     ui.add_space(t.space_xs);
-    let field = controls::Field { label: "Web address", hint: said.as_deref(), empty: Some("https://example.com/photo.png"), ..Default::default() };
+    let field = controls::Field { label: "Web address", error: said.as_deref(), empty: Some("https://example.com/photo.png"), ..Default::default() };
     let field = field.text(ui, t, address);
     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let (mut submit, mut close) = (false, false);

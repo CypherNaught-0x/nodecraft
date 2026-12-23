@@ -230,6 +230,7 @@ impl NodeCraftApp {
         let mut ticked = self.library.browsers.ticked(&self.session, self.canvas);
         // The tabs stay above what scrolls, where there is the room.
         let pinned = crate::floating::has_footer(ctx, t);
+        let footer_below = ticked.is_some();
         let mut rest = |ui: &mut egui::Ui| {
             if self.library.browsers.tab != super::library_browsers::Tab::Library {
                 browse = super::library_browsers::show(ui, t, &mut self.library.browsers, &mut self.previews, &self.session, self.canvas, selected);
@@ -414,13 +415,13 @@ impl NodeCraftApp {
         let body = |ui: &mut egui::Ui| {
             controls::segmented(ui, t, "Show", &mut tab, &super::library_browsers::Tab::ALL.map(|tab| (tab, tab.label())));
             ui.add_space(t.space_xs);
-            if pinned { crate::floating::scrolled(ui, f32::INFINITY, t, &mut rest) } else { rest(ui) }
+            match (pinned, footer_below) {
+                (false, _) => rest(ui),
+                (true, true) => crate::floating::scrolled(ui, f32::INFINITY, t, &mut rest),
+                (true, false) => crate::floating::to_the_end(ui, t, &mut rest),
+            }
         };
-        let panel = panel.vscroll(!pinned);
-        match &mut ticked {
-            Some(ticked) => panel.show_with_footer(ctx, body, |ui| ticked.show(ui, t)),
-            None => panel.show(ctx, body),
-        };
+        panel.vscroll(!pinned).show_with(ctx, body, ticked.as_mut().map(|ticked| |ui: &mut egui::Ui| ticked.show(ui, t)));
         if let Some(ticked) = ticked {
             if ticked.clear {
                 self.library.browsers.clear_picks();

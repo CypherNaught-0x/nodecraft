@@ -240,7 +240,7 @@ fn a_file_from_an_address_becomes_a_card_named_after_it_and_keeps_nothing_else_o
     h.state_mut().library.browsers.url = Some("https://192.168.1.20/photo.png".into());
     h.run();
     assert!(h.get_by_label("Import").accesskit_node().is_disabled());
-    assert!(h.query_by_label("addresses on this computer or its local network aren't imported").is_some());
+    assert!(h.query_by_label("Addresses on this computer or its local network aren't imported.").is_some());
 
     let address = "https://cdn.example.com/photos/sunset%20glow.png?sig=s3cr3t";
     h.state_mut().library.browsers.url = Some(address.into());
