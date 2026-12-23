@@ -21,7 +21,8 @@ fn come_back(h: &mut Harness<'static, NodeCraftApp>) {
     for on in [false, true] {
         h.event(egui::Event::WindowFocused(on));
         h.input_mut().focused = on;
-        h.run();
+        // Not until it rests: the picture of a result may still be on its way.
+        h.run_steps(4);
     }
 }
 

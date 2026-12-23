@@ -56,6 +56,19 @@ fn opened_in(size: Vec2, dir: &Path, find: tools::FindTools) -> Window {
 
 fn press_comma(h: &mut Window) {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    settle(h);
+}
+
+/// Runs until the window comes to rest. The ring beside "Checking…" turns until a thread is done, which
+/// on a slow computer takes longer than the frames `run` allows.
+fn settle(h: &mut Window) {
+    h.run_steps(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.state().settings.tools.looking() {
+        assert!(std::time::Instant::now() < deadline, "the check never ended");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        h.step();
+    }
     h.run();
 }
 
@@ -64,7 +77,7 @@ fn click(h: &mut Window, role: Role, name: &str) {
     h.get_by_role_and_label(role, name).scroll_to_me();
     h.run_steps(24);
     h.get_by_role_and_label(role, name).click();
-    h.run();
+    settle(h);
 }
 
 fn saved(h: &mut Window, dir: &Path) -> NodeCraftSettings {
@@ -345,15 +358,10 @@ fn tool(path: &str, source: Source, version: Option<&str>) -> Option<Tool> {
     Some(Tool { path: PathBuf::from(path), source, version: version.map(str::to_owned) })
 }
 
-/// Frames until the look for the tools is done.
+/// Runs until the look for the tools is done, and the button is back.
 fn checked(h: &mut Window) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while h.query_by_label("Checking…").is_some() || h.query_by_role_and_label(Role::Button, "Check media tools").is_none() {
-        assert!(std::time::Instant::now() < deadline, "the check never ended");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        h.step();
-    }
-    h.run();
+    settle(h);
+    assert!(h.query_by_label("Checking…").is_none() && h.query_by_role_and_label(Role::Button, "Check media tools").is_some());
 }
 
 #[test]

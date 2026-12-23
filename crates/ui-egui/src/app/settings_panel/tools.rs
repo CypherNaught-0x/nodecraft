@@ -106,6 +106,12 @@ impl Tools {
         self.find.is_some()
     }
 
+    /// Whether a look is under way.
+    #[cfg(test)]
+    pub(super) fn looking(&self) -> bool {
+        self.looking.is_some()
+    }
+
     pub(super) fn choose(&mut self, setting: &'static Setting) {
         if self.picking.is_none() {
             self.picking = Some((setting.name, (self.dialog)(setting.label)));
