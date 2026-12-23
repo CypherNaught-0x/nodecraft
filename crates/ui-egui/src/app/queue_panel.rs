@@ -257,7 +257,8 @@ impl NodeCraftApp {
             ui.spacing_mut().interact_size.y = Role::Hint.line_height();
             self.made_by_and_status(ui, view, t);
             if let JobState::Running { fraction: Some(fraction), .. } = &view.state {
-                progress(ui, *fraction, t);
+                ui.add_space(t.space_s);
+                controls::progress(ui, t, *fraction);
             }
             if matches!(view.state, JobState::Failed { .. } | JobState::Cancelled) && (view.provider.is_some() || view.skipped) {
                 self.try_again(ui, view, node.is_some(), left, t, action);
@@ -430,16 +431,6 @@ fn buttons(ui: &mut egui::Ui, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
         ui.spacing_mut().interact_size.y = t.card_row_height;
         add(ui);
     });
-}
-
-/// How far a job is, as a thin line. Its status says the same in words.
-fn progress(ui: &mut egui::Ui, fraction: f32, t: &Tokens) {
-    let done = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
-    ui.add_space(t.space_s);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), t.focus_ring_width), Sense::hover());
-    ui.painter().rect_filled(rect, rect.height() / 2.0, t.control_fill_pressed);
-    let made = Rect::from_min_size(rect.min, Vec2::new(rect.width() * done, rect.height()));
-    ui.painter().rect_filled(made, rect.height() / 2.0, t.accent);
 }
 
 /// The jobs a cancel of everything would stop now: not ended, and not stopping already.

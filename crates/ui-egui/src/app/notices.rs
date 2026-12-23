@@ -123,6 +123,39 @@ impl Notice {
     }
 }
 
+/// A notice where the stack doesn't show.
+pub(crate) struct Line {
+    kind: NoticeKind,
+    text: String,
+}
+
+impl Line {
+    pub(crate) fn show(self, ui: &mut egui::Ui, t: &Tokens) {
+        crate::feedback::sign(ui, t, self.kind.icon(), self.kind.color(t), self.text);
+    }
+}
+
+/// Work going on, above the corner of the notices, and the button that stops it. `ratio` is how far it
+/// is, where that is known. Returns whether to stop.
+pub(super) fn working(ctx: &egui::Context, t: &Tokens, id: &str, words: String, ratio: Option<f32>, stop: &str) -> bool {
+    let shown = egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::LEFT_BOTTOM, Vec2::new(t.card_padding, -t.card_padding * 6.0))
+        .show(ctx, |ui| {
+            let frame = crate::theme::bar_frame(t).inner_margin(Vec2::splat(t.space_m));
+            frame.show(ui, |ui| {
+                ui.set_max_width(t.notice_width.min((ctx.content_rect().width() - 4.0 * t.card_padding).max(t.control_height)));
+                ui.spacing_mut().item_spacing.y = t.space_s;
+                ui.add(egui::Label::new(Type::Name.text(words, t.text)).wrap());
+                if let Some(ratio) = ratio {
+                    controls::progress(ui, t, ratio);
+                }
+                controls::button(stop).size(Size::Card).show(ui, t).clicked()
+            })
+        });
+    shown.inner.inner
+}
+
 /// What one frame of the stack asked for.
 #[derive(Default)]
 pub(crate) struct Shown {

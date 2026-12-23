@@ -124,18 +124,8 @@ impl NodeCraftApp {
             }
             Err(mpsc::TryRecvError::Empty) => {}
         }
-        let cancel = egui::Area::new(egui::Id::new("split_progress"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::LEFT_BOTTOM, egui::Vec2::new(t.card_padding, -t.card_padding * 6.0))
-            .show(ctx, |ui| {
-                crate::theme::panel_frame(t)
-                    .show(ui, |ui| {
-                        ui.label(format!("Splitting the image into {}…", splitting.tiles));
-                        ui.button("Cancel split").clicked()
-                    })
-                    .inner
-            })
-            .inner;
+        let words = format!("Splitting the image into {}…", splitting.tiles);
+        let cancel = super::notices::working(ctx, t, "split_progress", words, None, "Cancel split");
         if cancel {
             self.notice = Some("Split cancelled; nothing was added.".into());
         } else {

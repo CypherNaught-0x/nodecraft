@@ -419,7 +419,7 @@ impl NodeCraftApp {
                 ui.label(said);
             });
             if let Some(fraction) = fraction {
-                ui.add(egui::ProgressBar::new(fraction).fill(t.text));
+                crate::controls::progress(ui, &t, fraction);
             }
             crate::floating::answers(ui, &t, |ui| {
                 let why_not = cancelling.then_some("Cancelling; it stops in a moment");
