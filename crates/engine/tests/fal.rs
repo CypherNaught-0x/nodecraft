@@ -805,6 +805,12 @@ impl Http for QueuedPollPending {
             assert_eq!(r.method, HttpMethod::Get);
             return Box::pin(futures::future::pending());
         }
+        if n == 3 {
+            // Asked what became of it, and fal no longer has it.
+            assert_eq!(r.method, HttpMethod::Get);
+            let body = serde_json::to_vec(&json!({"detail": "Request not found"})).unwrap();
+            return Box::pin(async move { Ok(HttpResponse { status: 404, headers: vec![], body }) });
+        }
         assert_eq!(n, 2);
         assert_eq!(r.method, HttpMethod::Put);
         let status = self.cancel_status;
@@ -874,7 +880,7 @@ fn cancellation_after_valid_queued_receipt_keeps_uncertainty_and_never_recreates
         assert_eq!(block_on(task), scheduler::Outcome::Cancelled);
         runner.settle(JobId(1));
         assert_eq!(t.posts.load(Ordering::SeqCst), 1);
-        assert_eq!(t.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(t.calls.load(Ordering::SeqCst), 4);
         assert_eq!(b.log.lock().unwrap().entries().map(|e| (e.status, e.cost)).collect::<Vec<_>>(), [(Charge::Unresolved, usd(250_000))]);
     }
 }

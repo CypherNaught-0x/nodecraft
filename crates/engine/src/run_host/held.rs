@@ -14,13 +14,21 @@
 //! Without a store, held results are lost when NodeCraft quits. At most [`MAX_HELD`] are held:
 //! once that many wait, every new job is refused before it is sent (see the run host's
 //! write-ahead), so a full store never drops a result. Jobs already in flight may still add theirs.
+//!
+//! A job of a step that isn't done yet (a batch, several variations, a technique) has its result
+//! saved too, as a spare: a record nobody sees that goes once the step is recorded, and is held
+//! at the next launch if NodeCraft stopped first. Its provider handle stays in the run journal
+//! until the spare is written. Spares take at most half of the store, those of free work at most
+//! a quarter, so that a result with nothing else to fetch it by finds room. One that finds none is
+//! saved as soon as there is some, or when the host quits.
 use super::lock;
 use crate::Session;
 use crate::held_cmds::{HELD_SERVICE, MAX_HELD};
-use crate::held_store::{HeldRecord, HeldStore, MAX_HELD_STORE_BYTES};
+use crate::held_store::{HeldPart, HeldRecord, HeldStore, MAX_HELD_STORE_BYTES};
 use crate::history_cmds::source_kind;
 use nodecraft_exec::driver::Runtime;
 use nodecraft_exec::run::ResumeRecipe;
+use nodecraft_exec::scheduler::JobId;
 use nodecraft_graph::{Node, Position};
 use nodecraft_nodes::GenerateOutput;
 use nodecraft_providers::Completed;
@@ -36,6 +44,21 @@ use std::sync::{Arc, Mutex};
 
 /// How far right of its node a placed result goes, and how far apart placed results stack.
 const PLACE_OFFSET: (f32, f32) = (360.0, 220.0);
+
+/// Why a spare is held at the next launch.
+pub(super) const INTERRUPTED: &str = "NodeCraft stopped before the rest of its step finished";
+
+/// Bytes of notices after which a held step doesn't add those of its other jobs: it may have
+/// thousands.
+const MAX_JOINED_NOTICES: usize = 1000;
+
+/// Adds `more` to what is `said`, once, while that isn't too long.
+fn join(said: &mut Option<String>, more: Option<String>, between: &str) {
+    *said = match (said.take(), more) {
+        (Some(said), Some(more)) if said.len() < MAX_JOINED_NOTICES && !said.contains(&more) => Some(format!("{said}{between}{more}")),
+        (said, more) => said.or(more),
+    };
+}
 
 /// What a held result is waiting to have done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +87,21 @@ pub struct HeldView {
     pub saved: bool,
 }
 
+/// A held result with its outputs, for a headless host, whose caller keeps them itself
+/// ([`crate::run_host::RunHost::held_outputs`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldOutputs {
+    pub id: u64,
+    pub canvas: CanvasId,
+    pub node: NodeId,
+    pub provider: String,
+    pub model: String,
+    /// Why they aren't on their card.
+    pub reason: String,
+    /// What the provider returned, in job order.
+    pub outputs: Vec<nodecraft_providers::Output>,
+}
+
 /// A paid result and what recording or placing it needs.
 #[derive(Clone)]
 pub(super) struct HeldResult {
@@ -77,9 +115,43 @@ pub(super) struct HeldResult {
     pub(super) routes: Vec<GenerateOutput>,
     /// `None` when its step needs other jobs' results too: it can only be placed or discarded.
     pub(super) recipe: Option<ResumeRecipe>,
+    /// The step it is one job's part of, while it is a spare.
+    pub(super) part: Option<HeldPart>,
+    /// The keys the provider got for the jobs it came from.
+    pub(super) sent: Vec<String>,
 }
 
 impl HeldResult {
+    /// Adds another job's result of the same step after this one's: held as one, it can only be
+    /// placed or discarded.
+    pub(super) fn merge(&mut self, other: HeldResult) {
+        self.recipe = None;
+        self.completed.usage = nodecraft_providers::Usage::default();
+        self.completed.outputs.extend(other.completed.outputs);
+        // What one job's result lacks is as missing as what another's does.
+        join(&mut self.completed.cut_short, other.completed.cut_short, "; ");
+        join(&mut self.completed.notice, other.completed.notice, ". ");
+        // A spare's reason says what it lacks after why it is held, which is the same for all.
+        let lacks = other.reason.strip_prefix(INTERRUPTED).unwrap_or(&other.reason).trim_start_matches("; ").to_owned();
+        let mut reason = Some(std::mem::take(&mut self.reason)).filter(|reason| !reason.is_empty());
+        join(&mut reason, Some(lacks).filter(|lacks| !lacks.is_empty()), "; ");
+        self.reason = reason.unwrap_or_default();
+        self.sent.extend(other.sent);
+    }
+
+    /// Moves what its provider didn't deliver into its reason, whatever else that says: the reason
+    /// is all that is shown, and all that is saved of it.
+    fn say_what_is_missing(&mut self) {
+        if self.completed.cut_short.is_some() {
+            self.mark_cut_short();
+        }
+        for missing in [self.completed.cut_short.take(), self.completed.notice.take()].into_iter().flatten() {
+            if !self.reason.contains(&missing) {
+                self.reason = format!("{}; {missing}", self.reason);
+            }
+        }
+    }
+
     /// Its provider cut it short: kept with its settings, which a later retry records.
     pub(super) fn mark_cut_short(&mut self) {
         if let Some(recipe) = &mut self.recipe {
@@ -98,6 +170,8 @@ impl HeldResult {
             completed: self.completed.clone(),
             routes: self.routes.clone(),
             recipe: self.recipe.clone(),
+            part: self.part.clone(),
+            sent: self.sent.clone(),
         }
     }
 }
@@ -114,22 +188,83 @@ impl From<HeldRecord> for HeldResult {
             completed: r.completed,
             routes: r.routes,
             recipe: r.recipe,
+            part: r.part,
+            sent: r.sent,
         }
     }
 }
 
-/// A saved record: its number in the store, and its size.
+/// A saved record: its number in the store, its size, and the room it was given.
 #[derive(Clone, Copy)]
 struct Saved {
     record: u64,
     bytes: u64,
+    room: Room,
 }
+
+/// How much of the store a record may take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Room {
+    /// Whatever is left: the only copy of something paid for.
+    All,
+    /// A spare's share: its job cost something, but its provider can be asked for it again.
+    Half,
+    /// A free job's spare.
+    Quarter,
+}
+
+impl Room {
+    /// For the spare of a job that was `paid` for, with a `handle` to ask its provider by or not.
+    pub(super) fn of_spare(paid: bool, handle: bool) -> Self {
+        match (paid, handle) {
+            (true, false) => Self::All,
+            (true, true) => Self::Half,
+            (false, _) => Self::Quarter,
+        }
+    }
+}
+
+/// One saved job of a step: its number, its result and its record.
+type Part = (u64, HeldResult, Saved);
 
 struct Entry {
     id: u64,
     result: Arc<HeldResult>,
     pending: Option<HeldAction>,
-    saved: Option<Saved>,
+    /// Its record is being written, or waits to be.
+    writing: bool,
+    /// Its records: one, or one per job for a step whose spares came back at launch.
+    saved: Vec<Saved>,
+    /// The spares of the jobs it was put together from, kept until it has a record of its own.
+    spares: Vec<SpareKey>,
+}
+
+/// A job, by its run's number and its own.
+pub(super) type SpareKey = (u64, JobId);
+
+/// Where a spare's record is.
+enum Spare {
+    /// Waiting to be written, or being written.
+    Writing,
+    Saved(Saved),
+    /// It couldn't be written, or there is no store: it is in memory only.
+    Unsaved,
+}
+
+/// What a record is written for.
+#[derive(Clone, Copy)]
+enum For {
+    Entry(u64),
+    Spare(SpareKey, Room),
+}
+
+impl For {
+    fn room(self) -> Room {
+        match self {
+            Self::Entry(_) => Room::All,
+            Self::Spare(_, room) => room,
+        }
+    }
 }
 
 /// The held results, shared by the run host and its service.
@@ -140,16 +275,21 @@ type Deferred = (Arc<dyn Runtime>, Weak<Mutex<Held>>);
 pub(super) struct Held {
     next: u64,
     entries: Vec<Entry>,
+    spares: BTreeMap<SpareKey, Spare>,
     store: Option<Arc<dyn HeldStore>>,
     /// The bytes of every saved record, and of records being written.
     stored: u64,
+    /// The part of `stored` that has only a share of it.
+    spared: u64,
+    /// A record was removed since the results that found no room were last tried.
+    freed: bool,
     /// The highest record number in the store, used or set aside.
     last_record: u64,
     #[cfg(not(target_arch = "wasm32"))]
     deferred: Option<Deferred>,
     saving: usize,
     #[cfg(not(target_arch = "wasm32"))]
-    large_queue: VecDeque<(u64, Arc<HeldResult>, Arc<dyn HeldStore>)>,
+    queue: VecDeque<(For, Arc<HeldResult>, Arc<dyn HeldStore>)>,
     #[cfg(not(target_arch = "wasm32"))]
     writer_active: bool,
 }
@@ -175,7 +315,8 @@ impl Drop for Saving {
     fn drop(&mut self) {
         if !self.done {
             let mut held = lock(&self.owner);
-            held.large_queue.clear();
+            held.queue.clear();
+            held.entries.iter_mut().for_each(|entry| entry.writing = false);
             held.saving = 0;
             held.writer_active = false;
         }
@@ -187,7 +328,7 @@ fn save_queued(mut saving: Saving) {
     loop {
         let next = {
             let mut held = lock(&saving.owner);
-            match held.large_queue.pop_front() {
+            match held.queue.pop_front() {
                 Some(next) => Some(next),
                 None => {
                     held.writer_active = false;
@@ -196,25 +337,30 @@ fn save_queued(mut saving: Saving) {
                 }
             }
         };
-        let Some((id, result, store)) = next else { return };
-        save_large(&saving.owner, id, &result, &store);
+        let Some((what, result, store)) = next else { return };
+        write_record(&saving.owner, what, &result, &store);
         let mut held = lock(&saving.owner);
         held.saving = held.saving.saturating_sub(1);
     }
 }
 
+/// Writes `result`'s record for `what`, unless it was let go meanwhile. The record is encoded and
+/// written outside the lock.
 #[cfg(not(target_arch = "wasm32"))]
-fn save_large(held: &Arc<Mutex<Held>>, id: u64, result: &HeldResult, store: &Arc<dyn HeldStore>) {
-    let Some(bytes) = result.record().to_bytes().ok() else { return };
-    let Ok(length) = u64::try_from(bytes.len()) else { return };
+fn write_record(held: &Mutex<Held>, what: For, result: &HeldResult, store: &Arc<dyn HeldStore>) {
+    let bytes = result.record().to_bytes().ok().and_then(|bytes| Some((u64::try_from(bytes.len()).ok()?, bytes)));
     let reserved = {
         let mut held = lock(held);
-        if !held.entries.iter().any(|entry| entry.id == id) || !held.store.as_ref().is_some_and(|current| Arc::ptr_eq(current, store)) {
+        if !held.wants(what) || !held.store.as_ref().is_some_and(|current| Arc::ptr_eq(current, store)) {
             return;
         }
-        held.reserve(length).map(|(_, saved)| saved)
+        let reserved = bytes.and_then(|(length, bytes)| held.reserve(length, what.room()).map(|(_, saved)| (saved, bytes)));
+        if reserved.is_none() {
+            held.unsaved(what);
+        }
+        reserved
     };
-    let Some(saved) = reserved else { return };
+    let Some((saved, bytes)) = reserved else { return };
     let written = store.write(saved.record, &bytes);
     let mut held = lock(held);
     if !held.store.as_ref().is_some_and(|current| Arc::ptr_eq(current, store)) {
@@ -225,9 +371,100 @@ fn save_large(held: &Arc<Mutex<Held>>, id: u64, result: &HeldResult, store: &Arc
         return;
     }
     match written {
-        Ok(()) => held.saved(id, store.as_ref(), saved),
-        Err(_) => held.stored = held.stored.saturating_sub(saved.bytes),
+        Ok(()) => held.saved(what, store.as_ref(), saved),
+        Err(_) => {
+            held.release(saved);
+            held.unsaved(what);
+        }
     }
+}
+
+/// Has `result`'s record written on the host's runtime, after those already waiting. False when
+/// there is nowhere to write it or nothing to write it with.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_later(held: &Mutex<Held>, what: For, result: Arc<HeldResult>) -> bool {
+    let mut locked = lock(held);
+    let job = locked.deferred.as_ref().and_then(|(runtime, owner)| Some((Arc::clone(runtime), owner.upgrade()?, Arc::clone(locked.store.as_ref()?))));
+    let Some((runtime, owner, store)) = job else { return false };
+    locked.saving = locked.saving.saturating_add(1);
+    locked.queue.push_back((what, result, store));
+    if let For::Entry(id) = what
+        && let Some(entry) = locked.entries.iter_mut().find(|entry| entry.id == id)
+    {
+        entry.writing = true;
+    }
+    let start = !locked.writer_active;
+    locked.writer_active = true;
+    drop(locked);
+    if start {
+        let saving = Saving { owner, done: false };
+        runtime.spawn(Box::pin(async move {
+            save_queued(saving);
+        }));
+    }
+    true
+}
+
+/// Saves `result`, a finished job's of a step that isn't done yet, so a quit or a crash before
+/// the step ends doesn't lose it. Never listed; [`Held::drop_spares`] lets it go.
+pub(super) fn spare(held: &Mutex<Held>, key: SpareKey, mut result: HeldResult, room: Room) {
+    result.say_what_is_missing();
+    let what = For::Spare(key, room);
+    {
+        let mut held = lock(held);
+        if held.spares.contains_key(&key) {
+            return;
+        }
+        held.spares.insert(key, Spare::Writing);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if write_later(held, what, Arc::new(result)) {
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    drop(result);
+    lock(held).unsaved(what);
+}
+
+/// Writes here and now every record still waiting: the host is quitting, and its runtime with it.
+pub(super) fn flush(held: &Mutex<Held>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    loop {
+        let next = lock(held).queue.pop_front();
+        let Some((what, result, store)) = next else { return };
+        write_record(held, what, &result, &store);
+        let mut held = lock(held);
+        held.saving = held.saving.saturating_sub(1);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = held;
+}
+
+/// Tries again to save the held results that aren't on disk. With `quitting`, here and now;
+/// otherwise in the background, and only once a record went since the last try.
+pub(super) fn save_rest(held: &Mutex<Held>, quitting: bool) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (waiting, store) = {
+            let mut held = lock(held);
+            let freed = std::mem::take(&mut held.freed);
+            let Some(store) = held.store.clone().filter(|_| freed || quitting) else { return };
+            let waiting: Vec<_> = held
+                .entries
+                .iter()
+                .filter(|entry| !entry.writing && !held.is_saved(entry))
+                .map(|entry| (For::Entry(entry.id), Arc::clone(&entry.result)))
+                .collect();
+            (waiting, store)
+        };
+        for (what, result) in waiting {
+            if quitting || !write_later(held, what, Arc::clone(&result)) {
+                write_record(held, what, &result, &store);
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (held, quitting);
 }
 
 #[derive(Deserialize)]
@@ -252,13 +489,14 @@ struct Request {
 /// large one doesn't stall the runner. A result its provider cut short, or some of whose files
 /// stayed with the provider, says so in its reason, whatever else it is held for: the reason is all
 /// that is shown, and all that is saved of it.
-pub(super) fn hold(held: &Mutex<Held>, mut result: HeldResult) -> u64 {
-    if result.completed.cut_short.is_some() {
-        result.mark_cut_short();
-    }
-    for missing in [result.completed.cut_short.take(), result.completed.notice.take()].into_iter().flatten() {
-        result.reason = format!("{}; {missing}", result.reason);
-    }
+pub(super) fn hold(held: &Mutex<Held>, result: HeldResult) -> u64 {
+    hold_spared(held, result, Vec::new())
+}
+
+/// [`hold`]s a result put together from the jobs of `spares`, whose records go once it has its
+/// own: whatever happens in between, the result is on disk once at least.
+pub(super) fn hold_spared(held: &Mutex<Held>, mut result: HeldResult, spares: Vec<SpareKey>) -> u64 {
+    result.say_what_is_missing();
     if result
         .completed
         .outputs
@@ -266,39 +504,30 @@ pub(super) fn hold(held: &Mutex<Held>, mut result: HeldResult) -> u64 {
         .any(|output| matches!(output,nodecraft_providers::Output::Bytes{bytes,..} if bytes.len()>nodecraft_format::MAX_ASSET_BYTES))
     {
         let result = Arc::new(result);
-        let mut held = lock(held);
-        let id = held.push_shared(Arc::clone(&result));
+        let id = lock(held).push(Arc::clone(&result), spares);
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let job = held.deferred.as_ref().and_then(|(runtime, owner)| Some((Arc::clone(runtime), owner.upgrade()?, Arc::clone(held.store.as_ref()?))));
-            if let Some((runtime, owner, store)) = job {
-                held.saving = held.saving.saturating_add(1);
-                held.large_queue.push_back((id, result, store));
-                let start = !held.writer_active;
-                held.writer_active = true;
-                drop(held);
-                if start {
-                    let saving = Saving { owner, done: false };
-                    runtime.spawn(Box::pin(async move {
-                        save_queued(saving);
-                    }));
-                }
-            }
-        }
+        write_later(held, For::Entry(id), result);
         return id;
     }
     let bytes = lock(held).store.is_some().then(|| result.record().to_bytes().ok()).flatten();
     let (id, reserved) = {
         let mut held = lock(held);
-        let reserved = bytes.as_ref().and_then(|bytes| held.reserve(u64::try_from(bytes.len()).ok()?));
-        (held.push(result), reserved)
+        let reserved = bytes.as_ref().and_then(|bytes| held.reserve(u64::try_from(bytes.len()).ok()?, Room::All));
+        let id = held.push(Arc::new(result), spares);
+        if let Some(entry) = held.entries.last_mut() {
+            entry.writing = reserved.is_some();
+        }
+        (id, reserved)
     };
     if let (Some(bytes), Some((store, saved))) = (bytes, reserved) {
         let written = store.write(saved.record, &bytes);
         let mut held = lock(held);
         match written {
-            Ok(()) => held.saved(id, store.as_ref(), saved),
-            Err(_) => held.stored = held.stored.saturating_sub(saved.bytes),
+            Ok(()) => held.saved(For::Entry(id), store.as_ref(), saved),
+            Err(_) => {
+                held.release(saved);
+                held.unsaved(For::Entry(id));
+            }
         }
     }
     id
@@ -314,25 +543,109 @@ impl Held {
     }
 
     /// Holds `result` as a new entry, without saving it.
-    fn push(&mut self, result: HeldResult) -> u64 {
-        self.push_shared(Arc::new(result))
-    }
-    fn push_shared(&mut self, result: Arc<HeldResult>) -> u64 {
+    fn push(&mut self, result: Arc<HeldResult>, spares: Vec<SpareKey>) -> u64 {
         self.next = self.next.saturating_add(1);
-        self.entries.push(Entry { id: self.next, result, pending: None, saved: None });
+        self.entries.push(Entry { id: self.next, result, pending: None, writing: false, saved: Vec::new(), spares });
         self.next
     }
 
-    /// Reserves a record number and `size` bytes of the store for a new record, if it fits.
-    fn reserve(&mut self, size: u64) -> Option<(Arc<dyn HeldStore>, Saved)> {
+    /// Whether `key` has a spare, written or not.
+    pub(super) fn has_spare(&self, key: SpareKey) -> bool {
+        self.spares.contains_key(&key)
+    }
+
+    /// Whether `key`'s spare isn't on disk (yet, or at all): its provider's handle is then the
+    /// only thing a restart could fetch the result with.
+    pub(super) fn needs_handle(&self, key: SpareKey) -> bool {
+        matches!(self.spares.get(&key), Some(Spare::Writing | Spare::Unsaved))
+    }
+
+    /// Lets go of the spares of `keys`, with their records: their step was recorded, or is held
+    /// under a record of its own.
+    pub(super) fn drop_spares(&mut self, keys: &[SpareKey]) {
+        for key in keys {
+            // One still being written is removed once it is ([`Self::saved`]).
+            if let Some(Spare::Saved(saved)) = self.spares.remove(key) {
+                self.remove_record(saved);
+            }
+        }
+    }
+
+    fn remove_record(&mut self, saved: Saved) {
+        if let Some(store) = &self.store {
+            let _ = store.remove(saved.record);
+            self.release(saved);
+            self.freed = true;
+        }
+    }
+
+    /// Gives back the room `saved` took.
+    fn release(&mut self, saved: Saved) {
+        self.stored = self.stored.saturating_sub(saved.bytes);
+        if saved.room != Room::All {
+            self.spared = self.spared.saturating_sub(saved.bytes);
+        }
+    }
+
+    /// Whether `entry` is on disk, whole.
+    fn is_saved(&self, entry: &Entry) -> bool {
+        let spared = !entry.spares.is_empty() && entry.spares.iter().all(|key| matches!(self.spares.get(key), Some(Spare::Saved(_))));
+        !entry.saved.is_empty() || spared
+    }
+
+    /// Whether a record is still to be written for `what`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wants(&self, what: For) -> bool {
+        match what {
+            For::Entry(id) => self.entries.iter().any(|entry| entry.id == id),
+            For::Spare(key, _) => self.spares.contains_key(&key),
+        }
+    }
+
+    fn unsaved(&mut self, what: For) {
+        match what {
+            For::Entry(id) => self.entries.iter_mut().filter(|entry| entry.id == id).for_each(|entry| entry.writing = false),
+            For::Spare(key, _) => {
+                if let Some(spare) = self.spares.get_mut(&key) {
+                    *spare = Spare::Unsaved;
+                }
+            }
+        }
+    }
+
+    /// Whether the result of the job sent to `provider` under `key` is held.
+    pub(super) fn holds(&self, provider: &str, key: &str) -> bool {
+        self.entries.iter().any(|e| e.result.provider == provider && e.result.sent.iter().any(|sent| sent == key))
+    }
+
+    /// Lets go of what is held of the job sent to `provider` under `key` alone: it was recorded.
+    pub(super) fn recorded(&mut self, provider: &str, key: &str) {
+        while let Some(index) = self.entries.iter().position(|e| e.result.provider == provider && e.result.sent.iter().map(String::as_str).eq([key])) {
+            self.let_go(index);
+        }
+    }
+
+    /// Reserves a record number and `size` bytes of the store for a new record, if it fits: in
+    /// the store, and in its share of it.
+    fn reserve(&mut self, size: u64, room: Room) -> Option<(Arc<dyn HeldStore>, Saved)> {
         let store = self.store.clone()?;
-        if self.stored.checked_add(size)? > MAX_HELD_STORE_BYTES {
+        let capacity = store.capacity().min(MAX_HELD_STORE_BYTES);
+        let share = match room {
+            Room::All => capacity,
+            Room::Half => capacity / 2,
+            Room::Quarter => capacity / 4,
+        };
+        let spared = if room == Room::All { 0 } else { self.spared.checked_add(size)? };
+        if self.stored.checked_add(size)? > capacity || spared > share {
             return None;
         }
         let record = self.last_record.checked_add(1)?;
         self.last_record = record;
         self.stored = self.stored.saturating_add(size);
-        Some((store, Saved { record, bytes: size }))
+        if room != Room::All {
+            self.spared = spared;
+        }
+        Some((store, Saved { record, bytes: size, room }))
     }
 
     /// Removes entry `index` and its saved record. A record that can't be removed comes back
@@ -342,14 +655,14 @@ impl Held {
             return;
         }
         let entry = self.entries.remove(index);
-        if let (Some(store), Some(saved)) = (&self.store, entry.saved) {
-            let _ = store.remove(saved.record);
-            self.stored = self.stored.saturating_sub(saved.bytes);
+        for saved in entry.saved {
+            self.remove_record(saved);
         }
+        self.drop_spares(&entry.spares);
     }
 
     /// Keeps held results in `store` from now on, holding again the results it has saved (as new
-    /// entries, after any held already), up to [`MAX_HELD`] and the store's byte cap; the rest
+    /// entries, after any held already; the spares of one step as one, in job order), up to [`MAX_HELD`] and the store's byte cap; the rest
     /// stay saved, and count against the cap, until a later launch. Records that can't be read
     /// are set aside, and ones from a newer NodeCraft left alone; the error says so, and the store
     /// is used anyway. A store that can't be listed isn't used, and a host opens only one.
@@ -363,17 +676,27 @@ impl Held {
         let mut problems: Vec<String> = Vec::new();
         let mut restored = 0u64;
         let mut waiting = listing.records.len();
+        // A step's spares, put back together below.
+        let mut steps: BTreeMap<(String, NodeId), Vec<Part>> = BTreeMap::new();
         for (record, size) in listing.records {
-            if self.is_full() || restored.saturating_add(size) > MAX_HELD_STORE_BYTES {
+            let full = self.entries.len().saturating_add(steps.len()) >= MAX_HELD;
+            if (full && steps.is_empty()) || restored.saturating_add(size) > MAX_HELD_STORE_BYTES {
                 continue;
             }
             match store.read(record).and_then(|bytes| HeldRecord::from_bytes(&bytes)) {
                 Ok(result) => {
+                    let result = HeldResult::from(result);
+                    let saved = Saved { record, bytes: size, room: Room::All };
+                    // A result that can be recorded alone (a variation's) is held alone.
+                    let step = result.part.as_ref().filter(|_| result.recipe.is_none()).map(|part| ((part.run.clone(), part.step), part.job));
+                    if full && !step.as_ref().is_some_and(|(step, _)| steps.contains_key(step)) {
+                        continue;
+                    }
                     restored = restored.saturating_add(size);
                     waiting = waiting.saturating_sub(1);
-                    let id = self.push(result.into());
-                    if let Some(entry) = self.entries.last_mut().filter(|entry| entry.id == id) {
-                        entry.saved = Some(Saved { record, bytes: size });
+                    match step {
+                        Some((step, job)) => steps.entry(step).or_default().push((job, result, saved)),
+                        None => self.restore(result, vec![saved]),
                     }
                 }
                 Err(error) if error.kind == ErrorKind::Unsupported => {
@@ -391,6 +714,22 @@ impl Held {
             }
         }
         self.store = Some(Arc::from(store));
+        for (_, mut parts) in steps {
+            parts.sort_by_key(|(job, ..)| *job);
+            let mut whole: Option<(HeldResult, Vec<Saved>)> = None;
+            for (_, result, saved) in parts {
+                match &mut whole {
+                    None => whole = Some((result, vec![saved])),
+                    Some((whole, records)) => {
+                        whole.merge(result);
+                        records.push(saved);
+                    }
+                }
+            }
+            if let Some((result, records)) = whole {
+                self.restore(result, records);
+            }
+        }
         if waiting > 0 {
             problems.push(format!("{waiting} more are saved and come back at a later launch, once fewer than {MAX_HELD} are held"));
         }
@@ -400,20 +739,69 @@ impl Held {
         }
     }
 
-    /// Records that `saved` was written for entry `id`; if the entry was let go meanwhile, the
-    /// record goes too.
-    fn saved(&mut self, id: u64, store: &dyn HeldStore, saved: Saved) {
-        match self.entries.iter_mut().find(|entry| entry.id == id) {
-            Some(entry) => entry.saved = Some(saved),
+    fn restore(&mut self, result: HeldResult, saved: Vec<Saved>) {
+        let id = self.push(Arc::new(result), Vec::new());
+        if let Some(entry) = self.entries.last_mut().filter(|entry| entry.id == id) {
+            entry.saved = saved;
+        }
+    }
+
+    /// Records that `saved` was written for `what`; if that was let go meanwhile, the record goes
+    /// too. An entry with a record of its own needs its jobs' spares no longer.
+    fn saved(&mut self, what: For, store: &dyn HeldStore, saved: Saved) {
+        let spares = match what {
+            For::Entry(id) => self.entries.iter_mut().find(|entry| entry.id == id).map(|entry| {
+                entry.saved = vec![saved];
+                entry.writing = false;
+                std::mem::take(&mut entry.spares)
+            }),
+            For::Spare(key, _) => self.spares.get_mut(&key).map(|spare| {
+                *spare = Spare::Saved(saved);
+                Vec::new()
+            }),
+        };
+        match spares {
+            Some(spares) => self.drop_spares(&spares),
             None => {
                 let _ = store.remove(saved.record);
-                self.stored = self.stored.saturating_sub(saved.bytes);
+                self.release(saved);
+                self.freed = true;
             }
         }
     }
 
+    /// What the queue panel shows of `e`.
+    fn view(&self, e: &Entry) -> HeldView {
+        let r = &e.result;
+        HeldView {
+            id: e.id,
+            canvas: r.canvas,
+            node: r.node,
+            provider: r.provider.clone(),
+            model: r.model.clone(),
+            reason: r.reason.clone(),
+            outputs: r.completed.outputs.len(),
+            retry: r.recipe.is_some(),
+            pending: e.pending,
+            saved: self.is_saved(e),
+        }
+    }
+
     pub(super) fn views(&self) -> Vec<HeldView> {
-        self.entries.iter().map(view).collect()
+        self.entries.iter().map(|e| self.view(e)).collect()
+    }
+
+    pub(super) fn outputs(&self) -> Vec<HeldOutputs> {
+        let outputs = |e: &Entry| HeldOutputs {
+            id: e.id,
+            canvas: e.result.canvas,
+            node: e.result.node,
+            provider: e.result.provider.clone(),
+            model: e.result.model.clone(),
+            reason: e.result.reason.clone(),
+            outputs: e.result.completed.outputs.clone(),
+        };
+        self.entries.iter().map(outputs).collect()
     }
 
     fn listing(&self) -> Value {
@@ -466,22 +854,6 @@ impl Held {
             }
             Op::List => Ok(self.listing()),
         }
-    }
-}
-
-fn view(e: &Entry) -> HeldView {
-    let r = &e.result;
-    HeldView {
-        id: e.id,
-        canvas: r.canvas,
-        node: r.node,
-        provider: r.provider.clone(),
-        model: r.model.clone(),
-        reason: r.reason.clone(),
-        outputs: r.completed.outputs.len(),
-        retry: r.recipe.is_some(),
-        pending: e.pending,
-        saved: e.saved.is_some(),
     }
 }
 
@@ -564,4 +936,136 @@ fn fresh_node(session: &Session, taken: &[Node]) -> Result<NodeId, String> {
         }
     }
     Err("couldn't allocate a node id".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spares_get_a_share_of_the_store_and_held_results_the_rest() {
+        let mut held = Held { store: Some(Arc::new(crate::held_store::MemoryHeld::default())), ..Held::default() };
+        let quarter = MAX_HELD_STORE_BYTES / 4;
+        let mut take = |size, room| held.reserve(size, room).map(|(_, saved)| saved);
+        let free = take(quarter, Room::of_spare(false, true)).unwrap();
+        assert!(take(1, Room::of_spare(false, false)).is_none(), "free work has had its share");
+        let paid = take(quarter, Room::of_spare(true, true)).unwrap();
+        assert!(take(1, Room::of_spare(true, true)).is_none());
+        assert!(take(quarter, Room::of_spare(true, false)).is_some(), "nothing else leads to this one");
+        assert!(take(quarter, Room::All).is_some());
+        assert!(take(1, Room::All).is_none() && take(u64::MAX, Room::Quarter).is_none(), "the store is full");
+        held.release(free);
+        held.release(paid);
+        assert_eq!((held.stored, held.spared), (2 * quarter, 0));
+        assert!(held.reserve(quarter, Room::Quarter).is_some());
+    }
+
+    struct Inline;
+    impl Runtime for Inline {
+        fn spawn(&self, task: nodecraft_exec::driver::TaskFuture<()>) {
+            futures::executor::block_on(task);
+        }
+        fn sleep(&self, _: u64) -> nodecraft_exec::driver::TaskFuture<()> {
+            Box::pin(async {})
+        }
+        fn now_ms(&self) -> u64 {
+            0
+        }
+    }
+
+    /// Job `job`'s text, a part of a step's result.
+    fn part(job: u64, cut_short: Option<&str>, notice: Option<&str>) -> HeldResult {
+        let id = |byte| [byte; 16];
+        let completed = Completed::new(vec![nodecraft_providers::Output::Text(format!("text {job}"))]);
+        HeldResult {
+            project: ProjectId::from_bytes(id(1)),
+            canvas: CanvasId::from_bytes(id(2)),
+            node: NodeId::from_bytes(id(3)),
+            provider: "p".into(),
+            model: "m".into(),
+            reason: INTERRUPTED.into(),
+            completed: Completed { cut_short: cut_short.map(str::to_owned), notice: notice.map(str::to_owned), ..completed },
+            routes: Vec::new(),
+            recipe: None,
+            part: Some(HeldPart { run: "r".into(), step: NodeId::from_bytes(id(3)), job }),
+            sent: vec![format!("nodecraft:{job}")],
+        }
+    }
+
+    /// A step of several jobs, some of whose results lack something: held or put back together at
+    /// the next launch, it says all of it, each once.
+    #[test]
+    fn a_result_of_several_jobs_says_what_each_of_them_lacks() {
+        let parts = || {
+            [
+                part(1, None, None),
+                part(2, Some("the speech stops early"), None),
+                part(3, None, Some("1 file was left behind")),
+                part(4, Some("the speech stops early"), None),
+            ]
+        };
+        let lacks = "; the speech stops early; 1 file was left behind";
+        let whole = parts().into_iter().map(|part| HeldResult { reason: String::new(), part: None, ..part }).reduce(|mut whole, part| {
+            whole.merge(part);
+            whole
+        });
+        let held = new(Arc::new(Inline));
+        hold(&held, HeldResult { reason: "its step failed".into(), ..whole.unwrap() });
+        let reasons = |held: &Mutex<Held>| lock(held).views().into_iter().map(|view| (view.outputs, view.reason)).collect::<Vec<_>>();
+        assert_eq!(reasons(&held), [(4, format!("its step failed{lacks}"))]);
+
+        // NodeCraft stops before the step is done: the spares are all that is left.
+        let store = crate::held_store::MemoryHeld::default();
+        let stopped = new(Arc::new(Inline));
+        lock(&stopped).open(Box::new(store.clone())).unwrap();
+        for (job, part) in (1..).zip(parts()) {
+            spare(&stopped, (1, JobId(job)), part, Room::All);
+        }
+        let next = new(Arc::new(Inline));
+        lock(&next).open(Box::new(store)).unwrap();
+        assert_eq!(reasons(&next), [(4, format!("{INTERRUPTED}{lacks}"))]);
+    }
+
+    /// A variation's result that its provider cut short, all that is left after a crash: recorded
+    /// at the next launch, its settings still say so, so no image is exported with their recipe.
+    #[test]
+    fn a_spare_cut_short_keeps_that_in_its_settings() {
+        let id = NodeId::from_bytes([3; 16]);
+        let settings = nodecraft_graph::JobSettings {
+            provider: "p".into(),
+            instance: None,
+            model: "m".into(),
+            catalog: None,
+            params: BTreeMap::new(),
+            inputs: Vec::new(),
+            item: None,
+            billable_units: None,
+            execution_ms: None,
+            cut_short: false,
+        };
+        let recipe = ResumeRecipe {
+            node: id,
+            generation: nodecraft_types::GenerationId::from_bytes([4; 16]),
+            input_hash: None,
+            settings: Some(settings),
+            ports: Vec::new(),
+            later: Vec::new(),
+        };
+        let store = crate::held_store::MemoryHeld::default();
+        let stopped = new(Arc::new(Inline));
+        lock(&stopped).open(Box::new(store.clone())).unwrap();
+        for (job, cut_short) in [(1, Some("it stops early")), (2, None)] {
+            spare(&stopped, (1, JobId(job)), HeldResult { recipe: Some(recipe.clone()), ..part(job, cut_short, None) }, Room::All);
+        }
+        let next = new(Arc::new(Inline));
+        lock(&next).open(Box::new(store)).unwrap();
+        let marks: Vec<_> = lock(&next)
+            .entries
+            .iter()
+            .map(|entry| {
+                (entry.result.sent.clone(), entry.result.recipe.as_ref().and_then(|recipe| recipe.settings.as_ref()).map(|settings| settings.cut_short))
+            })
+            .collect();
+        assert_eq!(marks, [(vec!["nodecraft:1".to_owned()], Some(true)), (vec!["nodecraft:2".to_owned()], Some(false))]);
+    }
 }

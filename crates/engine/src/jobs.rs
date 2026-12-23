@@ -233,6 +233,8 @@ struct RegisteredJob {
     queued: QueuedJob,
     identity: Arc<()>,
     scheduler: Option<SchedulerLease>,
+    /// See [`ProviderRunner::withdraw`].
+    withdrawn: bool,
 }
 
 impl std::ops::Deref for RegisteredJob {
@@ -269,45 +271,38 @@ struct State {
     invocations: HashMap<u64, (JobId, Attempt)>,
     next_invocation: u64,
     metadata: HashMap<Attempt, RetainedMetadata>,
-    /// Jobs whose last attempt failed although the provider may have billed it (#517): the
-    /// provider, the key it went under and any handle the provider issued, until the run host
-    /// takes them ([`ProviderRunner::take_billed`]).
-    billed: HashMap<JobId, (nodecraft_types::ProviderTarget, String, Option<JobHandle>)>,
+    /// Jobs whose last attempt failed although the provider may have billed it (#517), or was
+    /// refused, until the run host takes them ([`ProviderRunner::take_billed`]).
+    billed: HashMap<JobId, Billed>,
+    /// Jobs whose provider was asked last time and left nothing to ask for again.
+    over: std::collections::HashSet<JobId>,
 }
 
-/// The handles of jobs that may have been billed although they failed here (#517), oldest first,
-/// at most [`MAX_KEPT_HANDLES`]: a later run that sends one again under its key follows the
-/// handle instead of submitting anew. Owned by the run host and shared by its runs' runners, as
-/// each run has a runner of its own.
-#[derive(Default)]
-pub struct KeptHandles(std::collections::VecDeque<((nodecraft_types::ProviderTarget, String), JobHandle)>);
-
-impl KeptHandles {
-    fn keep(&mut self, at: (nodecraft_types::ProviderTarget, String), handle: JobHandle) {
-        self.0.retain(|(kept, _)| *kept != at);
-        if self.0.len() >= MAX_KEPT_HANDLES {
-            self.0.pop_front();
-        }
-        self.0.push_back((at, handle));
-    }
-
-    /// The handle kept for `at`. It stays kept: a run refused before it follows the handle
-    /// (by its budget, say) leaves it for the next run.
-    fn find(&self, at: &(nodecraft_types::ProviderTarget, String)) -> Option<JobHandle> {
-        self.0.iter().find(|(kept, _)| kept == at).map(|(_, handle)| handle.clone())
-    }
-
-    /// Whether a handle is kept for the job sent under `key` on `provider`/`instance` (#298).
-    pub(crate) fn holds(&self, provider: &str, instance: Option<nodecraft_types::ProviderInstanceId>, key: &str) -> bool {
-        self.0.iter().any(|((target, sent), _)| target.adapter() == provider && target.instance() == instance && sent == key)
-    }
+/// What is left of a job that failed here although its provider may have billed it (#517).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Billed {
+    /// The key it went under.
+    pub key: String,
+    /// The handle of a job the provider accepted and may still finish: following it fetches the
+    /// result at any provider, without sending anything.
+    pub handle: Option<JobHandle>,
+    /// Whether the job may be sent again under `key`: its provider's policy says it answers with
+    /// the job it already has rather than running, and billing, it again.
+    pub resend: bool,
+    /// The provider answered, and its answer can't be used, or is too large to fetch: asking again
+    /// usually brings the same.
+    pub unusable: bool,
+    /// The provider answered about the job or the account: a refused key, a result it no longer
+    /// has, a fault of its own. False when it was out of reach, or put the request off (a rate
+    /// limit, an overload).
+    pub answered: bool,
+    /// Nothing of the last attempt was taken: the provider refused it, or it was never sent. It
+    /// left nothing of its own, but says nothing about a job sent under `key` before.
+    pub refused: bool,
 }
 
 /// Longest idempotency key sent to a provider.
 pub const MAX_SENT_KEY: usize = nodecraft_graph::MAX_SENT_KEY;
-
-/// The most handles of possibly billed jobs kept for a later run (#517).
-const MAX_KEPT_HANDLES: usize = 256;
 
 /// The key a job's next submission is sent under: the scheduler's `base` key at first, then
 /// `base#n` after the provider reported `n` generations failed, so a provider that dedupes on the
@@ -395,7 +390,6 @@ pub struct ProviderRunner {
     budget: Option<JobBudget>,
     write_ahead: Option<Arc<WriteAhead>>,
     stage: Option<Arc<Stage>>,
-    kept: Arc<Mutex<KeptHandles>>,
 }
 
 /// Called before every job is first sent, with whether it is paid (a paid one's estimate is
@@ -646,7 +640,7 @@ impl Drop for RunGuard {
 
 impl ProviderRunner {
     pub fn new(runtime: Arc<dyn Runtime>, limits: RunLimits, on_output: Arc<OutputSink>, on_update: Arc<UpdateSink>) -> Self {
-        Self { state: Arc::default(), runtime, limits, on_output, on_update, budget: None, write_ahead: None, stage: None, kept: Arc::default() }
+        Self { state: Arc::default(), runtime, limits, on_output, on_update, budget: None, write_ahead: None, stage: None }
     }
 
     /// Calls `write_ahead` before each job is first sent (see [`WriteAhead`]).
@@ -658,12 +652,6 @@ impl ProviderRunner {
     /// Calls `stage` with each request a provider stages before sending it (see [`Stage`]).
     pub fn with_stage(mut self, stage: Arc<Stage>) -> Self {
         self.stage = Some(stage);
-        self
-    }
-
-    /// Keeps the handles of possibly billed jobs in `kept`, shared with other runs' runners.
-    pub fn with_kept_handles(mut self, kept: Arc<Mutex<KeptHandles>>) -> Self {
-        self.kept = kept;
         self
     }
 
@@ -724,7 +712,7 @@ impl ProviderRunner {
         let incoming = s.registered(job.provider.target(), job.job.idempotency_key.clone());
         let scheduler = s.jobs.get_mut(&id).filter(|old| old.provider.target() == job.provider.target()).and_then(|old| old.scheduler.take());
         s.metadata.retain(|attempt, held| held.job != id || *attempt == incoming || scheduler.as_ref().is_some_and(|lease| lease.attempt == *attempt));
-        if let Some(old) = s.jobs.insert(id, RegisteredJob { queued: job, identity: Arc::new(()), scheduler }) {
+        if let Some(old) = s.jobs.insert(id, RegisteredJob { queued: job, identity: Arc::new(()), scheduler, withdrawn: false }) {
             let attempt = s.registered(old.queued.provider.target(), old.queued.job.idempotency_key);
             s.prune_handle(&attempt);
             if let Some(lease) = old.scheduler {
@@ -812,21 +800,42 @@ impl ProviderRunner {
         s.handles.insert((provider, key), handle);
     }
 
-    /// The key `id` was last sent under, when its last attempt failed although the provider may
-    /// have billed it (#517): a reply lost on submit by a provider whose policy allows sending
-    /// it again, or a job the provider accepted that didn't finish here (a failed download, an
-    /// invalid output, a deadline) without the provider reporting it failed. Sending the job
-    /// again under this key lets a provider that keeps jobs by key answer with it; a handle it
-    /// issued is kept for the session, so a run that does resumes it rather than submitting.
-    /// Take it before [`Self::forget`].
-    pub fn take_billed(&self, id: JobId) -> Option<String> {
-        let mut s = self.lock();
-        let (provider, key, handle) = s.billed.remove(&id)?;
-        drop(s);
-        if let Some(handle) = handle {
-            self.kept.lock().unwrap_or_else(PoisonError::into_inner).keep((provider, key.clone()), handle);
+    /// What is left of `id` when its last attempt failed although the provider may have billed it
+    /// (#517): a job the provider accepted that didn't finish here (no connection, a failed
+    /// download, an output that can't be read) without the provider reporting it failed or
+    /// stopped, or a reply lost on submit by a provider whose policy allows sending it again.
+    /// The host keeps it for a later run that asks for the same. An attempt the provider refused
+    /// is reported as well ([`Billed::refused`]), for a job an earlier run may have been billed
+    /// for. Take it before [`Self::forget`].
+    pub fn take_billed(&self, id: JobId) -> Option<Billed> {
+        self.lock().billed.remove(&id)
+    }
+
+    /// Whether `id`'s provider was asked for it and left nothing to ask for again (it failed or
+    /// stopped the job, or doesn't know it), rather than `id` having ended before
+    /// that. Ask before [`Self::forget`].
+    pub fn is_over(&self, id: JobId) -> bool {
+        self.lock().over.contains(&id)
+    }
+
+    /// Keeps `id` from sending another request: an attempt that would send one ends as cancelled
+    /// instead. One that is out goes on, and a job its provider has is followed by its handle as
+    /// before. Asked by the attempt itself, so it holds however late the host learns that an earlier
+    /// one failed.
+    pub fn withdraw(&self, id: JobId) {
+        if let Some(job) = self.lock().jobs.get_mut(&id) {
+            job.withdrawn = true;
         }
-        Some(key)
+    }
+
+    /// Whether the next attempt at `id` follows a job its provider has, by its handle, rather than
+    /// sending a request.
+    pub fn has_handle(&self, id: JobId) -> bool {
+        let s = self.lock();
+        s.jobs.get(&id).is_some_and(|q| {
+            let Attempt { provider, key, .. } = s.registered(q.queued.provider.target(), q.queued.job.idempotency_key.clone());
+            s.handles.contains_key(&(provider, key))
+        })
     }
 
     /// Drops a finished job's registration and handle (call when the scheduler forgets it).
@@ -834,6 +843,7 @@ impl ProviderRunner {
         self.settle(id);
         let mut s = self.lock();
         s.billed.remove(&id);
+        s.over.remove(&id);
         if s.running.contains_key(&id) {
             // Dropped when the run ends (with its reservation settled).
             s.forget_after.insert(id);
@@ -894,7 +904,6 @@ impl JobRunner for ProviderRunner {
         let budget = self.budget.clone();
         let write_ahead = self.write_ahead.clone();
         let stage = self.stage.clone();
-        let kept = Arc::clone(&self.kept);
         Box::pin(async move {
             let lock = || state.lock().unwrap_or_else(PoisonError::into_inner);
             if start.idempotency_key.is_empty() || start.idempotency_key.len() > crate::generate::MAX_IDEMPOTENCY_KEY_BYTES || !start.idempotency_key.is_ascii()
@@ -939,22 +948,8 @@ impl JobRunner for ProviderRunner {
                 let key = sent_key(&start.idempotency_key, generation);
                 (key, generation)
             };
-            // Only a handle this job's current provider issued, under the key now sent, resumes:
-            // one of this run's, or one kept from a job an earlier run may have been billed for.
-            let handle = {
-                let mut s = lock();
-                let at = (provider_id.clone(), key.clone());
-                match s.handles.get(&at).cloned() {
-                    Some(handle) => Some(handle),
-                    None => {
-                        let kept = kept.lock().unwrap_or_else(PoisonError::into_inner).find(&at);
-                        if let Some(handle) = &kept {
-                            s.handles.insert(at, handle.clone());
-                        }
-                        kept
-                    }
-                }
-            };
+            // Only a handle this job's current provider issued, under the key now sent, resumes.
+            let handle = lock().handles.get(&(provider_id.clone(), key.clone())).cloned();
             // A request staged before a restart is sent again as it was, never staged afresh.
             let staged = if handle.is_none() { lock().staged.get(&(provider_id.clone(), key.clone())).cloned() } else { None };
             if handle.is_none() && staged.is_none() && queued.resume_only {
@@ -990,7 +985,8 @@ impl JobRunner for ProviderRunner {
             // A separate cancelled Start owns no active invocation's lease or metadata. A job restored
             // by its handle goes on: it was sent before the restart, so its provider is asked to stop
             // it, and it is followed to its end when that is refused.
-            if signal.is_cancelled() && !(queued.resume_only && handle.is_some()) {
+            let withdrawn = handle.is_none() && lock().jobs.get(&job_id).is_some_and(|job| job.withdrawn);
+            if withdrawn || signal.is_cancelled() && !(queued.resume_only && handle.is_some()) {
                 let mut s = lock();
                 let active = s.invocations.values().any(|(id, active)| *id == job_id && active.provider == attempt.provider && active.base == attempt.base);
                 if !active {
@@ -1205,6 +1201,9 @@ impl JobRunner for ProviderRunner {
                     return Outcome::Failed { error: reason, transient: false };
                 }
                 let provider = queued.provider.provider();
+                // Waiting out an outage is for work that costs something: a local server that went
+                // away is reported soon.
+                let limits = RunLimits { outlast_outages: limits.outlast_outages && queued.charged_price().is_some(), ..limits };
                 let result = match (handle, &staged) {
                     (Some(handle), _) => nodecraft_providers::resume(provider.as_ref(), &handle, &signal, &clock, limits, record).await,
                     (None, Some(staged)) => nodecraft_providers::replay(provider.as_ref(), &queued.job, staged, &signal, &clock, limits, record).await,
@@ -1274,22 +1273,37 @@ impl JobRunner for ProviderRunner {
                         // registration was replaced while awaiting the response.
                         let will_retry = failure.error.is_transient()
                             && (failure.handle.is_some() || !failure.uncertain || queued.provider.provider().retry_ambiguous_submit());
-                        // May have been billed although it didn't finish (#517), at a provider
-                        // whose policy allows sending a job again under its key: one that ignores
-                        // keys would bill the job again while the usage log kept one charge. A
-                        // provider that reported the job failed, a cancel, or a deadline (the
-                        // provider was asked to stop it) is over: none is sent again under this
-                        // key.
-                        let billed = queued.provider.provider().retry_ambiguous_submit()
+                        // May have been billed although it didn't finish (#517). A handle is worth
+                        // keeping at any provider: following it sends nothing. Sending the job again
+                        // needs one whose policy allows it: one that ignores keys would bill the job
+                        // again while the usage log kept one charge. A provider that reported the
+                        // job failed is over, and so is one it was asked to stop, by a cancel or at a
+                        // deadline: none is sent again under this key. A cancel before the reply came
+                        // stopped nothing at the provider: whatever has that key there is still so.
+                        let asked_to_stop = failure.handle.is_some() && matches!(failure.error.kind, ErrorKind::Cancelled | ErrorKind::Expired);
+                        let resend = queued.provider.provider().retry_ambiguous_submit()
                             && !failure.finished
-                            && !matches!(failure.error.kind, ErrorKind::Cancelled | ErrorKind::Expired)
+                            && !asked_to_stop
                             && (failure.handle.is_some() || failure.uncertain);
+                        let left = failure.unfinished().cloned();
                         {
                             let mut s = lock();
-                            if billed {
-                                s.billed.insert(job_id, (provider_id.clone(), key.clone(), failure.handle.clone()));
+                            let refused = failure.handle.is_none() && !failure.uncertain;
+                            // A refused attempt takes nothing back from an earlier one of this job
+                            // whose reply was lost.
+                            let earlier = refused && s.billed.get(&job_id).is_some_and(|billed| !billed.refused && billed.key == key);
+                            if earlier {
+                                // Still to be asked for, as that attempt left it.
+                            } else if resend || left.is_some() || refused {
+                                let unusable = matches!(
+                                    failure.error.kind,
+                                    ErrorKind::Malformed | ErrorKind::TooLarge | ErrorKind::UnsupportedInput | ErrorKind::BlockedContent | ErrorKind::JobFailed
+                                );
+                                s.billed.insert(job_id, Billed { key: key.clone(), handle: left, resend, unusable, answered: failure.answered, refused });
+                                s.over.remove(&job_id);
                             } else {
                                 s.billed.remove(&job_id);
+                                s.over.insert(job_id);
                             }
                         }
                         let reserved = {

@@ -103,6 +103,8 @@ pub struct Gated {
     pub submit_gate: Gate,
     pub poll_gate: Gate,
     pub calls: Mutex<Calls>,
+    /// Jobs it was asked to stop: the gate holds a job's end, not the answer about one that is over.
+    stopped: Mutex<std::collections::BTreeSet<String>>,
     global: Arc<Mutex<Calls>>,
     fault: Fault,
     inner: Arc<dyn Provider>,
@@ -171,7 +173,7 @@ impl AdapterFixture {
         if self.poll_open {
             poll_gate.open();
         }
-        Ok(Arc::new(Gated { mock, submit_gate, poll_gate, calls: Mutex::new(Calls::default()), global, fault, inner, synthetic }))
+        Ok(Arc::new(Gated { mock, submit_gate, poll_gate, calls: Mutex::new(Calls::default()), stopped: Mutex::default(), global, fault, inner, synthetic }))
     }
 }
 impl Gated {
@@ -283,7 +285,9 @@ impl Provider for Gated {
     }
     fn poll<'a>(&'a self, h: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
         Box::pin(async move {
-            self.poll_gate.wait().await;
+            if !lock(&self.stopped).contains(&h.remote_id) {
+                self.poll_gate.wait().await;
+            }
             self.enter(1, None)?;
             self.inner.poll(h).await
         })
@@ -291,7 +295,9 @@ impl Provider for Gated {
     fn cancel<'a>(&'a self, h: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
         Box::pin(async move {
             self.enter(2, None)?;
-            self.inner.cancel(h).await
+            self.inner.cancel(h).await?;
+            lock(&self.stopped).insert(h.remote_id.clone());
+            Ok(())
         })
     }
 }
