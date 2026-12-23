@@ -293,8 +293,8 @@ fn wired_images_show_as_thumbnails_above_the_answer_without_resizing_the_card() 
     assert_eq!(card::world_size(card(h.state()), None, t), card::world_size(card(plain.state()), None, t), "the row takes no extra room");
     // Connected text is in the prompt, not the row; the media are what the planner would read.
     let canvas = h.state().session.document().canvases().get(&C).unwrap();
-    let wires = crate::card::connected::incoming(canvas);
-    let wired = crate::card::connected::assets(canvas, h.state().session.kinds(), card(h.state()), &wires[&N]);
+    let wires = crate::card::Wires::of(canvas);
+    let wired = crate::card::connected::assets(canvas, h.state().session.kinds(), card(h.state()), &wires);
     assert_eq!(wired.len(), 2);
     assert!(wired.iter().all(|asset| crate::card::connected::MediaKind::of(asset) == crate::card::connected::MediaKind::Image));
 }
@@ -340,8 +340,8 @@ fn a_source_counts_its_current_asset_and_other_cards_their_usable_result() {
         };
         Change::Connect { canvas: C, edge }.apply(&mut project).unwrap();
         let canvas = project.canvases().get(&C).unwrap();
-        let wires = crate::card::connected::incoming(canvas);
-        crate::card::connected::assets(canvas, &kinds, canvas.nodes().get(&N).unwrap(), &wires[&N]).into_iter().map(|a| a.hash.to_string()).collect::<Vec<_>>()
+        let wires = crate::card::Wires::of(canvas);
+        crate::card::connected::assets(canvas, &kinds, canvas.nodes().get(&N).unwrap(), &wires).into_iter().map(|a| a.hash.to_string()).collect::<Vec<_>>()
     };
     let hash = |n: u8| nodecraft_types::Blake3::from_bytes([n; 32]).to_string();
     assert_eq!(wired(&source), vec![hash(5)], "a source that hasn't run gives its asset");

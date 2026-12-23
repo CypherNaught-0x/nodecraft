@@ -1165,7 +1165,7 @@ impl NodeCraftApp {
         let mut node = self.session.kinds().get(kind)?.instantiate_instance(id, BTreeMap::new(), &supplied)?;
         let size = payload_rect(&self.session, &node, t).size();
         let corner = self.free_corner(size)?;
-        node.pos = nodecraft_graph::Position { x: corner.x, y: corner.y };
+        node.pos = card::position(corner, t);
         self.session.dispatch("node.add", &json!({"canvas": self.canvas, "node": node}))?;
         self.selection.only(id);
         self.bring_into_view(&[id]);

@@ -110,7 +110,7 @@ fn clicking_elsewhere_after_a_chip_takes_focus_and_arrows_back() {
     h.run();
     assert_eq!(card(h.state()).active, Some(g(1)), "the chip steps");
     // Now the card's text field: it gets focus, and ← moves its cursor, not the history.
-    let field = screen_rect(h.state()).min + Vec2::new(50.0, 55.0);
+    let field = screen_rect(h.state()).min + Vec2::new(50.0, crate::noodle::rows_bottom(1) + 26.0);
     h.hover_at(field);
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton { pos: field, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });

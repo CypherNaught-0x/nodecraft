@@ -130,7 +130,7 @@ fn instance_info<'a>(
         let Some(admitted) = crate::app::admission::admit_uncached(session, node) else { return placeholder() };
         let descriptor = admitted.descriptor;
         let size = card::world_size_with_roles(node, Some(&descriptor), Some(&admitted.roles), t);
-        let rect = Rect::from_min_size(Pos2::new(node.pos.x, node.pos.y), size);
+        let rect = card::place(node.pos, size, t);
         if !valid_rect(rect) {
             return Err(Error::new(ErrorKind::InvalidInput, "node geometry is unavailable"));
         }
@@ -197,10 +197,10 @@ fn instance_info<'a>(
 fn instance_rect<'a>(session: &'a Session, node: &nodecraft_graph::Node, t: &Tokens, validated: &mut ValidatedDescriptors<'a>) -> Result<Rect, Error> {
     instance_info(session, node, t, validated).map(|(rect, _, _)| rect)
 }
-/// Includes the painted title/unsaved label, body and handles at ordinary zoom. Additional
-/// screen padding in fit accounts for minimum screen-sized text/handles at low zoom.
+/// The card with its handles at ordinary zoom. Additional screen padding in fit accounts for their
+/// least size on screen at low zoom.
 pub fn decorated(rect: Rect, t: &Tokens) -> Rect {
-    rect.expand(t.handle_radius).union(Rect::from_min_max(rect.min - Vec2::new(0.0, t.caps_size + t.label_gap + t.control_gap), rect.max))
+    rect.expand(t.handle_radius)
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Mapping {

@@ -669,8 +669,7 @@ fn another_persons_initial_takes_you_to_their_pointer() {
     assert!((centre - app.viewport.center()).length() < 1.0, "{centre:?} isn't the middle of {:?}", app.viewport);
 }
 
-/// What another person has selected is outlined whole: the title row is a part of the card (zoomed
-/// out there is only the body).
+/// What another person has selected is outlined whole: the title row is a part of the card.
 #[test]
 fn another_persons_ring_goes_round_the_whole_card() {
     let opened = Rc::new(RefCell::new(Vec::new()));
@@ -680,12 +679,12 @@ fn another_persons_ring_goes_round_the_whole_card() {
         .with_size(Vec2::new(1200.0, 800.0))
         .with_max_steps(60)
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), owner);
-    for (zoom, titled) in [(1.0, true), (0.2, false)] {
+    for zoom in [1.0, 0.2] {
         h.state_mut().view.zoom = zoom;
         h.run();
         let app = h.state();
         let t = app.theme.tokens();
-        let body = app.view.rect_to_screen(app.viewport.min, app.painted[&note]);
+        let card = app.view.rect_to_screen(app.viewport.min, app.painted[&note]);
         let rings: Vec<egui::Rect> = h
             .output()
             .shapes
@@ -696,10 +695,8 @@ fn another_persons_ring_goes_round_the_whole_card() {
             })
             .collect();
         let [ring] = rings.as_slice() else { panic!("one ring at {zoom}: {rings:?}") };
-        assert!((ring.bottom() - body.bottom() - t.presence_gap).abs() < 0.5, "{ring:?} round {body:?}");
-        let above = body.top() - ring.top() - t.presence_gap;
-        let title = body.top() - app.view.rect_to_screen(app.viewport.min, crate::card::object(app.painted[&note], zoom, t)).top();
-        assert!((above - title).abs() < 0.5 && (title > 20.0) == titled, "at {zoom}: {above} above the body, its title row is {title}");
+        let expected = card.expand(t.presence_gap);
+        assert!((ring.min - expected.min).length() < 0.5 && (ring.max - expected.max).length() < 0.5, "{ring:?} round {card:?} at {zoom}");
     }
 }
 

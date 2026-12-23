@@ -77,11 +77,9 @@ impl Membership {
 /// The world rect around `nodes`' cards, with room for every one of them: measured geometry
 /// where there is some, else the stored position, so a card without geometry yet (just added,
 /// or one that failed to measure) still ends up inside the zone (#709).
-fn members_rect(canvas: &Canvas, rects: &BTreeMap<NodeId, Rect>, nodes: impl Iterator<Item = NodeId>) -> Option<Rect> {
+fn members_rect(canvas: &Canvas, rects: &BTreeMap<NodeId, Rect>, nodes: impl Iterator<Item = NodeId>, t: &Tokens) -> Option<Rect> {
     nodes
-        .filter_map(|id| {
-            rects.get(&id).copied().or_else(|| canvas.nodes().get(&id).map(|node| Rect::from_min_size(Pos2::new(node.pos.x, node.pos.y), Vec2::ZERO)))
-        })
+        .filter_map(|id| rects.get(&id).copied().or_else(|| canvas.nodes().get(&id).map(|node| card::place(node.pos, Vec2::ZERO, t))))
         .filter(|rect| rect.is_finite())
         .reduce(|a, b| a.union(b))
 }
@@ -100,6 +98,17 @@ pub(super) fn stand_ins<'a>(
         let offset = shift.filter(|(moving, _)| *moving == field.id).map_or(Vec2::ZERO, |(_, delta)| delta);
         Some((*id, world_rect(field, t, zoom).translate(offset)))
     })
+}
+
+/// Where a noodle to port `index` of `count` of a hidden card ends on its field's `header`, which has no
+/// rows for them: they are spread over its side.
+pub(super) fn anchor(header: Rect, side: Side, index: usize, count: usize) -> Pos2 {
+    let x = match side {
+        Side::Input => header.left(),
+        Side::Output => header.right(),
+    };
+    let part = (index.min(count.saturating_sub(1)) as f32 + 1.0) / (count.max(1) as f32 + 1.0);
+    Pos2::new(x, header.top() + header.height() * part)
 }
 
 /// Whether a wire runs inside one collapsed field: both ends hidden in it, so it isn't drawn.
@@ -257,7 +266,7 @@ impl NodeCraftApp {
             .document()
             .canvases()
             .get(&self.canvas)
-            .and_then(|canvas| members_rect(canvas, &self.navigation.geometry.rects, self.selection.nodes().iter().copied()));
+            .and_then(|canvas| members_rect(canvas, &self.navigation.geometry.rects, self.selection.nodes().iter().copied(), t));
         let rect = match members {
             Some(members) => zone(members, t),
             None => {
@@ -366,7 +375,7 @@ impl NodeCraftApp {
                         ui.close();
                     }
                     let members =
-                        members_rect(canvas, &self.navigation.geometry.rects, canvas.nodes().values().filter(|n| n.field == Some(field.id)).map(|n| n.id));
+                        members_rect(canvas, &self.navigation.geometry.rects, canvas.nodes().values().filter(|n| n.field == Some(field.id)).map(|n| n.id), t);
                     if ui.menu_row(Icon::Fit, "Fit to members", members.is_none().then_some("The field has no members")).clicked()
                         && let Some(members) = members
                     {

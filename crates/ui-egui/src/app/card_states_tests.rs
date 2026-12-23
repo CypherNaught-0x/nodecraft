@@ -197,12 +197,11 @@ fn shown(zoom: f32) -> (egui_kittest::Harness<'static, NodeCraftApp>, Vec<NodeId
     (h, ids)
 }
 
-/// What is written in and over the card's body, and where.
+/// What is written on the card, and where.
 fn on_card(h: &egui_kittest::Harness<'static, NodeCraftApp>, id: NodeId) -> (Rect, Vec<(String, Rect)>) {
     let app = h.state();
     let card = app.view.rect_to_screen(app.viewport.min, app.painted[&id]);
-    let object = card::object(app.painted[&id], app.view.zoom, app.theme.tokens());
-    let around = app.view.rect_to_screen(app.viewport.min, object).expand(1.0);
+    let around = card.expand(1.0);
     (card, super::overview_tests::texts(h).into_iter().filter(|(_, at)| around.contains(at.center())).collect())
 }
 
@@ -212,13 +211,17 @@ fn every_state_says_its_word_in_the_title_row_and_its_detail_below() {
     let said = &h.state().card_states.posed;
     for id in ids {
         let (card, texts) = on_card(&h, id);
+        let title_row = card.with_max_y(card.top() + h.state().theme.tokens().card_head_height);
         let status = &said[&id];
         for mark in status.marks.iter().take(1) {
-            let word = texts.iter().find(|(text, at)| *text == mark.word && at.bottom() <= card.top() + 1.0);
+            let word = texts.iter().find(|(text, at)| *text == mark.word && title_row.contains_rect(*at));
             assert!(word.is_some(), "{mark:?} in the title row: {texts:?}");
         }
         for detail in status.note.iter().map(AsRef::as_ref).chain(status.message.iter().map(|message| message.title.as_str())) {
-            assert!(texts.iter().any(|(text, at)| text == detail && card.contains_rect(*at)), "{detail:?} on the card: {texts:?}");
+            assert!(
+                texts.iter().any(|(text, at)| text == detail && at.top() > title_row.bottom() && card.contains_rect(*at)),
+                "{detail:?} on the card: {texts:?}"
+            );
         }
         // Nothing is left under the card.
         assert!(texts.iter().all(|(_, at)| at.bottom() <= card.bottom() + 1.0), "{texts:?}");

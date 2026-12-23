@@ -54,7 +54,7 @@ fn point(h: &Harness<'static, NodeCraftApp>, id: NodeId, side: Side, name: &str)
 fn highlighted(h: &Harness<'static, NodeCraftApp>, id: NodeId) -> bool {
     let app = h.state();
     let t = app.theme.tokens();
-    let expected = app.view.rect_to_screen(app.viewport.min, card::object(*app.painted.get(&id).unwrap(), app.view.zoom, t)).expand(t.drop_ring_gap);
+    let expected = app.view.rect_to_screen(app.viewport.min, *app.painted.get(&id).unwrap()).expand(t.drop_ring_gap);
     h.output().shapes.iter().any(|shape| {
         matches!(&shape.shape, egui::epaint::Shape::Rect(rect)
         if rect.stroke.color == t.accent && rect.stroke.width == t.drop_ring_width

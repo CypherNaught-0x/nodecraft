@@ -101,7 +101,7 @@ impl NodeCraftApp {
             let color = color(t, person);
             for id in &person.presence.selection {
                 if let Some(rect) = self.painted.get(id) {
-                    let rect = self.view.rect_to_screen(viewport.min, crate::card::object(*rect, self.view.zoom, t)).expand(t.presence_gap);
+                    let rect = self.view.rect_to_screen(viewport.min, *rect).expand(t.presence_gap);
                     painter.rect_stroke(rect, t.card_radius, egui::Stroke::new(t.presence_ring, color), egui::StrokeKind::Outside);
                 }
             }

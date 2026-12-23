@@ -79,6 +79,7 @@ fn scene(kind: ThemeKind, zoom: f32) -> Harness<'static, Scene> {
                     export_folder: None,
                     include_recipe: false,
                     links: None,
+                    wired: &[],
                     model: None,
                     price: crate::controls::Price::Pending,
                     status: &states::IDLE,
@@ -93,7 +94,7 @@ fn scene(kind: ThemeKind, zoom: f32) -> Harness<'static, Scene> {
     h
 }
 
-/// The part of the screen a card takes, body only.
+/// The part of the screen a card takes.
 fn body(h: &Harness<'_, Scene>, id: NodeId, zoom: f32, t: &Tokens) -> Rect {
     let (node, ..) = h.state().cards.iter().find(|(node, ..)| node.id == id).unwrap();
     let descriptor = h.state().kinds.get(&node.kind).unwrap().descriptor();
@@ -132,15 +133,7 @@ fn only_a_bypassed_card_is_see_through() {
             }
 
             // Down its left edge the outline comes and goes.
-            let object = object(
-                Rect::from_min_max(
-                    ((body(&h, WORDS, zoom, t).min - PAN).to_vec2() / zoom).to_pos2(),
-                    ((body(&h, WORDS, zoom, t).max - PAN).to_vec2() / zoom).to_pos2(),
-                ),
-                zoom,
-                t,
-            );
-            let edge = CanvasView { zoom, pan: PAN }.rect_to_screen(Pos2::ZERO, object);
+            let edge = body(&h, WORDS, zoom, t);
             let line: Vec<bool> = (0..(120.0 * zoom) as u32 * 2)
                 .map(|i| at(Pos2::new(edge.left() + 0.6 * zoom, edge.top() + 40.0 * zoom + i as f32 / 2.0)) != t.canvas_bg)
                 .collect();

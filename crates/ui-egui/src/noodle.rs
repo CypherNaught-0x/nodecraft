@@ -17,16 +17,29 @@ pub enum Side {
     Output,
 }
 
-/// Where port `index` of `count` sits on a card edge: inputs on the left, outputs on the right,
-/// spread evenly; a single port sits at the middle of the edge.
+/// The middle of the first row of ports, under a card's title row, from the card's top.
+pub const FIRST_ROW: f32 = 52.0;
+/// How tall a row of ports is.
+pub const ROW: f32 = 24.0;
+
+/// How tall a card is that holds nothing but its title and `rows` rows of ports, which has at least one.
+pub fn rows_height(rows: usize) -> f32 {
+    rows_bottom(rows) + 4.0
+}
+
+/// Where the rows of ports end, from the card's top.
+pub fn rows_bottom(rows: usize) -> f32 {
+    FIRST_ROW + ROW * (rows.max(1) as f32 - 0.5)
+}
+
+/// Where port `index` of `count` sits on a card's edge: inputs on the left, outputs on the right, each on
+/// its row under the title. Nothing else about a card moves them. The only place that knows.
 pub fn anchor(card: Rect, side: Side, index: usize, count: usize) -> Pos2 {
     let x = match side {
         Side::Input => card.left(),
         Side::Output => card.right(),
     };
-    let slots = count.max(1).saturating_add(1) as f32;
-    let slot = (index.min(count.saturating_sub(1)) + 1) as f32;
-    Pos2::new(x, card.top() + card.height() * slot / slots)
+    Pos2::new(x, card.top() + FIRST_ROW + ROW * index.min(count.saturating_sub(1)) as f32)
 }
 
 /// The anchor of a named port on `node`, given its card rect.
@@ -213,14 +226,17 @@ mod tests {
     }
 
     #[test]
-    fn anchors_spread_ports_and_center_a_single_one() {
-        let card = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(100.0, 90.0));
-        assert_eq!(anchor(card, Side::Output, 0, 1), Pos2::new(100.0, 45.0));
-        assert_eq!(anchor(card, Side::Input, 0, 2), Pos2::new(0.0, 30.0));
-        assert_eq!(anchor(card, Side::Input, 1, 2), Pos2::new(0.0, 60.0));
-        // Out-of-range indices clamp instead of leaving the card.
-        assert_eq!(anchor(card, Side::Input, 9, 2), Pos2::new(0.0, 60.0));
-        assert_eq!(anchor(card, Side::Input, 0, 0), Pos2::new(0.0, 45.0));
+    fn ports_sit_on_rows_under_the_title_whatever_the_card_holds() {
+        for height in [rows_height(2), 90.0, 700.0] {
+            let card = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(100.0, height));
+            assert_eq!(anchor(card, Side::Output, 0, 1), Pos2::new(110.0, 72.0));
+            assert_eq!(anchor(card, Side::Input, 0, 2), Pos2::new(10.0, 72.0), "both sides share the rows");
+            assert_eq!(anchor(card, Side::Input, 1, 2), Pos2::new(10.0, 96.0));
+            // Out-of-range indices clamp instead of leaving the card.
+            assert_eq!(anchor(card, Side::Input, 9, 2), Pos2::new(10.0, 96.0));
+            assert_eq!(anchor(card, Side::Input, usize::MAX, 0), Pos2::new(10.0, 72.0));
+        }
+        assert_eq!([0, 1, 2, 3].map(rows_height), [68.0, 68.0, 92.0, 116.0]);
     }
 
     #[test]

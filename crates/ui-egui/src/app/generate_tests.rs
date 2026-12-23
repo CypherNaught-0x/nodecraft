@@ -214,7 +214,11 @@ fn semantic_count_geometry_agrees_across_admission_navigation_and_import() {
     assert_eq!(app.navigation.geometry.rects.get(&N).unwrap().size(), expected);
     assert_eq!(app.navigation.geometry.sizes.get(&N), Some(&expected), "formatting consumes this same logical size");
     let position = NodeCraftApp::creation_position(&node, app.session.kinds(), t);
-    assert_eq!(position, nodecraft_graph::Position { x: node.pos.x - expected.x * 0.5, y: node.pos.y - expected.y * 0.5 });
+    assert_eq!(
+        position,
+        nodecraft_graph::Position { x: node.pos.x - expected.x * 0.5, y: node.pos.y - expected.y * 0.5 + t.card_lift },
+        "the visible card is centred"
+    );
     assert!(runs.lock().unwrap().is_empty());
 }
 
@@ -260,6 +264,7 @@ fn same_contract_renderer_uses_optional_composer_ownership() {
                     export_folder: None,
                     include_recipe: false,
                     links: None,
+                    wired: &[],
                     model: None,
                     price: crate::controls::Price::Pending,
                     status: &card::states::IDLE,

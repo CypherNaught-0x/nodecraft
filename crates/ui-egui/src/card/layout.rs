@@ -8,17 +8,25 @@ pub(super) struct Metrics {
     pub answer: f32,
     pub history: f32,
     port_minimum: f32,
+    /// Rows of ports.
+    rows: usize,
+    /// Whether anything stands under those: a card without settings that shows nothing ends there.
+    holds: bool,
 }
 
 // Graph payload and descriptor validation both admit at most 256 ports per side.
 const MAX_LAYOUT_PORTS: usize = 256;
 
-fn port_minimum(count: usize, radius: f32, t: &Tokens) -> f32 {
-    if count <= 1 {
-        return 0.0;
-    }
-    let pitch = (radius + PORT_HIT) * 2.0 + t.control_gap;
-    (count.min(MAX_LAYOUT_PORTS).saturating_add(1) as f32) * pitch
+/// The least height a card had for its ports while those were spread over its side, `pitch` apart.
+fn port_minimum(count: usize, pitch: f32) -> f32 {
+    if count <= 1 { 0.0 } else { count.min(MAX_LAYOUT_PORTS).saturating_add(1) as f32 * pitch }
+}
+/// That distance between inputs, and between outputs.
+const PITCH: [f32; 2] = [36.0, 44.0];
+
+fn port_minimums(inputs: usize, outputs: usize) -> f32 {
+    let [left, right] = PITCH;
+    port_minimum(inputs, left).max(port_minimum(outputs, right))
 }
 
 impl Metrics {
@@ -57,6 +65,7 @@ impl Metrics {
         // An Export to folder card's own rows: its folder, its buttons and the recipe choice.
         let controls = controls + if node.kind == nodecraft_nodes::export::ID { 3.0 * (t.body_size + t.control_gap * 2.0) } else { 0.0 };
         let composer = if composer { t.composer_body_height - t.card_padding * 2.0 } else { 0.0 };
+        let sets = controls + composer > 0.0;
         let parameters = (controls + composer).max(t.control_row_height / 2.0).min(t.card_max_height - t.card_padding * 2.0);
         let shows = nodecraft_engine::split::preview_image_of(node).is_some()
             // A folder of images shows the images it gives.
@@ -75,28 +84,44 @@ impl Metrics {
         // A legacy or malformed stored result must not add a third media region to a card
         // whose descriptor promises only text. Its text preview explains the mismatched value.
         let shows = shows && !crate::text_preview::eligible(descriptor);
+        // The larger of what is saved and what the kind declares, not what is drawn right now.
+        let inputs = node.inputs.len().max(descriptor.map_or(0, |d| d.inputs.len()));
+        let outputs = node.outputs.len().max(descriptor.map_or(0, |d| d.outputs.len()));
+        let preview = if shows { t.card_preview_height } else { 0.0 };
+        let answer = if crate::text_preview::eligible(descriptor) {
+            t.card_preview_height * 2.0
+        } else if node.kind == nodecraft_nodes::generation::TEXT_KIND {
+            t.card_preview_height
+        } else {
+            0.0
+        };
         Self {
             parameters,
-            // Ordinary anchors need enough logical room for their nominal hit envelopes. Take
-            // the larger saved/declared side, not renderer state or camera scale. Migration-only
-            // input previews are also protected by the renderer's disjoint anchor cells.
-            port_minimum: port_minimum(node.inputs.len().max(descriptor.map_or(0, |d| d.inputs.len())), t.port_radius.max(t.port_min_radius), t)
-                .max(port_minimum(node.outputs.len().max(descriptor.map_or(0, |d| d.outputs.len())), t.handle_radius.max(t.handle_min_screen_radius), t)),
-            preview: if shows { t.card_preview_height } else { 0.0 },
-            answer: if crate::text_preview::eligible(descriptor) {
-                t.card_preview_height * 2.0
-            } else if node.kind == nodecraft_nodes::generation::TEXT_KIND {
-                t.card_preview_height
-            } else {
-                0.0
-            },
+            port_minimum: port_minimums(inputs, outputs),
+            rows: inputs.max(outputs).min(MAX_LAYOUT_PORTS),
+            holds: sets || preview + answer > 0.0 || !node.history.is_empty(),
+            preview,
+            answer,
             // Two compact history button rows, plus separation from the parameters.
             history: if node.history.is_empty() { 0.0 } else { history::height(t) + t.control_gap },
         }
     }
 
+    /// How tall the card was while its title stood above it and its ports beside what it holds.
+    fn legacy_height(&self, t: &Tokens) -> f32 {
+        (t.card_padding * 2.0 + self.content()).max(self.port_minimum)
+    }
+
+    fn content(&self) -> f32 {
+        self.parameters + self.preview + self.answer + self.history
+    }
+
+    /// The title, the rows of ports, and what the card holds. It begins [`Tokens::card_lift`] higher
+    /// than the card did and never ends lower: what is under it on a saved canvas stays clear.
     pub fn size(&self, t: &Tokens) -> Vec2 {
-        Vec2::new(t.card_width, (t.card_padding * 2.0 + self.parameters + self.preview + self.answer + self.history).max(self.port_minimum))
+        let rows = noodle::rows_height(self.rows);
+        let height = if self.holds { noodle::rows_bottom(self.rows) + self.content() + MARGIN * 2.0 } else { rows };
+        Vec2::new(t.card_width, height.min(self.legacy_height(t) + t.card_lift).max(rows))
     }
 }
 
@@ -123,7 +148,12 @@ pub(super) enum Want {
     Row(f32),
 }
 
-/// The parts of a card's body from top to bottom. One it doesn't have is `None`.
+/// How tall a card with `rows` rows of ports is that has just room for one setting.
+pub(super) fn least_height(rows: usize, t: &Tokens) -> f32 {
+    noodle::rows_bottom(rows) + t.card_row_height + MARGIN
+}
+
+/// The parts of a card under its ports from top to bottom. One it doesn't have is `None`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Parts {
     pub slot: Option<Rect>,
@@ -132,13 +162,15 @@ pub(super) struct Parts {
     pub history: Option<Rect>,
 }
 
-/// Where a card's parts go in its `body`, whose size is given: `history` is the height kept for its
-/// strip, `settings` how tall its rows are, all of them. What is short of room gives way in the
+/// Where the parts of a `card` with `rows` rows of ports go, whose size is given: `history` is the height
+/// kept for its strip, `settings` how tall its rows are, all of them. What is short of room gives way in the
 /// order prompt, picture, rows, which then scroll.
-pub(super) fn share(body: Rect, history: f32, want: Want, settings: f32, prompt: bool, t: &Tokens) -> Parts {
-    // Under the title row, which reaches `space_s` into the body.
-    let (top, mut bottom) = (body.top() + t.space_s + MARGIN, body.bottom() - MARGIN);
-    let (left, right) = (body.left() + MARGIN, body.right() - MARGIN);
+pub(super) fn share(card: Rect, rows: usize, history: f32, want: Want, settings: f32, prompt: bool, t: &Tokens) -> Parts {
+    // A low card gives half of its margins so that a setting stays whole.
+    let ports = noodle::rows_bottom(rows);
+    let margin = ((card.height() - ports - t.card_row_height) / 2.0).clamp(MARGIN / 2.0, MARGIN);
+    let (top, mut bottom) = (card.top() + ports + margin, card.bottom() - margin);
+    let (left, right) = (card.left() + MARGIN, card.right() - MARGIN);
     let part = |top: f32, height: f32| Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, (top + height).max(top)));
     let strip = (history > 0.0).then(|| part(bottom - (history - t.control_gap), history - t.control_gap));
     if history > 0.0 {
@@ -192,13 +224,10 @@ pub(super) fn share(body: Rect, history: f32, want: Want, settings: f32, prompt:
 /// both output regions can coexist, and history is independent. Admission requires the
 /// resolved ports to equal the saved ports, so these counts also bound instance schemas.
 pub(super) fn broadphase_size(node: &Node, t: &Tokens) -> Vec2 {
-    let ports = port_minimum(node.inputs.len(), t.port_radius.max(t.port_min_radius), t).max(port_minimum(
-        node.outputs.len(),
-        t.handle_radius.max(t.handle_min_screen_radius),
-        t,
-    ));
+    let rows = node.inputs.len().max(node.outputs.len()).min(MAX_LAYOUT_PORTS);
+    let ports = port_minimums(node.inputs.len(), node.outputs.len()).max(noodle::rows_height(rows));
     let body = t.card_max_height + t.card_preview_height * 2.0 + if node.history.is_empty() { 0.0 } else { history::height(t) + t.control_gap };
-    Vec2::new(t.card_width, body.max(ports))
+    Vec2::new(t.card_width, body.max(ports) + t.card_lift)
 }
 
 #[cfg(test)]
@@ -206,9 +235,12 @@ mod tests {
     use super::*;
 
     const T: &Tokens = &crate::theme::DARK;
+    /// The title and a row of ports, less the margin over what follows and the one these tests count.
+    const UNDER: f32 = 56.0;
 
+    /// Of a card that has `height` left under its title, with one row of ports.
     fn parts(height: f32, history: f32, want: Want, settings: f32, prompt: bool) -> Parts {
-        share(Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(T.card_width, height)), history, want, settings, prompt, T)
+        share(Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(T.card_width, height + UNDER)), 1, history, want, settings, prompt, T)
     }
 
     fn all(parts: &Parts) -> Vec<Rect> {
@@ -229,7 +261,7 @@ mod tests {
                             if height >= 380.0
                                 && let Some(last) = shown.last()
                             {
-                                assert_eq!(last.bottom(), 50.0 + height - 8.0, "{height} {history} {want:?} {settings} {prompt}: {parts:?}");
+                                assert_eq!(last.bottom(), 50.0 + UNDER + height - 8.0, "{height} {history} {want:?} {settings} {prompt}: {parts:?}");
                             }
                         }
                     }
@@ -255,6 +287,16 @@ mod tests {
         let roomy = parts(500.0, 0.0, Want::Spare, 128.0, true);
         assert!(roomy.slot.is_some_and(|r| r.height() >= SPARE_LEAST));
         assert_eq!(roomy.prompt.map(|r| r.height()), Some(PROMPT_ROOM));
+    }
+
+    #[test]
+    fn one_setting_is_whole_on_the_lowest_card() {
+        let one =
+            |height: f32| share(Rect::from_min_size(Pos2::ZERO, Vec2::new(T.card_width, height)), 1, 0.0, Want::Nothing, 28.0, false, T).settings.unwrap();
+        // What a card with one choice, and one from a plugin of another version, have.
+        assert_eq!((one(100.0).top(), one(100.0).bottom()), (68.0, 96.0));
+        assert_eq!(one(least_height(1, T)).height(), 28.0);
+        assert_eq!((one(120.0).top(), one(120.0).bottom()), (72.0, 112.0));
     }
 
     #[test]

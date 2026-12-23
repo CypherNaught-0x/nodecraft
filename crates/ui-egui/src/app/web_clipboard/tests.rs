@@ -75,6 +75,8 @@ fn a_completed_read_survives_a_browser_clipboard_frame_after_the_deadline() {
     assert!(h.state().web_paste.pending.is_none());
     assert!(!h.state().web_paste.busy.get());
     assert!(h.state().notice.is_none());
+    // Time goes on again, for what fades in under the pointer.
+    h.input_mut().time = None;
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     h.run();
     assert_eq!(h.state().session.document(), &before);

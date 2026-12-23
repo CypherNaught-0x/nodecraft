@@ -46,7 +46,7 @@ pub(super) fn card_grip(app: &NodeCraftApp, id: NodeId) -> Pos2 {
 }
 /// On the title of a card shown at `card` on screen at 100 %.
 pub(super) fn title_in(card: Rect) -> Pos2 {
-    card.left_top() + Vec2::new(50.0, -12.0)
+    card.left_top() + Vec2::new(50.0, 18.0)
 }
 /// In the words of a Text card shown at `card` on screen at 100 %.
 pub(super) fn words_in(card: Rect) -> Pos2 {
@@ -439,6 +439,8 @@ fn invalid_unfocused_draft_survives_unrelated_undo_and_redo() {
     let mut h = schema_harness(vec![
         spec("count", ParamControl::Unsigned { min: None, max: Some(Unsigned(u64::MAX)), step: Unsigned(8) }, Value::Unsigned(Unsigned(0))),
         spec("enabled", ParamControl::Toggle, Value::Bool(false)),
+        // Room for the rows beside what is wrong with one of them.
+        spec("other", ParamControl::Toggle, Value::Bool(false)),
     ]);
     enter_text(&mut h, "count", "9");
     // Empty canvas below the top bar (#1123 put File at the row's left end).
@@ -784,13 +786,16 @@ fn owned_dynamic_schema_cache_obeys_aggregate_lru_budget() {
 }
 
 #[test]
-fn title_at_four_times_zoom_remains_when_body_is_below_viewport() {
+fn title_at_four_times_zoom_remains_when_the_rest_is_below_viewport() {
     let mut h = harness();
     let position = node(h.state()).pos;
     h.state_mut().view.zoom = 4.0;
-    h.state_mut().view.pan = Vec2::new(300.0 - position.x * 4.0, 740.0 - position.y * 4.0);
+    let top = h.state().viewport.height() - 100.0;
+    let lift = h.state().theme.tokens().card_lift;
+    h.state_mut().view.pan = Vec2::new(300.0 - position.x * 4.0, top - (position.y - lift) * 4.0);
     h.run();
-    assert!(screen(h.state()).min.y > h.state().viewport.max.y);
+    let under = screen(h.state()).min.y + h.state().theme.tokens().card_head_height * 4.0;
+    assert!(under > h.state().viewport.max.y);
     assert!(h.query_by_role_and_label(Role::Button, "Rename A quiet forest at dawn, soft light through the trees.").is_some());
 }
 
@@ -1438,7 +1443,7 @@ fn noodles_follow_a_card_while_it_is_dragged_and_commit_on_release() {
     let start = |h: &Harness<'static, NodeCraftApp>| {
         let app = h.state();
         let canvas = app.session.document().canvases().get(&app.canvas).unwrap();
-        let curves = curves(canvas, &app.painted, app.session.kinds(), app.theme.tokens(), &app.input_ports);
+        let curves = curves(canvas, &app.painted, &BTreeMap::new(), app.session.kinds(), app.theme.tokens(), &app.input_ports);
         let edge = canvas.edges().values().find(|e| e.from.node == chain_id(2)).unwrap().id;
         curves.iter().find(|(id, ..)| *id == edge).map(|(_, curve, _)| curve[0]).unwrap()
     };
@@ -2406,7 +2411,7 @@ fn crossing_noodles_and_culled_wiring_origin_keep_fallback_geometry() {
     assert!(h.state().wiring.is_some());
     let app = h.state();
     let canvas = app.session.document().canvases().get(&app.canvas).unwrap();
-    let lines = curves(canvas, &app.painted, app.session.kinds(), app.theme.tokens(), &app.input_ports);
+    let lines = curves(canvas, &app.painted, &BTreeMap::new(), app.session.kinds(), app.theme.tokens(), &app.input_ports);
     let first = lines.iter().find(|(id, ..)| *id == EdgeId::from_bytes([10; 16])).unwrap();
     assert!(first.1.first().unwrap().x < 360.0 && first.1.last().unwrap().x > 360.0, "crossing edge still spans viewport boundary");
     let target = port_point(&h, 3, noodle::Side::Input);
@@ -2980,11 +2985,10 @@ fn emitted_tag_marker_and_outline_use_world_clip_then_respect_tighter_screen_par
             Rect::from_min_size(world.min + Vec2::splat(t.navigation_gap), Vec2::new(t.tag_marker_width, t.tag_row_height.min(world.height())))
         } else {
             // In the title row, between the card's edge and its tile.
-            let top = card::object(world, zoom, t).top();
-            Rect::from_center_size(Pos2::new(world.left() + 4.0, (top + world.top() + t.space_s) / 2.0), Vec2::new(t.tag_marker_width, 14.0))
+            Rect::from_center_size(world.min + Vec2::new(4.0, t.card_head_height / 2.0), Vec2::new(t.tag_marker_width, 14.0))
         };
         let expected = app.view.rect_to_screen(app.viewport.min, marker);
-        let outline = app.view.rect_to_screen(app.viewport.min, card::object(world, zoom, t).expand(t.tag_marker_width));
+        let outline = app.view.rect_to_screen(app.viewport.min, world.expand(t.tag_marker_width));
         let parent = app.viewport.shrink(40.0);
         let marker_shape = h
             .output()

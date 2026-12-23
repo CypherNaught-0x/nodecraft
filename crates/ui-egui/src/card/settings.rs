@@ -134,7 +134,7 @@ impl<'a> Settings<'a> {
                 _ => 0.0,
             };
             if self.outdated {
-                height += line * 2.0 + row;
+                height += row;
             }
         }
         if height > 0.0 {
@@ -256,21 +256,26 @@ fn above(ui: &mut egui::Ui, settings: &Settings<'_>, intents: &mut Vec<Intent>, 
     };
     // Another version's ports or settings may not fit this one's schema at all.
     if settings.outdated {
-        say(ui, "This card was made with another version of its plugin.".into());
-        if button("Update card").show(ui, t).clicked() {
-            intents.push(Intent::Migrate);
-        }
+        // On one line: a card without settings has room for no more.
+        ui.horizontal(|ui| {
+            if button("Update card").show(ui, t).clicked() {
+                intents.push(Intent::Migrate);
+            }
+            let why = "This card was made with another version of its plugin.";
+            ui.add(egui::Label::new(Role::Hint.text(why, t.text_muted)).truncate()).on_hover_text(why);
+        });
     }
     match settings.descriptor {
         None if settings.outdated => {}
         None if let Some(lock) = nodecraft_engine::plugin_runtime::PluginLock::of(node) => say(ui, missing_plugin(&lock)),
         None => {
-            say(ui, "This node kind or its controls are unavailable. Check its schema and view cache budget.".into());
+            // What helps comes first: a card with little room shows no more than that.
             if nodecraft_engine::generation_catalog::GenerationCatalog::is_model_selector(&node.kind, nodecraft_nodes::generation::MODEL)
                 && button("Choose supported model…").show(ui, t).clicked()
             {
                 intents.push(Intent::Model);
             }
+            say(ui, "This node kind or its controls are unavailable. Check its schema and view cache budget.".into());
         }
         Some(_) if settings.holds_folder() => {
             // With no picture to show, the slot says what it holds.

@@ -383,15 +383,14 @@ impl NodeCraftApp {
     /// Every connection as an AccessKit node (#1109), "Image from A to B · reference", over its
     /// noodle and marked when selected, so a screen reader can list and announce them.
     pub(super) fn edge_accessibility(&self, ctx: &egui::Context, canvas: &Canvas, curves: &[(EdgeId, [Pos2; 4], Modality)], origin: Pos2) {
-        let peers = std::cell::OnceCell::new();
-        let links = card::PortLinks { canvas, kinds: self.session.kinds(), peers: &peers };
+        let title = |node: &Node| card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor()));
         for (id, curve, modality) in curves {
             let Some(edge) = canvas.edges().get(id) else { continue };
             let bounds = self.view.rect_to_screen(origin, Rect::from_points(curve));
             ctx.accesskit_node_builder(egui::Id::new(("edge", *id)), |node| {
-                let from = canvas.nodes().get(&edge.from.node).map(|card| links.title(card)).unwrap_or_default();
+                let from = canvas.nodes().get(&edge.from.node).map(title).unwrap_or_default();
                 let target = canvas.nodes().get(&edge.to.node);
-                let to = target.map(|card| links.title(card)).unwrap_or_default();
+                let to = target.map(title).unwrap_or_default();
                 let input = target
                     .and_then(|card| self.input_ports.get(card).iter().find(|port| port.name == edge.to.port))
                     .cloned()

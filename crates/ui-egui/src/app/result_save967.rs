@@ -36,14 +36,14 @@ impl NodeCraftApp {
         // the Elements library). Reserve a conservative measured envelope for the one control.
         let label_width = ui.fonts_mut(|fonts| fonts.layout_no_wrap("Save result".into(), egui::FontId::proportional(t.body_size), t.text).size().x);
         let size = Vec2::new(label_width + t.icon_size + 2.0 * (t.space_m + t.control_gap) + t.body_size, t.toolbar_height + 2.0 * t.control_gap);
-        let insets = card::outer_insets(t, self.view.zoom, true);
+        let (left, _, right, _) = card::outer_insets(t, self.view.zoom, !node.inputs.is_empty(), true);
         let x = screen.left().clamp(viewport.left(), (viewport.right() - size.x).max(viewport.left()));
         let y = screen.top().clamp(viewport.top(), (viewport.bottom() - size.y).max(viewport.top()));
         let candidates = [
-            Pos2::new(x, screen.top() - insets.1 * self.view.zoom - t.toolbar_gap - size.y),
+            Pos2::new(x, screen.top() - t.toolbar_gap - size.y),
             Pos2::new(x, screen.bottom() + t.toolbar_gap),
-            Pos2::new(screen.right() + insets.2 * self.view.zoom + t.toolbar_gap, y),
-            Pos2::new(screen.left() - t.toolbar_gap - size.x, y),
+            Pos2::new(screen.right() + right * self.view.zoom + t.toolbar_gap, y),
+            Pos2::new(screen.left() - left * self.view.zoom - t.toolbar_gap - size.x, y),
         ];
         let Some(position) = candidates.into_iter().find(|position| {
             let bounds = Rect::from_min_size(*position, size);

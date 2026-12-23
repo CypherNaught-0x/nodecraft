@@ -323,7 +323,7 @@ impl NodeCraftApp {
             let at: Pos2 = ui.input(|i| i.pointer.hover_pos()).filter(|p| viewport.contains(*p)).unwrap_or(viewport.center());
             let world = self.view.to_world(viewport.min, at);
             let paths: Vec<std::path::PathBuf> = ui.input(|i| i.raw.dropped_files.iter().take(MAX_FILES_LOOKED_AT).map(|f| f.path().to_path_buf()).collect());
-            let position = Position { x: world.x - t.card_width * 0.5, y: world.y - t.card_min_height * 0.5 };
+            let position = crate::card::position(world - egui::Vec2::new(t.card_width, t.card_min_height) * 0.5, t);
             if self.drop_folders(&paths, world, position) {
                 ui.ctx().request_repaint();
                 return;

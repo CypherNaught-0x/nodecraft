@@ -268,9 +268,12 @@ fn payload_rect(session: &Session, node: &nodecraft_graph::Node, t: &theme::Toke
 /// fixture can't drift apart (#267).
 pub(crate) const MAX_QUICK_ADD_AREAS: usize = 256;
 
+/// The noodles between the cards in `painted`, and to and from the headers in `folded` which stand for the
+/// cards of collapsed fields.
 fn curves(
     canvas: &Canvas,
     painted: &BTreeMap<NodeId, Rect>,
+    folded: &BTreeMap<NodeId, Rect>,
     kinds: &nodecraft_nodes::Registry,
     t: &Tokens,
     inputs: &input_ports::Cache,
@@ -281,11 +284,15 @@ fn curves(
         .filter_map(|edge| {
             let from = canvas.nodes().get(&edge.from.node)?;
             let to = canvas.nodes().get(&edge.to.node)?;
-            let port = from.outputs.iter().find(|p| p.name == edge.from.port)?;
-            let a = noodle::port_anchor(from, card_geometry(painted, kinds, from, t), Side::Output, &edge.from.port)?;
+            let place = |node: &Node, side, index, count| match folded.get(&node.id) {
+                Some(header) => fields::anchor(*header, side, index, count),
+                None => noodle::anchor(card_geometry(painted, kinds, node, t), side, index, count),
+            };
+            let (index, port) = from.outputs.iter().enumerate().find(|(_, port)| port.name == edge.from.port)?;
+            let a = place(from, Side::Output, index, from.outputs.len());
             let ports = inputs.get(to);
             let index = ports.iter().position(|port| port.name == edge.to.port)?;
-            let b = noodle::anchor(card_geometry(painted, kinds, to, t), Side::Input, index, ports.len());
+            let b = place(to, Side::Input, index, ports.len());
             Some((edge.id, noodle::bezier(a, b), port.port_type.modality))
         })
         .collect()
@@ -330,7 +337,7 @@ fn box_geometry(painted: &BTreeMap<NodeId, Rect>, session: &Session, cache: &mut
     if let Some(rect) = painted.get(&node.id) {
         return *rect;
     }
-    let largest = Rect::from_min_size(Pos2::new(node.pos.x, node.pos.y), card::broadphase_size(node, t));
+    let largest = card::place(node.pos, card::broadphase_size(node, t), t);
     if !largest.intersects(world) {
         return largest;
     }
@@ -2007,10 +2014,8 @@ impl NodeCraftApp {
             let mut arrived = false;
             let prompt_wired: BTreeSet<NodeId> =
                 canvas.edges().values().filter(|edge| edge.to.port == nodecraft_nodes::generation::PROMPT).map(|edge| edge.to.node).collect();
-            let connected_wires = card::connected::incoming(canvas);
+            let wires = card::Wires::of(canvas);
             let element_names = elements::names(canvas);
-            // Who each port is wired to, named once per frame if a screen reader asks (#1109).
-            let port_peers = std::cell::OnceCell::new();
             self.mention_cache.refresh(self.session.revision(), self.canvas, canvas, kinds);
             let mention_cards = &self.mention_cache.cards;
             let mention_blocked = &self.mention_cache.blocked;
@@ -2035,8 +2040,7 @@ impl NodeCraftApp {
                 }
                 let preview = self.drag.as_ref().filter(|drag| drag.id == node.id).map(|drag| drag.pos).or_else(|| Self::field_preview(field_shift, node));
                 // Cull conservatively before resolving potentially large instance schemas.
-                let position = preview.unwrap_or(node.pos);
-                let bounds = Rect::from_min_size(Pos2::new(position.x, position.y), card::broadphase_size(node, t));
+                let bounds = card::place(preview.unwrap_or(node.pos), card::broadphase_size(node, t), t);
                 if !self.view.rect_to_screen(viewport.min, bounds).expand(card::cull_margin(t, self.view.zoom)).intersects(viewport) {
                     if let Some(editor) = self.editors.get_mut(&node.id) {
                         editor.mark_hidden();
@@ -2123,9 +2127,10 @@ impl NodeCraftApp {
                 };
                 // The media wired into a text card, as thumbnails above its answer (#84). Only the
                 // squares the row draws ask for a preview.
-                let connected = match connected_wires.get(&node.id) {
-                    Some(wires) if self.view.zoom >= card::BODY_MIN_ZOOM => {
-                        let wired = card::connected::assets(canvas, kinds, node, wires);
+                let reads = node.kind == nodecraft_nodes::generation::TEXT_KIND;
+                let connected = match overview {
+                    false if reads => {
+                        let wired = card::connected::assets(canvas, kinds, node, &wires);
                         let shown = card::connected::shown(card::connected::row_width(t), wired.len(), t);
                         let side = t.connected_thumb * self.view.zoom * ui.ctx().pixels_per_point();
                         let assets = self.session.assets();
@@ -2144,6 +2149,22 @@ impl NodeCraftApp {
                     }
                     _ => (Vec::new(), 0),
                 };
+                // The pictures wired into the other cards, on the rows of their ports.
+                let mut wired = Vec::new();
+                for port in node.inputs.iter().filter(|port| !overview && !reads && port.port_type.modality == Modality::Image) {
+                    let assets = card::connected::port_assets(canvas, kinds, wires.at(node.id, Side::Input, &port.name));
+                    if assets.is_empty() {
+                        continue;
+                    }
+                    let side = card::PICTURE * self.view.zoom * ui.ctx().pixels_per_point();
+                    let (store, previews) = (self.session.assets(), &mut self.previews);
+                    let shown = assets.iter().take(card::PICTURES).map(|asset| {
+                        let edge = card::connected::request_edge(asset, side);
+                        let preview = previews.request_asset(ui.ctx(), asset.hash, edge, || store.preview_read(asset));
+                        card::connected::Thumb { kind: card::connected::MediaKind::of(asset), preview: Some(preview) }
+                    });
+                    wired.push(card::Wired { port: port.name.clone(), pictures: shown.collect(), count: assets.len() });
+                }
                 let rejected = self.marquee.is_some() && self.marquee_geometry.placeholder(node.id);
                 let schema = if rejected { None } else { cached_schema(&mut self.schemas, &self.session, node, self.cache_clock) };
                 let descriptor = schema.map(|cached| cached.descriptor.as_ref());
@@ -2208,7 +2229,8 @@ impl NodeCraftApp {
                         bypassed: false,
                         export_folder: export_folders.get(&node.id).cloned(),
                         include_recipe: self.recipes.include,
-                        links: Some(card::PortLinks { canvas, kinds, peers: &port_peers }),
+                        links: Some(card::PortLinks { canvas, kinds, wires: &wires }),
+                        wired: &wired,
                         model: models.and_then(|models| match node.params.get(nodecraft_nodes::generation::MODEL)? {
                             nodecraft_types::Value::Text(id) => models.get(id).map(|model| model.label.as_str()),
                             _ => None,
@@ -2278,7 +2300,7 @@ impl NodeCraftApp {
                             tag_definitions::match_cue(ui, &tag_painter, &self.view, viewport, card::under_head(r.rect, self.view.zoom, t), node.id, t);
                         }
                         tag_painter.rect_stroke(
-                            card::object(r.rect, self.view.zoom, t).expand(t.tag_marker_width),
+                            r.rect.expand(t.tag_marker_width),
                             t.card_radius,
                             egui::Stroke::new(if matches { t.handle_stroke * 2.0 } else { t.handle_stroke }, if matches { t.accent } else { t.panel_stroke }),
                             egui::StrokeKind::Outside,
@@ -2402,11 +2424,10 @@ impl NodeCraftApp {
             // Noodles follow this frame's painted cards (drag previews, resolved heights). They are
             // painted on the canvas layer, which stays under the card layers.
             let curves = if hidden.is_empty() {
-                curves(canvas, &self.painted, kinds, t, &self.input_ports)
+                curves(canvas, &self.painted, &BTreeMap::new(), kinds, t, &self.input_ports)
             } else {
-                let mut geometry = self.painted.clone();
-                geometry.extend(fields::stand_ins(canvas, hidden, t, self.view.zoom, field_shift));
-                let mut curves = curves(canvas, &geometry, kinds, t, &self.input_ports);
+                let folded = fields::stand_ins(canvas, hidden, t, self.view.zoom, field_shift).collect();
+                let mut curves = curves(canvas, &self.painted, &folded, kinds, t, &self.input_ports);
                 curves.retain(|(id, _, _)| canvas.edges().get(id).is_none_or(|edge| !fields::inside_collapsed(canvas, hidden, edge.from.node, edge.to.node)));
                 curves
             };
@@ -3252,7 +3273,7 @@ impl NodeCraftApp {
                     .map(|existing| payload_rect(&self.session, existing, t))
                     .collect();
                 let taken = |y: f32| {
-                    let candidate = Rect::from_min_size(Pos2::new(x, y), size).expand(t.card_padding);
+                    let candidate = card::place(nodecraft_graph::Position { x, y }, size, t).expand(t.card_padding);
                     occupied.iter().any(|rect| candidate.intersects(*rect))
                 };
                 let y = (0..64u8).map(|row| source.pos.y + f32::from(row) * step).find(|y| !taken(*y)).unwrap_or(source.pos.y);
@@ -3356,7 +3377,7 @@ impl NodeCraftApp {
                     .iter()
                     .position(|port| port.name == name)
                     .ok_or_else(|| Error::new(ErrorKind::Conflict, "That node's compatible port is unavailable."))?;
-                Some(noodle::anchor(Rect::from_min_size(Pos2::ZERO, size), side, index, ports.len()).to_vec2())
+                Some(noodle::anchor(card::place(Default::default(), size, t), side, index, ports.len()).to_vec2())
             }
             None => None,
         };
@@ -3382,7 +3403,7 @@ impl NodeCraftApp {
             }
         };
         let world = if anywhere { self.free_spot(world, size) } else { world };
-        let pos = nodecraft_graph::Position { x: world.x - size.x * 0.5, y: world.y - size.y * 0.5 };
+        let pos = card::position(world - size * 0.5, t);
         match self.session.dispatch("node.create", &json!({"canvas": self.canvas, "id": id, "kind": kind, "pos": pos})) {
             Ok(_) => {
                 self.notice = None;
@@ -3452,7 +3473,7 @@ impl NodeCraftApp {
             nodecraft_graph::Position { x: menu.world.x - anchor.x, y: menu.world.y - anchor.y }
         } else {
             // Preserve the existing downstream-placement convention.
-            nodecraft_graph::Position { x: menu.world.x, y: menu.world.y - size.y * 0.5 }
+            card::position(menu.world - Vec2::new(0.0, size.y * 0.5), t)
         };
         let mut params = json!({"canvas": self.canvas, "id": id, "kind": kind, "pos": pos, "edge": edge});
         params[if menu.side == Side::Input { "to" } else { "from" }] = json!(menu.anchor);
@@ -3558,7 +3579,7 @@ impl NodeCraftApp {
             && let Some(rect) = self.painted.get(&node.id).filter(|rect| rect.contains(world))
         {
             painter.rect_stroke(
-                self.view.rect_to_screen(origin, card::object(*rect, self.view.zoom, t)).expand(t.drop_ring_gap),
+                self.view.rect_to_screen(origin, *rect).expand(t.drop_ring_gap),
                 t.card_radius,
                 egui::Stroke::new(t.drop_ring_width, t.accent),
                 egui::StrokeKind::Outside,

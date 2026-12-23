@@ -84,15 +84,16 @@ impl NodeCraftApp {
             None
         };
         let size = card::world_size_with_roles(node, descriptor, roles.as_ref(), t);
-        nodecraft_graph::Position { x: node.pos.x - size.x * 0.5, y: node.pos.y - size.y * 0.5 }
+        card::position(Pos2::new(node.pos.x, node.pos.y) - size * 0.5, t)
     }
     /// Previews the command's pure construction, then publishes it once at the free spot nearest
     /// the middle of the view, measured, selected and in view.
     pub(super) fn centered_command(&mut self, command: &str, params: &mut Json, id: NodeId) -> Result<Json, Error> {
         let node = self.session.preview_created_node(command, params, id)?;
-        let size = payload_rect(&self.session, &node, self.theme.tokens()).size();
+        let t = self.theme.tokens();
+        let size = payload_rect(&self.session, &node, t).size();
         let centre = self.free_spot(Pos2::new(node.pos.x, node.pos.y), size);
-        params["pos"] = json!({"x": centre.x - size.x * 0.5, "y": centre.y - size.y * 0.5});
+        params["pos"] = json!(card::position(centre - size * 0.5, t));
         let result = self.session.dispatch(command, params)?;
         self.selection.only(id);
         self.bring_into_view(&[id]);
@@ -115,13 +116,14 @@ impl NodeCraftApp {
             selection = wanted;
             for id in &selection {
                 if let (Some(node), Some(size)) = (scene.nodes().get(id), self.navigation.geometry.sizes.get(id)) {
-                    let (left, top, right, bottom) = card::outer_insets(t, 1.0, !node.outputs.is_empty());
+                    let (left, top, right, bottom) = card::outer_insets(t, 1.0, !node.inputs.is_empty(), !node.outputs.is_empty());
                     extents.push(Extent {
                         id: *id,
                         width: f64::from(size.x),
-                        height: f64::from(size.y),
+                        // From its saved place, above which the rest of it is.
+                        height: f64::from(size.y - t.card_lift),
                         left: f64::from(left),
-                        top: f64::from(top),
+                        top: f64::from(top + t.card_lift),
                         right: f64::from(right),
                         bottom: f64::from(bottom),
                     });
@@ -1045,7 +1047,7 @@ mod tests {
             let node = app.session.document().canvases().get(&canvas).unwrap().nodes().get(&id(3)).unwrap();
             let descriptor = app.session.kinds().get(&node.kind).unwrap().instance(node).unwrap();
             let size = card::world_size(node, Some(&descriptor), app.theme.tokens());
-            assert_eq!(f64::from(size.y), after.height);
+            assert_eq!(f64::from(size.y), after.height + after.top, "from the saved place, above which the rest of the card is");
             assert_eq!(card::world_rect(node, Some(&descriptor), app.theme.tokens()).height(), size.y);
             let mut far = node.clone();
             far.pos = nodecraft_graph::Position { x: 9_000_000.0, y: 9_000_000.0 };

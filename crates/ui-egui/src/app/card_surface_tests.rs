@@ -99,9 +99,8 @@ fn a_card_that_comes_into_view_arrives_under_the_selected_one() {
 fn the_title_row_is_a_part_of_its_card() {
     let (mut h, back, _) = overlapping();
     let (t, app) = (h.state().theme.tokens(), h.state());
-    let object = app.view.rect_to_screen(app.viewport.min, card::object(app.painted[&back], app.view.zoom, t));
+    let object = app.view.rect_to_screen(app.viewport.min, app.painted[&back]);
     let title = Pos2::new(object.left() + 60.0, object.top() + 12.0);
-    assert!(!body(&h, back).contains(title), "above the body");
 
     click(&mut h, title);
     assert!(h.state().selection.contains(back), "a click on the title selects the card");

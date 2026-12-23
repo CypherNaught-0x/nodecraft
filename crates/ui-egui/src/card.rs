@@ -28,6 +28,7 @@ mod layout;
 mod layout_tests;
 pub(crate) mod listed;
 pub(crate) mod mention;
+mod ports;
 pub(crate) mod poster;
 mod results;
 mod rows;
@@ -35,10 +36,11 @@ mod settings;
 mod slot;
 pub(crate) mod states;
 mod title;
-pub use frame::{PORT_HIT, PeerTitles, PortLinks, cull_margin, outer_insets};
-pub(crate) use frame::{object, tag_marker, under_head};
+pub use frame::{cull_margin, outer_insets};
+pub(crate) use frame::{tag_marker, under_head};
 pub use generate::Roles;
 pub use listed::Listed;
+pub use ports::{PICTURE, PICTURES, PORT_HIT, PortLinks, Wired, Wires};
 pub(crate) use settings::control_with_mode;
 pub use settings::folder_summary;
 pub use slot::grid_lines;
@@ -162,13 +164,24 @@ pub(crate) fn media_card(descriptor: Option<&NodeDescriptor>) -> bool {
         .is_some_and(|d| d.outputs.iter().any(|port| matches!(port.port_type.modality, Modality::Image | Modality::Video | Modality::Audio | Modality::Mesh)))
 }
 
+/// The place of a card of `size` saved at `pos`: it begins a little above that, where its title stood while
+/// that was outside the card. Saved positions so mean what they always did.
+pub fn place(pos: Position, size: Vec2, t: &Tokens) -> Rect {
+    Rect::from_min_size(Pos2::new(pos.x, pos.y - t.card_lift), size)
+}
+
+/// Where a card is saved whose upper left corner is at `corner`: undoes [`place`].
+pub fn position(corner: Pos2, t: &Tokens) -> Position {
+    Position { x: corner.x, y: corner.y + t.card_lift }
+}
+
 /// Position-independent logical metrics, including the node's history strip.
 /// Never recover these by subtracting large coordinates.
 pub fn world_size(node: &Node, descriptor: Option<&NodeDescriptor>, t: &Tokens) -> Vec2 {
     layout::Metrics::of(node, descriptor, t).size(t)
 }
 pub fn world_rect(node: &Node, descriptor: Option<&NodeDescriptor>, t: &Tokens) -> Rect {
-    Rect::from_min_size(Pos2::new(node.pos.x, node.pos.y), world_size(node, descriptor, t))
+    place(node.pos, world_size(node, descriptor, t), t)
 }
 
 /// Logical metrics for a descriptor and roles already admitted from the same node contract.
@@ -179,7 +192,7 @@ pub fn world_size_with_roles(node: &Node, descriptor: Option<&NodeDescriptor>, r
 }
 
 pub fn world_rect_with_roles(node: &Node, descriptor: Option<&NodeDescriptor>, roles: Option<&Roles>, t: &Tokens) -> Rect {
-    Rect::from_min_size(Pos2::new(node.pos.x, node.pos.y), world_size_with_roles(node, descriptor, roles, t))
+    place(node.pos, world_size_with_roles(node, descriptor, roles, t), t)
 }
 
 pub struct CardView<'a> {
@@ -242,6 +255,8 @@ pub struct CardView<'a> {
     /// The canvas and node kinds, so each port can name what it is connected to for screen
     /// readers (#1109). Without them a port names only itself and its card.
     pub links: Option<PortLinks<'a>>,
+    /// The pictures wired into its inputs, for their rows.
+    pub wired: &'a [Wired],
     /// The name of the card's model, where the catalogue knows it.
     pub model: Option<&'a str>,
     /// What a run of the card costs, as far as it is known (`app/price_cache.rs`).
@@ -298,6 +313,7 @@ pub fn show(
         export_folder,
         include_recipe,
         links,
+        wired,
         model,
         price,
         status,
@@ -321,6 +337,12 @@ pub fn show(
     if let Some(pos) = preview_pos {
         rect = rect.translate(Vec2::new(pos.x - node.pos.x, pos.y - node.pos.y));
     }
+    let ports = ports::Ports { node, descriptor, inputs, links, wired };
+    // The inputs a migration would add have their rows too, and what is the matter with a card is said in
+    // sight, on one that is too low for it as well.
+    let least = if outdated { layout::least_height(ports.rows(), t) } else { noodle::rows_height(ports.rows()) };
+    rect.max.y = rect.max.y.max(rect.top() + least);
+    let rect = rect;
     let screen = view.rect_to_screen(origin, rect);
     let extent = screen.expand(cull_margin(t, view.zoom));
     if !parent.clip_rect().intersects(extent) {
@@ -332,9 +354,8 @@ pub fn show(
     let transform = egui::emath::TSTransform::new(origin.to_vec2() + view.pan, view.zoom);
     parent.ctx().set_transform_layer(layer, transform);
     let framed = view.zoom >= BODY_MIN_ZOOM;
-    let object = frame::object(rect, view.zoom, t);
-    let title_row = if framed { frame::head(object, rect, t) } else { poster::name_row(rect, status.marks.len(), view.zoom, t) };
-    let mut ui = parent.new_child(egui::UiBuilder::new().id_salt(("node", node.id)).layer_id(layer).max_rect(rect.union(title_row)));
+    let title_row = if framed { frame::head(rect, t) } else { poster::name_row(rect, status.marks.len(), view.zoom, t) };
+    let mut ui = parent.new_child(egui::UiBuilder::new().id_salt(("node", node.id)).layer_id(layer).max_rect(rect));
     // Egui layer transforms affect painting and pointer input, but AccessKit bounds remain
     // in world coordinates. Transform the card's accessibility subtree as well.
     ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
@@ -360,10 +381,7 @@ pub fn show(
     if bypassed {
         bypass::style(&mut ui, t);
     }
-    // The title row is part of the card, to take hold of as well.
-    let mut response = ui.interact(object, ui.id().with("card"), Sense::click_and_drag());
-    // What the rest of the shell places by a card goes by its body.
-    response.rect = rect;
+    let mut response = ui.interact(rect, ui.id().with("card"), Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), format!("Node {}", title(node, descriptor))));
     if response.clicked() {
         response.request_focus();
@@ -384,15 +402,17 @@ pub fn show(
         }
     }
     if bypassed {
-        bypass::outline(ui.painter(), object, view.zoom, solid);
-        if framed {
-            bypass::through(ui.painter(), rect, inputs, &node.outputs, solid);
-        }
+        bypass::outline(ui.painter(), rect, view.zoom, solid);
     } else {
         frame::ground(&ui, rect, &response, view.zoom, t);
     }
     frame::rings(&ui, rect, &response, selected, view.zoom, solid);
-    if !framed {
+    if framed {
+        let free = ports.names(&ui, rect, t);
+        if bypassed {
+            bypass::through(ui.painter(), rect, inputs, &node.outputs, &free, solid);
+        }
+    } else {
         let picture = images.0.first().and_then(|row| row.first());
         poster::show(&mut ui, rect, node, descriptor, picture, bypassed, view.zoom, t);
     }
@@ -417,7 +437,6 @@ pub fn show(
         }
         context = context.union(title.clone());
         response = response.union(title);
-        response.rect = rect;
     }
     editor.hide_fields(visible);
     if view.zoom >= BODY_MIN_ZOOM {
@@ -476,7 +495,7 @@ pub fn show(
         // The chip for the results lies on what they are, where that is a picture or words.
         let on_slot = want == layout::Want::Shown && node.kind != nodecraft_nodes::deck::ID;
         let row = if on_slot || node.history.is_empty() { 0.0 } else { states::CHIP + t.control_gap };
-        let parts = layout::share(rect, row, want, wanted, draw_composer.is_some(), t);
+        let parts = layout::share(rect, ports.rows(), row, want, wanted, draw_composer.is_some(), t);
         if let Some(row) = parts.history {
             let chip = results::width(&ui, node);
             states::line(&ui, row.with_max_x(row.right() - chip - t.space_s).with_min_x(row.left() + t.space_s), status, t);
@@ -578,7 +597,7 @@ pub fn show(
         poster::state(&ui, rect, poster::on_picture(images.0.first().and_then(|row| row.first())), status, view.zoom, &mut intents, t);
         editor.mark_hidden();
     }
-    let ports = frame::ports(&ui, rect, node, descriptor, inputs, links, view.zoom, solid);
+    let ports = ports.sockets(&ui, rect, selected, bypassed, view.zoom, solid);
     Some(CardResponse { response, context, save_hit, intents, slot: slot_area, runs, ports })
 }
 
@@ -718,15 +737,16 @@ mod tests {
 mod layout_metrics_tests {
     use super::*;
     #[test]
-    fn minimum_zoom_outer_metrics_cover_painted_handle_stroke_and_clipped_notice() {
+    fn the_outer_metrics_cover_ports_at_the_smallest_zoom() {
         let t = &crate::theme::DARK;
         let zoom = crate::canvas::MIN_ZOOM;
-        let (_, top, right, bottom) = outer_insets(t, zoom, true);
-        let painted = t.handle_radius.max(t.handle_min_screen_radius / zoom) + t.handle_stroke / (2.0 * zoom);
-        assert_eq!(right, painted);
-        assert_eq!(bottom, painted);
-        assert!(top >= t.caps_size.max(t.title_min_screen_px / zoom) + t.label_gap + t.control_gap);
-        assert!(cull_margin(t, zoom) >= painted * zoom);
+        let (left, top, right, bottom) = outer_insets(t, zoom, true, true);
+        let handle = t.handle_radius.max(t.handle_min_screen_radius / zoom);
+        assert_eq!((left, top, right), (t.port_radius.max(t.port_min_radius / zoom), 0.0, handle));
+        // The last row of ports is 16 points above a card's lower edge at the least.
+        assert_eq!(bottom, handle - 16.0);
+        assert_eq!(outer_insets(t, 1.0, false, true), (0.0, 0.0, t.handle_radius, 0.0));
+        assert!(cull_margin(t, zoom) >= handle * zoom);
     }
 }
 

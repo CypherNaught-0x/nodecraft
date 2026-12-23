@@ -42,12 +42,13 @@ fn compact_metrics_are_bounded_and_reserve_streaming_outputs() {
             p
         })
         .collect();
-    assert_eq!(world_size(&node, Some(&d), t).y, t.card_max_height);
+    // As tall as it ever was, and what its title stood in before.
+    assert_eq!(world_size(&node, Some(&d), t).y, t.card_max_height + t.card_lift);
     for kind in [nodecraft_nodes::generation::TEXT_KIND, nodecraft_nodes::generation::AUDIO_KIND] {
         node.kind = kind.into();
         let m = layout::Metrics::of(&node, Some(&d), t);
         assert_eq!(m.preview + m.answer, t.card_preview_height);
-        assert_eq!(world_size(&node, Some(&d), t).y, t.card_max_height + t.card_preview_height);
+        assert_eq!(world_size(&node, Some(&d), t).y, t.card_max_height + t.card_preview_height + t.card_lift);
     }
 }
 
@@ -144,6 +145,7 @@ fn harness(zoom: f32, ppp: f32, control: ParamControl, enabled: bool) -> Harness
                 export_folder: None,
                 include_recipe: false,
                 links: None,
+                wired: &[],
                 model: None,
                 price: crate::controls::Price::Pending,
                 status: &state.status,
@@ -219,7 +221,7 @@ fn press_port(h: &mut Harness<'static, State>, side: Side, index: usize, count: 
 }
 
 #[test]
-fn each_compact_multiport_anchor_starts_its_own_wire() {
+fn each_port_of_a_compact_card_starts_its_own_wire() {
     for zoom in [1.0, 0.3, 0.75] {
         for count in [3, 4] {
             let mut h = harness(zoom, 1.0, slider(), true);
@@ -231,9 +233,7 @@ fn each_compact_multiport_anchor_starts_its_own_wire() {
             h.state_mut().node.inputs = inputs;
             h.state_mut().node.outputs = outputs;
             h.run();
-            let t = &crate::theme::DARK;
-            let pitch = (t.handle_radius.max(t.handle_min_screen_radius) + PORT_HIT) * 2.0 + t.control_gap;
-            assert!((h.state().body.height() - (count + 1) as f32 * pitch * zoom).abs() < 0.001);
+            assert!((h.state().body.height() - noodle::rows_height(count) * zoom).abs() < 0.001, "nothing but its title and its ports");
             for index in 0..count {
                 press_port(&mut h, Side::Output, index, count, &format!("output{index}"));
                 press_port(&mut h, Side::Input, index, count, &format!("input{index}"));
@@ -252,7 +252,7 @@ fn additive_preview_input_centers_remain_independent_even_without_declared_room(
         let previews = (0..8).map(|i| port(format!("preview{i}"))).collect::<Vec<_>>();
         h.state_mut().preview_inputs = Some(previews);
         h.run();
-        assert!((h.state().body.height() - 64.0 * zoom).abs() < 0.001, "one persisted/declared port keeps its compact body");
+        assert!((h.state().body.height() - noodle::rows_height(1) * zoom).abs() < 0.001, "one persisted/declared port keeps its compact body");
         for index in 0..8 {
             press_port(&mut h, Side::Input, index, 8, &format!("preview{index}"));
         }
@@ -376,7 +376,8 @@ fn four_slider_and_empty_image_bodies_end_at_actual_content() {
         h.state_mut().descriptor.params.params[0].default = None;
         h.run();
         let last = h.get_by_label("No image selected").rect().bottom();
-        let bottom = h.state().body.bottom() - layout::MARGIN * zoom;
+        // So low a card gives half of its margins to what it holds.
+        let bottom = h.state().body.bottom() - layout::MARGIN / 2.0 * zoom;
         assert!((bottom - last) / zoom <= 2.0 * crate::theme::DARK.control_gap, "empty image: blank bottom {} world points", (bottom - last) / zoom);
         assert!(last <= bottom + 1.0, "image content clipped");
     }
@@ -436,7 +437,9 @@ fn choices_and_long_text_previews_stay_inside_compact_bodies() {
             let r = h.get_by_role(role).rect();
             // A text's words keep a margin inside the field they are in.
             let field = if matches!(control, ParamControl::Choice { .. }) { 0.0 } else { crate::theme::DARK.space_s };
-            let inner = h.state().body.shrink((layout::MARGIN + field) * zoom);
+            let mut inner = h.state().body.shrink((layout::MARGIN + field) * zoom);
+            // So low a card gives half of its lower margin to what it holds.
+            inner.max.y += layout::MARGIN / 2.0 * zoom;
             assert!((r.width() - inner.width()).abs() < 2.0);
             assert!(inner.contains_rect(r), "{r:?} outside {inner:?}");
         }

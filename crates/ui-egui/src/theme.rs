@@ -48,7 +48,6 @@ pub struct Tokens {
     pub text_off: Color32,
     /// The `+` output handle on a card's edge.
     pub handle_fill: Color32,
-    pub handle_glyph: Color32,
     /// The one accent, a warm near-white (near-black in the light theme): the main button of a
     /// surface, the run button, focus and selection. Every other colour means a data type, a
     /// state or a person.
@@ -236,6 +235,10 @@ pub struct Tokens {
     pub bypass_dots: [f32; 2],
     /// The icon tile before a card's title.
     pub card_tile: f32,
+    /// How tall a card's title row is, inside the card at its top.
+    pub card_head_height: f32,
+    /// The half-round recess in a card's edge that a port's dot sits in.
+    pub socket_radius: f32,
     /// How much of its type's colour an icon tile's fill takes.
     pub tile_tint: f32,
     /// How much a wire keeps of its colour while something it doesn't touch is selected.
@@ -424,7 +427,6 @@ pub const DARK: Tokens = Tokens {
     text_muted: rgb(0xa5a5b0),
     text_off: rgb(0x6e6e78),
     handle_fill: rgb(0x0b0b0d),
-    handle_glyph: rgb(0xededf0),
     accent: rgb(0xf4f0e7),
     accent_ink: rgb(0x1a1917),
     accent_hover: rgb(0xffffff),
@@ -562,6 +564,8 @@ pub const DARK: Tokens = Tokens {
     bypass_picture: 0.4,
     bypass_dots: [2.5, 8.0],
     card_tile: 22.0,
+    card_head_height: 36.0,
+    socket_radius: 9.0,
     tile_tint: 0.16,
     wire_rest: 0.72,
     motion_press: 0.09,
@@ -575,7 +579,7 @@ pub const DARK: Tokens = Tokens {
     label_size: 12.0,
     body_size: 13.0,
     title_size: 15.0,
-    handle_radius: 9.0,
+    handle_radius: 10.0,
     card_width: 320.0,
     duplicate_offset: 40.0,
     card_min_height: 220.0,
@@ -668,7 +672,6 @@ pub const LIGHT: Tokens = Tokens {
     text_muted: rgb(0x5b5b65),
     text_off: rgb(0x9a9aa3),
     handle_fill: rgb(0xececee),
-    handle_glyph: rgb(0x1a1a1d),
     accent: rgb(0x1d1c1a),
     accent_ink: rgb(0xfbf8f1),
     accent_hover: rgb(0x38362f),
@@ -1141,7 +1144,7 @@ mod tests {
             let t = kind.tokens();
             assert!(contrast(t.text, t.card_fill) >= 7.0, "{kind:?} body text");
             assert!(contrast(t.text_muted, t.canvas_bg) >= 4.5, "{kind:?} card label");
-            assert!(contrast(t.handle_glyph, t.handle_fill) >= 7.0, "{kind:?} handle");
+            assert!(contrast(t.text, t.control_fill) >= 7.0, "{kind:?} handle");
             assert!(contrast(t.text, t.prompt_fill) >= 7.0, "{kind:?} prompt");
             assert!(contrast(t.text_muted, t.prompt_fill) >= 4.5, "{kind:?} prompt hint");
             assert!(contrast(t.text, t.mention_fill) >= 7.0, "{kind:?} mention chip");

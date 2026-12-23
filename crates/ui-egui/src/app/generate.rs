@@ -864,7 +864,7 @@ impl NodeCraftApp {
         if !screen.intersects(viewport) {
             return intents;
         }
-        let above = card::outer_insets(t, self.view.zoom, false).1 * self.view.zoom + t.toolbar_gap + t.toolbar_height;
+        let above = t.toolbar_gap + t.toolbar_height;
         // Held below the application row, which spans the canvas's top at most widths (#1115).
         let top = viewport.top().max(self.topbar_rect().bottom() + t.navigation_gap).min(viewport.bottom());
         let pos = Pos2::new(screen.left(), (screen.top() - above).max(top));
