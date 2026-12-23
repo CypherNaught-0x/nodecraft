@@ -1,6 +1,7 @@
 //! Bounded view-only inspection of local text actions. Values are read, never recomputed.
 use crate::stock::StockUi as _;
 use crate::theme::Tokens;
+use crate::type_roles::Role;
 use egui::{Rect, RichText};
 use nodecraft_engine::Session;
 use nodecraft_graph::Canvas;
@@ -377,7 +378,7 @@ impl Cache {
                                 &mut rows,
                                 &mut used,
                                 &mut total,
-                                Row { label: format!("Input {}", port.name), text: "Connect an input first".into(), error: true, reference: None },
+                                Row { label: format!("Input {}", port.name), text: "Connect an input first".into(), error: false, reference: None },
                             );
                         }
                     }
@@ -466,9 +467,9 @@ pub(crate) fn show(ui: &mut egui::Ui, area: Rect, rows: Option<&[Row]>, t: &Toke
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("local_text").max_rect(area));
     child.set_clip_rect(area.intersect(ui.clip_rect()));
     let mut open = None;
-    egui::Frame::NONE.fill(t.prompt_fill).inner_margin(t.control_gap).corner_radius(t.card_radius / 2).show(&mut child, |ui| {
+    egui::Frame::NONE.fill(t.prompt_fill).inner_margin(t.space_s).corner_radius(t.card_radius / 2).show(&mut child, |ui| {
         if let Some(rows) = rows {
-            let row_height = t.body_size * 4.0 + ui.spacing().interact_size.y + t.control_gap * 4.0;
+            let row_height = Role::Hint.line_height() + Role::Body.line_height() * 3.0 + t.icon_button_height + t.space_s * 3.0;
             // Under the rows, so the card layer's hit test says when the pointer is over them.
             let wheel = ui.interact(ui.available_rect_before_wrap(), ui.id().with("local_rows_wheel"), egui::Sense::hover());
             let out = egui::ScrollArea::vertical().id_salt("local_rows").max_height(ui.available_height()).auto_shrink([false, false]).show_rows(
@@ -479,13 +480,15 @@ pub(crate) fn show(ui: &mut egui::Ui, area: Rect, rows: Option<&[Row]>, t: &Toke
                     for index in range {
                         let Some(row) = rows.get(index) else { continue };
                         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row_height), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.add(egui::Label::new(RichText::new(&row.label).color(if row.error { t.danger } else { t.text_muted })).truncate());
-                            let mut job = egui::text::LayoutJob::simple(
-                                row.text.clone(),
-                                egui::FontId::proportional(t.body_size),
-                                if row.error { t.danger } else { t.text },
-                                ui.available_width(),
-                            );
+                            ui.add(egui::Label::new(Role::Hint.text(&row.label, t.text_muted)).truncate());
+                            // What is said in place of a value doesn't look like one.
+                            let ink = match (row.error, &row.reference) {
+                                (true, _) => t.danger,
+                                (false, None) => t.text_muted,
+                                (false, Some(_)) => t.text,
+                            };
+                            let mut job = egui::text::LayoutJob::single_section(row.text.clone(), Role::Body.format(ink));
+                            job.wrap.max_width = ui.available_width();
                             job.wrap.max_rows = 3;
                             let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
                             ui.add(egui::Label::new(galley).selectable(true));
