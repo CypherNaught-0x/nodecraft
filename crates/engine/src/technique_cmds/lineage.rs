@@ -2,9 +2,10 @@
 //! copies was made from, which ports and parameters are the same ones under another name, and what
 //! changed (`docs/decisions/2026-12-22-publishing-a-technique.md`).
 use super::{Built, TechniqueUse};
+use crate::commands::Context;
 use nodecraft_graph::{Canvas, CanvasKind, Node, Project, Technique, TechniqueParam, TechniquePort};
 use nodecraft_nodes::technique;
-use nodecraft_types::{CanvasId, NodeId, TechniqueId};
+use nodecraft_types::{CanvasId, NodeId, ParamSpec, TechniqueId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -118,7 +119,7 @@ pub enum TechniqueChangeKind {
     Added,
     Removed,
     Renamed,
-    /// It takes or gives another type now.
+    /// It takes or gives another type now, or a setting no longer takes a value it had.
     Retyped,
     /// The cards inside, or how they are wired.
     Edited,
@@ -166,10 +167,13 @@ struct Carried {
     inputs: BTreeMap<String, usize>,
     outputs: BTreeMap<String, usize>,
     params: BTreeMap<String, usize>,
+    /// The values that the setting of that key no longer takes.
+    refused: BTreeMap<String, usize>,
 }
 
 impl Carried {
-    fn of(document: &Project, technique: TechniqueId) -> Self {
+    /// `now` is what the settings are to be, by key.
+    fn of(document: &Project, technique: TechniqueId, now: &BTreeMap<String, ParamSpec>) -> Self {
         let mut found = Self::default();
         let mut placed_on: BTreeMap<CanvasId, BTreeSet<NodeId>> = BTreeMap::new();
         for (canvas, node, pinned) in placed(document, technique) {
@@ -177,6 +181,9 @@ impl Carried {
             for (name, value) in &node.params {
                 if pinned.params.iter().any(|spec| &spec.name == name && spec.default.as_ref() != Some(value)) {
                     *found.params.entry(name.clone()).or_default() += 1;
+                }
+                if now.get(name).is_some_and(|spec| spec.control.validate_value(value).is_err()) {
+                    *found.refused.entry(name.clone()).or_default() += 1;
                 }
             }
         }
@@ -204,8 +211,18 @@ impl Carried {
 
 /// What the version `built` describes would change since the last one, what upgrading placed cards
 /// loses first. Things are the same when they have the same key, as an upgrade sees them.
-pub(super) fn changes(document: &Project, source: &Canvas, last: &Last<'_>, built: &Built) -> Vec<TechniqueChange> {
-    let carried = Carried::of(document, last.info.id);
+pub(super) fn changes(c: &Context<'_>, source: &Canvas, last: &Last<'_>, built: &Built) -> Vec<TechniqueChange> {
+    let (old, new) = (technique::param_keys(&last.info.params), technique::param_keys(&built.params));
+    let settings = built.params.iter().zip(&new).filter_map(|(param, key)| {
+        let node = source.nodes().get(&param.node)?;
+        let instance = c.kinds.get(&node.kind).and_then(|kind| kind.resolve_instance(node)).ok()?;
+        let mut spec = instance.params.params.iter().find(|spec| spec.name == param.param)?.clone();
+        // What a card upgraded to this version gets, as `technique::interface_of` has it.
+        spec.default = node.params.get(&param.param).cloned().or(spec.default);
+        Some((key.clone(), spec))
+    });
+    let settings: BTreeMap<String, ParamSpec> = settings.collect();
+    let carried = Carried::of(c.document, last.info.id, &settings);
     let mut found = Vec::new();
     let mut say = |part, change, message: String, affected| found.push(TechniqueChange { part, change, message, affected });
     for (part, noun, before, now, carried) in [
@@ -233,8 +250,9 @@ pub(super) fn changes(document: &Project, source: &Canvas, last: &Last<'_>, buil
             say(part, TechniqueChangeKind::Added, format!("New {noun}: “{}”.", port.name), 0);
         }
     }
-    let (old, new) = (technique::param_keys(&last.info.params), technique::param_keys(&built.params));
     for (param, key) in last.info.params.iter().zip(&old) {
+        // Its provider may have switched off the choice a card is on. Nothing is chosen for anyone unsaid.
+        let refused = carried.refused.get(key).copied().unwrap_or(0);
         match new.iter().position(|at| at == key).and_then(|at| built.params.get(at)) {
             None => {
                 let affected = carried.params.get(key).copied().unwrap_or(0);
@@ -244,11 +262,19 @@ pub(super) fn changes(document: &Project, source: &Canvas, last: &Last<'_>, buil
                 }
                 say(TechniquePart::Params, TechniqueChangeKind::Removed, message, affected);
             }
-            Some(same) if same.name != param.name => {
-                let message = format!("The setting “{}” is called “{}” now. Its value stays.", param.name, same.name);
-                say(TechniquePart::Params, TechniqueChangeKind::Renamed, message, 0);
+            Some(same) => {
+                if refused > 0 {
+                    let gets = settings.get(key).and_then(|spec| super::draft::shown(&spec.control, spec.default.as_ref()));
+                    let gets = gets.map_or_else(|| "leaves it empty".to_owned(), |value| format!("sets it to “{value}”"));
+                    let message = format!("The setting “{}” no longer takes the value {} for it; upgrading {gets}.", same.name, using(refused));
+                    say(TechniquePart::Params, TechniqueChangeKind::Retyped, message, refused);
+                }
+                if same.name != param.name {
+                    let stays = if refused == 0 { "Its value stays." } else { "Other values stay." };
+                    let message = format!("The setting “{}” is called “{}” now. {stays}", param.name, same.name);
+                    say(TechniquePart::Params, TechniqueChangeKind::Renamed, message, 0);
+                }
             }
-            Some(_) => {}
         }
     }
     for param in built.params.iter().zip(&new).filter(|(_, key)| !old.contains(key)).map(|(param, _)| param) {

@@ -87,6 +87,9 @@ pub struct TechniqueParamChoice {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub example: Option<String>,
+    /// Why the card can't run with the value it has: its provider switched that choice off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// What `technique.draft` answers with.
@@ -196,6 +199,16 @@ fn example(value: Option<&Value>) -> Option<String> {
     }
 }
 
+/// [`example`], with a choice as its setting calls it; none for one the setting doesn't list.
+pub(super) fn shown(control: &ParamControl, value: Option<&Value>) -> Option<String> {
+    match (control, value) {
+        (ParamControl::Choice { options }, Some(Value::Text(value))) => {
+            options.iter().find(|option| &option.value == value).map(|option| option.label.clone())
+        }
+        (_, value) => example(value),
+    }
+}
+
 /// What an input or output is called: after its card, unless the card is only called after its file.
 fn port_name(c: &Context<'_>, node: &Node, port: &nodecraft_graph::Port) -> String {
     let title = node.title.trim();
@@ -262,7 +275,12 @@ fn param_choices(c: &Context<'_>, nodes: &[&Node], fed: &BTreeSet<(NodeId, &str)
             continue;
         }
         let Ok(instance) = c.kinds.get(&node.kind).and_then(|kind| kind.resolve_instance(node)) else { continue };
-        let resolved = instance.params.resolve(&node.params, false).ok();
+        // A value its setting no longer takes hides nothing: the others are what they are without it.
+        let takes = |name: &String, value: &Value| {
+            instance.params.params.iter().find(|spec| spec.name == *name).is_some_and(|spec| spec.control.validate_value(value).is_ok())
+        };
+        let taken = node.params.iter().filter(|(name, value)| takes(name, value)).map(|(name, value)| (name.clone(), value.clone())).collect();
+        let resolved = instance.params.resolve(&taken, false).ok();
         for spec in &instance.params.params {
             if !kept.contains(&spec.name.as_str()) {
                 // A prompt that comes in through a wire is what the wired card says.
@@ -274,18 +292,15 @@ fn param_choices(c: &Context<'_>, nodes: &[&Node], fed: &BTreeSet<(NodeId, &str)
                 }
                 suggested = suggested.saturating_add(1);
             }
+            let now = node.params.get(&spec.name).or_else(|| resolved.as_ref()?.values.get(&spec.name));
             found.push(TechniqueParamChoice {
                 node: node.id,
                 param: spec.name.clone(),
                 name: bounded(&spec.label),
                 card: called(c.kinds, node),
                 label: spec.label.clone(),
-                example: match (&spec.control, resolved.as_ref().map_or(&node.params, |resolved| &resolved.values).get(&spec.name)) {
-                    (ParamControl::Choice { options }, Some(Value::Text(value))) => {
-                        options.iter().find(|option| &option.value == value).map(|option| option.label.clone())
-                    }
-                    (_, value) => example(value),
-                },
+                example: shown(&spec.control, now),
+                problem: super::switched_off::notice(c, node, &spec.name),
             });
         }
     }

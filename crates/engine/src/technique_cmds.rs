@@ -31,6 +31,7 @@ use std::{
 
 mod draft;
 mod lineage;
+mod switched_off;
 
 use draft::draft as draft_run;
 pub use draft::{TechniqueDraft, TechniqueDraftParam, TechniqueDraftPort, TechniqueParamChoice, TechniquePortChoice, TechniqueSuggestion, suggestion};
@@ -415,6 +416,22 @@ fn build(c: &Context<'_>, draft: &Draft<'_>, published: CanvasId, seed: NodeId, 
                     let problem = blocker.message_named(canvas, |node| called(c.kinds, node));
                     // The card to do something about: the one above, when that is what is wrong.
                     let about = blocker.upstream.unwrap_or(blocker.node);
+                    // A choice its provider switched off is said beside the setting that holds it.
+                    let off: Vec<(usize, String)> = match canvas.nodes().get(&about) {
+                        Some(node) => (param_places.iter().zip(&exposed))
+                            .filter(|(_, param)| param.node == about)
+                            .filter_map(|(at, param)| Some((*at, switched_off::notice(c, node, &param.param)?)))
+                            .collect(),
+                        None => Vec::new(),
+                    };
+                    if !off.is_empty() {
+                        if said.insert(about) {
+                            for (at, notice) in off {
+                                issues.add_as(TechniquePart::Params, Some(at), Some(about), problem.clone(), notice);
+                            }
+                        }
+                        continue;
+                    }
                     let index = inputs.iter().zip(&input_places).find(|(input, _)| input.node == about).map(|(_, at)| *at);
                     let part = if index.is_some() { TechniquePart::Inputs } else { TechniquePart::Cards };
                     if !canvas.nodes().get(&about).is_some_and(|node| is_empty_source(c.kinds, node)) {
@@ -626,7 +643,7 @@ fn checked(c: &Context<'_>, draft: &Draft<'_>, pricing: Pricing<'_>) -> Result<T
     let source = source(c, draft.canvas)?;
     let last = draft.technique.and_then(|technique| Last::of(c.document, technique, source));
     let changes = match &last {
-        Some(last) if !built.outputs.is_empty() => lineage::changes(c.document, source, last, &built),
+        Some(last) if !built.outputs.is_empty() => lineage::changes(c, source, last, &built),
         _ => Vec::new(),
     };
     Ok(TechniqueCheck {
@@ -882,7 +899,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 &["canvas"],
                 json!({"canvas": uuid(), "nodes": {"type": "array", "maxItems": nodecraft_graph::MAX_NODES, "items": uuid()}, "technique": uuid()})
             ),
-            "{canvas, nodes?: [NodeId], technique?} -> {draft: {canvas, technique?, name, description, category, tags, inputs, outputs, params}, inputs, outputs, params, version, missing}; a first draft for publishing `nodes` (all of the canvas when left out), in the fields technique.check takes: cards nothing is made from are outputs, the text and media sources they are made from inputs, and prompts typed on generation cards settings, named after their cards. With `technique`, its last version again on the cards it was made from, to publish the next one: each input, output and parameter has its `key` from before, `version` is that version and `missing` names what it had and the canvas no longer has: the card is gone, or the card has no such output or parameter now. `inputs`, `outputs` and `params` list what else could be chosen, with each card's title and present value. Read-only.",
+            "{canvas, nodes?: [NodeId], technique?} -> {draft: {canvas, technique?, name, description, category, tags, inputs, outputs, params}, inputs, outputs, params, version, missing}; a first draft for publishing `nodes` (all of the canvas when left out), in the fields technique.check takes: cards nothing is made from are outputs, the text and media sources they are made from inputs, and prompts typed on generation cards settings, named after their cards. With `technique`, its last version again on the cards it was made from, to publish the next one: each input, output and parameter has its `key` from before, `version` is that version and `missing` names what it had and the canvas no longer has: the card is gone, or the card has no such output or parameter now. `inputs`, `outputs` and `params` list what else could be chosen, with each card's title and present value; a setting has a `problem` when it is on a choice its provider switched off. Read-only.",
             draft_run
         ),
         spec!(
@@ -894,7 +911,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     "tags": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 64}},
                     "inputs": ports(), "outputs": ports(), "params": params_schema()})
             ),
-            "{canvas, technique?, name?, description?, category?, tags?, inputs?: [{node, port?, name?, description?, key?}], outputs: [{node, port?, name?, description?, key?}], params?: [{node, param, name?, description?, key?}]} -> {ok, problems: [text], issues: [{message, part, index?, node?}], nodes: [NodeId], inputs, outputs, jobs, price, version, since, changes: [{part, change, message, affected}], uses: [{canvas, node, version}]}; whether technique.publish would accept the same fields, with inputs as the nodes a caller replaces (no incoming wires). `port` may be left out for a node with one output. `jobs` counts one run's jobs, batch items included (at most 1000); `issues` are the problems again with where each belongs: `part` is name, inputs, outputs, params or cards, and `index` its place in that list. `price` is what those jobs cost by the local catalog, {totals, complete, up_to}, not complete while a provider it needs isn't set up in this session, or null; nothing is asked of a provider. `version` is the number it would get. With `technique`, `since` is its last version, `changes` what this one changes, `affected` counting the placed cards that lose a wire or a value by it, and `uses` the first 1000 cards that run the technique. Read-only.",
+            "{canvas, technique?, name?, description?, category?, tags?, inputs?: [{node, port?, name?, description?, key?}], outputs: [{node, port?, name?, description?, key?}], params?: [{node, param, name?, description?, key?}]} -> {ok, problems: [text], issues: [{message, part, index?, node?}], nodes: [NodeId], inputs, outputs, jobs, price, version, since, changes: [{part, change, message, affected}], uses: [{canvas, node, version}]}; whether technique.publish would accept the same fields, with inputs as the nodes a caller replaces (no incoming wires). `port` may be left out for a node with one output. `jobs` counts one run's jobs, batch items included (at most 1000); `issues` are the problems again with where each belongs: `part` is name, inputs, outputs, params or cards, and `index` its place in that list. `price` is what those jobs cost by the local catalog, {totals, complete, up_to}, not complete while a provider it needs isn't set up in this session, or null; nothing is asked of a provider. `version` is the number it would get. With `technique`, `since` is its last version, `changes` what this one changes, `affected` counting the placed cards that lose a wire or a value of theirs by it, and `uses` the first 1000 cards that run the technique. Read-only.",
             run_check
         ),
         spec!(
