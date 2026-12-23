@@ -76,7 +76,9 @@ fn bfl33_underscore_task_queue_resume_download_and_credential_boundary() {
         assert!(matches!(block_on(p.poll(&restored)).unwrap(), JobProgress::Running { fraction: None, .. }));
     }
     let JobProgress::Done(done) = block_on(p.poll(&restored)).unwrap() else { panic!("done") };
-    assert_eq!(done.usage, crate::Usage::default(), "credits are not silently converted to dollars");
+    // 1.4 credits at $0.01 each, as the receipt said; the saved handle carried it.
+    let cost = Some(nodecraft_types::Money::new(nodecraft_types::Currency::USD, 14_000));
+    assert_eq!(done.usage, crate::Usage { cost, ..Default::default() });
     assert_eq!(done.outputs, [Output::Bytes { mime: "image/png".into(), bytes: Arc::from(png().body) }]);
     let requests = wire.requests.lock().unwrap();
     assert_eq!(requests.len(), 6);
@@ -352,6 +354,30 @@ fn a_kontext_edit_refuses_what_it_cannot_send_before_sending_anything() {
         assert!(block_on(p.submit(&j)).is_err(), "{:?}", j.model);
     }
     assert!(wire.requests.lock().unwrap().is_empty());
+}
+
+/// A receipt that names no usable cost, a handle saved before the cost was kept, and one whose
+/// cost was tampered with all leave the job its estimate: none makes it free or loses its result.
+#[test]
+fn a_missing_or_absurd_cost_keeps_the_estimate_and_the_result() {
+    for cost in [json!(null), json!(0), json!(-2), json!("lots"), json!(1e30)] {
+        let mut receipt = json!({"id":ID,"polling_url":POLL});
+        receipt["cost"] = cost.clone();
+        let p = provider(Wire::new([reply(receipt), ready(IMAGE), png()]));
+        let Submission::Queued(saved) = block_on(p.submit(&job())).unwrap() else { panic!("queue") };
+        assert_eq!(saved.data, handle().data, "{cost}");
+        let JobProgress::Done(done) = block_on(p.poll(&saved)).unwrap() else { panic!("done") };
+        assert_eq!(done.usage.cost, None, "{cost}");
+    }
+    for cost in [json!(0), json!(-1), json!("14000"), json!(u64::MAX)] {
+        let mut saved = handle();
+        saved.data["cost_micros"] = cost.clone();
+        let JobProgress::Done(done) = block_on(provider(Wire::new([ready(IMAGE), png()])).poll(&saved)).unwrap() else { panic!("done") };
+        assert_eq!((done.outputs.len(), done.usage.cost), (1, None), "{cost}");
+    }
+    let mut unknown = handle();
+    unknown.data["price"] = json!(1);
+    assert!(block_on(provider(Wire::new([])).poll(&unknown)).is_err(), "any other field is still refused");
 }
 
 /// A saved text-to-image handle (version 1) can't claim an edit's size-free output check, and an

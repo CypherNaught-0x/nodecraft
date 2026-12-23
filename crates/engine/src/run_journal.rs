@@ -104,6 +104,13 @@ pub struct Submitted {
     pub request: Option<JobRequest>,
 }
 
+impl Submitted {
+    /// Whether it costs something, or may: what may be said to be paid for.
+    pub(crate) fn is_paid(&self) -> bool {
+        self.priced && crate::run_jobs::costs(self.estimate)
+    }
+}
+
 /// Which grant of which package version a plugin job was sent under.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

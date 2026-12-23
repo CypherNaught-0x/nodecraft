@@ -564,7 +564,7 @@ pub fn export(session: &mut Session, canvas: CanvasId, nodes: &[NodeId], out: &P
     Ok(written)
 }
 
-/// Keeps the paid results that couldn't go on their cards: writes each output to a file of its own
+/// Keeps the results that couldn't go on their cards: writes each output to a file of its own
 /// in `out`, never replacing one, and says why it isn't on its card. Texts and links are in the
 /// report as well. Without a folder there is nowhere to put a file, which the report says.
 pub fn keep(session: &Session, canvas: CanvasId, held: &[HeldOutputs], out: Option<&Path>) -> Vec<Value> {
@@ -603,7 +603,9 @@ pub fn keep(session: &Session, canvas: CanvasId, held: &[HeldOutputs], out: Opti
             }
             outputs.push(entry);
         }
-        kept.push(json!({"node": result.node, "provider": result.provider, "model": result.model, "reason": result.reason, "outputs": outputs}));
+        kept.push(
+            json!({"node": result.node, "provider": result.provider, "model": result.model, "reason": result.reason, "paid": result.paid, "outputs": outputs}),
+        );
     }
     kept
 }
@@ -710,7 +712,8 @@ pub fn report_text(report: &Value) -> String {
     }
     for held in report["held"].as_array().into_iter().flatten() {
         let node = held["node"].as_str().unwrap_or_default();
-        out.push_str(&format!("{node}: a paid result isn't on its card: {}\n", held["reason"].as_str().unwrap_or_default()));
+        let paid = if held["paid"] == false { "" } else { "paid " };
+        out.push_str(&format!("{node}: a {paid}result isn't on its card: {}\n", held["reason"].as_str().unwrap_or_default()));
         for output in held["outputs"].as_array().into_iter().flatten() {
             if let Some(path) = output["path"].as_str() {
                 out.push_str(&format!("wrote {path}\n"));

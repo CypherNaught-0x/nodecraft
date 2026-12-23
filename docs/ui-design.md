@@ -303,7 +303,7 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | **Run workflow** in the palette | the same, for the whole workflow (`run.workflow`, mode `workflow`): every generation and technique card, fresh or not, plus everything **Run changed** would run; a fresh action keeps its result. Never starts without the confirmation |
 | Click a card's **Out of date** (shown when its result no longer matches its inputs) | quote a refresh of that card with whatever upstream is stale or missing (`run.quote`, mode `with_upstream`) and confirm it as above, in a dialog titled **Refresh** |
 | Hover a card's **Can't check** (shown on the first checked card `canvas.stale` could not hash) | the tooltip says its inputs can't be checked, names the failing upstream card by its title (or the card itself), the error kind and the engine's reason, bounded to 512 bytes with control and bidirectional characters blanked, and how many more results can't be checked. It offers no refresh, since a run would fail the same way; **List stale results** gives the full report |
-| Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. A running card's run button is a square that stops that card the same way; where the button takes no clicks (55 to 84 % zoom, or a hidden prompt block) the square is in the title row and the price stands alone: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (why on the card), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held or to be continued) and **Finished**, each row with a small picture of what that job made (not of what its card shows now) or its kind's icon. While a job can be stopped every row keeps room at its right for that button, so prices and statuses end at one edge, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Keep result** (records it on its card; not called Retry, which on a failed job runs the card again), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). A card says its own state in its title row, an icon and a word (**Waiting**, **42 %**, **Failed**), with the time left or why it failed and what can be done where its result goes ([decision](decisions/2026-12-22-a-cards-state-is-on-the-card.md)). Once earlier runs show how long a model usually takes, a running card says about how much is left. A failed job in the queue has **Show details**, which writes out its error and what the provider or tool said; a press on **Failed** in the card's title row, or on **Details** below it, opens the queue there. Below 55% zoom the state is an icon in the card's corner, with the same press |
+| Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. A running card's run button is a square that stops that card the same way; where the button takes no clicks (55 to 84 % zoom, or a hidden prompt block) the square is in the title row and the price stands alone: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (why on the card), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held or to be continued) and **Finished**, each row with a small picture of what that job made (not of what its card shows now) or its kind's icon. While a job can be stopped every row keeps room at its right for that button, so prices and statuses end at one edge, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. Once a job ended, its price is what the usage log has: **0.35 USD charged** where the provider said so or a person confirmed it, with the estimate beside its status when it differs (**Done (est. 0.5 USD)**), and otherwise still **0.35 USD est.** Where the list holds others too, **All**, **Running**, **Failed** and **Unresolved** list some of the jobs; with more than one job, **Total** above them adds up the listed ones, each currency on its own and charged, estimated, running and unresolved amounts apart. The filter is view state, forgotten when the panel closes. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Keep result** (records it on its card; not called Retry, which on a failed job runs the card again), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). A card says its own state in its title row, an icon and a word (**Waiting**, **42 %**, **Failed**), with the time left or why it failed and what can be done where its result goes ([decision](decisions/2026-12-22-a-cards-state-is-on-the-card.md)). Once earlier runs show how long a model usually takes, a running card says about how much is left. A failed job in the queue has **Show details**, which writes out its error and what the provider or tool said; a press on **Failed** in the card's title row, or on **Details** below it, opens the queue there. Below 55% zoom the state is an icon in the card's corner, with the same press |
 | Click **Plugins** (top-right, beside **API keys**) | open the plugins panel (#172); in the browser it says packages last only for the session and can't run there (#823): every installed package with its version, state, licence, signer and grant. Type or **Choose…** a `.ncraft-plugin` file and **Check** it: a dry run shows who signed it (or that nobody did), its licence and the text of its licence and notice files, the IDs it adds and the capabilities and addresses it asks for (and, for an update, what is new), with nothing installed; **Install** or **Update** then imports it disabled. **Grant…** shows what a grant would allow, required capabilities ticked and fixed, optional ones to tick, before **Grant**; a data package says it needs none. **Enable**, **Disable**, **Revoke**, **Roll back to …** (a kept version, while disabled), **Uninstall** (asks to confirm) and **Remove unused versions** each dispatch one `plugins.*` command |
 | `−` / `+` under a generation card's prompt | one variation fewer or more. How many images one request makes (the parameter tagged `generated_image_count`) and **Variations as cards** are in **Run settings** |
 | Select one generation card | a toolbar above it: the model (opens the model picker), the aspect ratio (the choice tagged `aspect_ratio`, or else one whose options are all `W:H`), and Expand once it has an image |
@@ -844,7 +844,7 @@ threshold. Cache admission limits and rationale are in the
 ## Application menu
 
 The application row (#956) uses one icon-and-label control style for File, Tag filter, Sheets,
-Techniques, Elements, Queue, Share, Budgets, API keys, ComfyUI, Plugins, Search and Comments.
+Techniques, Elements, Queue, Share, Budgets, Spending, API keys, ComfyUI, Plugins, Search and Comments.
 File and Tag filter lead the row (#1123); navigation, activity and settings/services follow,
 separated by dividers, with Search and Comments on the right.
 Browser server settings add Providers, and a selected Technique adds Open as app. Every entry
@@ -865,7 +865,7 @@ there as over a canvas.
 
 **File** opens the File menu below it (below More once File has moved there): Open…, Open
 recent ▸ (the recent projects, each with Remove, then Clear recent projects), Save, Save as…,
-then Save workflow results… and Import folder…, then Project storage…, Copy diagnostics… (its text
+Save a copy…, Versions…, Recovery copies…, Back up… and Restore a backup…, then Save workflow results… and Import folder…, then Project storage…, Copy diagnostics… (its text
 is shown in a panel, and copied from there) and Open log folder. Shortcuts show on the right as this platform
 spells them, and in each entry's accessible name ("Open… (Ctrl+O)"). The entries run the same
 flows as the shortcuts and the palette (`file.open`, `file.save`, `file.save_as`, the results save,
@@ -878,8 +878,30 @@ same rows with a chevron (`stock::submenu`); Appearance is `choice_menu_width` w
 theme and motion in use. The menu is `file_menu_width` wide, it and its
 Open recent list scroll in a short window, and it closes on Escape, when an entry is chosen, or on
 a click outside, which never reaches the canvas (a click on another top-bar entry or a panel's
-control still acts, as before). The browser's File menu offers Open…, Save, Save as…, Project storage… and
+control still acts, as before). The browser's File menu offers Open…, Save, Save as…, Versions…, Project storage… and
 Copy diagnostics…, with the same rules: while it is open the canvas gets no keys or clicks.
+
+**Recovery copies** (from the File menu or the palette, desktop only) is a question listing every copy of
+unsaved work kept from sessions that ended unexpectedly, the last changed first: the project file's name or
+the title, when it was last changed, how many unsaved changes it holds, its size, whether the project file
+is newer, and the cards of its first canvas drawn as plain blocks. What a copy holds is read on a thread
+of its own, so the rows fill in one by one. Each has Open as copy, Show in folder and Delete…, which asks in the row. The
+startup question has "See 2 other copies…" beside Recover while there are others: the list then takes
+its place, the project stays held, and closing the list asks again. Opening a copy from there answers the
+question and leaves the work it was about under File > Recovery copies; a copy that doesn't open brings
+the question back, unless it is the one asked about, which then stays in the list until the next start asks
+again. The window says that a copy opened this way stays, also once what it opened is saved. It opens without project storage too, where copies can only be deleted: with every slot
+taken, that is what lets the next launch keep its work. The browser asks about its slots one at a time instead.
+
+**Back up** (from the File menu or the palette, desktop only) asks what goes into the backup (this
+project, the libraries) and for a passphrase, entered twice, before it asks for the file. The keyboard
+starts in the passphrase. Without one the dialog says that anyone who has the file can read it. The
+button stays disabled until something is chosen and the passphrases are long enough and the same;
+Enter does no more than the button. Writing goes on in the background as an export does.
+**Restore a backup** asks for the file first, then for its passphrase, the project's folder and whether
+to add to the libraries. A wrong passphrase is said under its field. While it restores a dialog shows
+the progress and Cancel, which leaves nothing behind; at the end it lists what was added and what
+wasn't, with **Open the project**. See [the format](backup-format.md).
 
 **Project storage** (from the File menu or the palette) shows how much of its limits the project and
 its recovery copy use, each as a line over a bar. From 80% a line and its bar turn `stale`, File
@@ -889,6 +911,17 @@ itself, saying what is removed and that undo can't reach past it, and only a cli
 run is in progress the button is disabled, since the run may still need that media. A run the project
 has no room for says so in its confirmation, which offers **Project storage…** in place of a start
 button; **Change budgets…** shows only when a budget refuses the run.
+
+**Versions** (from the File menu or the palette) keeps the project as it is under a name, and lists
+what was kept, newest first, with its date and number of cards. Choosing one shows what changed
+since, card by card, and offers **Restore** (one undoable step, which keeps the project as it was as
+a version first), **Open as copy** (asks about unsaved changes as Open does, and leaves this
+project's file alone), Rename… and Delete…, which asks in the panel. Below them **Earlier saves** lists
+what the project's file held before each of its last saves, each with Open as copy; it shows only once
+something was saved over. Choosing Save in that question never drops the earlier save that was chosen,
+and an opened copy is unsaved work from the start: opening something else, or leaving the browser tab,
+asks, and quitting keeps it for the next start. See the decisions on [named versions](decisions/2026-12-22-named-versions.md) and
+[earlier saves](decisions/2026-12-22-earlier-saves.md).
 
 **Tag filter** opens the tag panel below the row, and closes it again. While a filter is active the
 entry shows the match count beside its label and in its accessible name ("Tag filter (3
@@ -1198,7 +1231,7 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 
 | Surface | Kind | Moves | Resizes | Dismiss |
 |---|---|---|---|---|
-| Sheets, Techniques, Elements, Queue, Share live, Budgets, Project storage, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation | floating panel | header | right/bottom edges, corner | close button or its row control |
+| Sheets, Techniques, Elements, Queue, Share live, Budgets, Spending, Project storage, Versions, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation | floating panel | header | right/bottom edges, corner | close button or its row control |
 | Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Publish as Technique, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
 | Shared parameters (bulk) | fixed: pinned top-right while several nodes are selected; panels opening over it step below its header | no | no | change the selection |
 | Application row, Tag filter, Format selection, Search, Discussions, minimap | pinned chrome | no | no | its own control |
@@ -1207,6 +1240,9 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 | Model preview changed, Review model change, Rename field | question (`floating::question`), above panels | no (centred) | no | its buttons, Enter (primary), Escape or the backdrop (cancel) |
 | Unsaved changes (browser) | question (`floating::question`), above panels | no (centred) | no | its buttons; Escape or the backdrop cancels; Enter does nothing |
 | Changed on disk | question (`floating::question`), above panels | no (centred) | no | its buttons (Save a copy…, Save anyway, Reload, Cancel); Enter saves a copy, Escape cancels |
+| Recovery copies (desktop) | question (`floating::question`), above panels | no (centred) | no | its buttons; Escape closes it, back to the recovery question if that is waiting |
+| Back up, Restore a backup, Backup restored (desktop) | question (`floating::question`), above panels | no (centred) | no | its buttons; Enter does what the main button does; Escape cancels |
+| Restoring the backup (desktop) | question (`floating::question`), above panels | no (centred) | no | Cancel, or when it is done |
 | Recovery (desktop and browser) | question (`floating::question`), above panels | no (centred) | no | its buttons; Enter recovers (or keeps a copy that can't be read); Escape does nothing |
 | Run quote, export and the other modals | modal, above panels | no (centred) | no | their buttons only (Escape where noted); Enter is never wired to a paid run |
 | Notice, update banner, pending drop, folder import, library import, background export | notice | no | no | its own button |
@@ -1232,7 +1268,7 @@ and no crossing controls inside their `Dialog` node.
 
 | Surface | Opens from | Kind | Covered by |
 |---|---|---|---|
-| Sheets, Techniques, Elements, Budgets, API keys | top bar | floating panel | `menus959_tests` (open, area, overlap, close) |
+| Sheets, Techniques, Elements, Budgets, Spending, API keys | top bar | floating panel | `menus959_tests` (open, area, overlap, close) |
 | ComfyUI servers, Plugins | top bar (disabled without their service) | floating panel | `menus959_tests` (opened through their state), `topbar_tests` (disabled state) |
 | Queue | top bar (disabled without runs) | floating panel | `held_restart_tests` (with the layout check) |
 | Automation | top bar (with an MCP host) | floating panel | `automation::tests` (with the layout check, server running) |
@@ -1278,6 +1314,32 @@ states, tokens), before-and-after screenshots, and Escape closing a floating pan
 The dialogs migrated in #1116 consume their Escape (each test checks the canvas selection
 survives it); the remaining top-bar panels still close only by their button, since several canvas
 handlers read Escape without consuming it.
+
+### Spending
+
+**Spending** in the top bar (or **Show spending** in the palette) shows what jobs cost in the last 7,
+30 or 90 days, or in all, from the [usage log](usage-accounting.md#what-was-spent)
+(`crate::spending`). It changes nothing. From the top: the total, a bar for each day, what the total
+is made of, and a table by model, provider, project or day. **Save CSV…** saves a line for each job of
+the time shown.
+
+- **One currency at a time.** With several, a choice beside the time says which. They are never added
+  and never share a scale; a row that was also charged in another says so. The number of jobs beside
+  an amount is that of the jobs it was charged for: "4 of 6 jobs" where others have another currency
+  or no known price.
+- **How sure an amount is** has its own line and its own fill, the same in the bars and beside the
+  name: charged is solid `accent`, estimated solid `control_stroke`, running an outline of it, and
+  what may have been billed a `stale` outline with stripes. Strength and pattern tell them apart, not
+  hue; `chart::tests::fills_stand_out_in_both_themes` holds each at 3:1 against the panel and the two
+  solid ones at 3:1 against each other. Parts of a bar have the panel showing between them.
+- **Nothing needs a hover.** The scale and the days are written out, and so is every bar's amount
+  where all have the room, else the highest one's. The table by day has every value, and each bar has
+  a name for a screen reader; pointing at it shows the same.
+- **Jobs without a known price** and charges whose day is no longer kept have lines of their own,
+  outside the chart. The second are in the total only when all is shown.
+- Past 92 days a bar stands for whole weeks, and a line says how many days.
+- What may have been billed has **Review…**, which opens Charges to review (desktop). A model whose
+  provider keeps charging something else than quoted is named, since its price is probably out of date.
 
 ### Notices
 
@@ -1439,6 +1501,7 @@ Our own, in `assets/icons/nodecraft/`:
 | `Run`, `Play`, `Pause`, `Stop`, `Retry`, `Clock`, `Expand` | running, playing and waiting |
 | `Copy`, `Download`, `Publish`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent` | actions on a card or a selection |
 | `Fit`, `Map`, `Keyboard`, `Sun`, `Sliders`, `Ratio` | the view, settings and parameters |
+| `Chart` | the Spending button |
 
 Use `Icon::button` for an icon beside action text; it retains the ordinary Button label,
 keyboard behavior and disabled state. For an icon-only control use `Icon::icon_button`, which

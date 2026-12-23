@@ -71,6 +71,17 @@ impl Date {
     pub fn days_after(self, earlier: Self) -> u64 {
         self.days_since_epoch().saturating_sub(earlier.days_since_epoch())
     }
+
+    /// As catalog files write it: `2027-01-06`.
+    pub fn iso(self) -> String {
+        format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+
+    /// For a narrow place that needs no year: `6 Jan`.
+    pub fn short(self) -> String {
+        let month = MONTHS.get(usize::from(self.month).saturating_sub(1)).copied().unwrap_or_default();
+        format!("{} {}", self.day, month.get(..3).unwrap_or(month))
+    }
 }
 
 impl std::str::FromStr for Date {
@@ -110,7 +121,7 @@ mod tests {
     fn days_parse_strictly_and_read_naturally() {
         let date: Date = "2027-01-06".parse().unwrap();
         assert_eq!(date, Date::new(2027, 1, 6).unwrap());
-        assert_eq!(date.to_string(), "6 January 2027");
+        assert_eq!((date.to_string(), date.short(), date.iso()), ("6 January 2027".into(), "6 Jan".into(), "2027-01-06".into()));
         assert!("2028-02-29".parse::<Date>().is_ok());
         for bad in
             ["", "2027-1-6", "2027-02-29", "2100-02-29", "2027-13-01", "2027-00-10", "2027-01-00", "1969-12-31", "2027-01-06-01", "2027/01/06", "٢٠٢٧-01-06"]

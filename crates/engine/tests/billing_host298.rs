@@ -280,6 +280,8 @@ fn left_open(key: &str) -> UsageLog {
         cost: usd(40),
         idempotency_key: key.into(),
         status: Charge::Estimate,
+        basis: None,
+        quoted: None,
     })
     .unwrap();
     log
@@ -358,4 +360,75 @@ fn a_charge_whose_job_handle_is_only_kept_is_decided_and_the_handle_let_go() {
     drive(&mut f);
     let keys: Vec<String> = f.mock.requests().into_iter().map(|job| job.idempotency_key).collect();
     assert!(matches!(keys.as_slice(), [first, second] if first != second), "{keys:?}");
+}
+
+fn listed_charge(f: &mut Fixture) -> serde_json::Value {
+    let jobs = f.session.dispatch("run.jobs", &json!({})).unwrap();
+    let jobs = jobs["jobs"].as_array().unwrap().iter().filter(|job| job["provider"] == "mock").cloned().collect::<Vec<_>>();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    jobs[0]["charge"].clone()
+}
+
+/// The queue shows what a job was charged once it finished, not what it was quoted at.
+#[test]
+fn a_finished_job_shows_its_settled_charge_and_the_summary_adds_it_up() {
+    let mut model = MockModel::new(MockOutput::Text);
+    model.cost = Some(usd(7_000));
+    let mut f = fixture_with(model);
+    start(&mut f);
+    drive(&mut f);
+    let charge = listed_charge(&mut f);
+    assert_eq!((&charge["settled"]["micros"], &charge["reported"], &charge["unresolved"]), (&json!(7_000), &json!(true), &json!(null)));
+    let view = f.host.jobs().into_iter().find(|view| view.provider.is_some()).unwrap();
+    assert_eq!((view.estimate, view.charge.and_then(|charge| charge.settled)), (Some(usd(10_000)), Some(usd(7_000))));
+    let summary = f.session.dispatch("usage.summary", &json!({"by": "provider"})).unwrap();
+    assert_eq!(summary["rows"][0]["amounts"][0]["charged"], json!({"micros": 7_000, "text": "0.007 USD", "jobs": 1}));
+
+    // A provider that says nothing: the settled figure is still an estimate.
+    let mut f = fixture_with(MockModel::new(MockOutput::Text));
+    start(&mut f);
+    drive(&mut f);
+    let charge = listed_charge(&mut f);
+    assert_eq!((&charge["settled"]["micros"], &charge["reported"]), (&json!(10_000), &json!(false)));
+}
+
+#[test]
+fn a_job_that_may_have_been_billed_shows_so_until_a_person_decides() {
+    let mut f = fixture();
+    start(&mut f);
+    drive(&mut f);
+    let charge = listed_charge(&mut f);
+    assert_eq!((&charge["settled"], &charge["unresolved"]["micros"], &charge["released"]), (&json!(null), &json!(10_000), &json!(false)));
+    let decision = release_first(&mut f.session);
+    f.session.dispatch("usage.resolve_unresolved", &decision).unwrap();
+    // The desktop app looks at the log first after a decision.
+    f.host.sync_usage(&mut f.session);
+    f.host.pump(&mut f.session);
+    let charge = listed_charge(&mut f);
+    assert_eq!((&charge["unresolved"], &charge["released"]), (&json!(null), &json!(true)));
+}
+
+/// The log is shared by every project, so it keeps what a charged one is called: its file.
+#[test]
+fn a_charged_project_keeps_its_file_name_in_the_usage_log() {
+    use nodecraft_format::{AssetStore, MemoryStorage, Snapshot};
+    let project = ProjectId::from_bytes([1; 16]);
+    let store = Flaky::default();
+    let mut usage = left_open("lost");
+    usage.record(UsageEntry { project: Some(project), idempotency_key: "b".into(), ..left_open("lost").entries().next().unwrap().clone() }).unwrap();
+    saved(&store, usage, Vec::new());
+    let (_, host, _) = launch(store);
+    let document = Project::new(project, "Title").unwrap();
+    let snapshot = Snapshot { project: document, assets: AssetStore::default(), epoch: 0 };
+    let mut session = Session::with_storage(snapshot, Box::new(MemoryStorage::default())).unwrap();
+    let name = |session: &mut Session| {
+        let summary = session.dispatch("usage.summary", &json!({"by": "project"})).unwrap();
+        let row = summary["rows"].as_array().unwrap().iter().find(|row| row["project"] == json!(project)).unwrap();
+        row["project_name"].clone()
+    };
+    host.install(&mut session);
+    assert_eq!(name(&mut session), json!(null), "it was never saved");
+    session.dispatch("file.save_as", &json!({"location": "private/folder/Harbour at dawn.ncraft"})).unwrap();
+    host.install(&mut session);
+    assert_eq!(name(&mut session), json!("Harbour at dawn"), "never its folder");
 }

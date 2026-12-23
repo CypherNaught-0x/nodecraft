@@ -15,8 +15,22 @@ use egui_kittest::{
 const SIZES: [Vec2; 3] = [Vec2::new(640.0, 400.0), Vec2::new(800.0, 520.0), Vec2::new(1440.0, 900.0)];
 
 /// The row's entries in the headless shell, in row order: File and Tag filter lead it (#1123).
-const ENTRIES: [&str; 13] =
-    ["File", "Tag filter", "Sheets", "Techniques", "Elements", "Queue", "Share", "Budgets", "API keys", "ComfyUI", "Plugins", "Search (Ctrl+F)", "Comments"];
+const ENTRIES: [&str; 14] = [
+    "File",
+    "Tag filter",
+    "Sheets",
+    "Techniques",
+    "Elements",
+    "Queue",
+    "Share",
+    "Budgets",
+    "Spending",
+    "API keys",
+    "ComfyUI",
+    "Plugins",
+    "Search (Ctrl+F)",
+    "Comments",
+];
 
 /// The entries between Tag filter and Search, which leave the row first, from its right.
 const BODY: std::ops::Range<usize> = 2..11;

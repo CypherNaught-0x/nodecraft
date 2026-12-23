@@ -91,7 +91,7 @@ fn v2_writers_round_trip_pins_replies_resolved_notes_and_recovery_rejects_bad_re
     let bad = Changeset::new(vec![Change::SetCommentPin { canvas, id, node: Some(missing), pos: Position::default() }]);
     let mut recovery = checkpoint.bytes;
     recovery.extend(journal::frame(checkpoint.identity, 1, &bad, &snapshot.assets, &Default::default()).unwrap());
-    assert!(journal::recover(&recovery).is_err());
+    assert!(crate::recovery::first_change_is_unreadable(&recovery));
 }
 #[test]
 fn v1_headers_reject_v2_fields_and_future_versions_before_typed_graph_decode() {
@@ -177,7 +177,7 @@ fn checksummed_legacy_put_comment_with_omitted_pos_cannot_smuggle_thread_fields(
         bytes.extend_from_slice(blake3::hash(&replacement).as_bytes());
         bytes.extend(replacement);
         bytes.extend_from_slice(&JOURNAL[payload_at + frame_len..]);
-        assert!(journal::recover(&bytes).is_err(), "{field}");
+        assert!(crate::recovery::first_change_is_unreadable(&bytes), "{field}");
     }
 }
 
@@ -217,7 +217,7 @@ fn comments_v2_never_silently_drops_future_tags_or_fields_in_archives_or_records
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(blake3::hash(&payload).as_bytes());
         bytes.extend(payload);
-        assert!(journal::recover(&bytes).is_err());
+        assert!(crate::recovery::first_change_is_unreadable(&bytes));
     }
     let mut extension = base;
     extension["project"]["canvases"][&canvas_key]["unrelated_extension"] = serde_json::json!({"tags":{"color":null},"field":{"rect":null,"collapsed":false}});
@@ -267,7 +267,7 @@ fn legacy_headers_also_reject_reserved_v3_roles_in_archive_and_checksummed_frame
             bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
             bytes.extend_from_slice(blake3::hash(&payload).as_bytes());
             bytes.extend(payload);
-            assert!(journal::recover(&bytes).is_err());
+            assert!(crate::recovery::first_change_is_unreadable(&bytes));
         }
     }
 }
@@ -288,7 +288,7 @@ fn frozen_legacy_journals_reject_all_new_bulk_operation_names() {
             bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
             bytes.extend_from_slice(blake3::hash(&payload).as_bytes());
             bytes.extend(payload);
-            assert!(journal::recover(&bytes).is_err(), "{operation}");
+            assert!(crate::recovery::first_change_is_unreadable(&bytes), "{operation}");
         }
     }
 }

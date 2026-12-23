@@ -303,6 +303,25 @@ impl<'open> Panel<'open> {
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
         add_footer: Option<impl FnOnce(&mut egui::Ui)>,
     ) -> Option<egui::InnerResponse<Option<R>>> {
+        let (mut contents, mut footer, mut added) = (Some(add_contents), add_footer, None);
+        let with_footer = footer.is_some();
+        let mut body = |ui: &mut egui::Ui| {
+            if let Some(add) = contents.take() {
+                added = Some(add(ui));
+            }
+        };
+        let mut below = |ui: &mut egui::Ui| {
+            if let Some(add) = footer.take() {
+                add(ui);
+            }
+        };
+        let shown = self.frame(ctx, &mut body, with_footer.then_some(&mut below))?;
+        Some(egui::InnerResponse::new(added, shown))
+    }
+
+    /// The panel round its contents, compiled once for all panels: a copy for each is some 15 kB of the
+    /// browser's download. Both parts are added at most once.
+    fn frame(self, ctx: &Context, add_contents: &mut dyn FnMut(&mut egui::Ui), add_footer: Option<&mut dyn FnMut(&mut egui::Ui)>) -> Option<egui::Response> {
         let Panel { window, id, title, hint, open, mut toggle, vscroll, opens: _, t } = self;
         if open.as_deref() == Some(&false) {
             return None;
@@ -325,12 +344,11 @@ impl<'open> Panel<'open> {
             }
             close = panel_header(ui, id, [&title, &hint], toggle.as_mut(), open.is_some(), &t);
             let add_all = |ui: &mut egui::Ui| {
-                let added = add_contents(ui);
+                add_contents(ui);
                 if let Some(add_footer) = inside {
                     ui.add_space(t.space_m);
                     from_the_right(ui, &t, add_footer);
                 }
-                added
             };
             let Some(add_footer) = below else {
                 if vscroll {
@@ -349,19 +367,17 @@ impl<'open> Panel<'open> {
                 ui.spacing_mut().item_spacing.y = gap;
                 add_all(ui)
             };
-            let added = if vscroll {
-                let added = scrolled(ui, room, &t, fill);
+            if vscroll {
+                scrolled(ui, room, &t, fill);
                 ui.add_space(t.space_m);
-                added
             } else {
                 // Content that fits itself to the room ends at the line above the footer.
                 let size = Vec2::new(ui.available_width(), room + t.space_m);
                 ui.allocate_ui(size, |ui| {
                     ui.spacing_mut().scroll.floating_allocated_width = t.space_m;
-                    fill(ui)
-                })
-                .inner
-            };
+                    fill(ui);
+                });
+            }
             #[cfg(test)]
             let top = ui.cursor().top() + t.stroke_hairline + t.space_s;
             let height = footer_below(ui, &t, add_footer);
@@ -370,13 +386,12 @@ impl<'open> Panel<'open> {
             if height.is_finite() {
                 ui.ctx().data_mut(|data| data.insert_temp(footer_height_id(id), height));
             }
-            added
         });
         if close && let Some(open) = open {
             *open = false;
             ctx.request_repaint();
         }
-        shown
+        shown.map(|shown| shown.response)
     }
 }
 

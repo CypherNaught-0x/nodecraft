@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
+mod put_back;
 
 /// Adapters the provider thread may be asked for before it answers; more fail as busy.
 #[cfg(not(target_arch = "wasm32"))]
@@ -338,6 +339,7 @@ pub(super) struct Runs {
     /// The cards whose last run was stopped, until they run again, and whether that was before
     /// anything of them was sent.
     stopped: BTreeMap<(CanvasId, NodeId), bool>,
+    asked_for: put_back::Asked,
     /// Cards with no job yet that wait for another's result, and the running cards something not
     /// sent yet waits for.
     waiting_cards: BTreeSet<(CanvasId, NodeId)>,
@@ -497,6 +499,7 @@ impl Runs {
             waiting: None,
             failed: BTreeMap::new(),
             stopped: BTreeMap::new(),
+            asked_for: Default::default(),
             waiting_cards: BTreeSet::new(),
             holding: BTreeSet::new(),
             running: BTreeSet::new(),
@@ -887,6 +890,7 @@ impl Runs {
         self.jobs = self.host.jobs();
         self.held = self.host.held_results();
         self.summarize();
+        self.follow_document(session);
         tick
     }
 
@@ -895,16 +899,19 @@ impl Runs {
         &self.jobs
     }
 
-    /// The paid results waiting for a decision, oldest first.
+    /// The results waiting for a decision, oldest first.
     pub(super) fn held(&self) -> &[HeldView] {
         &self.held
     }
 
-    /// Whether `view` is known to have cost something. Only its job knows, and that may have left the
-    /// list since.
+    /// Whether `view` cost something, or may have: as the jobs of its card in the list say, or as was
+    /// noted when it was held once they have left it.
     pub(super) fn held_paid(&self, view: &HeldView) -> bool {
-        let same = |job: &&JobView| job.provider.as_deref() == Some(view.provider.as_str()) && job.model.as_deref() == Some(view.model.as_str());
-        self.jobs.iter().filter(same).any(|job| job.priced)
+        let same = |job: &&JobView| {
+            job.node == view.node && job.provider.as_deref() == Some(view.provider.as_str()) && job.model.as_deref() == Some(view.model.as_str())
+        };
+        let mut jobs = self.jobs.iter().filter(same).peekable();
+        if jobs.peek().is_none() { view.paid } else { jobs.any(|job| job.priced) }
     }
 
     /// Reads the held results again, after a decision about one.
@@ -1337,6 +1344,8 @@ mod plugin_maker_tests {
                 idempotency_key: nodecraft_engine::jobs::sent_key("k", 0),
                 status: Charge::Estimate,
                 project: Some(P),
+                basis: None,
+                quoted: None,
             })
             .unwrap();
         let job = Submitted {

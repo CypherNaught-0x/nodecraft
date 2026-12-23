@@ -341,6 +341,8 @@ pub(crate) mod admission;
 mod app_mode;
 mod appearance;
 pub mod automation;
+#[cfg(not(target_arch = "wasm32"))]
+mod backup;
 mod batch_review;
 mod browser_providers;
 mod budget_caps;
@@ -375,6 +377,7 @@ mod generate;
 mod host;
 mod image_tools;
 mod input_ports;
+mod journal_upkeep;
 #[cfg(not(target_arch = "wasm32"))]
 mod keep_aside;
 #[cfg(not(target_arch = "wasm32"))]
@@ -412,6 +415,7 @@ mod price_cache;
 mod project_storage;
 mod publish_technique;
 mod recipe;
+mod versions;
 use notices::NoticeKind;
 pub(crate) use recipe::{INCLUDE as INCLUDE_RECIPE, INCLUDE_HINT as INCLUDE_RECIPE_HINT, PREVIEW as PREVIEW_RECIPE};
 mod option_fetch;
@@ -450,6 +454,7 @@ mod sheet_view;
 mod shortcuts;
 #[cfg(test)]
 mod small_windows1115_tests;
+mod spending_view;
 mod split;
 mod stale;
 mod stale_badges;
@@ -587,6 +592,9 @@ pub struct NodeCraftApp {
     /// This session's recovery journal, beside which the open project file is recorded.
     #[cfg(not(target_arch = "wasm32"))]
     recovery_journal: Option<std::path::PathBuf>,
+    /// The window of every kept copy of unsaved work.
+    #[cfg(not(target_arch = "wasm32"))]
+    recovery_window: recovery::window::RecoveryWindow,
     /// What was last recorded there about the open project file.
     #[cfg(not(target_arch = "wasm32"))]
     recorded_origin: recovery::origin::Recording,
@@ -651,6 +659,8 @@ pub struct NodeCraftApp {
     exports: export::Exports,
     #[cfg(not(target_arch = "wasm32"))]
     keep_copy: keep_copy::KeepCopy,
+    #[cfg(not(target_arch = "wasm32"))]
+    backups: backup::Backups,
     /// Includes the closing pass, so release/shortcut events cannot leak to canvas owners.
     model_frame_owned: bool,
     /// egui drops focus on a bare Escape before the frame runs, so remember last frame's.
@@ -682,7 +692,10 @@ pub struct NodeCraftApp {
     pub guidance: bool,
     /// The Budgets panel, and the caps runs are checked against (from settings, #201).
     pub budgets: crate::budgets::BudgetsPanel,
+    spending: spending_view::Spending,
     project_storage: project_storage::ProjectStoragePanel,
+    versions: versions::VersionsPanel,
+    upkeep: journal_upkeep::Upkeep,
     /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
     pub automation: automation::AutomationPanel,
     diagnostics: diagnostics::DiagnosticsPanel,
@@ -968,6 +981,8 @@ impl NodeCraftApp {
         if let Err(error) = nodecraft_engine::skills::install(&mut app.session, skills) {
             log::warn!("your skills are unavailable: {}", error.message);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        app.set_libraries_folder(store.dir().map(std::path::Path::to_owned));
         if let Some(updates) = &mut updates
             && let Some((kind, told)) = updates.take_after_update()
         {
@@ -1234,6 +1249,12 @@ impl NodeCraftApp {
         }
     }
 
+    /// A kept state took the project's place, as a copy no file holds.
+    fn kept_opened(&mut self) {
+        self.versions.replaced();
+        self.after_file_open();
+    }
+
     /// The project a new window starts with: one canvas holding a sample Text node.
     fn starter_document(kinds: &nodecraft_nodes::Registry) -> Result<(Project, CanvasId), Error> {
         let canvas = CanvasId::from_bytes([1; 16]);
@@ -1376,6 +1397,8 @@ impl NodeCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             recovery_journal: None,
             #[cfg(not(target_arch = "wasm32"))]
+            recovery_window: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             recorded_origin: Default::default(),
             title: String::new(),
             previews: crate::preview::Previews::default(),
@@ -1415,6 +1438,8 @@ impl NodeCraftApp {
             exports: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             keep_copy: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            backups: Default::default(),
             model_frame_owned: false,
             text_focused: false,
             last_text_focus: None,
@@ -1432,7 +1457,10 @@ impl NodeCraftApp {
             key_accounts: nodecraft_engine::settings::KeySettings::default(),
             guidance: false,
             budgets: crate::budgets::BudgetsPanel::default(),
+            spending: Default::default(),
             project_storage: Default::default(),
+            versions: Default::default(),
+            upkeep: Default::default(),
             automation: automation::AutomationPanel::default(),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1540,6 +1568,9 @@ impl NodeCraftApp {
             // For hosts that draw without calling `logic` first (tests); a no-op once started.
             self.begin_startup_open();
             self.poll_save(ui.ctx());
+            if !self.recovery_deciding() {
+                self.journal_upkeep(ui.ctx());
+            }
             let t = *self.theme.tokens();
             self.recovery_dialog(ui.ctx(), &t);
             self.track_recovery(ui.ctx());
@@ -1554,6 +1585,7 @@ impl NodeCraftApp {
             // Not while the load's recovery question is pending: its answer may replace the
             // document.
             if !self.web_recovery_owns_input() {
+                self.journal_upkeep(ui.ctx());
                 self.live_recompute(ui.ctx());
             }
         }
@@ -1573,6 +1605,8 @@ impl NodeCraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let file_owns_input = self.keep_copy_question(ui.ctx()) || file_owns_input;
+        #[cfg(not(target_arch = "wasm32"))]
+        let file_owns_input = self.backup_frame(ui.ctx()) || file_owns_input;
         let file_owns_input = self.results_overlay(ui.ctx()) || self.card_export_overlay(ui.ctx()) || self.export_overlay(ui.ctx()) || file_owns_input;
         // Drawn after the results window, which can open it: it goes on top.
         let file_owns_input = self.recipe_overlay(ui.ctx()) || file_owns_input;
@@ -2766,6 +2800,26 @@ impl NodeCraftApp {
                     self.project_storage.open();
                     palette::remember(ui.ctx(), &palette::Target::Command("project.storage"));
                 }
+                palette::Outcome::Chosen(palette::Target::Command("recovery.list")) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.open_recovery_window(ui.ctx());
+                    #[cfg(target_arch = "wasm32")]
+                    self.notify(NoticeKind::Info, "In the browser, NodeCraft asks about unsaved work when the page opens.");
+                    palette::remember(ui.ctx(), &palette::Target::Command("recovery.list"));
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                palette::Outcome::Chosen(palette::Target::Command(id @ ("backup.create" | "backup.restore"))) => {
+                    if id == "backup.create" {
+                        self.open_back_up()
+                    } else {
+                        self.open_restore_backup()
+                    }
+                    palette::remember(ui.ctx(), &palette::Target::Command(id));
+                }
+                palette::Outcome::Chosen(palette::Target::Command(id @ ("version.list" | "file.versions"))) => {
+                    self.versions.open();
+                    palette::remember(ui.ctx(), &palette::Target::Command(id));
+                }
                 palette::Outcome::Chosen(palette::Target::Command(id)) => {
                     // A file command runs once its file is picked; choosing it opens the picker.
                     let ran = if matches!(id, "file.open" | "file.save" | "file.save_as") {
@@ -2831,7 +2885,9 @@ impl NodeCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.comfy_server_panel(ctx, t);
         self.budgets_panel(ctx, t);
+        self.spending_panel(ctx, t);
         self.project_storage_panel(ctx, t);
+        self.versions_panel(ctx, t);
         self.automation_panel(ctx, t);
         self.diagnostics_panel(ctx, t);
         self.queue_panel(ctx, t);
@@ -3487,6 +3543,12 @@ impl NodeCraftApp {
                 }
                 continue;
             }
+            // They ask for the rest in a window of their own.
+            #[cfg(not(target_arch = "wasm32"))]
+            if matches!(spec.id, "backup.create" | "backup.restore") {
+                entries.push(palette::Entry::command(spec, None));
+                continue;
+            }
             let params = self.palette_command_params(spec.id);
             if !palette::takes(spec, &params) {
                 continue;
@@ -3862,6 +3924,8 @@ mod reader_tests;
 mod recraft35_tests;
 #[cfg(test)]
 mod retired_model_tests;
+#[cfg(test)]
+mod retired_value_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod run_pictures_tests;

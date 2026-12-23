@@ -152,6 +152,12 @@ impl NodeCraftApp {
         if id == nodecraft_engine::diagnostics_cmds::REPORT {
             return self.open_diagnostics();
         }
+        // The figures are read in their panel.
+        if id == "usage.summary" {
+            self.spending.open_panel();
+            self.notice = None;
+            return true;
+        }
         // The review is read a page at a time in its panel.
         #[cfg(not(target_arch = "wasm32"))]
         if id == "usage.ownership" || id == "usage.unresolved" {

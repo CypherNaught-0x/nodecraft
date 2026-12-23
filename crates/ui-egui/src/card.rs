@@ -226,9 +226,9 @@ pub struct CardView<'a> {
     pub audio: Option<crate::audio::AudioView>,
     /// The node's 3D model, when it has one (#111).
     pub mesh: Option<crate::mesh_view::CardMesh<'a>>,
-    /// A plugin card its plugin's current version would change (#173): another version's
-    /// ports, lock or settings.
-    pub outdated: bool,
+    /// Why the card needs an update, when it does: a plugin card with another version's ports, lock
+    /// or settings (#173), or a choice its model's provider switched off (#1221).
+    pub outdated: Option<String>,
     /// The card is switched off and passes on what it is given: the one state that is drawn
     /// see-through.
     pub bypassed: bool,
@@ -443,7 +443,7 @@ pub fn show(
             composer: composer.is_some(),
             in_footer: None,
             missing: None,
-            outdated,
+            outdated: outdated.as_deref(),
             export_folder: export_folder.as_deref(),
             include_recipe,
         };

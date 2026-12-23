@@ -296,6 +296,12 @@ pub trait NodeKind: Send + Sync {
         contract.validate(&descriptor)?;
         Ok(contract)
     }
+    /// [`Self::instance_contract`] as the input hash of a generation card's result covers it: a
+    /// change to it makes the card's finished results stale. Kinds leave out what doesn't change
+    /// what the card makes.
+    fn identity_contract(&self, node: &Node) -> Result<crate::NodeContract, Error> {
+        self.instance_contract(node)
+    }
     fn mode(&self, inputs: &[PortType]) -> Option<ModeId>;
     /// Dynamic kinds can override input compatibility using their per-instance config.
     fn instance_mode(&self, node: &Node, inputs: &[PortType]) -> Result<Option<ModeId>, Error> {

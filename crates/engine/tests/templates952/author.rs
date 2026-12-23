@@ -626,6 +626,11 @@ pub fn ending_models(snapshot: &Snapshot, catalog: &nodecraft_catalog::Catalog) 
     models.map(|model| model.id.clone()).collect()
 }
 
+/// Whether a card in `snapshot` holds a choice its provider has switched off (#1221).
+pub fn needs_an_update(snapshot: &Snapshot, catalog: &GenerationCatalog) -> bool {
+    snapshot.project.canvases().values().flat_map(|canvas| canvas.nodes().values()).any(|node| catalog.retired_value(node).is_some())
+}
+
 #[test]
 #[ignore = "data author: TEMPLATE952_WRITE_DIR=external repository; no provider or network"]
 fn templates952_author() {

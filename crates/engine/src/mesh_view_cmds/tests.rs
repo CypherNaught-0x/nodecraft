@@ -97,7 +97,8 @@ fn mesh928_old_paid_hashes_and_submitted_jobs_do_not_change_with_view_settings()
         let mut session = session(name);
         let supplied: ParamValues = match name {
             "source.mesh" => [("asset".into(), asset.clone())].into(),
-            "generation.mesh" => [("model".into(), Param::Text("tripo.text-to-3d".into())), ("prompt".into(), Param::Text("A blue cube".into()))].into(),
+            // A model without `hashed_params` (Tripo's are tested in tests/tripo_v3_1221.rs).
+            "generation.mesh" => [("model".into(), Param::Text("meshy.text-to-3d".into())), ("prompt".into(), Param::Text("A blue cube".into()))].into(),
             _ => ParamValues::new(),
         };
         let kind = session.kinds().get(name).unwrap();
@@ -119,7 +120,7 @@ fn mesh928_old_paid_hashes_and_submitted_jobs_do_not_change_with_view_settings()
         let legacy = hash(&session, &old_kinds);
         assert_eq!(hash(&session, session.kinds()), legacy, "old {name} recipes remain identical");
         let mut targets = TargetSelection::empty();
-        targets.insert(NODE, &ProviderTarget::default_instance("tripo").unwrap()).unwrap();
+        targets.insert(NODE, &ProviderTarget::default_instance("meshy").unwrap()).unwrap();
         let inputs = if name == "mesh.convert" {
             vec![InputValue { port: "model".into(), port_type: PortType { modality: Modality::Mesh, many: false }, value: asset.clone(), origins: vec![] }]
         } else {

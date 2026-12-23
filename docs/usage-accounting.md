@@ -177,10 +177,59 @@ Actual. Completed output still carries its typed accounting result exactly once.
 [provider delivery contracts](providers.md) for audited LLM/native opt-in and conservative
 legacy, Comfy and browser paths.
 
+## What the provider really charged
+
+A finished job is charged what its provider says it cost when the provider's public documentation
+describes such a field and gives its price; otherwise the charge is an estimate, and is called one
+(see `docs/decisions/2026-12-22-what-a-charge-is-based-on.md`). `providers::Usage::cost` carries it:
+
+| Provider | Field | Price |
+|---|---|---|
+| Runway | the task's `cost.credits` ([API](https://docs.dev.runwayml.com/api)) | [0.01 USD a credit](https://docs.dev.runwayml.com/guides/pricing/) |
+| Tripo | the finished task's `credits_consumed` (`consumed_credit` for one created with version 2) ([API](https://developers.tripo3d.ai/en/docs/task-query)) | [0.01 USD a credit](https://developers.tripo3d.ai/en/docs/billing) |
+| Black Forest Labs | the receipt's `cost` in credits ([API](https://docs.bfl.ai/api-reference/)) | [0.01 USD a credit](https://docs.bfl.ai/quick_start/pricing) |
+| xAI (chat) | `usage.cost_in_usd_ticks` ([cost tracking](https://docs.x.ai/developers/cost-tracking)) | 10,000,000,000 ticks a dollar |
+| LiteLLM | the `x-litellm-response-cost` header | US dollars |
+
+Read on 2026-12-23. From Tripo, Black Forest Labs and xAI a missing, zero, negative or absurd value
+reads as nothing said, so the estimate stands: a reply can't make a paid job free. Their amounts are read as exact decimals and rounded up to a
+micro-dollar. A server at a custom base URL is never believed about costs.
+
+A settled charge notes what its amount is based on (`UsageEntry::basis`): `reported` by the provider,
+`measured` from its token counts at the catalog's rates, or `confirmed` by a person from the
+provider's records. No basis means an estimate. The estimate it was reserved at stays beside it as
+`quoted`. Neither changes what a budget counts.
+
+A job whose price isn't known has no amount at all. Once it was sent it is noted in the log's
+`unpriced` list, `unknown` until it finishes and `finished` when it ended without a cost, and it is
+only ever counted. The log also keeps the file name of each charged project, never its folder.
+
+## What was spent
+
+`usage.summary` (read-only: control channel, MCP, the in-canvas agent, and the app's Spending view)
+adds the log up by `day`, `provider`, `model` or `project`, for the last `days` or from `from_ms` to
+`to_ms`. Days are UTC unless `utc_offset_minutes` gives another calendar.
+
+```json
+{"id": "usage.summary", "params": {"by": "provider", "days": 30}}
+```
+
+- Every amount is in one currency; two currencies are never added or compared. Sums use the log's
+  whole micros.
+- Each amount is split into `charged` (the provider said so, or a person confirmed it), `estimated`
+  (finished, NodeCraft's own figure), `running` (held for jobs still going) and `unresolved` (may
+  have been billed). Together they are what budgets count.
+- Jobs without a known price are counted beside the amounts (`unpriced_jobs`, and
+  `unpriced_unresolved_jobs` for those that may still be at their provider).
+- At most 500 rows; `rest` adds up the others, and `total` all of them. `unlisted` is older spending
+  the log keeps only as a total: it no longer knows its day, model or project, so it is in no row.
+- `price_drift` names models whose provider repeatedly charged more than 10 % more or less than
+  quoted. Their catalog price is probably out of date.
+
 ## Billable-unit evidence
 
 A provider may report how many of its own units it billed a job (fal's `X-Fal-Billable-Units`,
-#437) without saying what they cost. `providers::Usage::billable_units` carries that count as a
+#437; Meshy's credits; Kling's units) without saying what they cost. `providers::Usage::billable_units` carries that count as a
 `nodecraft_types::BillableUnits`: millionths of a unit, at most a billion units, a decimal string
 in JSON. The run records it as `billable_units` on the job's `JobSettings` in the result's history
 entry, beside the provider and model that give it meaning, and a result recorded after a restart

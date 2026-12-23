@@ -1102,6 +1102,8 @@ impl Collab {
         for (_, change) in &self.pending {
             project = overlaid(project, change);
         }
+        // The versions this session kept are its own: the room never hears of them.
+        project = project.with_versions_of(view.document);
         // The session's private canvases stay as it has them. One the shared document still
         // holds (made private as someone changed it) is taken out of it again once taken.
         let mut lingering = Vec::new();
@@ -1273,14 +1275,15 @@ fn shown(reason: &str) -> String {
     text
 }
 
-/// `project` as the room sees it: without the canvases kept private.
+/// `project` as the room sees it: without the canvases kept private, and without the named
+/// versions, which are whoever kept them's.
 fn shared(project: &Project) -> Result<Cow<'_, Project>, Error> {
     let private: Vec<Change> =
         project.canvases().values().filter(|canvas| canvas.is_private()).map(|canvas| Change::RemoveCanvas { id: canvas.id() }).collect();
-    if private.is_empty() {
+    if private.is_empty() && project.versions().is_empty() {
         return Ok(Cow::Borrowed(project));
     }
-    let mut room = project.clone();
+    let mut room = project.without_versions();
     Changeset::new(private).apply(&mut room)?;
     Ok(Cow::Owned(room))
 }

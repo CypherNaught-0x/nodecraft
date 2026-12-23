@@ -85,6 +85,8 @@ pub struct HeldView {
     pub pending: Option<HeldAction>,
     /// Whether it is saved, so it survives a restart (#614).
     pub saved: bool,
+    /// Whether its jobs cost something, or may have.
+    pub paid: bool,
 }
 
 /// A held result with its outputs, for a headless host, whose caller keeps them itself
@@ -100,9 +102,11 @@ pub struct HeldOutputs {
     pub reason: String,
     /// What the provider returned, in job order.
     pub outputs: Vec<nodecraft_providers::Output>,
+    /// Whether its jobs cost something, or may have.
+    pub paid: bool,
 }
 
-/// A paid result and what recording or placing it needs.
+/// A model's result and what recording or placing it needs.
 #[derive(Clone)]
 pub(super) struct HeldResult {
     pub(super) project: ProjectId,
@@ -119,6 +123,8 @@ pub(super) struct HeldResult {
     pub(super) part: Option<HeldPart>,
     /// The keys the provider got for the jobs it came from.
     pub(super) sent: Vec<String>,
+    /// All of those jobs were free.
+    pub(super) free: bool,
 }
 
 impl HeldResult {
@@ -137,6 +143,7 @@ impl HeldResult {
         join(&mut reason, Some(lacks).filter(|lacks| !lacks.is_empty()), "; ");
         self.reason = reason.unwrap_or_default();
         self.sent.extend(other.sent);
+        self.free &= other.free;
     }
 
     /// Moves what its provider didn't deliver into its reason, whatever else that says: the reason
@@ -172,6 +179,7 @@ impl HeldResult {
             recipe: self.recipe.clone(),
             part: self.part.clone(),
             sent: self.sent.clone(),
+            free: self.free,
         }
     }
 }
@@ -190,6 +198,7 @@ impl From<HeldRecord> for HeldResult {
             recipe: r.recipe,
             part: r.part,
             sent: r.sent,
+            free: r.free,
         }
     }
 }
@@ -784,6 +793,7 @@ impl Held {
             retry: r.recipe.is_some(),
             pending: e.pending,
             saved: self.is_saved(e),
+            paid: !r.free,
         }
     }
 
@@ -800,6 +810,7 @@ impl Held {
             model: e.result.model.clone(),
             reason: e.result.reason.clone(),
             outputs: e.result.completed.outputs.clone(),
+            paid: !e.result.free,
         };
         self.entries.iter().map(outputs).collect()
     }
@@ -863,7 +874,7 @@ fn view_json(v: &HeldView) -> Value {
         HeldAction::Place => "place",
     });
     json!({"id": v.id, "canvas": v.canvas, "node": v.node, "provider": v.provider, "model": v.model, "reason": v.reason,
-        "outputs": v.outputs, "retry": v.retry, "pending": pending, "saved": v.saved})
+        "outputs": v.outputs, "retry": v.retry, "pending": pending, "saved": v.saved, "paid": v.paid})
 }
 
 fn invalid(message: &str) -> Error {
@@ -989,7 +1000,22 @@ mod tests {
             recipe: None,
             part: Some(HeldPart { run: "r".into(), step: NodeId::from_bytes(id(3)), job }),
             sent: vec![format!("nodecraft:{job}")],
+            free: false,
         }
+    }
+
+    /// One paid job is enough for the result of a step to be paid for.
+    #[test]
+    fn a_result_of_free_and_paid_jobs_is_paid_for() {
+        let held = new(Arc::new(Inline));
+        for free in [[true, true], [true, false], [false, true]] {
+            let [mut whole, other] = [1, 2].map(|job| part(job, None, None));
+            (whole.free, whole.part) = (free[0], None);
+            whole.merge(HeldResult { free: free[1], ..other });
+            hold(&held, whole);
+        }
+        assert_eq!(lock(&held).views().iter().map(|view| view.paid).collect::<Vec<_>>(), [false, true, true]);
+        assert_eq!(lock(&held).listing()["held"][0]["paid"], false);
     }
 
     /// A step of several jobs, some of whose results lack something: held or put back together at

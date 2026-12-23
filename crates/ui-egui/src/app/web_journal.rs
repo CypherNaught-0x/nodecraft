@@ -16,7 +16,7 @@ use crate::controls::{self, Look};
 use crate::theme::Tokens;
 use nodecraft_engine::session::DocumentLineage;
 use nodecraft_format::Snapshot;
-use nodecraft_format::journal::MAX_JOURNAL_BYTES;
+use nodecraft_format::journal::{MAX_JOURNAL_BYTES, RecoveryDamageReason};
 use nodecraft_types::{Error, ErrorKind};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -321,7 +321,13 @@ pub(super) struct Found {
     changes: u64,
     /// Replay stopped before an incomplete or damaged record.
     damaged: bool,
+    /// Replay stopped at a whole change this version can't read, so the slot holds more than this.
+    partial: bool,
 }
+
+/// What a partial offer says.
+const PARTIAL: &str =
+    "Only a part of this work can be recovered. A change in it can't be read by this version of NodeCraft, and nothing from that change on is included.";
 
 /// The question put at load.
 pub(super) struct Offer {
@@ -336,8 +342,11 @@ fn replay(stored: &Stored) -> Option<Result<Found, String>> {
     match nodecraft_format::journal::recover(&bytes) {
         Ok(recovered) => {
             let damaged = cut || recovered.truncated_tail || recovered.damage.is_some();
-            (recovered.applied > 0 || damaged || stored.held)
-                .then(|| Ok(Found { title: recovered.snapshot.project.title().to_owned(), changes: recovered.applied, damaged, snapshot: recovered.snapshot }))
+            let partial = recovered.damage.is_some_and(|damage| damage.reason == RecoveryDamageReason::UnreadableChange);
+            (recovered.applied > 0 || damaged || stored.held).then(|| {
+                let title = recovered.snapshot.project.title().to_owned();
+                Ok(Found { title, changes: recovered.changes, damaged, partial, snapshot: recovered.snapshot })
+            })
         }
         Err(error) => Some(Err(error.message)),
     }
@@ -598,7 +607,9 @@ impl NodeCraftApp {
                         n => format!("{n} unsaved changes to {title} can be recovered."),
                     };
                     ui.label(format!("{since} ended with unsaved work. {what}"));
-                    if found.damaged {
+                    if found.partial {
+                        crate::feedback::inline_error(ui, t, PARTIAL);
+                    } else if found.damaged {
                         crate::feedback::inline_error(
                             ui,
                             t,
@@ -651,14 +662,23 @@ impl NodeCraftApp {
                         let lineage = self.session.document_lineage();
                         self.web_journal(|journal| {
                             journal.hold();
-                            // In the same batch as that checkpoint: both land, or neither.
-                            journal.remove(offer.slot);
+                            // In the same batch as that checkpoint: both land, or neither. A slot
+                            // holding a change that couldn't be read stays until it is discarded.
+                            if !found.partial {
+                                journal.remove(offer.slot);
+                            }
                         });
                         if let Some(recovery) = &mut self.web_recovery {
                             recovery.recovered = Some(lineage);
                         }
                         self.after_file_open();
-                        self.notice = self.notices.success(format!("Recovered {title} as an untitled project. Save it to a file to keep it."));
+                        self.notice = self.notices.success(if found.partial {
+                            format!(
+                                "Recovered a part of {title} as an untitled project. Save it to a file to keep it. The rest stays in this browser and is offered again next time, until you discard it."
+                            )
+                        } else {
+                            format!("Recovered {title} as an untitled project. Save it to a file to keep it.")
+                        });
                     }
                     Err(error) => {
                         self.notice = self.notices.error(format!("That work couldn't be recovered ({}). It is offered again next time.", error.message))

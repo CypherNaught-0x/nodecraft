@@ -27,6 +27,8 @@ fn reconciled() -> UsageLog {
             cost: usd(cost),
             idempotency_key: key.into(),
             status: nodecraft_exec::cost::Charge::Estimate,
+            basis: None,
+            quoted: None,
         });
     }
     file.project = BTreeMap::from([(Currency::USD, usd(11))]);

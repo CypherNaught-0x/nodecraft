@@ -260,6 +260,8 @@ fn left_open() -> nodecraft_exec::cost::UsageLog {
         cost: nodecraft_types::Money::new(nodecraft_types::Currency::USD, 40_000),
         idempotency_key: "lost".into(),
         status: nodecraft_exec::cost::Charge::Estimate,
+        basis: None,
+        quoted: None,
     })
     .unwrap();
     log

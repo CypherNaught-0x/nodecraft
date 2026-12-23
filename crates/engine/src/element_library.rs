@@ -573,6 +573,74 @@ pub fn handle(shelf: &ElementShelf, assets: &nodecraft_format::AssetStore, reque
     Ok(result)
 }
 
+/// Adds the Elements of the library file `bytes`, from a backup, that `store` lacks, their images
+/// read with `media`. One that differs from the Element of its name here comes under a new name;
+/// one whose images the backup lacks is left out and counted.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn restore(store: &dyn ElementStore, bytes: &[u8], media: &crate::backup::Media<'_>) -> Result<crate::backup::Merged, Error> {
+    let theirs = Elements::from_bytes(bytes)?;
+    let _lock = store.lock()?;
+    let mut elements = read(store)?;
+    let mut merged = crate::backup::Merged { missing: theirs.damaged.len(), ..Default::default() };
+    let same = |a: &Saved, b: &Saved| Saved { name: String::new(), shared: false, ..a.clone() } == Saved { name: String::new(), shared: false, ..b.clone() };
+    for mut entry in theirs.entries.into_values() {
+        let mut renamed = 0;
+        if let Some(here) = elements.get(&entry.name) {
+            // An earlier restore may have added it under another name.
+            if same(here, &entry) || elements.entries().any(|here| same(here, &entry)) {
+                merged.kept = merged.kept.saturating_add(1);
+                continue;
+            }
+            entry.name = free_name(&elements, &entry.name)?;
+            renamed = 1;
+        }
+        let mut images = Vec::new();
+        for asset in entry.media() {
+            images.extend(media(&asset.hash)?.map(|bytes| (asset.hash, bytes)));
+        }
+        if images.len() < entry.media().count() {
+            merged.missing = merged.missing.saturating_add(1);
+            continue;
+        }
+        admit(&elements, &entry.name, false)?;
+        for (hash, bytes) in &images {
+            store.put_media(hash, bytes)?;
+        }
+        elements.entries.insert(key(&entry.name), entry);
+        merged.added = merged.added.saturating_add(1);
+        merged.renamed = merged.renamed.saturating_add(renamed);
+    }
+    if merged.added > 0 {
+        store.save(&elements.to_bytes()?)?;
+    }
+    Ok(merged)
+}
+
+/// `name` numbered, as no Element here is called.
+#[cfg(not(target_arch = "wasm32"))]
+fn free_name(elements: &Elements, name: &str) -> Result<String, Error> {
+    (2..=MAX_ELEMENTS.saturating_add(2))
+        .find_map(|n| {
+            let mut stem = name.to_owned();
+            while !stem.is_empty() {
+                let name = format!("{stem}-{n}");
+                if valid_name(&name) {
+                    return elements.get(&name).is_none().then_some(name);
+                }
+                stem.pop();
+            }
+            None
+        })
+        .ok_or_else(|| invalid("the Elements library has no free name left for an Element from the backup"))
+}
+
+/// How many Elements the library file `bytes` holds, and the images they show.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn contents(bytes: &[u8]) -> Result<(usize, BTreeSet<Blake3>), Error> {
+    let elements = Elements::from_bytes(bytes)?;
+    Ok((elements.len(), elements.entries().flat_map(Saved::media).map(|asset| asset.hash).collect()))
+}
+
 /// Whether an entry called `name` would replace one; refused unless `replace`, and when the
 /// library is full.
 fn admit(elements: &Elements, name: &str, replace: bool) -> Result<bool, Error> {

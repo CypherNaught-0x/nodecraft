@@ -211,7 +211,7 @@ fn keep_copy(recovery: &Path, cancel: &TransferCancel, progress: &Progress, prob
     }
     Err(Error::new(
         ErrorKind::Conflict,
-        "all recovery safety-copy slots are occupied, so this session's journal was not replaced and earlier work is untouched; move or delete old session.journal.unrecovered-* copies in the recovery folder, then restart",
+        "all recovery safety-copy slots are occupied, so this session's journal was not replaced and earlier work is untouched; delete copies you no longer need under File > Recovery copies (they are the session.journal.unrecovered-* files in the recovery folder), then restart",
     ))
 }
 

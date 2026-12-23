@@ -241,7 +241,21 @@ Of paths in NodeCraft's settings folder, those of its own files stay readable, a
 
 NodeCraft tidies these folders itself, in the background. Lock files for projects that aren't open go
 after a day, as do temporary files from a write that a crash cut off. Copies of unsaved work
-(`recovery/session.journal.unrecovered-*`) stay until you recover and save them, or discard them.
+(`recovery/session.journal.unrecovered-*`) stay until you recover and save them, or
+delete them: **File > Recovery copies…** lists them with what each one holds.
+
+## Moving to another computer
+
+**File > Back up…** writes the open project with its media, and your techniques, saved files, Elements,
+shaders and skills, to one `.ncbackup` file. Protect it with a passphrase: without one, anyone who has the
+file can read it, and a lost passphrase can't be recovered. On the other computer choose **File > Restore a
+backup…**. It adds to what is there and replaces nothing. Only the open project goes in, so back up each
+project, or copy the other `.ncraft` files yourself.
+
+API keys, accounts and settings are never in a backup: enter your keys again on the new computer, and
+install plugins again. If NodeCraft is killed while it restores, a hidden folder named
+`.nodecraft-restore-…` can stay in the folder you chose; you can delete it. The browser version has no
+backups; save its project as a file instead.
 
 ## Optional FFmpeg tools
 

@@ -4,8 +4,14 @@
 //! quotes it again first like Generate does. A card that was never sent, because it or a card it
 //! waited for was stopped, has a row too. Cancel all stops what waits behind the running jobs as well.
 //!
-//! Before the failed jobs, paid results a run couldn't keep (#369) wait for a decision: record again,
+//! Before the failed jobs, results a run couldn't keep (#369) wait for a decision: record again,
 //! put on the canvas, or discard. None of these calls the provider again.
+//!
+//! Filters list the running, failed or unresolved jobs alone, where there are others too. More than
+//! one job has a total over the list, of the jobs listed.
+mod costs;
+
+use self::costs::{Filter, beside, price, totals};
 use super::*;
 use crate::controls::{self, Look, Size, Tile};
 use crate::icons::Icon;
@@ -44,6 +50,8 @@ impl NodeCraftApp {
 
     pub(super) fn queue_panel(&mut self, ctx: &egui::Context, t: &Tokens) {
         if !self.queue_open {
+            // Opened again, it shows everything: a filter left behind would hide what is new.
+            ctx.data_mut(|data| data.remove::<Filter>(filter_id()));
             return;
         }
         let Some(runs) = &self.runs else { return };
@@ -53,6 +61,8 @@ impl NodeCraftApp {
         let mut action = None;
         let pictures = pictures(&mut self.previews, &self.session, &jobs, ctx, t);
         let Some(runs) = &self.runs else { return };
+        let mut filter = chosen(ctx);
+        let filters = Filter::offered(&jobs, filter);
         let left = self.session.document().canvases().get(&self.canvas).and_then(|canvas| runs.left_waiting(canvas));
         let empty = jobs.is_empty() && held.is_empty();
         let finished = jobs.iter().any(|view| view.state.is_final());
@@ -72,14 +82,21 @@ impl NodeCraftApp {
                 let picture = pictures.get(&view.key).copied();
                 self.queue_row(ui, view, picture, stops, left.as_ref(), t, action);
             };
-            let of = |group: Group| jobs.iter().filter(move |view| Group::of(view) == group).peekable();
+            if !filters.is_empty() {
+                controls::segmented(ui, t, "Jobs to show", &mut filter, &filters);
+            }
+            if jobs.len() > 1 {
+                totals_row(ui, jobs.iter().filter(|view| filter.has(view)), t);
+            }
+            let of = |group: Group| jobs.iter().filter(move |view| Group::of(view) == group && filter.has(view)).peekable();
             if of(Group::Now).peek().is_some() {
                 now(ui, &jobs, runs.behind(), t, &mut action);
                 of(Group::Now).for_each(|view| row(ui, view, &mut action));
             }
-            if !held.is_empty() || of(Group::NeedsYou).peek().is_some() {
+            let held_too = !held.is_empty() && filter == Filter::All;
+            if held_too || of(Group::NeedsYou).peek().is_some() {
                 controls::section_head(ui, t, "Needs you", "");
-                if !held.is_empty() {
+                if held_too {
                     self.held_section(ui, &held, t, &mut action);
                 }
                 of(Group::NeedsYou).for_each(|view| row(ui, view, &mut action));
@@ -87,6 +104,10 @@ impl NodeCraftApp {
             if of(Group::Finished).peek().is_some() {
                 controls::section_head(ui, t, "Finished", "");
                 of(Group::Finished).for_each(|view| row(ui, view, &mut action));
+            }
+            if !held_too && !jobs.iter().any(|view| filter.has(view)) {
+                ui.add_space(t.space_s);
+                controls::note(ui, t, filter.nothing());
             }
         };
         let mut clear = false;
@@ -107,6 +128,7 @@ impl NodeCraftApp {
             action = Some(Action::Clear);
         }
         self.queue_open = open;
+        ctx.data_mut(|data| data.insert_temp(filter_id(), filter));
         let result = match action {
             Some(Action::Cancel(key)) => self.runs.as_mut().map_or(Ok(()), |runs| runs.cancel(key)),
             Some(Action::CancelAll) => self.session.dispatch("run.cancel_all", &serde_json::json!({"accept_loss": true})).map(|_| ()),
@@ -140,7 +162,8 @@ impl NodeCraftApp {
     fn held_section(&self, ui: &mut egui::Ui, held: &[HeldView], t: &Tokens, action: &mut Option<Action>) {
         let full = held.len() >= MAX_HELD;
         let heading = if full {
-            format!("{} paid results need a decision before anything else runs", held.len())
+            let paid = held.iter().all(|view| self.runs.as_ref().is_some_and(|runs| runs.held_paid(view)));
+            format!("{} {}results need a decision before anything else runs", held.len(), if paid { "paid " } else { "" })
         } else if held.len() == 1 {
             "1 result isn't on its card".to_owned()
         } else {
@@ -287,7 +310,7 @@ impl NodeCraftApp {
             }
         };
         let JobState::Failed { reason, cause } = &view.state else {
-            let status = view.status();
+            let status = beside(view).map_or_else(|| view.status(), |more| format!("{} ({more})", view.status()));
             let color = if view.state.is_final() { t.text_muted } else { t.text };
             let say = |ui: &mut egui::Ui| {
                 let said = ui.add(egui::Label::new(Role::Hint.text(&status, color)).wrap());
@@ -361,6 +384,36 @@ impl NodeCraftApp {
             }
         });
     }
+}
+
+/// Where the panel remembers which jobs it lists.
+fn filter_id() -> egui::Id {
+    egui::Id::new("nodecraft.queue.filter")
+}
+
+fn chosen(ctx: &egui::Context) -> Filter {
+    ctx.data(|data| data.get_temp(filter_id())).unwrap_or_default()
+}
+
+/// What the listed jobs cost together; nothing when none costs anything.
+fn totals_row<'a>(ui: &mut egui::Ui, jobs: impl Iterator<Item = &'a JobView>, t: &Tokens) {
+    let lines = totals(jobs);
+    if lines.is_empty() {
+        return;
+    }
+    ui.add_space(t.space_xs);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = t.space_m;
+        ui.label(Role::Name.text("Total", t.text));
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for line in lines {
+                // An amount stays on one line with what it is.
+                let line = line.split(", ").map(|part| part.replace(' ', "\u{a0}")).collect::<Vec<_>>().join(", ");
+                ui.add(egui::Label::new(Role::Name.weight(400.0).text(line, t.text)).wrap());
+            }
+        });
+    });
 }
 
 /// Where a job is listed.
@@ -512,31 +565,12 @@ impl NodeCraftApp {
     /// Opens the queue at card `node`'s failed job, with its details shown.
     pub(super) fn show_failure(&mut self, ctx: &egui::Context, node: NodeId) {
         if let Some(key) = self.runs.as_ref().and_then(|runs| runs.failed_job(self.canvas, node)) {
-            ctx.data_mut(|data| data.insert_temp(details_id(key), true));
+            ctx.data_mut(|data| {
+                data.insert_temp(details_id(key), true);
+                data.insert_temp(filter_id(), Filter::All);
+            });
             self.queue_open = true;
         }
-    }
-}
-
-/// The price column: the run's estimate, since the settled charge isn't shown here yet. A job
-/// that may have reached the provider is never shown as refunded or free.
-fn price(view: &JobView) -> String {
-    if view.skipped {
-        return "Not charged".into();
-    }
-    if view.provider.is_none() {
-        return "Free".into();
-    }
-    let estimate = view.estimate.map(|estimate| {
-        let estimate = nodecraft_exec::cost::format_money(estimate);
-        if view.up_to { format!("Up to {estimate}") } else { format!("{estimate} est.") }
-    });
-    match (&view.state, estimate) {
-        (JobState::Cancelled | JobState::Failed { .. }, _) if !view.sent => "Not charged".into(),
-        (JobState::Cancelled | JobState::Failed { .. }, Some(estimate)) => format!("{estimate}, unresolved"),
-        (JobState::Cancelled | JobState::Failed { .. }, None) => "Unresolved".into(),
-        (_, Some(estimate)) => estimate,
-        (_, None) => "Unpriced".into(),
     }
 }
 

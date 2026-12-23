@@ -399,6 +399,56 @@ fn a_damaged_slot_offers_what_replays() {
 }
 
 #[test]
+fn a_slot_with_an_unreadable_change_offers_the_part_before_it_and_is_kept() {
+    let (disk, ctx) = (Rc::new(RefCell::new(Disk::default())), egui::Context::default());
+    let _ = crashed_tab(&disk, &ctx);
+    let json = br#"{"from":"a newer version"}"#;
+    let mut payload = (json.len() as u64).to_le_bytes().to_vec();
+    payload.extend_from_slice(json);
+    payload.extend_from_slice(&0u64.to_le_bytes());
+    let mut bytes = (payload.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(blake3::hash(&payload).as_bytes());
+    bytes.extend_from_slice(&payload);
+    if let Some((_, last)) = disk.borrow_mut().slots.get_mut(&slot(1)).and_then(|stored| stored.frames.last_mut()) {
+        *last = bytes;
+    }
+    let mut app = tab(&disk, 2);
+    frame(&mut app, &ctx);
+    let found = offer(&app).unwrap().found.as_ref().unwrap();
+    assert_eq!((found.changes, found.damaged, found.partial), (1, true, true));
+    app.decide_web_recovery(Choice::Recover);
+    for _ in 0..4 {
+        frame(&mut app, &ctx);
+    }
+    assert!(app.notice.as_ref().is_some_and(|notice| notice.contains("Recovered a part of")));
+    assert!(disk.borrow().slots.contains_key(&slot(1)), "the rest stays in the browser");
+    assert!(disk.borrow().slots.contains_key(&slot(2)), "and the recovered part is in this tab's slot");
+}
+
+/// A copy of a kept version may be the only place that state is in: leaving asks, and a tab that goes
+/// all the same leaves it to be offered.
+#[test]
+fn an_opened_copy_is_unsaved_work_and_is_offered_after_a_reload() {
+    let (disk, ctx) = (Rc::new(RefCell::new(Disk::default())), egui::Context::default());
+    let mut app = tab(&disk, 1);
+    frame(&mut app, &ctx);
+    add_text(&mut app, 1);
+    let id = nodecraft_types::VersionId::from_bytes([9; 16]);
+    app.session.dispatch("version.save", &json!({"id": id, "name": "First cut", "at_ms": 1u64})).unwrap();
+    add_text(&mut app, 2);
+    let kept = crate::app::versions::Kept { command: "version.open", params: json!({"id": id}), name: "“First cut”".into() };
+    app.web_open_kept(&kept);
+    assert!(app.notice.as_deref().is_some_and(|said| said.contains("open as an unsaved copy")), "{:?}", app.notice);
+    assert!(app.web_unsaved(), "leaving the page, or opening something else, asks");
+    frame(&mut app, &ctx);
+    let copy = app.session.document().clone();
+    drop(app);
+    let mut app = tab(&disk, 2);
+    frame(&mut app, &ctx);
+    assert_eq!(offer(&app).unwrap().found.as_ref().unwrap().snapshot.project, copy);
+}
+
+#[test]
 fn an_unreadable_slot_can_be_kept_for_later() {
     let (disk, ctx) = (Rc::new(RefCell::new(Disk::default())), egui::Context::default());
     disk.borrow_mut().slots.insert(slot(1), Stored { checkpoint: Some(b"not a checkpoint".to_vec()), ..Stored::default() });
