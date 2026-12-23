@@ -298,14 +298,6 @@ pub(crate) fn menu_rows(style: &mut egui::Style) {
     style.spacing.interact_size.y = t.control_height;
 }
 
-/// Room for the small controls of a bar over the canvas or a card, in `ui` and what it holds.
-pub(crate) fn compact(ui: &mut Ui, t: &Tokens) {
-    let spacing = ui.spacing_mut();
-    spacing.interact_size.y = t.icon_button_height;
-    spacing.button_padding = egui::vec2(t.space_s, t.control_vertical_padding);
-    spacing.item_spacing = egui::Vec2::splat(t.space_xs);
-}
-
 /// Stops `ui` taking input without fading it: what is behind a menu or a question still shows its
 /// true colours. A control in it that is off for its own reasons is dimmed by [`StockUi::add_when`]
 /// and `ui.add_enabled_ui`, but not by `ui.add_enabled`.
@@ -362,9 +354,17 @@ fn menu_width(ui: &mut Ui, t: &Tokens) {
     ui.set_max_width(t.file_menu_width.min(room));
 }
 
-/// `response.context_menu`, scrolling when the window is too short for all of it.
-pub(crate) fn context_menu(response: &Response, contents: impl FnOnce(&mut Ui)) -> Option<InnerResponse<()>> {
-    menu_popup(Popup::context_menu(response)).show(|ui| {
+/// `response.context_menu`, scrolling when the window is too short for all of it. One that a button opens
+/// is `at` a place of its own; the flag opens it.
+pub(crate) fn context_menu(response: &Response, at: Option<(egui::Pos2, bool)>, contents: impl FnOnce(&mut Ui)) -> Option<InnerResponse<()>> {
+    let mut popup = Popup::context_menu(response);
+    if let Some((at, open)) = at {
+        popup = popup.at_position(at);
+        if open {
+            popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
+        }
+    }
+    menu_popup(popup).show(|ui| {
         let t = tokens(ui);
         let room = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.control_height);
         // As wide as the other menus: egui would offer the rows all there is.
@@ -584,7 +584,7 @@ mod tests {
             let mut harness = Harness::builder().with_size([window, 300.0]).build_ui(|ui| {
                 crate::theme::apply(ui.ctx(), ThemeKind::Dark);
                 let field = ui.add_sized([ui.available_width(), 28.0], egui::Label::new("Field").sense(egui::Sense::click()));
-                context_menu(&field, |ui| {
+                context_menu(&field, None, |ui| {
                     ui.menu_row(crate::icons::Icon::Copy, "Copy", None);
                     ui.menu_line();
                     ui.menu_row(crate::icons::Icon::File, "Paste", None);

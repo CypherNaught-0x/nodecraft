@@ -75,6 +75,59 @@ fn dropping_a_badge_back_on_its_own_place_changes_nothing() {
     assert!(h.state().notice.is_none());
 }
 
+/// The badges painted, by the number on them: a ring as large as only they are, and where it is.
+fn painted(h: &Harness<'static, NodeCraftApp>) -> Vec<Rect> {
+    let radius = h.state().theme.tokens().body_size * 0.75;
+    let badge = |shape: &egui::epaint::ClippedShape| match &shape.shape {
+        egui::Shape::Circle(circle) if circle.radius == radius => Some(Rect::from_center_size(circle.center, Vec2::splat(radius * 2.0))),
+        _ => None,
+    };
+    h.output().shapes.iter().filter_map(badge).collect()
+}
+
+#[test]
+fn a_badge_never_covers_a_port_however_close_the_cards_are() {
+    let mut h = harness();
+    assert_eq!(painted(&h).len(), 3);
+    let canvas = h.state().canvas;
+    let (target, sources) = {
+        let app = h.state();
+        let edges = app.session.document().canvases().get(&canvas).unwrap().edges();
+        (edges[&edge(1)].to.node, [1, 2, 3].map(|n| edges[&edge(n)].from.node))
+    };
+    let place = |h: &Harness<'static, NodeCraftApp>, id: NodeId| h.state().session.document().canvases().get(&canvas).unwrap().nodes()[&id].pos;
+    let (into, width) = (place(&h, target), h.state().theme.tokens().card_width);
+    for (gap, shown) in [(400.0, true), (70.0, true), (24.0, false), (0.0, false), (-200.0, true)] {
+        // The first one level with the card it goes into, the others where they are, above and below it.
+        let pos = json!({"x": into.x - width - gap, "y": into.y});
+        h.state_mut().session.dispatch("node.move", &json!({"canvas": canvas, "id": sources[0], "pos": pos})).unwrap();
+        h.hover_at(Pos2::new(2.0, 2.0));
+        h.run();
+        let ends = [super::tests::port_at(h.state(), sources[0], Side::Output, "out"), super::tests::port_at(h.state(), target, Side::Input, "in")];
+        let dot = h.state().theme.tokens().port_min_radius;
+        for badge in painted(&h) {
+            assert!(ends.iter().all(|end| badge.center().distance(*end) >= badge.width() / 2.0 + dot), "{gap}: {badge:?} {ends:?}");
+        }
+        assert_eq!(painted(&h).len(), if shown { 3 } else { 2 }, "{gap}");
+        let name = "Input 1 of 3 into in of Router, drag to reorder";
+        let spot = h.get_by_label(name).rect();
+        if !shown && gap > 0.0 {
+            h.state_mut().reordering = Some((crate::order::input(&nodecraft_graph::Endpoint { node: target, port: "in".into() }), edge(3)));
+            h.event(egui::Event::PointerButton {
+                pos: Pos2::new(2.0, 2.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+            assert_eq!(painted(&h).len(), 3, "where another can be dropped is there while it is dragged");
+            assert!(spot.width() > 0.0);
+            h.drop_at(Pos2::new(2.0, 2.0));
+            h.run();
+        }
+    }
+}
+
 #[test]
 fn a_single_noodle_or_a_far_zoom_shows_no_badges() {
     let mut h = harness();

@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_ROWS: usize = 1000;
 /// Most rows one command adds.
 pub const MAX_ADD: usize = 100;
-/// Vertical distance between rows on the sheet canvas.
+/// Vertical distance between rows on the sheet canvas, which is shown as a table: a slot, not a card's height.
 pub const ROW_SPACING: f32 = 400.0;
 /// Where reference nodes sit, left of the rows.
 const REFERENCE_X: f32 = -480.0;
@@ -113,7 +113,9 @@ fn create(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     if c.document.canvases().contains_key(&p.canvas) {
         return Err(Error::new(ErrorKind::Conflict, "that canvas id is taken"));
     }
-    edit(c, vec![Change::AddCanvas { canvas: Canvas::sheet(p.canvas, p.title) }], json!({"canvas": p.canvas}))
+    let changes = crate::canvas_cmds::with_room(c, vec![Change::AddCanvas { canvas: Canvas::sheet(p.canvas, p.title) }])?;
+    c.preview_changes(&changes)?;
+    Ok(Effect::Edit { changes, result: json!({"canvas": p.canvas}), gesture: None })
 }
 
 // ---- sheet.list / sheet.rows ----

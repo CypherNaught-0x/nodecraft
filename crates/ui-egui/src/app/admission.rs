@@ -74,6 +74,12 @@ pub(super) fn admit<'a>(session: &'a Session, node: &Node, cache: Option<&Schema
     Some(Admitted { descriptor, visible, enabled, roles, listed, bytes })
 }
 
+/// What the height of `node` on `canvas` follows from.
+pub(crate) fn basis<'a>(canvas: Option<&Canvas>, wires: Option<&card::Wires<'_>>, node: &Node, admitted: Option<&'a Admitted<'_>>) -> card::Basis<'a> {
+    let descriptor = admitted.map(|admitted| admitted.descriptor.as_ref());
+    card::Basis::on(canvas, wires, node, descriptor, admitted.map(|admitted| &admitted.roles), admitted.map(|admitted| &admitted.visible))
+}
+
 /// The mode `node`'s wiring chooses, when it chooses one; `None` while it fits none or several.
 fn wired_mode<'c>(session: &Session, node: &Node, contract: &'c nodecraft_nodes::NodeContract) -> Option<&'c nodecraft_nodes::ModeContract> {
     if contract.modes.is_empty() {
@@ -185,7 +191,8 @@ impl GeometryCache {
             Err(i) => i,
         };
         let admitted = admit(session, node, None);
-        let rect = card::world_rect_with_roles(node, admitted.as_ref().map(|a| a.descriptor.as_ref()), admitted.as_ref().map(|a| &a.roles), t);
+        let canvas = self.key.and_then(|(canvas, ..)| session.document().canvases().get(&canvas));
+        let rect = card::rect(node, &basis(canvas, None, node, admitted.as_ref()), t);
         let placeholder = admitted.is_none();
         let entry_limit = MAX_ENTRIES.min(MAX_BYTES.saturating_sub(128) / std::mem::size_of::<(NodeId, Rect, bool)>());
         if self.entries.len() < entry_limit {

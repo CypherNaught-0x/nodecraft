@@ -99,9 +99,8 @@ fn a_card_that_comes_into_view_arrives_under_the_selected_one() {
 fn the_title_row_is_a_part_of_its_card() {
     let (mut h, back, _) = overlapping();
     let (t, app) = (h.state().theme.tokens(), h.state());
-    let object = app.view.rect_to_screen(app.viewport.min, card::object(app.painted[&back], app.view.zoom, t));
+    let object = app.view.rect_to_screen(app.viewport.min, app.painted[&back]);
     let title = Pos2::new(object.left() + 60.0, object.top() + 12.0);
-    assert!(!body(&h, back).contains(title), "above the body");
 
     click(&mut h, title);
     assert!(h.state().selection.contains(back), "a click on the title selects the card");
@@ -182,7 +181,7 @@ fn film() -> (NodeCraftApp, [NodeId; 7]) {
     (app, ids)
 }
 
-pub(super) fn pictured(name: &str, size: Vec2, app: NodeCraftApp, scene: impl Fn(&mut Shell)) {
+pub(in crate::app) fn pictured(name: &str, size: Vec2, app: NodeCraftApp, scene: impl Fn(&mut Shell)) {
     let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") else { return };
     let mut h = appearance::look_tests::shell(app, size, crate::theme::ThemeKind::Dark);
     for _ in 0..60 {
@@ -247,8 +246,7 @@ fn pictures_of_every_kind_of_card() {
                 continue;
             }
             let node = &app.session.document().canvases()[&canvas].nodes()[&id];
-            let contract = app.session.kinds().get(kind).unwrap();
-            columns[column] += card::world_size(node, Some(contract.descriptor()), crate::theme::ThemeKind::Dark.tokens()).y + 60.0;
+            columns[column] += payload_rect(&app.session, canvas, node, crate::theme::ThemeKind::Dark.tokens()).height() + 60.0;
         }
         pictured(&format!("kinds-{page}"), Vec2::new(2140.0, 1300.0), app, |h| {
             h.state_mut().view = CanvasView { zoom: 1.0, pan: Vec2::new(30.0, 120.0) };

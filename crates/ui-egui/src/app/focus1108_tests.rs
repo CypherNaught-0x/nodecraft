@@ -9,7 +9,7 @@ fn rings(h: &Harness<'static, NodeCraftApp>) -> usize {
     // Shapes come out in screen points, after the card layer's transform.
     let card = super::tests::screen(app);
     // The ring of a selected card is as wide, but touches the card.
-    let selected = app.view.rect_to_screen(app.viewport.min, card::object(payload_rect(&app.session, super::tests::node(app), t), app.view.zoom, t));
+    let selected = app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, app.canvas, super::tests::node(app), t));
     let width = t.focus_ring_width;
     h.output()
         .shapes

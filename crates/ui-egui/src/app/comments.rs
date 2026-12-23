@@ -186,7 +186,7 @@ impl NodeCraftApp {
         // Persist world geometry only. Minimum screen-size hit targets belong to drawing,
         // otherwise composing at overview zoom permanently pushes the anchor far off-card.
         let right = if outputs { t.handle_radius + card::PORT_HIT } else { 0.0 };
-        let offset = Position { x: size.x + right + t.comment_marker_gap + t.comment_marker_ring, y: size.y * 0.5 };
+        let offset = Position { x: size.x + right + t.comment_marker_gap + t.comment_marker_ring, y: size.y * 0.5 - t.card_lift };
         if let Err(error) = self.dispatch_comments_scoped(ctx, "comment.compose", &json!({"node":node,"pos":offset}), owner) {
             self.notice = self.notices.error(error.message);
         }
@@ -551,8 +551,7 @@ impl NodeCraftApp {
                         let right = if node.outputs.is_empty() { 0.0 } else { hit };
                         // Input-only instances need their left hit cells protected as well.
                         let left = if node.inputs.is_empty() { right } else { hit };
-                        let top = card::outer_insets(t, self.view.zoom, !node.outputs.is_empty()).1 * self.view.zoom;
-                        let decorated = Rect::from_min_max(body.min - Vec2::new(left, top), body.max + Vec2::new(right, right));
+                        let decorated = Rect::from_min_max(body.min - Vec2::new(left, 0.0), body.max + Vec2::new(right, right));
                         node_bounds = Some(decorated);
                         if decorated.intersects(Rect::from_min_size(screen, Vec2::splat(t.comment_marker_size)).expand(t.comment_marker_ring)) {
                             screen = projected_marker(screen, body, decorated, self.viewport, t);
@@ -620,6 +619,15 @@ impl NodeCraftApp {
                             }
                         }
                     }
+                }
+                // A pin lies over everything on the canvas, so it would take the clicks of a toolbar under it.
+                if dragging.is_none()
+                    && let Some(bar) = self.toolbar
+                    && bar.intersects(Rect::from_min_size(screen, Vec2::splat(t.comment_marker_size)).expand(t.comment_marker_ring))
+                {
+                    let past = bar.right() + t.comment_marker_gap + t.comment_marker_ring;
+                    let before = bar.left() - t.comment_marker_gap - t.comment_marker_ring - t.comment_marker_size;
+                    screen.x = if past + t.comment_marker_size <= self.viewport.right() { past } else { before };
                 }
                 if !self.viewport.expand(t.comment_marker_size).contains(screen) {
                     continue;

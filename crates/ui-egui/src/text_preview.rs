@@ -606,13 +606,20 @@ pub(crate) fn nothing(rows: Option<&[Row]>) -> Option<&str> {
     rows.iter().find(|row| row.text != NO_RESULT).or(rows.first()).map(|row| row.text.as_str())
 }
 
+/// How tall one of its rows is.
+pub(crate) fn row_height(t: &Tokens) -> f32 {
+    t.min_target + Role::Body.line_height() * 3.0 + t.space_xs * 2.0
+}
+
 pub(crate) fn show(ui: &mut egui::Ui, area: Rect, rows: Option<&[Row]>, t: &Tokens) -> Option<usize> {
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("local_text").max_rect(area));
     child.set_clip_rect(area.intersect(ui.clip_rect()));
     let mut open = None;
     egui::Frame::NONE.fill(t.prompt_fill).inner_margin(t.space_s).corner_radius(t.card_radius / 2).show(&mut child, |ui| {
         if let Some(rows) = rows {
-            let row_height = t.min_target + Role::Body.line_height() * 3.0 + t.space_xs * 2.0;
+            let row_height = row_height(t);
+            // The room between them is in that, as it is in the card's height.
+            ui.spacing_mut().item_spacing.y = 0.0;
             // Under the rows, so the card layer's hit test says when the pointer is over them.
             let wheel = ui.interact(ui.available_rect_before_wrap(), ui.id().with("local_rows_wheel"), egui::Sense::hover());
             let out = egui::ScrollArea::vertical().id_salt("local_rows").max_height(ui.available_height()).auto_shrink([false, false]).show_rows(
@@ -650,6 +657,7 @@ pub(crate) fn show(ui: &mut egui::Ui, area: Rect, rows: Option<&[Row]>, t: &Toke
                             job.wrap.max_rows = 3;
                             let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
                             ui.add(egui::Label::new(galley).selectable(true));
+                            ui.add_space(t.space_xs * 2.0);
                         });
                     }
                 },

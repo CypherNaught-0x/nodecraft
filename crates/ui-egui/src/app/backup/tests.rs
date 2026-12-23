@@ -132,7 +132,15 @@ fn a_project_and_libraries_go_from_one_computer_to_the_next() {
     assert!(folder.join("shaders/shaders.json").exists());
     let file = std::fs::read_dir(&folder).unwrap().flatten().map(|entry| entry.path()).find(|path| path.extension().is_some_and(|e| e == "ncraft")).unwrap();
 
+    // As Open does, it waits for what is typed here and in no file.
+    let here = h.state().session.document().clone();
+    crate::app::publish_technique::tests::fill_in(h.state_mut(), "Tides");
     click(&mut h, Role::Button, "Open the project");
+    assert_eq!(h.state().session.document(), &here);
+    assert_eq!(h.state().notice.as_deref(), Some("A Technique you are filling in isn't published yet. Publish or cancel it first."));
+    h.state_mut().publishing = None;
+    let ctx = h.ctx.clone();
+    h.state_mut().open_another(file.clone(), &ctx);
     for _ in 0..2000 {
         if h.state().session.document() == &project {
             break;

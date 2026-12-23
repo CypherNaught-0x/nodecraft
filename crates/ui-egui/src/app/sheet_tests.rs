@@ -1,4 +1,4 @@
-//! The sheet view (#163): the Sheets panel makes and opens sheets, the table edits rows through
+//! The sheet view (#163): the Canvases panel makes and opens sheets, the table edits rows through
 //! the `sheet.*` commands, and running rows quotes them together first. Runs use the mock
 //! provider; nothing here calls a real one.
 use super::runs::{Make, Runs};
@@ -154,7 +154,9 @@ fn click(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2) {
 }
 
 fn open_sheets(h: &mut Harness<'static, NodeCraftApp>) {
-    press(h, Role::Button, "Sheets");
+    if !h.state().sheet.open {
+        press(h, Role::Button, "Canvases");
+    }
     assert!(h.state().sheet.open);
 }
 
@@ -177,12 +179,13 @@ fn frames_until(h: &mut Harness<'static, NodeCraftApp>, done: impl Fn(&NodeCraft
 fn the_sheets_panel_makes_a_sheet_opens_it_as_a_table_and_goes_back() {
     let mut h = scene(&[]);
     open_sheets(&mut h);
-    h.get_by_role_and_label(Role::TextInput, "Title").focus();
-    h.run();
-    h.event(egui::Event::Text("Owls".into()));
-    h.run();
     press(&mut h, Role::Button, "New sheet");
     assert!(h.state().on_sheet(), "the new sheet is open");
+    h.get_by_role_and_label(Role::TextInput, "New name of Sheet");
+    h.event(egui::Event::Text("Owls".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
     let sheet = h.state().canvas;
     assert_eq!(h.state().session.document().canvases().get(&sheet).unwrap().title(), "Owls");
     assert!(h.query_by_label_contains("No rows yet").is_some());
@@ -356,8 +359,8 @@ fn every_top_bar_panel_opens_on_a_sheet() {
     let mut opened = Vec::new();
     let controls = h.state_mut().shell_entries(&ctx);
     for control in controls {
-        // These open a menu, a part of the canvas or the technique form, not a panel.
-        if !control.enabled || matches!(control.entry, Entry::File | Entry::Tags | Entry::OpenApp | Entry::Search | Entry::Comments)
+        // These open a menu or a part of the canvas, not a panel.
+        if !control.enabled || matches!(control.entry, Entry::File | Entry::Tags | Entry::Search | Entry::Comments)
             // Questions, over everything as they are on a canvas.
             || matches!(control.entry, Entry::BackUp | Entry::RestoreBackup | Entry::RecoveryCopies)
         {
@@ -395,12 +398,10 @@ fn every_top_bar_panel_opens_on_a_sheet() {
 fn undoing_the_sheet_that_is_open_goes_back_to_the_canvas() {
     let mut h = scene(&[]);
     open_sheets(&mut h);
-    h.get_by_role_and_label(Role::TextInput, "Title").focus();
-    h.run();
-    h.event(egui::Event::Text("Owls".into()));
-    h.run();
     press(&mut h, Role::Button, "New sheet");
     assert!(h.state().on_sheet());
+    h.key_press(egui::Key::Enter);
+    h.run();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     h.run();
     assert_eq!(h.state().session.document().canvases().len(), 1, "the sheet is undone");

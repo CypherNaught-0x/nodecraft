@@ -256,7 +256,7 @@ fn import(args: &ImportArgs, settings: &ProviderSettings, fetch: impl FnMut() ->
         )?,
         None => {
             let mut project = Project::new(ProjectId::from_bytes(ids()), "Imported ComfyUI workflow")?;
-            Change::AddCanvas { canvas: Canvas::new(CanvasId::from_bytes(ids()), "Workflow") }.apply(&mut project)?;
+            Change::AddCanvas { canvas: Canvas::roomy(CanvasId::from_bytes(ids()), "Workflow") }.apply(&mut project)?;
             Session::with_storage(Snapshot { project, assets: AssetStore::with_context(context.clone()), epoch: 0 }, crate::project::ephemeral(parent)?)?
         }
     };

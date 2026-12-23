@@ -22,6 +22,10 @@ impl NodeCraftApp {
             }
             Target::Keys(account) => self.keys.open_for(&account),
             Target::Comfy => self.open_comfy_setup(),
+            Target::Canvas(canvas) => self.show_canvas(canvas),
+            Target::Publishing(canvas) => self.show_publishing(canvas),
+            Target::DiscardPublishing(canvases) => self.discard_publishing(&canvases),
+            Target::UndoCanvas(canvas) => self.undo_canvas(canvas),
         }
     }
 
@@ -45,7 +49,7 @@ impl NodeCraftApp {
             return;
         };
         let t = self.theme.tokens();
-        let at = payload_rect(&self.session, card, t).center();
+        let at = payload_rect(&self.session, canvas, card, t).center();
         self.open_canvas(canvas);
         self.selection.only(node);
         let mut view = self.view;

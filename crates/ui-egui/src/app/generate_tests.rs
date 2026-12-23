@@ -1,6 +1,7 @@
 //! Generate from a card (#83): every run is quoted and confirmed before `run.start`, which
 //! reaches a fake run host routed to the mock provider. Nothing here calls a real provider.
 mod card_price;
+mod pictures;
 mod reasons655;
 mod whole965;
 
@@ -21,8 +22,8 @@ use nodecraft_types::EdgeId;
 use std::sync::Mutex;
 
 const C: CanvasId = CanvasId::from_bytes([81; 16]);
-const N: NodeId = NodeId::from_bytes([82; 16]);
-type Runs = Arc<Mutex<Vec<PreparedRun>>>;
+pub(super) const N: NodeId = NodeId::from_bytes([82; 16]);
+pub(super) type Runs = Arc<Mutex<Vec<PreparedRun>>>;
 
 /// A public mock image model: a priced call with an inline prompt and an aspect choice; an image
 /// model with an edit mode; and a text model for Improve prompt (#582).
@@ -110,7 +111,7 @@ control = { type = "slider", min = 0.0, max = 1.0, step = 0.05 }
 default = { type = "number", value = 0.7 }
 "#;
 
-fn scene(model: &str) -> (Harness<'static, NodeCraftApp>, Runs) {
+pub(super) fn scene(model: &str) -> (Harness<'static, NodeCraftApp>, Runs) {
     scene_with(model, false)
 }
 
@@ -171,12 +172,15 @@ fn role_owned_count_does_not_reserve_a_second_parameter_row() {
     let descriptor = admitted.descriptor.as_ref();
     let mut without_duplicate = descriptor.clone();
     without_duplicate.params.params.retain(|spec| spec.name != count);
-    let expected = card::world_size(node, Some(&without_duplicate), app.theme.tokens());
-    let conservative = card::world_size(node, Some(descriptor), app.theme.tokens());
-    assert!(conservative.y - expected.y >= 40.0, "this contract discriminates the duplicated count row");
+    let canvas = app.session.document().canvases().get(&C).unwrap();
+    let t = app.theme.tokens();
+    let size = |descriptor, roles| card::size(node, &card::Basis::on(Some(canvas), None, node, Some(descriptor), roles, Some(&admitted.visible)), t);
+    let expected = size(&without_duplicate, Some(&admitted.roles));
+    let conservative = size(descriptor, None);
+    assert!(conservative.y - expected.y >= t.card_row_height, "this contract discriminates the duplicated count row");
     let painted = app.painted.get(&N).unwrap().size();
     assert_eq!(painted, expected, "the composer owns the admitted count parameter, so its row must not be reserved again");
-    assert_eq!(payload_rect(&app.session, node, app.theme.tokens()).size(), expected);
+    assert_eq!(payload_rect(&app.session, app.canvas, node, app.theme.tokens()).size(), expected);
 }
 
 #[test]
@@ -189,32 +193,34 @@ fn semantic_count_geometry_agrees_across_admission_navigation_and_import() {
     let admitted = admission::admit_uncached(&app.session, &node).unwrap();
     assert_eq!(admitted.roles.count.as_deref(), Some("unusual_batch_total"));
     let t = app.theme.tokens();
-    let expected = card::world_size_with_roles(&node, Some(&admitted.descriptor), Some(&admitted.roles), t);
-    let fallback = card::world_size(&node, Some(&admitted.descriptor), t);
-    assert!(fallback.y - expected.y >= 40.0);
-    assert_eq!(card::world_size_with_roles(&node, Some(&admitted.descriptor), None, t), fallback);
-    assert_eq!(card::world_size_with_roles(&node, Some(&admitted.descriptor), Some(&card::Roles::default()), t), fallback);
+    let canvas = app.session.document().canvases().get(&C).unwrap();
+    let size = |node: &Node, roles| card::size(node, &card::Basis::on(Some(canvas), None, node, Some(&admitted.descriptor), roles, Some(&admitted.visible)), t);
+    let expected = size(&node, Some(&admitted.roles));
+    let fallback = size(&node, None);
+    assert!(fallback.y - expected.y >= t.card_row_height, "{fallback} {expected}");
+    let none = card::Roles::default();
+    assert_eq!(size(&node, Some(&none)), fallback);
     for value in ["1", "2", "4"] {
         let mut changed = node.clone();
         changed.params.insert("unusual_batch_total".into(), Value::Text(value.into()));
         changed.pos = nodecraft_graph::Position { x: 1_000_000.0, y: -1_000_000.0 };
-        assert_eq!(
-            card::world_size_with_roles(&changed, Some(&admitted.descriptor), Some(&admitted.roles), t),
-            expected,
-            "count edits and positions cannot move logical port anchors"
-        );
+        assert_eq!(size(&changed, Some(&admitted.roles)), expected, "count edits and positions cannot move logical port anchors");
     }
     drop(admitted);
     assert_eq!(app.painted.get(&N).unwrap().size(), expected);
-    assert_eq!(payload_rect(&app.session, &node, t).size(), expected);
+    assert_eq!(payload_rect(&app.session, app.canvas, &node, t).size(), expected);
     let mut cache = admission::GeometryCache::default();
     cache.prepare(&mut app.session, C, app.theme);
     assert_eq!(cache.rect(&app.session, &node, t).size(), expected);
     app.navigation.geometry.refresh(&mut app.session, C, app.theme);
     assert_eq!(app.navigation.geometry.rects.get(&N).unwrap().size(), expected);
     assert_eq!(app.navigation.geometry.sizes.get(&N), Some(&expected), "formatting consumes this same logical size");
-    let position = NodeCraftApp::creation_position(&node, app.session.kinds(), t);
-    assert_eq!(position, nodecraft_graph::Position { x: node.pos.x - expected.x * 0.5, y: node.pos.y - expected.y * 0.5 });
+    let position = NodeCraftApp::creation_position(&node, app.session.kinds(), app.card_heights(), t);
+    assert_eq!(
+        position,
+        nodecraft_graph::Position { x: node.pos.x - expected.x * 0.5, y: node.pos.y - expected.y * 0.5 + t.card_lift },
+        "the visible card is centred"
+    );
     assert!(runs.lock().unwrap().is_empty());
 }
 
@@ -229,13 +235,14 @@ fn same_contract_renderer_uses_optional_composer_ownership() {
     for ownership in [None, Some(roles)] {
         let node = node.clone();
         let descriptor = descriptor.clone();
+        let visible = descriptor.params.params.iter().map(|spec| spec.name.clone()).collect::<BTreeSet<_>>();
         let mut editor = card::EditorState::default();
         let mut h = Harness::builder().with_size(Vec2::new(1200.0, 850.0)).with_max_steps(120).build_ui_state(
             move |ui, body: &mut Rect| {
                 let card = card::CardView {
                     descriptor: Some(&descriptor),
                     inputs: &descriptor.inputs,
-                    visible: None,
+                    visible: Some(&visible),
                     enabled: None,
                     preview_pos: None,
                     images: (vec![], 0),
@@ -260,10 +267,12 @@ fn same_contract_renderer_uses_optional_composer_ownership() {
                     export_folder: None,
                     include_recipe: false,
                     links: None,
+                    wired: &[],
                     model: None,
                     price: crate::controls::Price::Pending,
                     status: &card::states::IDLE,
                     sketch: None,
+                    mode: None,
                 };
                 *body = card::show(ui, &CanvasView::default(), &node, card, &mut editor, false, &theme::DARK).unwrap().response.rect;
             },
@@ -272,7 +281,7 @@ fn same_contract_renderer_uses_optional_composer_ownership() {
         h.run();
         heights.push(h.state().height());
     }
-    assert!(heights[0] - heights[1] >= 40.0, "the same contract without ownership conservatively retains the raw count row");
+    assert!(heights[0] - heights[1] >= theme::DARK.card_row_height, "the same contract without ownership conservatively retains the raw count row");
 }
 
 #[test]
@@ -494,28 +503,23 @@ fn without_run_resources_generate_reports_why_instead_of_spending() {
 }
 
 #[test]
-fn the_toolbar_over_a_selected_card_opens_the_model_picker() {
+fn the_toolbar_is_over_a_selected_card_whose_model_row_opens_the_picker() {
     let (mut h, _) = scene("mock-square");
-    assert!(h.query_by_label_contains("Model mock-square").is_none(), "no toolbar without a selection");
+    assert!(h.query_by_label("Duplicate").is_none(), "no toolbar without a selection");
     h.state_mut().selection.only(N);
     h.run();
-    press(&mut h, Role::Button, "Model mock-square");
-    assert!(h.state().model_choice.is_some(), "the chip opens the same model picker as the card");
+    assert!(h.query_by_label("Duplicate").is_some());
+    press(&mut h, Role::Button, "Change model…");
+    assert!(h.state().model_choice.is_some(), "what the toolbar once offered is on the card");
     assert!(h.query_by_label("Expand").is_none(), "nothing to expand before a result");
 }
 
 #[test]
-fn the_toolbar_sets_the_aspect_ratio_found_by_its_options() {
+fn the_footer_sets_the_aspect_ratio_found_by_its_options() {
     let (mut h, runs) = scene("mock-square");
     h.state_mut().selection.only(N);
     h.run();
-    // The toolbar's menu is the one above the card's own.
-    let combo = h
-        .get_all_by_role(Role::ComboBox)
-        .filter(|node| node.accesskit_node().label().as_deref() == Some("Aspect"))
-        .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
-        .unwrap()
-        .rect();
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Aspect").rect();
     let pos = combo.center();
     h.hover_at(pos);
     h.run();
@@ -529,16 +533,8 @@ fn the_toolbar_sets_the_aspect_ratio_found_by_its_options() {
     assert!(runs.lock().unwrap().is_empty());
 }
 
-#[test]
-fn the_toolbar_names_the_mode_the_wired_inputs_choose() {
-    let (mut h, _) = scene("mock-edit");
-    h.state_mut().selection.only(N);
-    h.run();
-    assert!(h.query_by_label("Text to image").is_some(), "only a prompt: text to image");
-    let png = nodecraft_media::encode_png(16, 8, &[200; 16 * 8 * 4], &Default::default()).unwrap();
-    const PICTURE: NodeId = NodeId::from_bytes([84; 16]);
-    let at = nodecraft_graph::Position { x: -300.0, y: 120.0 };
-    import_files(&mut h.state_mut().session, C, at, 200.0, &[Incoming { name: "pic.png", bytes: &png }], &[PICTURE]).unwrap();
+/// Wires what `from` makes into the input of the card that takes pictures.
+fn wire_in(h: &mut Harness<'static, NodeCraftApp>, from: NodeId) {
     let port = h
         .state()
         .session
@@ -553,11 +549,69 @@ fn the_toolbar_names_the_mode_the_wired_inputs_choose() {
         .unwrap()
         .port
         .clone();
-    let edge = json!({"id": EdgeId::from_bytes([85; 16]), "from": {"node": PICTURE, "port": "out"}, "to": {"node": N, "port": port}, "order": 1});
+    let edge = json!({"id": EdgeId::from_bytes([85; 16]), "from": {"node": from, "port": "out"}, "to": {"node": N, "port": port}, "order": 1});
     h.state_mut().session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
     h.run();
+}
+
+#[test]
+fn the_run_settings_name_the_mode_the_wired_inputs_choose() {
+    let (mut h, _) = scene("mock-edit");
+    h.state_mut().selection.only(N);
+    h.run();
+    press(&mut h, Role::Button, "Run settings");
+    assert!(h.query_by_label("Text to image").is_some(), "only a prompt: text to image");
+    let png = nodecraft_media::encode_png(16, 8, &[200; 16 * 8 * 4], &Default::default()).unwrap();
+    const PICTURE: NodeId = NodeId::from_bytes([84; 16]);
+    let at = nodecraft_graph::Position { x: -300.0, y: 120.0 };
+    import_files(&mut h.state_mut().session, C, at, 200.0, &[Incoming { name: "pic.png", bytes: &png }], &[PICTURE]).unwrap();
+    wire_in(&mut h, PICTURE);
     assert!(h.query_by_label("Edit").is_some(), "a wired reference image chooses the edit mode");
     assert!(h.query_by_label("Text to image").is_none());
+    assert!(h.query_by_label_contains("No mode fits").is_none());
+}
+
+#[test]
+fn a_card_says_that_what_is_wired_in_fits_no_mode() {
+    let (mut h, _) = scene("mock-edit");
+    // No input takes more than 255 pictures.
+    const MADE: NodeId = NodeId::from_bytes([86; 16]);
+    let source = Node { id: MADE, pos: nodecraft_graph::Position { x: -300.0, y: 120.0 }, ..node(h.state()).clone() };
+    let hash = h.state_mut().session.import_asset(&nodecraft_media::encode_png(16, 8, &[200; 16 * 8 * 4], &Default::default()).unwrap()).unwrap();
+    let picture = Value::Media(nodecraft_types::AssetRef { hash, mime: "image/png".parse().unwrap(), meta: Default::default() });
+    h.state_mut().session.dispatch("node.add", &json!({"canvas": C, "node": source})).unwrap();
+    let made = nodecraft_graph::Generation::new(nodecraft_types::GenerationId::from_bytes([87; 16]), vec![Value::List(vec![picture; 256])]);
+    h.state_mut().session.dispatch("run.record", &json!({"canvas": C, "results": [{"node": MADE, "generation": made}]})).unwrap();
+    h.run();
+    assert!(h.query_by_label_contains("No mode fits").is_none());
+    wire_in(&mut h, MADE);
+    assert!(h.query_by_label_contains("No mode fits: ").is_some(), "in sight on the card, with no menu open");
+}
+
+#[test]
+fn the_run_settings_stay_in_a_small_window_and_leave_the_price_in_sight() {
+    for (size, pan) in [
+        (Vec2::new(1200.0, 850.0), Vec2::new(100.0, 40.0)),
+        (Vec2::new(1200.0, 850.0), Vec2::new(100.0, 420.0)),
+        (Vec2::new(640.0, 400.0), Vec2::new(-90.0, -40.0)),
+        (Vec2::new(640.0, 400.0), Vec2::new(160.0, -40.0)),
+        (Vec2::new(420.0, 400.0), Vec2::new(-90.0, -80.0)),
+    ] {
+        let (h, _) = scene("mock-square");
+        let mut h = Harness::builder().with_size(size).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), h.into_state());
+        h.state_mut().view = CanvasView { zoom: 1.0, pan };
+        h.run();
+        press(&mut h, Role::Button, "Run settings");
+        h.run();
+        let key = h.get_by_role_and_label(Role::Button, "Generate").rect();
+        let free = h.state().floating_bounds().area;
+        assert!(free.contains_rect(key), "{size:?} {pan:?}: the footer is in sight: {key:?} {free:?}");
+        let id = h.ctx.memory(|memory| memory.layer_ids().filter(|layer| layer.order == egui::Order::Foreground).last()).unwrap().id;
+        let shown = h.ctx.read_response(id).unwrap().rect;
+        assert!(free.contains_rect(shown), "{size:?} {pan:?}: {shown:?} in {free:?}");
+        assert!(!shown.intersects(key), "{size:?} {pan:?}: {shown:?} over {key:?}");
+        assert!(shown.height() >= 90.0 && h.query_by_label("Reuse identical results").is_some(), "{shown:?}");
+    }
 }
 
 #[test]
@@ -609,12 +663,8 @@ fn variations81_visual() {
     h.render().unwrap().save(dir.join("variations81-confirm.png")).unwrap();
 }
 
-fn toolbar_slider(h: &Harness<'static, NodeCraftApp>) -> egui::Rect {
-    h.get_all_by_role(Role::Slider)
-        .filter(|node| node.accesskit_node().label().as_deref() == Some("Strength"))
-        .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
-        .unwrap()
-        .rect()
+fn strength_slider(h: &Harness<'static, NodeCraftApp>) -> egui::Rect {
+    h.get_by_role_and_label(Role::Slider, "Strength").rect()
 }
 
 #[test]
@@ -626,7 +676,7 @@ fn showing_a_strength_the_slider_snaps_edits_nothing() {
     for _ in 0..4 {
         h.run();
     }
-    toolbar_slider(&h);
+    strength_slider(&h);
     assert_eq!(h.state().session.revision(), revision, "selecting the card never edits it");
     assert_eq!(node(h.state()).params.get("strength").and_then(|v| if let Value::Number(n) = v { Some(n.get()) } else { None }), Some(0.7));
 }
@@ -636,7 +686,7 @@ fn escape_during_a_strength_drag_sets_nothing() {
     let (mut h, _) = scene("mock-edit");
     h.state_mut().selection.only(N);
     h.run();
-    let slider = toolbar_slider(&h);
+    let slider = strength_slider(&h);
     let revision = h.state().session.revision();
     let (from, to) = (slider.center(), egui::pos2(slider.right() - 1.0, slider.center().y));
     h.hover_at(from);
@@ -653,11 +703,11 @@ fn escape_during_a_strength_drag_sets_nothing() {
 }
 
 #[test]
-fn the_toolbar_strength_slider_sets_the_strength_once_a_drag_ends() {
+fn the_strength_slider_sets_the_strength_once_a_drag_ends() {
     let (mut h, runs) = scene("mock-edit");
     h.state_mut().selection.only(N);
     h.run();
-    let slider = toolbar_slider(&h);
+    let slider = strength_slider(&h);
     let revision = h.state().session.revision();
     let (from, to) = (slider.center(), egui::pos2(slider.right() - 1.0, slider.center().y));
     h.hover_at(from);

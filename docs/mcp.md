@@ -215,6 +215,12 @@ opening the PDF, so corrupt content and empty text can still be refused when dis
 A command that fails comes back as a tool result with `isError: true` and a message the model can
 act on. Protocol mistakes (an unknown tool, malformed arguments) are JSON-RPC errors.
 
+`canvas.create`, `canvas.rename`, `canvas.duplicate` and `canvas.remove` manage the project's canvases, each
+as one undo step (#1226); rename, copy and removal take a sheet's id too. A copy keeps the results without
+running anything. A removal is refused while a run, a followed job or a held result needs the canvas, and
+for the project's last canvas; the error says which. While one of the three needs a canvas, `edit.undo`,
+`edit.redo` and `version.restore` don't take it away either.
+
 **Every command is classified.** Commands in `mcp::AGENT_COMMANDS` are listed and run. Commands
 in `mcp::HUMAN_ONLY` are neither: `keys.set` would pass an API key through the agent's context,
 and `keys.remove` deletes a key with no undo. `keys.test` is human-only too (#237): in the app it
@@ -223,7 +229,8 @@ out and holds the keychain thread for up to 25 seconds. `providers.settings_set`
 provider requests and stored keys are sent, so it is human-only too; `providers.settings_get` can
 read the saved addresses without keys or the installation salt. `file.open`, `file.save`,
 `file.save_as` and `file.cancel` are agent commands, admitted only inside allowed folders (see
-the bridge section above, #423). `history.export` writes a result to a file anywhere on the
+the bridge section above, #423). `file.new` is human-only: it closes the project the person has
+open (#1226). `history.export` writes a result to a file anywhere on the
 machine, so it is human-only for the same reason (#557), as are `timeline.export_interchange` and
 `deck.export` (#692) with `deck.export_images`, and `file.save_copy`, which writes a copy of the whole project.
 `history.copy` puts a result on the person's clipboard, where their next paste takes it from, so it is human-only too (#831). `run.record` writes results the host ran, and
@@ -440,7 +447,9 @@ list (2..=MAX_CHANGES unique IDs on the shown canvas); it frames those cards, us
 field headers for hidden cards, without changing the person's selection. Without it, the command
 frames the selection. Format selection takes an optional `nodes` list, so an agent can arrange
 cards without touching the person's selection; it moves cards in one undoable
-step. A standalone stdio session lists these commands as not ready, says where they run, and
+step. With `card_layout` (`roomy` or `compact`) it also sets how tall the canvas's cards may be and arranges
+them for that; it needs all nodes of the canvas then. `canvas.set_card_layout` sets it without moving
+anything, headless too. A standalone stdio session lists these commands as not ready, says where they run, and
 refuses them without opening a window or changing the document. `mcp::LIVE_ONLY` lists them, and
 a test checks the app routes exactly those (#360). `comment.compose` stays human-only: it opens an
 empty draft and takes the person's keyboard focus. Agents write a discussion with

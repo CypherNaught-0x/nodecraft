@@ -269,8 +269,12 @@ fn save967_gallery_after_a_nested_collection_uses_the_export_leaf_index() {
 #[test]
 fn save967_replacing_a_project_revokes_an_open_result_menu() {
     let _serial = export_tests::EXPORT_TESTS.lock().unwrap();
-    for (kind, toolbar) in [("generation.image", false), ("image.blur", true)] {
-        let mut h = scene(kind, "image/png", &image(), false);
+    for toolbar in [false, true] {
+        // The toolbar has a menu where there are several results.
+        let kind = "generation.image";
+        let mut h = scene_with(kind, &vec![("image/png", image()); if toolbar { 2 } else { 1 }], false, |node, media| {
+            node.history.first_mut().unwrap().outputs = vec![Value::List(media.to_vec())];
+        });
         if toolbar {
             h.state_mut().selection.only(NODE);
             h.run();
@@ -280,7 +284,8 @@ fn save967_replacing_a_project_revokes_an_open_result_menu() {
             let point = card_point(&h);
             secondary(&mut h, point);
         }
-        assert!(!h.get_by_label("Save as…").accesskit_node().is_disabled());
+        let row = if toolbar { "All 2 to a folder…" } else { "Save as…" };
+        assert!(!h.get_by_label(row).accesskit_node().is_disabled());
         // Matching node/generation ids in the replacement are not authority for the old menu.
         let other_bytes = nodecraft_media::encode_png(6, 8, &[220; 192], &Default::default()).unwrap();
         let other = scene(kind, "image/png", &other_bytes, false);
@@ -288,7 +293,7 @@ fn save967_replacing_a_project_revokes_an_open_result_menu() {
         replacement.import_asset(&other_bytes).unwrap();
         h.state_mut().session = replacement;
         h.run_steps(3);
-        if let Some(action) = h.query_by_label("Save as…") {
+        if let Some(action) = h.query_by_label(row) {
             assert!(action.accesskit_node().is_disabled(), "an old {kind} menu must never export from the replacement project");
         }
         assert!(!h.state().export_pending());
@@ -306,8 +311,8 @@ fn save967_closed_card_menus_retain_at_most_one_snapshot_across_projects() {
         h.state_mut().session = replacement;
         h.run_steps(3);
         let id = NodeId::from_bytes([byte; 16]);
-        let rect = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&id).unwrap());
-        secondary(&mut h, rect.left_top() + Vec2::splat(3.0));
+        let at = super::tests::card_grip(h.state(), id);
+        secondary(&mut h, at);
         h.get_by_label("Save as…");
         h.key_press(egui::Key::Escape);
         h.run_steps(3);
@@ -316,7 +321,7 @@ fn save967_closed_card_menus_retain_at_most_one_snapshot_across_projects() {
 }
 
 #[test]
-fn save967_non_generator_hover_toolbar_uses_the_same_exact_file_action() {
+fn save967_the_toolbar_saves_the_one_result_of_any_card_with_one_click() {
     let _serial = export_tests::EXPORT_TESTS.lock().unwrap();
     let bytes = image();
     let mut h = scene("image.blur", "image/png", &bytes, false);
@@ -325,8 +330,6 @@ fn save967_non_generator_hover_toolbar_uses_the_same_exact_file_action() {
     let dir = tempfile::tempdir().unwrap();
     h.state_mut().exports.answer = Some(dir.path().join("blur.png"));
     h.get_by_label("Save result").click();
-    h.run();
-    h.get_by_label("Save as…").click();
     finish_file(&mut h);
     assert_eq!(std::fs::read(dir.path().join("blur.png")).unwrap(), bytes);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

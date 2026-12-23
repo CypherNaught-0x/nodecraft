@@ -16,7 +16,6 @@ pub(in crate::app) enum Entry {
     Sheets,
     Comments,
     Agent,
-    OpenApp,
     Queue,
     Share,
     /// Everything that changed runs, once its price is confirmed.
@@ -76,10 +75,9 @@ impl Entry {
             Self::Search => Icon::Search,
             Self::Techniques => Icon::Technique,
             Self::Elements => Icon::Elements,
-            Self::Sheets => Icon::Table,
+            Self::Sheets => Icon::Canvas,
             Self::Comments => Icon::Comments,
             Self::Agent => Icon::Agent,
-            Self::OpenApp => Icon::Apps,
             Self::Queue => Icon::Queue,
             Self::Share => Icon::Share,
             Self::Run => Icon::Play,
@@ -111,10 +109,9 @@ impl Entry {
             Self::Search => "Search",
             Self::Techniques => "Techniques",
             Self::Elements => "Elements",
-            Self::Sheets => "Sheets",
+            Self::Sheets => "Canvases",
             Self::Comments => "Comments",
             Self::Agent => "Agent",
-            Self::OpenApp => "Open as app",
             Self::Queue => "Queue",
             Self::Share => "Share",
             Self::Run => "Run changed",
@@ -150,8 +147,8 @@ impl Entry {
                 }
             }
             Self::Run => Place::Actions,
-            Self::OpenApp | Self::Queue | Self::Share if fold >= Fold::Few => Place::Menu(Group::Tools),
-            Self::OpenApp | Self::Queue | Self::Share => Place::Actions,
+            Self::Queue | Self::Share if fold >= Fold::Few => Place::Menu(Group::Tools),
+            Self::Queue | Self::Share => Place::Actions,
             Self::Versions => Place::Menu(Group::File),
             #[cfg(not(target_arch = "wasm32"))]
             Self::BackUp | Self::RestoreBackup | Self::RecoveryCopies => Place::Menu(Group::Copies),
@@ -286,14 +283,11 @@ impl NodeCraftApp {
                 None,
                 "Place an Element saved in the library".to_owned(),
             ),
-            (Sheets, true, self.sheet.open, None, "Switch canvas, or make a batch Generate sheet".to_owned()),
+            (Sheets, true, self.sheet.open, None, "Open, add, rename or remove this project's canvases and sheets".to_owned()),
             (Comments, !sheet && !comments.blocked, self.comments.open, None, "Discussions pinned to this canvas".to_owned()),
         ];
         if let Some(open) = self.agent_open() {
             entries.push((Agent, true, open, None, crate::shortcut::with_shortcut(ctx, "Show or hide the agent", "Command+/")));
-        }
-        if self.selected_technique().is_some() {
-            entries.push((OpenApp, true, self.app_mode.is_some(), None, "Fill the selected technique's inputs and run it from a simple form".to_owned()));
         }
         entries.extend([
             (Queue, queue.is_some(), self.queue_open, queue_badge, "Every job: status, provider, cost, cancel and retry".to_owned()),
@@ -384,10 +378,6 @@ impl NodeCraftApp {
             Entry::Techniques => self.toggle_techniques(),
             Entry::Elements => self.toggle_elements(),
             Entry::Agent => self.shell.agent_asked = true,
-            Entry::OpenApp => match self.selected_technique() {
-                Some(node) => self.open_app_mode(node),
-                None => self.notice = self.notices.warning(SELECT_TECHNIQUE),
-            },
             Entry::Queue => self.queue_open = !self.queue_open,
             Entry::Share => {
                 if let Some(sharing) = &mut self.sharing {
@@ -452,7 +442,16 @@ impl NodeCraftApp {
             View::Sheets => Entry::Sheets,
             View::Techniques => Entry::Techniques,
             View::Elements => Entry::Elements,
-            View::App => Entry::OpenApp,
+            // It is about the selected card, so its button is in that card's toolbar.
+            View::App => {
+                match self.selected_technique() {
+                    Some(node) if self.app_mode.is_none() => self.open_app_mode(node),
+                    Some(_) => {}
+                    None => self.notice = self.notices.warning(SELECT_TECHNIQUE),
+                }
+                ctx.request_repaint();
+                return;
+            }
             View::Queue => Entry::Queue,
             View::Share => Entry::Share,
             View::Budgets => Entry::Budgets,

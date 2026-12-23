@@ -47,6 +47,7 @@ pub enum Icon {
     Stop,
     Retry,
     Clock,
+    History,
     Expand,
     Download,
     Publish,
@@ -56,6 +57,7 @@ pub enum Icon {
     Wand,
     Map,
     Fit,
+    Tidy,
     Trash,
     Lock,
     Keyboard,
@@ -70,6 +72,7 @@ pub enum Icon {
     Agent,
     Dock,
     FitSelected,
+    Canvas,
 }
 
 const ASSETS: &[(&str, &[u8])] = &[
@@ -111,6 +114,7 @@ const ASSETS: &[(&str, &[u8])] = &[
     ("nodecraft-stop", include_bytes!("../../../assets/icons/nodecraft/stop.svg")),
     ("nodecraft-retry", include_bytes!("../../../assets/icons/nodecraft/retry.svg")),
     ("nodecraft-clock", include_bytes!("../../../assets/icons/nodecraft/clock.svg")),
+    ("nodecraft-history", include_bytes!("../../../assets/icons/nodecraft/history.svg")),
     ("nodecraft-expand", include_bytes!("../../../assets/icons/nodecraft/expand.svg")),
     ("nodecraft-publish", include_bytes!("../../../assets/icons/nodecraft/publish.svg")),
     ("nodecraft-download", include_bytes!("../../../assets/icons/nodecraft/download.svg")),
@@ -118,8 +122,10 @@ const ASSETS: &[(&str, &[u8])] = &[
     ("nodecraft-ratio", include_bytes!("../../../assets/icons/nodecraft/ratio.svg")),
     ("nodecraft-sliders", include_bytes!("../../../assets/icons/nodecraft/sliders.svg")),
     ("nodecraft-wand", include_bytes!("../../../assets/icons/nodecraft/wand.svg")),
+    ("nodecraft-canvas", include_bytes!("../../../assets/icons/nodecraft/canvas.svg")),
     ("nodecraft-map", include_bytes!("../../../assets/icons/nodecraft/map.svg")),
     ("nodecraft-fit", include_bytes!("../../../assets/icons/nodecraft/fit.svg")),
+    ("nodecraft-tidy", include_bytes!("../../../assets/icons/nodecraft/tidy.svg")),
     ("nodecraft-trash", include_bytes!("../../../assets/icons/nodecraft/trash.svg")),
     ("nodecraft-lock", include_bytes!("../../../assets/icons/nodecraft/lock.svg")),
     ("nodecraft-keyboard", include_bytes!("../../../assets/icons/nodecraft/keyboard.svg")),
@@ -151,7 +157,7 @@ fn catalog() -> &'static SvgIconSet {
 }
 
 impl Icon {
-    pub const ALL: [Self; 62] = [
+    pub const ALL: [Self; 65] = [
         Self::Search,
         Self::Comments,
         Self::Key,
@@ -191,6 +197,7 @@ impl Icon {
         Self::Stop,
         Self::Retry,
         Self::Clock,
+        Self::History,
         Self::Expand,
         Self::Download,
         Self::Publish,
@@ -200,6 +207,7 @@ impl Icon {
         Self::Wand,
         Self::Map,
         Self::Fit,
+        Self::Tidy,
         Self::Trash,
         Self::Lock,
         Self::Keyboard,
@@ -214,6 +222,7 @@ impl Icon {
         Self::Agent,
         Self::Dock,
         Self::FitSelected,
+        Self::Canvas,
     ];
 
     pub fn name(self) -> &'static str {
@@ -257,6 +266,7 @@ impl Icon {
             Self::Stop => "nodecraft-stop",
             Self::Retry => "nodecraft-retry",
             Self::Clock => "nodecraft-clock",
+            Self::History => "nodecraft-history",
             Self::Expand => "nodecraft-expand",
             Self::Download => "nodecraft-download",
             Self::Publish => "nodecraft-publish",
@@ -266,6 +276,7 @@ impl Icon {
             Self::Wand => "nodecraft-wand",
             Self::Map => "nodecraft-map",
             Self::Fit => "nodecraft-fit",
+            Self::Tidy => "nodecraft-tidy",
             Self::Trash => "nodecraft-trash",
             Self::Lock => "nodecraft-lock",
             Self::Keyboard => "nodecraft-keyboard",
@@ -280,6 +291,7 @@ impl Icon {
             Self::Agent => "nodecraft-agent",
             Self::Dock => "nodecraft-dock",
             Self::FitSelected => "nodecraft-fit-selected",
+            Self::Canvas => "nodecraft-canvas",
         }
     }
 
@@ -292,7 +304,7 @@ impl Icon {
             Self::Chart => "Spending",
             Self::Open => "Open",
             Self::Save => "Save",
-            Self::Table => "Sheets",
+            Self::Table => "Sheet",
             Self::Technique => "Techniques",
             Self::Elements => "Elements",
             Self::Queue => "Queue",
@@ -324,6 +336,7 @@ impl Icon {
             Self::Stop => "Stop",
             Self::Retry => "Try again",
             Self::Clock => "Recent",
+            Self::History => "Results",
             Self::Expand => "Expand",
             Self::Download => "Download",
             Self::Publish => "Publish",
@@ -333,6 +346,7 @@ impl Icon {
             Self::Wand => "Improve prompt",
             Self::Map => "Map",
             Self::Fit => "Fit all",
+            Self::Tidy => "Tidy up",
             Self::Trash => "Delete",
             Self::Lock => "Locked",
             Self::Keyboard => "Keyboard shortcuts",
@@ -347,6 +361,7 @@ impl Icon {
             Self::Agent => "Agent",
             Self::Dock => "Dock panel",
             Self::FitSelected => "Fit selected",
+            Self::Canvas => "Canvases",
         }
     }
 

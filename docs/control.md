@@ -104,7 +104,8 @@ search capability.
 The tag filter (`canvas.tag_filter_*`), the discussions panel (`canvas.comments_toggle`,
 `comment.open`) and Format selection (`canvas.auto_format`) reach the window the same way (#360).
 Format selection measures the cards named in its optional `nodes` list, or the selection when
-there is none. It is the one live command that edits the document, in one undoable step.
+there is none, for the card heights in its optional `card_layout` when that is given. It is the one live
+command that edits the document, in one undoable step.
 
 Classification is shared with MCP; the live host does not widen it. Human-only and unclassified
 commands stay excluded. Agent-visible `run.start` still requires engine quote/consent validation

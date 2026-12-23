@@ -56,7 +56,7 @@ views! {
     Palette "view.palette" "Add a node or run a command" Some("Command+K"), "the quick-add palette in the middle of the open canvas";
     Shortcuts "view.shortcuts" "Keyboard shortcuts" None, "the list of keyboard shortcuts";
     ProjectMenu "view.project_menu" "File menu" None, "the project menu";
-    Sheets "view.sheets" "Sheets" None, "the list of canvases and batch Generate sheets";
+    Sheets "view.sheets" "Canvases" None, "the list of this project's canvases and Batch Generate sheets";
     Techniques "view.techniques" "Techniques" None, "the Techniques panel";
     Elements "view.elements" "Elements" None, "the Elements panel";
     App "view.app" "Open as app" None, "the selected Technique as a form";

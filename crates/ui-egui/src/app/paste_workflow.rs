@@ -18,6 +18,7 @@ impl NodeCraftApp {
         let t = self.theme.tokens();
         // egui's text clipboard event supplies no filename. File drops retain their own names.
         let incoming = [Incoming { name: "Pasted workflow", bytes: text.as_bytes() }];
+        let heights = self.card_heights();
         match import_files_positioned(
             &mut self.session,
             self.canvas,
@@ -26,7 +27,7 @@ impl NodeCraftApp {
             &incoming,
             &[id],
             &[],
-            &|node, kinds| Self::creation_position(node, kinds, t),
+            &|node, kinds| Self::creation_position(node, kinds, heights, t),
         ) {
             Ok(imported) => {
                 if !imported.nodes.is_empty() {

@@ -154,7 +154,7 @@ Run it: `cargo run -p nodecraft`. What the window actually does:
   (`nodecraft-cli plugin pack|inventory|lint`, [`docs/plugin-authoring.md`](docs/plugin-authoring.md), #175),
   sign them with their own key (`plugin key new|trust`, `pack --sign`), and check them against a
   corpus of refused packages; a package may depend only on data packages (#866).
-- **Batch Generate sheets** (M5, #163): the Sheets panel makes, names and reopens sheets, tables
+- **Batch Generate sheets** (M5, #163): the Canvases panel makes, names and reopens sheets, tables
   of Generate rows with their own prompt, model, aspect, settings and references, run together
   under one quote within budgets. Model and settings apply to the selected rows (Mixed values
   shown); "Retry failed" reruns only the failed rows, and running rows can be cancelled. A started

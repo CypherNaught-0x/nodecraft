@@ -124,6 +124,8 @@ mod model_swap157;
 mod native_files;
 #[path = "nested_batch92.rs"]
 mod nested_batch92;
+#[path = "new_project1226.rs"]
+mod new_project1226;
 #[path = "node_edits.rs"]
 mod node_edits;
 #[path = "openai_images.rs"]

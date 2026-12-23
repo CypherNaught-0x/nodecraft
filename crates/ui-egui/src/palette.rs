@@ -191,14 +191,15 @@ pub fn takes(spec: &nodecraft_engine::commands::CommandSpec, params: &serde_json
 }
 
 /// Puts entries in their listing order: by section (actions by the media they work on), the
-/// commands that can run before those that can't, then by label.
+/// commands that can run before those that can't, New project first, then by label.
 pub fn sort(entries: &mut [Entry]) {
     entries.sort_by(|a, b| key(a).cmp(&key(b)).then_with(|| a.label.cmp(&b.label)));
 }
 
-fn key(entry: &Entry) -> (u8, u8, bool) {
+/// New project leads its section, as it does the project menu.
+fn key(entry: &Entry) -> (u8, u8, bool, bool) {
     let inner = if entry.section == Section::Action { modality_rank(entry.modality) } else { 0 };
-    (entry.section.rank(), inner, entry.unavailable.is_some())
+    (entry.section.rank(), inner, entry.unavailable.is_some(), entry.target != Target::Command("file.new"))
 }
 
 /// One line of the list: a section heading or an entry (by index), with its section on the right
@@ -265,7 +266,15 @@ pub fn rows(items: &[Item]) -> Vec<usize> {
 /// together is better), then inside the summary. Within a tier a shorter label wins. Work is
 /// bounded by `QUERY_CHARS` × `LABEL_CHARS`, and the same input always scores the same.
 pub fn score(query: &str, entry: &Entry) -> Option<u32> {
-    let label: String = entry.label.chars().take(LABEL_CHARS).collect::<String>().to_lowercase();
+    // What was "Sheets" before (#1226) is still found by that name.
+    if entry.target == Target::Command("view.sheets") && "sheets".starts_with(query) {
+        return score_as(query, "Sheets", entry);
+    }
+    score_as(query, &entry.label, entry)
+}
+
+fn score_as(query: &str, label: &str, entry: &Entry) -> Option<u32> {
+    let label: String = label.chars().take(LABEL_CHARS).collect::<String>().to_lowercase();
     let extra = label.chars().count().saturating_sub(query.chars().count()).min(99);
     let tie = 99u32.saturating_sub(u32::try_from(extra).unwrap_or(99));
     let id = match &entry.target {

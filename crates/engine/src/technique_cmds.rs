@@ -775,7 +775,7 @@ fn publish(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         return Err(Error::new(ErrorKind::InvalidInput, format!("can't publish yet: {}", built.issues.problems.join(" "))));
     };
     let count = published.nodes().len();
-    let changes = Changeset::new(vec![Change::AddCanvas { canvas: published }]);
+    let changes = crate::canvas_cmds::with_room(c, vec![Change::AddCanvas { canvas: published }])?;
     c.preview_changes(&changes)?;
     Ok(Effect::Edit { changes, result: json!({"canvas": p.published, "technique": p.technique, "version": built.version, "nodes": count}), gesture: None })
 }

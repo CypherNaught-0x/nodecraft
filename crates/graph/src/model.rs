@@ -5,7 +5,7 @@ use nodecraft_types::{
     SkillId, TagId, Value, VersionId,
 };
 
-use crate::{Skill, Version};
+use crate::{Skill, Version, validate};
 use serde::{Deserialize, Serialize};
 
 /// World coordinates, independent of the UI toolkit. Validation rejects non-finite values.
@@ -453,6 +453,39 @@ impl CanvasKind {
     }
 }
 
+/// How tall the cards of a canvas may be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardLayout {
+    /// No card reaches lower than it did before cards took the height of what they show, so nothing on
+    /// a canvas arranged for those heights comes to lie on something else.
+    #[default]
+    Compact,
+    /// Every card is as tall as what it shows.
+    Roomy,
+}
+
+impl CardLayout {
+    pub fn is_compact(&self) -> bool {
+        *self == Self::Compact
+    }
+
+    /// Reads a canvas's layout. One a newer version wrote that this one doesn't know is the default: how
+    /// tall cards are is no reason to refuse a project.
+    pub fn read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Known(CardLayout),
+            Other(serde::de::IgnoredAny),
+        }
+        Ok(match Saved::deserialize(deserializer)? {
+            Saved::Known(layout) => layout,
+            Saved::Other(_) => Self::default(),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Canvas {
     pub(crate) id: CanvasId,
@@ -480,9 +513,50 @@ pub struct Canvas {
     /// its history (#808).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) variation_cards: bool,
+    /// How tall its cards may be. Not written while it is the default, so a project from before it is
+    /// saved as it was.
+    #[serde(default, skip_serializing_if = "CardLayout::is_compact", deserialize_with = "CardLayout::read")]
+    pub(crate) card_layout: CardLayout,
+}
+
+/// What a canvas holds, for making one whole ([`Canvas::holding`]).
+#[derive(Clone, Debug, Default)]
+pub struct CanvasContents {
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+    pub fields: Vec<Field>,
+    pub comments: Vec<Comment>,
+    pub tags: Vec<Tag>,
+    pub private: bool,
+    pub variation_cards: bool,
+    pub card_layout: CardLayout,
 }
 
 impl Canvas {
+    /// A plain canvas or a sheet that already holds `contents`. Refused when two of them share an
+    /// id, or when together they aren't a canvas a project may hold.
+    pub fn holding(id: CanvasId, title: impl Into<String>, kind: CanvasKind, contents: CanvasContents) -> Result<Self, Error> {
+        let CanvasContents { nodes, edges, fields, comments, tags, private, variation_cards, card_layout } = contents;
+        let counts = [nodes.len(), edges.len(), fields.len(), comments.len(), tags.len()];
+        let canvas = Self {
+            kind,
+            nodes: nodes.into_iter().map(|node| (node.id, node)).collect(),
+            edges: edges.into_iter().map(|edge| (edge.id, edge)).collect(),
+            fields: fields.into_iter().map(|field| (field.id, field)).collect(),
+            comments: comments.into_iter().map(|comment| (comment.id, comment)).collect(),
+            tags: tags.into_iter().map(|tag| (tag.id, tag)).collect(),
+            private,
+            variation_cards,
+            card_layout,
+            ..Self::new(id, title)
+        };
+        if counts != [canvas.nodes.len(), canvas.edges.len(), canvas.fields.len(), canvas.comments.len(), canvas.tags.len()] {
+            return Err(validate::invalid("two things on the canvas have the same id"));
+        }
+        canvas.validate()?;
+        Ok(canvas)
+    }
+
     pub fn new(id: CanvasId, title: impl Into<String>) -> Self {
         Self {
             id,
@@ -496,15 +570,21 @@ impl Canvas {
             technique: None,
             private: false,
             variation_cards: false,
+            card_layout: CardLayout::Compact,
         }
     }
 
+    /// A canvas nothing was arranged on yet, whose cards are as tall as what they show.
+    pub fn roomy(id: CanvasId, title: impl Into<String>) -> Self {
+        Self { card_layout: CardLayout::Roomy, ..Self::new(id, title) }
+    }
+
     /// Whether `self` and `other` differ at most in where things are and how they are grouped:
-    /// node positions and fields, the canvas's fields and comments, and whether it is private. Nothing a run plans or
+    /// node positions and fields, the canvas's fields and comments, how tall its cards may be, and whether it is private. Nothing a run plans or
     /// reads differs, so work derived from one canvas holds for the other (#549). Every other
     /// field counts; a new one does too until it is listed here as layout.
     pub fn same_but_layout(&self, other: &Canvas) -> bool {
-        let Canvas { id, title, kind, nodes, edges, fields: _, comments: _, tags, technique, private: _, variation_cards } = self;
+        let Canvas { id, title, kind, nodes, edges, fields: _, comments: _, tags, technique, private: _, variation_cards, card_layout: _ } = self;
         let same_node = |a: &Node, b: &Node| {
             let Node { id, kind, title, pos: _, params, config, inputs, outputs, history, active, tag, field: _ } = a;
             *id == b.id
@@ -533,7 +613,7 @@ impl Canvas {
     /// hashes and assembles against (#254). A run reads no other generation, and the history is
     /// most of what a large canvas weighs, so a run doesn't carry it. Never stored.
     pub fn active_only(&self) -> Self {
-        let Canvas { id, title, kind, nodes, edges, fields, comments, tags, technique, private, variation_cards } = self;
+        let Canvas { id, title, kind, nodes, edges, fields, comments, tags, technique, private, variation_cards, card_layout } = self;
         Self {
             id: *id,
             title: title.clone(),
@@ -546,6 +626,7 @@ impl Canvas {
             technique: technique.clone(),
             private: *private,
             variation_cards: *variation_cards,
+            card_layout: *card_layout,
         }
     }
 
@@ -580,6 +661,10 @@ impl Canvas {
     /// Whether a run's extra variations become cards beside their source (#808).
     pub fn variation_cards(&self) -> bool {
         self.variation_cards
+    }
+    /// How tall its cards may be.
+    pub fn card_layout(&self) -> CardLayout {
+        self.card_layout
     }
     pub fn nodes(&self) -> &BTreeMap<NodeId, Node> {
         &self.nodes

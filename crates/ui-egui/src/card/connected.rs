@@ -4,7 +4,7 @@
 //! area, so wiring media never changes the card's size or moves its ports.
 use super::*;
 use nodecraft_graph::{Canvas, Edge};
-use nodecraft_types::{AssetRef, NodeId};
+use nodecraft_types::AssetRef;
 
 /// Most connected assets one card counts; any past these are not looked at, and the count says
 /// "or more".
@@ -72,44 +72,37 @@ pub struct Thumb {
     pub preview: Option<crate::preview::Preview>,
 }
 
-/// The wires into each text card on `canvas`, built once a frame rather than once a card.
-pub fn incoming(canvas: &Canvas) -> BTreeMap<NodeId, Vec<&Edge>> {
-    let mut wires: BTreeMap<NodeId, Vec<&Edge>> = BTreeMap::new();
-    for edge in canvas.edges().values() {
-        if canvas.nodes().get(&edge.to.node).is_some_and(|node| node.kind == nodecraft_nodes::generation::TEXT_KIND) {
-            wires.entry(edge.to.node).or_default().push(edge);
-        }
-    }
-    wires
-}
-
-/// The media `wires` bring into `node`'s inputs, in port order then wire order. Each wire carries
-/// what a run would read from it ([`nodecraft_exec::planner::value_without_running`]): a source
-/// card's (or an Element's) current value, else the upstream card's usable active result. Text
-/// ports are left out (connected text shows in the prompt instead). At most [`MAX_COUNTED`].
-pub fn assets(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, node: &Node, wires: &[&Edge]) -> Vec<AssetRef> {
-    let mut wires: Vec<(usize, u32, &Edge)> = wires
-        .iter()
-        .filter(|edge| edge.to.node == node.id)
-        .filter_map(|edge| {
-            let index = node.inputs.iter().position(|port| port.name == edge.to.port)?;
-            let port = node.inputs.get(index)?;
-            (port.port_type.modality != Modality::Text).then_some((index, edge.order, *edge))
-        })
-        .collect();
-    wires.sort_by_key(|(index, order, edge)| (*index, *order, edge.id));
+/// The media wired into `node`'s inputs, in port order then wire order. Text ports are left out
+/// (connected text shows in the prompt instead). At most [`MAX_COUNTED`].
+pub fn assets(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, node: &Node, wires: &Wires<'_>) -> Vec<AssetRef> {
     let mut found = Vec::new();
     let mut budget = MAX_VALUES;
-    for (_, _, edge) in wires {
+    for port in node.inputs.iter().filter(|port| port.port_type.modality != Modality::Text) {
+        gather(canvas, kinds, wires.at(node.id, Side::Input, &port.name), &mut found, &mut budget);
+    }
+    found
+}
+
+/// The media the wires `edges` into one port bring, in their order. At most [`MAX_COUNTED`].
+pub fn port_assets(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, edges: &[&Edge]) -> Vec<AssetRef> {
+    let mut found = Vec::new();
+    gather(canvas, kinds, edges, &mut found, &mut { MAX_VALUES });
+    found
+}
+
+/// Each wire carries what a run would read from it ([`nodecraft_exec::planner::value_without_running`]):
+/// a source card's (or an Element's) current value, else the upstream card's usable active result.
+fn gather(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, edges: &[&Edge], found: &mut Vec<AssetRef>, budget: &mut usize) {
+    for edge in edges {
         let Some(value) = canvas.nodes().get(&edge.from.node).and_then(|up| nodecraft_exec::planner::value_without_running(kinds, up, &edge.from.port)) else {
             continue;
         };
         let mut stack = vec![&value];
         while let Some(value) = stack.pop() {
-            if found.len() >= MAX_COUNTED || budget == 0 {
-                return found;
+            if found.len() >= MAX_COUNTED || *budget == 0 {
+                return;
             }
-            budget -= 1;
+            *budget -= 1;
             match value {
                 Value::Media(asset) => found.push(asset.clone()),
                 // Reversed onto the stack so items come off in their own order.
@@ -118,7 +111,6 @@ pub fn assets(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, node: &Node, w
             }
         }
     }
-    found
 }
 
 /// The width of a text card's answer area, which the row spans.
@@ -195,6 +187,20 @@ pub(super) fn show(ui: &mut egui::Ui, area: Rect, thumbs: &[Thumb], count: usize
         response.on_hover_text(label);
     }
     Rect::from_min_max(Pos2::new(area.left(), area.top() + side + gap), area.max)
+}
+
+/// One picture on the row of the port it is wired to. The port says what it is.
+pub(super) fn small(ui: &egui::Ui, place: Rect, thumb: &Thumb, t: &Tokens) {
+    match thumb.preview {
+        Some(crate::preview::Preview::Ready { texture, size, .. }) => {
+            let shape = egui::epaint::RectShape::filled(place, t.key_radius, egui::Color32::WHITE);
+            ui.painter().add(shape.with_texture(texture, cover(size)));
+        }
+        _ => {
+            ui.painter().rect_filled(place, t.key_radius, t.control_fill);
+            crate::icons::Icon::Image.paint(ui.ctx(), ui.painter(), place.shrink(t.space_xs), t.text_muted, t);
+        }
+    }
 }
 
 /// The middle square of a `size` picture, so a tile is filled without stretching it.

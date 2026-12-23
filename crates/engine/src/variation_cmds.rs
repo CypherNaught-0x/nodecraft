@@ -56,8 +56,8 @@ fn variations_set(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
 
 /// How far right of its source a variation's card goes, and how far down each taken spot moves it.
 const CARD_STEP_X: f32 = 360.0;
-/// Taller than the tallest card (a media card with its prompt), so stacked cards never overlap.
-const CARD_STEP_Y: f32 = 600.0;
+/// So that stacked cards never overlap.
+const CARD_STEP_Y: f32 = crate::card_layout_cmds::CARD_STEP;
 /// Spots tried below the first before a card goes on the last one anyway.
 const MAX_CARD_TRIES: u16 = 64;
 /// The canvas extent positions may use (as `node.move`).

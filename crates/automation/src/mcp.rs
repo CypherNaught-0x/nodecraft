@@ -123,6 +123,10 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "edit.undo",
     "edit.redo",
     "canvas.stale",
+    "canvas.create",
+    "canvas.rename",
+    "canvas.duplicate",
+    "canvas.remove",
     "sheet.create",
     "sheet.list",
     "sheet.rows",
@@ -277,6 +281,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "node.cache_set",
     "node.variations_set",
     "canvas.set_variation_cards",
+    // How tall a canvas's cards may be: one undoable edit that moves nothing.
+    "canvas.set_card_layout",
     // Refills a Folder card with files already in the project; one undoable edit.
     "folder.fill",
     "node.shader_set",
@@ -414,6 +420,9 @@ pub const HUMAN_ONLY: &[&str] = &[
     "file.forget_versions",
     "recovery.open_copy",
     "recovery.delete",
+    // It closes the project the person has open, for one no file holds yet. An agent that needs a
+    // project of its own runs in a session of its own (`nodecraft-cli mcp`).
+    "file.new",
     // Moving OS focus belongs to the person; the narrow desktop owner channel uses dispatch.
     "file.focus_owner",
     // The library is shared by every project and outside undo, so only a person changes it.

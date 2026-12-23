@@ -63,7 +63,7 @@ fn expected() -> Vec<(Entry, &'static str)> {
         (Search, search_label()),
         (Techniques, "Techniques"),
         (Elements, "Elements"),
-        (Sheets, "Sheets"),
+        (Sheets, "Canvases"),
         (Comments, "Comments"),
         (Queue, "Queue"),
         (Share, "Share"),

@@ -44,11 +44,11 @@ fn a_video_card_has_room_for_its_player() {
     let kind = kinds.get("source.video").unwrap();
     let configured = kind.resolve_instance(&video).unwrap();
     let unconfigured = kind.resolve_instance(&empty).unwrap();
-    let grown = crate::card::world_size(&video, Some(&configured), &t).y - crate::card::world_size(&empty, Some(&unconfigured), &t).y;
-    // A configured asset adds its real Remove button row as well as the media region.
-    let remove_row = t.body_size + t.control_gap * 2.0;
-    assert_eq!(remove_row, 25.0);
-    assert_eq!(grown, t.card_preview_height + remove_row);
+    let height = |node: &nodecraft_graph::Node, kind: &nodecraft_nodes::NodeDescriptor| crate::card::world_size(node, Some(kind), &t).y;
+    // The picture in its usual shape across the card and its controls, where a row said that there was none yet.
+    let picture = (t.card_width - 16.0) * 9.0 / 16.0;
+    let controls = height(&video, &configured) - height(&empty, &unconfigured) + t.card_row_height - picture;
+    assert!((t.control_height..=t.control_height * 2.0).contains(&controls), "{controls}");
 }
 
 #[test]

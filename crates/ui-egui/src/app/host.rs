@@ -13,13 +13,13 @@ impl NodeCraftApp {
             || Self::is_search_command(id)
             || tags::is_command(id)
             || comments::view_command(id)
-            || id == LAYOUT
+            || id == super::layout::COMMAND
             || is_look_command(id)
     }
     /// Whether host command `id` changes the document (Format selection lays cards out) rather
     /// than only the view, so a surface that must not block refuses it while a save writes.
     pub fn host_command_edits(id: &str) -> bool {
-        id == LAYOUT
+        id == super::layout::COMMAND
     }
     /// Fresh availability of a host command, with its capability scoped to this one query.
     pub fn host_enabled(&mut self, ctx: &egui::Context, id: &str, params: &Json) -> Result<(), Error> {
@@ -31,7 +31,7 @@ impl NodeCraftApp {
             self.tag_filter_enabled(ctx, id, params)
         } else if comments::view_command(id) {
             self.comments_enabled(ctx, id, params)
-        } else if id == LAYOUT {
+        } else if id == super::layout::COMMAND {
             self.layout_enabled(ctx, params)
         } else if is_look_command(id) {
             // Their capabilities live with the session for the window's lifetime.
@@ -50,7 +50,7 @@ impl NodeCraftApp {
             self.dispatch_tag_filter(ctx, id, params)
         } else if comments::view_command(id) {
             self.dispatch_comments(ctx, id, params)
-        } else if id == LAYOUT {
+        } else if id == super::layout::COMMAND {
             self.dispatch_layout(ctx, params)
         } else if is_look_command(id) {
             self.session.dispatch(id, params)
@@ -62,7 +62,7 @@ impl NodeCraftApp {
     /// size (#1107), theme and motion change and save a setting of the person's, so they are host
     /// effects that an assisting agent asks about first; the rest change only what the window shows.
     pub fn host_impact(&mut self, ctx: &egui::Context, id: &str, params: &Json) -> Result<nodecraft_engine::impact::Impact, Error> {
-        if id == LAYOUT {
+        if id == super::layout::COMMAND {
             self.layout_impact(ctx, params)
         } else if is_look_command(id) {
             self.session.impact(id, params)
@@ -72,8 +72,6 @@ impl NodeCraftApp {
         }
     }
 }
-
-const LAYOUT: &str = "canvas.auto_format";
 
 /// The commands for the interface size (#1107), the theme, the motion and the other settings, whose
 /// shared values the window applies on its next frame.

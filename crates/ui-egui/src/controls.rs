@@ -27,6 +27,7 @@ pub use entry::{Entry, entry, entry_buttons, entry_row, fold, note, standing};
 pub use field::{Field, Setting, search_field, setting_row, slider_row};
 pub(crate) use field::{select_all, typed_row};
 pub use price::{KeyState, Price, price_key, price_key_height, price_key_width};
+pub(crate) use rows::TILE_INSET;
 pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, first_head, name_link, rows_in_view, section_head, section_height, tile};
 
 /// What a button is for.
@@ -73,7 +74,12 @@ impl Size {
         }
     }
 
-    /// The side of a button that is only an icon, and of its icon.
+    /// The side of a button that is only an icon.
+    pub fn side(self, t: &Tokens) -> f32 {
+        self.icon(t).0
+    }
+
+    /// The same, and that of its icon.
     fn icon(self, t: &Tokens) -> (f32, f32) {
         match self {
             Self::Card => (t.icon_button_height, t.icon_size),
@@ -268,6 +274,17 @@ pub fn icon_button(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, keys: Option
     let response = glyph(ui, t, icon, name, size, on, false);
     let tip = keys.map_or_else(|| name.to_owned(), |keys| crate::shortcut::with_shortcut(ui.ctx(), name, keys));
     response.on_hover_text(&tip).on_disabled_hover_text(tip)
+}
+
+/// An [`icon_button`] of a toolbar, which says what it is `about` on hover. A reason switches it off.
+pub fn tool_button(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, keys: Option<&str>, about: &str, why_not: Option<&str>) -> Response {
+    let response = switched(ui, why_not, |ui| glyph(ui, t, icon, name, Size::Panel, false, why_not.is_some()));
+    let name = keys.map_or_else(|| name.to_owned(), |keys| crate::shortcut::with_shortcut(ui.ctx(), name, keys));
+    response.on_hover_ui(|ui| {
+        ui.set_max_width(t.tooltip_width);
+        ui.label(name);
+        ui.label(Role::Hint.text(about, t.text_muted));
+    })
 }
 
 /// [`icon_button`] without its tooltip; `off` is painted as what can't be used now.
@@ -504,22 +521,34 @@ fn tick_box(ui: &Ui, response: &Response, middle: egui::Pos2, on: bool, t: &Toke
     tick
 }
 
+/// Between them a [`stepper`] keeps this much for its number: the plus stays under the pointer.
+const COUNT: f32 = 18.0;
+
+/// How wide a [`stepper`] is.
+pub fn stepper_width(t: &Tokens) -> f32 {
+    t.min_target * 2.0 + COUNT
+}
+
 /// How many: a number between a minus and a plus, named by `names` ("Fewer variations", "More
 /// variations"). Returns the step asked for: -1, 0 or 1. A button is off at its end of `range`.
 pub fn stepper(ui: &mut Ui, t: &Tokens, value: u32, range: std::ops::RangeInclusive<u32>, names: [&str; 2]) -> i32 {
-    number_stepper(ui, t, &format!("{value}×"), [value > *range.start(), value < *range.end()], names)
+    steps(ui, t, &format!("{value}×"), |_| COUNT, [value > *range.start(), value < *range.end()], names)
 }
 
 /// [`stepper`] for any number, `shown` with its unit. `can` says which of the two buttons there is a
 /// step for.
 pub fn number_stepper(ui: &mut Ui, t: &Tokens, shown: &str, can: [bool; 2], names: [&str; 2]) -> i32 {
+    steps(ui, t, shown, |words| words.max(t.min_target), can, names)
+}
+
+/// Both steppers. `keep` says how much room the number gets, from how wide its words are.
+fn steps(ui: &mut Ui, t: &Tokens, shown: &str, keep: impl FnOnce(f32) -> f32, can: [bool; 2], names: [&str; 2]) -> i32 {
     let ([fewer, more], [down, up]) = (names, can);
     let mut step = 0i32;
     // The minus is at the left whichever way the row around it runs.
     let layout = egui::Layout::left_to_right(egui::Align::Center);
     let words = line(ui, shown, Role::Name.weight(500.0));
-    // As wide as two digits, so that the plus stays under the pointer.
-    let number = words.size().x.max(t.min_target);
+    let number = keep(words.size().x);
     let (side, _) = Size::Card.icon(t);
     ui.allocate_ui_with_layout(vec2(number + side * 2.0, side.max(t.min_target)), layout, |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -530,6 +559,7 @@ pub fn number_stepper(ui: &mut Ui, t: &Tokens, shown: &str, can: [bool; 2], name
         if end(ui, Icon::Minus, fewer, down) {
             step = step.saturating_sub(1);
         }
+        // Two digits lean into the blank round the signs.
         let (rect, label) = ui.allocate_exact_size(vec2(number, t.min_target), Sense::hover());
         label.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, shown));
         ui.painter().galley(rect.center() - words.size() / 2.0, words, t.text);
@@ -672,7 +702,8 @@ fn keys(ui: &Ui, t: &Tokens, text: &str) -> Arc<Galley> {
 
 /// How wide [`small_choice`] is.
 pub fn small_choice_width(ui: &Ui, t: &Tokens, shown: &str) -> f32 {
-    line(ui, shown, Role::Label.weight(500.0)).size().x + t.space_xs * 3.0 + t.icon_small_size
+    // The arrow has its own blank round it.
+    line(ui, shown, Role::Label.weight(500.0)).size().x + t.space_xs * 2.0 + t.icon_small_size
 }
 
 /// One of several where there is no room for a label: `shown`, the one in use, and a small arrow.
@@ -703,7 +734,7 @@ pub fn count_row(ui: &mut Ui, t: &Tokens, label: &str, shown: &str, can: [bool; 
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().max(t.min_target), t.card_row_height), Sense::hover());
     ui.painter().rect_filled(rect, t.control_radius, t.control_fill);
     let name = line(ui, label, Role::Label.weight(500.0));
-    ui.painter().galley(pos2(rect.left() + t.space_s, rect.center().y - name.size().y / 2.0), name, t.text_muted);
+    ui.painter().galley(pos2(rect.left() + t.space_s + t.inset, rect.center().y - name.size().y / 2.0), name, t.text_muted);
     let words = line(ui, shown, Role::Name.weight(500.0));
     let side = t.min_target;
     let number = words.size().x.max(side);

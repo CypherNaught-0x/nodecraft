@@ -53,6 +53,9 @@ pub struct Bounds {
     /// How tall the area is without what only takes some of it for a while: open search, a bar for
     /// several cards, notices. How much room a panel's own parts take goes by this.
     pub window: f32,
+    /// What stands in a corner of the area over everything else: the zoom pill with the map, or in the
+    /// smallest windows the button that adds a node. Panels may cover it; what a card opens keeps clear.
+    pub corner: Option<Rect>,
 }
 
 fn bounds_id() -> Id {
@@ -165,7 +168,13 @@ pub(crate) fn dock_edge(ui: &egui::Ui, t: &Tokens) {
 pub fn bounds(ctx: &Context, t: &Tokens) -> Bounds {
     ctx.data(|data| data.get_temp::<Bounds>(bounds_id())).unwrap_or_else(|| {
         let area = ctx.content_rect();
-        Bounds { area, home: area.right_top() + Vec2::new(-t.navigation_margin, t.navigation_margin), opens: area.height(), window: area.height() }
+        Bounds {
+            area,
+            home: area.right_top() + Vec2::new(-t.navigation_margin, t.navigation_margin),
+            opens: area.height(),
+            window: area.height(),
+            corner: None,
+        }
     })
 }
 

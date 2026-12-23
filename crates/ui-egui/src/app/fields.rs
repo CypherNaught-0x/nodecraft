@@ -6,6 +6,7 @@
 use super::*;
 use crate::controls::{self, Look, MenuRow};
 use crate::icons::Icon;
+use crate::type_roles::Role;
 use nodecraft_graph::Field;
 use nodecraft_types::FieldId;
 
@@ -77,11 +78,9 @@ impl Membership {
 /// The world rect around `nodes`' cards, with room for every one of them: measured geometry
 /// where there is some, else the stored position, so a card without geometry yet (just added,
 /// or one that failed to measure) still ends up inside the zone (#709).
-fn members_rect(canvas: &Canvas, rects: &BTreeMap<NodeId, Rect>, nodes: impl Iterator<Item = NodeId>) -> Option<Rect> {
+fn members_rect(canvas: &Canvas, rects: &BTreeMap<NodeId, Rect>, nodes: impl Iterator<Item = NodeId>, t: &Tokens) -> Option<Rect> {
     nodes
-        .filter_map(|id| {
-            rects.get(&id).copied().or_else(|| canvas.nodes().get(&id).map(|node| Rect::from_min_size(Pos2::new(node.pos.x, node.pos.y), Vec2::ZERO)))
-        })
+        .filter_map(|id| rects.get(&id).copied().or_else(|| canvas.nodes().get(&id).map(|node| card::place(node.pos, Vec2::ZERO, t))))
         .filter(|rect| rect.is_finite())
         .reduce(|a, b| a.union(b))
 }
@@ -100,6 +99,17 @@ pub(super) fn stand_ins<'a>(
         let offset = shift.filter(|(moving, _)| *moving == field.id).map_or(Vec2::ZERO, |(_, delta)| delta);
         Some((*id, world_rect(field, t, zoom).translate(offset)))
     })
+}
+
+/// Where a noodle to port `index` of `count` of a hidden card ends on its field's `header`, which has no
+/// rows for them: they are spread over its side.
+pub(super) fn anchor(header: Rect, side: Side, index: usize, count: usize) -> Pos2 {
+    let x = match side {
+        Side::Input => header.left(),
+        Side::Output => header.right(),
+    };
+    let part = (index.min(count.saturating_sub(1)) as f32 + 1.0) / (count.max(1) as f32 + 1.0);
+    Pos2::new(x, header.top() + header.height() * part)
 }
 
 /// Whether a wire runs inside one collapsed field: both ends hidden in it, so it isn't drawn.
@@ -257,7 +267,7 @@ impl NodeCraftApp {
             .document()
             .canvases()
             .get(&self.canvas)
-            .and_then(|canvas| members_rect(canvas, &self.navigation.geometry.rects, self.selection.nodes().iter().copied()));
+            .and_then(|canvas| members_rect(canvas, &self.navigation.geometry.rects, self.selection.nodes().iter().copied(), t));
         let rect = match members {
             Some(members) => zone(members, t),
             None => {
@@ -314,24 +324,35 @@ impl NodeCraftApp {
             let stroke = egui::Stroke::new(if selected { t.handle_stroke * 2.0 } else { t.handle_stroke }, if selected { t.accent } else { color });
             painter.rect(screen, t.panel_radius, color.gamma_multiply(t.field_fill_opacity), stroke, egui::StrokeKind::Inside);
             let header = Rect::from_min_size(screen.min, Vec2::new(screen.width(), (header_height(t, zoom) * zoom).min(screen.height())));
-            painter.rect_filled(header, t.panel_radius, color.gamma_multiply(t.field_fill_opacity * 2.0));
+            // Open, it ends in a straight edge over the field it belongs to.
+            let below = if field.collapsed { t.panel_radius } else { 0 };
+            let corners = egui::CornerRadius { nw: t.panel_radius, ne: t.panel_radius, sw: below, se: below };
+            painter.rect_filled(header, corners, color.gamma_multiply(t.field_fill_opacity * 2.0));
             let name = label(&field.title);
             let members = membership.counts.get(&field.id).copied().unwrap_or(0);
-            let marker = if field.collapsed { "+" } else { "−" };
-            let mut job = egui::text::LayoutJob::simple_singleline(
-                format!("{marker}  {name} · {members}"),
-                egui::FontId::proportional((t.body_size * zoom).clamp(t.title_min_screen_px, t.body_size * 2.0)),
-                t.text,
-            );
-            job.wrap = egui::text::TextWrapping {
-                max_width: (header.width() - 2.0 * t.control_gap).max(1.0),
-                max_rows: 1,
-                break_anywhere: true,
-                overflow_character: Some('…'),
+            // All of it as large as the canvas has it, within what can be read.
+            let scale = (t.body_size * zoom).clamp(t.title_min_screen_px, t.body_size * 2.0) / t.body_size;
+            let line = |words: String, role: Role, color, width: f32| {
+                let mut format = role.format(color);
+                format.font_id.size *= scale;
+                format.line_height = None;
+                let mut job = egui::text::LayoutJob::single_section(words, format);
+                job.wrap = egui::text::TextWrapping { max_width: width.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+                painter.layout_job(job)
             };
-            let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-            let text_at = Pos2::new(header.min.x + t.control_gap, header.center().y - galley.size().y * 0.5);
-            painter.with_clip_rect(header.intersect(viewport)).galley(text_at, galley, t.text);
+            let side = t.icon_size * scale;
+            let gap = t.space_s * scale;
+            let edge = t.space_m * scale;
+            let inside = painter.with_clip_rect(header.intersect(viewport));
+            let fold = Rect::from_center_size(Pos2::new(header.left() + edge + side / 2.0, header.center().y), Vec2::splat(side));
+            (if field.collapsed { Icon::Right } else { Icon::Down }).paint(ui.ctx(), &inside, fold, t.text_muted, t);
+            let room = header.right() - edge - fold.right() - gap / 2.0;
+            let count = line(members.to_string(), Role::Hint, t.text_muted, room);
+            let words = line(name.clone(), Role::Name, t.text, room - count.size().x - gap);
+            let at = Pos2::new(fold.right() + gap / 2.0, header.center().y - words.size().y / 2.0);
+            let after = Pos2::new(at.x + words.size().x + gap, header.center().y - count.size().y / 2.0);
+            inside.galley(at, words, t.text);
+            inside.galley(after, count, t.text_muted);
 
             let response = ui.interact(header, ui.id().with(("field", field.id)), header_sense);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !blocked, format!("Field {name}")));
@@ -355,7 +376,7 @@ impl NodeCraftApp {
                 self.fields.drag = Some(FieldDrag { id: field.id, revision: self.session.revision(), start, delta: Vec2::ZERO, resize: false, base });
             }
             if !blocked || egui::Popup::is_any_open(ui.ctx()) {
-                crate::stock::context_menu(&response, |ui| {
+                crate::stock::context_menu(&response, None, |ui| {
                     if ui.menu_row(Icon::Text, "Rename field…", None).clicked() {
                         rename = Some((field.id, field.title.clone()));
                         ui.close();
@@ -366,7 +387,7 @@ impl NodeCraftApp {
                         ui.close();
                     }
                     let members =
-                        members_rect(canvas, &self.navigation.geometry.rects, canvas.nodes().values().filter(|n| n.field == Some(field.id)).map(|n| n.id));
+                        members_rect(canvas, &self.navigation.geometry.rects, canvas.nodes().values().filter(|n| n.field == Some(field.id)).map(|n| n.id), t);
                     if ui.menu_row(Icon::Fit, "Fit to members", members.is_none().then_some("The field has no members")).clicked()
                         && let Some(members) = members
                     {

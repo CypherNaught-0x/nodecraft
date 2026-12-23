@@ -7,15 +7,20 @@ use nodecraft_nodes::{NodeContract, generation::PROMPT};
 pub const COUNT: &str = "generated_image_count";
 /// The meaning tag of a model's output aspect ratio.
 pub const ASPECT: &str = "aspect_ratio";
-/// The meaning tag of how far an image-to-image run may move from its reference image.
-pub const STRENGTH: &str = "image_strength";
-/// The meaning tag of how strongly a style reference is applied.
-pub const STYLE_STRENGTH: &str = "style_strength";
 const MAX_RATIO_DIGITS: usize = 5;
 /// Shown beside a wired prompt's label.
 pub(crate) const WIRED: &str = "from connected text";
 /// The same where that text is empty, which leaves the card its own prompt.
 pub(crate) const WIRED_EMPTY: &str = "connected text is empty";
+
+/// How a model with several modes runs, which what is wired in chooses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The mode's name for a person; `references` when some mode reads media.
+    Chosen { label: String, references: bool },
+    /// No mode takes what is wired, and why.
+    NoFit(String),
+}
 
 /// The parameters a generation card gives their own controls, found by meaning tag in the
 /// node's contract rather than by name, so a model's `n` and another's `num_images` both count.
@@ -26,35 +31,17 @@ pub struct Roles {
     pub count: Option<String>,
     /// The output aspect: tagged `aspect_ratio`, or else a choice whose every option is `W:H`.
     pub aspect: Option<String>,
-    /// Image strength: a slider tagged `image_strength`, or else an untagged slider named
-    /// `strength`, `image_strength` or `prompt_strength`.
-    pub strength: Option<String>,
-    /// Style strength: a slider tagged `style_strength`, or else one named `style_strength`.
-    pub style_strength: Option<String>,
 }
 
 impl Roles {
     pub fn of(contract: &NodeContract) -> Self {
         let mut roles = Self::default();
         let mut ratios = None;
-        let (mut strength, mut style) = (None, None);
         for group in contract.parameter_groups() {
             for spec in &group.schema.params {
                 let meaning = group.rule(&spec.name).and_then(|rule| rule.meaning.clone());
                 if roles.count.is_none() && meaning.as_deref() == Some(COUNT) && count_choices(&spec.control).is_some() {
                     roles.count = Some(spec.name.clone());
-                }
-                if matches!(spec.control, ParamControl::Slider { .. }) {
-                    match meaning.as_deref() {
-                        Some(STRENGTH) if roles.strength.is_none() => roles.strength = Some(spec.name.clone()),
-                        Some(STYLE_STRENGTH) if roles.style_strength.is_none() => roles.style_strength = Some(spec.name.clone()),
-                        Some(_) => {}
-                        None if strength.is_none() && matches!(spec.name.as_str(), "strength" | "image_strength" | "prompt_strength") => {
-                            strength = Some(spec.name.clone());
-                        }
-                        None if style.is_none() && spec.name == "style_strength" => style = Some(spec.name.clone()),
-                        None => {}
-                    }
                 }
                 if let ParamControl::Choice { options } = &spec.control {
                     if roles.aspect.is_none() && meaning.as_deref() == Some(ASPECT) {
@@ -69,16 +56,11 @@ impl Roles {
         if roles.aspect.is_none() {
             roles.aspect = ratios;
         }
-        roles.strength = roles.strength.or(strength);
-        roles.style_strength = roles.style_strength.or(style);
         roles
     }
     /// Bytes this adds to a cached schema entry.
     pub fn bytes(&self) -> usize {
-        [&self.count, &self.aspect, &self.strength, &self.style_strength]
-            .into_iter()
-            .flatten()
-            .fold(0usize, |total, name| total.saturating_add(name.len().saturating_add(48)))
+        [&self.count, &self.aspect].into_iter().flatten().fold(0usize, |total, name| total.saturating_add(name.len().saturating_add(48)))
     }
 }
 

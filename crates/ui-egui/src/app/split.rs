@@ -58,7 +58,7 @@ impl NodeCraftApp {
             tile
         });
         let size = match tile {
-            Ok(tile) => super::payload_rect(&self.session, &tile, t).size(),
+            Ok(tile) => super::payload_rect(&self.session, self.canvas, &tile, t).size(),
             Err(error) => {
                 self.notice = self.notices.error(error.message);
                 return;

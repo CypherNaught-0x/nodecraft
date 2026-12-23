@@ -6,7 +6,7 @@
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
 use crate::library::{self, LIBRARY_SERVICE, MAX_ENTRY_BYTES, Shelf};
 use crate::technique_cmds::derive;
-use nodecraft_graph::{Canvas, Change, Changeset, Edge, Endpoint, Position, Technique, TechniqueParam, TechniquePort};
+use nodecraft_graph::{Canvas, Change, Edge, Endpoint, Position, Technique, TechniqueParam, TechniquePort};
 use nodecraft_nodes::technique;
 use nodecraft_types::{CanvasId, EdgeId, Error, ErrorKind, NodeId, ParamValues, TechniqueId};
 use serde::Deserialize;
@@ -156,7 +156,7 @@ fn place(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let result = json!({"id": p.id, "technique": info.id, "version": info.version, "canvas": version.id(), "copied": !changes.is_empty(),
         "account_bound": crate::soul_ids::canvas_handles(&version).uses});
     changes.push(Change::AddNode { canvas: p.canvas, node });
-    let changes = Changeset::new(changes);
+    let changes = crate::canvas_cmds::with_room(c, changes)?;
     c.preview_changes(&changes)?;
     Ok(Effect::Edit { changes, result, gesture: None })
 }

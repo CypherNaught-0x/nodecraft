@@ -28,6 +28,8 @@ pub fn folder_summary(node: &Node) -> String {
     if selected == stored { format!("{stored} {kind}{from}") } else { format!("{selected} of {stored} {kind}{from}") }
 }
 
+/// The least and the most lines a card that holds nothing but a text has room for.
+const SOLE_LINES: [usize; 2] = [4, 10];
 /// Said on hover by a model's row while its model is fixed.
 const MODEL_FIXED: &str = "The model can't be changed here right now";
 /// Between a card's name for a folder and what it says about it.
@@ -56,19 +58,62 @@ pub(super) struct Settings<'a> {
     pub model: Option<&'a str>,
     /// The card has a composer, which owns some of the parameters.
     pub composer: bool,
-    /// The parameter the composer's footer has room for.
+    /// The parameter that is the composer's footer's.
     pub in_footer: Option<&'a str>,
     /// The file the card has no value for yet, which its empty slot says.
     pub missing: Option<&'a ParamSpec>,
+    /// The file it holds, which the row of its port says.
+    pub held: Option<&'a ParamSpec>,
     /// Why the card needs an update, when it does.
     pub outdated: Option<&'a str>,
     pub export_folder: Option<&'a str>,
     pub include_recipe: bool,
+    /// The parameters that have a row, in order: worked out once, for a card asks for them many times a frame.
+    rows: Vec<&'a ParamSpec>,
 }
 
 impl<'a> Settings<'a> {
-    /// The parameters that have a row, the model first: everything else depends on it.
+    /// Those `node` has on that `basis`, which knows the parameters it shows; nothing is known about its lists,
+    /// its plugin and its folder.
+    pub fn of(node: &'a Node, basis: &Basis<'a>) -> Self {
+        let Basis { descriptor, roles, visible, layout, .. } = *basis;
+        let composer = descriptor.filter(|d| generate::has_composer(node, d));
+        let mut settings = Self {
+            node,
+            descriptor,
+            roles,
+            visible,
+            enabled: None,
+            listed: None,
+            lists: None,
+            model: None,
+            composer: composer.is_some(),
+            in_footer: composer.and_then(|d| composer::aspect(d, roles, visible)).map(|spec| spec.name.as_str()),
+            missing: None,
+            held: None,
+            outdated: None,
+            export_folder: None,
+            include_recipe: false,
+            rows: Vec::new(),
+        };
+        settings.rows = settings.shown();
+        let file = |empty: bool| settings.rows().find(|spec| matches!(spec.control, ParamControl::Asset { .. }) && settings.value(spec).is_none() == empty);
+        // A source has the left half of its first row of ports to spare.
+        let row = node.inputs.is_empty() && descriptor.is_some_and(|d| d.inputs.is_empty() && !d.outputs.is_empty());
+        let held = file(false).filter(|_| row);
+        let missing = file(true).filter(|_| layout == nodecraft_graph::CardLayout::Roomy);
+        (settings.held, settings.missing) = (held, missing);
+        // What the slot or the row of its port says has none here.
+        settings.rows.retain(|spec| [missing, held].iter().flatten().all(|file| file.name != spec.name));
+        settings
+    }
+
     fn rows(&self) -> impl Iterator<Item = &'a ParamSpec> + use<'a, '_> {
+        self.rows.iter().copied()
+    }
+
+    /// The parameters there is something to set of, the model first: everything else depends on it.
+    fn shown(&self) -> Vec<&'a ParamSpec> {
         let specs = self.descriptor.map_or(&[][..], |d| d.params.params.as_slice());
         let shown = |spec: &&'a ParamSpec| {
             self.visible.is_some_and(|visible| visible.contains(&spec.name))
@@ -76,17 +121,12 @@ impl<'a> Settings<'a> {
                 // is the point of a clean board (#321).
                 && !generate::owns_parameter(self.composer, self.roles, &spec.name)
                 && self.in_footer != Some(spec.name.as_str())
-                && self.missing.is_none_or(|missing| missing.name != spec.name)
                 // A workflow card's model is fixed: it runs the workflow it holds.
                 && !(self.node.kind == nodecraft_nodes::comfy_workflow::ID && spec.name == nodecraft_nodes::comfy_workflow::MODEL)
         };
-        let first = specs.iter().filter(shown).filter(|spec| self.is_model(spec));
-        first.chain(specs.iter().filter(shown).filter(|spec| !self.is_model(spec)))
-    }
-
-    /// The file a source holds none of yet.
-    pub fn missing_file(&self) -> Option<&'a ParamSpec> {
-        self.rows().find(|spec| matches!(spec.control, ParamControl::Asset { .. }) && self.value(spec).is_none())
+        let (mut rows, rest): (Vec<_>, Vec<_>) = specs.iter().filter(shown).partition(|spec| self.is_model(spec));
+        rows.extend(rest);
+        rows
     }
 
     fn is_model(&self, spec: &ParamSpec) -> bool {
@@ -105,6 +145,12 @@ impl<'a> Settings<'a> {
         self.outdated.is_some() || self.descriptor.is_none() || self.node.kind == nodecraft_nodes::export::ID || self.holds_folder()
     }
 
+    /// Why the card needs an update is said in full, under the button that does it: what is short of room
+    /// then is the sentence, not the button.
+    fn says_why_below(&self) -> bool {
+        self.descriptor.is_some() && !self.rows.is_empty()
+    }
+
     /// It is a folder's card, and not empty: an empty one has all it says and offers in its slot.
     fn holds_folder(&self) -> bool {
         self.node.kind == nodecraft_nodes::folder::ID && !empty_folder(self.node)
@@ -117,12 +163,17 @@ impl<'a> Settings<'a> {
         if text && list.choices(self.lists).is_none() { list.hint() } else { None }
     }
 
-    fn value(&self, spec: &'a ParamSpec) -> Option<&'a Value> {
+    pub fn value(&self, spec: &'a ParamSpec) -> Option<&'a Value> {
         self.node.params.get(&spec.name).or(spec.default.as_ref())
     }
 
-    /// How tall it all is; 0 when there is nothing to set.
-    pub fn height(&self, width: f32, error: Option<&str>, ui: &egui::Ui, t: &Tokens) -> f32 {
+    /// How tall its rows are, all of them; 0 when there is nothing to set.
+    pub fn rows_height(&self, t: &Tokens) -> f32 {
+        if let Some(text) = self.sole_text() {
+            // What is written, in as many lines as a card with nothing else has room for.
+            let words = if let Some(Value::Text(text)) = self.value(text) { text.as_str() } else { "" };
+            return layout::lines(words, SOLE_LINES[1]).max(SOLE_LINES[0]) as f32 * Role::Body.line_height() + t.space_s * 2.0;
+        }
         let line = Role::Hint.line_height() + rows::GAP;
         let row = t.card_row_height + rows::GAP;
         let mut height: f32 = self.rows().map(|spec| rows::height(spec, t) + self.hint(spec).map_or(0.0, |_| line)).sum();
@@ -131,21 +182,27 @@ impl<'a> Settings<'a> {
                 // A sentence or two.
                 (None, _) => line * 3.0 + row,
                 (Some(_), nodecraft_nodes::folder::ID) if self.holds_folder() => row,
-                (Some(_), nodecraft_nodes::export::ID) => row * 3.0,
+                (Some(_), nodecraft_nodes::export::ID) => row * export_rows(),
                 _ => 0.0,
             };
-            if let Some(why) = self.outdated {
-                height += why_height(ui, why, width, t) + rows::GAP * 2.0 + row;
+            if self.outdated.is_some() {
+                height += row;
             }
         }
         if height > 0.0 {
             height -= rows::GAP;
         }
-        height + error.map_or(0.0, |error| error_height(ui, error, width, t))
+        height
+    }
+
+    /// The same with what is wrong with a value.
+    pub fn height(&self, width: f32, error: Option<&str>, ui: &egui::Ui, t: &Tokens) -> f32 {
+        let why = self.outdated.filter(|_| self.says_why_below()).map_or(0.0, |why| why_height(ui, why, width, t) + rows::GAP);
+        self.rows_height(t) + why + error.map_or(0.0, |error| error_height(ui, error, width, t))
     }
 }
 
-/// How much room `why` takes above the rows.
+/// How much room `why` takes, above the rows.
 fn why_height(ui: &egui::Ui, why: &str, width: f32, t: &Tokens) -> f32 {
     let mut job = egui::text::LayoutJob::single_section(why.to_owned(), Role::Body.format(t.text_muted));
     job.wrap.max_width = width.max(1.0);
@@ -162,10 +219,13 @@ fn error_height(ui: &egui::Ui, error: &str, width: f32, t: &Tokens) -> f32 {
 pub(super) fn show(ui: &mut egui::Ui, area: Rect, settings: &Settings<'_>, editor: &mut EditorState, intents: &mut Vec<Intent>, t: &Tokens) {
     let below = editor.error().map_or(0.0, |error| error_height(ui, error, area.width(), t)).min(area.height());
     let (area, problem) = area.split_top_bottom_at_y(area.bottom() - below);
-    let mut body = ui.new_child(egui::UiBuilder::new().id_salt("body").max_rect(area));
-    body.set_clip_rect(area.intersect(ui.clip_rect()));
+    // The bar of rows that scroll stands in the card's margin: the rows are as wide with it as without.
+    let sole = settings.sole_text();
+    let wide = if sole.is_some() { area } else { area.with_max_x(area.right() + layout::MARGIN) };
+    let mut body = ui.new_child(egui::UiBuilder::new().id_salt("body").max_rect(wide));
+    body.set_clip_rect(wide.intersect(ui.clip_rect()));
     body.spacing_mut().item_spacing.y = rows::GAP;
-    if let Some(spec) = settings.sole_text() {
+    if let Some(spec) = sole {
         body.push_id(&spec.name, |ui| {
             let editable = settings.enabled.is_none_or(|names| names.contains(&spec.name));
             let changed = rows::framed(ui, area.height(), t, |ui, height| {
@@ -185,7 +245,7 @@ pub(super) fn show(ui: &mut egui::Ui, area: Rect, settings: &Settings<'_>, edito
             above(ui, settings, intents, t);
             // What the rows leave goes to the blocks of text among them.
             let blocks = settings.rows().filter(|spec| rows::is_block(&spec.control)).count();
-            let spare = (area.height() - settings.height(area.width(), None, ui, t)).max(0.0) / blocks.max(1) as f32;
+            let spare = (area.height() - settings.rows_height(t)).max(0.0) / blocks.max(1) as f32;
             for spec in settings.rows() {
                 ui.push_id(&spec.name, |ui| param(ui, spec, settings, rows::block_least(t) + spare, editor, intents, t));
             }
@@ -264,21 +324,33 @@ fn above(ui: &mut egui::Ui, settings: &Settings<'_>, intents: &mut Vec<Intent>, 
     };
     // Another version's ports or settings may not fit this one's schema at all.
     if let Some(why) = settings.outdated {
-        say(ui, why.into());
-        if button("Update card").show(ui, t).clicked() {
-            intents.push(Intent::Migrate);
+        let mut update = |ui: &mut egui::Ui| {
+            if button("Update card").show(ui, t).clicked() {
+                intents.push(Intent::Migrate);
+            }
+        };
+        if settings.says_why_below() {
+            update(ui);
+            say(ui, why.into());
+        } else {
+            // On one line: a card without settings has room for no more.
+            ui.horizontal(|ui| {
+                update(ui);
+                ui.add(egui::Label::new(Role::Hint.text(why, t.text_muted)).truncate()).on_hover_text(why);
+            });
         }
     }
     match settings.descriptor {
         None if settings.outdated.is_some() => {}
         None if let Some(lock) = nodecraft_engine::plugin_runtime::PluginLock::of(node) => say(ui, missing_plugin(&lock)),
         None => {
-            say(ui, "This node kind or its controls are unavailable. Check its schema and view cache budget.".into());
+            // What helps comes first: a card with little room shows no more than that.
             if nodecraft_engine::generation_catalog::GenerationCatalog::is_model_selector(&node.kind, nodecraft_nodes::generation::MODEL)
                 && button("Choose supported model…").show(ui, t).clicked()
             {
                 intents.push(Intent::Model);
             }
+            say(ui, "This node kind or its controls are unavailable. Check its schema and view cache budget.".into());
         }
         Some(_) if settings.holds_folder() => {
             // With no picture to show, the slot says what it holds.
@@ -299,6 +371,12 @@ fn above(ui: &mut egui::Ui, settings: &Settings<'_>, intents: &mut Vec<Intent>, 
         Some(_) if node.kind == nodecraft_nodes::export::ID => export_controls(ui, settings.export_folder, settings.include_recipe, intents, t),
         Some(_) => {}
     }
+}
+
+/// How many rows [`export_controls`] takes: the ZIP's and the recipe's, and two for the folder where one
+/// can be written.
+fn export_rows() -> f32 {
+    if crate::app::folder_saving_unavailable().is_none() { 4.0 } else { 2.0 }
 }
 
 /// An Export to folder card's folder and Export button (#746), and the same files as one ZIP
@@ -439,7 +517,8 @@ pub(crate) fn control_with_mode(
                 editor.sliders.remove(name);
                 // Only a finished drag or focused keyboard change sets a value: snapping a
                 // stored value to the step by a rounding error must not edit the document.
-                let by_user = (r.drag_stopped() && dragging) || (r.changed() && (r.has_focus() || r.lost_focus()));
+                let by_user =
+                    !ui.input(|i| i.key_pressed(egui::Key::Escape)) && (r.drag_stopped() && dragging || r.changed() && (r.has_focus() || r.lost_focus()));
                 let moved = (number - original).abs() > (max.get() - min.get()).abs() * 1e-9;
                 if by_user
                     && moved
