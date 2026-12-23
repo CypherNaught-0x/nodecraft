@@ -242,6 +242,10 @@ selectable labels and radio buttons each file of the shell still has, and a test
 more, or has fewer than the list says ([decision](decisions/2026-12-22-rows-and-the-bare-widget-count.md)).
 Whoever replaces some writes the smaller number down in the same change.
 
+Buttons that lie on a 3D model stand on a strip of `panel_fill` (`mesh_view.rs`): how the model is drawn at the bottom left, what makes a card
+of the view at the bottom right. The list a parameter's fetched options open and the list of cards after `@` are menus:
+`MenuRow`s in a menu's margins, as many as the window has the height for.
+
 `pictures_of_the_controls` (an ignored test) draws all of them in every state in both themes:
 `NODECRAFT_SHOTS=/tmp/pics cargo test -p nodecraft-ui-egui pictures_of -- --ignored`.
 
@@ -860,8 +864,10 @@ placement, then invoke the same engine importer once; one undo removes the batch
 ## PDF reader
 
 The PDF reader (#590) is a window over one PDF: thumbnails `reader_thumb_width` (112 screen points)
-wide on the left, the page on the right, zoomed from 50% to 400%. Pages have a 1-point `card_stroke` edge so a white
-page shows on a light window; the current thumbnail is outlined in the accent colour. Dragging over the page selects a rectangle drawn with `marquee_fill` and
+wide on the left, the page on the right, zoomed from 50% to 400%. The tools are one row of shared controls; where they don't fit with their words, those that make
+cards are icons. In a short window (`floating::roomy`) the tools scroll away with the page, and in a narrow one the thumbnails
+go. Pages have a 1-point edge so a white
+page shows on a light window; the current thumbnail has an outline in the accent colour that stands off it, and its number under it. Dragging over the page selects a rectangle drawn with `marquee_fill` and
 `marquee_stroke`, the canvas's box-select tokens; "New Text node from selection" reads the text inside it.
 
 ## Agent sidebar

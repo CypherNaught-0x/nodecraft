@@ -180,3 +180,33 @@ fn deck122_visual() {
         }
     }
 }
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_presenter() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    for (name, size) in [("presenter-1000", (1000.0, 700.0)), ("presenter-640", (640.0, 400.0)), ("presenter-640-200", (320.0, 200.0))] {
+        let mut h = super::appearance::look_tests::shell(with_cards().into_state(), size.into(), crate::theme::ThemeKind::Dark);
+        h.run_steps(4);
+        h.state_mut().present_selection();
+        h.state_mut().presenter.as_mut().unwrap().index = 1;
+        h.run_steps(8);
+        super::appearance::look_tests::save_both(&mut h, &folder, name);
+    }
+}
+
+#[test]
+fn a_small_window_keeps_the_place_and_every_button_apart() {
+    for size in [(1000.0, 700.0), (640.0, 400.0), (320.0, 200.0)] {
+        let mut h = with_cards();
+        h.set_size(size.into());
+        h.state_mut().present_selection();
+        h.run_steps(4);
+        h.get_by_label("Next").click();
+        h.run_steps(4);
+        assert_eq!(index(&h), 1);
+        let row = ["2 / 2 · Text", "Previous", "Next", "Done"].map(|name| h.get_by_label(name).rect());
+        assert!(row.windows(2).all(|pair| pair[0].right() < pair[1].left()), "{size:?}: {row:?}");
+        assert!(row.iter().all(|rect| egui::Rect::from_min_size(Pos2::ZERO, size.into()).contains_rect(*rect)), "{size:?}: {row:?}");
+    }
+}

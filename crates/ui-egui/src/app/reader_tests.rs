@@ -226,3 +226,65 @@ fn a_hostile_page_count_in_the_project_file_is_capped_and_draws_only_rows_in_vie
     h.run();
     assert_eq!(page(&h), Some(u32::try_from(nodecraft_nodes::document::MAX_PAGE).unwrap() - 1));
 }
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_reader() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    for (name, size) in [("reader-1000", (1000.0, 700.0)), ("reader-640", (640.0, 400.0)), ("reader-640-200", (320.0, 200.0))] {
+        let mut h = with_pdf();
+        let canvas = h.state().canvas;
+        let id = PAGES;
+        let action = h.state().session.kinds().get(nodecraft_nodes::document::PAGES).unwrap().instantiate_instance(id, Default::default(), &Default::default());
+        let s = &mut h.state_mut().session;
+        s.dispatch("node.add", &serde_json::json!({"canvas": canvas, "node": action.unwrap()})).unwrap();
+        let edge = nodecraft_graph::Edge {
+            id: nodecraft_types::EdgeId::from_bytes([72; 16]),
+            from: nodecraft_graph::Endpoint { node: PDF, port: "out".into() },
+            to: nodecraft_graph::Endpoint { node: id, port: "document".into() },
+            order: 0,
+        };
+        s.dispatch("edge.connect", &serde_json::json!({"canvas": canvas, "edge": edge})).unwrap();
+        h.state_mut().open_reader(id);
+        h.state_mut().previews = Default::default();
+        let mut h = super::appearance::look_tests::shell(h.into_state(), size.into(), crate::theme::ThemeKind::Dark);
+        h.key_press(egui::Key::ArrowRight);
+        for _ in 0..40 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        super::appearance::look_tests::save_both(&mut h, &folder, name);
+    }
+}
+
+/// At 640 x 400 the tools are one row, so that there is room for the page; at 200 % there they scroll away, and it can
+/// have all of the reader.
+#[test]
+fn the_page_can_be_read_in_a_small_window_and_every_tool_keeps_its_name() {
+    for size in [(640.0, 400.0), (320.0, 200.0)] {
+        let mut h = with_pdf();
+        h.set_size(size.into());
+        h.state_mut().open_reader(PDF);
+        h.run_steps(6);
+        let tools = ["Previous", "Next", "Zoom", "New Text node from page", "Extract page"].map(|name| h.get_by_label(name).rect());
+        assert!(tools.iter().all(|rect| (rect.center().y - tools[0].center().y).abs() < 1.0), "{size:?}: {tools:?}");
+        assert!(tools.windows(2).all(|pair| pair[0].right() <= pair[1].left() + 0.5) && tools[4].right() <= size.0, "{size:?}: {tools:?}");
+        h.get_by_label("Next").click();
+        h.run_steps(3);
+        assert_eq!(page(&h), Some(1));
+        if size.0 > 320.0 {
+            continue;
+        }
+        h.hover_at(tools[2].center());
+        for _ in 0..12 {
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -60.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(4);
+        }
+        assert!(h.query_by_label("Next").is_none_or(|next| next.rect().bottom() < tools[0].top()), "{size:?}: the tools made way");
+    }
+}

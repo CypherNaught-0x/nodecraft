@@ -5,7 +5,8 @@
 //! Opened from a PDF to images or PDF to text node, it also sets that node's page range
 //! (`document.use_pages`, undoable, marking its results stale).
 use super::NodeCraftApp;
-use crate::{card, ids, preview::Preview};
+use crate::type_roles::Role;
+use crate::{card, controls, icons::Icon, ids, preview::Preview};
 use egui::{Key, Modifiers, Pos2, Rect, Sense, Vec2};
 use nodecraft_graph::{Node, Position};
 use nodecraft_types::{AssetRef, NodeId, Value};
@@ -14,6 +15,9 @@ use serde_json::json;
 /// Zoom steps the reader allows, as a share of the window's width.
 const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 4.0;
+
+/// What the tools take in one row with their words; with less, those that make cards are icons.
+const WIDE: f32 = 620.0;
 
 /// What the reader shows; view state only.
 pub(super) struct Reader {
@@ -163,92 +167,130 @@ impl NodeCraftApp {
             1 => "PDF".to_owned(),
             _ => format!("PDF, page {} of {pages}", reader.page.saturating_add(1)),
         };
+        // With little height the tools scroll away, and the page can have all of it.
+        let short = !crate::floating::roomy(ctx, &t);
+        let id = egui::Id::new("pdf_reader");
+        let room = crate::floating::body_room(ctx, id, &t);
         let top = t.navigation_margin + t.navigation_toolbar_height + t.navigation_gap;
         // Opens centred below the toolbar, tall enough to read a page and within the screen.
-        crate::floating::panel(ctx, title, egui::Id::new("pdf_reader"), crate::floating::Home::CenterTop, &t)
+        crate::floating::panel(ctx, title, id, crate::floating::Home::CenterTop, &t)
             .open(&mut open)
             .default_width(t.viewer_width)
             .default_height(t.viewer_width.min(ctx.content_rect().height() - top - t.navigation_margin * 4.0).max(t.reader_thumb_width))
-            .vscroll(false)
+            .vscroll(short)
             .show(ctx, |ui| {
+                let brief = ui.available_width() < WIDE;
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(t.space_s);
                     let page = i64::from(reader.page);
-                    if ui.add_enabled(reader.page > 0, egui::Button::new("Previous")).clicked() {
+                    let first = (reader.page == 0).then_some("This is the first page");
+                    if controls::tool_button(ui, &t, Icon::Left, "Previous", None, "The page before. The left arrow key does the same.", first).clicked() {
                         reader.go(page - 1, pages);
                     }
-                    if ui.add_enabled(reader.page.saturating_add(1) < pages, egui::Button::new("Next")).clicked() {
+                    let last = (reader.page.saturating_add(1) >= pages).then_some("This is the last page");
+                    if controls::tool_button(ui, &t, Icon::Right, "Next", None, "The page after. The right arrow key does the same.", last).clicked() {
                         reader.go(page + 1, pages);
                     }
-                    ui.add(egui::Slider::new(&mut reader.zoom, MIN_ZOOM..=MAX_ZOOM).text("Zoom"));
-                    ui.separator();
+                    let zoom_width =
+                        if brief { (ui.available_size_before_wrap().x - (t.card_row_height + t.space_s) * 2.0).max(1.0) } else { t.choice_menu_width };
+                    ui.allocate_ui(Vec2::new(zoom_width.min(t.choice_menu_width), t.control_height), |ui| {
+                        let mut zoom = f64::from(reader.zoom);
+                        let range = f64::from(MIN_ZOOM)..=f64::from(MAX_ZOOM);
+                        if controls::setting_row(ui, &t, "Zoom", controls::Setting::Slider { value: &mut zoom, range, step: 0.1 }, None).changed() {
+                            reader.zoom = (zoom as f32).clamp(MIN_ZOOM, MAX_ZOOM);
+                        }
+                    });
                     let text = if reader.region.is_some() { "New Text node from selection" } else { "New Text node from page" };
-                    if ui.button(text).on_hover_text("Drag over the page to select a part of it").clicked() {
-                        ask = Some(Ask::Text);
-                    }
-                    if ui.button("Extract page").on_hover_text("Copy this page into a new PDF node").clicked() {
-                        ask = Some(Ask::Page);
+                    let makes = [
+                        (Icon::Text, text, "Drag over the page to select a part of it", Ask::Text),
+                        (Icon::Document, "Extract page", "Copy this page into a new PDF node", Ask::Page),
+                    ];
+                    for (icon, name, about, what) in makes {
+                        let pressed = if brief {
+                            controls::tool_button(ui, &t, icon, name, None, about, None)
+                        } else {
+                            controls::button(name).icon(icon).show(ui, &t).on_hover_text(about)
+                        };
+                        if pressed.clicked() {
+                            ask = Some(what);
+                        }
                     }
                 });
                 if let (Some((first, last)), Some(title)) = (range, &target_title) {
                     let here = u64::from(reader.page) + 1;
                     ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::splat(t.space_s);
+                        let title = if title.trim().is_empty() { "This card" } else { title.as_str() };
                         let shown = if last == 0 { format!("{first} to the end") } else { format!("{first} to {last}") };
-                        ui.label(format!("{title} reads pages {shown}"));
-                        if ui.button("Only this page").clicked() {
+                        ui.label(Role::Body.text(format!("{title} reads pages {shown}"), t.text));
+                        let button = |ui: &mut egui::Ui, name| controls::button(name).size(controls::Size::Card).show(ui, &t).clicked();
+                        if button(ui, "Only this page") {
                             ask = Some(Ask::Range(here, here));
                         }
-                        if ui.button("Start here").clicked() {
+                        if button(ui, "Start here") {
                             ask = Some(Ask::Range(here, if last != 0 && last < here { here } else { last }));
                         }
-                        if ui.button("End here").clicked() {
+                        if button(ui, "End here") {
                             ask = Some(Ask::Range(first.min(here), here));
                         }
                     });
                 }
-                ui.separator();
+                ui.add_space(t.space_m);
                 // The shown page first, so the thumbnails never hold up the page being read.
                 if reader.width > 0.0 {
                     previews.request_page(ctx, asset.hash, reader.page, long_edge(reader.width) * ppp, || assets.preview_read(&asset));
                 }
                 ui.horizontal_top(|ui| {
-                    let height = ui.available_height().max(t.reader_thumb_width);
+                    let height = if short { room } else { ui.available_height() }.max(t.reader_thumb_width);
                     // Every thumbnail takes one slot, a portrait page tall plus its number, so only
                     // the rows in view are drawn and asked for.
                     let slot = Vec2::new(t.reader_thumb_width, long_edge(t.reader_thumb_width));
-                    let row = slot.y + ui.spacing().item_spacing.y * 2.0 + ui.text_style_height(&egui::TextStyle::Body);
+                    let row = slot.y + ui.spacing().item_spacing.y * 2.0 + Role::Hint.line_height();
                     let mut thumbs = egui::ScrollArea::vertical().id_salt("pdf_reader_thumbs").max_height(height);
                     if reader.follow {
                         thumbs = thumbs.vertical_scroll_offset((row + ui.spacing().item_spacing.y) * reader.page as f32);
                     }
                     let rows = usize::try_from(pages).unwrap_or(1);
-                    thumbs.show_rows(ui, row, rows, |ui, shown| {
-                        ui.vertical(|ui| {
-                            ui.set_width(t.reader_thumb_width);
-                            for index in shown.filter_map(|index| u32::try_from(index).ok()) {
-                                let preview = previews.request_page(ui.ctx(), asset.hash, index, slot.y * ppp, || assets.preview_read(&asset));
-                                let (cell, response) = ui.allocate_exact_size(slot, Sense::click());
-                                let area = Rect::from_center_size(cell.center(), fit(page_size(&preview, slot.x), slot));
-                                card::show_image(ui, area, &preview, None, &t);
-                                // An edge, so a white page shows on a light window.
-                                ui.painter().rect_stroke(area, 0.0, egui::Stroke::new(t.stroke_hairline, t.card_stroke), egui::StrokeKind::Outside);
-                                let current = index == reader.page;
-                                if current {
-                                    ui.painter().rect_stroke(
-                                        area,
-                                        0.0,
-                                        egui::Stroke::new(t.handle_stroke * 2.0, t.marquee_stroke().color),
-                                        egui::StrokeKind::Outside,
-                                    );
+                    // The page itself comes first where there is no room for both.
+                    if ui.available_width() >= t.reader_thumb_width * 3.0 {
+                        thumbs.show_rows(ui, row, rows, |ui, shown| {
+                            ui.vertical(|ui| {
+                                ui.set_width(t.reader_thumb_width);
+                                for index in shown.filter_map(|index| u32::try_from(index).ok()) {
+                                    let preview = previews.request_page(ui.ctx(), asset.hash, index, slot.y * ppp, || assets.preview_read(&asset));
+                                    let (cell, response) = ui.allocate_exact_size(slot, Sense::click());
+                                    let area = Rect::from_center_size(cell.center(), fit(page_size(&preview, slot.x), slot));
+                                    card::show_image(ui, area, &preview, None, &t);
+                                    let number = index.saturating_add(1);
+                                    let current = index == reader.page;
+                                    response
+                                        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, current, format!("Page {number}")));
+                                    // An edge, so a white page shows on a light window. The current one's stands off
+                                    // it, so that it shows round a white page on a dark one.
+                                    ui.painter().rect_stroke(area, 0.0, (t.stroke_hairline, t.control_stroke), egui::StrokeKind::Outside);
+                                    let round = area.expand(t.focus_ring_gap + t.stroke_hairline);
+                                    if current {
+                                        ui.painter().rect_stroke(round, 0.0, (t.selection_ring, t.accent), egui::StrokeKind::Outside);
+                                    }
+                                    controls::ring(ui, &response, round.expand(t.selection_ring), 0.0, &t);
+                                    let response = response.on_hover_text(format!("Page {number}"));
+                                    if response.clicked() {
+                                        reader.go(i64::from(index), pages);
+                                    }
+                                    let ink = if current { t.text } else { t.text_muted };
+                                    // The number stands right under its page, however low that is.
+                                    ui.allocate_exact_size(Vec2::new(slot.x, Role::Hint.line_height()), Sense::hover());
+                                    let under =
+                                        Rect::from_min_size(area.left_bottom() + Vec2::new(0.0, t.space_xs), Vec2::new(area.width(), Role::Hint.line_height()));
+                                    let words = ui
+                                        .painter()
+                                        .layout_job(egui::text::LayoutJob::single_section(number.to_string(), Role::Hint.weight(400.0).format(ink)));
+                                    ui.painter().galley(under.center() - words.size() / 2.0, words, ink);
                                 }
-                                let response = response.on_hover_text(format!("Page {}", index.saturating_add(1)));
-                                if response.clicked() {
-                                    reader.go(i64::from(index), pages);
-                                }
-                                ui.label(format!("{}", index.saturating_add(1)));
-                            }
-                            reader.follow = false;
-                        })
-                    });
+                                reader.follow = false;
+                            })
+                        });
+                    }
                     egui::ScrollArea::both().id_salt("pdf_reader_page").max_height(height).show(ui, |ui| {
                         let width = (ui.available_width() * reader.zoom).max(1.0);
                         reader.width = width;
