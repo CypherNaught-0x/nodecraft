@@ -427,6 +427,11 @@ fn template(id: &str) -> (Session, Value) {
         let log = std::sync::Mutex::new(log);
         session.register_host_service(RESOLUTION_SERVICE, move |request| resolve(&mut log.lock().unwrap(), request, 0)).unwrap();
     }
+    if id == "usage.summary" {
+        // One charge, so adversarial periods, offsets and limits reach the adding up.
+        session.swap_resource(Some(nodecraft_engine::run_cmds::UsageSnapshot(std::sync::Arc::new(unresolved_charge()))));
+        session.swap_resource(Some(nodecraft_engine::run_cmds::RunCatalog::new(nodecraft_catalog::Catalog::builtin().unwrap()).unwrap()));
+    }
     if id == "usage.unresolved" || id == "usage.resolve_unresolved" {
         use nodecraft_engine::billing_cmds::*;
         // One unresolved charge, so adversarial params reach the token, amount and note checks.

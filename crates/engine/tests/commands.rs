@@ -469,6 +469,7 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "project.storage",
         "project.remove_unused_media",
         "usage.ownership",
+        "usage.summary",
         "usage.reconcile_ownership",
         "usage.resolve_charge",
         "usage.unsettled",

@@ -204,6 +204,28 @@ A job whose price isn't known has no amount at all. Once it was sent it is noted
 `unpriced` list, `unknown` until it finishes and `finished` when it ended without a cost, and it is
 only ever counted. The log also keeps the file name of each charged project, never its folder.
 
+## What was spent
+
+`usage.summary` (read-only: control channel, MCP, the in-canvas agent, and the app's Spending view)
+adds the log up by `day`, `provider`, `model` or `project`, for the last `days` or from `from_ms` to
+`to_ms`. Days are UTC unless `utc_offset_minutes` gives another calendar.
+
+```json
+{"id": "usage.summary", "params": {"by": "provider", "days": 30}}
+```
+
+- Every amount is in one currency; two currencies are never added or compared. Sums use the log's
+  whole micros.
+- Each amount is split into `charged` (the provider said so, or a person confirmed it), `estimated`
+  (finished, NodeCraft's own figure), `running` (held for jobs still going) and `unresolved` (may
+  have been billed). Together they are what budgets count.
+- Jobs without a known price are counted beside the amounts (`unpriced_jobs`, and
+  `unpriced_unresolved_jobs` for those that may still be at their provider).
+- At most 500 rows; `rest` adds up the others, and `total` all of them. `unlisted` is older spending
+  the log keeps only as a total: it no longer knows its day, model or project, so it is in no row.
+- `price_drift` names models whose provider repeatedly charged more than 10 % more or less than
+  quoted. Their catalog price is probably out of date.
+
 ## Billable-unit evidence
 
 A provider may report how many of its own units it billed a job (fal's `X-Fal-Billable-Units`,

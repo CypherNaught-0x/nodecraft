@@ -397,6 +397,7 @@ impl Registry {
             crate::ownership_cmds::specs,
             crate::resolve_cmds::specs,
             crate::billing_cmds::specs,
+            crate::usage_summary_cmds::specs,
             crate::held_cmds::specs,
             crate::run_job_cmds::specs,
             crate::share_cmds::specs,

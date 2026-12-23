@@ -148,6 +148,7 @@ pub mod update_check;
 pub mod update_checks;
 pub mod update_install;
 pub mod url_import;
+pub mod usage_summary_cmds;
 
 pub use session::{DocChanged, PreparedImports, PreparedStorage, Session};
 

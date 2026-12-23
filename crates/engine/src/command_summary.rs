@@ -101,6 +101,7 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("templates.update", "Downloads new starter templates"),
     ("usage.export_csv", "The usage log as a spreadsheet"),
     ("usage.ownership", "Charges set aside for review"),
+    ("usage.summary", "What was spent, by day, provider, model or project"),
     ("usage.unresolved", "Charges that may have been billed"),
     ("usage.unsettled", "Open charges reconciled with providers"),
 ];

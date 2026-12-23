@@ -76,7 +76,7 @@ pub const LIVE_ONLY: &[&str] = &[
 ];
 const NEEDS_LIVE_APP: &str = "needs the running app's canvas: run `nodecraft --control` and connect with `nodecraft-cli mcp --bridge`";
 const NEEDS_USAGE_LOG: &str = "needs the running app's usage log: run `nodecraft --control` and connect with `nodecraft-cli mcp --bridge`; standalone `nodecraft-cli mcp` has no usage log";
-const USAGE_READ_COMMANDS: &[&str] = &["usage.export_csv", "usage.ownership", "usage.unsettled", "usage.unresolved"];
+const USAGE_READ_COMMANDS: &[&str] = &["usage.export_csv", "usage.ownership", "usage.summary", "usage.unsettled", "usage.unresolved"];
 const NEEDS_LIVE_RUNS: &str =
     "needs the running app's runs: run `nodecraft --control` and connect with `nodecraft-cli mcp --bridge`; standalone `nodecraft-cli mcp` runs no jobs";
 /// The run host's job commands (#167), which only a host that runs jobs can answer.
@@ -262,6 +262,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "perf.clear",
     "perf.report",
     "usage.ownership",
+    "usage.summary",
     "usage.unsettled",
     "usage.unresolved",
     "run.reuse",
