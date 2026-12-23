@@ -114,7 +114,7 @@ anything that takes a value (`add_field`, `check`, `field`, `ComboBox::show_choi
 text's colour). A test fails on a bare one.
 
 Keyboard focus on painted canvas widgets (cards and Note cards and their titles, field headers,
-stale and mask badges, the minimap) shows a ring (#1108): `accent`, `focus_ring_width` (2) wide,
+the marks in a card's title row, the minimap) shows a ring (#1108): `accent`, `focus_ring_width` (2) wide,
 `focus_ring_gap` (2) outside the widget (inside the minimap, whose edge clips), in screen points at
 any zoom, clear of the selected border inside and a point short of the presence ring further out.
 It shows when focus arrived any way but a pointer press (Tab, the arrow keys, a screen reader),

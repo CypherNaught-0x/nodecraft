@@ -154,6 +154,12 @@ fn a_paid_result_that_waits_is_kept_from_its_card_without_paying_again() {
     assert!(written(&h).iter().any(|text| text == "Needs you"));
     h.get_by_label("A paid result isn't on its card");
     h.get_by_label("The picture stops half way. Keeping it sends and charges nothing.");
+    // A free one isn't said to be paid for, as in the queue.
+    job(&mut h, |job| job.priced = false);
+    h.get_by_label("A result isn't on its card");
+    assert!(h.query_by_label("A paid result isn't on its card").is_none());
+    job(&mut h, |job| job.priced = true);
+    h.get_by_label("A paid result isn't on its card");
     let sent = mock.requests().len();
     press(&mut h, Role::Button, "Keep result");
     frames_until(&mut h, |app| !node(app).history.is_empty());
@@ -227,6 +233,15 @@ fn a_card_stopped_before_it_was_sent_only_says_an_earlier_request_may_be_billed(
     h.run();
     assert!(h.query_by_label("It was already sent").is_none());
     h.get_by_label("It was stopped before it was sent. An earlier request may still be billed.");
+    // Nor does one that was stopped while it waited for another card, so it made no job at all.
+    h.state_mut().runs.as_mut().unwrap().test_never_started(C, N);
+    h.run();
+    h.get_by_label("It never started");
+    h.get_by_label("It was stopped, or a card it waits for was. An earlier request may still be billed.");
+    // Nor does clearing the list.
+    h.state_mut().runs.as_mut().unwrap().test_edit_jobs(Vec::clear);
+    h.run();
+    h.get_by_label("It was stopped, or a card it waits for was. An earlier request may still be billed.");
 }
 
 /// Letting go of a paid result doesn't take back what was paid for it.
@@ -343,4 +358,13 @@ inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true 
     h.get_by_label("Try again");
     assert!(h.query_by_label_contains("was billed").is_none(), "{:?}", written(&h));
     assert!(h.query_by_label_contains("may still be billed").is_none(), "{:?}", written(&h));
+    // Had the run before failed too, its details would not be this one's.
+    job(&mut h, |job| {
+        if job.node == READER {
+            job.state = JobState::Failed { reason: "rate limited: ask again later".into(), cause: None };
+        }
+    });
+    h.get_by_label("Try again");
+    assert!(h.state().runs.as_ref().unwrap().failed_job(C, READER).is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "Details").is_none());
 }

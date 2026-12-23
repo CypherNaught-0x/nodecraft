@@ -19,7 +19,8 @@ where what was recorded with the result proves it; otherwise it says "An input o
 **Money is said as the queue says it.** The run button is the stop button while its card runs, and shows what
 that run was admitted at: all of it, its finished requests too, so the price doesn't fall while results come
 in. It says it in the words of the next run's price ("0.04 USD est."). A failed or stopped card is judged by
-all the requests of its last run, never by the last one alone. It says **Not charged** only when nothing was
+all the requests of its last run, never by the last one alone, and by any earlier paid request that is still
+listed and has no answer: what ran since doesn't settle that one. It says **Not charged** only when nothing was
 sent or the provider proved that it took nothing, **A request that finished was billed** when one did, and
 otherwise that it may still be billed; it never says less than the notice about the same failure. **Try
 again** and **Run again** quote first and ask, as Generate does; **Keep result** records what was already paid

@@ -900,6 +900,13 @@ impl Runs {
         &self.held
     }
 
+    /// Whether `view` is known to have cost something. Only its job knows, and that may have left the
+    /// list since.
+    pub(super) fn held_paid(&self, view: &HeldView) -> bool {
+        let same = |job: &&JobView| job.provider.as_deref() == Some(view.provider.as_str()) && job.model.as_deref() == Some(view.model.as_str());
+        self.jobs.iter().filter(same).any(|job| job.priced)
+    }
+
     /// Reads the held results again, after a decision about one.
     pub(super) fn refresh_held(&mut self) {
         self.read_held();
@@ -1115,9 +1122,10 @@ impl Runs {
         self.failed.get(&(canvas, node)).is_some_and(|failure| failure.unsent)
     }
 
-    /// The job behind a card's [`Runs::failure`], while the queue still lists it.
+    /// The job behind a card's [`Runs::failure`], while the queue still lists it. A run that made no
+    /// job for the card has none: what is listed failed earlier, for a reason of its own.
     pub(super) fn failed_job(&self, canvas: CanvasId, node: NodeId) -> Option<JobKey> {
-        self.failure(canvas, node)?;
+        self.failed.get(&(canvas, node)).filter(|failure| !failure.unsent)?;
         let view = self.jobs.iter().rev().find(|view| view.canvas == canvas && view.node == node)?;
         matches!(view.state, JobState::Failed { .. }).then_some(view.key)
     }
@@ -1125,6 +1133,12 @@ impl Runs {
     #[cfg(test)]
     pub(super) fn test_edit_jobs(&mut self, edit: impl FnOnce(&mut Vec<JobView>)) {
         edit(&mut self.jobs);
+    }
+
+    /// As if a run that `node` waited in was stopped before anything of it was sent.
+    #[cfg(test)]
+    pub(super) fn test_never_started(&mut self, canvas: CanvasId, node: NodeId) {
+        self.stopped.insert((canvas, node), true);
     }
 }
 

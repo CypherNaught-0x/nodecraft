@@ -173,12 +173,7 @@ impl NodeCraftApp {
                 ui.label(Role::Name.text(self.title_of(node), t.text)).on_hover_text(&made_by);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = t.space_xs;
-                    // Only its job knows whether it cost something, and that may have left the list since.
-                    let paid = self.runs.as_ref().is_some_and(|runs| {
-                        let same =
-                            |job: &&JobView| job.provider.as_deref() == Some(view.provider.as_str()) && job.model.as_deref() == Some(view.model.as_str());
-                        runs.jobs().iter().filter(same).any(|job| job.priced)
-                    });
+                    let paid = self.runs.as_ref().is_some_and(|runs| runs.held_paid(view));
                     controls::mark(ui, t, Icon::Warning, t.stale, Role::Hint.line_height());
                     ui.label(Role::Hint.text(if paid { "Paid for, not on its card yet" } else { "Made, not on its card yet" }, t.text));
                     if marked && !view.saved {
@@ -548,7 +543,7 @@ fn price(view: &JobView) -> String {
 /// Why a card stopped before it got a job has nothing to show.
 const NEVER_SENT: &str = "It was stopped, or a card it waits for was, so nothing of it was sent";
 
-/// The run status a card shows under itself.
+/// The run status a card shows in its title row.
 pub(super) struct CardStatus {
     pub text: String,
     pub color: egui::Color32,

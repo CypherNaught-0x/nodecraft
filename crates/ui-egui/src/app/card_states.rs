@@ -121,13 +121,16 @@ impl Facts<'_> {
     }
 }
 
-/// A paid result that couldn't be put on its card.
+/// A result that couldn't be put on its card. It is said to be paid for only when its job says so, as
+/// the queue does.
 fn held(runs: &Runs, canvas: CanvasId, node: NodeId, status: &mut Status) {
     let Some(view) = runs.held().iter().find(|view| view.canvas == canvas && view.node == node) else { return };
+    let paid = runs.held_paid(view);
+    let waits = if paid { "A paid result isn't on its card" } else { "A result isn't on its card" };
     status.marks.push(Mark {
         kind: Kind::Held,
         word: "Needs you".into(),
-        said: "Needs you: a paid result isn't on its card".into(),
+        said: format!("Needs you: {}", if paid { "a paid result isn't on its card" } else { "a result isn't on its card" }).into(),
         about: view.reason.clone().into(),
         act: Some(Act::Queue),
     });
@@ -137,7 +140,7 @@ fn held(runs: &Runs, canvas: CanvasId, node: NodeId, status: &mut Status) {
         (None, true) => None,
     };
     status.message = Some(Message {
-        title: "A paid result isn't on its card".into(),
+        title: waits.into(),
         about: format!("{} Keeping it sends and charges nothing.", sentence(&view.reason)),
         main: Some(("Keep result", "Record it on its card; nothing is sent or charged", Act::Keep(view.id), why_not)),
         more: Some(Act::Queue),
@@ -178,6 +181,7 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
         // Whether the run that was stopped had sent something, as far as it is still listed.
         let sent = mine().find(|job| !job.skipped).is_none_or(|last| mine().any(|job| job.sent && job.key.run == last.key.run));
         let (title, about) = match bill(mine, runs.card(canvas, node).maybe_charged, false) {
+            Some(MAYBE) if unsent => ("It never started", "It was stopped, or a card it waits for was. An earlier request may still be billed."),
             _ if unsent => ("It never started", "It was stopped, or a card it waits for was. Nothing was sent or charged."),
             Some(MAYBE) if !sent => ("It didn't finish", "It was stopped before it was sent. An earlier request may still be billed."),
             Some(MAYBE) => ("It was already sent", "It was stopped after that, so it may still be billed."),
