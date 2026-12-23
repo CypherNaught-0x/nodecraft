@@ -136,7 +136,8 @@ fn a_preview_plays_on_the_card_without_touching_the_document_or_its_size() {
     h.state_mut().audios.test_preview_player(N, shown.hash, shown.take);
     let key = h.state().runs.as_ref().unwrap().jobs().iter().find(|view| view.node == N).unwrap().key;
     h.state_mut().runs.as_mut().unwrap().cancel(key).unwrap();
-    frames_until(&mut h, |h| preview(h.state()).is_none() && h.query_by_label(NO_SOUND).is_some());
+    frames_until(&mut h, |h| preview(h.state()).is_none() && h.query_by_label("It was already sent").is_some());
+    assert!(h.query_by_label(crate::audio::UNCONFIGURED).is_none(), "the card says what became of its run in the sound's place");
     assert!(node(h.state()).history.is_empty(), "a cancelled sound leaves the card as it was");
     assert_eq!(h.state().audios.test_counts(), (0, 0, 0, false), "and its preview stops playing: no player, no bytes");
 }

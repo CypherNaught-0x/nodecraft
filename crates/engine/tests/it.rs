@@ -275,3 +275,6 @@ mod stl569;
 mod model_retirement;
 #[path = "named_versions.rs"]
 mod named_versions;
+
+#[path = "price_ahead.rs"]
+mod price_ahead;

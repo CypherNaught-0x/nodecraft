@@ -8,13 +8,15 @@ fn rings(h: &Harness<'static, NodeCraftApp>) -> usize {
     let t = app.theme.tokens();
     // Shapes come out in screen points, after the card layer's transform.
     let card = super::tests::screen(app);
+    // The ring of a selected card is as wide, but touches the card.
+    let selected = app.view.rect_to_screen(app.viewport.min, card::object(payload_rect(&app.session, super::tests::node(app), t), app.view.zoom, t));
     let width = t.focus_ring_width;
     h.output()
         .shapes
         .iter()
         .filter(|clipped| {
             matches!(&clipped.shape, egui::epaint::Shape::Rect(r)
-                if r.stroke.color == t.accent && (r.stroke.width - width).abs() < 1e-3 && r.rect.contains_rect(card) && r.rect != card)
+                if r.stroke.color == t.accent && (r.stroke.width - width).abs() < 1e-3 && r.rect.contains_rect(card) && r.rect.min.distance(selected.min) > 0.5)
         })
         .count()
 }

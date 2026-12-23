@@ -1,6 +1,9 @@
 //! Action node cards (#410): generated from their kinds' schemas.
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT as _, Queryable},
+};
 
 fn with_actions() -> NodeCraftApp {
     let mut app = NodeCraftApp::headless().unwrap();
@@ -34,7 +37,8 @@ fn action_cards_show_their_generated_controls() {
         assert_eq!(super::tests::named_outside_wiring(&h, label), 1, "{label}");
     }
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Slider, "Brightness").is_some(), "a slider from the schema");
-    assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Brightness").is_some(), "its exact value entry");
+    let value = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Brightness").accesskit_node().value();
+    assert_eq!(value.as_deref(), Some("0.00"), "with its exact value beside it");
 }
 
 #[test]
@@ -86,7 +90,8 @@ fn video_action_cards_show_their_generated_controls() {
     }
     for label in ["Start (s)", "Speed (×)", "New sound's volume"] {
         assert!(h.query_by_role_and_label(egui::accesskit::Role::Slider, label).is_some(), "{label}");
-        assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, label).is_some(), "{label}: exact value entry");
+        let value = h.get_by_role_and_label(egui::accesskit::Role::Slider, label).accesskit_node().value();
+        assert!(value.is_some_and(|value| value.parse::<f64>().is_ok()), "{label}: its exact value beside it");
     }
     // The crossfade's length shows only once a crossfade is chosen.
     assert!(h.query_by_label_contains("Crossfade (s)").is_none());

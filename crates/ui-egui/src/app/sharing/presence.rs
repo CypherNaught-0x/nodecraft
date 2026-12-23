@@ -84,8 +84,8 @@ impl NodeCraftApp {
         }
     }
 
-    /// The others on this canvas: an outline round each card they have selected, and their
-    /// pointer with their name, above the cards.
+    /// The others on this canvas: an outline round each card they have selected, its title row
+    /// with it, and their pointer with their name, above the cards.
     pub(in crate::app) fn draw_people(&self, ui: &egui::Ui, viewport: Rect, t: &Tokens) {
         // While reconnecting, where the others were is out of date: nobody is drawn until then.
         let Some(live) = self.sharing.as_ref().and_then(|sharing| sharing.live.as_ref()).filter(|live| matches!(live.state, State::Connected(_))) else {
@@ -101,7 +101,7 @@ impl NodeCraftApp {
             let color = color(t, person);
             for id in &person.presence.selection {
                 if let Some(rect) = self.painted.get(id) {
-                    let rect = self.view.rect_to_screen(viewport.min, *rect).expand(t.presence_gap);
+                    let rect = self.view.rect_to_screen(viewport.min, crate::card::object(*rect, self.view.zoom, t)).expand(t.presence_gap);
                     painter.rect_stroke(rect, t.card_radius, egui::Stroke::new(t.presence_ring, color), egui::StrokeKind::Outside);
                 }
             }

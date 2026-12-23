@@ -257,8 +257,8 @@ fn scroll413_local_text_rows_scroll_before_the_canvas() {
     }
     preview::wait(&mut h, |h| h.query_by_label("alpha|beta|extra 0|extra 1|extra 2|extra 3|extra 4").is_some());
     let card = |h: &Harness<'static, NodeCraftApp>| h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&preview::ACTION).unwrap());
-    let row = |h: &Harness<'static, NodeCraftApp>| h.get_by_label("Input texts · 1 · Text").rect().min.y - card(h).min.y;
-    let first = h.get_by_label("Input texts · 1 · Text").rect();
+    let row = |h: &Harness<'static, NodeCraftApp>| h.get_by_label("Input 1 · Text").rect().min.y - card(h).min.y;
+    let first = h.get_by_label("Input 1 · Text").rect();
     let at = Pos2::new(first.min.x + 40.0, first.max.y + 10.0);
     let pan = h.state().view.pan;
     let offset = row(&h);

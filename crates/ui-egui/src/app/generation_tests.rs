@@ -33,7 +33,7 @@ fn default_generation_card_uses_registered_model_schema_and_actual_describe() {
     assert!(app.session.kinds().get("generation.image").is_ok());
     let mut h = Harness::builder().with_size(Vec2::new(1200.0, 850.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     h.step();
-    assert!(h.query_by_label_contains("Images").is_some());
+    assert!(h.query_by_label_contains("2 images a run").is_some());
     assert_eq!(super::tests::named_outside_wiring(&h, "Prompt"), 1);
     let description = h.state_mut().session.dispatch("node.describe", &json!({"canvas":C,"id":N})).unwrap();
     assert_eq!(description["contract"]["params"]["namespace"], "generation.image");
@@ -61,7 +61,7 @@ fn generation465_visual() {
     crate::theme::apply(&h.ctx, crate::theme::ThemeKind::Dark);
     h.step();
     h.step();
-    assert_eq!(h.query_by_label_contains("Images").is_some(), expected);
+    assert_eq!(h.query_by_label_contains("2 images a run").is_some(), expected);
     h.render().unwrap().save(path).unwrap();
 }
 

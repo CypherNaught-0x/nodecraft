@@ -6,15 +6,14 @@ pub(super) fn target<'a>(
     canvas: &'a Canvas,
     painted: &'a BTreeMap<NodeId, Rect>,
     inputs: &'a input_ports::Cache,
-    selected: &Selection,
+    front: impl Fn(NodeId) -> Option<usize>,
     wiring: &Wiring,
     pointer: Pos2,
     accepts: impl Fn(&Node, &Port) -> bool,
 ) -> Option<(&'a Node, &'a Port, Pos2)> {
-    // Match the renderer: id order, with selected cards painted last. A refusing front
-    // card must not expose a compatible card behind it.
-    let (node, rect) =
-        drop_targets(canvas, painted).filter(|(_, rect)| rect.contains(pointer)).max_by_key(|(node, _)| (selected.contains(node.id), node.id))?;
+    // The card on top, as it is painted: `front` is its place in that order. A refusing front card must
+    // not expose a compatible card behind it.
+    let (node, rect) = drop_targets(canvas, painted).filter(|(_, rect)| rect.contains(pointer)).max_by_key(|(node, _)| (front(node.id), node.id))?;
     let mut occupied: BTreeMap<&str, u32> = BTreeMap::new();
     for edge in canvas.edges().values().filter(|edge| edge.to.node == node.id && Some(edge.id) != wiring.moving) {
         occupied.entry(edge.to.port.as_str()).and_modify(|order| *order = (*order).max(edge.order)).or_insert(edge.order);

@@ -259,11 +259,13 @@ fn a_downscaled_image_card_announces_source_dimensions() {
         .output()
         .shapes
         .iter()
-        .find_map(|clipped| match &clipped.shape {
-            egui::epaint::Shape::Mesh(mesh) if mesh.vertices.len() == 4 && mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
+        .filter_map(|clipped| match &clipped.shape {
+            egui::epaint::Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
             _ => None,
         })
-        .expect("the real card paints the preview image mesh");
+        // Not an icon.
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("the real card paints the preview image");
     assert!(fitted.width() > 0.0 && fitted.height() > 0.0);
     assert!((fitted.width() * 3.0 - fitted.height() * 4.0).abs() < 0.01, "the painted preview remains 4:3: {fitted:?}");
 }
@@ -339,10 +341,12 @@ fn a_split_grid_without_asset_dimensions_uses_the_decoded_source_cut_positions()
         .output()
         .shapes
         .iter()
-        .find_map(|clipped| match &clipped.shape {
-            egui::epaint::Shape::Mesh(mesh) if mesh.vertices.len() == 4 && mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
+        .filter_map(|clipped| match &clipped.shape {
+            egui::epaint::Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
             _ => None,
         })
+        // Not an icon.
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
         .unwrap();
     let t = h.state().theme.tokens();
     let mut vertical = Vec::new();

@@ -35,12 +35,12 @@ fn spans(text: &str) -> Vec<Span> {
         .collect()
 }
 
-/// Lays `text` out as the field would, its tokens as chips.
-pub(super) fn layout(ui: &egui::Ui, text: &str, wrap_width: f32, t: &Tokens) -> Arc<egui::Galley> {
+/// Lays `text` out as the field would, its tokens as chips; in `format` when the field has one of its own.
+pub(super) fn layout(ui: &egui::Ui, text: &str, wrap_width: f32, format: Option<TextFormat>, t: &Tokens) -> Arc<egui::Galley> {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let color = ui.visuals().override_text_color.unwrap_or_else(|| ui.visuals().widgets.inactive.text_color());
     let line_height = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
-    let plain = TextFormat { font_id: font.clone(), color, line_height: Some(line_height), ..Default::default() };
+    let plain = format.unwrap_or_else(|| TextFormat { font_id: font.clone(), color, line_height: Some(line_height), ..Default::default() });
     let chip = TextFormat { background: t.mention_fill, color: t.text, ..plain.clone() };
     let hidden = TextFormat { font_id: egui::FontId::new(HIDDEN_SIZE, font.family.clone()), color: egui::Color32::TRANSPARENT, ..plain.clone() };
     let mut job = LayoutJob { wrap: egui::text::TextWrapping { max_width: wrap_width, ..Default::default() }, ..Default::default() };

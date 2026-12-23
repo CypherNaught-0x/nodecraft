@@ -669,6 +669,40 @@ fn another_persons_initial_takes_you_to_their_pointer() {
     assert!((centre - app.viewport.center()).length() < 1.0, "{centre:?} isn't the middle of {:?}", app.viewport);
 }
 
+/// What another person has selected is outlined whole: the title row is a part of the card (zoomed
+/// out there is only the body).
+#[test]
+fn another_persons_ring_goes_round_the_whole_card() {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let note = NodeId::from_bytes([0x6d; 16]);
+    let owner = seen_by_owner(&opened, note, [0.0, 0.0]);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(Vec2::new(1200.0, 800.0))
+        .with_max_steps(60)
+        .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), owner);
+    for (zoom, titled) in [(1.0, true), (0.2, false)] {
+        h.state_mut().view.zoom = zoom;
+        h.run();
+        let app = h.state();
+        let t = app.theme.tokens();
+        let body = app.view.rect_to_screen(app.viewport.min, app.painted[&note]);
+        let rings: Vec<egui::Rect> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(ring) if ring.stroke.width == t.presence_ring && t.presence_colors.contains(&ring.stroke.color) => Some(ring.rect),
+                _ => None,
+            })
+            .collect();
+        let [ring] = rings.as_slice() else { panic!("one ring at {zoom}: {rings:?}") };
+        assert!((ring.bottom() - body.bottom() - t.presence_gap).abs() < 0.5, "{ring:?} round {body:?}");
+        let above = body.top() - ring.top() - t.presence_gap;
+        let title = body.top() - app.view.rect_to_screen(app.viewport.min, crate::card::object(app.painted[&note], zoom, t)).top();
+        assert!((above - title).abs() < 0.5 && (title > 20.0) == titled, "at {zoom}: {above} above the body, its title row is {title}");
+    }
+}
+
 #[test]
 #[ignore = "manual public-safe capture; PRESENCE120_RENDER_DIR"]
 fn presence120_visual() {

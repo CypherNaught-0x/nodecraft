@@ -432,6 +432,11 @@ impl Session {
         Ok(())
     }
 
+    /// Changes whenever a routing is installed.
+    pub fn provider_routing_stamp(&self) -> crate::provider_routing::RoutingStamp {
+        self.routing.stamp()
+    }
+
     /// Borrow the current paired generation definitions. UI draft stamps must retain
     /// generation_catalog_stamp in addition to Session identity and document revision.
     pub fn generation_catalog(&self) -> Result<&crate::generation_catalog::GenerationCatalog, Error> {
