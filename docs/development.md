@@ -397,7 +397,7 @@ allocators are unchanged.
 ### Checking stale canvas results
 
 Double-click empty canvas space, search for **List stale results**, and choose it to run the
-existing `canvas.stale` command for that canvas. The bottom-left notice shows the last explicit
+existing `canvas.stale` command for that canvas. The notice at the bottom shows the last explicit
 check, its stale-result count and the number of checked results whose inputs could not be hashed.
 A diagnostic distinguishes the checked result from its failing input node. Only results with
 recorded hashes are hash-checked; downstream staleness can propagate, and unrecorded results are

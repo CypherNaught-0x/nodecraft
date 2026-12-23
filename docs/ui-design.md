@@ -265,7 +265,7 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | Enter / Shift+Enter in search | next / previous result, wrapping after the scan completes |
 | Escape in search | close search and retain selection |
 | Shift+1 / Shift+2 outside editors and gestures | fit all / selected nodes |
-| Shift+M, or Hide map / Show map | toggle the minimap |
+| Shift+M, or **Show map** / **Hide map** in the zoom pill | open or close the map; it is closed at first and remembered |
 | `H` outside text fields, popups, menus and gestures, and not a held-key repeat | hide or show the prompt overlays on media cards, for a clean board. Shift is allowed because that is how a capital is typed; any other modifier means another key. View state: the document, the revision and the undo history do not move, the card keeps its size, a text card's prompt stays because there it is the editor, and the letter stays with the field, menu or gesture that owns the keyboard |
 | Click or primary-drag the minimap | center the canvas on that world point |
 | Drag a card background | move through `node.move`, one undo step per gesture; click selects it |
@@ -297,8 +297,8 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | **Run workflow** in the palette | the same, for the whole workflow (`run.workflow`, mode `workflow`): every generation and technique card, fresh or not, plus everything **Run changed** would run; a fresh action keeps its result. Never starts without the confirmation |
 | Click a card's **Stale ↻** badge (shown when its result no longer matches its inputs) | quote a refresh of that card with whatever upstream is stale or missing (`run.quote`, mode `with_upstream`) and confirm it as above, in a dialog titled **Refresh** |
 | Hover a card's **Can't check** badge (`danger`, shown on the first checked card `canvas.stale` could not hash) | the tooltip says its inputs can't be checked, names the failing upstream card by its title (or the card itself), the error kind and the engine's reason, bounded to 512 bytes with control and bidirectional characters blanked, and how many more results can't be checked. It offers no refresh, since a run would fail the same way; **List stale results** gives the full report |
-| Click **Queue** (top-right, beside **API keys**; **Queue (N)** while N jobs are queued or running) | open the queue panel under search: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. The × beside a running card's status stops that card the same way: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (`text_muted`, why on hover), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held or to be continued) and **Finished**, each row with a small picture of what that job made (not of what its card shows now) or its kind's icon. While a job can be stopped every row keeps room at its right for that button, so prices and statuses end at one edge, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Keep result** (records it on its card; not called Retry, which on a failed job runs the card again), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). Cards show their own status under them (**Queued**, **Generating 40%**, **Run failed: API key**, with the full error and a hint on hover). Once earlier runs show how long a model usually takes, a running job says so (**Generating 1:40, usually about 2 min**). A failed job has **Show details**, which writes out its error and what the provider or tool said; the same link by a failed card's status opens the queue there. The card's link sits under the status where a badge leaves no room beside it, and is gone below 55% zoom, like the card's other controls |
-| Click **Plugins** (top-right, beside **API keys**) | open the plugins panel (#172); in the browser it says packages last only for the session and can't run there (#823): every installed package with its version, state, licence, signer and grant. Type or **Choose…** a `.ncraft-plugin` file and **Check** it: a dry run shows who signed it (or that nobody did), its licence and the text of its licence and notice files, the IDs it adds and the capabilities and addresses it asks for (and, for an update, what is new), with nothing installed; **Install** or **Update** then imports it disabled. **Grant…** shows what a grant would allow, required capabilities ticked and fixed, optional ones to tick, before **Grant**; a data package says it needs none. **Enable**, **Disable**, **Revoke**, **Roll back to …** (a kept version, while disabled), **Uninstall** (asks to confirm) and **Remove unused versions** each dispatch one `plugins.*` command |
+| Click **Queue** in the run bar (or **2 running**, **1 needs you**, which is the same button) | open the queue panel in the dock: every running and recent job with its card, provider and model, status, and price. **Cancel** stops a live job; **Retry** quotes a failed or cancelled card again like Generate; **Clear finished** forgets ended jobs. With two or more live, or one that something waits behind, **Cancel all** (`run.cancel_all`) stops them and what waits; the line under it says how many of them are already running and how many more are already stopping, which may still be billed, and how many waiting cards won't be sent. The × beside a running card's status stops that card the same way: for that run nothing more of it is sent, nor any card that waits on it. Those cards read **Stopped** (`text_muted`, why on hover), and in the queue **Stopped before it was sent**, **Not charged**. Jobs are listed under **Now**, **Needs you** (failed, held or to be continued) and **Finished**, each row with a small picture of what that job made (not of what its card shows now) or its kind's icon. While a job can be stopped every row keeps room at its right for that button, so prices and statuses end at one edge, and the footer says what the session has spent. In a small window the panel keeps inside it: the line wraps and a long status takes its own line. A job's title shows its card. When a failure or a stop left cards after it waiting, **Retry and continue** quotes that card together with them. It isn't offered while a result of theirs is held, once that result was kept, or when it would send another card again that may have been charged. A cancelled job never sent shows **Not charged**; one that may have reached the provider shows its estimate as **unresolved**. A price that is the most the job can cost shows as **Up to 0.08 USD**, unresolved or not. Cancel asks the provider to stop; if it refuses or doesn't answer, the job shows **Cancel refused** and is followed to its end, since it may still be billed. A paid result that couldn't be kept on its card (it didn't fit its ports, couldn't be converted, couldn't be recorded, or its provider cut it short) is **held** (#369): **Queue (N, M held)** counts them and the panel lists each with why, and **Keep result** (records it on its card; not called Retry, which on a failed job runs the card again), **Put on canvas** and **Discard**; none calls the provider again. While 16 are held, new jobs are refused unsent. The desktop app saves held results so they survive a restart (#614). Cards show their own status under them (**Queued**, **Generating 40%**, **Run failed: API key**, with the full error and a hint on hover). Once earlier runs show how long a model usually takes, a running job says so (**Generating 1:40, usually about 2 min**). A failed job has **Show details**, which writes out its error and what the provider or tool said; the same link by a failed card's status opens the queue there. The card's link sits under the status where a badge leaves no room beside it, and is gone below 55% zoom, like the card's other controls |
+| Click **Plugins** in the project menu | open the plugins panel (#172); in the browser it says packages last only for the session and can't run there (#823): every installed package with its version, state, licence, signer and grant. Type or **Choose…** a `.ncraft-plugin` file and **Check** it: a dry run shows who signed it (or that nobody did), its licence and the text of its licence and notice files, the IDs it adds and the capabilities and addresses it asks for (and, for an update, what is new), with nothing installed; **Install** or **Update** then imports it disabled. **Grant…** shows what a grant would allow, required capabilities ticked and fixed, optional ones to tick, before **Grant**; a data package says it needs none. **Enable**, **Disable**, **Revoke**, **Roll back to …** (a kept version, while disabled), **Uninstall** (asks to confirm) and **Remove unused versions** each dispatch one `plugins.*` command |
 | `−` / `+` beside a generation card's prompt | step the model's image count (the parameter tagged `generated_image_count`) within its range |
 | Select one generation card | a toolbar above it: the model (opens the model picker), the aspect ratio (the choice tagged `aspect_ratio`, or else one whose options are all `W:H`), and Expand once it has an image |
 | Edit a parameter | schema-typed value through `node.param_set`; Enter or blur commits, ⌘/Ctrl+Enter for multiline text |
@@ -492,26 +492,28 @@ inset, 6-point corner radius and 12-point gap from node decorations. Open bubble
 as fill with canvas-colour count text; resolved bubbles use panel fill, a primary-text outline and
 checkmark. The active bubble adds a second outline. The local Show resolved checkbox explicitly
 uses the primary-text stroke for both its unchecked boundary and checked glyph in both themes.
-Comments is in the rail, below Search. Its discussion panel opens at the right below the bars, or below the search panel when search is open. The panel stays clear of bottom navigation when there is room; in cramped viewports it may overlap, with foreground discussion clicks explicitly excluded from minimap-pan admission. Since the map hides itself in short canvases (#1115), the panel no longer overlaps the map. Tags stay on the left; with both panels open their widths share the viewport. Node-attached markers overlapping a card or its output handle are displayed to the card's right with the bubble's ring and gap outside the actual bounds. At viewport edges, projected markers try the left, above or below the card while keeping their full ring reachable and clear of both port-hit strips. A viewport-filling card can use a safe interior position; if no safe position fits, protecting wire interaction takes priority over pin visibility. New node-attached anchors use zoom-independent world offsets, and markers follow live field-drag previews. Existing safe off-card offsets and free-canvas pins stay where placed. These display adjustments never rewrite stored anchors. Minimap admission uses the discussion panel's actual painted bounds, so unused space below a short panel remains interactive. A selected marker behind the Comments panel moves beside it with a leader; its stored anchor stays fixed. Pin dragging retains that display offset through the gesture, so release publishes only the actual world-space drag delta.
+Comments is in the rail, below Search. Its discussion panel stands in the [dock](#the-frame), like any other, and never lies over the map or the tag panel, which is at the left. Node-attached markers overlapping a card or its output handle are displayed to the card's right with the bubble's ring and gap outside the actual bounds. At viewport edges, projected markers try the left, above or below the card while keeping their full ring reachable and clear of both port-hit strips. A viewport-filling card can use a safe interior position; if no safe position fits, protecting wire interaction takes priority over pin visibility. New node-attached anchors use zoom-independent world offsets, and markers follow live field-drag previews. Existing safe off-card offsets and free-canvas pins stay where placed. These display adjustments never rewrite stored anchors. Minimap admission uses the discussion panel's actual painted bounds, so unused space below a short panel remains interactive. A selected marker behind the Comments panel moves beside it with a leader; its stored anchor stays fixed. Pin dragging retains that display offset through the gesture, so release publishes only the actual world-space drag delta.
 
 ## Minimap and fit navigation
 
-The bottom-right minimap shows actual instance card bodies, highlights selected nodes, and outlines
-the current viewport. Its toolbar keeps Fit all, Fit selected, the map toggle and the existing zoom
-reset discoverable. Map visibility, pan and zoom are session-local view state, never project data or
-undo entries. Default map size is 320×160 points, with a 30-point toolbar, 12-point outer margin
-and 6-point gaps; these dimensions and the 24-point fit padding are theme tokens.
+**The zoom pill** (`shell::zoom_pill`) is at the lower right of the canvas, left of a dock beside it: Show
+map or Hide map, Fit all, Fit selected, and the zoom, which goes back to 100 % and is named "100%". It
+is 36 high (`zoom_pill_height`) and 160 wide (`zoom_pill_width`), 12 points from the edges, 8 in a
+short window.
 
-In smaller windows (#1115) the panel takes a third of the canvas width (`navigation_fraction`),
-between `navigation_min_width` (240 points, room for the toolbar's labels) and `navigation_width`,
-and the map keeps the 320×160 shape. Each toolbar button gets its label's width plus an equal share
-of what is left. Below a canvas of `minimap_hide_width` × `minimap_hide_height` (720×480 points)
-the map hides itself, leaving Fit all, Fit selected and the zoom badge; Hide map is left out then,
-since there is no map to hide. Shift+M still records the choice for when the window grows. At the
-desktop's smallest window (640×400) and at 800×520 the panel covers at most a quarter of the canvas
-(`small_windows1115_tests`). Map and toolbar go while an open panel reaches into their room, because
-the window is short, a pinned panel pushed it down or a person moved it there: they are drawn over
-panels and would take the clicks meant for its last button. The shortcuts for zoom and Fit work meanwhile.
+**The map** is closed until it is opened, with the pill, Shift+M or the palette. It opens above the pill,
+200 × 120 (`minimap_width`, `minimap_height`), and shows the actual card bodies in the colour of what
+each gives, the selected ones with an edge in `accent`, and the part of the canvas in the window. Whether it is
+open is a setting of this installation (`[canvas] minimap` in `config.toml`, `nodecraft.minimap` in the
+browser's `localStorage`) and stays when another project is opened. Pan and zoom are view state of this
+session. None of it is project data or an undo entry.
+
+A canvas under `minimap_hide_height` (480) high or 424 wide has no room for the map: the pill leaves out
+its button, and Shift+M still records the choice for when the window grows. In the smallest windows
+(`Room::Tiny`) there is no pill either, and Fit all, Fit selected and Zoom to 100 % are in the project
+menu. Pill and map go while an open panel reaches into their room, because it fills the window or a person moved it
+there: they are drawn over panels and would take the clicks meant for its last button. The
+shortcuts for zoom and Fit work meanwhile.
 
 Fit resolves actual instance geometry for every node, including offscreen nodes, and includes titles,
 unsaved labels and handles. Every instance hook and node payload is checked; identical borrowed descriptors share successful
@@ -523,7 +525,7 @@ Unknown kinds and failed instance/schema admission use the complete painted plac
 remains navigable. Invalid payloads or unavailable/nonfinite geometry disable Fit all; Fit selected
 requires valid geometry for every selected node. This navigation fallback does not provide
 authoritative layout geometry. Empty sets and invalid/tiny viewports cannot fit.
-Fit reserves the space of the bars at the top, the rail at the left and the minimap overlay's strip
+Fit reserves the space of the bars at the top, the rail at the left, a dock beside the canvas and the strip of the pill and the map
 (`usable_canvas`), so fitted cards are never under floating chrome; a window too short for that
 gives back the bars' space first. A canvas opens at 100% with its cards in the middle, moved down
 when the topmost one would sit under the bars and there is room below. Placing from the Techniques,
@@ -770,7 +772,10 @@ Bars float over the canvas, 12 points from the window's edge and from each other
 | Tag chip | beside it, while a tag filter is active | how many cards match, and the way to clear the filter |
 | Selection bar | beside that, or below where there is no room, while several cards are selected | Format selection |
 | Rail | left, 48 wide, buttons 36 | `+` (the only lit one), Search, Techniques, Elements, Sheets, Comments, and below a line the Agent where the host has one |
-| Bar at the right | top right, 44 high | Open as app (with a Technique selected), Queue with its count, Share |
+| Run bar | top right, 44 high | who else is here, Queue, Share, **Run changed** with its price; with a Technique selected also Open as app |
+| Dock | right, below the run bar, 360 wide | one panel at a time |
+| Zoom pill, and the map above it | bottom right of the canvas, 36 high | the map, Fit, the zoom ([above](#minimap-and-fit-navigation)) |
+| Notices | bottom centre, at most 420 wide | what just happened ([Notices](#notices)) |
 
 **One source of geometry.** `shell::Frame::lay` in
 [`crates/ui-egui/src/app/shell.rs`](../crates/ui-egui/src/app/shell.rs) works out where each piece is
@@ -784,9 +789,27 @@ else keeps a position. A new piece goes in there and into `Frame::pieces`; the t
 wide with buttons of 32, and the chip shows only its number; "Saved" goes, "Not saved" stays. Under
 480 wide or 320 high (640 × 400 at 200 %) the project bar is its mark and arrow, with a dot for
 unsaved work and an amber one for storage, the rail is only its `+`, at the bottom left, and the rest of the rail is in the
-project menu. When the bar at the right doesn't fit beside the project's name, its entries go into
-**More** one by one (`topbar::fit`): that of an open panel late, and Queue last of all while a job runs or a
-paid result waits. More then says so itself ("1 held"), so neither is ever only in a menu.
+project menu. The run bar says less where it has less room (`run_bar::Fold`): the people go
+first, then words become icons with a number, then Run changed its icon and price, and at last what has
+nothing to tell moves into the project menu.
+
+**The run bar** (`shell::run_bar`). Queue says what is under way ("2 running", with a ring that fills as
+far as the jobs are) and, in amber, what waits for the person: paid results without a card and charges
+nobody has settled ("1 needs you"). These stay in the bar at every size. **Run changed** runs what is out of
+date on this canvas, as `run.changed`, with the same confirmation as ever. The price on it comes from the local
+read-only quote (`run_cmds::quote_ahead`), never from `run.estimate`, which sends inputs to providers;
+`shell::changed_price` asks for it once the document has rested, and the confirmation quotes again. It is
+off, and says why, when everything is up to date or the canvas can't be run. A sheet has its own way
+to run and the bar leaves it out there.
+
+**The dock** (`shell::dock`). The panels that the bars, the rail and the project menu open share one place. Opening one closes the
+one before as its close button would, so drafts stay by each panel's own rule. From 720 wide it stands
+beside the canvas: its left edge drags between 320 and 480 (`dock_min_width`, `dock_max_width`),
+always leaving `dock_canvas_width` (200) of canvas, and closing it gives the room back. In a smaller window it fills
+what the bars and the rail leave. Dragging a panel by its header takes it out; it then floats by the
+rules below, and **Dock panel** in its header puts it back. Comments can't be taken out. The keyboard goes into a
+panel that was opened with it and back to the button when the panel closes. The agent is the app's own side
+panel and stands beside the dock. A new panel becomes one more `Dockable` and an `Entry` that opens it.
 
 **Names.** `shell::entries` lists everything the frame opens, once, whatever place each has. An
 entry's name is what a screen reader hears and never changes with its place: the project bar's is
@@ -798,8 +821,8 @@ host that has the panel. The agent belongs to the app around the shell, so its b
 `take_agent_toggle`, `set_agent_open`.
 
 Pressing an entry that is off, or that waits for a text editor or a gesture to finish, leaves the editor its
-focus. The project bar commits the editor and opens. Tab goes through the project bar, the chip, the rail and the bar
-at the right, skipping what is off. A sheet shows the same frame without the chip and with `+` off.
+focus. The project bar commits the editor and opens. Tab goes through the project bar, the chip, the rail and the run
+bar, skipping what is off. A sheet shows the same frame without the chip and with `+` off.
 
 **The project menu** opens 4 points below the bar, `project_menu_width` (272) wide, in rows of
 `controls::MenuRow`: a column for the icon is always kept, so the words start in one line, and an entry
@@ -808,7 +831,7 @@ without a sign of its own (Save as…) has none rather than another's. Its group
 workflow results…, Import folder…; Project storage…, Budgets, API keys, ComfyUI, Providers (browser),
 Automation, Plugins; Tag filter, Appearance ▸, Keyboard shortcuts, Copy diagnostics… (its text is shown in a
 panel, and copied from there) and Open log folder. In the smallest windows the rail's entries stand
-before the third group. Shortcuts show on the right as this platform spells them, and in each entry's
+before the third group, and the zoom pill's below Tag filter. Shortcuts show on the right as this platform spells them, and in each entry's
 accessible name ("Open… (Ctrl+O)"). The entries run the same flows as the shortcuts and the palette
 (`file.open`, `file.save`, `file.save_as`, the results save, the folder import, opening a recent
 project). An entry that can't run now stays listed, disabled, and says why on hover; without project
@@ -998,20 +1021,22 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 1. **Canvas** (`Background`): the board, cards and wires.
 2. **Floating panels** (`Middle`, `floating::PANEL_ORDER`): the last opened or pressed panel is
    in front. Opening one never reorders the others.
-3. **Pinned chrome** (`Foreground`): the project bar, the tag filter's chip, the rail, the bar at the right, the Tags panel, Format selection, Search,
-   Discussions, the minimap and comment pins.
-4. **Menus, popups and dialogs** (`Foreground`, shown after chrome): the project menu and More, quick-add,
+3. **Pinned chrome** (`Foreground`): the project bar, the tag filter's chip, the rail, the run bar, the Tags panel, Format selection, Search,
+   Discussions (in the dock), the zoom pill, the map and comment pins.
+4. **Menus, popups and dialogs** (`Foreground`, shown after chrome): the project menu, quick-add,
    Turn into, mention lists, egui menus and combo boxes, and question dialogs.
-5. **Notices** (`Foreground`, bottom-left): the notice and staleness check, update banner,
-   pending drop, folder import, library import and background export progress. They are above panels and
-   chrome, but not on a panel's controls: the stack stays left of an open panel, or, where that leaves it
-   too narrow, takes a few lines at the bottom, which panels leave free while it is there
-   (`Notices::make_room`). Comments and the tag filter don't take part in that yet: in a small window a
-   notice can lie over their lower left corner. The quick-add palette and Turn into menu are raised over a notice while open (2026-10-18
-   staleness decision), so a menu the keyboard owns is never under a notice.
+5. **Notices** (`Foreground`, bottom centre): the notice and staleness check, and above them the update banner,
+   pending drop, folder import, library import and background export progress. They lie on no
+   panel and no other piece of the window: the stack stands in the widest part of the bottom that nothing else
+   has, as near the middle as that allows, or, where that would be too narrow, takes a few lines at the bottom,
+   which the dock, floating panels and the tag filter leave free while it is there (`Notices::make_room`,
+   `shell::notice_place`; `NodeCraftApp::notice_ground` lists what to keep clear of). The quick-add palette and Turn into
+   menu are raised over a notice while open (2026-10-18 staleness decision), so a menu the keyboard
+   owns is never under a notice.
 6. **Tooltips** (`Tooltip`): egui's own, above everything.
 
-**Floating panels** are built by `floating::panel` and behave the same everywhere:
+**Floating panels** are built by `floating::panel` and behave the same everywhere. One in the dock has
+the same header, body and footer, its place and size from the shell, and is taken out by its header:
 
 - **Header** (#1123): one style for every panel, 44 points high (32 where the panel area is small),
   drawn by `floating::panel` rather than egui's title bar: the title on the left as a `Title` (see
@@ -1037,10 +1062,10 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 - **Dismiss** with the header's close button (AccessKit: "Close window", focusable by Tab) or the
   control that opened it.
 - **Panel area**: the window below the bars and right of the rail, and below an open Search and left of
-  open Discussions, which are pinned chrome drawn above panels. A panel is clamped into it every
-  frame, so dragging, a smaller window, a resized panel or opening Search or Discussions can never
+  a dock beside the canvas. A panel is clamped into it every
+  frame, so dragging, a smaller window, a resized panel or opening Search or a docked panel can never
   put its header under chrome or out of reach, and it can never cover the control that opened it.
-- **Opening**: a panel opens where it was last left, or first at its home: its top-right corner
+- **Opening**: a panel that isn't docked opens where it was last left, or first at its home: its top-right corner
   at the panel area's top-right (12 in from the window edge, 8 in a small window); viewers open
   centred at the same height. A first opening is measured by egui unseen and placed on the next
   pass with its real size. If it would cover an open panel's header, it steps down by
@@ -1099,12 +1124,13 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 
 | Surface | Kind | Moves | Resizes | Dismiss |
 |---|---|---|---|---|
-| Sheets, Techniques, Elements, Queue, Share live, Budgets, Project storage, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation | floating panel | header | right/bottom edges, corner | close button or its row control |
+| Sheets, Techniques, Elements, Queue, Share live, Budgets, Project storage, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation | docked, or floating once taken out | header (takes it out) | docked: left edge; floating: right/bottom edges, corner | close button or its own control |
 | Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
 | Shared parameters (bulk) | fixed: pinned top-right while several nodes are selected; panels opening over it step below its header | no | no | change the selection |
-| Project bar, rail, the bar at the right, Tag filter and its chip, Format selection, Search, Discussions, minimap | pinned chrome | no | no | its own control |
+| Project bar, rail, run bar, Tag filter and its chip, Format selection, Search, zoom pill, map | pinned chrome | no | no | its own control |
+| Discussions | docked | no | left edge | close button or its own control |
 | Comment pins, generation toolbar, Save result toolbar | attached to their card or comment | with the canvas | no | deselect |
-| Project menu, More menu, quick-add, Turn into, mentions, context menus | menu | no | no | Esc or click outside |
+| Project menu, quick-add, Turn into, mentions, context menus | menu | no | no | Esc or click outside |
 | Model preview changed, Review model change, Rename field | question (`floating::question`), above panels | no (centred) | no | its buttons, Enter (primary), Escape or the backdrop (cancel) |
 | Unsaved changes (browser) | question (`floating::question`), above panels | no (centred) | no | its buttons; Escape or the backdrop cancels; Enter does nothing |
 | Changed on disk | question (`floating::question`), above panels | no (centred) | no | its buttons (Save a copy…, Save anyway, Reload, Cancel); Enter saves a copy, Escape cancels |
@@ -1135,18 +1161,18 @@ and no crossing controls inside their `Dialog` node.
 |---|---|---|---|
 | Sheets, Techniques, Elements; Budgets, API keys | rail; project menu | floating panel | `menus959_tests` (open, area, overlap, close) |
 | ComfyUI servers, Plugins | project menu (disabled without their service) | floating panel | `menus959_tests` (opened through their state), `topbar_tests` (disabled state) |
-| Queue | bar at the right (disabled without runs) | floating panel | `held_restart_tests` (with the layout check) |
+| Queue | run bar (disabled without runs) | floating panel | `held_restart_tests` (with the layout check) |
 | Automation | project menu (with an MCP host) | floating panel | `automation::tests` (with the layout check, server running) |
 | Charges to review | palette `usage.ownership` | floating panel | `ownership_panel::tests` (with the layout check) |
 | Custom shader | a shader card's menu | floating panel | `shader_editor_tests` (opened at 1000 × 700 and 1600 × 900, with the layout check) |
 | Keyboard shortcuts | palette `view.shortcuts` | floating panel | `shortcuts_tests` (with the layout check; Escape) |
-| Share | bar at the right | floating panel | `sharing::tests` (with the layout check, idle and live, at 1000 × 700 and 1600 × 900) |
+| Share | run bar | floating panel | `sharing::tests` (with the layout check, idle and live, at 1000 × 700 and 1600 × 900) |
 | PDF reader | a PDF card's menu, Read PDF… | floating panel | `reader_tests` (with the layout check) |
 | Image viewer | the toolbar's Expand | floating panel | `runs_tests` (with the layout check), `preview_tests` (a tall image at 1000 × 700 and 1600 × 900) |
 | Batch items | a fanned card's menu, Review items… | floating panel | `batch_review_tests` (with the layout check; at 640 × 400 with Escape) |
 | Workflow fields | a ComfyUI workflow card's menu, Edit workflow fields… | floating panel | `comfy_mapping::tests` (with the layout check; at 640 × 400 with Escape) |
 | Copy diagnostics | project menu, Copy diagnostics…; palette `app.diagnostics` | floating panel | `diagnostics::tests` (with the layout check, at 640 × 400, 1000 × 700 and 1600 × 900; copies what it shows, private text left out, Refresh, close) |
-| Update banner | an update check that finds a newer release | notice | `updates::tests` (below the bars, Release notes, Dismiss) |
+| Update banner | an update check that finds a newer release | notice | `updates::tests` (above the notices, Release notes, Dismiss) |
 | Project menu (File) | project bar | menu | `file_dialogs::tests` (`panel_check::check_menu` at 1000 × 700 and 1600 × 900; Open recent, Remove, Clear; disabled with reasons), `small_windows1115_tests` (640 × 400: below File, Open recent lists entries, Escape), `ui_scale_tests` (150 % and 200 %, with Open recent) |
 | Tags panel | project menu, Tag filter; the chip of an active filter | pinned chrome | `small_windows1115_tests` (opens below the bars, closes, the count) |
 | Choose a model | a card's Choose model… or Change model… | floating panel | `models::comfy970_tests` (with the layout check, while searching), `models::tests` (640 × 400, Escape; a failed choice shows at its top) |
@@ -1155,8 +1181,8 @@ and no crossing controls inside their `Dialog` node.
 | Review model change, Model preview changed | the model picker, after a choice | question | `models::tests` (with the question check; at 640 × 400, Enter applies or refreshes, Escape cancels) |
 | Unsaved changes (browser) | File, Open… over unsaved changes | question | `web_files::tests` (on screen at 640 × 400, Escape keeps the project, Enter does nothing) |
 | Search | rail, Ctrl/⌘+F | pinned chrome | `menus959_tests` (open, Escape), `topbar_tests` (focus) |
-| Comments (Discussions) | rail | pinned chrome | `menus959_tests` (open, close) |
-| More (overflow) | the bar at the right at narrow widths | menu | `topbar_tests` (order, icons, disabled, Escape, focus) |
+| Comments (Discussions) | rail | docked | `menus959_tests` (open, close), `comment_layout_tests` |
+| Zoom pill, map | always there; the pill, Shift+M | pinned chrome | `shell::zoom_pill_tests` (clear of everything at every size, no click falls through, remembered, the project menu in the smallest window) |
 | Quick-add, Turn into | canvas | menus | `palette_scroll_tests`, `palette1121_tests` (sections, ranking, unavailable commands, on screen from the bottom-right corner at 1440 × 900 and 640 × 400), `turn_into_tests` |
 
 Since #1116 there are no windows outside `floating.rs`: questions are modals sized to the window,
@@ -1193,7 +1219,7 @@ window says the latest one on a line below its title, with the same icon.
 | Warning | `Warning` | `stale` | 6 s while visible | polite |
 | Error | `Error` | `danger` | until dismissed | assertive |
 
-Up to three show at once, newest on top, in the bottom-left notice area (above the staleness
+Up to three show at once, newest on top, at the bottom centre (above the staleness
 check and the hidden-draft reminder). A timed notice's clock waits while the pointer is over it
 or one of its buttons has focus. Every notice has a close button (AccessKit "Dismiss notice";
 Escape dismisses the focused one, and nothing else answers that Escape) and may carry one button, which runs a command by id as the
@@ -1319,7 +1345,7 @@ kind can stand in for the other. See the [choice and comparison](decisions/2026-
 | `Share` | `share.svg` | Share |
 | `Server` | `server.svg` | ComfyUI |
 | `Plugin` | `puzzle.svg` | Plugins |
-| `More` | `dots.svg` | what the bar at the right has no room for |
+| `More` | `dots.svg` | more to do with one thing |
 | `Apps` | `apps.svg` | Open as app |
 | `Cloud` | `cloud.svg` | browser Providers |
 | `Info` | `info-circle.svg` | information notice |
@@ -1329,6 +1355,8 @@ kind can stand in for the other. See the [choice and comparison](decisions/2026-
 | `Close` | `x.svg` | a notice's dismiss button |
 | `File` | `file.svg` | Project storage |
 | `Tag` | `tag.svg` | Tag filter, in the project menu and on its chip |
+| `Map`, `Fit`, `FitSelected` | own, `assets/icons/nodecraft` | the zoom pill |
+| `Dock` | own, `assets/icons/nodecraft/dock.svg` | Dock panel, on a panel taken out of the dock |
 
 Our own, in `assets/icons/nodecraft/`:
 
