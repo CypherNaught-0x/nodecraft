@@ -411,7 +411,7 @@ impl Footer<'_> {
         let hover = if ready {
             format!("Generate (Enter on the card, or {} in the prompt). Shows the price first.", crate::shortcut::format_shortcut(ui.ctx(), "Command+Enter"))
         } else {
-            format!("{}. Open API keys or ComfyUI in the top bar.", crate::app::empty_canvas::NO_PROVIDER)
+            format!("{}. Open API keys or ComfyUI in the project menu.", crate::app::empty_canvas::NO_PROVIDER)
         };
         // One lit button per selected card, not one per card.
         let response = controls::price_key(ui, t, self.price, if self.selected { KeyState::Lit } else { KeyState::Quiet });

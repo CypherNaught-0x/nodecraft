@@ -200,7 +200,7 @@ fn the_startup_question_leads_to_the_other_copies_and_back() {
     wait(&mut h, |app| app.session.file_status().operation.is_none() && !app.files.owns_input() && !app.recovery_deciding());
     assert_eq!(cards(&h), before + 1, "{:?}", h.state().notice);
     assert!(!asked(&h) && !shown(&h));
-    assert!(h.state().notice.as_deref().is_some_and(|said| said.contains("stays under File > Recovery copies")), "{:?}", h.state().notice);
+    assert!(h.state().notice.as_deref().is_some_and(|said| said.contains("stays under File > Copies and backups")), "{:?}", h.state().notice);
     assert!(slot(dir, 1).exists() && slot(dir, 2).exists());
 }
 
@@ -227,7 +227,7 @@ fn the_copy_the_question_is_about_opens_from_the_list_too() {
         let said = h.state().notice.clone().unwrap_or_default();
         assert!(!asked(&h) && !shown(&h), "{said}");
         if gone {
-            assert!(said.contains("couldn't be opened") && said.contains("File > Recovery copies"), "{said}");
+            assert!(said.contains("couldn't be opened") && said.contains("File > Copies and backups"), "{said}");
             assert_eq!(cards(&h), before);
             std::fs::rename(&aside, slot(dir, 2)).unwrap();
         } else {

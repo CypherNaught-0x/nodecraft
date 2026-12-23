@@ -85,7 +85,7 @@ fn two_panels_and_a_menu_stack_predictably_and_a_panel_moves_by_its_header() {
 
     // Both stay below the bars.
     for panel in [b, k] {
-        assert!(panel.top() > row.bottom(), "{panel:?} opens below the application row {row:?}");
+        assert!(panel.top() > row.bottom(), "{panel:?} opens below the bars {row:?}");
         assert!(h.ctx.content_rect().contains_rect(panel), "{panel:?} opens inside the window");
     }
     assert!(k.top() >= b.top() + t.panel_cascade - 1.0, "the second panel {k:?} was put below the first one's header {b:?}");
@@ -148,7 +148,7 @@ fn a_panel_stays_inside_the_window_after_a_resize() {
         let now = rect(&h, keys());
         let area = h.state().floating_bounds().area;
         assert!(area.expand(1.0).contains_rect(now), "{now:?} is pulled back into {area:?} at {size:?}");
-        assert!(now.top() > h.state().topbar_rect().bottom(), "{now:?} never slides under the application row");
+        assert!(now.top() > h.state().topbar_rect().bottom(), "{now:?} never slides under the bars");
         let close = h.get_by_role_and_label(Role::Button, "Close window").rect();
         assert!(h.ctx.content_rect().contains_rect(close), "its close button stays reachable at {size:?}");
     }

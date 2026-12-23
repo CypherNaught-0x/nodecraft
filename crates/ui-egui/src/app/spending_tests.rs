@@ -1,4 +1,4 @@
-//! The Spending view in the app: opened from the top bar and the palette, driven by pointer and
+//! The Spending view in the app: opened from the project menu and the palette, driven by pointer and
 //! keys, and saved as a file.
 use super::super::appearance::look_tests::{Shell, at_every_size};
 use super::super::topbar_tests::open_entry;

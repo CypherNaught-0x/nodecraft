@@ -42,7 +42,7 @@ pub enum Home {
 /// Where floating panels may sit this frame, published by the shell once per frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
-    /// Panels stay inside this: the window below the application row.
+    /// Panels stay inside this: the window below the bars.
     pub area: Rect,
     /// The top-right corner of a panel opened at [`Home::RightTop`]: below the row and search,
     /// left of an open discussion panel, so it never covers the control that opened it.

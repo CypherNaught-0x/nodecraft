@@ -49,7 +49,7 @@ impl NodeCraftApp {
         if clear.height() > 2.0 * fit_padding(t) { clear } else { self.navigation.usable(self.beside_dock(), t) }
     }
     /// The world point that 100% zoom puts in the middle of the canvas: the middle of the cards,
-    /// or a little above it when the topmost card would otherwise sit under the application row
+    /// or a little above it when the topmost card would otherwise sit under the bars
     /// and there is room below to move down into.
     pub(super) fn home_clear_of_row(&self, cards: Rect) -> Pos2 {
         let t = self.theme.tokens();
