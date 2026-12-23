@@ -306,7 +306,7 @@ fn build(c: &Context<'_>, draft: &Draft<'_>, published: CanvasId, seed: NodeId, 
     }
     if let Some(name) = draft.name {
         if name.trim().is_empty() {
-            issues.add(TechniquePart::Name, None, None, "Give the technique a name.");
+            issues.add(TechniquePart::Name, None, None, "Give the Technique a name.");
         } else if name.trim().len() > MAX_TECHNIQUE_NAME_BYTES {
             issues.add(TechniquePart::Name, None, None, "That name is too long.");
         }

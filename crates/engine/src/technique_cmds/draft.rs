@@ -1,6 +1,6 @@
 //! `technique.draft`: what publishing a selection would most likely mean, for a person or an agent
 //! to change and hand to `technique.check` and `technique.publish`. The cards nothing is made
-//! from here are outputs, the sources feeding them inputs, and a prompt typed on a generation card
+//! from here are outputs, the sources feeding them inputs (of sources alone, what is made from them), and a prompt typed on a generation card
 //! a setting; the names are the cards' own. For a technique published before, it is the last
 //! version again, on the cards its copies were made from.
 use super::{Last, called, source};
@@ -10,7 +10,7 @@ use nodecraft_nodes::{Category, technique};
 use nodecraft_types::{CanvasId, Error, ErrorKind, Modality, NodeId, ParamControl, PortType, TechniqueId, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Most inputs, outputs and settings offered to choose from, each.
 const MAX_CHOICES: usize = 200;
@@ -280,13 +280,13 @@ fn given_title(title: &str) -> Option<&str> {
 }
 
 /// A technique's own name: what its canvas, its project or its result is called, else what it makes.
-fn technique_name(c: &Context<'_>, canvas: &Canvas, whole: bool, outputs: &[&TechniquePortChoice]) -> String {
+fn technique_name(c: &Context<'_>, canvas: &Canvas, whole: bool, outputs: &[&TechniquePortChoice], first: Option<&Node>) -> String {
     if let Some(title) = given_title(canvas.title()).or_else(|| given_title(c.document.title())).filter(|_| whole) {
         return bounded(title);
     }
     let titled = outputs
         .first()
-        .and_then(|output| canvas.nodes().get(&output.node))
+        .map_or(first, |output| canvas.nodes().get(&output.node))
         .map(|node| node.title.trim())
         .filter(|title| !title.is_empty() && !is_file_name(title));
     match (titled, outputs.first()) {
@@ -297,10 +297,26 @@ fn technique_name(c: &Context<'_>, canvas: &Canvas, whole: bool, outputs: &[&Tec
 }
 
 /// The nodes of `ids` on `canvas` as they are read: from left to right, then downwards.
-fn in_order<'n>(canvas: &'n Canvas, ids: impl IntoIterator<Item = NodeId>) -> Vec<&'n Node> {
+fn in_order(canvas: &Canvas, ids: impl IntoIterator<Item = NodeId>) -> Vec<&Node> {
     let mut nodes: Vec<&Node> = ids.into_iter().filter_map(|id| canvas.nodes().get(&id)).collect();
     nodes.sort_by(|a, b| a.pos.y.total_cmp(&b.pos.y).then(a.pos.x.total_cmp(&b.pos.x)).then(a.id.cmp(&b.id)));
     nodes
+}
+
+/// `from`, and every node reached from it along the wires.
+fn made_from(canvas: &Canvas, from: BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+    let mut to: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    for edge in canvas.edges().values() {
+        to.entry(edge.from.node).or_default().push(edge.to.node);
+    }
+    let mut queue: Vec<NodeId> = from.into_iter().collect();
+    let mut seen = BTreeSet::new();
+    while let Some(id) = queue.pop() {
+        if seen.insert(id) {
+            queue.extend(to.get(&id).into_iter().flatten().filter(|down| !seen.contains(down)));
+        }
+    }
+    seen
 }
 
 fn port_of(choice: &TechniquePortChoice, taken: &mut BTreeSet<String>) -> TechniqueDraftPort {
@@ -313,9 +329,14 @@ fn suggest(c: &Context<'_>, p: &DraftParams, last: Option<&Last<'_>>) -> Result<
         return Err(Error::new(ErrorKind::Conflict, "This canvas is empty. Add some cards first."));
     }
     let whole = p.nodes.is_empty();
-    let scope: BTreeSet<NodeId> = if whole { canvas.nodes().keys().copied().collect() } else { p.nodes.iter().copied().collect() };
+    let mut scope: BTreeSet<NodeId> = if whole { canvas.nodes().keys().copied().collect() } else { p.nodes.iter().copied().collect() };
     if let Some(id) = scope.iter().find(|id| !canvas.nodes().contains_key(id)) {
         return Err(Error::new(ErrorKind::NotFound, format!("Node {id} is not on this canvas.")));
+    }
+    // Sources alone make nothing: what was meant is what is made from them.
+    let makes = |id: &NodeId| canvas.nodes().get(id).is_some_and(|node| !node.outputs.is_empty() && !is_source(c, node));
+    if !whole && !scope.iter().any(makes) {
+        scope = made_from(canvas, scope);
     }
     let gives = |id: NodeId| canvas.nodes().get(&id).is_some_and(|node| !node.outputs.is_empty());
     // Cards that only take something in, such as an export, don't use a result up.
@@ -352,7 +373,7 @@ fn suggest(c: &Context<'_>, p: &DraftParams, last: Option<&Last<'_>>) -> Result<
                 .take(MAX_TECHNIQUE_PORTS)
                 .map(|choice| port_of(choice, &mut taken))
                 .collect();
-            let name = technique_name(c, canvas, whole, &ended);
+            let name = technique_name(c, canvas, whole, &ended, offered.first().copied());
             let outs = ended.into_iter().map(|choice| port_of(choice, &mut taken)).collect();
             let generates = |id: NodeId| {
                 canvas.nodes().get(&id).and_then(|node| c.kinds.get(&node.kind).ok()).is_some_and(|kind| kind.descriptor().category == Category::Generation)

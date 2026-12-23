@@ -165,7 +165,7 @@ fn a_check_reports_what_keeps_a_selection_from_publishing() {
     let twice = check(&mut s, &[], &[3, 3]);
     assert!(problems(&twice)[0].contains("Two ports are called"), "{twice}");
     let blank = s.dispatch("technique.check", &json!({"canvas": C, "name": " ", "outputs": ports(&[3])})).unwrap();
-    assert_eq!(problems(&blank), vec!["Give the technique a name.".to_owned()]);
+    assert_eq!(problems(&blank), vec!["Give the Technique a name.".to_owned()]);
     for outputs in [json!([{"node": id(99)}]), json!([{"node": id(3), "port": "nope"}]), ports(&[3, 3])] {
         let mut publish = publish_params(V1, 40);
         (publish["inputs"], publish["params"], publish["outputs"]) = (json!([]), json!([]), outputs);

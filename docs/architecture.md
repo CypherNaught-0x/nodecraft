@@ -873,6 +873,8 @@ commands refuse to run one, so a published version never changes. Engine `techni
   `key` under a new name, so upgraded cards keep their wires and values.
 - `technique.list` and `technique.show` read versions; `technique.remove` retires one, leaving a
   stub that keeps its version number taken.
+- `technique.upgrade_all` moves every card that runs an older version to this one in one undo step,
+  as `technique.upgrade` does for one card.
 
 See the decisions on [Techniques](decisions/2026-10-20-techniques.md) and on
 [publishing them](decisions/2026-12-22-publishing-a-technique.md).

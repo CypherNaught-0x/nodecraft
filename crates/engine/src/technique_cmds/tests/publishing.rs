@@ -89,7 +89,11 @@ fn a_draft_needs_cards_that_make_something() {
     let mut s = session();
     assert_eq!(s.dispatch("technique.draft", &json!({"canvas": C, "nodes": [id(99)]})).unwrap_err().kind, ErrorKind::NotFound);
     assert_eq!(s.dispatch("technique.draft", &json!({"canvas": C, "technique": T})).unwrap_err().kind, ErrorKind::NotFound);
-    // A lone source makes nothing, but it can still be picked.
+    // A source alone means what is made from it.
+    let led = draft(&mut s, json!({"canvas": C, "nodes": [id(1)]}));
+    assert_eq!(led.draft.inputs.iter().map(|port| port.node).collect::<Vec<_>>(), vec![id(1)]);
+    assert!(issues(&check_draft(&mut s, &led)).is_empty() && !led.draft.outputs.is_empty(), "{:?}", led.draft);
+    // One that leads nowhere makes nothing, but it can still be picked.
     let lone = draft(&mut s, json!({"canvas": C, "nodes": [id(5)]}));
     assert!(lone.draft.outputs.is_empty() && lone.outputs.len() == 1);
     assert_eq!(issues(&check_draft(&mut s, &lone)).first().map(|issue| issue.part), Some(TechniquePart::Outputs));
