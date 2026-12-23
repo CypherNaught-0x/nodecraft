@@ -132,11 +132,23 @@ fn a_failed_card_says_what_happened_and_whether_it_cost_something() {
 fn a_finished_card_says_so_for_three_seconds() {
     let mut h = scene(making(image(MockModel::new(MockOutput::Image))));
     run(&mut h);
-    frames_until(&mut h, |app| idle(app) && !node(app).history.is_empty());
     let says = |h: &Harness<'static, NodeCraftApp>| written(h).iter().any(|text| text.starts_with("Done"));
-    assert!(says(&h));
-    let finished = h.ctx.input(|i| i.time);
-    while h.ctx.input(|i| i.time) < finished + 3.5 {
+    let time = |h: &Harness<'static, NodeCraftApp>| h.ctx.input(|i| i.time);
+    // One frame at a time: letting it settle would also pass the time its picture takes to decode.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !says(&h) {
+        assert!(Instant::now() < deadline, "it never says so; notice: {:?}", h.state().notice);
+        let ctx = h.ctx.clone();
+        h.state_mut().tick_runs(&ctx);
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let finished = time(&h);
+    while time(&h) < finished + 2.0 {
+        h.step();
+    }
+    assert!(says(&h), "long enough to be read");
+    while time(&h) < finished + 3.5 {
         h.step();
     }
     assert!(!says(&h), "then it is a card like any other");
