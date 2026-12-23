@@ -1,0 +1,59 @@
+## 2026-12-23 · A smaller module for the browser, and a budget for it
+
+The `.wasm` was back at 98 % of the 26,214,400 bytes hosts take per file, a day after
+[the first round](2026-12-22-web-build-size.md). It is now 22,271,671 bytes, 85 %. Nothing left the
+app, everything is still in the one file, and the desktop app is built as before:
+
+| Change | Module, bytes |
+|---|---|
+| before | 25,713,151 |
+| wasm-opt knows that nothing lives in the lowest kilobyte (`--low-memory-unused`) | 25,580,768 |
+| the model catalog is packed as JSON, so no TOML parser (0.3 MB); `regex` without its literal searches (0.1 MB) | 25,190,313 |
+| `cargo xtask web-pack` keeps one copy of 365 functions that do the same (0.28 MB) | about 24,910,000 |
+| `cargo xtask web-pack` deflates the module's data, 5.26 MB to 2.57 MB | 22,271,671 |
+
+- **The data is compressed as a whole, after wasm-opt.** 5.3 MB of the module was what its memory holds
+  before any code runs: texts, tables, fonts, most of it from dependencies, so packing files crate by
+  crate can't reach it. A start function inside the module unpacks it into place before the browser
+  hands the module to the loader. It is written out by `xtask/src/web_pack/unpacker.rs`, because
+  compiled Rust would itself need data that isn't there yet. The page, the loader and the number of
+  requests stay the same, so there is no new way for a load to fail. It works in the empty stack and
+  clears it afterwards: memory ends up byte for byte the same, which the nightly tests check in Chrome.
+- **Separate files were not needed.** Fonts or the catalog in files of their own would each save less
+  than this, and need loading, checking, caching and a way to try again.
+- **Equal functions are folded by what they call.** Generic code comes out equal for many types.
+  wasm-opt merges equal functions, but not those that call themselves or each other, because each calls
+  its own copy. The others become a call to the first, so taking a function's address still gives
+  different answers for different functions. An instruction the reader doesn't know stops the build
+  with a message.
+- **Start-up doesn't change measurably.** Creating the module takes 13 to 16 ms instead of 1 to 3 on an
+  M-series Mac. `cargo xtask web-boot` took 5.2 to 6.1 s with the packed module and 5.3 to 6.3 s before
+  (five runs each, 3 s of which it waits for the page to settle).
+- **The download is smaller with gzip and slightly larger with the strongest brotli**, which packed the
+  raw data better than deflate does:
+
+  | | before | now |
+  |---|---|---|
+  | gzip -9 | 10,394,529 | 10,155,264 |
+  | brotli 4 (packed on request) | 9,576,862 | 9,427,195 |
+  | brotli 11 (packed ahead) | 7,636,303 | 7,779,728 |
+  | the zip we ship | 10,499,361 | 10,250,856 |
+
+- **The module has a budget**: `WASM_BUDGET_BYTES` in `packaging/web/package.sh`, 23,000,000 bytes.
+  Over it packaging warns and the nightly workflow fails. The warning at 90 % of the cap stays, but it
+  had been passed without anybody looking. Raise the budget in a commit that says what the room went to.
+- **`rig-core`'s model list stays.** The first record says we never read it; rig does, when it is told
+  nothing about a model. Compressed with the rest it costs a fraction of its 1.1 MB.
+- **Tried, and not worth it:**
+  - wasm-opt: a second `-Oz` (−28 kB), `--converge` (−29 kB for three times the time), global effects
+    (−2 kB), merging similar functions (nothing), other inlining limits (nothing or larger). Outlining
+    saves 14 kB.
+  - LLVM: inline thresholds of 0 and 25 (+0.2 and +1.5 MB), the IR outliner (nothing), global function
+    merging (wasm-bindgen can't read the result), less jump threading (+25 kB).
+  - `opt-level = "s"` for everything (+5.4 MB) or for `nodecraft-media` alone (+0.1 MB).
+  - LZMA for the data: 0.3 MB less, but slower to unpack at every start.
+  - Telling wasm-opt that traps never happen: it could then drop checks that stop a bug early.
+- **What is next.** The font stack's extra copies (0.6 to 0.7 MB) still wait on craft-libs and egui, as
+  the first record explains. If the cap comes close again, the whole module can be stored compressed
+  and started by a small one: about 10 MB as a file. That makes start-up depend on a second step, so it
+  should wait until it is needed.
