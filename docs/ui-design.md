@@ -227,7 +227,7 @@ place as a `floating::facts` box.
 A `MenuRow` can stand for a colour (`dot`), be one of several (`chosen`, a check in the icon's place) or
 be a checkbox (`ticked`). A menu's groups have a head (`StockUi::menu_head`) and a line between them, and
 a row that is off says why on hover. A card's menu lists, in this order: save its result, what only this
-kind of card can do, what every card can do, select, and lay the selection out.
+kind of card can do, what every card can do, select, lay the selection out, and, under **Canvas**, what is about every card.
 
 **A list with nothing to show** says which of three it is. `loading` draws grey bars as high as the
 rows that will come, so that nothing jumps, and does not move. `empty` names what isn't there, says
@@ -1442,7 +1442,7 @@ Our own, in `assets/icons/nodecraft/`:
 | `Text`, `Image`, `Video`, `Audio`, `Mesh`, `Document`, `Style` | data types, in tiles and rows (`Icon::of`) |
 | `Plus`, `Minus`, `Check`, `Up`, `Down`, `Left`, `Right` | steppers, ticks, choices, submenus and headings that fold |
 | `Run`, `Play`, `Pause`, `Stop`, `Retry`, `Clock`, `Expand` | running, playing and waiting |
-| `Copy`, `Download`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent` | actions on a card or a selection |
+| `Copy`, `Download`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent`, `History`, `Tidy` | actions on a card, its results, a selection or the whole canvas |
 | `Fit`, `Map`, `Keyboard`, `Sun`, `Sliders`, `Ratio` | the view, settings and parameters |
 
 Use `Icon::button` for an icon beside action text; it retains the ordinary Button label,

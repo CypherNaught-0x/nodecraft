@@ -101,8 +101,9 @@ impl CardMenu<'_> {
             }
         });
         ui.menu_line();
+        ui.menu_head("Canvas");
         ui.add_enabled_ui(self.allowed.tidy, |ui| {
-            if ui.menu_row(Icon::Fit, super::layout::TIDY, None).on_hover_text(super::layout::ABOUT_TIDY).clicked() {
+            if ui.menu_row(Icon::Tidy, super::layout::TIDY, None).on_hover_text(super::layout::ABOUT_TIDY).clicked() {
                 action = Some(Action::Tidy(self.owner));
             }
         });
