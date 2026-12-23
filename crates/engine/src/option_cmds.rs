@@ -18,9 +18,15 @@ pub(crate) fn lookup(resources: &Resources) -> &dyn OptionLookup {
 /// The first issue that refuses an edit setting `edited` (`None` when the edit clears it). A
 /// value off its fetched list refuses only an edit setting that parameter, so a checkpoint
 /// removed from the server never stops the rest of the node being edited, or the stale value
-/// being cleared.
-pub(crate) fn refusing<'a>(issues: &'a [Issue], edited: Option<&str>) -> Option<&'a Issue> {
-    issues.iter().find(|issue| issue.code != IssueCode::NotAnOption || (edited.is_some() && issue.param.as_deref() == edited))
+/// being cleared. Nor does `retired`, the setting that holds a choice its provider switched off
+/// (#1221): only a run is refused for it. Nor does a check the `stored` values failed already.
+pub(crate) fn refusing<'a>(issues: &'a [Issue], stored: &[Issue], edited: Option<&str>, retired: Option<&str>) -> Option<&'a Issue> {
+    let elsewhere = |issue: &Issue| {
+        issue.code == IssueCode::NotAnOption
+            || (issue.code == IssueCode::Check && stored.iter().any(|before| before.code == IssueCode::Check && before.check == issue.check))
+            || (issue.code == IssueCode::InvalidValue && issue.param.is_some() && issue.param.as_deref() == retired)
+    };
+    issues.iter().find(|issue| !elsewhere(issue) || (edited.is_some() && issue.param.as_deref() == edited))
 }
 
 #[derive(Deserialize)]

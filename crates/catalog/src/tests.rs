@@ -103,8 +103,24 @@ fn builtin_prices_preserve_free_unknown_and_documented_estimates() {
             long.insert("steps".into(), Value::Unsigned(Unsigned(2500)));
             assert_eq!(model.quote(&long).unwrap(), Some(Money::new(Currency::USD, 5_000_000)));
         } else if model.provider == "tripo" {
-            let micros = if model.id == "tripo.text-to-3d" { 200_000 } else { 300_000 };
-            assert_eq!(model.quote(&ParamValues::new()).unwrap(), Some(Money::new(Currency::USD, micros)), "{}", model.id);
+            // Each version has its own price, checked 2026-12-23 (#1221); v3.5 by default.
+            let text = model.id == "tripo.text-to-3d";
+            assert_eq!(model.quote(&ParamValues::new()).unwrap(), Some(Money::new(Currency::USD, 400_000)), "{}", model.id);
+            for (version, micros) in [
+                ("v3.5-20261108", 400_000),
+                ("v3.1-20260211", if text { 200_000 } else { 300_000 }),
+                ("v3.0-20250812", if text { 200_000 } else { 300_000 }),
+                ("P2-20260801", 1_100_000),
+                ("P1-20260311", if text { 400_000 } else { 500_000 }),
+            ] {
+                let chosen = [("model_version".to_owned(), Value::Text(version.into()))].into();
+                assert_eq!(model.quote(&chosen).unwrap(), Some(Money::new(Currency::USD, micros)), "{} {version}", model.id);
+            }
+            // The version Tripo switched off is replaced at the price it was estimated at.
+            let [retired] = model.retired_values.as_slice() else { panic!("{}", model.id) };
+            assert_eq!((retired.value.as_str(), retired.replacement.as_str()), ("v2.5-20250123", "v3.1-20260211"));
+            let off = [("model_version".to_owned(), Value::Text(retired.value.clone()))].into();
+            assert!(model.quote(&off).is_err(), "{}: a version that can't run has no price", model.id);
         } else if model.provider == "meshy" {
             let micros = match model.id.as_str() {
                 "meshy.text-to-3d" => 400_000,
@@ -1546,6 +1562,57 @@ fn a_retirement_is_a_real_day_and_another_models_id() {
 }
 
 #[test]
+fn a_switched_off_choice_names_the_day_and_a_listed_replacement() {
+    let model = |retired: &str| {
+        Catalog::from_toml(&format!(
+            r#"[[model]]
+id = "a.b"
+provider = "a"
+provider_model = "b"
+label = "B"
+description = "B"
+latency_s = 1
+quality = 1
+pricing = {{ type = "free" }}
+retired_values = {retired}
+modes = [{{ id = "m", output = "text" }}]
+[[model.params.params]]
+name = "version"
+label = "Version"
+control = {{ type = "choice", options = [{{ value = "two", label = "2" }}, {{ value = "three", label = "3" }}] }}
+default = {{ type = "text", value = "three" }}
+[[model.params.params]]
+name = "note"
+label = "Note"
+control = {{ type = "text", multiline = false, max_bytes = 10 }}
+"#
+        ))
+    };
+    let good = r#"[{ param = "version", value = "one", label = "1", on = "2026-12-01", replacement = "two" }]"#;
+    let catalog = model(good).unwrap();
+    let b = catalog.get("a.b").unwrap();
+    let retired = &b.retired_values[0];
+    assert_eq!(b.retired_value_notice(retired), "Version 1 was switched off by its provider on 1 December 2026. Update the card to use 2, or choose another.");
+    assert_eq!(b.retired_value_replaced(retired), "Version changed from 1, which its provider switched off, to 2.");
+    let twice = r#"[{ param = "version", value = "one", label = "1", on = "2026-12-01", replacement = "two" }, { param = "version", value = "one", label = "1", on = "2026-12-01", replacement = "three" }]"#;
+    for bad in [
+        twice.to_owned(),
+        good.replace(r#"replacement = "two""#, r#"replacement = "four""#),
+        good.replace(r#"replacement = "two""#, r#"replacement = "one""#),
+        good.replace(r#"value = "one""#, r#"value = "two""#),
+        good.replace(r#"value = "one""#, r#"value = """#),
+        good.replace(r#"label = "1""#, r#"label = " ""#),
+        good.replace(r#"param = "version""#, r#"param = "note""#),
+        good.replace(r#"param = "version""#, r#"param = "gone""#),
+        good.replace("2026-12-01", "2026-12-32"),
+        good.replace(r#"on = "2026-12-01","#, ""),
+        good.replace("}]", ", why = \"x\" }]"),
+    ] {
+        assert!(model(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn openai_speech_is_offered_until_its_day_and_then_left_out() {
     let c = Catalog::builtin().unwrap();
     let old = c.get("openai-audio.mini-tts").unwrap();
@@ -1597,4 +1664,41 @@ fn a_price_source_is_a_page_with_a_date_for_a_real_price() {
     assert!(!with(&format!("{pricing}\nprice_source = \"https://example.com\"")), "no date");
     assert!(!with(&format!("{pricing}\nprice_source = \"https://example.com\"\nprice_checked = \"2026-02-30\"")), "no such day");
     assert!(!with(&format!("pricing = {{ type = \"free\" }}\n{}", sourced("https://example.com"))), "nothing to check");
+}
+
+#[test]
+fn hashed_settings_are_the_models_own_and_valid() {
+    let model = |hashed: &str| {
+        Catalog::from_toml(&format!(
+            r#"[[model]]
+id = "a.b"
+provider = "a"
+provider_model = "b"
+label = "B"
+description = "B"
+latency_s = 1
+quality = 1
+pricing = {{ type = "free" }}
+modes = [{{ id = "m", output = "text" }}]
+hashed_params = {{ params = [{hashed}] }}
+[[model.params.params]]
+name = "faces"
+label = "Faces"
+control = {{ type = "unsigned", min = "1", max = "20", step = "1" }}
+"#
+        ))
+    };
+    let faces = r#"{ name = "faces", label = "Faces", control = { type = "unsigned", min = "1", max = "10", step = "1" } }"#;
+    let catalog = model(faces).unwrap();
+    let model_now = catalog.get("a.b").unwrap();
+    assert_eq!(model_now.hashed_params.params.len(), 1);
+    assert_ne!(model_now.hashed_params, model_now.params, "what a card offers is unchanged");
+    for (hashed, why) in [
+        (format!("{faces}, {faces}"), "each once"),
+        (faces.replace("faces", "edges"), "each once"),
+        (faces.replace(r#"max = "10""#, r#"max = "0""#), "ordered bounds"),
+    ] {
+        let error = model(&hashed).unwrap_err();
+        assert!(error.message.contains("hashed_params") && error.message.contains(why), "{hashed}: {}", error.message);
+    }
 }

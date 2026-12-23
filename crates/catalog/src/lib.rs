@@ -15,7 +15,7 @@ pub mod pricing;
 pub mod select;
 
 pub use date::Date;
-pub use model::{InputRole, ModeSpec, ModelDescriptor, Retirement};
+pub use model::{InputRole, ModeSpec, ModelDescriptor, RetiredValue, Retirement};
 pub use pricing::{LongPrompt, Price, Pricing, TokenRates, Unit};
 pub use select::{Choice, Effort, MAX_MULTIPLE, Rejected, Request, Selection};
 

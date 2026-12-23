@@ -176,7 +176,9 @@ parameter (null removes its override and restores the default).
 `node.migrate` brings a card made with an older version of its kind (a plugin card after its
 package was updated) to the kind's current ports and settings in one undo step. Pass
 `dry_run: true` first to read its warnings, which name every input, output and setting it drops;
-connections to dropped ports are removed in the same edit.
+connections to dropped ports are removed in the same edit. It also gives a generation card the
+replacement of a choice its model's provider switched off, such as an old model version; a run of
+such a card is refused with a message that says so.
 
 A generation card's typed `prompt` can mention another card on the same canvas with the token
 `@[Title](node id)`, for example `Retell @[Story](0a1b…-uuid) for children`. The title is for

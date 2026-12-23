@@ -10,6 +10,8 @@ use serde::Deserialize;
 
 pub const MAX_MODES: usize = 32;
 pub const MAX_ROLES: usize = 16;
+/// Most switched-off choices one model remembers.
+pub const MAX_RETIRED_VALUES: usize = 16;
 pub const MAX_TEXT: usize = 4096;
 /// What the legacy `quality` field means in model comparison and automatic selection.
 pub const SELECTION_TIER_HELP: &str =
@@ -90,6 +92,12 @@ pub struct ModelDescriptor {
     /// original schema-only catalog interpretation.
     #[serde(default)]
     pub parameter_contract: Option<nodecraft_types::Contract>,
+    /// Settings as input hashes keep seeing them, where that differs from `params` (#1221). A
+    /// result's input hash covers its model's setting definitions, so new choices, bounds or a new
+    /// default would make every finished result look out of date, and be bought again by a run of
+    /// the changed cards. The values a card holds are hashed either way.
+    #[serde(default)]
+    pub hashed_params: ParamSchema,
     pub pricing: Pricing,
     /// The quote is the most a run can cost, not what it will cost: shown as "up to". Set where
     /// the provider publishes a unit price but measures the units itself, or sells the same units
@@ -126,6 +134,11 @@ pub struct ModelDescriptor {
     /// to switch to.
     #[serde(default)]
     pub retires: Option<Retirement>,
+    /// Choices of its settings the provider has switched off while the model itself goes on, such
+    /// as an older version (#1221). They are no longer offered; a card saved with one says so, and
+    /// `node.migrate` gives it the replacement.
+    #[serde(default)]
+    pub retired_values: Vec<RetiredValue>,
 }
 
 /// An announced end of a model.
@@ -137,6 +150,23 @@ pub struct Retirement {
     /// The catalog id of the model to use instead.
     #[serde(default)]
     pub replacement: Option<String>,
+}
+
+/// A choice of a setting the provider has switched off.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetiredValue {
+    /// The choice setting.
+    pub param: String,
+    /// The value cards were saved with, which the setting doesn't list any more.
+    pub value: String,
+    /// What the setting called it.
+    pub label: String,
+    /// The first day it no longer worked.
+    pub on: Date,
+    /// The listed value that takes its place. Prefer one at the same price: a card gets it from a
+    /// button that says so, and its price follows.
+    pub replacement: String,
 }
 
 fn offered() -> bool {
@@ -152,6 +182,61 @@ impl ModelDescriptor {
     /// Whether its provider has switched it off by `today`.
     pub fn retired(&self, today: Date) -> bool {
         self.retires.as_ref().is_some_and(|retires| retires.on <= today)
+    }
+
+    /// The label of setting `param`, and of its listed choice `value`.
+    fn choice_labels(&self, param: &str, value: &str) -> Option<(&str, &str)> {
+        let spec = self.params.params.iter().find(|spec| spec.name == param)?;
+        let ParamControl::Choice { options } = &spec.control else { return None };
+        Some((spec.label.as_str(), options.iter().find(|option| option.value == value)?.label.as_str()))
+    }
+
+    /// What a card saved with `retired` says.
+    pub fn retired_value_notice(&self, retired: &RetiredValue) -> String {
+        let (setting, instead) = self.choice_labels(&retired.param, &retired.replacement).unwrap_or((&retired.param, &retired.replacement));
+        let (label, on) = (&retired.label, retired.on);
+        format!("{setting} {label} was switched off by its provider on {on}. Update the card to use {instead}, or choose another.")
+    }
+
+    /// What a card says once it was given the replacement of `retired`.
+    pub fn retired_value_replaced(&self, retired: &RetiredValue) -> String {
+        let (setting, instead) = self.choice_labels(&retired.param, &retired.replacement).unwrap_or((&retired.param, &retired.replacement));
+        format!("{setting} changed from {}, which its provider switched off, to {instead}.", retired.label)
+    }
+
+    /// Each retired value belongs to a choice setting that lists its replacement and not itself.
+    fn validate_retired_values(&self) -> Result<(), Error> {
+        let id = self.id.as_str();
+        if self.retired_values.len() > MAX_RETIRED_VALUES {
+            return Err(invalid(id, &format!("a model has at most {MAX_RETIRED_VALUES} `retired_values`")));
+        }
+        let text = |text: &str| !text.trim().is_empty() && text.len() <= 128 && !text.chars().any(char::is_control);
+        let mut seen = std::collections::BTreeSet::new();
+        for retired in &self.retired_values {
+            if !text(&retired.value) || !text(&retired.label) || !seen.insert((retired.param.as_str(), retired.value.as_str())) {
+                return Err(invalid(id, "`retired_values` need a value and a label of 1-128 bytes, each value once"));
+            }
+            if self.choice_labels(&retired.param, &retired.replacement).is_none() || self.choice_labels(&retired.param, &retired.value).is_some() {
+                return Err(invalid(
+                    id,
+                    &format!("`retired_values`: `{}` must be a choice setting that lists `replacement` and no longer lists `value`", retired.param),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Each setting `hashed_params` describes is one of the model's, once.
+    fn validate_hashed_params(&self) -> Result<(), Error> {
+        let mut hashed = self.params.clone();
+        let mut seen = std::collections::BTreeSet::new();
+        for spec in &self.hashed_params.params {
+            match hashed.params.iter_mut().find(|own| own.name == spec.name) {
+                Some(own) if seen.insert(spec.name.as_str()) => *own = spec.clone(),
+                _ => return Err(invalid(&self.id, "`hashed_params` describes settings the model has, each once")),
+            }
+        }
+        hashed.validate().map_err(|error| invalid(&self.id, &format!("`hashed_params`: {}", error.message)))
     }
 
     /// A text mode's reading capabilities (#84) are explicit: a mode that reads video says how
@@ -276,6 +361,8 @@ impl ModelDescriptor {
             _ => {}
         }
         self.params.validate().map_err(|error| invalid(id, &error.message))?;
+        self.validate_retired_values()?;
+        self.validate_hashed_params()?;
         if let Some(contract) = &self.parameter_contract {
             contract.validate()?;
             if contract.owner != nodecraft_types::ParamOwner::Model || contract.namespace != self.id || contract.schema != self.params {

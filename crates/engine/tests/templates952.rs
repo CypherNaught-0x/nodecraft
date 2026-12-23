@@ -45,6 +45,13 @@ fn run(entry: &templates::Entry, real_native: bool) -> Snapshot {
     let generation = GenerationCatalog::builtin().unwrap();
     let kinds = generation.registry().unwrap();
     let catalog = generation.run_catalog().catalog().clone();
+    if crate::templates952_author::needs_an_update(&snapshot, &generation) {
+        // As its person would, from the card's own button.
+        let canvas = snapshot.project.canvases().get(&entry.canvas).unwrap();
+        let updated = canvas.nodes().values().filter_map(|node| kinds.get(&node.kind).ok()?.prepare_migration(node).unwrap());
+        let changes = updated.map(|updated| nodecraft_graph::Change::SetNode { canvas: entry.canvas, node: updated.node }).collect();
+        Changeset::new(changes).apply(&mut snapshot.project).unwrap();
+    }
     let canvas = snapshot.project.canvases().get(&entry.canvas).unwrap();
     let expanded = nodecraft_exec::technique::expand(snapshot.project.canvases(), canvas, &kinds).unwrap();
     assert!(expanded.blockers.is_empty(), "{}: {:?}", entry.id, expanded.blockers);
@@ -262,6 +269,25 @@ fn templates952_only_the_starters_known_to_need_a_new_version_use_a_model_that_i
         .collect();
     let known = ["batch-cross", "batch-zip", "csv-batch", "document-prompt", "folder", "generate-text", "prompt-helper", "prompt-list"];
     assert_eq!(ending.iter().map(String::as_str).collect::<Vec<_>>(), known);
+}
+/// Its Tripo card was published with v2.5 (#1221): it opens and offers the update. Its version 2
+/// belongs to the same external repository; then this list becomes empty and stays so.
+#[test]
+fn templates952_only_the_3d_starter_holds_a_switched_off_choice_and_no_authored_one_does() {
+    let catalog = GenerationCatalog::builtin().unwrap();
+    let kinds = catalog.registry().unwrap();
+    let mut old = Vec::new();
+    for entry in templates::entries().unwrap() {
+        let snapshot = templates::load(&entry.id).unwrap();
+        templates::validate_nodes(&snapshot, &kinds).unwrap_or_else(|error| panic!("{} still opens: {}", entry.id, error.message));
+        if crate::templates952_author::needs_an_update(&snapshot, &catalog) {
+            old.push(entry.id);
+        }
+    }
+    assert_eq!(old, ["generate-3d"]);
+    for example in crate::templates952_author::examples() {
+        assert!(!crate::templates952_author::needs_an_update(&example.snapshot, &catalog), "{}", example.id);
+    }
 }
 #[test]
 fn templates952_add_is_atomic_undoable_rejects_repeats_and_preserves_unsaved_work_and_assets() {
