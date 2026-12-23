@@ -66,6 +66,9 @@ struct Form {
 struct Input {
     port: String,
     name: String,
+    /// What it is for, as whoever published the technique put it.
+    #[serde(default)]
+    description: String,
     port_type: PortType,
     fillable: bool,
     feed: String,
@@ -525,6 +528,9 @@ impl View<'_> {
     fn input(&mut self, ui: &mut egui::Ui, input: &Input, asks: &mut Vec<Ask>) {
         let t = self.t;
         let label = ui.label(crate::type_roles::Role::Name.text(&input.name, t.text));
+        if !input.description.is_empty() {
+            controls::note(ui, &t, &input.description);
+        }
         if input.feed == "wired" {
             label.on_hover_text("Remove its wires on the canvas to fill it here");
             ui.label(egui::RichText::new("Wired on the canvas").color(t.text_muted));

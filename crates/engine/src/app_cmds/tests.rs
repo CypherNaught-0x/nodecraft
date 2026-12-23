@@ -41,7 +41,7 @@ fn session() -> Session {
     .unwrap();
     let mut s = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap();
     let publish = json!({"canvas": C, "published": V1, "seed": id(40), "technique": T, "name": "Swap",
-        "inputs": [{"node": id(1), "name": "Brief"}], "outputs": [{"node": id(2), "name": "Swapped"}],
+        "inputs": [{"node": id(1), "name": "Brief", "description": "What to swap in"}], "outputs": [{"node": id(2), "name": "Swapped"}],
         "params": [{"node": id(2), "param": "find", "name": "Find"}]});
     s.dispatch("technique.publish", &publish).unwrap();
     s.dispatch("technique.place", &json!({"canvas": C, "version": V1, "id": PLACED, "pos": {"x": 100.0, "y": 50.0}})).unwrap();
@@ -66,6 +66,7 @@ fn the_form_lists_the_techniques_inputs_parameters_and_outputs() {
     let form = form(&mut s);
     assert_eq!((form["name"].clone(), form["version"].clone(), form["ready"].clone()), (json!("Swap"), json!(1), json!(true)));
     let input = &form["inputs"][0];
+    assert_eq!(input["description"], json!("What to swap in"), "said beside the field");
     assert_eq!((input["port"].clone(), input["name"].clone(), input["feed"].clone()), (json!("brief"), json!("Brief"), json!("example")));
     assert_eq!(input["example"], text("a cat"), "an unfed input shows the version's own value");
     assert_eq!(input["fillable"], json!(true));
