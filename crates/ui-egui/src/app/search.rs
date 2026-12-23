@@ -1,7 +1,10 @@
 //! Scoped live search host and its exact editor/input ownership.
 use super::*;
+use crate::controls;
+use crate::icons::Icon;
 use crate::search::{Direction, MAX_QUERY_BYTES};
 use crate::stock::Field as _;
+use crate::type_roles::Role;
 use nodecraft_engine::search_cmds::SearchContext;
 use serde_json::Value as Json;
 /// The end of the note a framed result leaves when the view is clamped at minimum zoom.
@@ -263,16 +266,21 @@ impl NodeCraftApp {
             |ui| {
                 ui.set_min_size(rect.size());
                 crate::theme::paint_bar(ui.painter(), rect, t);
-                let inner = rect.shrink(t.navigation_gap);
-                let label = ui.put(Rect::from_min_size(inner.min, Vec2::new(inner.width(), t.body_size + t.control_gap)), egui::Label::new("Search canvas"));
-                let input =
-                    Rect::from_min_size(Pos2::new(inner.min.x, label.rect.bottom() + t.navigation_gap), Vec2::new(inner.width(), t.navigation_toolbar_height));
+                let inner = rect.shrink(t.space_s);
+                let row = inner.with_max_y(inner.top() + t.control_height);
+                ui.spacing_mut().interact_size.y = t.control_height;
+                let button = |right: f32| Rect::from_center_size(Pos2::new(right - t.card_row_height / 2.0, row.center().y), Vec2::splat(t.card_row_height));
+                let steps = row.right() - (t.card_row_height + t.space_xs) * 3.0;
+                let input = row.with_max_x((steps - t.space_xs).max(row.left() + 1.0));
+                let sign = Icon::Search.image(&ctx, t.icon_size, t).tint(t.text_muted);
                 let edit = egui::TextEdit::singleline(&mut self.search.draft)
                     .id(id)
+                    .prefix(sign)
                     .char_limit(MAX_QUERY_BYTES.saturating_add(1))
                     .hint_text("Title, prompt, stored model or tag");
                 let edit = edit.fitted(ui);
-                let response = ui.field(|ui| ui.put(input, edit)).labelled_by(label.id);
+                let response = ui.field(|ui| ui.put(input, edit));
+                ctx.accesskit_node_builder(response.id, |node| node.set_label("Search canvas"));
                 if self.search_focus_pending && ui.is_visible() {
                     response.request_focus();
                     self.search_focus_pending = false;
@@ -293,18 +301,18 @@ impl NodeCraftApp {
                         enter = direction;
                     }
                 }
-                let row = Rect::from_min_size(Pos2::new(inner.min.x, input.bottom() + t.navigation_gap), Vec2::new(inner.width(), t.navigation_toolbar_height));
-                let width = row.width() / 3.0;
-                for (index, (label, id, enabled)) in [
-                    ("Previous", "canvas.search_previous", step_enabled),
-                    ("Next", "canvas.search_next", step_enabled),
-                    ("Close search", "canvas.search_close", close_enabled),
+                for (index, (icon, label, id, enabled)) in [
+                    (Icon::Up, "Previous", "canvas.search_previous", step_enabled),
+                    (Icon::Down, "Next", "canvas.search_next", step_enabled),
+                    (Icon::Close, "Close search", "canvas.search_close", close_enabled),
                 ]
                 .into_iter()
                 .enumerate()
                 {
-                    let button = Rect::from_min_size(row.min + Vec2::new(index as f32 * width, 0.0), Vec2::new(width, row.height()));
-                    if ui.add_enabled_ui(enabled, |ui| ui.put(button, egui::Button::new(label))).inner.clicked() {
+                    let place = button(row.right() - (t.card_row_height + t.space_xs) * (2 - index) as f32);
+                    let mut place = ui.new_child(egui::UiBuilder::new().max_rect(place));
+                    let pressed = place.add_enabled_ui(enabled, |ui| controls::icon_button(ui, t, icon, label, None, controls::Size::Panel, false)).inner;
+                    if pressed.clicked() {
                         action = Some(id);
                     }
                 }
@@ -317,10 +325,10 @@ impl NodeCraftApp {
                 } else {
                     format!("{} matches", self.search.results.len())
                 };
-                let status_rect =
-                    Rect::from_min_size(Pos2::new(inner.min.x, row.bottom() + t.navigation_gap), Vec2::new(inner.width(), t.body_size + t.control_gap));
-                let response =
-                    ui.put(status_rect, egui::Label::new(egui::RichText::new(status).size(t.body_size).color(t.text_muted)).halign(egui::Align::LEFT));
+                // Below the words in the field.
+                let line = Rect::from_min_max(Pos2::new(row.left() + t.space_s, row.bottom() + t.space_s), inner.right_bottom());
+                let mut line = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                let response = line.add(egui::Label::new(Role::Hint.text(status, t.text_muted)).truncate());
                 ctx.accesskit_node_builder(response.id, |node| {
                     node.set_live(egui::accesskit::Live::Polite);
                     node.set_live_atomic();

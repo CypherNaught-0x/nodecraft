@@ -591,7 +591,9 @@ of label bytes under today's graph node cap, plus map overhead); descriptor vali
 copying, borrowed validation is shared and owned descriptors are not retained. Queries do no
 instance resolution. Startup/reset shares this cache.
 
-The overlay shows progress, match count, Previous, Next and Close search. Its status is a polite
+The box stands beside the rail, below the bars: one field with a search sign (its accessible name is
+"Search canvas"), then **Previous**, **Next** and **Close search** as icons, and below the field how far
+the search is and how many cards match. Its status is a polite
 AccessKit live region; unchanged frames retain unchanged accessibility data. Typing is accepted before
 Enter in the same frame. While incomplete, one generation-tagged next/previous request waits for
 the complete list; another request replaces it, so wrapping cannot use partial or old results.
@@ -955,9 +957,10 @@ closed, and says so ([decision](decisions/2026-11-03-library-url-import-and-glob
 
 ## First run and the empty canvas
 
-An empty canvas shows a quiet panel in its middle (#1119): **Double-click anywhere to add a node**
-with an **Add a node** button that opens the quick-add palette there, **Drop images, video or a
-folder here**, and **Open a Technique…**, which opens the Techniques panel. While the canvas holds
+An empty canvas shows a quiet panel in its middle (#1119): **Double-click anywhere to add a node**,
+**Drop images, video or a folder here**, and two buttons: **Add a node** opens the quick-add palette in the
+middle of the canvas, **Open a Technique…** the Techniques panel. It keeps clear of the bars, and in the smallest windows it
+is the two buttons alone. While the canvas holds
 only the sample Text card with nothing wired, a tip beside it says **Drag from + to connect to a
 model** until it is dismissed or something is wired. A canvas with nodes has the rail's `+` for the next one. With no API key and no ComfyUI server set up,
 a generation card's submit tooltip and the run quote say so, and the quote offers **Open API keys**

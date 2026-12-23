@@ -9,6 +9,9 @@
 //! - With no API key and no ComfyUI server, a generation card's submit tooltip and the run quote
 //!   name the missing setup ([`NodeCraftApp::providers_ready`]).
 use super::*;
+use crate::controls::{self, Size};
+use crate::icons::Icon;
+use crate::type_roles::Role;
 
 /// Where the "nobody has set up a provider" flag is published for the cards each frame.
 pub(crate) fn providers_ready_id() -> egui::Id {
@@ -95,32 +98,67 @@ impl NodeCraftApp {
         self.turn_into = None;
     }
 
-    /// The canvas between the bars, the rail and the map, or all of it in a window with no room there.
+    /// The canvas between the bars, the rail and the map; in the smallest windows what is left beside
+    /// the button that adds a node, where that is more than above it.
     fn clear_of_the_frame(&self, viewport: Rect, t: &Tokens) -> Rect {
-        let free = self.usable_canvas(t);
-        if free.width() >= t.field_min_width && free.height() >= t.bar_height * 2.0 { free } else { viewport }
+        let mut free = self.usable_canvas(t);
+        let frame = self.shell_frame();
+        if frame.room == shell::Room::Tiny
+            && let Some(add) = frame.rail
+        {
+            let beside = Rect::from_min_max(Pos2::new(add.right() + t.space_s, free.top()), viewport.max - Vec2::splat(t.space_s));
+            if beside.is_positive() && beside.area() > free.area() {
+                free = beside;
+            }
+        }
+        if free.width() >= t.field_min_width && free.height() >= t.bar_height { free } else { viewport }
     }
 
-    /// The quiet panel in the middle of an empty canvas.
+    /// The quiet panel in the middle of an empty canvas. With little room it is its two buttons.
     fn empty_hint(&mut self, ctx: &egui::Context, viewport: Rect, blocked: bool, t: &Tokens) {
+        let free = self.clear_of_the_frame(viewport, t);
+        let small = free.height() < t.card_width / 2.0;
+        let (padding, size) = if small { (t.space_s, Size::Card) } else { (t.space_l, Size::Panel) };
         let mut add = false;
         let mut techniques = false;
         egui::Area::new(egui::Id::new("nodecraft.empty_canvas"))
             .order(egui::Order::Background)
             .pivot(egui::Align2::CENTER_CENTER)
-            .fixed_pos(viewport.center())
-            .constrain_to(self.clear_of_the_frame(viewport, t))
+            .fixed_pos(if small { free.center() } else { viewport.center() })
+            .constrain_to(free)
             .interactable(!blocked)
             .show(ctx, |ui| {
-                crate::theme::panel_frame(t).show(ui, |ui| {
-                    ui.set_max_width(t.dialog_width.min(viewport.width() - t.card_padding * 4.0).max(t.field_min_width));
+                crate::theme::panel_frame(t).inner_margin(padding).show(ui, |ui| {
+                    let most = (free.width() - (padding + t.stroke_hairline) * 2.0).max(1.0);
+                    let buttons = ["Add a node", "Open a Technique…"].map(|words| controls::button(words).size(size));
+                    let [first, second] = buttons.each_ref().map(|button| button.width(ui, t));
+                    let across = first + t.space_s + second <= most;
+                    let wide = if across { first + t.space_s + second } else { first.max(second) };
+                    ui.set_max_width(most.min(t.file_menu_width.max(wide)));
                     ui.vertical_centered(|ui| {
-                        ui.label(crate::type_roles::Role::Name.text("This canvas is empty", t.text));
-                        ui.label(egui::RichText::new("Double-click anywhere to add a node").color(t.text_muted));
-                        add = ui.button("Add a node").on_hover_text("Open the quick-add palette in the middle of the canvas").clicked();
-                        ui.label(egui::RichText::new("Drop images, video or a folder here").color(t.text_muted));
-                        techniques = ui.button("Open a Technique…").on_hover_text("Place a saved Technique or a starter template").clicked();
+                        ui.spacing_mut().item_spacing = Vec2::splat(t.space_xs);
+                        ui.add(egui::Label::new(Role::Name.text("This canvas is empty", t.text)).wrap());
+                        if !small {
+                            for line in ["Double-click anywhere to add a node", "Drop images, video or a folder here"] {
+                                ui.add(egui::Label::new(Role::Hint.text(line, t.text_muted)).wrap());
+                            }
+                            ui.add_space(t.space_s);
+                        }
                     });
+                    let [first, second] = buttons;
+                    let both = |ui: &mut egui::Ui| {
+                        ui.spacing_mut().item_spacing = Vec2::splat(if across { t.space_s } else { t.space_xs });
+                        add = first.show(ui, t).on_hover_text("Open the quick-add palette in the middle of the canvas").clicked();
+                        techniques = second.show(ui, t).on_hover_text("Place a saved Technique or a starter template").clicked();
+                    };
+                    if across {
+                        ui.horizontal(|ui| {
+                            ui.add_space(((ui.available_width() - wide) / 2.0).max(0.0));
+                            both(ui);
+                        });
+                    } else {
+                        ui.vertical_centered(both);
+                    }
                 });
             });
         if add {
@@ -147,7 +185,7 @@ impl NodeCraftApp {
                 crate::theme::bar_frame(t).inner_margin(t.control_gap * 2.0).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Drag from + to connect to a model").color(t.text));
-                        dismiss = crate::history::named(ui.low_button("×"), "Dismiss the tip").on_hover_text("Don't show this tip again").clicked();
+                        dismiss = controls::icon_button(ui, t, Icon::Close, "Dismiss the tip", None, Size::Card, false).clicked();
                     });
                 });
             });

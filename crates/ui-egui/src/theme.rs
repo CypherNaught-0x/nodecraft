@@ -489,7 +489,7 @@ pub const DARK: Tokens = Tokens {
     batch_review_width: 520.0,
     batch_review_cell: 96.0,
     search_width: 420.0,
-    search_height: 128.0,
+    search_height: 72.0,
     file_menu_width: 260.0,
     project_menu_width: 272.0,
     choice_menu_width: 180.0,
