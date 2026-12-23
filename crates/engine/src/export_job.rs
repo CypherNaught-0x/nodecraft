@@ -61,7 +61,7 @@ pub struct ExportStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<ExportProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub archive: Option<nodecraft_format::interchange::Progress>,
+    pub archive: Option<nodecraft_format::media_zip::Progress>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -99,14 +99,12 @@ pub(crate) struct Control {
     pub(crate) cancel: TransferCancel,
 }
 impl Control {
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn new(id: u64) -> Self {
         Self {
             state: Mutex::new(ExportStatus { id, phase: ExportPhase::Queued, cancellable: true, result: None, progress: None, archive: None }),
             cancel: TransferCancel::default(),
         }
     }
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn phase(&self, phase: ExportPhase) -> Result<(), Error> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.cancel.check()?;
@@ -119,14 +117,12 @@ impl Control {
     pub(crate) fn status(&self) -> ExportStatus {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn archive_progress(&self, progress: nodecraft_format::interchange::Progress) {
+    pub(crate) fn archive_progress(&self, progress: nodecraft_format::media_zip::Progress) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.phase = if progress.verifying { ExportPhase::Checking } else { ExportPhase::Writing };
         state.archive = Some(progress);
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    fn finish(&self, outcome: Result<serde_json::Value, Error>) {
+    pub(crate) fn finish(&self, outcome: Result<serde_json::Value, Error>) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         // An accepted cancel can race with a filesystem error that does not inspect the
         // token. Serialize its terminal result with cancellation and the finishing boundary.
@@ -275,9 +271,10 @@ impl Drop for Completion {
 pub(crate) struct Exports {
     #[cfg(not(target_arch = "wasm32"))]
     runner: Option<Arc<dyn SaveRunner>>,
-    #[cfg(not(target_arch = "wasm32"))]
     next: u64,
     current: Option<Arc<Control>>,
+    /// An archive being built in memory, on a host without files (#1224).
+    memory: Option<Box<crate::zip_export::MemoryJob>>,
 }
 impl Exports {
     pub(crate) fn set_runner(&mut self, runner: Arc<dyn SaveRunner>) {
@@ -305,6 +302,35 @@ impl Exports {
     pub(crate) fn cancel(&self, id: u64) -> Result<(), Error> {
         self.cancellable(id)?;
         self.current.as_ref().ok_or_else(|| Error::new(ErrorKind::NotFound, "that export is no longer current"))?.request_cancel()
+    }
+    /// Starts building `archive` in memory, a file at a time with [`Exports::step`]: how a host
+    /// without files or an export worker (the browser) makes one.
+    pub(crate) fn start_memory(&mut self, assets: &AssetStore, archive: crate::zip_export::Archive, limit: u64) -> Result<u64, Error> {
+        if self.status().is_some_and(|status| status.result.is_none()) {
+            return Err(Error::new(ErrorKind::Busy, "an export is already in progress; wait or cancel it"));
+        }
+        let id = self.next.checked_add(1).ok_or_else(|| Error::new(ErrorKind::Overflow, "too many exports; reopen the project"))?;
+        let control = Arc::new(Control::new(id));
+        let job = crate::zip_export::MemoryJob::new(assets.clone(), archive, limit, Arc::clone(&control))?;
+        self.next = id;
+        self.current = Some(control);
+        self.memory = Some(Box::new(job));
+        Ok(id)
+    }
+    /// Adds the next file to the archive being built in memory; the finished ZIP once it is whole.
+    pub(crate) fn step(&mut self) -> Option<Vec<u8>> {
+        let job = self.memory.as_mut()?;
+        // A panic in it ends the export, as on the export worker; the project is untouched.
+        let made = match crate::session::guard(|| Ok(job.step())) {
+            Ok(None) => return None,
+            Ok(Some(made)) => made,
+            Err(error) => {
+                job.fail(error);
+                None
+            }
+        };
+        self.memory = None;
+        made
     }
     pub(crate) fn start(&mut self, assets: &AssetStore, what: Exported, path: PathBuf, overwrite: bool) -> Result<u64, Error> {
         #[cfg(target_arch = "wasm32")]

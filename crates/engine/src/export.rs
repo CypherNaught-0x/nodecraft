@@ -1,7 +1,8 @@
 //! Writes one asset's bytes (`history.export`, #557), a timeline interchange archive
 //! (`timeline.export_interchange`, #166), a deck's slides (`deck.export`, #692), a copy of the
-//! project (`file.save_copy`) or a backup (`backup.create`) to a file the caller names: never over an existing file unless asked, staged so a failed write leaves
-//! nothing behind.
+//! project (`file.save_copy`), a backup (`backup.create`) or results as one ZIP
+//! (`export.results_zip`, #1224) to a file the caller names: never over an existing file unless
+//! asked, staged so a failed write leaves nothing behind.
 #[cfg(not(target_arch = "wasm32"))]
 use crate::recipe::store;
 use nodecraft_format::AssetStore;
@@ -28,13 +29,13 @@ pub enum Exported {
     SlideImages { slides: Box<crate::deck_export::SlidesExport>, name: String },
     /// The project and the person's libraries as one backup (`backup.create`).
     Backup(Box<crate::backup::Backup>),
+    /// Results as one ZIP (`export.results_zip`, `export.node_zip`, #1224).
+    Zip(Box<crate::zip_export::Archive>),
 }
 
 /// Longest export path, in bytes.
 pub const MAX_PATH_BYTES: usize = 4096;
-#[cfg(not(target_arch = "wasm32"))]
 const NAME_TAKEN: &str = "a file with that name is already there; export with overwrite to replace it";
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn name_conflict(error: &Error) -> bool {
     error.kind == ErrorKind::Conflict && error.message == NAME_TAKEN
 }
@@ -175,7 +176,8 @@ fn write_controlled(
         Exported::Bundle(bundle) => {
             bundle.check_assets(assets)?;
         }
-        Exported::Slides(_) | Exported::Project(_) | Exported::Backup(_) => {}
+        // Each result is checked before its entry begins, and a missing one is that entry's failure.
+        Exported::Slides(_) | Exported::Project(_) | Exported::Backup(_) | Exported::Zip(_) => {}
         Exported::Timeline(_) | Exported::SlideImages { .. } => return Err(unprepared()),
     }
     // Slides are drawn before the file appears, so a slide that can't be drawn leaves nothing.
@@ -195,7 +197,7 @@ fn write_controlled(
             };
             Some(crate::deck_export::render(assets, slides, &wait, &step)?)
         }
-        Exported::Asset(..) | Exported::Bundle(_) | Exported::Timeline(_) | Exported::SlideImages { .. } | Exported::Project(_) | Exported::Backup(_) => None,
+        _ => None,
     };
     // The archive is prepared, and all its media checked, before the file appears.
     let archive = match what {
@@ -213,6 +215,7 @@ fn write_controlled(
     let mut copied: Result<u64, Error> = Ok(0);
     let mut failed = None;
     let mut stored = store::Copied::Done(None);
+    let mut zipped = None;
     let fill = |file: &mut std::fs::File| {
         let mut out = Recording { file, failed: &mut failed };
         copied = match what {
@@ -249,6 +252,16 @@ fn write_controlled(
                     }
                 })
             }),
+            Exported::Zip(archive) => archive
+                .write_to(assets, &mut out, &cancel, &mut |progress| {
+                    if let Some(control) = control {
+                        control.archive_progress(progress);
+                    }
+                })
+                .and_then(|(out, result)| {
+                    zipped = Some(result);
+                    out.stream_position().map_err(|_| Error::new(ErrorKind::Internal, "the archive couldn't be written"))
+                }),
             Exported::Timeline(_) | Exported::SlideImages { .. } => Err(unprepared()),
         };
         if copied.is_ok()
@@ -274,6 +287,10 @@ fn write_controlled(
             let picture = matches!(what, Exported::Asset(..) | Exported::Slides(_));
             let old_recipe = picture.then(|| store::clear_old(path, recipe.as_ref(), replaced)).flatten();
             let mut result = match (what, &drawn) {
+                (Exported::Zip(_), _) if let Some(mut result) = zipped => {
+                    result["bytes"] = serde_json::json!(bytes);
+                    result
+                }
                 (Exported::Slides(slides), Some(drawn)) => slides.result(bytes, drawn),
                 (Exported::Backup(_), _) if let Some(backup) = &backup => {
                     let mut result = backup.result();
@@ -382,7 +399,6 @@ fn record<T>(failed: &mut Option<std::io::ErrorKind>, result: &std::io::Result<T
 }
 
 /// What a failed write means to the person exporting, without the path.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn io_error(kind: std::io::ErrorKind) -> Error {
     use std::io::ErrorKind as Io;
     match kind {

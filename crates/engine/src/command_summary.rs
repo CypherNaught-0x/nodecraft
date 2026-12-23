@@ -57,6 +57,8 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("comfy.models.list", "Models the ComfyUI server can load"),
     ("comfy.nodes.refresh", "Reads the nodes the ComfyUI server offers"),
     ("comfy.nodes.status", "What the last ComfyUI node read found"),
+    ("export.results_zip", "Saves this canvas's results as one ZIP or to a folder"),
+    ("export.results_zip_plan", "What a ZIP of this canvas's results would hold"),
     ("export.status", "How the latest background export is going"),
     ("library.add", "Adds this Technique to the library"),
     ("library.assets", "Media in this project"),

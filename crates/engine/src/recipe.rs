@@ -19,7 +19,6 @@ use std::io::{Read, Seek};
 mod cmds;
 mod rebuild;
 mod scrub;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod store;
 pub use cmds::specs;
 pub(crate) use cmds::{for_export, of};
@@ -458,4 +457,4 @@ impl Rebuildable {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

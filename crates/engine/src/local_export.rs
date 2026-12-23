@@ -35,11 +35,11 @@ use crate::commands::{CommandSpec, Context, Effect, params};
 use nodecraft_format::asset_source::TransferCancel;
 use nodecraft_format::export::{
     Collision, EntryOutcome, EntryState, ExportName, ExportOutcome, ExportPlan, ExportRecipe, ExportSource, FORMAT_CAPABILITY, FormatAction,
-    MAX_COLLISION_SUFFIX, MAX_DESTINATION_BYTES, MAX_ENTRIES, MAX_ITEM_INDEX, MAX_MIME_BYTES, MAX_NAME_BYTES, MAX_TEMPLATE_BYTES, NameFields, PlannedEntry,
-    TEMPLATE_TOKENS, Template, media_for, reasons,
+    MAX_COLLISION_SUFFIX, MAX_DESTINATION_BYTES, MAX_ENTRIES, MAX_ITEM_INDEX, MAX_MIME_BYTES, MAX_NAME_BYTES, MAX_TEMPLATE_BYTES, NameFields, OldRecipe,
+    PlannedEntry, RecipeOutcome, TEMPLATE_TOKENS, Template, media_for, reasons,
 };
 use nodecraft_graph::Node;
-use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId};
+use nodecraft_types::{AssetRef, CanvasId, Error, ErrorKind, NodeId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -297,6 +297,14 @@ pub(crate) fn build_request(c: &Context<'_>, request: &Request, for_write: bool)
         return Err(Error::new(ErrorKind::InvalidInput, "an export writes at most 256 results at a time"));
     }
     let host = host(c)?;
+    let destination = host.destination(&request.destination, for_write);
+    let plan = entries(c, request)?;
+    Ok(ExportPlan { destination: destination?, ..plan })
+}
+
+/// What [`build_request`] plans, before it is decided where the files go: the plan of a ZIP
+/// (#1224), whose `destination` stays empty.
+pub(crate) fn entries(c: &Context<'_>, request: &Request) -> Result<ExportPlan, Error> {
     let format = request.format.clone().unwrap_or_default();
     format.validate()?;
     // Refused here, before a single byte: an unimplemented conversion must not write the stored
@@ -309,7 +317,6 @@ pub(crate) fn build_request(c: &Context<'_>, request: &Request, for_write: bool)
         Some(value) => Template::parse(value)?,
         None => Template::default(),
     };
-    let destination = host.destination(&request.destination, for_write)?;
     let canvas = c.document.canvases().get(&request.canvas).ok_or_else(|| Error::new(ErrorKind::NotFound, "no canvas with this id is open in this project"))?;
     let nodes = canvas.nodes();
 
@@ -318,7 +325,7 @@ pub(crate) fn build_request(c: &Context<'_>, request: &Request, for_write: bool)
         let position = u32::try_from(index).map_err(|_| Error::new(ErrorKind::InvalidInput, "too many results to export"))?.saturating_add(1);
         entries.push(resolve(c, request, nodes, source, position, &template, action));
     }
-    Ok(ExportPlan { destination, collision: request.on_collision.unwrap_or_default(), format, entries })
+    Ok(ExportPlan { destination: PathBuf::new(), collision: request.on_collision.unwrap_or_default(), format, entries })
 }
 
 /// One entry's answer when it cannot become a file: the request that was refused, and why.
@@ -639,37 +646,16 @@ fn run_pinned(
             outcome.entries.push(not_started(entry));
             continue;
         }
-        match entry {
-            PlannedEntry::Ready { source, name, action, asset, recipe, .. } => {
-                let choice = assigned.next().unwrap_or_else(|| Err(reasons::NAME_FAILED.to_owned()));
-                let target = match choice {
-                    Err(reason) => {
-                        outcome.entries.push(outcome_of(source, Some(name.file_name()), EntryState::Failed, Some(reason.as_str()), 0, None));
-                        continue;
-                    }
-                    // The policy says to leave the existing file alone: reported, never dropped.
-                    Ok(None) => {
-                        outcome.entries.push(outcome_of(source, Some(name.file_name()), EntryState::Skipped, Some(reasons::SKIPPED), 0, None));
-                        continue;
-                    }
-                    Ok(Some(target)) => target,
-                };
-                match destination.write(assets, asset, recipe.as_deref(), &target, plan.collision == Collision::Overwrite, wait) {
-                    Ok((bytes, recipe, old_recipe)) => {
-                        let entry = outcome_of(source, Some(target), EntryState::Written, None, bytes, Some(*action));
-                        outcome.entries.push(EntryOutcome { recipe, old_recipe, ..entry });
-                    }
-                    // Cancelled while it waited for storage: nothing of it was written.
-                    Err(error) if TransferCancel::is_cancellation(&error) => {
-                        stopped = true;
-                        outcome.cancelled = true;
-                        outcome.entries.push(not_started(entry));
-                    }
-                    Err(error) => outcome.entries.push(outcome_of(source, Some(target), EntryState::Failed, Some(&error.message), 0, None)),
-                }
-            }
-            PlannedEntry::Failed { source, reason } => {
-                outcome.entries.push(outcome_of(source, None, EntryState::Failed, Some(reason.as_str()), 0, None));
+        let written = write_entry(entry, &mut assigned, |asset, recipe, target| {
+            Ok(destination.write(assets, asset, recipe, target, plan.collision == Collision::Overwrite, wait))
+        })?;
+        match written {
+            Some(written) => outcome.entries.push(written),
+            // Cancelled while it waited for storage: nothing of it was written.
+            None => {
+                stopped = true;
+                outcome.cancelled = true;
+                outcome.entries.push(not_started(entry));
             }
         }
 
@@ -683,7 +669,38 @@ fn run_pinned(
     Ok(outcome)
 }
 
-#[cfg(unix)]
+/// A name [`assign_names`] gave: `Ok(None)` when the policy leaves the entry out.
+pub(crate) type Assigned = Result<Option<String>, String>;
+/// What a written file and its recipe came to: the bytes, the recipe, and one that was there.
+pub(crate) type Written = (u64, Option<RecipeOutcome>, Option<OldRecipe>);
+
+/// Writes one entry with `write`, under the next of the `assigned` names, and says what became of
+/// it; `None` when it was cancelled before anything of it was written. The outer error of `write`
+/// ends the whole export; the inner one is this entry's.
+pub(crate) fn write_entry(
+    entry: &PlannedEntry,
+    assigned: &mut impl Iterator<Item = Assigned>,
+    write: impl FnOnce(&AssetRef, Option<&ExportRecipe>, &str) -> Result<Result<Written, Error>, Error>,
+) -> Result<Option<EntryOutcome>, Error> {
+    let (source, name, action, asset, recipe) = match entry {
+        PlannedEntry::Ready { source, name, action, asset, recipe, .. } => (source, name, action, asset, recipe),
+        PlannedEntry::Failed { source, reason } => return Ok(Some(outcome_of(source, None, EntryState::Failed, Some(reason.as_str()), 0, None))),
+    };
+    let target = match assigned.next().unwrap_or_else(|| Err(reasons::NAME_FAILED.to_owned())) {
+        Err(reason) => return Ok(Some(outcome_of(source, Some(name.file_name()), EntryState::Failed, Some(reason.as_str()), 0, None))),
+        // The policy says to leave the existing file alone: reported, never dropped.
+        Ok(None) => return Ok(Some(outcome_of(source, Some(name.file_name()), EntryState::Skipped, Some(reasons::SKIPPED), 0, None))),
+        Ok(Some(target)) => target,
+    };
+    Ok(match write(asset, recipe.as_deref(), &target)? {
+        Ok((bytes, recipe, old_recipe)) => {
+            Some(EntryOutcome { recipe, old_recipe, ..outcome_of(source, Some(target), EntryState::Written, None, bytes, Some(*action)) })
+        }
+        Err(error) if TransferCancel::is_cancellation(&error) => None,
+        Err(error) => Some(outcome_of(source, Some(target), EntryState::Failed, Some(&error.message), 0, None)),
+    })
+}
+
 fn outcome_of(source: &ExportSource, file: Option<String>, state: EntryState, reason: Option<&str>, bytes: u64, action: Option<FormatAction>) -> EntryOutcome {
     EntryOutcome { source: source.clone(), file, state, reason: reason.map(str::to_owned), bytes, action, recipe: None, old_recipe: None }
 }
@@ -721,7 +738,7 @@ pub(crate) fn existing_files(host: &ExportHost, plan: &ExportPlan) -> Option<usi
 }
 
 /// The names of the entries that can become files, in request order.
-fn ready_names(plan: &ExportPlan) -> Vec<&ExportName> {
+pub(crate) fn ready_names(plan: &ExportPlan) -> Vec<&ExportName> {
     plan.entries
         .iter()
         .filter_map(|entry| match entry {
@@ -741,7 +758,7 @@ fn ready_names(plan: &ExportPlan) -> Vec<&ExportName> {
 ///
 /// Selection is only advisory on disk: `O_EXCL` in the pinned parent remains the final no-replace
 /// authority for new names.
-fn assign_names(names: &[&ExportName], collision: Collision, taken: &dyn Fn(&str) -> Result<bool, String>) -> Vec<Result<Option<String>, String>> {
+pub(crate) fn assign_names(names: &[&ExportName], collision: Collision, taken: &dyn Fn(&str) -> Result<bool, String>) -> Vec<Assigned> {
     let mut claimed = std::collections::BTreeSet::new();
     let mut assigned = Vec::with_capacity(names.len());
     for name in names {

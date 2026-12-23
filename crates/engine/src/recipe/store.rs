@@ -1,10 +1,15 @@
 //! Writes a recipe with an exported image: inside a PNG, or in a small file beside another image.
 //! The image is never lost to its recipe: what goes wrong here is reported with the export.
-use super::{KEYWORD, MAX_BYTES, SIDECAR};
-use nodecraft_format::export::{ExportRecipe, OldRecipe, RecipeOutcome};
+#[cfg(not(target_arch = "wasm32"))]
+use super::MAX_BYTES;
+use super::{KEYWORD, SIDECAR};
+#[cfg(not(target_arch = "wasm32"))]
+use nodecraft_format::export::OldRecipe;
+use nodecraft_format::export::{ExportRecipe, RecipeOutcome};
 use nodecraft_media::PngTextWriter;
 use nodecraft_types::{AssetRef, Error, ErrorKind};
 use std::io::Write;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
 /// What copying an image did about its recipe.
@@ -46,6 +51,16 @@ pub(crate) fn copy<'a>(
     }
 }
 
+/// Whether [`copy`] can store this recipe, for a writer that can't take back what it has begun.
+pub(crate) fn check(asset: &AssetRef, recipe: Option<&ExportRecipe>) -> Result<(), Error> {
+    match recipe {
+        Some(ExportRecipe::Text(text)) if asset.mime.essence() == "image/png" => {
+            PngTextWriter::new(std::io::sink(), KEYWORD, text).map(|_| ()).map_err(|error| Error::new(ErrorKind::Internal, error.to_string()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The name of the recipe file beside `image`.
 pub(crate) fn sidecar_name(image: &str) -> String {
     format!("{image}{SIDECAR}")
@@ -58,6 +73,7 @@ pub(crate) fn not_saved(error: &Error) -> RecipeOutcome {
 }
 
 /// Whether an existing file's bytes are a recipe, so replacing the image may replace it too.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn replaceable(bytes: &[u8]) -> bool {
     std::str::from_utf8(bytes).is_ok_and(super::is_recipe)
 }
@@ -66,6 +82,7 @@ pub(crate) fn replaceable(bytes: &[u8]) -> bool {
 /// whether the new image's own recipe took its place. When no image was `replaced` the file is
 /// someone's still, so it stays. `None` when there is none, or the file under its name isn't a
 /// recipe.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn clear_old(path: &Path, outcome: Option<&RecipeOutcome>, replaced: bool) -> Option<OldRecipe> {
     if matches!(outcome, Some(RecipeOutcome::Sidecar { .. })) {
         return None;
@@ -83,6 +100,7 @@ pub(crate) fn clear_old(path: &Path, outcome: Option<&RecipeOutcome>, replaced: 
 
 /// Writes `text` beside the image at `path`. A recipe there is replaced when the image was;
 /// any other file is left alone.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn beside(path: &Path, text: &str, replaced: bool) -> RecipeOutcome {
     let Some(name) = path.file_name() else { return not_saved(&Error::new(ErrorKind::InvalidInput, "the export path must end in a file name")) };
     let mut file = name.to_os_string();
@@ -103,6 +121,7 @@ pub(crate) fn beside(path: &Path, text: &str, replaced: bool) -> RecipeOutcome {
 }
 
 /// A regular file's bytes when it is small enough to be a recipe. Never follows a link.
+#[cfg(not(target_arch = "wasm32"))]
 fn existing(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
     let meta = path.symlink_metadata().ok()?;

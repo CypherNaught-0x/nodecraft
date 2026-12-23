@@ -223,6 +223,7 @@ impl Impact {
             | Effect::Copy { .. }
             | Effect::LocalExport { .. }
             | Effect::ResultsExport { .. }
+            | Effect::ZipExport { .. }
             | Effect::Perf { .. }
             | Effect::RemoveUnusedMedia
             | Effect::Elements { .. }
@@ -332,6 +333,15 @@ fn asked(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Effe
                 }
             }
             recipes(&mut said, kept, images && plan.collision == nodecraft_format::export::Collision::Overwrite);
+            about(&mut said, params, names);
+        }
+        Effect::ZipExport { archive, path: at, overwrite, .. } => {
+            let files = count(archive.files(), "file");
+            said.line(at.as_ref().map_or_else(|| format!("Makes a ZIP of {files}"), |at| format!("Writes {files} into the ZIP {}", path(at))), false);
+            if *overwrite {
+                said.line("Replaces a file already there".into(), true);
+            }
+            recipes(&mut said, archive.recipes(), false);
             about(&mut said, params, names);
         }
         Effect::ResultsExport { plan } => {

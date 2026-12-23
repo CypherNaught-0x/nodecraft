@@ -791,6 +791,13 @@ fn template(id: &str) -> (Session, Value) {
             "recipe":true
         }),
         "export.node_plan" | "export.node_run" => json!({"canvas":canvas(),"node":node_id(0x75),"recipe":true}),
+        "export.node_zip_plan" | "export.node_zip" => json!({
+            "canvas":canvas(),"node":node_id(0x75),"recipe":true,"path":export_destination().join("card.zip"),"overwrite":true
+        }),
+        "export.results_zip_plan" | "export.results_zip" => json!({
+            "canvas":canvas(),"nodes":[node_id(1)],"history":"all","template":"{title}-{generation}-{index}","recipe":true,
+            "path":export_destination().join("results.zip"),"overwrite":true
+        }),
         "export.recipe_preview" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21)}),
         "recipe.read" => json!({"asset":"0b".repeat(32)}),
         // A whole recipe, so mutations reach the catalog lookup, the settings and the wiring.
