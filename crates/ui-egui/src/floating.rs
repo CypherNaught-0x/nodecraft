@@ -337,6 +337,9 @@ pub struct Panel<'open> {
     t: Tokens,
 }
 
+/// What a panel holds, or its footer.
+type Add<'a> = Box<dyn FnOnce(&mut egui::Ui) + 'a>;
+
 /// A button in a panel's header that shows or hides something in the panel.
 struct Toggle<'open> {
     icon: Icon,
@@ -424,6 +427,14 @@ impl<'open> Panel<'open> {
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
         add_footer: Option<impl FnOnce(&mut egui::Ui)>,
     ) -> Option<egui::InnerResponse<Option<R>>> {
+        let mut added = None;
+        let footer = add_footer.map(|add| Box::new(add) as Add<'_>);
+        let shown = self.lay(ctx, Box::new(|ui| added = Some(add_contents(ui))), footer)?;
+        Some(egui::InnerResponse::new(added, shown.response))
+    }
+
+    /// All of a panel but what it holds: once for every panel, or the browser would load a copy for each.
+    fn lay(self, ctx: &Context, add_contents: Add<'_>, add_footer: Option<Add<'_>>) -> Option<egui::InnerResponse<Option<()>>> {
         let Panel { window, id, title, hint, open, mut toggle, vscroll, opens: _, dock, docks, t } = self;
         if open.as_deref() == Some(&false) {
             return None;
@@ -449,14 +460,13 @@ impl<'open> Panel<'open> {
             }
             close = panel_header(ui, id, [&title, &hint], toggle.as_mut(), open.is_some(), docks, &t);
             let add_all = |ui: &mut egui::Ui| {
-                let added = add_contents(ui);
+                add_contents(ui);
                 if let Some(add_footer) = inside {
                     ui.add_space(t.space_m);
                     let height = from_the_right(ui, &t, add_footer) + footer_margin(ui.ctx(), &t) * 2.0 + t.stroke_hairline;
                     // It may fit below the body again.
                     ui.ctx().data_mut(|data| data.insert_temp(footer_height_id(id), height));
                 }
-                added
             };
             let Some(add_footer) = below else {
                 if vscroll {
@@ -475,19 +485,17 @@ impl<'open> Panel<'open> {
                 ui.spacing_mut().item_spacing.y = gap;
                 add_all(ui)
             };
-            let added = if vscroll {
-                let added = scrolled(ui, room, &t, fill);
+            if vscroll {
+                scrolled(ui, room, &t, fill);
                 ui.add_space(body_gap);
-                added
             } else {
                 // Content that fits itself to the room ends at the line above the footer.
                 let size = Vec2::new(ui.available_width(), room + body_gap);
                 ui.allocate_ui(size, |ui| {
                     ui.spacing_mut().scroll.floating_allocated_width = t.space_m;
-                    fill(ui)
-                })
-                .inner
-            };
+                    fill(ui);
+                });
+            }
             if dock.is_some() {
                 natural = ui.min_rect().height() + footer;
                 // At the end of the place it fills, not below the last row.
@@ -504,7 +512,6 @@ impl<'open> Panel<'open> {
             if height.is_finite() {
                 ui.ctx().data_mut(|data| data.insert_temp(footer_height_id(id), height));
             }
-            added
         };
         let shown = window.show(ctx, |ui| {
             if dock.is_none() {
@@ -513,10 +520,9 @@ impl<'open> Panel<'open> {
             // It has the size of its place whatever it holds.
             let room = ui.max_rect();
             let mut place = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(*ui.layout()));
-            let added = content(&mut place);
+            content(&mut place);
             dock_edge(&place, &t);
             ui.advance_cursor_after_rect(room);
-            added
         });
         if let Some(dock) = dock {
             let natural = if natural > 0.0 { natural } else { dock.rect.height() / 2.0 };
