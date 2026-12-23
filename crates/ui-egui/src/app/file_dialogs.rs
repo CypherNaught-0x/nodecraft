@@ -1,6 +1,7 @@
 //! UI-only location acquisition. Every file mutation still goes through Session dispatch.
 use super::*;
 use crate::controls::{self, Look};
+use crate::palette::sentence;
 use nodecraft_engine::settings::ProjectSettings;
 use std::{
     future::Future,
@@ -556,10 +557,12 @@ impl NodeCraftApp {
         match outcome {
             Ok(()) => {
                 self.kept_opened();
-                self.notify(NoticeKind::Success, format!("{name} is open as an unsaved copy. Save it to keep it as a file of its own."));
+                self.notify(NoticeKind::Success, format!("{} is open as an unsaved copy. Save it to keep it as a file of its own.", sentence(name)));
             }
             Err(OpenFailed::Cancelled) => self.notify(NoticeKind::Info, format!("Opening {name} was cancelled; the current project is unchanged.")),
-            Err(failed) => self.notify(NoticeKind::Error, format!("{name} couldn't be opened: {}. The current project is unchanged.", failed.clause())),
+            Err(failed) => {
+                self.notify(NoticeKind::Error, format!("{} couldn't be opened: {}. The current project is unchanged.", sentence(name), failed.clause()))
+            }
         }
     }
     fn save_then_open(&mut self, next: impl Into<Next>, stamp: Stamp) {
@@ -579,7 +582,7 @@ impl NodeCraftApp {
             && let Some(id) = kept.earlier_save()
             && let Err(error) = self.session.hold_earlier_save(id)
         {
-            self.notice = self.notices.error(format!("{} couldn't be opened: {}. Nothing was saved.", kept.name, error.message));
+            self.notice = self.notices.error(format!("{} couldn't be opened: {}. Nothing was saved.", sentence(&kept.name), error.message));
             return;
         }
         let result = match &path {

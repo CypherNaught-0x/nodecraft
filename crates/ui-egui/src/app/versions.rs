@@ -9,7 +9,7 @@ use nodecraft_graph::{MAX_VERSION_NAME_BYTES, MAX_VERSION_NOTE_BYTES, Version};
 use nodecraft_types::VersionId;
 
 /// A kept state of a project to open here as an unsaved copy: the command that opens it, what it
-/// takes, and how messages name it.
+/// takes, and how messages name it, as in the middle of a sentence.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Kept {
     pub(super) command: &'static str,
@@ -116,6 +116,15 @@ fn now_ms() -> u64 {
 pub(super) fn date(ms: u64) -> Option<String> {
     std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(ms)).and_then(super::when::date)
 }
+/// [`date`] with the seconds.
+#[cfg(not(target_arch = "wasm32"))]
+fn exact_date(ms: u64) -> Option<String> {
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(ms)).and_then(super::when::date_to_the_second)
+}
+#[cfg(target_arch = "wasm32")]
+fn exact_date(ms: u64) -> Option<String> {
+    Some(format!("{}:{:02}", date(ms)?, ms / 1000 % 60))
+}
 #[cfg(target_arch = "wasm32")]
 pub(super) fn date(ms: u64) -> Option<String> {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -123,6 +132,14 @@ pub(super) fn date(ms: u64) -> Option<String> {
     date.set_time(ms as f64);
     let month = usize::try_from(date.get_month()).ok().and_then(|month| MONTHS.get(month))?;
     Some(format!("{} {month} {}, {:02}:{:02}", date.get_date(), date.get_full_year(), date.get_hours(), date.get_minutes()))
+}
+
+/// What each of `saves` is called: its date, with the seconds where others are of the same minute.
+fn dates(saves: &[Save]) -> Vec<String> {
+    let minutes: Vec<_> = saves.iter().map(|save| date(save.saved_ms)).collect();
+    let alone = |minute: &Option<String>| minutes.iter().filter(|other| *other == minute).count() < 2;
+    let name = |(save, minute): (&Save, &Option<String>)| if alone(minute) { minute.clone() } else { exact_date(save.saved_ms) };
+    saves.iter().zip(&minutes).map(|save| name(save).unwrap_or_else(|| "Unknown date".into())).collect()
 }
 
 /// "12 cards", or "12 cards on 3 canvases".
@@ -456,13 +473,12 @@ fn earlier_saves(ui: &mut egui::Ui, panel: &mut VersionsPanel, why_not_open: Opt
     };
     controls::section_head(ui, t, "Earlier saves", &saves.len().to_string());
     controls::note(ui, t, "What this project's file held before each save: the last ten, then one a day for a month.");
-    for save in saves {
-        let name = date(save.saved_ms).unwrap_or_else(|| "Unknown date".into());
+    for (save, name) in saves.iter().zip(dates(saves)) {
         let hint = format!("{} · {}", holds(save.cards, save.canvases), super::project_storage::amount(save.bytes));
         controls::Entry { name: &name, hint: &hint, ..Default::default() }.show(ui, t, |ui| {
             let open = controls::button("Open as copy").name(&format!("Open as copy, {name}")).size(Size::Card).enabled(why_not_open).show(ui, t);
             if open.on_hover_text("Open it in this window as an unsaved project. This project's file stays as it is.").clicked() {
-                let said = format!("The save of {name}");
+                let said = format!("the save of {name}");
                 asked = Some(Asked::Open(Kept { command: "file.restore_version", params: json!({"id": save.id}), name: said }));
             }
         });

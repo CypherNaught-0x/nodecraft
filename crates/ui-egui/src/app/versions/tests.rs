@@ -128,6 +128,16 @@ fn opening_a_copy_asks_about_unsaved_changes_and_leaves_the_file() {
     assert_eq!(saved.project.canvases().values().map(|canvas| canvas.nodes().len()).sum::<usize>(), before + 1);
 }
 
+/// Saves of the same minute look alike without the seconds.
+#[test]
+fn earlier_saves_of_the_same_minute_show_the_seconds() {
+    let save = |saved_ms| Save { id: String::new(), saved_ms, cards: 1, canvases: 1, bytes: 1 };
+    let minute = 1_782_000_000_000 - 1_782_000_000_000 % 60_000;
+    let shown = dates(&[save(minute + 200_000), save(minute + 7_000), save(minute + 3_000)]);
+    assert_eq!(Some(&shown[0]), date(minute + 200_000).as_ref());
+    assert!(shown[1].contains(":07") && shown[2].contains(":03") && shown[1].len() > shown[0].len(), "{shown:?}");
+}
+
 /// What a save wrote over can be opened again, and leaves the file alone.
 #[test]
 fn an_earlier_save_is_listed_and_opened_as_a_copy() {
@@ -157,6 +167,7 @@ fn an_earlier_save_is_listed_and_opened_as_a_copy() {
     h.run();
     assert_eq!(cards(&h), before, "{:?}", h.state().notice);
     assert!(h.state().session.file_status().location.is_none());
+    h.get_by_label_contains("The save of ");
     assert_eq!(std::fs::read(&file).unwrap(), written);
     assert_eq!(open(&h), 0, "the copy has no file, so no earlier saves");
 
@@ -198,7 +209,7 @@ fn saving_first_does_not_lose_the_earlier_save_that_was_chosen() {
     h.run();
     last(&h, false);
     h.run();
-    h.get_by_label_contains("as a copy");
+    h.get_by_label_contains("Discard opens the save of ");
     h.get_by_role_and_label(Role::Button, "Save").click();
     settle(&mut h);
     assert!(h.state().session.file_status().location.is_none(), "{:?}", h.state().notice);
@@ -307,6 +318,52 @@ fn pictures_of_the_versions() {
         app
     };
     crate::app::appearance::look_tests::at_every_size("versions", full, (Role::Button, "Restore"), |h| {
+        h.run_steps(8);
+        h.state_mut().versions.choose(Some(VersionId::from_bytes([2; 16])));
+        h.run_steps(20);
+    });
+}
+
+/// A project as it looks after a few days of work: versions with their notes, what changed since one,
+/// and the earlier saves of its file.
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_a_project_with_versions_and_earlier_saves() {
+    const DAY: u64 = 86_400_000;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = std::cell::Cell::new(0);
+    let full = || {
+        folder.set(folder.get() + 1);
+        let dir = dir.path().join(folder.get().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = on_disk(&dir);
+        app.session.dispatch("file.save_as", &json!({"location": dir.join("Harbour film.ncraft")})).unwrap();
+        // A save's time names it, to the second.
+        let second = || std::thread::sleep(std::time::Duration::from_millis(1100));
+        second();
+        let kept = [
+            ("First cut", "Opens on the boats", 6, "The harbour before sunrise, mist on the water"),
+            ("With the storm", "", 3, "Rain on the quay, lamps in the windows"),
+            ("Sent to the client", "They liked the ending", 1, "The boats leave one by one"),
+        ];
+        for (n, (name, note_text, days, card)) in (1u8..).zip(kept) {
+            app.session
+                .dispatch("version.save", &json!({"id": VersionId::from_bytes([n; 16]), "name": name, "note": note_text, "at_ms": now_ms() - days * DAY}))
+                .unwrap();
+            note(&mut app, n + 20, card);
+            app.session.dispatch("file.save", &json!({})).unwrap();
+            second();
+        }
+        let canvas = app.canvas;
+        for (n, x, y) in [(21u8, -530.0, -110.0), (22, -530.0, 90.0), (23, -160.0, 90.0)] {
+            app.session.dispatch("node.move", &json!({"canvas": canvas, "id": NodeId::from_bytes([n; 16]), "pos": {"x": x, "y": y}})).unwrap();
+        }
+        app.versions.open();
+        app
+    };
+    use crate::app::appearance::look_tests::at_every_size as pictures;
+    pictures("versions-and-earlier-saves", full, (Role::Button, "Open as copy, "), |h| h.run_steps(20));
+    pictures("versions-comparison", full, (Role::Button, "Restore"), |h| {
         h.run_steps(8);
         h.state_mut().versions.choose(Some(VersionId::from_bytes([2; 16])));
         h.run_steps(20);

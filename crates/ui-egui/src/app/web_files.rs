@@ -461,7 +461,9 @@ impl NodeCraftApp {
             Ok(_) => {
                 self.web_files.unwritten = false;
                 self.kept_opened();
-                self.notice = self.notices.success(format!("{} is open as an unsaved copy. Save it to keep it as a file of its own.", kept.name));
+                self.notice = self
+                    .notices
+                    .success(format!("{} is open as an unsaved copy. Save it to keep it as a file of its own.", crate::palette::sentence(&kept.name)));
             }
             Err(error) => self.notice = self.notices.error(error.message),
         }
