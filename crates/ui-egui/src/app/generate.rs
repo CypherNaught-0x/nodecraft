@@ -188,13 +188,14 @@ struct CardCost {
 
 impl CardCost {
     /// The cost of every card in `steps`; none of them when a step says nothing usable, since a
-    /// list that leaves something out would look like the whole price.
-    fn read(steps: &[Json], up_to: &[NodeId]) -> Vec<Self> {
+    /// list that leaves something out would look like the whole price. `estimated` are the cards
+    /// priced for one job because how many they run isn't known yet.
+    fn read(steps: &[Json], up_to: &[NodeId], estimated: &[NodeId]) -> Vec<Self> {
         let mut cards: Vec<Self> = Vec::new();
         for step in steps {
             let Some(node) = step.get("node").and_then(|node| serde_json::from_value(node.clone()).ok()) else { return Vec::new() };
             let at = cards.iter().position(|card| card.node == node).unwrap_or_else(|| {
-                cards.push(Self { node, models: Vec::new(), totals: Default::default(), unknown: false, up_to: up_to.contains(&node) });
+                cards.push(Self { node, models: Vec::new(), totals: Default::default(), unknown: estimated.contains(&node), up_to: up_to.contains(&node) });
                 cards.len().saturating_sub(1)
             });
             let Some(card) = cards.get_mut(at) else { return Vec::new() };
@@ -203,8 +204,12 @@ impl CardCost {
                     card.models.push(model);
                 }
             }
-            card.unknown |= step.get("unpriced").is_some_and(Json::is_string);
+            let jobs = step.get("jobs").and_then(Json::as_u64);
+            // A step that runs nothing costs nothing, whatever its price would have been.
+            card.unknown |= jobs != Some(0) && step.get("unpriced").is_some_and(Json::is_string);
             if let Some(price) = step.get("price").filter(|price| !price.is_null()) {
+                // It is one job's price until the number of jobs is known.
+                card.unknown |= jobs.is_none();
                 let currency = price.get("currency").and_then(|currency| serde_json::from_value(currency.clone()).ok());
                 let (Some(currency), Some(micros)) = (currency, price.get("micros").and_then(Json::as_u64)) else { return Vec::new() };
                 let total = card.totals.entry(currency).or_insert(0);
@@ -303,9 +308,10 @@ impl Quote {
         }
         let resumable = value.get("resumable").and_then(Json::as_array).is_some_and(|nodes| !nodes.is_empty());
         let quoted = value.get("quoted").and_then(Json::as_array).map_or(0, Vec::len);
-        let up_to_cards: Vec<NodeId> =
-            value.get("up_to").and_then(Json::as_array).into_iter().flatten().filter_map(|node| serde_json::from_value(node.clone()).ok()).collect();
-        let cards = CardCost::read(steps, &up_to_cards);
+        let nodes = |key: &str| -> Vec<NodeId> {
+            value.get(key).and_then(Json::as_array).into_iter().flatten().filter_map(|node| serde_json::from_value(node.clone()).ok()).collect()
+        };
+        let cards = CardCost::read(steps, &nodes("up_to"), &nodes("estimated"));
         let up_to = value.get("up_to").and_then(Json::as_array).is_some_and(|nodes| !nodes.is_empty());
         let alike = value.get("alike").and_then(Json::as_array).map_or(0, Vec::len);
         let reused = value.get("reused").and_then(Json::as_array).map_or(0, Vec::len);
@@ -1246,6 +1252,41 @@ mod tests {
             let steps = json!([step(1, "a", Some(1), None), broken]);
             assert!(Quote::read(&quote(steps, true)).unwrap().cards.is_empty());
         }
+    }
+
+    /// The price of one job isn't the card's while no one knows how many it runs.
+    #[test]
+    fn a_card_whose_jobs_are_not_counted_yet_shows_its_price_so_far() {
+        let node = |n: u8| NodeId::from_bytes([n; 16]);
+        let price = json!({"currency": "USD", "micros": 40_000, "text": "x"});
+        let step = |n: u8, jobs: Json, price: &Json, unpriced: Json| json!({"node": node(n), "jobs": jobs, "price": price, "unpriced": unpriced});
+        let steps = json!([
+            step(1, json!(null), &price, json!(null)),
+            step(2, json!(null), &price, json!(null)),
+            // Known here, but another step of the same card is estimated.
+            step(3, json!(1), &price, json!(null)),
+            step(4, json!(0), &json!(null), json!("by usage")),
+            step(5, json!(1), &price, json!(null)),
+            step(5, json!(0), &json!(null), json!("by usage")),
+            // Free, however many there are.
+            step(6, json!(null), &json!(null), json!(null)),
+            step(7, json!(null), &json!(null), json!("by usage")),
+        ]);
+        let mut value = quote(steps, false);
+        value["estimated"] = json!([node(3)]);
+        value["up_to"] = json!([node(2)]);
+        let cards = Quote::read(&value).unwrap().cards;
+        let read: Vec<_> = cards.iter().map(|card| (card.node, card.price())).collect();
+        let expected = [
+            (1, "0.04 USD so far"),
+            (2, "Up to 0.04 USD so far"),
+            (3, "0.04 USD so far"),
+            (4, "No charge"),
+            (5, "0.04 USD"),
+            (6, "No charge"),
+            (7, "Unknown price"),
+        ];
+        assert_eq!(read, expected.map(|(n, price)| (node(n), price.to_owned())));
     }
 
     #[test]
