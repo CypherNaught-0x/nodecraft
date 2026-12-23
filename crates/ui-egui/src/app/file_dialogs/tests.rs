@@ -1895,10 +1895,21 @@ fn pictures_of_a_new_project() {
     for (size, percent, at) in [(Vec2::new(1280.0, 800.0), 100, ""), (Vec2::new(640.0, 400.0), 100, "-small"), (Vec2::new(640.0, 400.0), 200, "-small-200")] {
         let dir = Scratch::new(&format!("new-pictures{at}"));
         let mut app = dir.app("journal");
-        add(&mut app, 45);
+        let (canvas, id) = (app.canvas, NodeId::from_bytes([45; 16]));
+        let first = app.session.document().canvases()[&canvas].nodes().values().next().unwrap().pos;
+        app.session.dispatch("node.create", &json!({"canvas": canvas, "id": id, "kind": "source.text", "pos": {"x": first.x + 380.0, "y": first.y}})).unwrap();
+        app.session
+            .dispatch(
+                "node.param_set",
+                &json!({"canvas": canvas, "id": id, "name": "text", "value": {"type": "text", "value": "A river below it, still and dark."}}),
+            )
+            .unwrap();
         let mut h = shell(app, size, crate::theme::ThemeKind::Dark);
         h.state_mut().session.dispatch("view.ui_scale.set", &json!({"percent": percent})).unwrap();
         h.run_steps(8);
+        // The cards stand beside the menu, or out of sight where that takes up the whole window.
+        h.state_mut().view.pan += if at.is_empty() { Vec2::new(60.0, 0.0) } else { Vec2::new(0.0, 4000.0) };
+        h.run_steps(4);
         crate::app::topbar_tests::open_entry(&mut h, "File");
         h.run_steps(8);
         save_both(&mut h, &folder, &format!("new-project-menu{at}"));

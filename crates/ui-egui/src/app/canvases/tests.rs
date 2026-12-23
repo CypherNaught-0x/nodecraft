@@ -398,6 +398,23 @@ fn pictures_of_the_canvases_panel() {
     let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
     let project = |many: bool| {
         let mut app = app();
+        for (canvas, n, title, text, pos) in [
+            (C, 1, "Brief", "A fox crosses a field at dusk, seen from far away.", (0.0, 0.0)),
+            (C, 2, "Mood", "Calm and a little cold. The light is almost gone.", (375.0, 0.0)),
+            (C, 3, "Colours", "Rust, slate blue and pale yellow.", (0.0, 220.0)),
+            (C, 4, "Camera", "One slow move from left to right.", (375.0, 220.0)),
+            (D, 5, "Quiet", "Fog over the water.", (0.0, 0.0)),
+            (D, 6, "Loud", "Rain on a tin roof.", (375.0, 0.0)),
+        ] {
+            let (id, pos) = (NodeId::from_bytes([n; 16]), json!({"x": pos.0, "y": pos.1}));
+            // The first two are there already.
+            let command = if n <= 2 { "node.move" } else { "node.create" };
+            let params =
+                if n <= 2 { json!({"canvas": canvas, "id": id, "pos": pos}) } else { json!({"canvas": canvas, "id": id, "kind": "source.text", "pos": pos}) };
+            app.session.dispatch(command, &params).unwrap();
+            app.session.dispatch("node.title", &json!({"canvas": canvas, "id": id, "title": title})).unwrap();
+            app.session.dispatch("node.param_set", &json!({"canvas": canvas, "id": id, "name": "text", "value": {"type": "text", "value": text}})).unwrap();
+        }
         let sheet = CanvasId::from_bytes([0x5a; 16]);
         app.session.dispatch("sheet.create", &json!({"canvas": sheet, "title": "Foxes at dusk"})).unwrap();
         app.session.dispatch("sheet.rows_add", &json!({"canvas": sheet, "seed": NodeId::from_bytes([0x5b; 16]), "prompts": ["a fox", "a vixen"]})).unwrap();
@@ -419,6 +436,9 @@ fn pictures_of_the_canvases_panel() {
             h.run_steps(8);
             h.state_mut().sheet.open = true;
             h.run_steps(20);
+            // The cards stand left of the panel, or out of sight where it takes up the whole window.
+            h.state_mut().view.pan += if size.x >= 1280.0 && percent == 100 { Vec2::new(-175.0, 0.0) } else { Vec2::new(0.0, 4000.0) };
+            h.run_steps(4);
             h
         };
         let mut h = scene(project(false));
