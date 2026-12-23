@@ -276,4 +276,9 @@ fn pictures_of_wired_cards() {
         h.state_mut().view = CanvasView { zoom: 0.8, pan: Vec2::new(120.0, 160.0) };
         h.run_steps(30);
     });
+    let app = NodeCraftApp::from_session(wide(24), C).unwrap();
+    super::card_surface_tests::pictured("wired-many", Vec2::new(1200.0, 850.0), app, |h| {
+        h.state_mut().view = CanvasView { zoom: 1.0, pan: Vec2::new(120.0, 140.0) };
+        h.run_steps(30);
+    });
 }
