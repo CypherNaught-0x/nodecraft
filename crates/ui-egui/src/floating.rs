@@ -1005,8 +1005,8 @@ pub fn panel<'open>(ctx: &Context, title: impl Into<egui::WidgetText>, id: Id, h
             .movable(false)
             .pivot(Align2::LEFT_TOP)
             .fixed_rect(dock.rect)
-            // This cuts what it draws as well: room for the shadow round it.
-            .constrain_to(dock.rect.expand(t.navigation_margin))
+            // This cuts what it draws as well: the shadow round it is whole.
+            .constrain_to(dock.rect.union(ctx.content_rect()))
             .frame(frame(bounds.area, t));
         return Panel {
             window,
