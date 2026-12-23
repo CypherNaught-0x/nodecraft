@@ -1823,7 +1823,10 @@ impl NodeCraftApp {
             if let Some(id) = Self::take_file_key(ui) {
                 self.notice = self.file_shortcut(ui.ctx(), id);
             }
-            self.settings_key(ui);
+            // Behind a question or a window over the canvas the settings would open unseen.
+            if !file_owns_input {
+                self.settings_key(ui);
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.files.owns_input() {
