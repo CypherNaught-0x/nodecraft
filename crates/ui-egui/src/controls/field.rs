@@ -448,6 +448,7 @@ mod tests {
         assert_eq!(Scale::new(0.0..=1.0, 0.0).digits(), 2);
         assert_eq!((scale.write(1.3), scale.write(0.333)), ("1.30".into(), "0.333".into()), "what lies between two steps isn't rounded to one");
         assert_eq!(Scale::new(0.0..=360.0, 1.0).write(34.377468), "34.38", "nor written out to the last digit");
+        assert_eq!(Scale::new(-360.0..=360.0, 0.01).write(34.377468), "34.38", "a step this small is nothing to anyone");
         for range in [f64::NAN..=1.0, 5.0..=-5.0, 0.0..=0.0, f64::NEG_INFINITY..=f64::INFINITY, f64::MIN..=f64::MAX] {
             for step in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-300] {
                 let scale = Scale::new(range.clone(), step);
