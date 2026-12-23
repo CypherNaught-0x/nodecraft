@@ -49,6 +49,13 @@ fn double_click(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2) {
     }
 }
 
+/// Opens the map, which is closed until asked for, and says where it is.
+pub(super) fn opened_map(h: &mut Harness<'static, NodeCraftApp>) -> Rect {
+    h.state_mut().navigation.visible = true;
+    h.step();
+    crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map
+}
+
 #[test]
 fn first_frame_centres_graph_at_100_percent() {
     let h = harness();
@@ -1453,10 +1460,10 @@ fn navigation_overlay_preserves_choice_popup_pointer_commit_and_undo() {
         ParamControl::Choice { options: vec![Choice { value: "low".into(), label: "Low".into() }, Choice { value: "high".into(), label: "High".into() }] },
         Value::Text("low".into()),
     )]);
+    let map = opened_map(&mut h);
     h.get_by_role_and_label(Role::ComboBox, "quality").click();
     h.run();
     assert!(egui::Popup::is_any_open(&h.ctx));
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
     let option = h.get_by_label("High").rect().center();
     h.state_mut().view.pan += map.center() - option;
     h.run();
@@ -1533,7 +1540,7 @@ fn active_wire_gesture_crosses_minimap_without_navigation_and_commits_once() {
     let view = h.state().view;
     let from = port_point(&h, 1, noodle::Side::Output);
     let target = port_point(&h, 3, noodle::Side::Input);
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map.center();
+    let map = opened_map(&mut h).center();
     h.hover_at(from);
     h.run();
     h.drag_at(from);
@@ -1594,7 +1601,7 @@ fn active_wire_gesture_crosses_minimap_without_navigation_and_commits_once() {
 #[test]
 fn minimap_owns_drag_started_over_a_covered_output_port() {
     let mut h = chain_harness();
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map.center();
+    let map = opened_map(&mut h).center();
     let port = port_point(&h, 4, noodle::Side::Output);
     let delta = (map - port) / h.state().view.zoom;
     let canvas = h.state().canvas;
@@ -2305,7 +2312,7 @@ fn minimap_drag_owns_quick_add_keys_until_pointer_release() {
     let events = h.state().session.events_since(0).unwrap();
     let selection = h.state().selection.clone();
     let count = document.canvases().get(&canvas).unwrap().nodes().len();
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+    let map = opened_map(&mut h);
     let from = map.center() + Vec2::new(20.0, 0.0);
     h.hover_at(from);
     h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
@@ -2500,6 +2507,7 @@ fn clipboard273_matching_uuid_does_not_prove_asset_availability() {
 #[test]
 fn clipboard273_hovered_minimap_uses_unobscured_paste_target() {
     let mut h = harness();
+    opened_map(&mut h);
     let app = h.state();
     let overlay = crate::navigation::layout(app.viewport, true, app.theme.tokens()).overlay;
     h.hover_at(overlay.center());
@@ -2542,7 +2550,7 @@ fn held_minimap_blocks_clipboard_outside_map_then_release_restores_actions() {
         h.state_mut().selection.only(id);
         let doc = h.state().session.document().clone();
         let selected = h.state().selection.clone();
-        let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+        let map = opened_map(&mut h);
         minimap_raw_frame(
             &mut h,
             vec![
@@ -2586,7 +2594,7 @@ fn same_frame_minimap_press_owns_clipboard_and_quick_add_in_both_event_orders() 
             h.state_mut().selection.only(id);
             let doc = h.state().session.document().clone();
             let selected = h.state().selection.clone();
-            let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+            let map = opened_map(&mut h);
             let press = egui::Event::PointerButton { pos: map.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
             let mut events = vec![press, minimap_clipboard_action(kind)];
             if reverse {
@@ -2629,7 +2637,7 @@ fn independent_review291_press_inside_then_move_outside_keeps_clipboard_owned() 
     let id = node(h.state()).id;
     h.state_mut().selection.only(id);
     let before = h.state().session.document().clone();
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+    let map = opened_map(&mut h);
     let outside = Pos2::new(80.0, 120.0);
     minimap_raw_frame(
         &mut h,
@@ -2661,7 +2669,7 @@ fn minimap_press_origin_owns_cross_boundary_frame_in_both_action_orders() {
                 h.state_mut().selection.only(id);
                 let doc = h.state().session.document().clone();
                 let selected = h.state().selection.clone();
-                let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+                let map = opened_map(&mut h);
                 let outside = Pos2::new(80.0, 120.0);
                 let (from, to) = if inside { (map.center(), outside) } else { (outside, map.center()) };
                 let mut events = vec![
@@ -2716,7 +2724,7 @@ fn minimap_press_admission_is_stable_across_later_visibility_shortcut() {
 fn minimap_first_primary_press_wins_multiple_presses_in_one_frame() {
     for first_inside in [false, true] {
         let mut h = harness();
-        let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+        let map = opened_map(&mut h);
         let outside = Pos2::new(80.0, 120.0);
         let (first, second) = if first_inside { (map.center(), outside) } else { (outside, map.center()) };
         minimap_raw_frame(
@@ -2740,7 +2748,7 @@ fn minimap_admission_after_delete_blocks_paste_but_preserves_delete_history() {
     let id = node(h.state()).id;
     h.state_mut().selection.only(id);
     let doc = h.state().session.document().clone();
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+    let map = opened_map(&mut h);
     minimap_raw_frame(
         &mut h,
         vec![
@@ -2995,7 +3003,7 @@ fn minimap_does_not_take_held_or_cancelled_discussion_pin_clipboard_and_quick_ad
             let events = h.state().session.events_since(0).unwrap();
             let selection = h.state().selection.clone();
             let history = (h.state().session.can_undo(), h.state().session.can_redo());
-            let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+            let map = opened_map(&mut h);
             minimap_raw_frame(&mut h, vec![egui::Event::PointerMoved(map.center()), minimap_clipboard_action(kind)]);
             assert!(!h.state().navigation.pointer_owned && h.state().navigation.drag.is_none());
             let ctx = h.ctx.clone();
@@ -3037,10 +3045,10 @@ fn minimap_does_not_take_held_or_cancelled_discussion_pin_clipboard_and_quick_ad
 #[test]
 fn minimap_refused_marquee_press_stays_refused_after_escape_until_release() {
     let mut h = harness();
+    let map = opened_map(&mut h);
     let selected = h.state().selection.clone();
     h.state_mut().marquee = Some(Marquee { start: Pos2::ZERO, base: selected.clone(), cancelled: false });
     let document = h.state().session.document().clone();
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
     minimap_raw_frame(
         &mut h,
         vec![
@@ -3085,7 +3093,7 @@ fn minimap291_visual_current() {
     h.state_mut().selection.only(selected);
     let original = h.state().session.document().clone();
     let camera = h.state().view;
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+    let map = opened_map(&mut h);
     h.input_mut().events.extend([
         egui::Event::PointerMoved(map.center()),
         egui::Event::PointerButton { pos: map.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
@@ -3879,7 +3887,7 @@ fn minimap_real_double_click_never_opens_palette() {
     let document = h.state().session.document().clone();
     let revision = h.state().session.revision();
     let events = h.state().session.events_since(0).unwrap();
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+    let map = opened_map(&mut h);
     double_click(&mut h, map.center());
     h.run();
     assert!(h.state().palette.is_none());

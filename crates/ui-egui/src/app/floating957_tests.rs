@@ -250,10 +250,11 @@ fn a_first_opening_steps_below_a_moved_panels_header() {
 #[test]
 fn the_wide_shadows_of_the_bar_and_the_map_lie_below_panels() {
     let mut h = harness(1300.0, 800.0);
+    h.state_mut().navigation.visible = true;
     open(&mut h, "Budgets");
     let t = *h.state().theme.tokens();
     let bar = h.state().topbar_rect();
-    let map = crate::navigation::layout(h.state().beside_dock(), true, &t).overlay;
+    let map = crate::navigation::layout(h.state().beside_dock(), true, &t).map;
     let mut shapes = Vec::new();
     let mut left: Vec<_> = h.output().shapes.iter().rev().map(|clipped| clipped.shape.clone()).collect();
     while let Some(shape) = left.pop() {

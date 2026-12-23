@@ -265,6 +265,7 @@ fn a_picked_up_wire_survives_refused_body_and_minimap_drops() {
         let canvas = h.state().canvas;
         let incompatible = NodeId::from_bytes([143; 16]);
         h.state_mut().session.dispatch("node.create", &json!({"canvas":canvas,"id":incompatible,"kind":"image.blur","pos":{"x":60,"y":220}})).unwrap();
+        h.state_mut().navigation.visible = true;
         h.run();
         let before = h.state().session.document().clone();
         let view = h.state().view;

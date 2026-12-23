@@ -6,6 +6,10 @@ use std::collections::BTreeSet;
 
 const FIT_CLAMP_NOTICE: &str = "Nodes are too spread out to fit at minimum zoom; the view is centered at 10%.";
 
+/// Where the browser keeps whether the map is open.
+#[cfg(target_arch = "wasm32")]
+const WEB_MAP: &str = "nodecraft.minimap";
+
 /// Screen space kept free around fitted cards: their titles and handles keep a least size.
 fn fit_padding(t: &Tokens) -> f32 {
     t.fit_padding + t.title_min_screen_px + t.handle_min_screen_radius
@@ -213,7 +217,10 @@ impl NodeCraftApp {
                     .ok_or_else(|| Error::new(ErrorKind::Conflict, "canvas is too small to fit nodes"))?
                     .clamped;
             }
-            Some("minimap_toggle") => self.navigation.visible = !self.navigation.visible,
+            Some("minimap_toggle") => {
+                self.navigation.visible = !self.navigation.visible;
+                self.keep_map(self.navigation.visible);
+            }
             Some("prompt_overlays_toggle") => self.prompt_overlays = !self.prompt_overlays,
             Some("pan_to") => {
                 let x = intent.get("x").and_then(Json::as_f64).ok_or_else(|| Error::new(ErrorKind::InvalidInput, "pan target is unavailable"))?;
@@ -236,6 +243,33 @@ impl NodeCraftApp {
             ctx.request_repaint();
         }
         Ok(json!({"zoom":self.view.zoom,"minimap_visible":self.navigation.visible,"prompt_overlays_visible":self.prompt_overlays,"clamped":clamped}))
+    }
+    /// Remembers whether the map is open, for this window and the next.
+    fn keep_map(&mut self, open: bool) {
+        self.canvas_prefs.minimap = open;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(store) = &mut self.store
+            && store.get().canvas.minimap != open
+        {
+            store.update(|settings| settings.canvas.minimap = open);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            use nodecraft_engine::secrets::OriginStorage;
+            if let Err(error) = crate::web_storage::LocalStorage.set(WEB_MAP, if open { "open" } else { "closed" }) {
+                log::warn!("{WEB_MAP} wasn't kept in this browser: {error}");
+            }
+        }
+    }
+    /// Whether the map was open when this window was last used.
+    pub(super) fn map_was_open(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            use nodecraft_engine::secrets::OriginStorage;
+            crate::web_storage::LocalStorage.get(WEB_MAP).ok().flatten().as_deref() == Some("open")
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.canvas_prefs.minimap
     }
     pub(super) fn minimap_input_owned(&mut self, ctx: &egui::Context) -> bool {
         if self.navigation.pointer_owned || self.navigation.drag.is_some() {
@@ -304,6 +338,12 @@ impl NodeCraftApp {
         });
         // The minimap shows a collapsed field as its header, as the canvas does (#707).
         let (membership, collapsed) = self.collapsed_fields(self.view.zoom);
+        let t = self.theme.tokens();
+        let nodes = self.session.document().canvases().get(&self.canvas).map(|canvas| canvas.nodes());
+        let color = |id: NodeId| {
+            let output = nodes.and_then(|nodes| nodes.get(&id)).and_then(|node| node.outputs.first());
+            output.map_or(t.text_muted, |port| t.wire(port.port_type.modality))
+        };
         let (blocked, actions) = self.navigation.show(
             ui,
             crate::navigation::OverlayInput {
@@ -319,6 +359,7 @@ impl NodeCraftApp {
                 preview,
                 hidden: &membership.hidden,
                 collapsed: &collapsed,
+                color: &color,
                 canvas_gesture: self.wiring.is_some()
                     || self.drag.is_some()
                     || self.marquee.is_some()
@@ -328,7 +369,8 @@ impl NodeCraftApp {
                 tokens: self.theme.tokens(),
             },
         );
-        for (id, params) in actions {
+        let asked = if reset_blocked { None } else { self.shell.view_asked.take() };
+        for (id, params) in actions.into_iter().chain(asked.map(|id| (id, json!({})))) {
             // Reset is a view-only action rather than an engine command; share admission.
             if id == "reset" && reset_blocked {
                 continue;
@@ -537,9 +579,9 @@ mod tests {
         h.run();
         assert_eq!(h.state().navigation.visible, !visible);
         use egui_kittest::kittest::Queryable;
-        h.get_by_role_and_label(egui::accesskit::Role::Button, "Show map").click();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, if visible { "Show map" } else { "Hide map" }).click();
         h.run();
-        assert!(h.state().navigation.visible);
+        assert_eq!(h.state().navigation.visible, visible);
         assert_eq!(h.state().session.document(), &original);
         assert_eq!(h.state().session.revision(), 0);
         assert!(!h.state().session.can_undo());
@@ -552,6 +594,7 @@ mod tests {
         h.state_mut().notice = Some("Provider failed earlier".into());
         h.state_mut().selection.only(NodeId::from_bytes([3; 16]));
         let selection = h.state().selection.clone();
+        h.state_mut().navigation.visible = true;
         let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
         let from = map.center() + Vec2::new(30.0, 0.0);
         button(&mut h, from, true);
@@ -637,7 +680,7 @@ mod tests {
             let mut h = Harness::builder().with_size(size).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), base);
             h.run();
             let ctx = h.ctx.clone();
-            if !map {
+            if map {
                 h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
                 h.run();
             }
@@ -812,6 +855,8 @@ mod tests {
     fn small_viewport_hides_its_map_and_fit_enabled_matches_dispatch_padding() {
         let mut h = Harness::builder().with_size(Vec2::new(1000.0, 240.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app());
         let ctx = h.ctx.clone();
+        h.state_mut().navigation.visible = true;
+        h.run();
         // Too short for the map (#1115): it hides itself, so Fit has the canvas above the toolbar.
         assert!(h.state().navigation.visible);
         assert!(!crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map_shown);
@@ -823,7 +868,7 @@ mod tests {
         // Fit padding includes minimum screen-sized title and handles, not only base padding.
         let t = h.state().theme.tokens();
         let boundary = 2.0 * (t.fit_padding + t.title_min_screen_px + t.handle_min_screen_radius);
-        let reserved = t.navigation_toolbar_height + t.navigation_margin + t.navigation_gap;
+        let reserved = t.zoom_pill_height + t.space_s + t.navigation_gap;
         h.state_mut().viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, reserved + boundary));
         assert!(h.state_mut().navigation_enabled(&ctx, "canvas.fit_all", &json!({})).is_err());
         assert!(h.state_mut().dispatch_navigation(&ctx, "canvas.fit_all", &json!({})).is_err());

@@ -150,16 +150,16 @@ pub struct Tokens {
     pub agent_width: f32,
     pub agent_min_width: f32,
     pub agent_max_fraction: f32,
-    /// The navigation panel's (minimap and its toolbar) widest, and its narrowest: enough for
-    /// the toolbar's labels. Between them it takes `navigation_fraction` of the canvas width,
-    /// and the map keeps its `navigation_width` : `minimap_height` shape (#1115).
-    pub navigation_width: f32,
-    pub navigation_min_width: f32,
-    pub navigation_fraction: f32,
-    /// Below this canvas width or height the map hides itself, leaving the toolbar (#1115).
+    /// Below this width or height the window is small: tighter bars, panels that fill it, and, below the
+    /// height, no map (#1115).
     pub minimap_hide_width: f32,
     pub minimap_hide_height: f32,
+    /// The map above the zoom pill.
+    pub minimap_width: f32,
     pub minimap_height: f32,
+    /// The zoom pill: room for three buttons and the largest zoom.
+    pub zoom_pill_width: f32,
+    pub zoom_pill_height: f32,
     pub navigation_toolbar_height: f32,
     pub navigation_margin: f32,
     pub navigation_gap: f32,
@@ -506,12 +506,12 @@ pub const DARK: Tokens = Tokens {
     agent_width: 360.0,
     agent_min_width: 280.0,
     agent_max_fraction: 0.5,
-    navigation_width: 320.0,
-    navigation_min_width: 240.0,
-    navigation_fraction: 1.0 / 3.0,
     minimap_hide_width: 720.0,
     minimap_hide_height: 480.0,
-    minimap_height: 160.0,
+    minimap_width: 200.0,
+    minimap_height: 120.0,
+    zoom_pill_width: 160.0,
+    zoom_pill_height: 36.0,
     navigation_toolbar_height: 30.0,
     navigation_margin: 12.0,
     navigation_gap: 6.0,

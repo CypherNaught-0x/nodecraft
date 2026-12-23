@@ -17,6 +17,7 @@ pub(super) mod project_bar;
 pub(super) mod project_menu;
 pub(super) mod rail;
 pub(super) mod run_bar;
+pub(crate) mod zoom_pill;
 
 /// How much of the frame a window has room for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +201,8 @@ pub(super) struct Shell {
     agent_asked: bool,
     /// The panels whose `view.*` commands this session has so far.
     offered: Vec<nodecraft_engine::shell_view_cmds::View>,
+    /// What of the zoom pill was chosen in the project menu, done once that has closed.
+    pub view_asked: Option<&'static str>,
 }
 
 impl Shell {
@@ -348,3 +351,6 @@ mod dock_tests;
 #[cfg(test)]
 #[path = "shell/tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "shell/zoom_pill_tests.rs"]
+mod zoom_pill_tests;

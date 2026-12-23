@@ -444,7 +444,7 @@ mod server_token;
 mod shader_editor;
 mod sharing;
 mod sheet_view;
-mod shell;
+pub(crate) mod shell;
 mod shortcuts;
 #[cfg(test)]
 mod small_windows1115_tests;
@@ -980,6 +980,7 @@ impl NodeCraftApp {
     pub fn apply_settings(&mut self, ctx: &egui::Context, settings: &NodeCraftSettings) {
         self.apply_look(settings.appearance.theme, settings.appearance.motion);
         self.canvas_prefs = settings.canvas.clone();
+        self.navigation.visible = self.map_was_open();
         self.recipes.include = settings.export.include_recipe;
         self.apply_interface_size(settings.appearance.interface_size);
         self.key_accounts = settings.keys.clone();
@@ -1460,6 +1461,7 @@ impl NodeCraftApp {
         next.theme = self.theme;
         next.look_applied = self.look_applied;
         next.canvas_prefs = self.canvas_prefs.clone();
+        next.navigation.visible = self.navigation.visible;
         next.recipes.include = self.recipes.include;
         next.shell.keep_host(&self.shell);
         // Retain bounded dirty/orphan discussion drafts with their original Session token.
@@ -2929,7 +2931,7 @@ impl NodeCraftApp {
             layer == canvas
                 // Canvas-owned navigation is not a floating Window, so quick-add over a visible
                 // minimap stays available; a *held* minimap gesture is refused by the busy gate.
-                || layer == egui::LayerId::new(egui::Order::Foreground, ui.id().with("navigation_overlay"))
+                || shell::zoom_pill::ids(ui.id()).iter().any(|id| layer == egui::LayerId::new(egui::Order::Foreground, *id))
                 || (layer.order == canvas.order && self.painted.keys().any(|id| layer.id == ui.id().with(("node_layer", *id))))
         };
         if ui.ctx().layer_id_at(pointer).is_some_and(|layer| layer.order >= canvas.order && !canvas_family(layer)) {

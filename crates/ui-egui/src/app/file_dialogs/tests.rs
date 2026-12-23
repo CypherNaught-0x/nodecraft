@@ -271,6 +271,7 @@ fn minimap_held_and_release_owned_state_refuses_file_shortcuts() {
     let calls = stub(&mut app, vec![]);
     let mut h = harness(app);
     settle(&mut h);
+    h.state_mut().navigation.visible = true;
     let at = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map.center();
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
@@ -612,6 +613,7 @@ fn correction407_file_panel_blocks_authoritative_navigation() {
 fn correction407_file_panel_blocks_actual_navigation_pointer() {
     let dir = Scratch::new("nav-pointer407");
     let mut h = harness(dir.app("journal"));
+    h.state_mut().navigation.visible = true;
     settle(&mut h);
     let view = h.state().view;
     let visible = h.state().navigation.visible;
@@ -694,7 +696,7 @@ fn correction407_pending_completion_and_choice_close_keep_navigation_owned_throu
             settle(&mut h);
         } else {
             gate.set(true);
-            let pos = h.get_by_label("Hide map").rect().center();
+            let pos = h.get_by_label("Show map").rect().center();
             h.input_mut().events.extend([
                 egui::Event::PointerMoved(pos),
                 egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },

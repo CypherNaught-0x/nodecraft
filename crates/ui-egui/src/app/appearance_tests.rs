@@ -101,20 +101,18 @@ fn filled(h: &Harness<'static, NodeCraftApp>, color: egui::Color32) -> usize {
     h.output().shapes.iter().map(|clipped| count(&clipped.shape, color)).sum()
 }
 
-/// The colour the last frame drew the words `text` in.
-fn text_color(h: &Harness<'static, NodeCraftApp>, text: &str) -> Option<egui::Color32> {
-    fn find(shape: &egui::Shape, text: &str) -> Option<egui::Color32> {
+/// How strongly the last frame drew the icon of the button `name`.
+fn icon_alpha(h: &Harness<'static, NodeCraftApp>, name: &str) -> Option<u8> {
+    fn find(shape: &egui::Shape, inside: Rect) -> Option<u8> {
         match shape {
-            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, text)),
-            egui::Shape::Text(drawn) if drawn.galley.text() == text => {
-                let own = drawn.galley.job.sections.first().map_or(egui::Color32::PLACEHOLDER, |section| section.format.color);
-                let color = if own == egui::Color32::PLACEHOLDER { drawn.fallback_color } else { own };
-                Some(drawn.override_text_color.unwrap_or(color).gamma_multiply(drawn.opacity_factor))
-            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, inside)),
+            egui::Shape::Rect(rect) if rect.brush.is_some() && inside.contains_rect(rect.rect) => Some(rect.fill.a()),
+            egui::Shape::Mesh(mesh) if inside.contains_rect(mesh.calc_bounds()) => mesh.vertices.first().map(|corner| corner.color.a()),
             _ => None,
         }
     }
-    h.output().shapes.iter().find_map(|clipped| find(&clipped.shape, text))
+    let inside = h.get_by_role_and_label(Role::Button, name).rect();
+    h.output().shapes.iter().find_map(|clipped| find(&clipped.shape, inside))
 }
 
 /// A menu or an open panel leaves the cards behind it at full strength, and still blocks their clicks.
@@ -134,9 +132,8 @@ fn an_open_menu_does_not_fade_the_canvas() {
         assert!(filled(&h, color) >= cards, "{kind:?}: {} of {cards} cards at full strength", filled(&h, color));
         // Nor does the map, which only waits; what is off for its own reasons stays dimmed.
         assert!(h.get_by_role_and_label(Role::Button, "Fit all").accesskit_node().is_disabled());
-        let shown = |label: &str| text_color(&h, label).map(|color| color.a());
-        assert_eq!(shown("Fit all"), Some(255), "{kind:?}");
-        assert!(shown("Fit selected").is_some_and(|alpha| alpha < 255), "{kind:?}");
+        assert_eq!(icon_alpha(&h, "Fit all"), Some(255), "{kind:?}");
+        assert!(icon_alpha(&h, "Fit selected").is_some_and(|alpha| alpha < 255), "{kind:?}");
         let card = h.state().painted.get(&chain_id(2)).copied().unwrap();
         let at = h.state().view.rect_to_screen(h.state().viewport.min, card).left_center() + Vec2::new(12.0, 0.0);
         h.hover_at(at);

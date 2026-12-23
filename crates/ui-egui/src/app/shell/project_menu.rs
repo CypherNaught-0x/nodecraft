@@ -101,11 +101,13 @@ pub(in crate::app) struct Chosen {
     pub storage: bool,
     pub appearance: Option<(&'static str, serde_json::Value)>,
     pub diagnostics: bool,
+    /// One of the zoom pill's, where the window has no room for it.
+    pub view: Option<&'static str>,
 }
 
 impl Chosen {
     pub fn any(&self) -> bool {
-        self.entry.is_some() || self.storage || self.appearance.is_some() || self.diagnostics
+        self.entry.is_some() || self.storage || self.appearance.is_some() || self.diagnostics || self.view.is_some()
     }
 }
 
@@ -129,10 +131,27 @@ impl NodeCraftApp {
         rows(ui, Group::Setup);
         ui.separator();
         rows(ui, Group::View);
+        let view = if room == Room::Tiny && !self.on_sheet() { self.zoom_rows(ui, t) } else { None };
         let appearance = self.appearance_menu(ui);
         rows(ui, Group::Help);
         let diagnostics = diagnostics_item(ui, t).clicked();
-        Chosen { storage, appearance, diagnostics, ..chosen }
+        Chosen { storage, appearance, diagnostics, view, ..chosen }
+    }
+
+    /// What the zoom pill does, for a window with no room for that.
+    fn zoom_rows(&self, ui: &mut egui::Ui, t: &Tokens) -> Option<&'static str> {
+        let cards = self.session.document().canvases().get(&self.canvas).is_some_and(|canvas| !canvas.nodes().is_empty());
+        let mut chosen = None;
+        for (id, icon, label, key, why_not) in [
+            ("canvas.fit_all", Some(Icon::Fit), "Fit all", Some("Shift+1"), (!cards).then_some("There are no cards yet")),
+            ("canvas.fit_selection", Some(Icon::FitSelected), "Fit selected", Some("Shift+2"), self.selection.is_empty().then_some("Select a card first")),
+            ("reset", None, "Zoom to 100 %", None, None),
+        ] {
+            if menu_item(ui, icon, label, key, why_not, t).clicked() {
+                chosen = Some(id);
+            }
+        }
+        chosen
     }
 
     pub(in crate::app) fn open_chosen(&mut self, chosen: Chosen, ctx: &egui::Context) {
@@ -141,6 +160,10 @@ impl NodeCraftApp {
         }
         if let Some(choice) = chosen.appearance {
             self.set_appearance(choice);
+        }
+        if chosen.view.is_some() {
+            self.shell.view_asked = chosen.view;
+            ctx.request_repaint();
         }
         if chosen.diagnostics {
             self.open_diagnostics();

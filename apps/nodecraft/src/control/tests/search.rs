@@ -69,6 +69,7 @@ fn active_minimap_refuses_every_external_search_then_release_restores_it() {
         ctx.memory_mut(|memory| memory.surrender_focus(focused));
     }
     h.run();
+    h.state_mut().navigation.visible = true;
     let map = nodecraft_ui_egui::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
     let from = map.center();
     h.hover_at(from);

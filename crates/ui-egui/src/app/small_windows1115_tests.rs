@@ -28,54 +28,54 @@ fn harness(size: Vec2, kind: crate::theme::ThemeKind) -> Harness<'static, NodeCr
 }
 
 #[test]
-fn the_navigation_panel_leaves_most_of_the_canvas_clear() {
+fn the_zoom_pill_and_the_map_leave_most_of_the_canvas_clear() {
     for size in SIZES {
-        let h = harness(size, crate::theme::ThemeKind::Dark);
+        let mut h = harness(size, crate::theme::ThemeKind::Dark);
         let t = h.state().theme.tokens();
         let viewport = h.state().viewport;
-        let layout = crate::navigation::layout(viewport, h.state().navigation.visible, t);
-        let cover = layout.overlay.intersect(viewport).area() / viewport.area();
-        assert!(cover <= 0.25, "{size:?}: the navigation panel covers {:.0}% of the canvas", cover * 100.0);
+        assert!(!h.state().navigation.visible, "{size:?}: the map is closed until it is opened");
+        let closed = crate::navigation::layout(viewport, false, t);
+        assert!(closed.overlay.area() / viewport.area() <= 0.05, "{size:?}: the pill is small");
+        // The map needs room; the zoom and Fit stay without it.
+        let short = viewport.height() < t.minimap_hide_height;
+        assert_eq!(h.query_by_role_and_label(Role::Button, "Show map").is_none(), short, "{size:?}");
+        if !short {
+            h.get_by_label("Show map").click();
+            h.run();
+            assert!(h.query_by_role_and_label(Role::Button, "Hide map").is_some(), "{size:?}");
+        }
+        let layout = crate::navigation::layout(viewport, true, t);
+        assert_eq!(layout.map_shown, !short, "{size:?}");
+        let cover = layout.overlay.area() / viewport.area();
+        assert!(cover <= 0.15, "{size:?}: the map and the pill cover {:.0}% of the canvas", cover * 100.0);
         assert!(viewport.contains_rect(layout.overlay), "{size:?}");
-        // The map hides itself in the smallest window; the zoom badge and Fit stay.
-        let small = viewport.width() < t.minimap_hide_width || viewport.height() < t.minimap_hide_height;
-        assert_eq!(layout.map_shown, !small, "{size:?}");
-        assert_eq!(h.query_by_role_and_label(Role::Button, "Hide map").is_some(), !small, "{size:?}");
+        assert!(!layout.map.intersect(layout.toolbar).is_positive(), "{size:?}: the map lies over the pill");
         let mut cells = Vec::new();
         for label in ["Fit all", "Fit selected", "100%"] {
             let rect = h.get_by_label(label).rect();
-            assert!(layout.toolbar.expand(1.0).contains_rect(rect), "{size:?}: {label} {rect:?} leaves the toolbar {:?}", layout.toolbar);
+            assert!(layout.toolbar.expand(1.0).contains_rect(rect), "{size:?}: {label} {rect:?} leaves the pill {:?}", layout.toolbar);
             cells.push(rect);
         }
         for (i, a) in cells.iter().enumerate() {
             for b in cells.iter().skip(i + 1) {
-                assert!(!a.intersect(*b).is_positive(), "{size:?}: toolbar buttons cross");
+                assert!(!a.intersect(*b).is_positive(), "{size:?}: the pill's buttons cross");
             }
         }
     }
-    // The map's size follows the canvas: the full window keeps the default size.
-    let t = crate::theme::ThemeKind::Dark.tokens();
-    let wide = crate::navigation::layout(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0)), true, t);
-    assert!((wide.overlay.width() - t.navigation_width).abs() < 0.5);
-    assert!((wide.map.height() - t.minimap_height).abs() < 0.5);
-    let small = crate::navigation::layout(Rect::from_min_size(Pos2::ZERO, Vec2::new(784.0, 504.0)), true, t);
-    assert!(small.overlay.width() < t.navigation_width && small.overlay.width() >= t.navigation_min_width);
 }
 
+/// The widest zoom there is, in the largest letters, stays inside the pill.
 #[test]
-fn toolbar_labels_fit_their_cells() {
-    let toolbar = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(240.0, 30.0));
-    let labels = [70.0, 50.0, 90.0];
-    let cells = crate::navigation::toolbar_cells(toolbar, &labels);
-    assert_eq!(cells.len(), 3);
-    for (cell, label) in cells.iter().zip(labels) {
-        assert!(cell.width() >= label && toolbar.expand(0.01).contains_rect(*cell));
+fn every_zoom_fits_the_pill() {
+    for zoom in [crate::canvas::MIN_ZOOM, 1.0, crate::canvas::MAX_ZOOM] {
+        let mut h = harness(SIZES[2], crate::theme::ThemeKind::Dark);
+        h.state_mut().view.zoom = zoom;
+        h.run();
+        let t = h.state().theme.tokens();
+        let pill = crate::navigation::layout(h.state().viewport, false, t).toolbar;
+        let rect = h.get_by_label(&format!("{:.0}%", zoom * 100.0)).rect();
+        assert!(pill.contains_rect(rect), "{zoom}: {rect:?} in {pill:?}");
     }
-    assert!((cells.iter().map(|c| c.width()).sum::<f32>() - toolbar.width()).abs() < 0.01);
-    // Labels wider than the toolbar share it rather than spill out of it.
-    let squeezed = crate::navigation::toolbar_cells(toolbar, &[200.0, 200.0]);
-    assert!(squeezed.iter().all(|cell| toolbar.expand(0.01).contains_rect(*cell)));
-    assert!(crate::navigation::toolbar_cells(toolbar, &[]).is_empty());
 }
 
 /// The run bar says less where it has less room, and never more than the size of the window allows.

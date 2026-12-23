@@ -319,15 +319,24 @@ fn no_click_falls_through_a_piece() {
     }
 }
 
-/// The panel of what is selected pushes a second one down to the map, which is drawn over panels.
+/// A panel taken out of the dock and put over the map has that room: the map is drawn over panels.
 #[test]
 fn the_map_gives_way_to_a_panel_that_reaches_it() {
     let mut h = harness(WINDOWS[1], ThemeKind::Dark);
-    fill(&mut h);
-    h.run_steps(6);
-    assert!(h.query_by_label("Hide map").is_some());
+    h.state_mut().navigation.visible = true;
     open_entry(&mut h, "Budgets");
     h.run_steps(8);
+    assert!(h.query_by_label("Hide map").is_some(), "beside the dock it stays");
+    let header = egui::AreaState::load(&h.ctx, egui::Id::new("nodecraft.budgets")).unwrap().rect().left_top() + Vec2::new(60.0, 16.0);
+    h.drag_at(header);
+    for by in [Vec2::new(-40.0, 40.0), Vec2::new(-40.0, 500.0)] {
+        h.run_steps(2);
+        h.hover_at(header + by);
+    }
+    h.run_steps(2);
+    h.drop_at(header + Vec2::new(-40.0, 500.0));
+    h.run_steps(8);
+    assert!(h.state().shell.dock.holder().is_none());
     assert!(h.query_by_label("Hide map").is_none());
     let save = h.get_by_role_and_label(Role::Button, "Save").rect().center();
     assert_eq!(h.ctx.layer_id_at(save).map(|layer| layer.order), Some(crate::floating::PANEL_ORDER), "nothing lies on Save");
@@ -454,6 +463,9 @@ fn render_the_frame() {
             save(&mut h, "full");
             open_entry(&mut h, "Budgets");
             save(&mut h, "budgets");
+            h.state_mut().navigation.visible = true;
+            save(&mut h, "map");
+            h.state_mut().navigation.visible = false;
             h.state_mut().budgets.open = false;
             open_entry(&mut h, "File");
             h.run_steps(4);

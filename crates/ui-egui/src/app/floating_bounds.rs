@@ -47,6 +47,7 @@ impl NodeCraftApp {
         let corner = frame.rail.filter(|_| frame.room == super::shell::Room::Tiny);
         let reached = || [Some(overlay), corner].into_iter().flatten().any(|rect| crate::floating::reaches(ctx, rect, !drawn));
         let covered = !self.on_sheet() && (filled || self.notices.strip() > 0.0 || reached());
+        self.navigation.away = frame.room == super::shell::Room::Tiny;
         if !drawn {
             self.navigation.covered = covered;
         } else if self.navigation.covered != covered {

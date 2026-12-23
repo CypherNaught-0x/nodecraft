@@ -177,6 +177,7 @@ fn active_minimap_drag_refuses_external_navigation_until_release() {
     app.session.dispatch("edit.undo", &json!({})).unwrap();
     assert!(app.session.can_undo() && app.session.can_redo());
     let mut h = Harness::builder().with_size(egui::vec2(1000.0, 700.0)).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    h.state_mut().navigation.visible = true;
     let map = nodecraft_ui_egui::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
     let from = map.center() + egui::vec2(20.0, 0.0);
     h.hover_at(from);
