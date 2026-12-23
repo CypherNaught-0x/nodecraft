@@ -29,4 +29,9 @@ draws is taller.
 
 **What acts on a card is in its toolbar, what changes its run is on the card.** The toolbar repeated the model,
 the ratio and the strengths. It has icons now for Expand, Save result, Duplicate, Improve prompt, Open as app
-and the card's menu, which was only to be had by a right-click.
+and the card's menu, which was only to be had by a right-click. That
+toolbar is the one place in sight for Open as app, which the run bar had as well; the palette keeps it.
+
+**A version, a backup and a copy keep the field.** It is part of the canvas, so restoring a named version or a
+backup brings it back as it was saved, and comparing with a version doesn't call a canvas that only differs in
+this the same.
