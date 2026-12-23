@@ -394,6 +394,79 @@ fn a_selection_is_all_a_zip_holds() {
     assert!(report["entries"].as_array().unwrap().iter().all(|entry| entry["result"]["node"] == json!(MANY)), "{report}");
 }
 
+/// The window `id` lies whole on the screen at the sizes its neighbours are checked at, with none
+/// of its controls over another, and `answer` can be reached.
+fn fits(h: &mut App, id: &str, answer: &str) {
+    for size in [(1280.0, 720.0), (1000.0, 700.0), (640.0, 400.0), (320.0, 200.0), (1000.0, 900.0)] {
+        h.set_size(size.into());
+        h.run_steps(8);
+        let what = format!("{id} at {size:?}");
+        // In a short one there may be only file names in sight until it is scrolled.
+        if size.1 > 400.0 {
+            crate::app::panel_check::check_question(h, egui::Id::new(id.to_owned()), &what);
+        }
+        // A window too short for it all scrolls, as every question does.
+        h.hover_at(h.ctx.content_rect().center());
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -4000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(30);
+        crate::app::panel_check::check_question(h, egui::Id::new(id.to_owned()), &what);
+        let button = h.get_all_by_label(answer).last().unwrap().rect();
+        assert!(h.ctx.content_rect().contains_rect(button), "{what}: {answer} {button:?}");
+    }
+}
+
+#[test]
+fn the_results_window_is_asked_whole_in_small_windows() {
+    let _serial = EXPORT_TESTS.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for folders in [true, false] {
+        let _windows = (!folders).then(NoFolders::new);
+        let mut h = many(12);
+        let runner = Arc::new(Held::default());
+        h.state_mut().exports.runner = Some(runner.clone());
+        open_results(&mut h);
+        fits(&mut h, "results_save966", "Cancel");
+        h.state_mut().exports.answer = Some(dir.path().join("many.zip"));
+        press_top(&mut h, "Save as ZIP…");
+        wait(&mut h, SAVING);
+        fits(&mut h, "results_save966", "Cancel save");
+        runner.0.lock().unwrap().take().unwrap().run();
+        wait(&mut h, DONE);
+        fits(&mut h, "results_save966", "Done");
+    }
+}
+
+#[test]
+fn a_cards_zip_can_be_cancelled_in_small_windows() {
+    let _serial = EXPORT_TESTS.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Renders.zip");
+    let mut h = show(app(&png(), "image/png", true));
+    let runner = Arc::new(Held::default());
+    h.state_mut().exports.runner = Some(runner.clone());
+    h.state_mut().exports.answer = Some(path.clone());
+    press(&mut h, "Save as ZIP…");
+    h.run_steps(4);
+    fits(&mut h, "card_export746", "Cancel export");
+    press_top(&mut h, "Cancel export");
+    runner.0.lock().unwrap().take().unwrap().run();
+    finish(&mut h);
+    assert!(!path.exists());
+    // What it says about it stands on the canvas, clear of the bars around it.
+    for size in [(1280.0, 720.0), (640.0, 400.0)] {
+        h.set_size(size.into());
+        h.run_steps(8);
+        let said = h.state().notice.as_deref().unwrap().to_owned();
+        let notice = h.get_by_label(&said).rect();
+        assert!(h.state().viewport.contains_rect(notice), "{said}: {notice:?} in {:?}", h.state().viewport);
+    }
+}
+
 #[test]
 fn an_export_cards_buttons_stand_in_two_columns() {
     let h = show(app(&png(), "image/png", true));
