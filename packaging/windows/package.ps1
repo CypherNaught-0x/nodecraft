@@ -10,7 +10,7 @@
   The binaries link the C runtime statically (+crt-static), so neither the MSI nor the portable
   zip needs the Visual C++ redistributable. Signing is delegated to sign.ps1 (skipped with a
   warning when no signing secrets are set). The release workflow compiles with -BuildOnly first and
-  packages with -SkipBuild, so no dependency's build script runs while a signing secret can be read.
+  packages with -SkipBuild, so no dependency's build script runs in a step that has a signing secret.
 
   Needs: Rust (MSVC toolchain + the target), the Windows SDK (rc.exe, signtool.exe),
   and WiX v5: dotnet tool install --global wix --version 5.0.2
