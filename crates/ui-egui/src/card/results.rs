@@ -45,8 +45,8 @@ pub(super) fn chip(ui: &mut egui::Ui, corner: Pos2, over: bool, node: &Node, car
     let active = node.active.and_then(|id| node.history.iter().position(|g| g.id == id));
     let place = Rect::from_min_max(corner - Vec2::new(width(ui, node), states::CHIP), corner);
     let round = states::CHIP / 2.0;
-    let (ground, ink) = if over { (t.chip_fill, t.chip_text) } else { (t.control_fill, t.text) };
-    ui.painter().rect_filled(place, round, ground);
+    let ink = if over { t.chip_text } else { t.text };
+    states::chip_ground(ui.painter(), place, over, t);
     let lift = ink.gamma_multiply(0.16);
     let under = |ui: &egui::Ui, response: &egui::Response, part: Rect| {
         let fill = match crate::theme::State::of(response) {

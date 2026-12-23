@@ -37,8 +37,8 @@ pub fn title(node: &Node, descriptor: Option<&NodeDescriptor>) -> String {
     clipped
 }
 
-/// What stands before a card's title: what kind of thing it makes, in the colour of its type.
-fn tile(node: &Node, descriptor: Option<&NodeDescriptor>, t: &Tokens) -> crate::controls::Tile<'static> {
+/// The sign of a card: its own, or that of what it makes.
+pub(super) fn sign(node: &Node, descriptor: Option<&NodeDescriptor>) -> crate::icons::Icon {
     use crate::icons::Icon;
     let made = descriptor.map_or(node.outputs.as_slice(), |d| d.outputs.as_slice()).first().map(|port| port.port_type.modality);
     let own = match node.kind.as_str() {
@@ -49,13 +49,23 @@ fn tile(node: &Node, descriptor: Option<&NodeDescriptor>, t: &Tokens) -> crate::
         nodecraft_nodes::deck::ID => Some(Icon::Document),
         _ => None,
     };
-    let icon = own.unwrap_or_else(|| match (descriptor, made) {
-        (Some(d), Some(_)) if d.category == nodecraft_nodes::Category::Action => Icon::Sliders,
+    own.unwrap_or_else(|| match (descriptor, made) {
         (_, Some(made)) => Icon::of(made),
         // A note, whose whole point is its words.
         (Some(_), None) => Icon::Text,
         (None, None) => Icon::File,
-    });
+    })
+}
+
+/// What stands before a card's title: what kind of thing it makes, in the colour of its type.
+fn tile(node: &Node, descriptor: Option<&NodeDescriptor>, t: &Tokens) -> crate::controls::Tile<'static> {
+    use crate::icons::Icon;
+    let made = descriptor.map_or(node.outputs.as_slice(), |d| d.outputs.as_slice()).first().map(|port| port.port_type.modality);
+    // Its title row has room to say that it works on something rather than making it from nothing.
+    let icon = match sign(node, descriptor) {
+        icon if made.is_some_and(|made| icon == Icon::of(made)) && descriptor.is_some_and(|d| d.category == nodecraft_nodes::Category::Action) => Icon::Sliders,
+        icon => icon,
+    };
     crate::controls::Tile::Kind(icon, made.map_or(t.text_muted, |made| t.wire(made)))
 }
 

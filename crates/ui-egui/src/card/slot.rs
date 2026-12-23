@@ -22,6 +22,8 @@ pub(super) struct Slot<'a> {
     pub missing: Option<&'a ParamSpec>,
     /// A run is making something to show here.
     pub making: bool,
+    /// What is said about that, for a card with no place of its own for it.
+    pub note: Option<&'a str>,
 }
 
 /// How tall a sound is where the card has something else to show too.
@@ -64,7 +66,7 @@ pub(super) fn show(
     t: &Tokens,
 ) {
     use crate::result_save::Hit;
-    let Slot { node, descriptor, images, grid, partial, connected: connected_media, local_text, video, audio, mesh, missing, making } = slot;
+    let Slot { node, descriptor, images, grid, partial, connected: connected_media, local_text, video, audio, mesh, missing, making, note } = slot;
     let over = save_pointer.is_some_and(|point| area.contains(point));
     if crate::text_preview::eligible(descriptor) {
         ground(ui.painter(), area, t);
@@ -106,6 +108,9 @@ pub(super) fn show(
         if over {
             *save_hit = Some(Hit::Mesh);
         }
+    } else if let Some(note) = note.filter(|_| node.kind == nodecraft_nodes::generation::AUDIO_KIND && node.history.is_empty()) {
+        empty(ui, area, Icon::Audio, note, t);
+        ui.interact(area, ui.id().with("audio"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, note));
     } else if node.kind == nodecraft_nodes::generation::AUDIO_KIND {
         show_audio(ui, area, &crate::audio::AudioView::Unavailable(NO_SOUND), intents, t);
     } else if let Some(ParamSpec { control: ParamControl::Asset { modality }, .. }) = missing {
@@ -120,8 +125,12 @@ pub(super) fn show(
         // The poster and the title row say it for a screen reader.
         empty(ui, area, icon(descriptor), state, t);
     } else if making && node.active.is_none() {
-        // What is said on it says so.
-        empty(ui, area, icon(descriptor), "", t);
+        // What is said on it says so: the sign goes over that, where there is room.
+        ground(ui.painter(), area, t);
+        let clear = area.with_max_y(area.bottom() - states::CHIP - t.space_s);
+        if clear.height() >= t.icon_large_size + t.space_s * 2.0 {
+            icon(descriptor).paint(ui.ctx(), ui.painter(), Rect::from_center_size(clear.center(), Vec2::splat(t.icon_large_size)), t.text_muted, t);
+        }
     } else {
         picture(ui, area, &crate::preview::Preview::Unavailable(NO_PREVIEW), None, (0, 0), t);
     }
@@ -133,11 +142,27 @@ impl Slot<'_> {
         self.node.kind == nodecraft_nodes::generation::TEXT_KIND || crate::text_preview::eligible(self.descriptor)
     }
 
-    /// The part of `area` something can lie on: a video's controls stay free.
-    pub fn floor(&self, area: Rect, t: &Tokens) -> Rect {
-        let plays = self.images.0.is_empty() && matches!(self.video, Some(crate::video::VideoView::Frame { .. }));
-        if plays { area.with_max_y(area.bottom() - t.control_height - t.space_xs) } else { area }
+    /// The part of `area` something can lie on, and whether that is a picture: a video's controls stay
+    /// free, and what is said about a picture stands on it, not under it.
+    pub fn floor(&self, area: Rect, t: &Tokens) -> (Rect, bool) {
+        use crate::{preview::Preview, video::VideoView};
+        let several = self.images.1 > 1 && self.grid.is_none();
+        match (self.images.0.first().and_then(|row| row.first()), self.video) {
+            (Some(Preview::Ready { .. }), _) if several => (area, true),
+            (Some(Preview::Ready { size, .. }), _) => (on(area, whole(area, *size)), true),
+            (Some(_), _) => (area, false),
+            (None, Some(VideoView::Frame { size, .. })) => {
+                let above = area.with_max_y(area.bottom() - t.control_height - t.space_xs);
+                (on(above, whole(above, *size)), true)
+            }
+            (None, _) => (area, self.mesh.is_some()),
+        }
     }
+}
+
+/// Where in `area` things are said about its `picture`: on it, or beside one too narrow for them.
+pub(super) fn on(area: Rect, picture: Rect) -> Rect {
+    if picture.width() < area.width() * 0.75 { Rect::from_x_y_ranges(area.x_range(), picture.y_range()) } else { picture }
 }
 
 /// The sign of what `descriptor`'s card makes.

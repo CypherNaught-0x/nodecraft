@@ -249,11 +249,11 @@ pub struct CardView<'a> {
     /// What the card says about its run and its result (`app/card_states.rs`).
     pub(crate) status: &'a states::Status,
     /// Draws the picture a running job sent of what it is making, where the result will be. Returns
-    /// whether there was one to draw.
+    /// where it is, if there was one to draw.
     pub(crate) sketch: Option<Sketch<'a>>,
 }
 
-pub(crate) type Sketch<'a> = &'a mut dyn FnMut(&egui::Ui, Rect) -> bool;
+pub(crate) type Sketch<'a> = &'a mut dyn FnMut(&egui::Ui, Rect) -> Option<Rect>;
 
 /// The layer a card is drawn on, above `canvas`. It doesn't depend on which `Ui` draws the card, so a
 /// card keeps its place among the others while a menu holds the canvas.
@@ -333,7 +333,7 @@ pub fn show(
     parent.ctx().set_transform_layer(layer, transform);
     let framed = view.zoom >= BODY_MIN_ZOOM;
     let object = frame::object(rect, view.zoom, t);
-    let title_row = if framed { frame::head(object, rect, t) } else { poster::name_row(rect, view.zoom, t) };
+    let title_row = if framed { frame::head(object, rect, t) } else { poster::name_row(rect, status.marks.len(), view.zoom, t) };
     let mut ui = parent.new_child(egui::UiBuilder::new().id_salt(("node", node.id)).layer_id(layer).max_rect(rect.union(title_row)));
     // Egui layer transforms affect painting and pointer input, but AccessKit bounds remain
     // in world coordinates. Transform the card's accessibility subtree as well.
@@ -466,7 +466,7 @@ pub fn show(
         };
         // The chip for the results lies on what they are, where that is a picture or words.
         let on_slot = want == layout::Want::Shown && node.kind != nodecraft_nodes::deck::ID;
-        let row = if node.history.is_empty() || on_slot { 0.0 } else { states::CHIP + t.control_gap };
+        let row = if on_slot || node.history.is_empty() { 0.0 } else { states::CHIP + t.control_gap };
         let parts = layout::share(rect, row, want, wanted, draw_composer.is_some(), t);
         if let Some(row) = parts.history {
             let chip = results::width(&ui, node);
@@ -489,6 +489,7 @@ pub fn show(
                 mesh,
                 missing: settings.missing,
                 making: status.going.is_some(),
+                note: status.note.as_deref(),
             };
             // A bypassed card keeps its picture, faintly; words stay as readable as any.
             let faint = bypassed && !crate::text_preview::eligible(descriptor) && node.kind != nodecraft_nodes::generation::TEXT_KIND;
@@ -508,23 +509,24 @@ pub fn show(
                 } else {
                     0.0
                 };
-                let floor = slot.floor(area, t);
-                let drawn = sketch.is_some_and(|sketch| sketch(&ui, area));
-                if !drawn {
+                let (floor, on_picture) = slot.floor(area, t);
+                let drawn = sketch.and_then(|sketch| sketch(&ui, area));
+                let (floor, on_picture) = drawn.map_or((floor, on_picture), |picture| (slot::on(area, picture), true));
+                if drawn.is_none() {
                     let spare = place == layout::Want::Spare && status.going.is_none();
                     slot::show(&mut ui, area, foot, slot, spare, view.zoom, save_pointer, &mut save_hit, &mut context, &mut intents, t);
                 }
                 ui.set_opacity(opacity);
                 let chip = if on_slot { results::width(&ui, node) } else { 0.0 };
-                if words && !drawn {
+                if words && drawn.is_none() {
                     let line = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - foot), area.max).shrink2(Vec2::new(t.space_s, 0.0));
                     states::line(&ui, line.with_max_y(area.bottom() - t.space_s).with_max_x(line.right() - chip - t.space_s), status, t);
-                } else {
-                    states::over(&ui, if drawn { area } else { floor }, status, chip, t);
+                } else if on_slot {
+                    states::over(&ui, floor, on_picture, status, chip, t);
                 }
                 if on_slot {
-                    let corner = if drawn { area } else { floor }.right_bottom() - Vec2::splat(t.space_s);
-                    intents.extend(results::chip(&mut ui, corner, !words || drawn, node, response.has_focus(), t).map(Intent::History));
+                    let corner = floor.right_bottom() - Vec2::splat(t.space_s);
+                    intents.extend(results::chip(&mut ui, corner, on_picture, node, response.has_focus(), t).map(Intent::History));
                 }
             }
             ui.set_opacity(opacity);
@@ -564,7 +566,7 @@ pub fn show(
         }
     }
     if !framed {
-        poster::state(&ui, rect, status, view.zoom, &mut intents, t);
+        poster::state(&ui, rect, poster::on_picture(images.0.first().and_then(|row| row.first())), status, view.zoom, &mut intents, t);
         editor.mark_hidden();
     }
     let ports = frame::ports(&ui, rect, node, descriptor, inputs, links, view.zoom, solid);

@@ -22,11 +22,16 @@ const NAME_ROW: f32 = 22.0;
 /// How much of the type's colour is in the ground of a card that has no picture and no words.
 const TINT: f32 = 0.4;
 
-/// Where the name of `card` goes: along its bottom edge.
-pub(super) fn name_row(card: Rect, zoom: f32, t: &Tokens) -> Rect {
+/// Where the name of `card` goes: along its bottom edge, and on a low card up to its `marks`.
+pub(super) fn name_row(card: Rect, marks: usize, zoom: f32, t: &Tokens) -> Rect {
     let height = (NAME_ROW / zoom).min(card.height());
     let side = (t.space_s / zoom).min(card.width() * 0.1);
-    Rect::from_min_max(Pos2::new(card.left() + side, card.bottom() - height), Pos2::new(card.right() - side, card.bottom()))
+    let mut row = Rect::from_min_max(Pos2::new(card.left() + side, card.bottom() - height), Pos2::new(card.right() - side, card.bottom()));
+    let signs = super::states::corner_size(marks, t) / zoom;
+    if marks > 0 && signs.y > card.height() - height {
+        row.max.x = (card.right() - signs.x).max(row.left());
+    }
+    row
 }
 
 /// Whether there is a picture for the name to lie on.
@@ -101,7 +106,7 @@ pub(super) fn show(
         }
         return;
     }
-    let inner = Rect::from_min_max(card.min, Pos2::new(card.right(), name_row(card, zoom, t).top())).shrink(t.space_xs / zoom);
+    let inner = Rect::from_min_max(card.min, Pos2::new(card.right(), name_row(card, 0, zoom, t).top())).shrink(t.space_xs / zoom);
     if !inner.is_positive() {
         return;
     }
@@ -111,13 +116,17 @@ pub(super) fn show(
     // Narrower than a few letters, text would be all ellipsis.
     if inner.width() >= size * 4.0 {
         let kind = descriptor.map_or("Unknown node", |d| d.label.as_str());
-        lines.push(one_line(&painter, kind, size, inner.width(), t.text_muted));
+        // Its name says it already where nobody has given it another.
+        if super::title::title(node, descriptor) != kind {
+            lines.push(one_line(&painter, kind, size, inner.width(), t.text_muted));
+        }
         if let Some(state) = super::states::state(node, descriptor) {
             lines.push(one_line(&painter, state, size, inner.width(), t.text_muted));
         }
     }
     let side = t.icon_large_size.max(t.icon_size / zoom).min(inner.height());
-    let mut sign = true;
+    // Never so small that it is only a speck.
+    let mut sign = side >= t.icon_small_size / zoom;
     let height = |lines: &[std::sync::Arc<egui::Galley>], sign: bool| lines.iter().fold(if sign { side } else { -gap }, |sum, line| sum + gap + line.size().y);
     // On a low card the sign goes first, then whether there is a result.
     while height(&lines, sign) > inner.height() {
@@ -130,7 +139,7 @@ pub(super) fn show(
     let mut y = inner.center().y - height(&lines, sign) * 0.5;
     if sign {
         let place = Rect::from_center_size(Pos2::new(inner.center().x, y + side / 2.0), Vec2::splat(side));
-        super::slot::icon(descriptor).paint(ui.ctx(), &painter, place, color, t);
+        super::title::sign(node, descriptor).paint(ui.ctx(), &painter, place, color, t);
         y += side + gap;
     }
     for line in lines {
@@ -141,17 +150,18 @@ pub(super) fn show(
 }
 
 /// What the card's state is, over all the rest: how far a run is along the top edge, and an icon in the
-/// corner. Farther out, an outline says that something is wrong.
-pub(super) fn state(ui: &egui::Ui, card: Rect, status: &super::states::Status, zoom: f32, intents: &mut Vec<super::Intent>, t: &Tokens) {
+/// corner. Farther out, an outline says that something is wrong. `picture`: the card shows one.
+pub(super) fn state(ui: &egui::Ui, card: Rect, picture: bool, status: &super::states::Status, zoom: f32, intents: &mut Vec<super::Intent>, t: &Tokens) {
     if let Some(share) = status.going.as_ref().and_then(|going| going.share).filter(|share| share.is_finite()) {
         let side = f32::from(t.card_radius).min(card.width() / 4.0);
         let track = Rect::from_min_size(Pos2::new(card.left() + side, card.top()), Vec2::new(card.width() - side * 2.0, 3.0 / zoom));
-        ui.painter().rect_filled(track, 0.0, t.chip_fill);
+        let (ground, ink) = if picture { (t.chip_fill, t.chip_text) } else { (t.control_stroke, t.accent) };
+        ui.painter().rect_filled(track, 0.0, ground);
         let done = track.with_max_x(track.left() + track.width() * share.clamp(0.0, 1.0));
-        ui.painter().rect_filled(done, 0.0, t.accent);
+        ui.painter().rect_filled(done, 0.0, ink);
     }
     if zoom >= NAME_MIN_ZOOM {
-        super::states::corner(ui, card, status, zoom, intents, t);
+        super::states::corner(ui, card, picture, status, zoom, intents, t);
         return;
     }
     if let Some(color) = status.marks.iter().find_map(|mark| mark.kind.outline(t)) {

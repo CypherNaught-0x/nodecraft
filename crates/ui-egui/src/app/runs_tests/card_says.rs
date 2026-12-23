@@ -1,0 +1,159 @@
+//! What a card says about its run, in every state a real run leaves it in: an icon and a word in the
+//! title row, and where the result goes what happened, what it cost and what can be done.
+use super::*;
+use nodecraft_engine::run_jobs::JobState;
+
+fn run(h: &mut Harness<'static, NodeCraftApp>) {
+    press(h, Role::Button, "Generate");
+    frames_until(h, |app| app.run_confirm.is_some());
+    accept(h);
+}
+
+/// What is written on screen.
+fn written(h: &Harness<'static, NodeCraftApp>) -> Vec<String> {
+    super::super::overview_tests::texts(h).into_iter().map(|(text, _)| text).collect()
+}
+
+fn slow() -> MockProvider {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    image(slow)
+}
+
+fn running(mock: &MockProvider) -> Harness<'static, NodeCraftApp> {
+    let mut h = scene(making(mock.clone()));
+    run(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|job| job.sent && job.state != JobState::Queued)));
+    h
+}
+
+/// Makes the card's job look as `edit` leaves it.
+fn job(h: &mut Harness<'static, NodeCraftApp>, edit: impl Fn(&mut nodecraft_engine::run_jobs::JobView)) {
+    h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| jobs.iter_mut().for_each(&edit));
+    h.run();
+}
+
+#[test]
+fn a_running_card_says_how_far_it_is_and_what_stopping_it_leaves() {
+    let mock = slow();
+    let mut h = running(&mock);
+    job(&mut h, |job| {
+        job.state = JobState::Running { attempt: 1, waiting: false, position: None, fraction: Some(0.42), message: None, reconnecting: false };
+        job.timing.elapsed_ms = Some(20_000);
+        job.timing.typical_ms = Some(60_000);
+    });
+    let texts = written(&h);
+    assert!(texts.iter().any(|text| text == "42 %"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "About 0:30 left"), "{texts:?}");
+    // The run button stops it, and still shows what the run was admitted at.
+    let stop = h.get_by_role_and_label(Role::Button, "Stop this card");
+    assert_eq!(stop.accesskit_node().value().as_deref(), Some("0.04 USD est."));
+    // Before the model has a usual time, only the time so far is known.
+    job(&mut h, |job| {
+        job.state = JobState::Running { attempt: 1, waiting: false, position: None, fraction: None, message: None, reconnecting: false };
+        job.timing.typical_ms = None;
+    });
+    let texts = written(&h);
+    assert!(texts.iter().any(|text| text == "Running") && texts.iter().any(|text| text == "0:20 so far"), "{texts:?}");
+    job(&mut h, |job| job.state = JobState::Queued);
+    let texts = written(&h);
+    assert!(texts.iter().any(|text| text == "Waiting") && texts.iter().any(|text| text == "Starts when there is room"), "{texts:?}");
+
+    // Where the run button can't be pressed, a square in the title row does it.
+    h.state_mut().view.zoom = 0.7;
+    h.run();
+    let card = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&N).unwrap());
+    let square = h
+        .get_all_by_role_and_label(Role::Button, "Stop this card")
+        .map(|node| node.rect())
+        .find(|rect| rect.center().y < card.top())
+        .expect("a stop button in the title row");
+    assert!(square.width() >= 23.9 && square.height() >= 23.9, "{square:?}");
+    h.hover_at(square.center());
+    h.run();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: square.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.step();
+    }
+    frames_until(&mut h, idle);
+    assert_eq!(mock.cancelled().len(), 1);
+    h.state_mut().view.zoom = 1.0;
+    h.run();
+    h.get_by_label("Stopped");
+    h.get_by_label("It was already sent");
+    h.get_by_label("It was stopped after that, so it may still be billed.");
+    // Running it again asks about the price first.
+    press(&mut h, Role::Button, "Run again");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    assert_eq!(mock.requests().len(), 1, "nothing is sent before that is accepted");
+}
+
+#[test]
+fn a_running_price_is_never_said_as_less_than_it_may_be() {
+    let mut h = running(&slow());
+    let price = |h: &Harness<'static, NodeCraftApp>| h.get_by_role_and_label(Role::Button, "Stop this card").accesskit_node().value();
+    job(&mut h, |job| job.up_to = true);
+    assert_eq!(price(&h).as_deref(), Some("up to 0.04 USD"));
+    job(&mut h, |job| job.estimate = None);
+    assert_eq!(price(&h).as_deref(), Some("Price not known"));
+    job(&mut h, |job| job.priced = false);
+    assert_eq!(price(&h).as_deref(), Some("Free"));
+}
+
+#[test]
+fn a_failed_card_says_what_happened_and_whether_it_cost_something() {
+    // Refused before it started: nothing to pay.
+    let mut refusing = MockModel::new(MockOutput::Image);
+    refusing.fail = Some(MockFailure::Submit(nodecraft_providers::ErrorKind::Auth));
+    let refused = image(refusing);
+    let mut h = scene(making(refused.clone()));
+    run(&mut h);
+    let failed = |app: &NodeCraftApp| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some());
+    frames_until(&mut h, failed);
+    assert!(written(&h).iter().any(|text| text == "Failed"));
+    let charged = h.state().runs.as_ref().unwrap().jobs().iter().any(|job| job.may_have_been_charged());
+    assert_eq!(h.query_by_label_contains("Not charged.").is_some(), !charged);
+    assert_eq!(h.query_by_label_contains("It may still be billed.").is_some(), charged);
+    // Details lead to the queue; trying again asks about the price first.
+    press(&mut h, Role::Button, "Details");
+    assert!(h.state().queue_open);
+    h.state_mut().queue_open = false;
+    h.run();
+    let before = refused.requests().len();
+    press(&mut h, Role::Button, "Try again");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    assert_eq!(refused.requests().len(), before);
+}
+
+#[test]
+fn a_finished_card_says_so_for_three_seconds() {
+    let mut h = scene(making(image(MockModel::new(MockOutput::Image))));
+    run(&mut h);
+    frames_until(&mut h, |app| idle(app) && !node(app).history.is_empty());
+    let says = |h: &Harness<'static, NodeCraftApp>| written(h).iter().any(|text| text.starts_with("Done"));
+    assert!(says(&h));
+    let finished = h.ctx.input(|i| i.time);
+    while h.ctx.input(|i| i.time) < finished + 3.5 {
+        h.step();
+    }
+    assert!(!says(&h), "then it is a card like any other");
+    assert!(h.query_by_label("It was already sent").is_none());
+}
+
+#[test]
+fn a_paid_result_that_waits_is_kept_from_its_card_without_paying_again() {
+    // The card is gone from what the run was for: its result waits for a decision.
+    let mock = image(MockModel { cut_short: Some("the picture stops half way"), ..MockModel::new(MockOutput::Image) });
+    let mut h = scene(making(mock.clone()));
+    run(&mut h);
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.held().len() == 1));
+    h.run();
+    assert!(written(&h).iter().any(|text| text == "Needs you"));
+    h.get_by_label("A paid result isn't on its card");
+    h.get_by_label("The picture stops half way. Keeping it sends and charges nothing.");
+    let sent = mock.requests().len();
+    press(&mut h, Role::Button, "Keep result");
+    frames_until(&mut h, |app| !node(app).history.is_empty());
+    assert_eq!(mock.requests().len(), sent, "nothing is sent or charged");
+    assert!(h.query_by_label("A paid result isn't on its card").is_none());
+}

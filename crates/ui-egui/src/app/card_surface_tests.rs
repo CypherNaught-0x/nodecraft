@@ -182,7 +182,7 @@ fn film() -> (NodeCraftApp, [NodeId; 7]) {
     (app, ids)
 }
 
-fn pictured(name: &str, size: Vec2, app: NodeCraftApp, scene: impl Fn(&mut Shell)) {
+pub(super) fn pictured(name: &str, size: Vec2, app: NodeCraftApp, scene: impl Fn(&mut Shell)) {
     let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") else { return };
     let mut h = appearance::look_tests::shell(app, size, crate::theme::ThemeKind::Dark);
     for _ in 0..60 {

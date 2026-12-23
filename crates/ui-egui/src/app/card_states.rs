@@ -21,13 +21,18 @@ pub(super) struct CardStates {
     working: BTreeMap<NodeId, JobKey>,
     /// Those that finished since, when, and what they say about it.
     done: BTreeMap<NodeId, (f64, String)>,
+    /// What cards are made to say, for a picture of it.
+    #[cfg(test)]
+    pub(super) posed: BTreeMap<NodeId, Status>,
 }
 
 impl CardStates {
     /// Notes which cards finished since the last frame. Call before the cards are drawn.
     pub(super) fn refresh(&mut self, runs: Option<&Runs>, canvas: CanvasId, ctx: &egui::Context) {
         if self.canvas != Some(canvas) {
-            *self = Self { canvas: Some(canvas), ..Self::default() };
+            self.canvas = Some(canvas);
+            self.working.clear();
+            self.done.clear();
         }
         let now = ctx.input(|i| i.time);
         self.done.retain(|_, (since, _)| now - *since < DONE_FOR);
@@ -76,6 +81,10 @@ impl Facts<'_> {
     /// What `node`'s card says. What it does comes first, then what became of it, then what is wrong
     /// with its result.
     pub(super) fn of(&self, canvas: CanvasId, node: NodeId, t: &Tokens) -> Status {
+        #[cfg(test)]
+        if let Some(posed) = self.states.posed.get(&node) {
+            return posed.clone();
+        }
         let mut status = Status::default();
         let mut running = false;
         if let Some(runs) = self.runs {
@@ -177,7 +186,7 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
 }
 
 /// Why a run gave nothing, what to do about it and what it cost.
-fn failure(reason: &str, bill: Option<&str>, details: Option<Act>) -> Message {
+pub(super) fn failure(reason: &str, bill: Option<&str>, details: Option<Act>) -> Message {
     let (title, mut about) = match cause_of(reason) {
         Some(cause) => (sentence(failure_label(cause, reason)).trim_end_matches('.').to_owned(), failure_hint(cause, reason).to_owned()),
         None if is_skipped(reason) => {
@@ -312,7 +321,7 @@ fn cost<'a>(jobs: impl Iterator<Item = &'a JobView>) -> Cost {
 }
 
 /// Draws the picture a running job sent of what it is making in `area` of its card, in its own shape.
-/// Returns whether there is one to see.
+/// Returns where it is, if there is one to see.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn sketch(
     ui: &egui::Ui,
@@ -323,7 +332,7 @@ pub(super) fn sketch(
     area: Rect,
     zoom: f32,
     t: &Tokens,
-) -> bool {
+) -> Option<Rect> {
     // A tile takes the room a card's tokens give it: here, that of the card's picture.
     let own =
         Tokens { card_width: area.width(), card_preview_height: area.height(), card_radius: t.control_radius, panel_stroke: egui::Color32::TRANSPARENT, ..*t };
@@ -333,14 +342,14 @@ pub(super) fn sketch(
     if let crate::preview::Preview::Ready { source_size, .. } = previews.request(ui.ctx(), picture.hash, edge, || Some(picture.bytes.to_vec())) {
         ui.data_mut(|data| data.insert_temp(shape_id, source_size));
     }
-    let Some([width, height]) = ui.data(|data| data.get_temp::<[u32; 2]>(shape_id)) else { return false };
+    let [width, height] = ui.data(|data| data.get_temp::<[u32; 2]>(shape_id))?;
     let shape = Vec2::new(width.max(1) as f32, height.max(1) as f32);
     let shown = shape * (area.width() / shape.x).min(area.height() / shape.y);
-    let Some(tile) = tiles.tile(ui.ctx(), previews, node, picture, area.center() - shown / 2.0, zoom, &own) else { return false };
+    let tile = tiles.tile(ui.ctx(), previews, node, picture, area.center() - shown / 2.0, zoom, &own)?;
     ui.painter().rect_filled(area, t.control_radius, t.prompt_fill);
     // A card draws in the canvas's own coordinates.
     tile.paint(ui, ui.painter(), &CanvasView { zoom: 1.0, pan: Vec2::ZERO }, Pos2::ZERO, &own);
-    true
+    Some(Rect::from_center_size(area.center(), shown))
 }
 
 impl NodeCraftApp {

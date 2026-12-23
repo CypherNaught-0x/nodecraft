@@ -4208,6 +4208,8 @@ mod held_restart_tests;
 mod stale_tests;
 
 #[cfg(test)]
+mod card_states_tests;
+#[cfg(test)]
 mod card_surface_tests;
 #[cfg(test)]
 mod floating957_tests;

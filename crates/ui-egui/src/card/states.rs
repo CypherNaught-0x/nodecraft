@@ -300,30 +300,41 @@ pub(super) fn stop_key(ui: &mut egui::Ui, going: &Going, intents: &mut Vec<Inten
 
 /// How tall a chip on a picture is.
 pub(super) const CHIP: f32 = 24.0;
+/// What a chip stands on: dark on a `picture`, and like the card's controls elsewhere.
+pub(super) fn chip_ground(painter: &egui::Painter, chip: Rect, picture: bool, t: &Tokens) {
+    if picture {
+        painter.rect_filled(chip, CHIP / 2.0, t.chip_fill);
+    } else {
+        painter.rect(chip, CHIP / 2.0, t.control_fill, Stroke::new(t.stroke_hairline, t.button_stroke), StrokeKind::Inside);
+    }
+}
+
 /// The bar along the bottom of a picture that is being made.
 const BAR: f32 = 4.0;
 
 /// What is said on the picture in `area` while it is made, or once it is out of date. `taken` of its
-/// width, at the right, is another chip's.
-pub(super) fn over(ui: &egui::Ui, area: Rect, status: &Status, taken: f32, t: &Tokens) {
+/// width, at the right, is another chip's. `picture`: there is one; an empty place keeps the card's own
+/// colours.
+pub(super) fn over(ui: &egui::Ui, area: Rect, picture: bool, status: &Status, taken: f32, t: &Tokens) {
+    let (behind, ink) = if picture { (t.chip_fill, t.chip_text) } else { (t.control_fill_pressed, t.text) };
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     let mut bottom = area.bottom() - t.space_s;
     if let Some(share) = status.going.as_ref().and_then(|going| going.share).filter(|share| share.is_finite()) {
         let track = Rect::from_min_max(Pos2::new(area.left() + t.space_s, bottom - BAR), Pos2::new(area.right() - t.space_s, bottom));
-        painter.rect_filled(track, BAR / 2.0, t.chip_fill);
+        painter.rect_filled(track, BAR / 2.0, behind);
         let mut done = track;
         done.set_width((track.width() * share.clamp(0.0, 1.0)).max(BAR));
-        painter.rect_filled(done, BAR / 2.0, t.chip_text);
+        painter.rect_filled(done, BAR / 2.0, ink);
         bottom = track.top() - t.space_s;
     }
     let Some(note) = &status.note else { return };
     let room = area.width() - t.space_s * 2.0 - NOTE_PADDING * 2.0 - if taken > 0.0 { taken + t.space_s } else { 0.0 };
-    let mut job = egui::text::LayoutJob::single_section(note.clone().into_owned(), Role::Label.weight(500.0).format(t.chip_text));
+    let mut job = egui::text::LayoutJob::single_section(note.clone().into_owned(), Role::Label.weight(500.0).format(ink));
     job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(1.0));
     let galley = painter.layout_job(job);
     let chip = Rect::from_min_size(Pos2::new(area.left() + t.space_s, bottom - CHIP), Vec2::new(galley.size().x + NOTE_PADDING * 2.0, CHIP));
-    painter.rect_filled(chip, CHIP / 2.0, t.chip_fill);
-    painter.galley(chip.min + Vec2::new(NOTE_PADDING, (CHIP - galley.size().y) / 2.0), galley, t.chip_text);
+    chip_ground(&painter, chip, picture, t);
+    painter.galley(chip.min + Vec2::new(NOTE_PADDING, (CHIP - galley.size().y) / 2.0), galley, ink);
     note_response(ui, chip, status, note);
 }
 
@@ -384,6 +395,8 @@ fn buttons_height(message: &Message, t: &Tokens) -> f32 {
 pub(super) fn split(area: Rect, full: f32, holds: bool, t: &Tokens) -> (Option<Rect>, Option<(Rect, Form)>) {
     let row = t.card_row_height + t.space_s * 2.0;
     if !holds {
+        // With nothing else to show, a row may fill a low place to its edges.
+        let row = t.card_row_height + t.space_xs;
         return match area.height() {
             height if height >= full => (None, Some((area, Form::Full))),
             height if height >= row => (None, Some((area, if height >= full - t.space_l * 2.0 { Form::Full } else { Form::Row }))),
@@ -482,9 +495,17 @@ fn buttons(ui: &mut egui::Ui, row: Rect, message: &Message, intents: &mut Vec<In
     }
 }
 
-/// The state's icon on a dark disc in the corner of a card too small for words.
-pub(super) fn corner(ui: &egui::Ui, card: Rect, status: &Status, zoom: f32, intents: &mut Vec<Intent>, t: &Tokens) {
-    let (disc, icon, gap) = (20.0 / zoom, 12.0 / zoom, t.space_xs / zoom);
+/// The side of the disc a state's icon stands on in the corner of a card, on screen.
+const DISC: f32 = 20.0;
+
+/// How much of a card's top right corner this many `marks` take, on screen.
+pub(super) fn corner_size(marks: usize, t: &Tokens) -> Vec2 {
+    Vec2::new((DISC + t.space_xs) * marks as f32 + t.space_xs, DISC + t.space_xs)
+}
+
+/// The state's icon on a disc in the corner of a card too small for words, a dark one on a `picture`.
+pub(super) fn corner(ui: &egui::Ui, card: Rect, picture: bool, status: &Status, zoom: f32, intents: &mut Vec<Intent>, t: &Tokens) {
+    let (disc, icon, gap) = (DISC / zoom, 12.0 / zoom, t.space_xs / zoom);
     let mut center = Pos2::new(card.right() - gap - disc / 2.0, card.top() + gap + disc / 2.0);
     for mark in &status.marks {
         if center.x - disc / 2.0 < card.left() + gap {
@@ -492,9 +513,15 @@ pub(super) fn corner(ui: &egui::Ui, card: Rect, status: &Status, zoom: f32, inte
         }
         let place = Rect::from_center_size(center, Vec2::splat(disc));
         let response = respond(ui, crate::theme::at_least(place, t.min_target / zoom), mark, intents);
-        let ground = if mark.act.is_some() && crate::theme::State::of(&response) != crate::theme::State::Rest { egui::Color32::BLACK } else { t.chip_fill };
+        let ready = mark.act.is_some() && crate::theme::State::of(&response) != crate::theme::State::Rest;
+        let ground = match (picture, ready) {
+            (true, false) => t.chip_fill,
+            (true, true) => egui::Color32::BLACK,
+            (false, false) => t.control_fill,
+            (false, true) => t.control_fill_pressed,
+        };
         ui.painter().circle_filled(center, disc / 2.0, ground);
-        mark.kind.paint(ui, Rect::from_center_size(center, Vec2::splat(icon)), true, t);
+        mark.kind.paint(ui, Rect::from_center_size(center, Vec2::splat(icon)), picture, t);
         crate::focus::ring_if_focused(ui, ui.painter(), &response, place, disc / 2.0, 1.0 / zoom, t);
         center.x -= disc + gap;
     }
