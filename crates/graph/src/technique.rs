@@ -22,6 +22,8 @@ pub const MAX_TECHNIQUE_TAGS: usize = 32;
 pub const MAX_TECHNIQUE_PORTS: usize = 64;
 /// Most nodes one published version holds.
 pub const MAX_TECHNIQUE_NODES: usize = 500;
+/// Most bytes in the stored key of a port or parameter.
+pub const MAX_TECHNIQUE_KEY_BYTES: usize = 128;
 const MAX_TAG_BYTES: usize = 64;
 
 /// What a published version is: which technique, which version of it, what it is called and
@@ -66,6 +68,10 @@ pub struct TechniquePort {
     pub node: NodeId,
     pub port: String,
     pub port_type: PortType,
+    /// What the cards running the technique call their port for it, when that isn't what `name`
+    /// gives: a port renamed in a later version keeps the wires of the cards upgraded to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// One parameter of a node of the published canvas that a caller may override.
@@ -77,6 +83,9 @@ pub struct TechniqueParam {
     pub description: String,
     pub node: NodeId,
     pub param: String,
+    /// The same as a port's key, for the parameter's value on those cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 impl Canvas {
@@ -139,6 +148,18 @@ fn name(value: &str, what: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// A stored key, unlike any before it: the letters a name made into one can have.
+fn key<'a>(key: Option<&'a str>, taken: &mut BTreeSet<&'a str>) -> Result<(), Error> {
+    let Some(key) = key else { return Ok(()) };
+    if key.is_empty() || key.len() > MAX_TECHNIQUE_KEY_BYTES || !key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+        return Err(invalid("a technique's port key has 1 to 128 lowercase letters, digits and underscores"));
+    }
+    if !taken.insert(key) {
+        return Err(invalid("two of a technique's ports have the same key"));
+    }
+    Ok(())
+}
+
 fn port(canvas: &Canvas, port: &TechniquePort) -> Result<(), Error> {
     name(&port.name, "port")?;
     text(&port.description, MAX_TECHNIQUE_DESCRIPTION_BYTES)?;
@@ -156,8 +177,10 @@ fn ports<'a>(canvas: &Canvas, ports: &'a [TechniquePort], names: &mut BTreeSet<&
         return Err(invalid("technique exposes too many ports"));
     }
     let mut own = BTreeSet::new();
+    let mut keys = BTreeSet::new();
     for item in ports {
         port(canvas, item)?;
+        key(item.key.as_deref(), &mut keys)?;
         if !names.insert(item.name.as_str()) {
             return Err(invalid("two of a technique's ports have the same name"));
         }
@@ -231,7 +254,9 @@ impl Technique {
         }
         let mut names = BTreeSet::new();
         let mut ends = BTreeSet::new();
+        let mut keys = BTreeSet::new();
         for param in &self.params {
+            key(param.key.as_deref(), &mut keys)?;
             name(&param.name, "parameter")?;
             text(&param.description, MAX_TECHNIQUE_DESCRIPTION_BYTES)?;
             name(&param.param, "parameter's node parameter")?;
@@ -264,7 +289,7 @@ mod tests {
     }
 
     fn port(n: u8, name: &str) -> TechniquePort {
-        TechniquePort { name: name.into(), description: String::new(), node: NodeId::from_bytes([n; 16]), port: "out".into(), port_type: TEXT }
+        TechniquePort { name: name.into(), description: String::new(), node: NodeId::from_bytes([n; 16]), port: "out".into(), port_type: TEXT, key: None }
     }
 
     fn info(version: u32) -> Technique {
@@ -277,7 +302,13 @@ mod tests {
             tags: vec![],
             inputs: vec![port(1, "subject")],
             outputs: vec![port(2, "caption")],
-            params: vec![TechniqueParam { name: "Style".into(), description: String::new(), node: NodeId::from_bytes([2; 16]), param: "text".into() }],
+            params: vec![TechniqueParam {
+                name: "Style".into(),
+                description: String::new(),
+                node: NodeId::from_bytes([2; 16]),
+                param: "text".into(),
+                key: None,
+            }],
             source: None,
             retired: false,
         }
@@ -386,6 +417,10 @@ mod tests {
             Box::new(|t| t.inputs[0].name = "caption".into()),
             Box::new(|t| t.params[0].param = String::new()),
             Box::new(|t| t.retired = true),
+            Box::new(|t| t.inputs[0].key = Some(String::new())),
+            Box::new(|t| t.inputs[0].key = Some("Not a key".into())),
+            Box::new(|t| t.outputs[0].key = Some("k".repeat(129))),
+            Box::new(|t| t.params[0].key = Some("../up".into())),
         ];
         for (n, case) in cases.iter().enumerate() {
             let mut bad = info(1);
@@ -394,6 +429,14 @@ mod tests {
         }
         // Unwired, the input feeds no output: a version holds only what its outputs are made from.
         assert!(make(info(1), vec![]).is_err());
+        // Keys are one per port, however the ports are called.
+        let mut twice = info(1);
+        twice.inputs[0].key = Some("same".into());
+        twice.outputs[0].key = Some("same".into());
+        make(twice.clone(), vec![wire()]).expect("inputs and outputs are apart");
+        twice.params.push(TechniqueParam { name: "Other".into(), param: "other".into(), key: Some("text".into()), ..twice.params[0].clone() });
+        twice.params[0].key = Some("text".into());
+        assert!(make(twice, vec![wire()]).is_err());
         // A plain canvas can't carry a technique, nor a technique canvas go without one.
         let mut plain: serde_json::Value = serde_json::to_value(make(info(1), vec![wire()]).unwrap()).unwrap();
         plain["kind"] = "canvas".into();

@@ -192,7 +192,7 @@ fn mode_of(p: &RunParams) -> Result<RunMode, Error> {
     })
 }
 
-fn money(m: Money) -> Value {
+pub(crate) fn money(m: Money) -> Value {
     json!({"currency": String::from(m.currency), "micros": m.micros, "text": format_money(m)})
 }
 
@@ -406,7 +406,7 @@ fn alike(catalog: &Catalog, canvas: &nodecraft_graph::Canvas, steps: &[StepQuote
 }
 
 /// The steps whose catalog price is the most they can cost, not what they will cost.
-fn up_to(catalog: &Catalog, steps: &[StepQuote]) -> Vec<NodeId> {
+pub(crate) fn up_to(catalog: &Catalog, steps: &[StepQuote]) -> Vec<NodeId> {
     let bounded = |id: &String| catalog.get(id).is_some_and(|model| model.up_to);
     steps.iter().filter(|step| matches!(step.per_job, Ok(Some(_))) && step.models.iter().any(bounded)).map(|step| step.node).collect()
 }
@@ -1087,6 +1087,7 @@ mod request_size;
 mod reuse;
 mod storage;
 mod whole;
+pub(crate) use ahead::assumed;
 pub use ahead::quote_ahead;
 pub(crate) use estimate::jobs as estimate_jobs;
 pub use estimate::{EstimateJob, Estimating};

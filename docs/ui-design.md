@@ -1066,13 +1066,65 @@ first problem and a count of the rest. Windows that can't download (the CLI has 
 without the fetch service) disable Update and say "Bundled templates only". Nothing in the panel
 touches the network until Update is pressed.
 
+## Publishing a Technique
+
+**Publish as Technique…** stands in a card's menu (for the selection), in the palette and in the
+Techniques panel (both for the selection when it has two or more cards, else for the whole canvas). It opens
+one floating panel (`app/publish_technique.rs`) that `technique.draft` has filled in, so that **Publish**
+can be the first click. It floats like the other tools opened for cards, above the middle of the canvas and
+clear of the bars, the rail and the dock, and never has the dock itself: opening the queue or the API keys would close
+it, and the draft with it. Opened from the Techniques panel it stands beside that; where the dock has the whole
+window it takes its place.
+
+- **Name** and **What it does**, then **Inputs**, **Outputs** and **Settings**, each a section head with one
+  sentence that says what it means for the person who uses the Technique later. Each row has the
+  picture or kind of its card (`object_picture`), its name to edit, and in a line below what it is and
+  what is on the card now ("Text · for example “Lisbon”"). **Say what … is for** opens a line for a
+  description, which the app's form shows. **Take out** removes a row; **Add an input**, **Add an output** and
+  **Add a setting** (grouped by card) list what else there is and bring a removed row back as it was.
+- `technique.check` runs again whenever the draft, the document, the model catalog or a provider changes. What it finds stands
+  below the field it is about; an input or a setting none of the outputs is made from says so and is left
+  out. A row whose card has to be put right has **Show the card** below what is wrong. A setting on a choice its
+  provider switched off (#1221) is one of these: nothing is chosen for the person, here or on the card.
+  The footer says what one use does and costs ("Each use: 2 jobs · No charge"), or how many
+  things there are to fix. With little room the number of jobs goes first, then **Cancel**, which the
+  header's button does too; the price stays. It is only local work: nothing
+  is sent to a provider.
+- **Cards inside** says how many cards are copied, and how many of them weren't selected; **Select them** shows
+  which.
+
+Afterwards the panel gives way to **Published**: where the version went, **Use it here** (primary), **Open as
+app**, **Add to library**, and **Upgrade** while cards run an older version (`technique.upgrade_all`, one
+undo step).
+
+**Publish new version…** is in the menu of any card on the canvas a Technique was published from, and
+beside its last version in the Techniques panel. It starts from the last version, says under **Since
+version N** what is different, and warns in the section concerned when cards that use it would lose a wire or
+a value, or hold one the setting no longer takes, with what an upgrade sets it to. **Publish as** switches between the next version and a new Technique, and keeps what was changed
+by hand: a row someone added is there again in the draft they added it to, a changed row the other draft
+doesn't have waits until it is back in one that does, and only a row a person took out stays out. A name or
+a description nobody typed, each for itself, is that of the draft the row is in, also
+when it is put back or its card is back. The menu names five Techniques at most, the panel all of them. A row whose card is deleted goes with
+it and is back when that is undone. While the panel holds changes, asking to publish again brings it
+to the front instead of filling in another. **Add to library** is off, with the reason below it, for a version the
+library can't keep.
+
+Going back to a named version of the project, or undoing, can take away what the panel is about. **Published**
+closes with its version. The next version of a Technique that was never published there becomes a new one, with
+what was typed.
+
+`pictures_of_publishing` (an ignored test) draws all of it at every size in both themes.
+
 ## Library browsers
 
 The Techniques panel (#96) has four tabs: **Library** (published techniques, the shared
 technique and shader libraries, starter templates), **Assets**, **History** and **Styles**, in a
 `segmented` row that stays in view while the list below it scrolls. What the Library tab holds are
 `controls::Entry` rows under section heads: a name with its version, its description below, **Place**
-and one icon (**Add to library**, **Remove**) at the right end. Remove asks in the row's place, with
+and an icon (**Add to library**, **Remove**) at the right end, and before them **Publish new version…** on
+the last version of a Technique whose canvas is here. A version is **In library** when the library has the
+same one. Where it has another one of that number, both rows say so, and neither **Add to library** nor the
+library's **Place** can be used. **Publish as Technique…** ends the project's list. Remove asks in the row's place, with
 the focus on **Keep**. Each browser shows a page of 20 entries with Previous and Next, read with a read-only command when
 the tab opens and again whenever the document or a filter changes, so a large project never
 draws more than a page.
@@ -1308,8 +1360,10 @@ the same header, body and footer, its place and size from the shell, and is take
 - A **problem** is said by `feedback::remark` (`inline_error` for an error): a warning or error icon in
   `stale` or `danger`, then the sentence in `text`. Whole sentences are not amber or red.
 - A **tool** the person works alongside is a floating panel (`floating::panel`); the fixed Shared
-  parameters panel is `floating::pinned`. Escape closes the frontmost of Workflow fields, Batch
-  items and Keyboard shortcuts, taken before the canvas reads it, but only when no other Escape owner is active: a
+  parameters panel is `floating::pinned`. Escape closes the frontmost of Workflow fields, Publish
+  as Technique, Batch items and Keyboard shortcuts, taken before the canvas reads it. One with nothing in sight
+  (`floating::covered`: a docked panel fills a small window, or a larger panel lies over it) stays, as Escape
+  doesn't close what is over it. It also waits until no other Escape owner is active: a
   question, a popup, quick-add or Turn into, a text field (Escape leaves it first), the keyboard
   connect flow, Search, Discussions, the Tag filter, any drag or gesture, or a browser file read
   each take Escape first and the tool stays open. On a sheet Escape closes Keyboard shortcuts the
@@ -1322,7 +1376,7 @@ the same header, body and footer, its place and size from the shell, and is take
 | Surface | Kind | Moves | Resizes | Dismiss |
 |---|---|---|---|---|
 | Sheets, Techniques, Elements, Queue, Share live, Budgets, Spending, Project storage, Versions, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation, Keyboard shortcuts | docked, or floating once taken out | header (takes it out) | docked: left edge; floating: right/bottom edges, corner | close button or its own control |
-| Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
+| Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Publish as Technique, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
 | Shared parameters (bulk) | fixed: pinned top-right while several nodes are selected; panels opening over it step below its header | no | no | change the selection |
 | Project bar, rail, run bar, Tag filter and its chip, Format selection, Search, zoom pill, map | pinned chrome | no | no | its own control |
 | Discussions | docked | no | left edge | close button or its own control |
@@ -1374,6 +1428,7 @@ and no crossing controls inside their `Dialog` node.
 | PDF reader | a PDF card's menu, Read PDF… | floating panel | `reader_tests` (with the layout check) |
 | Image viewer | the toolbar's Expand | floating panel | `runs_tests` (with the layout check), `preview_tests` (a tall image at 1000 × 700 and 1600 × 900) |
 | Batch items | a fanned card's menu, Review items… | floating panel | `batch_review_tests` (with the layout check; at 640 × 400 with Escape) |
+| Publish as Technique, Published | a card's menu, the palette `technique.draft`, the Techniques panel | floating panel | `publish_technique_tests` (with the layout check; at 640 × 400 with Escape) |
 | Workflow fields | a ComfyUI workflow card's menu, Edit workflow fields… | floating panel | `comfy_mapping::tests` (with the layout check; at 640 × 400 with Escape) |
 | Copy diagnostics | project menu, Help, Copy diagnostics…; palette `app.diagnostics` | floating panel | `diagnostics::tests` (with the layout check, at 640 × 400, 1000 × 700 and 1600 × 900; copies what it shows, private text left out, Refresh, close) |
 | Update banner | an update check that finds a newer release | notice | `updates::tests` (above the notices, Release notes, Dismiss) |
@@ -1595,7 +1650,7 @@ Our own, in `assets/icons/nodecraft/`:
 | `Text`, `Image`, `Video`, `Audio`, `Mesh`, `Document`, `Style` | data types, in tiles and rows (`Icon::of`) |
 | `Plus`, `Minus`, `Check`, `Up`, `Down`, `Left`, `Right` | steppers, ticks, choices, submenus and headings that fold |
 | `Run`, `Play`, `Pause`, `Stop`, `Retry`, `Clock`, `Expand` | running, playing and waiting |
-| `Copy`, `Download`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent`, `History`, `Tidy` | actions on a card, its results, a selection or the whole canvas |
+| `Copy`, `Download`, `Publish`, `Trash`, `Bypass`, `Lock`, `Wand`, `Agent`, `History`, `Tidy` | actions on a card, its results, a selection or the whole canvas |
 | `Fit`, `Map`, `Keyboard`, `Sun`, `Sliders`, `Ratio` | the view, settings and parameters |
 | `Chart` | the Spending button |
 

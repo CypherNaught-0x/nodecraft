@@ -61,10 +61,15 @@ fn set_time(path: &Path, days: u64) {
 fn read(h: &mut Window) {
     wait(h, |app| app.recovery_window.held.len() == app.recovery_window.copies.len());
 }
+/// Steps until a thread is done. The window's clock stands meanwhile: how long the thread takes on a busy
+/// computer isn't time that passes for the window, where a notice would leave sooner or later for it,
+/// and in one of forty cases in the last frame a later `run` allows.
 fn wait(h: &mut Window, until: impl Fn(&NodeCraftApp) -> bool) {
     for _ in 0..2000 {
         h.step();
+        h.input_mut().time = Some(h.ctx.input(|i| i.time));
         if until(h.state()) {
+            h.input_mut().time = None;
             h.run();
             return;
         }
@@ -93,6 +98,20 @@ fn cards(h: &Window) -> usize {
 fn answered(app: &mut NodeCraftApp) {
     app.recovery = None;
     app.hold_while_asking();
+}
+
+/// What the tests here wait for takes its time on a busy computer, and the notices wait with them.
+#[test]
+fn waiting_for_a_thread_takes_none_of_the_windows_time() {
+    let mut h = window(NodeCraftApp::headless().unwrap());
+    let app = h.state_mut();
+    app.notice = app.notices.success("Something was done a moment ago.");
+    let looked = std::cell::Cell::new(0);
+    wait(&mut h, |_| looked.replace(looked.get() + 1) == 100);
+    assert!(!h.state().notices.is_empty(), "a hundred frames, but no seconds");
+    // It leaves in its time.
+    h.run_steps((crate::app::notices::TIMEOUT_SECS / 0.25) as usize + 2);
+    assert!(h.state().notices.is_empty());
 }
 
 #[test]

@@ -10,7 +10,9 @@
 - **A version number names one content.** A technique id and version number appear at most once
   in the library, as in a project. Adding a version the library already has keeps the one there
   (`added: false`); placing a version a project already has uses the project's own copy, and a
-  version the project removed can't be placed again until that is undone.
+  version the project removed can't be placed again until that is undone. Two versions can still come to
+  share a number, one here and one there; they are compared by content and never taken for each other
+  ([decision](2026-12-22-publishing-a-technique.md)).
 - **The library keeps the workflow, not its results.** `library.add` stores the version without
   the canvas it was published from or its nodes' results, except each input's example (without
   the settings it was made with), which a placed node uses while nothing feeds that input. A

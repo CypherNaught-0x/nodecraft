@@ -77,6 +77,14 @@ struct UpgradeParams {
 
 fn upgrade(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: UpgradeParams = params(value)?;
+    let (changes, result) = upgraded(c, &p)?;
+    let changes = Changeset::new(changes);
+    c.preview_changes(&changes)?;
+    Ok(Effect::Edit { changes, result, gesture: None })
+}
+
+/// What switches one node to another version of its technique, and what that dropped.
+fn upgraded(c: &Context<'_>, p: &UpgradeParams) -> Result<(Vec<Change>, Json), Error> {
     let (canvas, node, current) = instance(c, p.canvas, p.node)?;
     let (_, info, interface) = placeable(c, p.version)?;
     if info.id != current.technique {
@@ -121,6 +129,52 @@ fn upgrade(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     }
     let result = json!({"node": node.id, "technique": info.id, "version": info.version, "dropped_params": dropped, "disconnected": changes.len()});
     changes.push(Change::SetNode { canvas: p.canvas, node: upgraded });
+    Ok((changes, result))
+}
+
+// ---- technique.upgrade_all ----
+
+/// Most nodes `technique.upgrade_all` switches in one undo step.
+pub const MAX_UPGRADES: usize = 1000;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpgradeAllParams {
+    /// The canvas holding the version to switch to.
+    version: CanvasId,
+}
+
+/// Whether a card of the same technique that pins `pinned` is to go to version `number`, which `canvas`
+/// holds: it runs an older one, or one that had this number before it was undone. That one isn't in the
+/// project, which has each number once, so the card can't run.
+pub fn behind(pinned: &technique::Interface, canvas: CanvasId, number: u32) -> bool {
+    pinned.version < number || (pinned.version == number && pinned.canvas != canvas)
+}
+
+fn upgrade_all(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
+    let p: UpgradeAllParams = params(value)?;
+    let (_, info, _) = placeable(c, p.version)?;
+    let mut older = crate::technique_cmds::placed(c.document, info.id).filter(|(.., pinned)| behind(pinned, p.version, info.version));
+    let mut changes = Vec::new();
+    let mut nodes = Vec::new();
+    let mut off = BTreeSet::new();
+    let (mut dropped, mut disconnected) = (0u64, 0u64);
+    for (canvas, node, _) in older.by_ref().take(MAX_UPGRADES) {
+        let (made, said) = upgraded(c, &UpgradeParams { canvas, node: node.id, version: p.version })?;
+        dropped = dropped.saturating_add(said["dropped_params"].as_array().map_or(0, |names| names.len() as u64));
+        disconnected = disconnected.saturating_add(said["disconnected"].as_u64().unwrap_or(0));
+        // A wire between two of them can come off at both ends.
+        changes.extend(made.into_iter().filter(|change| match change {
+            Change::Disconnect { id, .. } => off.insert(*id),
+            _ => true,
+        }));
+        nodes.push(json!({"canvas": canvas, "node": node.id}));
+    }
+    if nodes.is_empty() {
+        return Err(Error::new(ErrorKind::Conflict, "no card runs an older version of that technique"));
+    }
+    let result =
+        json!({"technique": info.id, "version": info.version, "nodes": nodes, "dropped_params": dropped, "disconnected": disconnected, "left": older.count()});
     let changes = Changeset::new(changes);
     c.preview_changes(&changes)?;
     Ok(Effect::Edit { changes, result, gesture: None })
@@ -305,6 +359,13 @@ pub fn specs() -> Vec<CommandSpec> {
             schema(&["canvas", "node", "version"], json!({"canvas": uuid(), "node": uuid(), "version": uuid()})),
             "{canvas, node, version: CanvasId of another version of the same technique} -> {node, technique, version, dropped_params: [name], disconnected}; switches the node to that version. Parameters it still has keep their values; wires to ports it no longer has, or of another type, are taken off.",
             upgrade
+        ),
+        spec!(
+            "technique.upgrade_all",
+            "Upgrade every use of a technique",
+            schema(&["version"], json!({"version": uuid()})),
+            "{version: CanvasId of a published version} -> {technique, version, nodes: [{canvas, node}], dropped_params, disconnected, left}; switches every node of the project's canvases that runs an older version of that technique, or one that had this number and is gone, to this one, as technique.upgrade does, in one undo step. At most 1000 nodes at a time; `left` counts the older ones that remain, for the next call.",
+            upgrade_all
         ),
         spec!(
             "technique.detach",

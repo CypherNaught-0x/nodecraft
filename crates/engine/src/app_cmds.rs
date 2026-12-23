@@ -35,7 +35,7 @@ fn instance<'a>(c: &'a Context<'_>, canvas_id: CanvasId, id: NodeId) -> Result<(
 }
 
 /// The source kind a form fills an input of this type with, and its value parameter.
-fn source_kind(port_type: PortType) -> Result<(&'static str, &'static str), Error> {
+pub(crate) fn source_kind(port_type: PortType) -> Result<(&'static str, &'static str), Error> {
     match port_type.modality {
         Modality::Text => Ok(("source.text", "text")),
         Modality::Image => Ok(("source.image", "asset")),
@@ -139,7 +139,8 @@ fn form(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
             let values: Vec<&Value> = feeds.form.iter().filter_map(|(_, source)| source_value(source)).collect();
             let sources: Vec<NodeId> = feeds.form.iter().map(|(_, source)| source.id).collect();
             let from: Vec<NodeId> = feeds.other.iter().map(|edge| edge.from.node).collect();
-            json!({"port": input.port, "name": input.name, "port_type": input.port_type, "fillable": source_kind(input.port_type).is_ok(),
+            let description = info.and_then(|info| info.inputs.get(index)).map_or("", |input| input.description.as_str());
+            json!({"port": input.port, "name": input.name, "description": description, "port_type": input.port_type, "fillable": source_kind(input.port_type).is_ok(),
                 "feed": feed, "values": values, "sources": sources, "from": from, "example": example(c, &interface, index)})
         })
         .collect();
@@ -262,7 +263,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: || schema(&["canvas", "id"], json!({"canvas": uuid(), "id": uuid()})),
-            params_doc: "{canvas, id: a technique node} -> {node, title, technique, version, name, description, inputs: [{port, name, port_type, fillable, feed: form|wired|example, values, sources, from, example}], params: [{spec, value}], outputs, ready, blocked, issues, results: {count, active}}; the form App mode shows for the node: each input with what feeds it (form sources, other wires, or the version's example when nothing does), its parameters and their values, and whether it can run. Read-only.",
+            params_doc: "{canvas, id: a technique node} -> {node, title, technique, version, name, description, inputs: [{port, name, description, port_type, fillable, feed: form|wired|example, values, sources, from, example}], params: [{spec, value}], outputs, ready, blocked, issues, results: {count, active}}; the form App mode shows for the node: each input with what feeds it (form sources, other wires, or the version's example when nothing does), its parameters and their values, and whether it can run. Read-only.",
             enabled: |c, v| form(c, v).map(|_| ()),
             run: form,
         },

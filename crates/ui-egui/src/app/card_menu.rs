@@ -1,7 +1,10 @@
 //! What a card's right-click menu offers, and what a click in it does once the frame no longer
 //! borrows the canvas. The groups come in this order: save its result, what only this kind of card
 //! can do, what every card can do, select, and lay the selection out.
-use super::{NodeCraftApp, SelectQuery, batch_review, element_library_view, elements, fields, image_tools, mask_editor, reader, styles, tags, technique_menu};
+use super::{
+    NodeCraftApp, SelectQuery, batch_review, element_library_view, elements, fields, image_tools, mask_editor, publish_technique, reader, styles, tags,
+    technique_menu,
+};
 use crate::{icons::Icon, selection, stock::StockUi as _, theme::Tokens};
 use nodecraft_engine::Session;
 use nodecraft_graph::{Canvas, Node};
@@ -32,6 +35,8 @@ pub(super) enum Action {
     ElementLibrary(element_library_view::CardAction),
     Style(styles::StyleAction),
     Technique(technique_menu::TechniqueAction),
+    /// Publish the selection: as a new Technique, or as the next version of this one.
+    Publish(Option<nodecraft_types::TechniqueId>),
     Review(NodeId),
 }
 
@@ -250,6 +255,9 @@ impl CardMenu<'_> {
                 action = Some(Action::Element);
             }
         }
+        if let Some(technique) = publish_technique::menu(ui, self.session.document(), self.canvas.id()) {
+            action = Some(Action::Publish(technique));
+        }
         if self.node.kind != nodecraft_nodes::deck::ID {
             let row = ui.menu_row(Icon::Play, "Present selection", None);
             if row.on_hover_text("Make a deck with a slide per selected card, and show it").clicked() {
@@ -333,6 +341,7 @@ impl NodeCraftApp {
             Action::ElementLibrary(action) => self.element_library_action(action),
             Action::Style(action) => self.style_action(action),
             Action::Technique(action) => self.technique_action(action),
+            Action::Publish(technique) => self.publish_selection(technique),
             Action::Review(node) => self.batch_review = Some(batch_review::BatchReview::new(node)),
         }
     }

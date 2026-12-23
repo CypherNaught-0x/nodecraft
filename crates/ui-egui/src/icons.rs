@@ -50,6 +50,7 @@ pub enum Icon {
     History,
     Expand,
     Download,
+    Publish,
     Copy,
     Ratio,
     Sliders,
@@ -114,6 +115,7 @@ const ASSETS: &[(&str, &[u8])] = &[
     ("nodecraft-clock", include_bytes!("../../../assets/icons/nodecraft/clock.svg")),
     ("nodecraft-history", include_bytes!("../../../assets/icons/nodecraft/history.svg")),
     ("nodecraft-expand", include_bytes!("../../../assets/icons/nodecraft/expand.svg")),
+    ("nodecraft-publish", include_bytes!("../../../assets/icons/nodecraft/publish.svg")),
     ("nodecraft-download", include_bytes!("../../../assets/icons/nodecraft/download.svg")),
     ("nodecraft-copy", include_bytes!("../../../assets/icons/nodecraft/copy.svg")),
     ("nodecraft-ratio", include_bytes!("../../../assets/icons/nodecraft/ratio.svg")),
@@ -153,7 +155,7 @@ fn catalog() -> &'static SvgIconSet {
 }
 
 impl Icon {
-    pub const ALL: [Self; 63] = [
+    pub const ALL: [Self; 64] = [
         Self::Search,
         Self::Comments,
         Self::Key,
@@ -196,6 +198,7 @@ impl Icon {
         Self::History,
         Self::Expand,
         Self::Download,
+        Self::Publish,
         Self::Copy,
         Self::Ratio,
         Self::Sliders,
@@ -263,6 +266,7 @@ impl Icon {
             Self::History => "nodecraft-history",
             Self::Expand => "nodecraft-expand",
             Self::Download => "nodecraft-download",
+            Self::Publish => "nodecraft-publish",
             Self::Copy => "nodecraft-copy",
             Self::Ratio => "nodecraft-ratio",
             Self::Sliders => "nodecraft-sliders",
@@ -331,6 +335,7 @@ impl Icon {
             Self::History => "Results",
             Self::Expand => "Expand",
             Self::Download => "Download",
+            Self::Publish => "Publish",
             Self::Copy => "Duplicate",
             Self::Ratio => "Aspect ratio",
             Self::Sliders => "Settings",

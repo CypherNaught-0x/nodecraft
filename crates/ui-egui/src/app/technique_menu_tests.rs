@@ -138,3 +138,26 @@ fn technique94_visual() {
     right_click(&mut shot, PLACED);
     shot.render().unwrap().save(dir.join("technique94-menu.png")).unwrap();
 }
+
+/// A card kept from before its version was undone: the version with that number now is another one, and
+/// the card is offered it.
+#[test]
+fn a_card_whose_version_is_gone_is_offered_the_one_with_its_number() {
+    let mut h = with_technique();
+    let app = h.state_mut();
+    let canvas = app.canvas;
+    let mut card = app.session.document().canvases()[&canvas].nodes()[&PLACED].clone();
+    (card.history, card.active) = (Vec::new(), None);
+    while app.session.document().canvases().contains_key(&V1) {
+        app.session.dispatch("edit.undo", &json!({})).unwrap();
+    }
+    publish_v2(&mut h);
+    h.state_mut().session.dispatch("node.add", &json!({"canvas": canvas, "node": card})).unwrap();
+    h.run();
+    assert_eq!(placed_version(&h), 1);
+    right_click(&mut h, PLACED);
+    h.get_by_label("Use this project's v1").click();
+    h.run();
+    let node = h.state().session.document().canvases()[&canvas].nodes()[&PLACED].clone();
+    assert_eq!(nodecraft_nodes::technique::interface(&node).unwrap().canvas, V2, "{:?}", h.state().notice);
+}

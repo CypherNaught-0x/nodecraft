@@ -1,7 +1,10 @@
 //! The Techniques panel (#96): place a project's version, keep it in the library, and place it
 //! from the library in another project.
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use nodecraft_engine::library::MemoryLibrary;
 use nodecraft_types::TechniqueId;
 
@@ -117,6 +120,58 @@ fn a_version_kept_in_the_library_is_placed_in_another_project_and_outlives_remov
     assert!(b.state().session.document().canvases().contains_key(&copy));
 }
 
+/// Takes the last publishing back and publishes something else as version 1; the canvas and its text card.
+fn another_version_1(h: &mut Harness<'static, NodeCraftApp>) -> (CanvasId, NodeId) {
+    let app = h.state_mut();
+    app.session.dispatch("edit.undo", &json!({})).unwrap();
+    let canvas = app.canvas;
+    let text = app.session.document().canvases()[&canvas].nodes().values().find(|n| n.kind == "source.text").unwrap().id;
+    let value = json!({"canvas": canvas, "id": text, "name": "text", "value": {"type": "text", "value": "Something else"}});
+    app.session.dispatch("node.param_set", &value).unwrap();
+    let publish = json!({"canvas": canvas, "published": CanvasId::from_bytes([0x72; 16]), "seed": NodeId::from_bytes([41; 16]), "technique": T,
+        "name": "Echo", "outputs": [{"node": text, "name": "Text"}]});
+    assert_eq!(app.session.dispatch("technique.publish", &publish).unwrap()["version"], json!(1));
+    h.run();
+    (canvas, text)
+}
+
+/// Going back to before a version was published frees its number. The next version 1 is something else
+/// than the one the library kept: it isn't "In library", and the library's isn't this project's.
+#[test]
+fn another_version_with_the_same_number_is_told_apart_from_the_librarys() {
+    let store = MemoryLibrary::default();
+    let mut h = publishing(&store);
+    open_panel(&mut h);
+    h.get_by_label("Add to library").click();
+    h.run();
+    assert!(h.query_by_label("In library").is_some());
+    let differs = "The library has a different version 1, so this one can't be added. The next version you publish can.";
+    let elsewhere = "Not the version 1 this project has. Place it in another project.";
+    assert!(h.query_by_label(differs).is_none() && h.query_by_label(elsewhere).is_none());
+
+    let (canvas, text) = another_version_1(&mut h);
+    assert!(h.query_by_label("In library").is_none(), "it isn't");
+    assert!(h.query_by_label(differs).is_some() && h.query_by_label(elsewhere).is_some());
+    assert!(h.get_by_label("Add to library").accesskit_node().is_disabled());
+    let places: Vec<bool> = h.get_all_by_label("Place").map(|button| button.accesskit_node().is_disabled()).collect();
+    assert_eq!(places[..2], [false, true], "the project's own can be placed, the library's can't");
+
+    // The one the library has, back again, is that one.
+    for _ in 0..2 {
+        h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    }
+    h.state_mut()
+        .session
+        .dispatch(
+            "technique.publish",
+            &json!({"canvas": canvas, "published": V1, "seed": NodeId::from_bytes([40; 16]), "technique": T,
+        "name": "Echo", "outputs": [{"node": text, "name": "Text"}]}),
+        )
+        .unwrap();
+    h.run();
+    assert!(h.query_by_label("In library").is_some());
+}
+
 #[test]
 fn a_library_shader_is_placed_as_a_card_and_removed() {
     let mut h = harness_on(&MemoryLibrary::default());
@@ -170,6 +225,26 @@ fn a_library_shader_is_placed_as_a_card_and_removed() {
     h.get_by_label("Remove").click();
     h.run();
     assert!(h.query_by_label_contains("No shaders saved yet").is_some(), "{:?}", h.state().notice);
+}
+
+/// Draws the panel with two versions that share a number.
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS=<folder>"]
+fn pictures_of_two_versions_with_one_number() {
+    let dir = std::path::PathBuf::from(std::env::var_os("NODECRAFT_SHOTS").unwrap());
+    let mut h = publishing(&MemoryLibrary::default());
+    open_panel(&mut h);
+    h.get_by_label("Add to library").click();
+    h.run();
+    another_version_1(&mut h);
+    for (theme, name) in [(crate::theme::ThemeKind::Dark, "library-one-number-dark.png"), (crate::theme::ThemeKind::Light, "library-one-number-light.png")] {
+        h.state_mut().theme = theme;
+        let mut shot = Harness::builder().wgpu().with_size(Vec2::new(1200.0, 850.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), h.into_state());
+        crate::theme::apply(&shot.ctx, theme);
+        shot.run();
+        shot.render().unwrap().save(dir.join(name)).unwrap();
+        h = shot;
+    }
 }
 
 #[test]

@@ -657,7 +657,7 @@ impl NodeCraftApp {
 }
 
 /// The tile of a file: its thumbnail, or the sign of its kind; and what that shows, in words.
-fn thumbnail<'a>(
+pub(super) fn thumbnail<'a>(
     ctx: &egui::Context,
     t: &Tokens,
     previews: &mut crate::preview::Previews,

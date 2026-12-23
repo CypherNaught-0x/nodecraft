@@ -32,6 +32,11 @@ impl NodeCraftApp {
                 ..palette::Entry::command(spec, None)
             });
         }
+        // Chosen here it opens the panel to publish with; a program asks it for a draft.
+        for entry in entries.iter_mut().filter(|entry| matches!(&entry.target, palette::Target::Command(id) if *id == super::publish_technique::COMMAND)) {
+            entry.label = super::publish_technique::LABEL.into();
+            entry.summary = "Packs this canvas, or the selected cards, into one card".into();
+        }
         // What these answer is read in a panel, which the palette opens by its own name.
         entries.retain(|entry| !matches!(entry.target, palette::Target::Command("usage.summary" | "version.list" | "file.versions")));
         // These read the live window too, so their services answer nobody but this shell.
