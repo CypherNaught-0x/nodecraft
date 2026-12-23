@@ -3474,6 +3474,7 @@ dependencies = [
  "nodecraft-types",
  "proptest",
  "serde",
+ "serde_json",
  "toml",
 ]
 
