@@ -212,13 +212,14 @@ pub(crate) struct Place {
     pub noun: &'static str,
     /// The fewest targets it is shown for.
     pub min: usize,
-    /// How many control rows below the top of the window it starts, at the right edge.
-    pub rows_down: f32,
+    /// How many control rows below the top of the window it starts, at the right edge; `None` is
+    /// where the other panels at the right open.
+    pub rows_down: Option<f32>,
 }
 impl Place {
-    pub const CANVAS: Self = Self { title: "Shared parameters", noun: "node", min: 2, rows_down: 1.0 };
+    pub const CANVAS: Self = Self { title: "Shared parameters", noun: "node", min: 2, rows_down: None };
     /// Below a sheet's title and two toolbars, over the right of its table.
-    pub const SHEET: Self = Self { title: "Row settings", noun: "row", min: 1, rows_down: 5.0 };
+    pub const SHEET: Self = Self { title: "Row settings", noun: "row", min: 1, rows_down: Some(5.0) };
 }
 
 /// The line above a field: its name, and at the right whether the cards differ or none has set it, and
@@ -305,7 +306,10 @@ impl Panel {
         // Above the settings, which take all the room that is left.
         let said = self.problem().map(str::to_owned);
         // Pinned under the row; floating panels that open over it keep its header in view (#957).
-        let down = t.control_row_height * place.rows_down + t.navigation_margin;
+        let down = match place.rows_down {
+            Some(rows) => t.control_row_height * rows + t.navigation_margin,
+            None => crate::floating::bounds(ui.ctx(), t).area.top() - ui.ctx().content_rect().top(),
+        };
         let shown = crate::floating::pinned(ui.ctx(), place.title, ui.id().with("bulk_parameters"), down, t)
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
