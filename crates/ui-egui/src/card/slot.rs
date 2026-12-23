@@ -195,7 +195,13 @@ fn empty(ui: &egui::Ui, area: Rect, sign: Icon, words: &str, t: &Tokens) {
 /// The same with room for something `below` tall under the words, whose bottom it returns.
 fn empty_over(ui: &egui::Ui, area: Rect, sign: Icon, words: &str, below: f32, t: &Tokens) -> f32 {
     ground(ui.painter(), area, t);
-    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+    nothing(ui.ctx(), &ui.painter().with_clip_rect(ui.clip_rect()), area, sign, words, below, t)
+}
+
+/// What [`empty_over`] says, on a ground that is there already: for the shell, which draws a deck's
+/// slides into its slot.
+pub(crate) fn nothing(ctx: &egui::Context, painter: &egui::Painter, area: Rect, sign: Icon, words: &str, below: f32, t: &Tokens) -> f32 {
+    let painter = painter.with_clip_rect(area.intersect(painter.clip_rect()));
     let mut job = egui::text::LayoutJob::single_section(words.to_owned(), Role::Hint.format(t.text_muted));
     job.wrap.max_width = (area.width() - t.space_l * 2.0).max(1.0);
     job.halign = egui::Align::Center;
@@ -206,7 +212,7 @@ fn empty_over(ui: &egui::Ui, area: Rect, sign: Icon, words: &str, below: f32, t:
     if tall + t.space_l <= area.height() {
         top = area.center().y - tall / 2.0;
         let place = Rect::from_center_size(Pos2::new(area.center().x, top + side / 2.0), Vec2::splat(side));
-        sign.paint(ui.ctx(), &painter, place, t.text_muted, t);
+        sign.paint(ctx, &painter, place, t.text_muted, t);
         top += side + t.space_s;
     }
     let bottom = top + galley.size().y;
