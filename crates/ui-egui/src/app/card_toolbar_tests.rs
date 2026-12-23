@@ -129,6 +129,57 @@ fn a_menu_opened_from_a_button_saves_what_is_there_now() {
     }
 }
 
+/// Records a result with these pictures, each this many points a side, and returns their files.
+#[cfg(not(target_arch = "wasm32"))]
+fn record(h: &mut Harness<'static, NodeCraftApp>, n: u8, sides: [u32; 2]) -> [Vec<u8>; 2] {
+    let canvas = h.state().canvas;
+    let files = sides.map(|side| nodecraft_media::encode_png(side, side, &vec![200; (side * side * 4) as usize], &Default::default()).unwrap());
+    let made = files.each_ref().map(|png| {
+        let hash = h.state_mut().session.import_asset(png).unwrap();
+        Value::Media(nodecraft_types::AssetRef { hash, mime: "image/png".parse().unwrap(), meta: Default::default() })
+    });
+    let made = nodecraft_graph::Generation::new(nodecraft_types::GenerationId::from_bytes([n; 16]), vec![Value::List(made.to_vec())]);
+    h.state_mut().session.dispatch("run.record", &json!({"canvas": canvas, "results": [{"node": N, "generation": made}]})).unwrap();
+    h.run_steps(3);
+    files
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn all_to_a_folder_saves_what_the_menu_was_opened_for() {
+    let _serial = export_tests::EXPORT_TESTS.lock().unwrap();
+    let (mut h, _) = scene("mock-square");
+    h.state_mut().selection.only(N);
+    let old = record(&mut h, 1, [8, 16]);
+    super::card_toolbar::press(&mut h, "Save result");
+    // A run finishes while the menu is open.
+    record(&mut h, 2, [24, 32]);
+    let dir = tempfile::tempdir().unwrap();
+    h.state_mut().exports.answer = Some(dir.path().to_path_buf());
+    h.get_by_label("All 2 to a folder…").click();
+    h.run_steps(2);
+    export_tests::finish(&mut h);
+    let mut saved: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|file| std::fs::read(file.unwrap().path()).unwrap()).collect();
+    saved.sort_by_key(Vec::len);
+    let mut old = old.to_vec();
+    old.sort_by_key(Vec::len);
+    assert_eq!(saved, old);
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_menu_opened_from_a_button_is_about_the_card_wherever_the_pointer_is() {
+    let (mut h, _) = scene("mock-square");
+    record(&mut h, 1, [8, 16]);
+    let picture = h.get_by_label("Image 16×16").rect().center();
+    h.hover_at(picture);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_card_menu(&ctx, N, picture + Vec2::splat(60.0));
+    h.run_steps(3);
+    assert!(h.query_by_label("Save as").is_some(), "both pictures, not only the one under the pointer");
+}
+
 #[test]
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
 fn pictures_of_what_opens_over_a_selected_card() {

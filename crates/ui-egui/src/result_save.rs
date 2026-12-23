@@ -68,8 +68,8 @@ pub(crate) fn active(node: &Node) -> Targets {
     })
 }
 
-/// Pin the menu to the result that was right-clicked, or when it was `opened` by a button, even if a running job finishes while
-/// the menu is open. A transient live-action preview has no saved result to export yet.
+/// Pin the menu to the result that was right-clicked, or to the active one when a button or a key `opened` it, even if a running
+/// job finishes while the menu is open. A transient live-action preview has no saved result to export yet.
 pub(crate) fn pinned(
     ctx: &egui::Context,
     response: &egui::Response,
@@ -89,7 +89,8 @@ pub(crate) fn pinned(
     {
         return if Arc::ptr_eq(session, &pinned.session) { pinned.targets } else { Ok(Vec::new()) };
     }
-    let targets = match hit {
+    // Wherever the pointer happens to be then says nothing.
+    let targets = match hit.filter(|_| !opened) {
         Some(_) if transient => Ok(Vec::new()),
         Some(hit) => preview(node, hit),
         None => active(node),

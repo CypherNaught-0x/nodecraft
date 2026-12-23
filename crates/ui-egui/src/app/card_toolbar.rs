@@ -3,7 +3,7 @@
 use super::*;
 use crate::controls::{self, Look, Size};
 use crate::icons::Icon;
-use crate::result_save::Targets;
+use crate::result_save::{Target, Targets};
 
 /// The results a menu was opened for, so that what finishes meanwhile doesn't change what is saved.
 #[derive(Clone)]
@@ -18,7 +18,8 @@ struct MenuTargets {
 enum Tool {
     Expand,
     Save(crate::history::HistoryIntent),
-    SaveAll,
+    /// These, which are the ones its menu named.
+    SaveAll(Vec<Target>),
     Duplicate,
     Improve,
     App,
@@ -142,8 +143,8 @@ impl NodeCraftApp {
         match tool {
             Tool::Expand => self.viewer = Some(id),
             Tool::Save(intent) => return vec![(id, Intent::History(intent))],
-            Tool::SaveAll => {
-                if let (Some(generation), Ok(results)) = (node.active, results) {
+            Tool::SaveAll(results) => {
+                if let Some(generation) = results.first().map(|target| target.generation) {
                     let targets = results.into_iter().map(|target| (target.port, target.item, target.name)).collect();
                     self.start_export_all(self.canvas, id, generation, targets);
                 }
@@ -225,9 +226,9 @@ fn save_menu(button: &egui::Response, node: &Node, session: &Arc<()>, recipe: bo
         ui.ctx().data_mut(|data| data.insert_temp(key, held));
         tool = crate::result_save::menu(ui, &targets, recipe, t).map(Tool::Save);
         ui.separator();
-        let count = targets.as_ref().map_or(0, Vec::len);
-        if ui.menu_row(Icon::Open, &format!("All {count} to a folder…"), None).clicked() {
-            tool = Some(Tool::SaveAll);
+        let all = targets.unwrap_or_default();
+        if ui.menu_row(Icon::Open, &format!("All {} to a folder…", all.len()), None).clicked() {
+            tool = Some(Tool::SaveAll(all));
             ui.close();
         }
     });
