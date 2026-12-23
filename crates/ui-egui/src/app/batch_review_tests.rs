@@ -165,7 +165,7 @@ fn review_items_steps_through_each_item_and_the_grid_picks_one() {
     // Built once, then reused frame after frame.
     let built = h.state().batch_review.as_ref().and_then(|r| r.cached()).unwrap();
 
-    click(&mut h, "Next ▶");
+    click(&mut h, "Next");
     assert!(h.query_by_label("Item 2 of 4").is_some());
     assert!(h.query_by_label("Times: at night").is_some());
     assert!(std::sync::Arc::ptr_eq(&built, &h.state().batch_review.as_ref().and_then(|r| r.cached()).unwrap()), "not rebuilt");
@@ -177,9 +177,9 @@ fn review_items_steps_through_each_item_and_the_grid_picks_one() {
     click(&mut h, "Failed");
     assert!(h.query_by_label("Item 4 of 4").is_some());
     assert!(h.query_by_label_contains("Run the card again").is_some());
-    assert!(h.query_by_label("Next ▶").is_some_and(|next| next.accesskit_node().is_disabled()), "the last item");
+    assert!(h.query_by_label("Next").is_some_and(|next| next.accesskit_node().is_disabled()), "the last item");
 
-    click(&mut h, "◀ Previous");
+    click(&mut h, "Previous");
     assert!(h.query_by_label("Item 3 of 4").is_some());
     assert_eq!(h.state().batch_review.as_ref().map(|r| r.item), Some(2));
     // Nothing in the document changed.

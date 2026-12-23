@@ -373,3 +373,38 @@ fn pictures_of_the_results() {
         secondary(h, at);
     });
 }
+
+/// Two generation cards that differ, chosen together.
+fn two_makers() -> NodeCraftApp {
+    let mut app = NodeCraftApp::headless().unwrap();
+    let canvas = app.canvas;
+    let ids = [-460.0, -80.0].map(|x| {
+        let id = nodecraft_types::NodeId::from_bytes([if x < -100.0 { 71 } else { 72 }; 16]);
+        let model = nodecraft_types::Value::Text("openai-images.flare".into());
+        let mut node =
+            app.session.kinds().get("generation.image").unwrap().instantiate_instance(id, Default::default(), &[("model".into(), model)].into()).unwrap();
+        node.pos = nodecraft_graph::Position { x, y: -120.0 };
+        app.session.dispatch("node.add", &serde_json::json!({"canvas": canvas, "node": node})).unwrap();
+        id
+    });
+    let quality = serde_json::json!({"canvas": canvas, "id": ids[0], "name": "quality", "value": {"type": "text", "value": "high"}});
+    app.session.dispatch("node.param_set", &quality).unwrap();
+    app.selection.replace(ids.into_iter().collect());
+    app
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_selection() {
+    let size = Vec2::new(1200.0, 850.0);
+    for_both("bulk", size, two_makers, (Role::Window, "Shared parameters"), |h| h.run_steps(8));
+    for_both("bulk-small", SMALL, two_makers, (Role::Window, "Shared parameters"), |h| h.run_steps(8));
+    for_both("format-selection", size, two_makers, (Role::Button, "Dependency order"), |h| press(h, "Format selection"));
+    let one = || {
+        let mut app = two_makers();
+        let first = *app.selection.nodes().first().unwrap();
+        app.selection.only(first);
+        app
+    };
+    for_both("generation-toolbar", size, one, (Role::Button, "Improve prompt"), |h| h.run_steps(8));
+}

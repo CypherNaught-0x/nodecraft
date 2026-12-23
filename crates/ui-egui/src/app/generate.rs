@@ -4,9 +4,11 @@
 //! the engine rather than charged. The toolbar over a selected generation card and the image
 //! viewer it opens live here too.
 use super::*;
-use crate::controls::{self, Look};
+use crate::controls::{self, Look, Size};
 use crate::feedback::{Tone, remark};
+use crate::icons::Icon;
 use crate::stock::StockChoice as _;
+use crate::type_roles::Role as Type;
 use nodecraft_types::ParamControl;
 use serde_json::Value as Json;
 
@@ -899,21 +901,18 @@ impl NodeCraftApp {
                             if model.chars().nth(MAX_MODEL_CHARS).is_some() {
                                 short.push('…');
                             }
-                            let r = ui
-                                .add_when(editable(nodecraft_nodes::generation::MODEL), egui::Button::new(&short))
-                                .on_hover_text(format!("Model: {model}. Click to change it."))
-                                .on_disabled_hover_text(format!("Model: {model}. It can't be changed here right now."));
-                            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, r.enabled(), format!("Model {short}")));
-                            if r.clicked() {
+                            let editable_model = editable(nodecraft_nodes::generation::MODEL);
+                            let tool = |words: &str| controls::button(words).look(Look::Quiet).size(Size::Card);
+                            let (name, why_not) = (format!("Model {short}"), format!("Model: {model}. It can't be changed here right now."));
+                            let r = tool(&short).name(&name).enabled((!editable_model).then_some(why_not.as_str())).show(ui, t);
+                            if r.on_hover_text(format!("Model: {model}. Click to change it.")).clicked() {
                                 intents.push((id, Intent::Model));
                             }
                             if let Some(retiring) = &retiring {
-                                let (text, color) = if retiring.over { ("Model switched off", t.danger) } else { ("Model ending soon", t.stale) };
-                                let enabled = editable(nodecraft_nodes::generation::MODEL);
-                                let r = ui
-                                    .add_when(enabled, egui::Button::new(egui::RichText::new(text).color(color)))
-                                    .on_hover_text(format!("{} Click to review the change.", retiring.notice))
-                                    .on_disabled_hover_text(&retiring.notice);
+                                let (text, look) = if retiring.over { ("Model switched off", Look::Danger) } else { ("Model ending soon", Look::Secondary) };
+                                let off = (!editable_model).then_some(retiring.notice.as_str());
+                                let r = controls::button(text).look(look).icon(Icon::Warning).size(Size::Card).enabled(off).show(ui, t);
+                                let r = r.on_hover_text(format!("{} Click to review the change.", retiring.notice));
                                 if r.clicked() {
                                     // Without a named replacement the person chooses one.
                                     intents.push((id, retiring.replacement.clone().map_or(Intent::Model, Intent::ReplaceModel)));
@@ -926,10 +925,11 @@ impl NodeCraftApp {
                                     } else {
                                         "The model's mode, chosen by what is wired in"
                                     };
-                                    ui.label(egui::RichText::new(label).color(t.text_muted)).on_hover_text(hover);
+                                    ui.label(Type::Label.text(label, t.text_muted)).on_hover_text(hover);
                                 }
                                 Some(Mode::NoFit(why)) => {
-                                    ui.label(egui::RichText::new("No mode fits").color(t.danger)).on_hover_text(why);
+                                    controls::mark(ui, t, Icon::Error, t.danger, Type::Label.line_height());
+                                    ui.label(Type::Label.text("No mode fits", t.danger)).on_hover_text(why);
                                 }
                                 None => {}
                             }
@@ -947,12 +947,15 @@ impl NodeCraftApp {
                                 };
                                 let mut selected = current.to_owned();
                                 ui.add_enabled_ui(editable(&spec.name), |ui| {
-                                    let label = ui.label(egui::RichText::new(&spec.label).color(t.text_muted));
+                                    let label = ui.label(Type::Label.text(&spec.label, t.text_muted));
                                     egui::ComboBox::from_id_salt(("toolbar_aspect", id))
                                         .selected_text(options.iter().find(|o| o.value == current).map_or("Choose…", |o| o.label.as_str()))
                                         .show_choice(ui, |ui| {
                                             for option in options {
-                                                ui.selectable_value(&mut selected, option.value.clone(), &option.label);
+                                                let row = controls::MenuRow { name: &option.label, chosen: Some(option.value == current), ..Default::default() };
+                                                if row.show(ui, t).clicked() {
+                                                    selected = option.value.clone();
+                                                }
                                             }
                                         })
                                         .response
@@ -970,39 +973,33 @@ impl NodeCraftApp {
                                 }
                             }
                             if let Some(assist) = &assist {
-                                let r = ui.add_when(assist.is_ok(), egui::Button::new("Improve prompt"));
-                                improve = match assist {
-                                    Ok(()) => {
-                                        r.on_hover_text("Add a text card that rewrites this prompt and feeds the rewrite in. Run it to see the rewrite; edit the prompt there from then on").clicked()
-                                    }
-                                    Err(why) => {
-                                        r.on_disabled_hover_text(*why);
-                                        false
-                                    }
-                                };
+                                let r = tool("Improve prompt").icon(Icon::Wand).enabled(assist.err()).show(ui, t);
+                                let hint = "Add a text card that rewrites this prompt and feeds the rewrite in. Run it to see the rewrite; edit the prompt there from then on";
+                                improve = r.on_hover_text(hint).clicked();
                             }
                             if nodecraft_engine::split::preview_image_of(node).is_some() {
-                                expand = ui.button("Expand").on_hover_text("Show this image larger").clicked();
+                                expand = tool("Expand").icon(Icon::Expand).show(ui, t).on_hover_text("Show this image larger").clicked();
                             }
                             match downloads {
                                 [] => {
                                     if let Err(error) = &result {
-                                        ui.add_when(false, egui::Button::new("Download")).on_disabled_hover_text(&error.message);
+                                        tool("Download").icon(Icon::Download).enabled(Some(error.message.as_str())).show(ui, t);
                                     }
                                 }
                                 [(_, port, item, name)] => {
-                                    if ui.button("Download").on_hover_text("Save this result to a file").clicked() {
+                                    if tool("Download").icon(Icon::Download).show(ui, t).on_hover_text("Save this result to a file").clicked() {
                                         save_intent = shown_result.map(|generation| crate::result_save::Target {
                                             generation: generation.id, port: port.clone(), item: *item, label: name.clone(), name: name.clone(), image: false,
                                         }.file());
                                     }
                                 }
                                 many => {
-                                    ui.menu("Download", |ui| {
+                                    let button = tool("Download").icon(Icon::Download).show(ui, t);
+                                    crate::stock::menu_popup(egui::Popup::menu(&button)).show(|ui| {
                                         let targets = crate::result_save::active(node);
                                         save_intent = crate::result_save::menu(ui, &targets, self.recipes.include, t);
                                         ui.separator();
-                                        if ui.button(format!("All {} to a folder…", many.len())).clicked() {
+                                        if ui.menu_row(Icon::Open, &format!("All {} to a folder…", many.len()), None).clicked() {
                                             download_all = true;
                                             ui.close();
                                         }

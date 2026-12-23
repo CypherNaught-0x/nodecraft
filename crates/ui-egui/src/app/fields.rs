@@ -356,32 +356,33 @@ impl NodeCraftApp {
             }
             if !blocked || egui::Popup::is_any_open(ui.ctx()) {
                 crate::stock::context_menu(&response, |ui| {
-                    if ui.button("Rename field…").clicked() {
+                    if ui.menu_row(Icon::Text, "Rename field…", None).clicked() {
                         rename = Some((field.id, field.title.clone()));
                         ui.close();
                     }
-                    if ui.button(if field.collapsed { "Expand field" } else { "Collapse field" }).clicked() {
+                    let (icon, words) = if field.collapsed { (Icon::Down, "Expand field") } else { (Icon::Up, "Collapse field") };
+                    if ui.menu_row(icon, words, None).clicked() {
                         action = Some(("field.update", json!({"canvas": self.canvas, "field": field.id, "collapsed": !field.collapsed})));
                         ui.close();
                     }
                     let members =
                         members_rect(canvas, &self.navigation.geometry.rects, canvas.nodes().values().filter(|n| n.field == Some(field.id)).map(|n| n.id));
-                    if ui.add_enabled(members.is_some(), egui::Button::new("Fit to members")).on_disabled_hover_text("The field has no members").clicked()
+                    if ui.menu_row(Icon::Fit, "Fit to members", members.is_none().then_some("The field has no members")).clicked()
                         && let Some(members) = members
                     {
                         action = Some(("field.update", json!({"canvas": self.canvas, "field": field.id, "rect": rect_json(zone(members, t), t)})));
                         ui.close();
                     }
-                    ui.menu("Field colour", |ui| {
-                        for (index, (id, name)) in crate::tags::PALETTE.iter().enumerate() {
-                            let text = egui::RichText::new(*name).color(t.tag_colors.get(index).copied().unwrap_or(t.text));
-                            if ui.button(text).clicked() {
+                    ui.submenu(Icon::Style, "Field colour", t.tag_panel_width, |ui| {
+                        for (id, name) in crate::tags::PALETTE {
+                            let row = crate::controls::MenuRow { name, dot: Some(t.tag_color(Some(id))), ..Default::default() };
+                            if row.show(ui, t).clicked() {
                                 action = Some(("field.update", json!({"canvas": self.canvas, "field": field.id, "color": id})));
                                 ui.close();
                             }
                         }
                     });
-                    if ui.button("Remove field (keep nodes)").clicked() {
+                    if ui.menu_row(Icon::Trash, "Remove field (keep nodes)", None).clicked() {
                         action = Some(("field.remove", json!({"canvas": self.canvas, "field": field.id})));
                         ui.close();
                     }

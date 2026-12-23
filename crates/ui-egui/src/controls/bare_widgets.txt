@@ -2,7 +2,7 @@
 13 apps/nodecraft/src/agent_panel.rs
 12 crates/ui-egui/src/app/app_mode.rs
 4 crates/ui-egui/src/app/automation.rs
-3 crates/ui-egui/src/app/batch_review.rs
+1 crates/ui-egui/src/app/batch_review.rs
 1 crates/ui-egui/src/app/browser_providers.rs
 7 crates/ui-egui/src/app/comfy_mapping.rs
 5 crates/ui-egui/src/app/comfy_server.rs
@@ -10,11 +10,8 @@
 3 crates/ui-egui/src/app/deck_presenter.rs
 12 crates/ui-egui/src/app/element_library_view.rs
 4 crates/ui-egui/src/app/empty_canvas.rs
-5 crates/ui-egui/src/app/fields.rs
 3 crates/ui-egui/src/app/file_dialogs.rs
-8 crates/ui-egui/src/app/generate.rs
 16 crates/ui-egui/src/app/layer_editor.rs
-2 crates/ui-egui/src/app/layout.rs
 20 crates/ui-egui/src/app/library_browsers.rs
 7 crates/ui-egui/src/app/library_saved.rs
 11 crates/ui-egui/src/app/library_view.rs
@@ -28,7 +25,6 @@
 16 crates/ui-egui/src/app/timeline_editor.rs
 8 crates/ui-egui/src/app/timeline_editor/captions.rs
 2 crates/ui-egui/src/app/topbar.rs
-5 crates/ui-egui/src/app/updates.rs
 11 crates/ui-egui/src/card.rs
 6 crates/ui-egui/src/card/generate.rs
 2 crates/ui-egui/src/card/listed.rs

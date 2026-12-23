@@ -11,6 +11,8 @@
 //! itself: a signed build installed as an app bundle, AppImage or MSI. Nothing is downloaded until
 //! the person asks, and nothing restarts until they ask again.
 use super::notices::NoticeKind;
+use crate::controls::{self, Look, Size};
+use crate::type_roles::Role;
 use nodecraft_engine::commands::Services;
 use nodecraft_engine::settings::UpdateSettings;
 use nodecraft_engine::update_check::{self, Available, Check, Release, UPDATE_SERVICE};
@@ -422,47 +424,50 @@ impl super::NodeCraftApp {
             .fixed_pos(egui::pos2(viewport.center().x, viewport.min.y + t.navigation_margin + t.navigation_toolbar_height + t.navigation_gap))
             .pivot(egui::Align2::CENTER_TOP)
             .show(ui.ctx(), |ui| {
-                crate::theme::bar_frame(t).show(ui, |ui| {
+                crate::theme::bar_frame(t).inner_margin(egui::Vec2::splat(t.space_m)).show(ui, |ui| {
                     ui.set_max_width((2.0 * t.card_width).min(viewport.width().max(0.0)));
                     let kind = if available.prerelease { "A pre-release, " } else { "" };
-                    ui.label(format!("{kind}NodeCraft {} is available (this is {VERSION}).", available.version));
+                    ui.label(Role::Name.text(format!("{kind}NodeCraft {} is available (this is {VERSION}).", available.version), t.text));
                     if let Some(manager) = managed {
-                        ui.label(format!("Update it through {manager}."));
+                        ui.label(Role::Hint.text(format!("Update it through {manager}."), t.text_muted));
                     }
                     if let Some(why) = &cannot_install {
-                        ui.weak(why);
+                        ui.add(egui::Label::new(Role::Hint.text(why, t.text_muted)).wrap());
                     }
                     if let Some(Some(Install::Failed { error, .. })) = &install {
-                        ui.colored_label(t.danger, format!("The update didn't install: {error}"));
+                        crate::feedback::inline_error(ui, t, &format!("The update didn't install: {error}"));
                     }
-                    ui.horizontal(|ui| {
+                    ui.add_space(t.space_xs);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::splat(t.space_s);
+                        let main = |words: &'static str| controls::button(words).look(Look::Primary).size(Size::Card);
+                        let quiet = |words: &'static str| controls::button(words).look(Look::Quiet).size(Size::Card);
                         match &install {
                             Some(Some(Install::Downloading { version })) => {
                                 ui.spinner();
-                                ui.label(format!("Downloading and verifying NodeCraft {version}…"));
+                                ui.label(Role::Hint.text(format!("Downloading and verifying NodeCraft {version}…"), t.text_muted));
                             }
                             Some(Some(Install::Ready { version })) if *version == available.version => {
-                                let restart = ui.add_enabled(!busy, egui::Button::new("Restart to update"));
-                                let restart = restart.on_disabled_hover_text("A generation is running; restart when it finishes.");
-                                if restart.clicked() {
+                                let why_not = busy.then_some("A generation is running; restart when it finishes.");
+                                if main("Restart to update").enabled(why_not).show(ui, t).clicked() {
                                     chosen = Some(Chosen::Command("app.restart_to_update"));
                                 }
                             }
                             Some(status) => {
                                 let label = if matches!(status, Some(Install::Failed { .. })) { "Try again" } else { "Install update" };
-                                if ui.button(label).clicked() {
+                                if main(label).show(ui, t).clicked() {
                                     chosen = Some(Chosen::Command("app.install_update"));
                                 }
                             }
                             None => {}
                         }
-                        if ui.button("Release notes").clicked() {
+                        if controls::button("Release notes").size(Size::Card).show(ui, t).clicked() {
                             chosen = Some(Chosen::Notes(available.url.clone()));
                         }
-                        if ui.button("Dismiss").clicked() {
+                        if quiet("Dismiss").show(ui, t).clicked() {
                             chosen = Some(Chosen::Dismiss(available.version.clone()));
                         }
-                        if checks_at_startup && ui.button("Don't check at startup").clicked() {
+                        if checks_at_startup && quiet("Don't check at startup").show(ui, t).clicked() {
                             chosen = Some(Chosen::StopChecking);
                         }
                     });
