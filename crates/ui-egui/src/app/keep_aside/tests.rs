@@ -250,6 +250,24 @@ fn a_damaged_earlier_copy_is_skipped_off_the_ui_thread() {
     assert_eq!(std::fs::read(dir.0.join("session.journal.unrecovered-2")).unwrap(), b"not a journal", "the damaged copy is left for the person");
 }
 
+/// The window's start handed its own (empty) answer on while the search ran, looking at the copies
+/// itself: it held their locks, the search found them in use, and nobody was asked.
+#[test]
+fn only_the_search_in_the_background_looks_at_earlier_copies() {
+    let dir = Scratch::new("once");
+    let good = crash(&dir);
+    let copy = dir.0.join("session.journal.unrecovered-1");
+    std::fs::write(&copy, &good).unwrap();
+    std::fs::remove_file(dir.journal()).unwrap();
+    let held = Held::default();
+    let mut h = launch(&dir, &held.spawn());
+    h.state_mut().attach_recovery(dir.journal(), None);
+    assert!(!dir.0.join("session.journal.unrecovered-1.lock").exists(), "the copy isn't opened while the search is still to come");
+    held.release();
+    settle(&mut h);
+    assert_eq!(h.state().recovery.as_ref().map(|offer| offer.kept.clone()), Some(copy));
+}
+
 #[test]
 fn a_clean_start_needs_no_keep_aside() {
     let dir = Scratch::new("clean");

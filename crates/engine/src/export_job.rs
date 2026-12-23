@@ -374,6 +374,40 @@ impl Exports {
     }
 }
 impl Exports {
+    /// Starts taking a backup apart on the export worker (`backup.restore`). It reads and writes
+    /// files outside the project, so the session and the document are free at once.
+    pub(crate) fn start_restore(&mut self, restore: crate::backup::Restore) -> Result<u64, Error> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = restore;
+            Err(Error::new(ErrorKind::Unsupported, "restoring a backup needs the desktop app"))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.status().is_some_and(|status| status.result.is_none()) {
+                return Err(Error::new(ErrorKind::Busy, "an export is still in progress; wait or cancel it"));
+            }
+            let runner = self.runner.as_ref().ok_or_else(|| Error::new(ErrorKind::Unsupported, "restoring in the background needs an export runner"))?;
+            let id = self.next.checked_add(1).ok_or_else(|| Error::new(ErrorKind::Overflow, "too many exports; reopen the project"))?;
+            let lease = Lease::acquire()?;
+            let control = Arc::new(Control::new(id));
+            let mut completion = Completion { control: Arc::clone(&control), lease: Some(lease), finished: false };
+            let job = SaveJob::new(move || {
+                let result = crate::session::guard(|| crate::backup::files::restore(&restore, &completion.control));
+                drop(restore);
+                completion.finish(result);
+            });
+            // As for the exports: the receipt is published before the hand-off, and a rejected
+            // spawn never runs inline.
+            self.next = id;
+            self.current = Some(control);
+            if let Err(job) = runner.spawn(job) {
+                drop(job);
+                return Err(Error::new(ErrorKind::Internal, "the restore couldn't start; try again"));
+            }
+            Ok(id)
+        }
+    }
     /// Starts a validated `export.local_run`/`export.node_run` batch on the export worker (#746).
     /// The job keeps its own grant and asset snapshot; the session and document are free at once.
     pub(crate) fn start_local(

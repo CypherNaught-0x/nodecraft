@@ -865,7 +865,7 @@ there as over a canvas.
 
 **File** opens the File menu below it (below More once File has moved there): Open…, Open
 recent ▸ (the recent projects, each with Remove, then Clear recent projects), Save, Save as…,
-then Save workflow results… and Import folder…, then Project storage…, Copy diagnostics… (its text
+Save a copy…, Versions…, Recovery copies…, Back up… and Restore a backup…, then Save workflow results… and Import folder…, then Project storage…, Copy diagnostics… (its text
 is shown in a panel, and copied from there) and Open log folder. Shortcuts show on the right as this platform
 spells them, and in each entry's accessible name ("Open… (Ctrl+O)"). The entries run the same
 flows as the shortcuts and the palette (`file.open`, `file.save`, `file.save_as`, the results save,
@@ -878,8 +878,30 @@ same rows with a chevron (`stock::submenu`); Appearance is `choice_menu_width` w
 theme and motion in use. The menu is `file_menu_width` wide, it and its
 Open recent list scroll in a short window, and it closes on Escape, when an entry is chosen, or on
 a click outside, which never reaches the canvas (a click on another top-bar entry or a panel's
-control still acts, as before). The browser's File menu offers Open…, Save, Save as…, Project storage… and
+control still acts, as before). The browser's File menu offers Open…, Save, Save as…, Versions…, Project storage… and
 Copy diagnostics…, with the same rules: while it is open the canvas gets no keys or clicks.
+
+**Recovery copies** (from the File menu or the palette, desktop only) is a question listing every copy of
+unsaved work kept from sessions that ended unexpectedly, the last changed first: the project file's name or
+the title, when it was last changed, how many unsaved changes it holds, its size, whether the project file
+is newer, and the cards of its first canvas drawn as plain blocks. What a copy holds is read on a thread
+of its own, so the rows fill in one by one. Each has Open as copy, Show in folder and Delete…, which asks in the row. The
+startup question has "See 2 other copies…" beside Recover while there are others: the list then takes
+its place, the project stays held, and closing the list asks again. Opening a copy from there answers the
+question and leaves the work it was about under File > Recovery copies; a copy that doesn't open brings
+the question back, unless it is the one asked about, which then stays in the list until the next start asks
+again. The window says that a copy opened this way stays, also once what it opened is saved. It opens without project storage too, where copies can only be deleted: with every slot
+taken, that is what lets the next launch keep its work. The browser asks about its slots one at a time instead.
+
+**Back up** (from the File menu or the palette, desktop only) asks what goes into the backup (this
+project, the libraries) and for a passphrase, entered twice, before it asks for the file. The keyboard
+starts in the passphrase. Without one the dialog says that anyone who has the file can read it. The
+button stays disabled until something is chosen and the passphrases are long enough and the same;
+Enter does no more than the button. Writing goes on in the background as an export does.
+**Restore a backup** asks for the file first, then for its passphrase, the project's folder and whether
+to add to the libraries. A wrong passphrase is said under its field. While it restores a dialog shows
+the progress and Cancel, which leaves nothing behind; at the end it lists what was added and what
+wasn't, with **Open the project**. See [the format](backup-format.md).
 
 **Project storage** (from the File menu or the palette) shows how much of its limits the project and
 its recovery copy use, each as a line over a bar. From 80% a line and its bar turn `stale`, File
@@ -889,6 +911,17 @@ itself, saying what is removed and that undo can't reach past it, and only a cli
 run is in progress the button is disabled, since the run may still need that media. A run the project
 has no room for says so in its confirmation, which offers **Project storage…** in place of a start
 button; **Change budgets…** shows only when a budget refuses the run.
+
+**Versions** (from the File menu or the palette) keeps the project as it is under a name, and lists
+what was kept, newest first, with its date and number of cards. Choosing one shows what changed
+since, card by card, and offers **Restore** (one undoable step, which keeps the project as it was as
+a version first), **Open as copy** (asks about unsaved changes as Open does, and leaves this
+project's file alone), Rename… and Delete…, which asks in the panel. Below them **Earlier saves** lists
+what the project's file held before each of its last saves, each with Open as copy; it shows only once
+something was saved over. Choosing Save in that question never drops the earlier save that was chosen,
+and an opened copy is unsaved work from the start: opening something else, or leaving the browser tab,
+asks, and quitting keeps it for the next start. See the decisions on [named versions](decisions/2026-12-22-named-versions.md) and
+[earlier saves](decisions/2026-12-22-earlier-saves.md).
 
 **Tag filter** opens the tag panel below the row, and closes it again. While a filter is active the
 entry shows the match count beside its label and in its accessible name ("Tag filter (3
@@ -1162,7 +1195,7 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 
 | Surface | Kind | Moves | Resizes | Dismiss |
 |---|---|---|---|---|
-| Sheets, Techniques, Elements, Queue, Share live, Budgets, Spending, Project storage, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation | floating panel | header | right/bottom edges, corner | close button or its row control |
+| Sheets, Techniques, Elements, Queue, Share live, Budgets, Spending, Project storage, Versions, API keys, ComfyUI servers, Provider servers (browser), Plugins, Automation | floating panel | header | right/bottom edges, corner | close button or its row control |
 | Custom shader, Image viewer, PDF reader, Charges to review, Batch items, Workflow fields, Choose a model | floating panel (viewer/review/tool) | header | right/bottom edges, corner | close button or Escape |
 | Shared parameters (bulk) | fixed: pinned top-right while several nodes are selected; panels opening over it step below its header | no | no | change the selection |
 | Application row, Tag filter, Format selection, Search, Discussions, minimap | pinned chrome | no | no | its own control |
@@ -1171,6 +1204,9 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 | Model preview changed, Review model change, Rename field | question (`floating::question`), above panels | no (centred) | no | its buttons, Enter (primary), Escape or the backdrop (cancel) |
 | Unsaved changes (browser) | question (`floating::question`), above panels | no (centred) | no | its buttons; Escape or the backdrop cancels; Enter does nothing |
 | Changed on disk | question (`floating::question`), above panels | no (centred) | no | its buttons (Save a copy…, Save anyway, Reload, Cancel); Enter saves a copy, Escape cancels |
+| Recovery copies (desktop) | question (`floating::question`), above panels | no (centred) | no | its buttons; Escape closes it, back to the recovery question if that is waiting |
+| Back up, Restore a backup, Backup restored (desktop) | question (`floating::question`), above panels | no (centred) | no | its buttons; Enter does what the main button does; Escape cancels |
+| Restoring the backup (desktop) | question (`floating::question`), above panels | no (centred) | no | Cancel, or when it is done |
 | Recovery (desktop and browser) | question (`floating::question`), above panels | no (centred) | no | its buttons; Enter recovers (or keeps a copy that can't be read); Escape does nothing |
 | Run quote, export and the other modals | modal, above panels | no (centred) | no | their buttons only (Escape where noted); Enter is never wired to a paid run |
 | Notice, update banner, pending drop, folder import, library import, background export | notice | no | no | its own button |

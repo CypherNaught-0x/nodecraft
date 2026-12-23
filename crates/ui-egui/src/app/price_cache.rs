@@ -135,7 +135,7 @@ impl NodeCraftApp {
 }
 
 /// What the price of a card depends on in its document.
-struct Basis<'a> {
+pub(super) struct Basis<'a> {
     canvas: &'a Canvas,
     session: &'a Session,
     feeds: BTreeMap<NodeId, Vec<&'a nodecraft_graph::Edge>>,
@@ -143,7 +143,7 @@ struct Basis<'a> {
 }
 
 impl<'a> Basis<'a> {
-    fn of(canvas: &'a Canvas, session: &'a Session) -> Self {
+    pub(super) fn of(canvas: &'a Canvas, session: &'a Session) -> Self {
         let mut feeds: BTreeMap<NodeId, Vec<&nodecraft_graph::Edge>> = BTreeMap::new();
         for edge in canvas.edges().values() {
             feeds.entry(edge.to.node).or_default().push(edge);
@@ -159,6 +159,12 @@ impl<'a> Basis<'a> {
         if nodecraft_engine::cache::enabled(card, self.session.kinds()) || prompt(card).is_some_and(|prompt| prompt.contains('#')) {
             return None;
         }
+        self.asked(id)
+    }
+
+    /// A number that changes with anything `id` holds or takes in, however far up its wires.
+    pub(super) fn asked(&self, id: NodeId) -> Option<u64> {
+        self.canvas.nodes().get(&id)?;
         let mut seen = BTreeSet::from([id]);
         let mut next = vec![id];
         while let Some(at) = next.pop() {

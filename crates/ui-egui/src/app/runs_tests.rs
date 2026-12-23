@@ -2185,6 +2185,7 @@ fn budgets201_visual() {
 mod card_says;
 mod known_media795;
 mod pictures;
+mod put_back;
 mod queue_costs;
 mod whole965;
 

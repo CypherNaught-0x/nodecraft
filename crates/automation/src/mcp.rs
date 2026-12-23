@@ -359,6 +359,16 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "skill.edit",
     "skill.delete",
     "skill.export",
+    // Named versions (rec-14): keeping, renaming and restoring one are undoable edits, and a restore
+    // keeps the project as it was first. Opening and deleting one are `HUMAN_ONLY`.
+    "version.list",
+    "version.save",
+    "version.compare",
+    "version.restore",
+    "version.rename",
+    // What the project's file held before each save (documents-i1). Opening or deleting it is `HUMAN_ONLY`.
+    "file.versions",
+    "recovery.list",
     // A local export preview resolves names from the document and writes nothing (#98). Running an
     // export is `HUMAN_ONLY`: writing files into a folder is a person's decision.
     "export.local_plan",
@@ -385,6 +395,14 @@ pub const HUMAN_ONLY: &[&str] = &[
     "app.open_log_folder",
     // It drops undo steps, which are the person's way back from what an agent did.
     "project.remove_unused_media",
+    // A version is the person's way back from what an agent did, and opening one closes the project
+    // they have open.
+    "version.delete",
+    "version.open",
+    "file.restore_version",
+    "file.forget_versions",
+    "recovery.open_copy",
+    "recovery.delete",
     // Moving OS focus belongs to the person; the narrow desktop owner channel uses dispatch.
     "file.focus_owner",
     // The library is shared by every project and outside undo, so only a person changes it.
@@ -445,6 +463,11 @@ pub const HUMAN_ONLY: &[&str] = &[
     "history.copy",
     "deck.export",
     "file.save_copy",
+    // A backup takes everything the person has out of the app, or puts it in, and needs a passphrase
+    // no agent should be told (rec-14).
+    "backup.create",
+    "backup.inspect",
+    "backup.restore",
     "deck.export_images",
     // Writing result files into a folder is a person's decision, for the same reason `file.save`
     // is: the destination is outside the project and outside undo (#98).

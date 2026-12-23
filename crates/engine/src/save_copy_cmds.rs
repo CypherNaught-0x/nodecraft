@@ -33,7 +33,7 @@ fn enabled(c: &Context<'_>, value: &Json) -> Result<(), Error> {
 }
 
 /// Whether `a` and `b` name one file, also through a link or a folder spelled another way.
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     if let (Ok(a), Ok(b)) = (a.canonicalize(), b.canonicalize()) {
         return a == b;

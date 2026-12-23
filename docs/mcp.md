@@ -254,6 +254,16 @@ a person runs them; agents can list links with `share.links` and take one back w
 `share.link_revoke` (#121). `canvas.set_private` is human only too: a canvas made shared again
 reaches everyone in the room, and undo can't take it back. So is `project.remove_unused_media`,
 which shortens undo for good; agents can read how full a project is with `project.storage`.
+Agents keep, list, compare, rename and restore named versions (`version.save`, `version.list`,
+`version.compare`, `version.rename`, `version.restore`): each change is an undoable edit, and a
+restore first keeps the project as it is as a version of its own. `version.delete` and
+`version.open` are human only: a version is the person's way back from what an agent did, and
+opening one closes the project they have open. `file.versions` lists what the project's file held
+before each of its last saves; `file.restore_version` and `file.forget_versions` are human only for the same reasons.
+`recovery.list` lists the unsaved work kept from sessions that ended unexpectedly; `recovery.open_copy`
+and `recovery.delete` are human only too.
+`backup.create`, `backup.inspect` and `backup.restore` are human only: they take a passphrase, and read
+and write files outside the project. How one is going shows in `export.status`, without its folder.
 Sharing a project live (`share.start`, or `share.resume` in its last room) and opening someone
 else's (`share.join`) are the person's call too; agents can read how it is going with
 `share.status`, which also lists who else is in the room and where (#120), and end it

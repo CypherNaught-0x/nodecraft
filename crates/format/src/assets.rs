@@ -227,7 +227,15 @@ impl AssetStore {
                 | Change::RemoveCommentReply { .. }
                 | Change::SetCommentReplyText { .. }
                 | Change::PutSkill { .. }
-                | Change::RemoveSkill { .. } => {}
+                | Change::RemoveSkill { .. }
+                | Change::RemoveVersion { .. } => {}
+                // A version names its files itself; that they are what they are named after is
+                // checked where they are imported, recovered and saved.
+                Change::PutVersion { version } => {
+                    if project.versions().contains_key(&version.id) && version.assets().any(|hash| !self.contains(&hash)) {
+                        return Err(crate::invalid("a kept version references a missing asset"));
+                    }
+                }
             }
         }
         for (id, nodes) in touched {
@@ -371,6 +379,7 @@ impl AssetStore {
                 collect_node(node, &mut hashes);
             }
         }
+        hashes.extend(project.versions().values().flat_map(nodecraft_graph::Version::assets));
         if hashes.iter().any(|hash| !self.contains(hash)) {
             return Err(crate::invalid("project references a missing asset"));
         }
@@ -393,6 +402,7 @@ fn collect(value: &Value, hashes: &mut BTreeSet<Blake3>) {
     }
 }
 
+/// Every asset the project names: what its cards hold, and what its kept versions do.
 pub(crate) fn project_hashes(project: &Project) -> BTreeSet<Blake3> {
     let mut hashes = BTreeSet::new();
     for canvas in project.canvases().values() {
@@ -400,6 +410,7 @@ pub(crate) fn project_hashes(project: &Project) -> BTreeSet<Blake3> {
             collect_node(node, &mut hashes);
         }
     }
+    hashes.extend(project.versions().values().flat_map(nodecraft_graph::Version::assets));
     hashes
 }
 fn collect_node(node: &nodecraft_graph::Node, hashes: &mut BTreeSet<Blake3>) {
@@ -427,6 +438,7 @@ pub fn assets_in_changes(changes: &nodecraft_graph::Changeset) -> Result<BTreeSe
                 }
             }
             Change::SetParam { value: Some(value), .. } => collect(value, &mut hashes),
+            Change::PutVersion { version } => hashes.extend(version.assets()),
             _ => {}
         }
     }

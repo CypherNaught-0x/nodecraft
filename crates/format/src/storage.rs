@@ -54,6 +54,30 @@ impl StorageLocation {
     }
 }
 
+/// What a project file held before one of its saves ([`ProjectStorage::earlier_saves`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EarlierSave {
+    pub id: String,
+    /// When it was saved, in milliseconds since 1970.
+    pub saved_ms: u64,
+    pub cards: u32,
+    pub canvases: u32,
+    pub bytes: u64,
+}
+
+/// Unsaved work of a session that ended uncleanly, kept beside the recovery journal
+/// ([`ProjectStorage::kept_copies`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptCopy {
+    /// Names this copy, and no other that takes its place later.
+    pub id: String,
+    /// Its file in the recovery folder.
+    pub name: String,
+    pub bytes: u64,
+    /// When its last change was made, in milliseconds since 1970, where the file says.
+    pub changed_ms: Option<u64>,
+}
+
 /// A storage instance belongs to one session. `save`/`checkpoint` errors MUST mean that the
 /// replacement was not published. Success means published (not a guarantee against hardware
 /// failure). An append error may have written a partial or complete frame; stop appending and
@@ -90,6 +114,38 @@ pub trait ProjectStorage {
     fn append_plan(&mut self, plan: &crate::FramePlan, cancel: &TransferCancel, _metrics: &StreamMetrics) -> Result<(), Error> {
         cancel.check()?;
         self.append(plan.small_bytes()?)
+    }
+    /// What `location` held before each of its last saves, newest first; none where the host keeps
+    /// no earlier saves.
+    fn earlier_saves(&mut self, _location: &StorageLocation) -> Result<Vec<EarlierSave>, Error> {
+        Ok(Vec::new())
+    }
+    /// Reads one of [`Self::earlier_saves`], without making it the active project.
+    fn earlier_save(&mut self, _location: &StorageLocation, _id: &str, _cancel: &TransferCancel, _metrics: &StreamMetrics) -> Result<crate::Snapshot, Error> {
+        Err(Error::new(ErrorKind::Unsupported, "earlier saves are not kept here"))
+    }
+    /// The unsaved work kept from sessions that ended uncleanly, the last changed first; none where
+    /// the host keeps no copies.
+    fn kept_copies(&mut self) -> Result<Vec<KeptCopy>, Error> {
+        Ok(Vec::new())
+    }
+    /// Reads one of [`Self::kept_copies`] as far as it can be read, and leaves it as it is.
+    fn kept_copy(&mut self, _id: &str, _cancel: &TransferCancel, _metrics: &StreamMetrics) -> Result<crate::Snapshot, Error> {
+        Err(Error::new(ErrorKind::Unsupported, "recovery copies are not kept here"))
+    }
+    /// Deletes one of [`Self::kept_copies`] for good.
+    fn delete_kept_copy(&mut self, _id: &str) -> Result<(), Error> {
+        Err(Error::new(ErrorKind::Unsupported, "recovery copies are not kept here"))
+    }
+    /// Keeps one of [`Self::earlier_saves`] through the next save, which could otherwise let it go
+    /// to make room: for a host that saves the project first and then opens that one. After the save
+    /// [`Self::earlier_save`] finds it whichever file the project went to.
+    fn hold_earlier_save(&mut self, _location: &StorageLocation, _id: &str) -> Result<(), Error> {
+        Err(Error::new(ErrorKind::Unsupported, "earlier saves are not kept here"))
+    }
+    /// Deletes the earlier saves of `location`, and says how many there were.
+    fn forget_earlier_saves(&mut self, _location: &StorageLocation) -> Result<usize, Error> {
+        Ok(0)
     }
     /// The recovery journal's size on disk now, for the space inventory's journal replace
     /// (#367). `None` where there is no journal file or it can't be told.
@@ -220,6 +276,8 @@ pub(crate) mod native {
     mod compaction;
     mod destinations;
     pub(crate) mod durability;
+    mod earlier;
+    pub use earlier::Limits as EarlierLimits;
     #[cfg(test)]
     mod physical147;
     mod recovery;
@@ -240,6 +298,8 @@ pub(crate) mod native {
         /// The state of a file the recovered document descends from ([`ProjectStorage::expect_baseline`]).
         expected: Option<Expected>,
         overwrite: bool,
+        /// Where what a save replaces is kept, if the host wants it kept.
+        earlier: Option<earlier::Earlier>,
     }
     /// The file recovered work belongs to, though this storage never read it.
     struct Expected {
@@ -280,6 +340,14 @@ pub(crate) mod native {
             }
             Err(changed_on_disk())
         }
+        /// The file at `path`, whose metadata was `before`, got another name. That moves its time of
+        /// change, and only that, so what was confirmed still holds without reading it again.
+        fn linked(&mut self, before: &FileBaseline, path: &Path) {
+            let now = FileBaseline::of_metadata(path);
+            if self.seen.same_stamp(before) && now.only_renamed_since(before) {
+                self.seen = now;
+            }
+        }
     }
     /// A host's own free-space report for a location (#367).
     pub type SpaceReport = Arc<dyn Fn(&StorageLocation) -> crate::space::SpaceProbe + Send + Sync>;
@@ -306,6 +374,43 @@ pub(crate) mod native {
             let mut storage = Self::new(recovery)?;
             storage.destinations = destinations::Destinations::new(Some(folder));
             Ok(storage)
+        }
+        /// Keeps what each save replaces in `folder`, within `limits`, for
+        /// [`ProjectStorage::earlier_saves`]. Windows that save the same projects share the folder.
+        pub fn keep_earlier_saves(&mut self, folder: PathBuf, limits: EarlierLimits) {
+            self.earlier = Some(earlier::Earlier::new(folder, limits));
+        }
+        /// The earlier saves, and the resolved file `location` names.
+        fn earlier(&self, location: &StorageLocation) -> Result<Option<(&earlier::Earlier, PathBuf)>, Error> {
+            let StorageLocation::Path(path) = location else {
+                return Err(Error::new(ErrorKind::Unsupported, "native storage requires a filesystem path"));
+            };
+            self.earlier.as_ref().map(|earlier| Ok((earlier, resolved(path)?))).transpose()
+        }
+        /// Copies a project file into the workspace and decodes it: what it held, and the archive to
+        /// checkpoint. `location` is where the space for it is counted.
+        fn read_archive(
+            &self,
+            file: File,
+            location: &StorageLocation,
+            cancel: &TransferCancel,
+            metrics: &StreamMetrics,
+        ) -> Result<(crate::Snapshot, ArchivePlan, FileBaseline), Error> {
+            let workspace = self.context.0.workspace.as_ref().ok_or_else(|| io_error("native asset workspace is unavailable"))?;
+            let metadata = file.metadata().map_err(|_| io_error("cannot inspect project source"))?;
+            let (sealed, index) = workspace.freeze_archive(file, cancel, metrics)?;
+            let baseline = FileBaseline::new(&metadata, sealed.digest().hash);
+            // What decoding writes is known only now; check it fits first (#367).
+            crate::space::check_open_copies(&index, &self.context, self.capability(), &self.space_probe(location), self.journal_bytes())?;
+            let snapshot = crate::decode_indexed(&index, self.context.clone())?;
+            let archive = if index.version() < crate::archive::VERSION {
+                // The rewrite is known only now; check it fits before writing it (#367).
+                crate::space::check_rewrite(&snapshot, self.capability(), &self.space_probe(location), self.journal_bytes())?;
+                ArchivePlan::prepare(&snapshot, self.capability(), cancel, metrics)?
+            } else {
+                ArchivePlan::from_native_open(sealed, &snapshot)?
+            };
+            Ok((snapshot, archive, baseline))
         }
         fn with_interval(recovery: PathBuf, interval: Duration) -> Result<Self, Error> {
             Self::with_interval_quota(recovery, interval, crate::disk_quota::DiskQuota::default())
@@ -334,6 +439,7 @@ pub(crate) mod native {
                 space: None,
                 expected: None,
                 overwrite: false,
+                earlier: None,
             })
         }
         fn start_worker(journal: &Arc<durability::SharedJournal>, context: &AssetContext, interval: Duration) -> Result<JoinHandle<()>, Error> {
@@ -388,6 +494,7 @@ pub(crate) mod native {
                 space: None,
                 expected: None,
                 overwrite: false,
+                earlier: None,
             })
         }
         /// Refuses to replace a project file that something else changed since this window last read
@@ -469,20 +576,8 @@ pub(crate) mod native {
             let (path, access) = self.destinations.prepare(location, &self.recovery, &self.lock)?;
             let prepared = (|| {
                 let file = File::open(path).map_err(|_| io_error("cannot open project; check location and permissions"))?;
-                let workspace = self.context.0.workspace.as_ref().ok_or_else(|| io_error("native asset workspace is unavailable"))?;
-                let metadata = file.metadata().map_err(|_| io_error("cannot inspect project source"))?;
-                let (sealed, index) = workspace.freeze_archive(file, cancel, metrics)?;
-                self.destinations.read(FileBaseline::new(&metadata, sealed.digest().hash));
-                // What decoding writes is known only now; check it fits first (#367).
-                crate::space::check_open_copies(&index, &self.context, self.capability(), &self.space_probe(location), self.journal_bytes())?;
-                let snapshot = crate::decode_indexed(&index, self.context.clone())?;
-                let archive = if index.version() < crate::archive::VERSION {
-                    // The rewrite is known only now; check it fits before writing it (#367).
-                    crate::space::check_rewrite(&snapshot, self.capability(), &self.space_probe(location), self.journal_bytes())?;
-                    ArchivePlan::prepare(&snapshot, self.capability(), cancel, metrics)?
-                } else {
-                    ArchivePlan::from_native_open(sealed, &snapshot)?
-                };
+                let (snapshot, archive, baseline) = self.read_archive(file, location, cancel, metrics)?;
+                self.destinations.read(baseline);
                 let checkpoint = CheckpointPlan::new(archive)?;
                 Ok(PreparedSnapshot { snapshot, checkpoint, access })
             })();
@@ -506,17 +601,28 @@ pub(crate) mod native {
             self.destinations.cancel();
             let candidate = self.destinations.save_candidate(location, &self.recovery, &self.lock)?;
             let mut checked = self.unchanged(&candidate, cancel)?;
-            workspace
-                .publish_file(
-                    &operation,
-                    &candidate.path,
-                    plan.byte_len(),
-                    false,
-                    &ready,
-                    &mut |path| Self::still_unchanged(checked.as_mut(), path, cancel),
-                    |writer| plan.write_to(writer, cancel, metrics),
-                )
-                .map_err(|failure| failure.error)?;
+            let before = FileBaseline::of_metadata(&candidate.path);
+            let linked = self.earlier.as_ref().and_then(|earlier| {
+                let linked = earlier.link(&candidate.path);
+                if let Some(checked) = &mut checked {
+                    checked.linked(&before, &candidate.path);
+                }
+                linked
+            });
+            let published = workspace.publish_file(
+                &operation,
+                &candidate.path,
+                plan.byte_len(),
+                false,
+                &ready,
+                &mut |path| Self::still_unchanged(checked.as_mut(), path, cancel),
+                |writer| plan.write_to(writer, cancel, metrics),
+            );
+            if let Some(earlier) = &mut self.earlier {
+                // A save can fail after the file was replaced: what it held is then only here.
+                earlier.settle(linked, published.is_ok() || !FileBaseline::of_metadata(&candidate.path).only_renamed_since(&before));
+            }
+            published.map_err(|failure| failure.error)?;
             let mut candidate = self.destinations.published(candidate);
             candidate.baseline = Self::wrote(&ready, plan.digest().hash);
             let access = candidate.access;
@@ -534,6 +640,39 @@ pub(crate) mod native {
             plan.check_context(&self.context)?;
             cancel.check()?;
             self.journal.append_plan(plan, cancel, metrics)
+        }
+        fn earlier_saves(&mut self, location: &StorageLocation) -> Result<Vec<EarlierSave>, Error> {
+            Ok(self.earlier(location)?.map(|(earlier, path)| earlier.list(&path)).unwrap_or_default())
+        }
+        fn earlier_save(&mut self, location: &StorageLocation, id: &str, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<crate::Snapshot, Error> {
+            let (earlier, path) = self.earlier(location)?.ok_or_else(|| Error::new(ErrorKind::Unsupported, "earlier saves are not kept here"))?;
+            let file = earlier.open(&path, id)?;
+            // Counted where the recovery journal is: nothing is written beside the project file.
+            self.read_archive(file, &StorageLocation::Path(self.recovery.clone()), cancel, metrics).map(|(snapshot, _, _)| snapshot)
+        }
+        fn hold_earlier_save(&mut self, location: &StorageLocation, id: &str) -> Result<(), Error> {
+            let path = self.earlier(location)?.map(|(_, path)| path);
+            match (&mut self.earlier, path) {
+                (Some(earlier), Some(path)) => earlier.hold(&path, id),
+                _ => Err(Error::new(ErrorKind::Unsupported, "earlier saves are not kept here")),
+            }
+        }
+        fn forget_earlier_saves(&mut self, location: &StorageLocation) -> Result<usize, Error> {
+            self.earlier(location)?.map_or(Ok(0), |(earlier, path)| earlier.forget(&path))
+        }
+        fn kept_copies(&mut self) -> Result<Vec<KeptCopy>, Error> {
+            Ok(crate::kept_copies::list(&self.recovery))
+        }
+        fn kept_copy(&mut self, id: &str, cancel: &TransferCancel, metrics: &StreamMetrics) -> Result<crate::Snapshot, Error> {
+            let kept = crate::kept_copies::find(&self.recovery, id)?;
+            let bytes = std::fs::metadata(&kept).map_err(|_| io_error("cannot inspect the recovery copy"))?.len();
+            // Its replay copies the checkpoint beside it, and the session then copies the media over.
+            crate::space::SpaceInventory::replay_journal(bytes)?.check(&self.space_probe(&StorageLocation::Path(self.recovery.clone())))?;
+            Ok(NativeStorage::new(kept)?.recover_with(cancel, metrics)?.snapshot)
+        }
+        fn delete_kept_copy(&mut self, id: &str) -> Result<(), Error> {
+            let kept = crate::kept_copies::find(&self.recovery, id)?;
+            crate::kept_copies::remove(&kept).map_err(|_| io_error("cannot delete the recovery copy"))
         }
         fn load(&mut self, location: &StorageLocation) -> Result<Vec<u8>, Error> {
             let loaded = self.prepare_open(location)?;
@@ -842,4 +981,4 @@ pub(crate) mod native {
     }
 }
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{NativeStorage, SpaceReport};
+pub use native::{EarlierLimits, NativeStorage, SpaceReport};

@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
+mod put_back;
 
 /// Adapters the provider thread may be asked for before it answers; more fail as busy.
 #[cfg(not(target_arch = "wasm32"))]
@@ -338,6 +339,7 @@ pub(super) struct Runs {
     /// The cards whose last run was stopped, until they run again, and whether that was before
     /// anything of them was sent.
     stopped: BTreeMap<(CanvasId, NodeId), bool>,
+    asked_for: put_back::Asked,
     /// Cards with no job yet that wait for another's result, and the running cards something not
     /// sent yet waits for.
     waiting_cards: BTreeSet<(CanvasId, NodeId)>,
@@ -497,6 +499,7 @@ impl Runs {
             waiting: None,
             failed: BTreeMap::new(),
             stopped: BTreeMap::new(),
+            asked_for: Default::default(),
             waiting_cards: BTreeSet::new(),
             holding: BTreeSet::new(),
             running: BTreeSet::new(),
@@ -887,6 +890,7 @@ impl Runs {
         self.jobs = self.host.jobs();
         self.held = self.host.held_results();
         self.summarize();
+        self.follow_document(session);
         tick
     }
 

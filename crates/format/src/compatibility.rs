@@ -17,8 +17,8 @@ pub(crate) fn validate(bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 fn project_data(project: &Value) -> Result<(), Error> {
-    // Project skills (#168) are unknown to version 1.
-    if project.get("skills").is_some() {
+    // Project skills (#168) and named versions are unknown to version 1.
+    if project.get("skills").is_some() || project.get("versions").is_some() {
         return Err(unsupported());
     }
     if let Some(canvases) = project.get("canvases").and_then(Value::as_object) {
@@ -259,7 +259,7 @@ pub(crate) fn project(project: &nodecraft_graph::Project) -> Result<(), Error> {
             Value::Text(_) | Value::Media(_) => Ok(()),
         }
     }
-    if !project.skills().is_empty() {
+    if !project.skills().is_empty() || !project.versions().is_empty() {
         return Err(unsupported());
     }
     for canvas in project.canvases().values() {

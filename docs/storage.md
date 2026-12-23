@@ -14,6 +14,24 @@ The exact same prepared archive bytes feed Save and its recovery checkpoint. A p
 with a failed checkpoint still reports `saved: true`, adopts its savepoint, and requires another
 successful checkpoint before editing.
 
+A project's [named versions](decisions/2026-12-22-named-versions.md) (`version.*`) are records in the
+manifest whose states are assets, so the media they name is held once and counts as the project's
+wherever assets do. A file that holds any is manifest version 5 in either container; older builds
+refuse it instead of dropping them. Without versions the numbers stay 3 and 4.
+
+On the desktop each save first links the file it replaces into `earlier-saves/` beside the recovery
+journal ([decision](decisions/2026-12-22-earlier-saves.md)): the last ten saves of a project and then one a
+day for a month, within 5 GiB a project and 20 GiB in all. `file.versions` lists them,
+`file.restore_version` opens one as an untitled copy and `file.forget_versions` deletes them. They are kept
+under the resolved path of the file, so a project that is moved starts a new list.
+A host that saves in order to open one calls `hold_earlier_save` first, so that save doesn't make room by
+dropping it. Whatever opens as a copy is checkpointed as unsaved work, and is offered back after a crash.
+
+Unsaved work of a session that ended uncleanly is kept beside the journal, as
+`<journal>.unrecovered-1` to `-99` ([decision](decisions/2026-12-22-recovery-window.md)). `recovery.list` lists the
+copies, `recovery.open_copy` opens one as an untitled project and leaves it there, and `recovery.delete`
+deletes one with its records. `nodecraft_format::kept_copies::glance` reads what one holds without its media, for showing only.
+
 Native output selects current graph version v3 when the actual stored-ZIP layout fits every
 small limit and uses no ZIP64 field or footer; otherwise it selects streaming container v4,
 carrying the same current graph vocabulary. Both outputs stay sealed StreamingV2 plans;
@@ -181,13 +199,19 @@ NCRJ0004 begins with an 80-byte envelope: magic, archive length, archive BLAKE3 
 header digest. Checkpoint identity binds archive length/digest; every tail frame binds identity
 and monotonic sequence. Frames are at most 65 GiB, tails 65 GiB, journals 132 GiB and record JSON
 16 MiB. Distinct recorded asset identities/lengths stay within 1,024/64 GiB until a successful
-checkpoint resets the ledger. Save after GC can reset it; failed Save cannot. Restored undo assets
+checkpoint resets the ledger. Save after GC can reset it; failed Save cannot. So does the checkpoint
+that replaces a long journal in a pause ([decision](decisions/2026-12-22-journal-checkpoints.md)),
+which is written in one piece with its first frame, so that it counts as unsaved work. Restored undo assets
 absent from the new checkpoint are re-emitted in later frames.
 
 Recovery rechecks copied checkpoint metadata/digest before state installation and verifies newly
 persistent references. Proven stored body mismatches are corruption and require a fresh
-checkpoint before append. Outer torn framing returns the validated prefix plus typed damage;
-semantic violations are hard errors. Operational I/O/cancellation/quota and foreign association
+checkpoint before append. Outer torn framing returns the validated prefix plus typed damage, and so
+does a whole frame whose change can't be read or applied (`UnreadableChange`: a newer NodeCraft wrote
+it, or it was wrong when written); nothing after it is replayed, and nothing of it stays. A checkpoint
+that can't be read is a hard error. The app offers such a prefix as partial and keeps the copy even
+after the work is saved. Frames are replayed onto one draft, with a copy from at most 64 frames
+earlier to go back to when one is refused. Operational I/O/cancellation/quota and foreign association
 errors are not classified by error message and do not blanket-latch all conflicts.
 
 Native operation serialization uses a nonblocking try_lock: overlapping operations return

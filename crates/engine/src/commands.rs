@@ -208,6 +208,22 @@ pub enum Effect {
     DocumentExtract {
         request: Box<crate::document_cmds::ExtractionRequest>,
     },
+    /// Keep, compare, restore or open a named version of the project (`version.*`).
+    Version {
+        request: crate::version_cmds::Request,
+    },
+    /// Reads or opens what the host kept of the project's file, `file.versions`.
+    EarlierSave {
+        request: crate::earlier_save_cmds::Request,
+    },
+    /// Reads, opens or deletes unsaved work the host kept from an earlier session, `recovery.*`.
+    KeptCopy {
+        request: crate::recovery_cmds::Request,
+    },
+    /// Reads a backup file (`backup.inspect`, `backup.restore`); writing one is an `Export`.
+    Backup {
+        request: crate::backup::Request,
+    },
     Open {
         location: nodecraft_format::StorageLocation,
         discard_dirty: bool,
@@ -385,6 +401,10 @@ impl Registry {
             crate::deck_cmds::specs,
             crate::deck_export::specs,
             crate::save_copy_cmds::specs,
+            crate::version_cmds::specs,
+            crate::earlier_save_cmds::specs,
+            crate::recovery_cmds::specs,
+            crate::backup::specs,
             crate::timeline_cmds::specs,
             crate::interchange_cmds::specs,
             crate::timeline_captions::specs,

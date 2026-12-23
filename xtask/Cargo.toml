@@ -16,6 +16,8 @@ toml = { workspace = true }
 ed25519-dalek = { workspace = true }
 blake3 = { workspace = true }
 getrandom = "=0.3.4"
+# `web-pack` compresses the browser app's data.
+flate2 = { workspace = true }
 # `web-boot` drives Chrome over its DevTools WebSocket and looks at its screenshots. All of them
 # are already locked for the app.
 base64 = "=0.22.1"

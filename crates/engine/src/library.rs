@@ -364,6 +364,34 @@ pub fn handle(store: &dyn LibraryStore, shelf: &Shelf, request: &Json) -> Result
     Ok(result)
 }
 
+/// Adds the versions in the library file `bytes`, from a backup, that `store` lacks. Two computers
+/// can each have published a version of one number. Cards name a technique by its number, so the one
+/// here stays, and the other is named as [`Merged::different`](crate::backup::Merged::different).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn restore(store: &dyn LibraryStore, bytes: &[u8]) -> Result<crate::backup::Merged, Error> {
+    let theirs = Library::from_bytes(bytes)?;
+    let _lock = store.lock()?;
+    let mut library = read(store)?;
+    let mut merged = crate::backup::Merged::default();
+    for ((technique, version), canvas) in theirs.versions {
+        if library.get(technique, version).is_some_and(|here| *here != canvas) {
+            let name = canvas.technique_info().map(|info| info.name.as_str()).unwrap_or_default();
+            merged.different.push(format!("{name} (version {version})"));
+        } else if library.insert(canvas) {
+            merged.added = merged.added.saturating_add(1);
+        } else {
+            merged.kept = merged.kept.saturating_add(1);
+        }
+    }
+    if library.versions.len() > MAX_LIBRARY_VERSIONS {
+        return Err(invalid("the technique library has no room for the backup's; remove versions you no longer use and restore again"));
+    }
+    if merged.added > 0 {
+        store.save(&library.to_bytes()?)?;
+    }
+    Ok(merged)
+}
+
 /// Gives `session` the library in `store`: the `library` service, and the shelf
 /// `library.place` reads, filled now.
 pub fn install(session: &mut Session, store: Box<dyn LibraryStore>) -> Result<(), Error> {

@@ -409,6 +409,7 @@ impl NodeCraftApp {
         let anchor = self.topbar.file.unwrap_or_else(|| self.topbar_rect());
         let mut chosen = None;
         let mut storage = false;
+        let mut versions = false;
         let mut appearance = None;
         let mut open = self.web_files.menu_open;
         let mut diagnostics = false;
@@ -418,13 +419,17 @@ impl NodeCraftApp {
                     chosen = Some(id);
                 }
             }
+            versions = super::topbar::versions_item(ui, t).clicked();
             ui.separator();
             appearance = self.appearance_menu(ui);
             storage = super::topbar::storage_item(ui, t).clicked();
             diagnostics = super::topbar::diagnostics_item(ui, t).clicked();
         });
-        self.web_files.menu_open = open && chosen.is_none() && !storage && appearance.is_none() && !diagnostics;
-        let owns = was_open || self.web_files.menu_open || chosen.is_some() || storage || appearance.is_some() || diagnostics;
+        self.web_files.menu_open = open && chosen.is_none() && !versions && !storage && appearance.is_none() && !diagnostics;
+        let owns = was_open || self.web_files.menu_open || chosen.is_some() || versions || storage || appearance.is_some() || diagnostics;
+        if versions {
+            self.versions.open();
+        }
         if storage {
             self.project_storage.open();
         }
@@ -438,6 +443,30 @@ impl NodeCraftApp {
             self.web_file(id, ui.ctx());
         }
         owns
+    }
+
+    /// Opens a kept state as an unsaved copy in this page, which the person has agreed may replace
+    /// what is in it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn web_open_kept(&mut self, kept: &super::versions::Kept) {
+        if self.web_files.blocking() {
+            self.notice = self.notices.warning("Wait for the current save or open to finish.");
+            return;
+        }
+        let mut params = kept.params.clone();
+        if let Some(params) = params.as_object_mut() {
+            params.insert("discard_dirty".into(), true.into());
+        }
+        match self.session.dispatch(kept.command, &params) {
+            Ok(_) => {
+                self.web_files.unwritten = false;
+                self.kept_opened();
+                self.notice = self
+                    .notices
+                    .success(format!("{} is open as an unsaved copy. Save it to keep it as a file of its own.", crate::palette::sentence(&kept.name)));
+            }
+            Err(error) => self.notice = self.notices.error(error.message),
+        }
     }
 
     /// Asks before a picked project replaces one with unsaved changes.

@@ -214,6 +214,10 @@ impl NodeCraftApp {
                 let future = dialog.add_filter("NodeCraft project", &["ncraft"]).set_title("Save a copy of the project").set_file_name(name).save_file();
                 return Some(Box::pin(async move { future.await.map(|file| file.path().to_path_buf()) }));
             }
+            Some(extension @ nodecraft_engine::backup::EXTENSION) => {
+                let future = dialog.add_filter("NodeCraft backup", &[extension]).set_title("Save the backup").set_file_name(name).save_file();
+                return Some(Box::pin(async move { future.await.map(|file| file.path().to_path_buf()) }));
+            }
             Some(extension) => dialog.add_filter("Result", &[extension]),
             None => dialog,
         };

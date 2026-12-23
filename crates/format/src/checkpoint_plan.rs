@@ -38,11 +38,40 @@ pub struct CheckpointPlan {
     header: [u8; 80],
     identity: Blake3,
     small: Option<Vec<u8>>,
+    /// The frame that makes a checkpoint of unsaved work count as such ([`Self::of_unsaved`]).
+    note: Option<Vec<u8>>,
     #[cfg(not(target_arch = "wasm32"))]
     native: Option<std::sync::Arc<crate::storage::native::durability::Publication>>,
 }
+/// A frame that changes nothing and says how many changes the checkpoint before it holds beyond
+/// the last save. A journal of only a checkpoint is one of saved work, and nothing is offered back
+/// from it; written in one piece with its checkpoint, this frame says otherwise at every moment.
+fn unsaved_note(identity: Blake3, changes: u64) -> Result<Vec<u8>, Error> {
+    let record = crate::journal::Record { checkpoint: identity, sequence: 1, changes: Default::default(), holds: changes.max(1) };
+    let json = serde_json::to_vec(&record).map_err(|_| invalid("cannot encode a checkpoint's record"))?;
+    let mut payload = (json.len() as u64).to_le_bytes().to_vec();
+    payload.extend_from_slice(&json);
+    payload.extend_from_slice(&0u64.to_le_bytes());
+    let mut frame = (payload.len() as u64).to_le_bytes().to_vec();
+    frame.extend_from_slice(crate::hash(&payload).as_bytes());
+    frame.extend_from_slice(&payload);
+    Ok(frame)
+}
 impl CheckpointPlan {
+    /// A checkpoint of what is saved, or of work kept somewhere else.
     pub fn new(archive: ArchivePlan) -> Result<Self, Error> {
+        Self::build(archive, None)
+    }
+    /// A checkpoint in place of a journal whose `changes` aren't saved. Its first frame is taken:
+    /// the next one is [`Self::next_sequence`].
+    pub fn of_unsaved(archive: ArchivePlan, changes: u64) -> Result<Self, Error> {
+        Self::build(archive, Some(changes))
+    }
+    /// The number of the first frame that follows this checkpoint.
+    pub fn next_sequence(&self) -> u64 {
+        if self.note.is_some() { 2 } else { 1 }
+    }
+    fn build(archive: ArchivePlan, unsaved: Option<u64>) -> Result<Self, Error> {
         let length = archive.byte_len().to_le_bytes();
         let digest = archive.digest().hash;
         let mut header = [0; 80];
@@ -58,7 +87,7 @@ impl CheckpointPlan {
         hash.update(&length);
         hash.update(digest.as_bytes());
         let mut identity = Blake3::from_bytes(*hash.finalize().as_bytes());
-        let small = if archive.capability() == StorageCapability::SmallV1 {
+        let mut small = if archive.capability() == StorageCapability::SmallV1 {
             let bytes = archive.small_bytes()?;
             let size = bytes.len().checked_add(16).ok_or_else(|| invalid("legacy checkpoint extent overflow"))?;
             let mut small = Vec::new();
@@ -71,14 +100,22 @@ impl CheckpointPlan {
         } else {
             None
         };
-        archive.byte_len().checked_add(if small.is_some() { 16 } else { 80 }).ok_or_else(|| invalid("checkpoint extent overflow"))?;
+        let note = unsaved.map(|changes| unsaved_note(identity, changes)).transpose()?;
+        let note_bytes = note.as_ref().map_or(0, |note| note.len() as u64);
+        let envelope = if small.is_some() { 16u64 } else { 80 };
+        archive.byte_len().checked_add(envelope).and_then(|bytes| bytes.checked_add(note_bytes)).ok_or_else(|| invalid("checkpoint extent overflow"))?;
+        if let (Some(small), Some(note)) = (&mut small, &note) {
+            small.extend_from_slice(note);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let native = if let Some(context) = archive.native_context() {
             let workspace = context.0.workspace.as_ref().ok_or_else(|| invalid("native checkpoint context is unavailable"))?;
             let owner = workspace.journal()?;
-            let bytes = archive.byte_len().checked_add(80).ok_or_else(|| invalid("checkpoint extent overflow"))?;
+            let checkpoint_bytes = archive.byte_len().checked_add(80).ok_or_else(|| invalid("checkpoint extent overflow"))?;
+            let bytes = checkpoint_bytes.checked_add(note_bytes).ok_or_else(|| invalid("checkpoint extent overflow"))?;
             let recorded = std::sync::Arc::new(crate::RecordedAssets::new(archive.asset_lengths())?);
-            Some(owner.prepare(bytes, crate::storage::native::durability::Wire::Streaming { identity, checkpoint_bytes: bytes, recorded })?)
+            let wire = crate::storage::native::durability::Wire::Streaming { identity, checkpoint_bytes, recorded };
+            Some(owner.prepare(bytes, wire, u64::from(note.is_some()))?)
         } else {
             None
         };
@@ -87,6 +124,7 @@ impl CheckpointPlan {
             header,
             identity,
             small,
+            note,
             #[cfg(not(target_arch = "wasm32"))]
             native,
         })
@@ -105,7 +143,8 @@ impl CheckpointPlan {
         self.archive.asset_lengths()
     }
     pub fn byte_len(&self) -> u64 {
-        self.archive.byte_len().saturating_add(if self.small.is_some() { 16 } else { 80 })
+        let note = self.note.as_ref().map_or(0, |note| note.len() as u64);
+        self.archive.byte_len().saturating_add(if self.small.is_some() { 16 } else { 80 }).saturating_add(note)
     }
     pub fn is_empty(&self) -> bool {
         false
@@ -121,6 +160,10 @@ impl CheckpointPlan {
             return output.write_all(bytes).map_err(|_| invalid("cannot write legacy checkpoint"));
         }
         output.write_all(&self.header).map_err(|_| invalid("cannot write checkpoint header"))?;
-        self.archive.write_to(output, cancel, metrics)
+        self.archive.write_to(output, cancel, metrics)?;
+        match &self.note {
+            Some(note) => output.write_all(note).map_err(|_| invalid("cannot write a checkpoint's record")),
+            None => Ok(()),
+        }
     }
 }

@@ -396,6 +396,7 @@ impl Project {
             }
         }
         crate::skill::validate_skills(&self.skills)?;
+        crate::version::validate_versions(&self.versions)?;
         byte_budget(self, MAX_PROJECT_BYTES)
     }
 }
