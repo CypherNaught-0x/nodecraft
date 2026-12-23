@@ -456,9 +456,16 @@ impl Form {
         };
         let Some(source) = session.document().canvases().get(&canvas) else { return };
         if moved_on {
+            self.before = published_from(session.document(), canvas);
+            // The project may have gone back to before it was published: this makes a new one then.
+            if self.of.technique.is_some_and(|technique| !self.before.iter().any(|before| before.technique == technique)) {
+                self.of.technique = None;
+                self.missing.clear();
+                self.sections().into_iter().flat_map(|section| section.rows.iter_mut().chain(&mut section.out)).for_each(|row| row.key = None);
+            }
             let again = self.of.technique.is_some();
             let now = Self::anew(session, canvas, nodes, self.of.technique).ok().map(|mut now| {
-                (self.before, self.missing) = (std::mem::take(&mut now.before), std::mem::take(&mut now.missing));
+                self.missing = std::mem::take(&mut now.missing);
                 now.sections().map(std::mem::take)
             });
             let mut now = now.into_iter().flatten();
@@ -1078,6 +1085,10 @@ impl NodeCraftApp {
         let Some(source) = session.document().canvases().get(canvas) else { return };
         let library = session.enabled("library.list", &json!({})).is_ok();
         let here = session.document().canvases().get(&self.canvas).is_some_and(|canvas| canvas.kind() == nodecraft_graph::CanvasKind::Canvas);
+        // Undone, or the project went back to a version of it from before this was published.
+        if matches!(&*stage, Stage::Done(done) if !session.document().canvases().contains_key(&done.canvas)) {
+            return;
+        }
         let mut open = true;
         let (mut ask, mut foot) = (None, None);
         let width = t.dialog_width.min(crate::floating::body_width(ctx, t));

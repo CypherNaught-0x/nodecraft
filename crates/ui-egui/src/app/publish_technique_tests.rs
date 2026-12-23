@@ -646,6 +646,51 @@ fn cards_deleted_and_undone_between_two_drafts_have_their_rows_back() {
     assert_eq!(rows(&h, "Input").len(), 0);
 }
 
+/// A project version from before the Technique, or before its second version, is a project without it.
+#[test]
+fn the_panel_follows_the_project_back_to_an_earlier_version_of_it() {
+    let mut h = harness(postcard());
+    let kept = |h: &mut App, n: u8| {
+        let version = nodecraft_types::VersionId::from_bytes([n; 16]);
+        h.state_mut().session.dispatch("version.save", &json!({"id": version, "name": format!("Cut {n}"), "at_ms": n})).unwrap();
+        version
+    };
+    let restore = |h: &mut App, version: nodecraft_types::VersionId, at: u8| {
+        let done = h.state_mut().session.dispatch("version.restore", &json!({"id": version, "at_ms": at})).unwrap();
+        h.run_steps(8);
+        serde_json::from_value::<Option<nodecraft_types::VersionId>>(done["kept"].clone()).unwrap()
+    };
+    let before = kept(&mut h, 1);
+    with_a_use(&mut h);
+    let once = kept(&mut h, 2);
+    right_click(&mut h, LINE);
+    click(&mut h, "Publish new version…");
+    retype(&mut h, "Input name", "Town");
+    click(&mut h, "Publish version 2");
+    assert!(has(&h, Role::Button, "Upgrade 1 card"));
+    let twice = restore(&mut h, once, 30).unwrap();
+    assert!(h.state().publishing.is_none(), "what the panel spoke of isn't there any more");
+    assert_eq!(versions(&h).len(), 1);
+
+    // The next version is the second again, from the first one's cards.
+    right_click(&mut h, LINE);
+    click(&mut h, "Publish new version…");
+    retype(&mut h, "Input name", "City");
+    assert_eq!((publish_as_says(&h).as_str(), keys(&h)[0].clone()), (NEXT, key("place")));
+    // Back to before it was published at all: these cards make a new one, with what was typed.
+    restore(&mut h, before, 31);
+    assert!(has(&h, Role::Window, "Publish as Technique"));
+    assert_eq!((value(&h, "Name").as_str(), rows(&h, "Input"), keys(&h)[0].clone()), ("Greeting card", vec!["City".to_owned()], vec![None]));
+    assert!(has(&h, Role::Button, "Publish") && !says(&h, "Since version"));
+    // And on to where the project was: the third version is next.
+    restore(&mut h, twice, 32);
+    choose_as(&mut h, "Version 3 of “Greeting card”");
+    assert_eq!((rows(&h, "Input"), keys(&h)[0].clone()), (vec!["City".to_owned()], key("place")));
+    click(&mut h, "Publish version 3");
+    click(&mut h, "Upgrade 1 card");
+    assert!(says(&h, "1 card runs version 3 now."), "{:?}", h.state().notice);
+}
+
 /// A picture made from a typed prompt by a model with a price, in a session that hasn't set up its provider.
 fn painting() -> NodeCraftApp {
     let snapshot = priced("0.04 USD");
