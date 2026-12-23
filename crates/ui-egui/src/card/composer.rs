@@ -119,13 +119,19 @@ pub(super) fn show(ui: &mut egui::Ui, area: Rect, composer: Composer<'_>, editor
     let name = prompt.map(|spec| if wired { format!("{} · {WIRED}", spec.label) } else { spec.label.clone() }).unwrap_or_default();
     let value = prompt.and_then(|spec| node.params.get(PROMPT).or(spec.default.as_ref()));
     let counted = roles.and_then(|roles| roles.count.as_deref()).and_then(param);
+    let aspect = aspect(ui, node, descriptor, roles, visible, t);
+    // While it runs the button says what that run costs, not what the next one would.
+    let price = going.map_or(price, |going| going.cost.price());
+    let run = Footer { node, aspect, counted, variations, price, selected, going };
+    let steps = run.counts(ui, footer.width(), t);
     let mut notes = Vec::new();
+    // What a run costs more for comes first: it is what must not be cut.
+    run_notes(node, counted, variations, steps, &mut notes);
     // A wired prompt replaces the text, so its mentions feed nothing.
     if let (false, Some(Value::Text(prompt))) = (wired, value) {
         mention_notes(prompt, elements, &mut notes);
         super::mention::notes(prompt, mentions, node.id, blocked, &mut notes);
     }
-    run_notes(node, counted, variations, &mut notes);
 
     let mut top = inner.top();
     if wired && prompt.is_some() {
@@ -144,11 +150,7 @@ pub(super) fn show(ui: &mut egui::Ui, area: Rect, composer: Composer<'_>, editor
             ui.painter().rect_stroke(area, t.control_radius, Stroke::new(t.stroke_hairline, t.control_stroke), StrokeKind::Inside);
         }
     }
-    let aspect = aspect(ui, node, descriptor, roles, visible, t);
-    // While it runs the button says what that run costs, not what the next one would.
-    let price = going.map_or(price, |going| going.cost.price());
-    let run = Footer { node, aspect, counted, variations, price, selected, going };
-    run.show(ui, footer, &editable, intents, t);
+    run.show(ui, footer, steps, &editable, intents, t);
 }
 
 /// The prompt itself in the room `ui` has.
@@ -258,12 +260,16 @@ fn say(ui: &mut egui::Ui, room: Rect, mut notes: Vec<Note>, t: &Tokens) -> f32 {
 }
 
 /// What a run does beyond making one result for one press, so that nothing it costs or skips hides
-/// behind an icon.
-fn run_notes(node: &Node, counted: Option<&ParamSpec>, variations: Variations, notes: &mut Vec<Note>) {
-    if variations.alike {
-        notes.push(Note::new(Tone::Warning, SAME_SEED, Some(SAME_SEED_ABOUT)));
-    }
+/// behind an icon. `steps`: the footer counts the variations.
+fn run_notes(node: &Node, counted: Option<&ParamSpec>, variations: Variations, steps: bool, notes: &mut Vec<Note>) {
     let mut said = Vec::new();
+    let requested = nodecraft_exec::variations::requested(node);
+    let several = (!steps && requested > 1).then(|| format!("{requested} variations"));
+    match (variations.alike, several) {
+        (true, Some(several)) => notes.push(Note::new(Tone::Warning, format!("{several} · {SAME_SEED}"), Some(SAME_SEED_ABOUT))),
+        (true, None) => notes.push(Note::new(Tone::Warning, SAME_SEED, Some(SAME_SEED_ABOUT))),
+        (false, several) => said.extend(several),
+    }
     if let Some(spec) = counted
         && let Some(count) = count_of(node.params.get(&spec.name).or(spec.default.as_ref())).filter(|count| *count > 1)
     {
@@ -314,15 +320,18 @@ struct Footer<'a> {
 }
 
 impl Footer<'_> {
-    fn show(&self, ui: &mut egui::Ui, area: Rect, editable: &dyn Fn(&str) -> bool, intents: &mut Vec<Intent>, t: &Tokens) {
+    /// Whether there is room to count the variations on the card, in a row `width` wide. The price is
+    /// never cut: they move into the run settings when it needs their room.
+    fn counts(&self, ui: &egui::Ui, width: f32, t: &Tokens) -> bool {
+        let shape = self.aspect.and_then(|spec| shape(spec, self.node)).map_or(0.0, |shown| controls::small_choice_width(ui, t, shown) + FOOTER_GAP);
+        shape + stepper_width(t) + t.min_target + FOOTER_GAP * 2.0 + controls::price_key_width(ui, t, self.price) <= width
+    }
+
+    fn show(&self, ui: &mut egui::Ui, area: Rect, steps: bool, editable: &dyn Fn(&str) -> bool, intents: &mut Vec<Intent>, t: &Tokens) {
         let mut row = ui.new_child(egui::UiBuilder::new().id_salt("footer").max_rect(area).layout(egui::Layout::left_to_right(egui::Align::Center)));
         row.spacing_mut().item_spacing.x = FOOTER_GAP;
         let ui = &mut row;
-        // The price is never cut: the variations move into the run settings when it needs their room.
-        let price = controls::price_key_width(ui, t, self.price);
         let aspect = self.aspect.and_then(|spec| Some((spec, shape(spec, self.node)?)));
-        let shape_width = aspect.map_or(0.0, |(_, shown)| controls::small_choice_width(ui, t, shown) + FOOTER_GAP);
-        let steps = shape_width + stepper_width(t) + t.min_target + FOOTER_GAP * 2.0 + price <= area.width();
         if let Some((spec, shown)) = aspect {
             ui.push_id(&spec.name, |ui| {
                 // Its words start where the prompt's do.
