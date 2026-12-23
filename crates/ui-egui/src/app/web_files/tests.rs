@@ -407,3 +407,25 @@ fn a_new_project_in_the_browser_asks_about_what_would_be_lost() {
     assert_ne!(app.session.document().id(), second);
     assert!(!app.web_files.unsaved.get());
 }
+
+/// What a view-only link didn't allow is about the project that was shared, not about the one that
+/// takes its place once the sharing has ended (#1226).
+#[test]
+fn a_project_after_a_shared_one_is_the_persons_own() {
+    use nodecraft_engine::access::Access;
+    let left = || Access::left(nodecraft_sync::Role::View);
+    let ctx = egui::Context::default();
+    let (mut app, script) = app();
+    add_text(&mut app, 50);
+    let (_, name, bytes) = save_as(&mut app, &script, &ctx, "forest.ncraft", Some(7));
+    app.session.set_access(left());
+    choose(&mut app, &ctx, "file.new");
+    assert!(app.session.file_status().location.is_none(), "{:?}", app.notice);
+    app.session.access().copies().expect("a new project");
+
+    app.session.set_access(left());
+    script.borrow_mut().opens.push_back(Ok(Some(Picked { name, bytes, target: Some(7) })));
+    choose(&mut app, &ctx, "file.open");
+    assert!(app.session.file_status().location.is_some(), "{:?}", app.notice);
+    app.session.access().copies().expect("a file of their own");
+}

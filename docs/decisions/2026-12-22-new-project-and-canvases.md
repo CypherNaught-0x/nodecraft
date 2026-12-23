@@ -45,6 +45,9 @@ back by an undo or redo made in that window, it is opened again. When someone el
 something is typed and not yet applied or an editor is open, the view stays where it is and a notice offers **Open**:
 the canvas can return long after, and changing canvases closes editors and drops unapplied text.
 
+**What a share link allowed ends with its project.** A new project or an opened file is the person's own, also when
+a view-only session had ended before.
+
 **Shared live, the last canvas can still go.** Two people may each remove one of the last two canvases
 at once. Both removals are valid where they are made, and refusing one on arrival would leave the two
 copies different. The project then has none; every window says so and offers a new one.

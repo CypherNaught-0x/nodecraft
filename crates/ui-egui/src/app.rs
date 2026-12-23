@@ -1251,6 +1251,11 @@ impl NodeCraftApp {
 
     /// After a project replaced the document: its first canvas, nothing selected or edited.
     fn after_file_open(&mut self) {
+        // It is the person's own, whatever a link let them do with the shared project before it.
+        // While that is still shared, the sharing says what may be done until it has ended.
+        if self.shared_from_here().is_none() {
+            self.session.set_access(nodecraft_engine::access::Access::owner());
+        }
         if let Some(canvas) = sheet_view::home_canvas(self.session.document()) {
             self.canvas = canvas;
         }
