@@ -188,6 +188,15 @@ pub trait Provider: MaybeSendSync {
         true
     }
 
+    /// Whether `handle`'s job could run, and be billed, once more if it were sent again under its
+    /// key, although [`Self::retry_ambiguous_submit`] allows that: the provider knows a key only for
+    /// as long as it remembers the job, as a ComfyUI server does until it restarts. Such a job isn't
+    /// sent again under its old key once the provider said it doesn't have it.
+    fn may_bill_again(&self, handle: &JobHandle) -> bool {
+        let _ = handle;
+        false
+    }
+
     /// How long one of its jobs may run before NodeCraft stops it, given the host's limit.
     /// `None`: as long as it takes, for a provider that runs on the user's own machine, where a
     /// long render is wanted and stopping it only loses work.
@@ -240,7 +249,14 @@ pub trait Provider: MaybeSendSync {
     /// Reports how a submitted job is doing.
     fn poll<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>>;
 
-    /// Asks the provider to stop the job. Best effort: some APIs can't cancel.
+    /// Asks the provider to stop the job. Best effort: an adapter whose API can't, or won't stop this
+    /// job, answers with an error.
+    ///
+    /// `Ok` means only that the provider took the request, or that the job is already over. It says
+    /// nothing about the outcome, so an adapter needn't work out whether the job finished first: the
+    /// runner polls after it and keeps a result that is there (`task::stop`). What an adapter must do
+    /// is leave that result there: one whose API stops a job by deleting it reads the job first, and
+    /// refuses once it has finished.
     fn cancel<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>>;
 
     /// How long to wait between polls while the job is queued or running. Adapters for slow

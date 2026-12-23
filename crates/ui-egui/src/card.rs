@@ -108,6 +108,10 @@ pub enum Intent {
     ChooseExportFolder,
     /// Write what an Export to folder card describes into its chosen folder (#746).
     Export,
+    /// Whether exported images hold their recipe from now on, everywhere.
+    IncludeRecipe(bool),
+    /// Show the recipes an Export to folder card's images would hold.
+    PreviewRecipe,
 }
 
 /// What a Folder card holds and gives: "12 of 40 images from Shoot".
@@ -256,6 +260,8 @@ pub struct CardView<'a> {
     /// The name of the folder a person chose for an Export to folder card (#746), when one is
     /// chosen in this window. View state: the project never holds it.
     pub export_folder: Option<String>,
+    /// Whether exported images hold their recipe: the person's setting, not the card's.
+    pub include_recipe: bool,
     /// The canvas and node kinds, so each port can name what it is connected to for screen
     /// readers (#1109). Without them a port names only itself and its card.
     pub links: Option<PortLinks<'a>>,
@@ -344,6 +350,7 @@ pub fn show(
         outdated,
         variations,
         export_folder,
+        include_recipe,
         links,
     } = card;
     let (images, video, audio, mesh) =
@@ -634,7 +641,7 @@ pub fn show(
                         }
                     }
                     if node.kind == nodecraft_nodes::export::ID {
-                        export_controls(ui, export_folder.as_deref(), &mut intents, t);
+                        export_controls(ui, export_folder.as_deref(), include_recipe, &mut intents, t);
                     }
                     for spec in &d.params.params {
                         if !visible.is_some_and(|visible| visible.contains(&spec.name)) || own(&spec.name) {
@@ -752,7 +759,7 @@ pub fn show(
 
 /// An Export to folder card's folder and Export button (#746). The folder is the person's choice
 /// in this window; the card's parameters below describe the names and policy.
-fn export_controls(ui: &mut egui::Ui, folder: Option<&str>, intents: &mut Vec<Intent>, t: &Tokens) {
+fn export_controls(ui: &mut egui::Ui, folder: Option<&str>, mut include_recipe: bool, intents: &mut Vec<Intent>, t: &Tokens) {
     if let Some(why) = crate::app::folder_saving_unavailable() {
         ui.label(egui::RichText::new(why).color(t.text_muted));
         return;
@@ -773,6 +780,19 @@ fn export_controls(ui: &mut egui::Ui, folder: Option<&str>, intents: &mut Vec<In
             .clicked()
         {
             intents.push(Intent::Export);
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.check(&mut include_recipe, crate::app::INCLUDE_RECIPE).on_hover_text(crate::app::INCLUDE_RECIPE_HINT).changed() {
+            intents.push(Intent::IncludeRecipe(include_recipe));
+        }
+        if ui
+            .add_enabled(folder.is_some(), egui::Button::new(crate::app::PREVIEW_RECIPE))
+            .on_hover_text("Show what the exported images would hold")
+            .on_disabled_hover_text("Choose a folder first")
+            .clicked()
+        {
+            intents.push(Intent::PreviewRecipe);
         }
     });
 }

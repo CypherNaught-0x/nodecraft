@@ -178,7 +178,7 @@ fn each_server_is_checked_on_its_own_and_only_the_default_gives_the_node_list() 
 
     assert_eq!(h.state_mut().add_comfy_server("spare", "http://other:8188", "").unwrap_err().kind, ErrorKind::Conflict);
     assert_eq!(h.state_mut().add_comfy_server("third", "http://other:8188", "0").unwrap_err().kind, ErrorKind::InvalidInput);
-    let error = h.state_mut().save_comfy_server("studio", "http://me:hunter2@other:8188", "", false).unwrap_err();
+    let error = h.state_mut().save_comfy_server("studio", "http://me:hunter2@other:8188", "", Allowed::default()).unwrap_err();
     assert!(!error.message.contains("hunter2"), "{}", error.message);
     assert_eq!(servers(&h)[0].1, "http://gpu-box:8188", "a refused address changes nothing");
     assert_eq!(nodes(&h), Some(1));
@@ -227,7 +227,7 @@ fn changing_one_server_leaves_another_servers_check_running() {
     h.state_mut().tick_comfy_nodes(&ctx);
     // Editing the other server keeps studio's read; its answer still lands. The edit is saved, and
     // its own check waits its turn.
-    h.state_mut().save_comfy_server("spare", "http://other:8189", "", false).unwrap();
+    h.state_mut().save_comfy_server("spare", "http://other:8189", "", Allowed::default()).unwrap();
     assert_eq!(servers(&h)[1].1, "http://other:8189");
     assert!(h.state().comfy_nodes.as_ref().unwrap().is_waiting());
     drop(held);
@@ -238,7 +238,7 @@ fn changing_one_server_leaves_another_servers_check_running() {
     // Editing studio itself drops its read at once, and the new address is read instead.
     h.state_mut().check_comfy_server("studio").unwrap();
     h.state_mut().tick_comfy_nodes(&ctx);
-    h.state_mut().save_comfy_server("studio", "http://gpu-box:8190", "", false).unwrap();
+    h.state_mut().save_comfy_server("studio", "http://gpu-box:8190", "", Allowed::default()).unwrap();
     assert_eq!(nodes(&h), None, "the old address's nodes are dropped");
     answered(&mut h);
     assert_eq!(nodes(&h), Some(1));
@@ -523,6 +523,74 @@ fn an_unencrypted_address_asks_before_a_token_is_sent_there() {
     answered(&mut h);
     let server = h.state().provider_settings().comfyui[0].clone();
     assert_eq!((server.url.as_str(), server.allow_insecure_token), ("http://other.example:8188", false));
+}
+
+/// Paying for partner nodes with the Comfy key is off until it's turned on for a server, says
+/// what it means, is kept in settings, and goes when the address changes.
+#[test]
+fn the_comfy_key_goes_to_a_server_only_when_its_turned_on() {
+    const CHOICE: &str = "Send my Comfy key for partner nodes";
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = app(dir.path(), Arc::default());
+    h.state_mut().add_comfy_server("studio", "http://127.0.0.1:8188", "").unwrap();
+    answered(&mut h);
+    h.state_mut().comfy_server.open = true;
+    h.run();
+    let sent = |h: &Harness<'static, NodeCraftApp>| h.state().provider_settings().comfyui[0].send_comfy_key;
+    assert!(!sent(&h), "off for a new server");
+    assert!(h.query_by_label_contains("comfy.org credits").is_none());
+    h.get_by_label(CHOICE).click();
+    h.run();
+    h.get_by_label_contains("Whoever runs this server can read the key");
+    assert!(!sent(&h), "only once it's saved");
+    h.get_by_label("Save and check").click();
+    h.run();
+    answered(&mut h);
+    assert!(sent(&h));
+    h.state_mut().store.as_mut().unwrap().flush().unwrap();
+    assert!(open(Location::Dir(dir.path().to_path_buf())).0.get().providers.comfyui[0].send_comfy_key, "kept in the settings file");
+
+    let retype = |h: &mut Harness<'static, NodeCraftApp>, url: &str| {
+        h.get_by_role_and_label(Role::TextInput, "Address").click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(url.into()));
+        h.run();
+    };
+    retype(&mut h, "http://gpu.example:8188");
+    assert!(h.query_by_label(CHOICE).is_none(), "never offered where the key would be readable on the network");
+    retype(&mut h, "https://gpu.example");
+    assert!(h.query_by_label_contains("comfy.org credits").is_none(), "another address starts without it");
+    h.get_by_label("Save and check").click();
+    h.run();
+    answered(&mut h);
+    assert_eq!((h.state().provider_settings().comfyui[0].url.as_str(), sent(&h)), ("https://gpu.example", false));
+    // Asked for anyway, it isn't kept for an address the key may not go to.
+    let both = Allowed { insecure: true, comfy_key: true };
+    h.state_mut().save_comfy_server("studio", "http://gpu.example:8188", "", both).unwrap();
+    assert!(!sent(&h));
+}
+
+/// The panel with a server that gets the Comfy key.
+#[test]
+#[ignore = "manual panel evidence; set NODECRAFT_COMFY_KEY_SCREENSHOT"]
+fn capture_the_comfy_key_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::builder()
+        .wgpu()
+        .with_size(egui::vec2(1100.0, 760.0))
+        .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), NodeCraftApp::headless().unwrap());
+    serve(&mut h, dir.path(), Arc::default(), Arc::default());
+    h.state_mut().add_comfy_server("studio", "http://127.0.0.1:8188", "").unwrap();
+    answered(&mut h);
+    h.state_mut().add_comfy_server("spare", "https://gpu.example", "").unwrap();
+    answered(&mut h);
+    h.state_mut().save_comfy_server("studio", "http://127.0.0.1:8188", "", Allowed { insecure: false, comfy_key: true }).unwrap();
+    answered(&mut h);
+    h.state_mut().comfy_server.open = true;
+    h.state_mut().notice = None;
+    h.run();
+    h.render().unwrap().save(std::env::var("NODECRAFT_COMFY_KEY_SCREENSHOT").unwrap()).unwrap();
 }
 
 /// The panel with a server whose token would cross the network unencrypted.

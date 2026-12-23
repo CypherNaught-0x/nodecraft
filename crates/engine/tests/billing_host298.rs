@@ -224,7 +224,11 @@ fn a_charge_left_unresolved_by_a_401_is_released_only_once_no_run_can_settle_it(
     assert_eq!(f.session.dispatch("usage.resolve_unresolved", &decision).unwrap_err().kind, ErrorKind::Busy);
     assert_eq!(f.session.dispatch("usage.resolve_unresolved", &preview).unwrap()["session_total"]["micros"], 0);
     drive(&mut f);
-    assert!(f.budget.log.lock().unwrap().entries().count() >= 2, "the second run charged under its own key");
+    // The second run asked for the same, so it was sent again under the first one's key: this
+    // provider would have answered with the job it already had, and there is still one charge.
+    let keys: Vec<String> = f.mock.requests().into_iter().map(|job| job.idempotency_key).collect();
+    assert!(keys.len() >= 2 && keys.iter().all(|key| key == &keys[0]), "{keys:?}");
+    assert_eq!(f.budget.log.lock().unwrap().entries().count(), 1);
     let first = before.entries().next().cloned().unwrap();
     let now = f.budget.log.lock().unwrap().entries().find(|e| e.idempotency_key == first.idempotency_key).cloned();
     assert_eq!(now, Some(first), "the waiting charge was left as it was");
@@ -335,9 +339,10 @@ fn a_charge_a_parked_run_still_follows_is_refused() {
 }
 
 #[test]
-fn a_charge_whose_job_handle_is_kept_for_a_later_run_is_refused() {
+fn a_charge_whose_job_handle_is_only_kept_is_decided_and_the_handle_let_go() {
     // The provider accepts the job, then every poll fails: it may still be working on it, and
-    // its handle is kept so a later run under the same key follows it (#517).
+    // its handle is kept so a later run that asks for the same follows it (#517). Nothing follows
+    // it meanwhile, and nothing may ever fetch its result, so a person can decide its charge.
     let mut accepted = MockModel::new(MockOutput::Text);
     accepted.polls = 1;
     accepted.fail = Some(MockFailure::Poll(nodecraft_providers::ErrorKind::Auth));
@@ -346,9 +351,11 @@ fn a_charge_whose_job_handle_is_kept_for_a_later_run_is_refused() {
     drive(&mut f);
     assert_eq!(f.budget.log.lock().unwrap().entries().map(|e| e.status).collect::<Vec<_>>(), [Charge::Unresolved]);
     let decision = release_first(&mut f.session);
-    let before = f.budget.log.lock().unwrap().clone();
-    let refused = f.session.dispatch("usage.resolve_unresolved", &decision).unwrap_err();
-    assert_eq!(refused.kind, ErrorKind::Conflict, "{refused:?}");
-    assert!(refused.message.contains("still be working"), "{refused:?}");
-    assert_eq!(*f.budget.log.lock().unwrap(), before);
+    f.session.dispatch("usage.resolve_unresolved", &decision).unwrap();
+    assert_eq!(f.budget.log.lock().unwrap().entries().count(), 0);
+    // Its job isn't asked for again: the next run sends its own.
+    start(&mut f);
+    drive(&mut f);
+    let keys: Vec<String> = f.mock.requests().into_iter().map(|job| job.idempotency_key).collect();
+    assert!(matches!(keys.as_slice(), [first, second] if first != second), "{keys:?}");
 }

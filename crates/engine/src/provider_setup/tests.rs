@@ -300,6 +300,37 @@ fn a_token_goes_unencrypted_only_to_local_servers() {
     assert!(http.1.lock().unwrap().is_empty());
 }
 
+/// The Comfy key reaches a ComfyUI server's adapter only when that was turned on for it, there is
+/// one, and the address is encrypted or local, whatever was allowed for the server's own token.
+/// Nothing else about the server depends on it.
+#[test]
+fn the_comfy_key_goes_only_to_servers_it_was_turned_on_for() {
+    use nodecraft_providers::comfyui::partner::PartnerNodes;
+    let keys = MemoryStore::default();
+    keys.set(&Account::new("comfy-cloud").unwrap(), &Secret::new("comfyui-policy-not-real").unwrap()).unwrap();
+    let none = MemoryStore::default();
+    let http = Arc::new(Wire::default());
+    let partners = |keys: &MemoryStore, url: &str, on: bool| {
+        let mut settings = ProviderSettings::with_comfyui(url, "s");
+        settings.comfyui[0].allow_insecure_token = true;
+        settings.comfyui[0].send_comfy_key = on;
+        let env = env(keys, &http, &settings);
+        assert!(make("comfyui", &env).is_ok(), "{url}");
+        partner_nodes(&env, &settings.comfyui[0], &nodecraft_providers::base_url::ServerUrl::parse(url).unwrap())
+    };
+    for (url, usable, key) in nodecraft_providers::base_url::POLICY_CASES.into_iter().filter(|(_, usable, _)| *usable) {
+        assert!(usable && matches!(partners(&keys, url, false), PartnerNodes::Off), "{url}");
+        assert_eq!(crate::comfy_workflow_cmds::may_have_comfy_key(url), key, "{url}");
+        match partners(&keys, url, true) {
+            PartnerNodes::Key(sent) => assert!(key && sent.expose() == "comfyui-policy-not-real", "{url}"),
+            PartnerNodes::Unavailable(why) => assert!(!key && why.contains("https://") && !why.contains("not-real"), "{url}: {why}"),
+            PartnerNodes::Off => panic!("{url}: it was turned on"),
+        }
+    }
+    let PartnerNodes::Unavailable(why) = partners(&none, "http://127.0.0.1:8188", true) else { panic!("there is no key") };
+    assert!(why.contains("comfy-cloud") && why.contains("API keys"), "{why}");
+}
+
 #[test]
 fn the_setup_can_move_to_a_worker_thread() {
     fn send<T: Send>() {}

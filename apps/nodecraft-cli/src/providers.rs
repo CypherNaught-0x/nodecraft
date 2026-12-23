@@ -32,7 +32,7 @@ pub(crate) fn maker_with(keys: impl SecretStore, settings: ProviderSettings) -> 
         Arc::new(nodecraft_providers::http::ReqwestHttp::new().map_err(|e| Error::new(ErrorKind::Unsupported, e.message))?);
     let start = std::time::Instant::now();
     let now_ms: Arc<dyn Fn() -> u64 + Send + Sync> = Arc::new(move || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX));
-    let progress: Arc<dyn nodecraft_providers::comfyui::progress::Feeds> = Arc::new(nodecraft_providers::comfyui::progress::native::NativeFeeds);
+    let progress: Arc<dyn nodecraft_providers::comfyui::progress::Feeds> = Arc::new(nodecraft_providers::comfyui::progress::native::NativeFeeds::default());
     Ok(move |adapter: &str| {
         let env = HostEnv { keys: &keys, http: http.clone(), settings: &settings, now_ms: now_ms.clone(), progress: Some(progress.clone()) };
         provider_setup::make(adapter, &env)

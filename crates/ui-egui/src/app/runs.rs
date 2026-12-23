@@ -381,7 +381,7 @@ impl Runs {
         // ComfyUI's progress socket; the browser reports progress by polling only.
         #[cfg(not(target_arch = "wasm32"))]
         let progress: Option<Arc<dyn nodecraft_providers::comfyui::progress::Feeds>> =
-            Some(Arc::new(nodecraft_providers::comfyui::progress::native::NativeFeeds));
+            Some(Arc::new(nodecraft_providers::comfyui::progress::native::NativeFeeds { pictures: true }));
         #[cfg(target_arch = "wasm32")]
         let progress: Option<Arc<dyn nodecraft_providers::comfyui::progress::Feeds>> = None;
         #[cfg(not(target_arch = "wasm32"))]
@@ -976,6 +976,11 @@ impl Runs {
         self.newest(canvas, node)?.preview.as_ref()
     }
 
+    /// The latest picture of what card `node`'s newest job that sent one is making, while it runs.
+    pub(super) fn picture(&self, canvas: CanvasId, node: NodeId) -> Option<&nodecraft_engine::run_jobs::PicturePreview> {
+        self.jobs.iter().rev().filter(|view| view.canvas == canvas && view.node == node).find_map(|view| view.picture.as_ref())
+    }
+
     /// The take of card `node`'s newest job, if it finished with the sound `shown`: that sound
     /// continues the take's preview (#875). A sound it didn't make (an earlier take, while this
     /// one's result is held) continues nothing.
@@ -1320,9 +1325,12 @@ mod plugin_maker_tests {
             routes: Vec::new(),
             recipe: None,
             launches: 0,
+            answered: 0,
             staged: None,
             stopped: false,
+            ended: false,
             plugin: None,
+            request: None,
         };
         let journal = nodecraft_engine::run_journal::FileJournal::at(path.clone());
         journal.save(&Journal { version: JOURNAL_VERSION, usage, submitted: vec![job] }).unwrap();

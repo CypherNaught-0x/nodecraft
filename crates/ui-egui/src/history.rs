@@ -29,6 +29,15 @@ pub enum HistoryIntent {
         item: Option<usize>,
         name: String,
     },
+    /// Whether exported images hold their recipe from now on.
+    IncludeRecipe(bool),
+    /// Show what an export of this image would store about how it was made.
+    PreviewRecipe {
+        generation: GenerationId,
+        port: Option<String>,
+        item: Option<usize>,
+        name: String,
+    },
     /// Save this exact historical media through the shared batch-save preview and worker.
     SaveToFolder {
         generation: GenerationId,

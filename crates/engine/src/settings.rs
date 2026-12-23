@@ -49,6 +49,16 @@ pub struct NodeCraftSettings {
     pub share: ShareSettings,
     pub budgets: BudgetSettings,
     pub automation: AutomationSettings,
+    pub export: ExportSettings,
+}
+
+/// What exported images hold besides the picture.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportSettings {
+    /// Store how an image was made with it ([`crate::recipe`]). Off unless the person turns it on;
+    /// no command changes it.
+    pub include_recipe: bool,
 }
 
 /// Settings › Automation (#116): the desktop app's built-in MCP server. Its bearer token lives in
@@ -223,6 +233,10 @@ pub struct ComfyServer {
     /// where others on the network could read it. Off, such a server with a token isn't used.
     #[serde(deserialize_with = "lenient_bool", skip_serializing_if = "std::ops::Not::not")]
     pub allow_insecure_token: bool,
+    /// Send the Comfy account key (`comfy-cloud` in API keys) along with workflows that hold
+    /// partner nodes, which spend that account's credits. Whoever runs the server can read it.
+    #[serde(deserialize_with = "lenient_bool", skip_serializing_if = "std::ops::Not::not")]
+    pub send_comfy_key: bool,
 }
 
 /// Anything but `true` is `false`, rather than resetting the whole `[providers]` section.
@@ -250,7 +264,7 @@ pub const MAX_SERVER_JOBS: u32 = 16;
 
 impl ComfyServer {
     pub fn new(name: &str, url: &str) -> Self {
-        Self { name: name.to_owned(), url: url.to_owned(), backend: ComfyBackend::Local, max_jobs: None, allow_insecure_token: false }
+        Self { name: name.to_owned(), url: url.to_owned(), backend: ComfyBackend::Local, max_jobs: None, allow_insecure_token: false, send_comfy_key: false }
     }
 
     pub fn cloud(name: &str) -> Self {

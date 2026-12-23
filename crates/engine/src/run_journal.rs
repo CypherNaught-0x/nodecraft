@@ -12,7 +12,7 @@
 use crate::jobs::sent_key;
 use crate::run_times::{MAX_BYTES as MAX_TIMES_BYTES, RunTimes};
 use nodecraft_exec::cost::UsageLog;
-use nodecraft_exec::run::ResumeRecipe;
+use nodecraft_exec::run::{JobRequest, ResumeRecipe};
 use nodecraft_nodes::GenerateOutput;
 use nodecraft_providers::{JobHandle, StagedSubmit};
 use nodecraft_types::{CanvasId, Error, ErrorKind, Money, NodeId, ProjectId, ProviderTarget};
@@ -26,9 +26,17 @@ pub const JOURNAL_VERSION: u32 = 1;
 pub const MAX_JOURNAL_BYTES: usize = 256 * 1024 * 1024;
 /// Most submitted jobs a journal holds; admission bounds what a host runs at once far below it.
 pub const MAX_SUBMITTED: usize = 4096;
-/// Launches a submitted job waits for its project to be open again before it is given up on and
-/// its charge settled as unresolved.
+/// Launches a submitted job waits for its project to be open again, or for its provider to be
+/// reached, before it is given up on and its charge settled as unresolved.
 pub const MAX_PARKED_LAUNCHES: u32 = 30;
+/// Times a job's provider may answer without giving its result (a refused key, a download link
+/// that expired) before NodeCraft stops asking for that job. Not reaching the provider at all
+/// doesn't count, nor does its putting us off (a rate limit, an overload).
+pub const MAX_ANSWERS: u32 = 5;
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
 
 /// See the module docs.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -66,9 +74,14 @@ pub struct Submitted {
     /// several jobs), which is followed to its end so its charge settles, but not recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<ResumeRecipe>,
-    /// Launches it has waited through without being followed (see [`MAX_PARKED_LAUNCHES`]).
+    /// Launches it has come back at without ending (see [`MAX_PARKED_LAUNCHES`]). A stopped request
+    /// that a launch looked at, and kept for its card's next run, counts from there again.
     #[serde(default)]
     pub launches: u32,
+    /// How often its provider was asked for the result, answered, and gave none (see
+    /// [`MAX_ANSWERS`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub answered: u32,
     /// The request its adapter staged before sending it, while no handle is known (#664).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged: Option<StagedSubmit>,
@@ -76,11 +89,19 @@ pub struct Submitted {
     /// to stop it again, and a request that may not have been sent yet isn't sent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+    /// It ended here without its result, and was shown so. It is kept for its card's next run, and a
+    /// launch that doesn't follow it says nothing more about it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
     /// For a plugin provider's job, the grant it was sent under (#174): after a restart it is
     /// followed only if that same grant still stands. A plugin job saved without one (by an
     /// earlier NodeCraft) is given up rather than followed under whatever grant stands now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginGrant>,
+    /// What it asked for, so that a run asking for the same follows it rather than sending
+    /// another, once it failed here without the provider saying it is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<JobRequest>,
 }
 
 /// Which grant of which package version a plugin job was sent under.

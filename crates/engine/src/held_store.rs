@@ -39,6 +39,28 @@ pub struct HeldRecord {
     pub completed: Completed,
     pub routes: Vec<GenerateOutput>,
     pub recipe: Option<ResumeRecipe>,
+    /// Set on one job's result saved while the rest of its step was still running: which step it
+    /// is part of, so the step's results come back together.
+    pub part: Option<HeldPart>,
+    /// The keys the provider got for the jobs it came from, so one that is also followed after a
+    /// restart isn't held twice. Empty in records saved before NodeCraft kept them.
+    pub sent: Vec<String>,
+}
+
+/// The step a saved result is one job's part of.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldPart {
+    /// The run's id, in hexadecimal.
+    pub run: String,
+    pub step: NodeId,
+    /// The job's number in its run: a step's results are put back in this order.
+    pub job: u64,
+}
+
+#[derive(Deserialize)]
+struct Versioned {
+    version: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -54,6 +76,10 @@ struct Header {
     routes: Vec<GenerateOutput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recipe: Option<ResumeRecipe>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    part: Option<HeldPart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sent: Vec<String>,
     #[serde(default)]
     usage: StoredUsage,
     outputs: Vec<StoredOutput>,
@@ -120,6 +146,8 @@ impl HeldRecord {
             reason: self.reason.clone(),
             routes: self.routes.clone(),
             recipe: self.recipe.clone(),
+            part: self.part.clone(),
+            sent: self.sent.clone(),
             usage: StoredUsage {
                 input_tokens: usage.input_tokens,
                 output_tokens: usage.output_tokens,
@@ -158,10 +186,13 @@ impl HeldRecord {
         let len = usize::try_from(u32::from_le_bytes(*len)).map_err(|_| damaged("its header is too large"))?;
         let header = rest.get(..len).ok_or_else(|| damaged("it is cut short"))?;
         let mut payload = rest.get(len..).ok_or_else(|| damaged("it is cut short"))?;
-        let header: Header = serde_json::from_slice(header).map_err(|e| damaged(&e.to_string()))?;
-        if header.version != HELD_RECORD_VERSION {
-            return Err(Error::new(ErrorKind::Unsupported, format!("the held result has version {}, which this NodeCraft can't read", header.version)));
+        // Read on its own first: a newer version's header may have fields this one doesn't know,
+        // and its record is to be left alone, not taken for a damaged one.
+        let Versioned { version } = serde_json::from_slice(header).map_err(|e| damaged(&e.to_string()))?;
+        if version != HELD_RECORD_VERSION {
+            return Err(Error::new(ErrorKind::Unsupported, format!("the held result has version {version}, which this NodeCraft can't read")));
         }
+        let header: Header = serde_json::from_slice(header).map_err(|e| damaged(&e.to_string()))?;
         if header.outputs.len() > MAX_OUTPUTS {
             return Err(damaged("it lists too many outputs"));
         }
@@ -198,6 +229,8 @@ impl HeldRecord {
             completed: Completed { outputs, usage, notice: None, cut_short: None },
             routes: header.routes,
             recipe: header.recipe,
+            part: header.part,
+            sent: header.sent,
         })
     }
 }
@@ -225,6 +258,10 @@ pub trait HeldStore: Send + Sync {
     /// Moves record `id`, which couldn't be read, out of the way, so it is neither listed again
     /// nor replaced.
     fn set_aside(&self, id: u64) -> Result<(), Error>;
+    /// Most bytes all its records may take together; past [`MAX_HELD_STORE_BYTES`] it counts as that.
+    fn capacity(&self) -> u64 {
+        MAX_HELD_STORE_BYTES
+    }
 }
 
 /// A record in memory, and whether it was set aside.
@@ -413,6 +450,8 @@ mod tests {
             },
             routes: Vec::new(),
             recipe: None,
+            part: Some(HeldPart { run: "ab".repeat(16), step: NodeId::from_bytes([3; 16]), job: 4 }),
+            sent: vec!["nodecraft:run:4".into()],
         }
     }
 
@@ -441,11 +480,19 @@ mod tests {
         huge.extend_from_slice(&u32::try_from(header.len()).unwrap().to_le_bytes());
         huge.extend_from_slice(header);
         assert!(HeldRecord::from_bytes(&huge).is_err());
-        let newer = String::from_utf8(header.to_vec()).unwrap().replace(r#""version":1"#, r#""version":2"#).replace("18446744073709551615", "0");
-        let mut newer_bytes = MAGIC.to_vec();
-        newer_bytes.extend_from_slice(&u32::try_from(newer.len()).unwrap().to_le_bytes());
-        newer_bytes.extend_from_slice(newer.as_bytes());
-        assert_eq!(HeldRecord::from_bytes(&newer_bytes).unwrap_err().kind, ErrorKind::Unsupported);
+        let read = |header: &str| {
+            let mut bytes = MAGIC.to_vec();
+            bytes.extend_from_slice(&u32::try_from(header.len()).unwrap().to_le_bytes());
+            bytes.extend_from_slice(header.as_bytes());
+            HeldRecord::from_bytes(&bytes)
+        };
+        let earlier = String::from_utf8(header.to_vec()).unwrap().replace("18446744073709551615", "0");
+        let record = read(&earlier).unwrap();
+        assert!(record.part.is_none() && record.sent.is_empty(), "a record saved before these were kept");
+        // A newer version is told from damage, whatever fields it has.
+        let newer = earlier.replace(r#""version":1"#, r#""version":2,"added":true"#);
+        assert_eq!(read(&newer).unwrap_err().kind, ErrorKind::Unsupported);
+        assert_eq!(read(&earlier.replace(r#""version":1"#, r#""version":1,"added":true"#)).unwrap_err().kind, ErrorKind::InvalidInput);
         assert!(HeldRecord::from_bytes(b"not a record at all").is_err());
     }
 

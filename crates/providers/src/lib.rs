@@ -143,6 +143,10 @@ pub mod seedream;
 #[cfg(feature = "stability")]
 pub mod stability;
 mod task;
+// Which of its parts are used depends on the features and the platform.
+#[cfg(all(not(target_arch = "wasm32"), any(feature = "comfyui", feature = "openai-audio")))]
+#[allow(dead_code)]
+mod tls;
 #[cfg(feature = "tripo")]
 pub mod tripo;
 

@@ -608,6 +608,7 @@ pub struct PreparedRun {
     bound: String,
     /// The media files it brings into the project at least.
     media: u64,
+    project: nodecraft_types::ProjectId,
 }
 impl PreparedRun {
     pub(crate) fn media(&self) -> u64 {
@@ -642,6 +643,10 @@ impl PreparedRun {
     }
     pub fn canvas_id(&self) -> CanvasId {
         self.run.canvas
+    }
+    /// The project it was accepted in.
+    pub(crate) fn project(&self) -> nodecraft_types::ProjectId {
+        self.project
     }
     /// Whether the run has a step for `node`.
     pub(crate) fn runs(&self, node: NodeId) -> bool {
@@ -816,7 +821,19 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     }
     let bound = accept.token.clone();
     Ok(Effect::PreparedRun {
-        prepared: Box::new(PreparedRun { admitted, quote, run, accept, routing_nonce: c.routing.nonce, bindings, reuse: applied, reused, bound, media }),
+        prepared: Box::new(PreparedRun {
+            admitted,
+            quote,
+            run,
+            accept,
+            routing_nonce: c.routing.nonce,
+            bindings,
+            reuse: applied,
+            reused,
+            bound,
+            media,
+            project: c.document.id(),
+        }),
     })
 }
 
@@ -1201,10 +1218,29 @@ impl AuthorizedRun {
     pub fn job_execution_ms(&mut self, job: nodecraft_exec::scheduler::JobId, milliseconds: u64) {
         self.run.job_execution_ms(job, milliseconds)
     }
+    /// `job`'s provider cut its result short; call before `job_done`.
+    pub fn job_cut_short(&mut self, job: nodecraft_exec::scheduler::JobId) {
+        self.run.job_cut_short(job)
+    }
     /// `job` may have been billed under `key` although it didn't finish (#517); call before
     /// [`Self::job_failed`].
     pub fn job_may_be_billed(&mut self, job: nodecraft_exec::scheduler::JobId, key: &str) {
         self.run.job_may_be_billed(job, key)
+    }
+    /// Sends `job` as an earlier run's that asked for the same; see
+    /// [`nodecraft_exec::run::Run::job_again`]. Call before [`Self::queued_job`].
+    pub fn job_again(&mut self, job: nodecraft_exec::scheduler::JobId, key: &str, drawn: &nodecraft_types::ParamValues) -> bool {
+        self.run.job_again(job, key, drawn)
+    }
+    /// Sends `job` under a key of its own; see [`nodecraft_exec::run::Run::job_afresh`]. Call
+    /// before [`Self::queued_job`].
+    pub fn job_afresh(&mut self, job: nodecraft_exec::scheduler::JobId) -> Option<String> {
+        self.run.job_afresh(job)
+    }
+    /// `job` ends without its provider having said anything about it; see
+    /// [`nodecraft_exec::run::Run::job_unanswered`]. Call before [`Self::job_failed`].
+    pub fn job_unanswered(&mut self, job: nodecraft_exec::scheduler::JobId) {
+        self.run.job_unanswered(job)
     }
     pub fn job_failed(&mut self, kinds: &nodecraft_nodes::Registry, job: nodecraft_exec::scheduler::JobId, reason: &str) -> nodecraft_exec::run::Progress {
         self.run.job_failed(kinds, job, reason)

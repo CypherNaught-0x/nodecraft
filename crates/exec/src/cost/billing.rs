@@ -160,6 +160,15 @@ impl UsageLog {
         self.billing.iter()
     }
 
+    /// Whether a person decided the charge of the job `target` got under `key`, on either path,
+    /// as far back as decisions are kept.
+    pub fn is_decided(&self, target: &nodecraft_types::ProviderTarget, key: &str) -> bool {
+        let billing = |r: &BillingResolution| r.idempotency_key == key && r.provider == target.adapter() && r.instance == target.instance();
+        // The other path is for charges from before providers had instances.
+        let reconciled = |r: &super::ChargeResolution| r.idempotency_key == key && r.provider == target.adapter() && target.instance().is_none();
+        self.billing.iter().any(billing) || self.charge_resolutions().iter().any(reconciled)
+    }
+
     /// How many older billing decisions were dropped past [`MAX_BILLING_RESOLUTIONS`]. Their
     /// charges were already final (settled as actual or released).
     pub fn billing_resolutions_dropped(&self) -> u64 {

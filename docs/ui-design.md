@@ -1154,8 +1154,8 @@ result. With no saved media, the disabled actions explain how to obtain one.
 
 The selected card's hover toolbar offers Save result; generation cards retain Download.
 These actions share the existing `history.export` background file writer and its native dialog,
-which suggests the stored media's extension. Saving one file writes no siblings or sidecar and
-does not edit the document or history selection. Save to folder passes the same exact historical
+which suggests the stored media's extension. Saving one file writes nothing beside it (except a
+recipe the person asked for, below) and does not edit the document or history selection. Save to folder passes the same exact historical
 selector to the workflow-result preview, manifest and worker (#966). Its existing secure folder
 writer currently supports macOS and Linux; other platforms explain the limitation before a
 folder can be chosen. Individual Save as remains available on desktop Windows.
@@ -1170,6 +1170,30 @@ writes on the background export worker behind a progress window with **Cancel ex
 finishes, a notice says how many files were written, kept or failed and why. Running the canvas
 never exports. The browser build and non-Unix desktops show why export is unavailable instead of
 the buttons.
+
+**Include recipe** is one switch in three places: the Save menu of an image, Save workflow results
+and the Export to folder card. It stores how an image was made with it, inside a PNG or in a `<file
+name>.recipe.json` beside another image. It is off until the person turns it on, then remembered
+(`[export] include_recipe`), and never changes the project. **Preview recipe…** beside it shows
+exactly what would be stored, in words and as JSON, what was left out, and whether the file already
+holds a workflow ComfyUI saved in it, a recipe or other text, which every export keeps. Only PNG
+files are checked for that; for another format the preview says so. While a large import keeps the
+project's storage busy, it says that it hasn't checked yet and has **Check again**. The switch's
+hint doesn't promise that every address or key in a prompt is found: the preview is where the person
+checks. After an export the notice says where the recipe went or why there is none; a recipe that
+couldn't be saved makes it a warning, and the image is saved either way. Saving over an image
+without a new recipe file removes the replaced image's, and the notice says that too. When no image was replaced, a
+recipe file already under the name stays, and the notice says that it may describe another image. The browser
+build has no switch yet: it doesn't export results. It does offer to rebuild dropped images.
+
+A dropped or pasted picture that says how it was made (a NodeCraft recipe or a ComfyUI workflow) is
+added as a picture as always. An offer in the notice corner then names what it found, with **Rebuild
+as cards** and **Not now**. Unlike a notice it doesn't time out, and it goes when its picture does.
+It waits on the canvas it was dropped on; **Skip all** answers for that canvas only. Rebuilding is
+one undo step, puts the cards in free space beside the picture, brings them into view and runs
+nothing; a notice lists what couldn't be restored. A ComfyUI workflow needs the server's nodes:
+until they are read the offer stays and a notice has **Read nodes**. See the [recipe
+decision](decisions/2026-12-22-recipes-in-images.md).
 
 ## Control icons
 

@@ -14,6 +14,7 @@ mod image_io;
 mod matroska;
 mod mesh;
 mod movie;
+mod png_text;
 mod sniff;
 mod sound;
 pub mod style;
@@ -29,6 +30,7 @@ pub use image_io::{
 };
 pub use mesh::{Bounds, Mesh, MeshFormat, MeshInfo, MeshLimits, decode_mesh, decode_mesh_as, encode_glb, encode_obj, encode_stl, probe_mesh};
 pub use movie::{MovieInfo, probe_movie};
+pub use png_text::{PngText, PngTextWriter, is_png, png_texts};
 pub use sniff::{MediaKind, Sniffed, sniff};
 pub use sound::{SoundInfo, probe_sound};
 pub use thumb::{Thumbnail, ThumbnailCache, fit_within, thumbnail};

@@ -270,7 +270,8 @@ fn ticked_assets_are_placed_and_only_results_on_this_canvas_export() {
     assert_eq!(holding(&h, &photo).len(), 2, "the photo again, from the project's stored bytes");
     // Ticking a painting alone allows Export: an entry labelled with its card was found in a result.
     click_nth_shown(&mut h, "Painter", 0);
-    assert!(!h.get_by_label("Export…").accesskit_node().is_disabled());
+    let no_folder = super::folder_saving_unavailable().is_some();
+    assert_eq!(h.get_by_label("Export…").accesskit_node().is_disabled(), no_folder, "only where folders can't be saved to");
     h.get_by_label("Clear ticks").click();
     h.run();
     assert!(h.query_by_label("Export…").is_none());

@@ -64,7 +64,7 @@ fn pointer_adds_hosted_profile_checks_with_key_and_preserves_fixed_address_on_ed
     let saved = h.state().provider_settings();
     assert!(saved.default_comfy().unwrap().is_cloud());
     assert_eq!(saved.default_comfy().unwrap().max_jobs(), Some(2));
-    assert!(h.state_mut().save_comfy_server("Comfy Cloud", "https://example.invalid", "2", false).is_err());
+    assert!(h.state_mut().save_comfy_server("Comfy Cloud", "https://example.invalid", "2", Allowed::default()).is_err());
     h.state_mut().store.as_mut().unwrap().flush().unwrap();
     let (saved, _) = open(Location::Dir(dir.path().to_path_buf()));
     assert!(saved.get().providers.default_comfy().unwrap().is_cloud());

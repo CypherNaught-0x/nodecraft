@@ -39,7 +39,7 @@ provider"). API keys live in the OS keychain (#80), never in project files or lo
 | **Hyperbolic** (Chat Completions) | `llm` | API key (`Authorization: Bearer`), keychain account `hyperbolic` | text → text, streaming; **no tools, images or PDFs** | rig's Hyperbolic dialect (#1152), at Hyperbolic's current base URL `https://api.hyperbolic.ai/inference/v1`. Tools, tool turns, images and PDFs are refused before sending. Catalog `assets/catalog/hyperbolic.toml`: `glm-5.3` and `deepseek-v4.1-flash`, quoted at the output rate on `max_tokens` (thinking counts against it, per its docs). |
 | **Mira** (inference service) | `llm` | API key (`Authorization: Bearer`), keychain account `mira` | text → text, streaming; **no tools, images or PDFs** | rig's Mira dialect (#1152), at `https://console.mira.network/inference/v1` (Mira's API reference; rig's default host isn't in its docs). The dialect flattens every message to a string and takes no tools, so tools, tool turns, images and PDFs are refused before sending. Catalog `assets/catalog/mira.toml`: `openai/gpt-4o-mini` and `anthropic/claude-sonnet-4-5` (the reference's examples) at an **unknown price** (no published rates); streamed replies report no usage. |
 | **Cohere** (native chat, `/v2/chat`) | `llm` | API key (`Authorization: Bearer`), keychain account `cohere` | text → text, tools, streaming | `Dialect::Cohere` on rig's Cohere chat wire (#1152), not Cohere's OpenAI Compatibility API: only the native reply states `usage.billed_units`, what Cohere charges, and replies settle on it (the `tokens` count includes Cohere's own template). Strict tools map to Cohere's single `strict_tools` flag, sent only when every tool asks for it. Tool plans and thinking aren't kept. Images and PDFs are refused for now. Catalog `assets/catalog/cohere.toml`: `command-a-plus-05-2026` (unknown price: Cohere's pricing page states no per-token API rate for it, so runs need an unpriced-jobs allowance) and `command-r-08-2024` (quoted at the output rate on `max_tokens`). |
-| **ComfyUI** | `comfyui` | none locally; optional auth header for servers behind a proxy | whatever the workflow does (image, video, audio, 3D) | The catalog's FLUX.1 [dev] and SDXL cards run a built-in workflow of core nodes (text-to-image at the card's aspect ratio, or image-to-image from an image scaled to about one megapixel, keeping its shape) with the checkpoint chosen on the card; a checkpoint the server doesn't list is named before anything is uploaded. After the server is read, the model picker's ComfyUI group also lists the server's own models by type (`comfy.models.list`, #970). Only Generate image cards get them. A listed checkpoint runs through the FLUX graph when a word in its name starts with `flux`, and through the SDXL graph otherwise. SD 1.x/2.x names and names whose architecture isn't recognised carry a warning that they may fail. Names that hint at video, audio, SD3, inpainting, refiners, FLUX tool models or other model families are shown as unavailable. LoRAs, VAEs, text encoders, diffusion models and upscalers are listed as unavailable, each with its reason, because no built-in workflow loads them on their own. The picker hides unavailable entries, with their count, until **Selectable only** is turned off. Imported workflow cards are listed by title, and choosing one places a copy. A name the server doesn't list is refused, never replaced (docs/decisions/2026-11-03-comfy-server-models-in-picker.md). A ComfyUI workflow card (#9, model `comfyui.workflow`, free) carries the workflow imported onto it as a `comfy.workflow` text input and its parameter values as a `comfy.values` text input (a JSON object of `<node>.<input>` to a string, number or boolean); a `comfy.outputs` text input names the output nodes it keeps, and the workflow's other output nodes are dropped before queueing; all three are bounded at 1 MiB and checked, with the workflow, before anything is uploaded. `comfy.workflow.import` places a workflow file (API or UI format) as such a card, read against the server's node list that `comfy.nodes.refresh` (palette: Read ComfyUI server nodes) fetches; dropping the file or pasting its JSON on the canvas does the same. Pasted workflow text is titled Pasted workflow because the text clipboard supplies no filename; a file drop keeps its filename. Several servers can be set up at once (#864): each has a name, an address and an optional cap on how many jobs it takes at once, and one is the default. A ComfyUI card runs on the default unless `comfy.server.use` (the card menu's **ComfyUI server**) names another; a card naming a removed server follows the default. Each server is its own provider instance with its own scheduler lane, so two cards on one canvas run on two machines, and a job restored after a restart goes back to the server it was sent to. In the desktop app the toolbar's **ComfyUI** panel adds, edits, removes and checks servers and picks the default: a check (`comfy.nodes.refresh {server}`) reads a server's nodes and reports its ComfyUI version, first device with free VRAM, and queue (`/system_stats`, `/queue`). Only the default's node list is kept for importing workflows. Changing or removing a server drops only that server's adapter and what was read from it. Other jobs carry an API workflow, `<node>.<input>` value overrides and media inputs (uploaded under content-hash names with the extension the loader lists, e.g. `.mov`, `.mkv`, `.mp3`; a file a loader can't read, such as a sound for `LoadImage`, is refused before anything is uploaded). Video and audio loaders and savers map to Video and Audio, including the video helper suite's `VHS_LoadVideo`, whose upload `/object_info` doesn't flag (#110). Missing custom nodes and models are reported before queueing. Prompt ids are salted per install; retries never queue twice. Only `output` files are results (previews aren't kept), up to 256 MiB per run, the most a run keeps. The returned bytes are sniffed, so an animated WebP lands on an image port. Polling reports queue position and completion; on the desktop and CLI the server's WebSocket (plain `ws://`, opened before each prompt is queued and reopened if lost) adds how far a running prompt is and which node runs. An `https://` server, the browser, or a proxy that refuses upgrades falls back to polling, and a run resumed after a restart shows no fraction until it ends. Servers too old for prompt-scoped `/interrupt` stop whatever runs when you cancel. |
+| **ComfyUI** | `comfyui` | none locally; optional auth header for servers behind a proxy | whatever the workflow does (image, video, audio, 3D) | The catalog's FLUX.1 [dev] and SDXL cards run a built-in workflow of core nodes (text-to-image at the card's aspect ratio, or image-to-image from an image scaled to about one megapixel, keeping its shape) with the checkpoint chosen on the card; a checkpoint the server doesn't list is named before anything is uploaded. After the server is read, the model picker's ComfyUI group also lists the server's own models by type (`comfy.models.list`, #970). Only Generate image cards get them. A listed checkpoint runs through the FLUX graph when a word in its name starts with `flux`, and through the SDXL graph otherwise. SD 1.x/2.x names and names whose architecture isn't recognised carry a warning that they may fail. Names that hint at video, audio, SD3, inpainting, refiners, FLUX tool models or other model families are shown as unavailable. LoRAs, VAEs, text encoders, diffusion models and upscalers are listed as unavailable, each with its reason, because no built-in workflow loads them on their own. The picker hides unavailable entries, with their count, until **Selectable only** is turned off. Imported workflow cards are listed by title, and choosing one places a copy. A name the server doesn't list is refused, never replaced (docs/decisions/2026-11-03-comfy-server-models-in-picker.md). A ComfyUI workflow card (#9, model `comfyui.workflow`, free) carries the workflow imported onto it as a `comfy.workflow` text input and its parameter values as a `comfy.values` text input (a JSON object of `<node>.<input>` to a string, number or boolean); a `comfy.outputs` text input names the output nodes it keeps, and the workflow's other output nodes are dropped before queueing; all three are bounded at 1 MiB and checked, with the workflow, before anything is uploaded. `comfy.workflow.import` places a workflow file (API or UI format) as such a card, read against the server's node list that `comfy.nodes.refresh` (palette: Read ComfyUI server nodes) fetches; dropping the file or pasting its JSON on the canvas does the same. Pasted workflow text is titled Pasted workflow because the text clipboard supplies no filename; a file drop keeps its filename. Several servers can be set up at once (#864): each has a name, an address and an optional cap on how many jobs it takes at once, and one is the default. A ComfyUI card runs on the default unless `comfy.server.use` (the card menu's **ComfyUI server**) names another; a card naming a removed server follows the default. Each server is its own provider instance with its own scheduler lane, so two cards on one canvas run on two machines, and a job restored after a restart goes back to the server it was sent to. In the desktop app the toolbar's **ComfyUI** panel adds, edits, removes and checks servers and picks the default: a check (`comfy.nodes.refresh {server}`) reads a server's nodes and reports its ComfyUI version, first device with free VRAM, and queue (`/system_stats`, `/queue`). Only the default's node list is kept for importing workflows. Changing or removing a server drops only that server's adapter and what was read from it. Other jobs carry an API workflow, `<node>.<input>` value overrides and media inputs (uploaded under content-hash names with the extension the loader lists, e.g. `.mov`, `.mkv`, `.mp3`; a file a loader can't read, such as a sound for `LoadImage`, is refused before anything is uploaded). Video and audio loaders and savers map to Video and Audio, including the video helper suite's `VHS_LoadVideo`, whose upload `/object_info` doesn't flag (#110). Missing custom nodes and models are reported before queueing. Prompt ids are salted per install; retries never queue twice. Only `output` files are results (previews aren't kept), up to 256 MiB per run, the most a run keeps. The returned bytes are sniffed, so an animated WebP lands on an image port. Polling reports queue position and completion; on the desktop and CLI the server's WebSocket (`ws://`, or `wss://` for an `https://` address, opened before each prompt is queued and reopened if lost) adds how far a running prompt is and which node runs, and the desktop app shows the sampler's preview pictures ([below](#comfyui-preview-pictures)). The browser, a certificate this computer doesn't trust, or a proxy that refuses upgrades falls back to polling ([HTTPS servers](#comfyui-progress-over-https)), and a run resumed after a restart shows no fraction until it ends. Servers too old for prompt-scoped `/interrupt` stop whatever runs when you cancel. |
 | **fal.ai** | `fal` | host-supplied key (`Authorization: Key`) | FLUX image/styles, Ideogram image, Wan, Luma Ray and LTX video, Luma Photon image, Kokoro audio, Trellis 3D, ESRGAN upscale, Bria background removal | Explicit live aliases; queue polling/resume, bounded whole-output downloads and best-effort cancellation. Dated estimates for Ideogram, Trellis, style training, image-only Bria and Ray; FLUX, Wan and Kokoro quote the most a run can cost, ESRGAN stays by usage. |
 | **Magnific** | `magnific` | separate `magnific` key (`x-magnific-api-key`) | one image → Precision V2 photo enhancement, 2× or 4× | Native streamed project storage required. Credit-based monetary cost stays unknown and requires consent. Saved task polling, no ambiguous submit replay or remote cancellation; delivery links expire after 30 minutes. See below. |
 | **HeyGen through fal** | `fal` | the existing fal key | supplied speech and one photo → Photo Avatar4, or MP4 → Speed/Precision lip sync | Native streamed storage required. Unknown monetary price with explicit consent; supplied PCM WAV, no TTS/stock voices. See below. |
@@ -113,7 +113,7 @@ to do, and a node routed to it is refused before planning, so no request is sent
 | `google-gemini-images` | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project |
 | `google-gemini-llm` (chat) | `google-cloud` (the same key as `google-veo`) | the Vertex AI API enabled, and the Vertex AI User role on the account's project; optional `[providers] google_cloud_location` (`global` when unset, and recommended; or a region that serves the model, such as `northamerica-northeast1`) |
 | `comfy-cloud` | `comfy-cloud` | — |
-| `comfyui` | `comfyui:<host>:<port>`, or `comfyui:<host>` when the address names no port (optional bearer token) | `[[providers.comfyui]]` entries with `name`, `url` (such as `"http://127.0.0.1:8188"`), optional `max_jobs` (1–16; unset, 4) and optional `allow_insecure_token` ([below](#server-addresses-and-tokens)), and `[providers] comfyui_default` naming one (or the desktop toolbar's ComfyUI panel), and the per-install `install_salt`; an older `comfyui_url` is read as one server |
+| `comfyui` | `comfyui:<host>:<port>`, or `comfyui:<host>` when the address names no port (optional bearer token) | `[[providers.comfyui]]` entries with `name`, `url` (such as `"http://127.0.0.1:8188"`), optional `max_jobs` (1–16; unset, 4), optional `allow_insecure_token` ([below](#server-addresses-and-tokens)) and optional `send_comfy_key` ([below](#comfyui-partner-nodes)), and `[providers] comfyui_default` naming one (or the desktop toolbar's ComfyUI panel), and the per-install `install_salt`; an older `comfyui_url` is read as one server |
 
 ### Server addresses and tokens
 
@@ -439,7 +439,11 @@ fixtures through the same checks:
 - a rate limit keeps the wait the provider asked for
 - a finished file that can't be fetched yet is fetched again after the wait its host asked for, with
   no second job and without the key
-- cancelling a job that has finished keeps its result
+- cancelling a job that has finished, or finishes all the same, keeps its result. The runner sees to
+  that for every adapter: after a cancel the provider took, it asks how the job is doing
+  ([decision](decisions/2026-12-22-a-cancel-never-drops-a-result.md)). An adapter only has to leave
+  the result there: where a job is stopped by deleting it, it reads the job first and refuses once it
+  has finished
 - the key and signed links are never shown
 
 A new adapter adds a row there.
@@ -559,7 +563,7 @@ A job that a provider queues has two limits (`task::RunLimits`). It may run for 
 from when the provider first says it is running; before that it may wait in the provider's queue
 for six hours. A provider that never says a job is running is held to the longer of the two.
 Past a limit NodeCraft asks the provider to cancel, and the step fails as expired; it may already
-have been charged. A provider can set its own running limit (`Provider::job_deadline_ms`). A local
+have been charged. A job that finishes just then keeps its result. A provider can set its own running limit (`Provider::job_deadline_ms`). A local
 ComfyUI server has none: a long video may render for as long as it takes, and **Cancel** stops it.
 
 ## Results too large to fetch
@@ -969,7 +973,7 @@ finished prediction first publishes this handle. Polling and best-effort cancell
 validated prediction ID. Lost poll/download replies can resume that prediction; ambiguous submission
 without a handle is never automatically replayed. Explicit manual submission or a cold restart without
 a retained handle can still incur a second charge. Cancellation is not proof that execution or billing
-stopped. Partial nonempty success up to the requested count is accepted; expired outputs are reported
+stopped: the prediction is read afterwards, and one that succeeded keeps its output. Partial nonempty success up to the requested count is accepted; expired outputs are reported
 without automatic paid regeneration.
 
 If a successful create reply fails full prediction admission, a separate complete bounded JSON
@@ -1272,7 +1276,8 @@ but these headers and local idempotency keys do not establish remote billing ded
 NodeCraft treats only the matching HTTP/body pairs 200/OK (removed while queued), 202/CANCELLATION_REQUESTED,
 400/ALREADY_COMPLETED and 404/NOT_FOUND as successful best-effort cancel dispositions. Malformed,
 contradictory, authentication and server replies remain errors. This is an explicit NodeCraft
-policy: fal's SDK documents raising on 400/404. No disposition establishes nonbilling proof. Local poll/result/download/validation failures retain an accepted handle and unfinished
+policy: fal's SDK documents raising on 400/404. None of them says how the job ended, so its status is
+read afterwards, and a result that is there is kept. No disposition establishes nonbilling proof. Local poll/result/download/validation failures retain an accepted handle and unfinished
 run ownership; only validated remote terminal failure ends that generation. A retained handle
 cannot guarantee remote CDN retention: expired outputs can remain lost without paid replay.
 No partial Completed is published after a later output fails validation.
@@ -1889,6 +1894,15 @@ own, named as ComfyUI names it in the API format: `resize_type.width`, `images.i
 card using one, or a seed mode, writes workflow config version 3, which older NodeCraft builds
 refuse as unsupported.
 
+**Subgraphs and group nodes.** An editor file with subgraphs, or with the older group nodes, is
+opened up when it is imported: each one is replaced by the nodes inside it, as ComfyUI does before
+it queues a workflow, at any depth. The inner nodes are named by the path to them, so node `4`
+inside `8` inside `9` is `9:8:4`, the id ComfyUI's own API export gives it. Values set on the
+outside of a subgraph win over the ones saved inside, and a bypassed one passes its input through.
+A file that names a subgraph or group node but doesn't hold its contents is refused; open it in
+ComfyUI, save it again and import that. Subgraphs nested more than 32 deep, or that contain
+themselves, are refused too.
+
 **Seeds.** An exposed seed has a mode beside it, starting as the workflow saved it: **Fixed**,
 **Randomise** (each run draws its own), **Add 1** or **Subtract 1** (count from the seed on the
 card, going on from the last one it sent, whichever result is showing). The seed on the card stays
@@ -1916,6 +1930,82 @@ when its response supplies node ids; results without node ids retain the server'
 identified results. Older saved handles retain their previous ordering. Renaming a media list
 port writes workflow config version 2, which older NodeCraft builds refuse as unsupported.
 For programmatic editing and explicit disconnection/history flags, see [MCP](mcp.md).
+
+## ComfyUI preview pictures
+
+While a sampler works, the desktop app shows the newest picture of what it is making under the
+card, below its progress. The card keeps its size and its last result; the picture is never saved,
+recorded or used as a result, and goes when the job ends.
+
+NodeCraft asks the server to make previews for its own prompts, with the method set to automatic
+(`extra_data.preview_method`), so they appear without starting ComfyUI with `--preview-method`.
+Only nodes that send previews have any: a workflow without a sampler shows none. Pictures are read
+from the progress socket, at most one a second is shown, and one over 4 MiB, over 4096 pixels a
+side, or that isn't a JPEG, PNG or WebP is dropped. Servers that don't say which prompt a picture
+belongs to have it shown only while exactly one of NodeCraft's prompts is running there. The
+command line and the browser don't ask for pictures, and a run resumed after a restart has none.
+
+## ComfyUI progress over HTTPS
+
+A server at an `https://` address reports progress over a secure WebSocket (`wss://`), as one at
+`http://` does over a plain one. The certificate must be one this computer trusts, for that host,
+as for every other request; a private certificate authority works once it is in the system's
+certificate store. The server's token is sent only after that check. A proxy that doesn't pass
+WebSocket upgrades on leaves runs to polling, which reports the queue and the result but no
+fraction, node name or picture.
+
+## ComfyUI partner nodes
+
+Partner nodes are ComfyUI's paid nodes: they run on a model maker's service and spend the credits
+of a Comfy account. ComfyUI's own window signs in for them; a workflow sent by another program
+needs the account's API key. To run them on a server of yours from the desktop app or
+`nodecraft-cli`:
+
+1. Save the key as **comfy-cloud** in API keys (the same one Comfy Cloud uses).
+2. In the **ComfyUI servers** panel turn on **Send my Comfy key for partner nodes** for that
+   server, or set `send_comfy_key = true` in its `[[providers.comfyui]]` entry.
+
+- **Who can read it.** Whoever runs the server can read the key, and some older ComfyUI versions
+  also list it in their queue and history for everyone who can open the server. Turn it on only
+  for servers you trust. It is off for every server until you do, and changing the address in the
+  panel turns it off again.
+- **Where it goes.** Only in the `extra_data.api_key_comfy_org` of a prompt whose workflow holds a
+  partner node (`api_node` in the server's node list). It is never sent over plain HTTP outside
+  this machine or a private IP address, even where the server's own token may be, and never
+  follows a redirect. If the server repeats it in an error, it is taken out. The browser app never
+  sends it.
+- **Not in your pictures.** ComfyUI writes the workflow, and anything under
+  `extra_data.extra_pnginfo`, into the images it saves. The key is in neither, so it isn't written
+  there (checked with ComfyUI 0.49.3).
+- **What it costs.** NodeCraft can't tell the price, so the run shows its cost as unknown and
+  needs your agreement; a finite budget refuses it. If the server reports a partner node that the
+  quote didn't know about, the run stops before anything is uploaded or queued: check the server
+  in the panel, or import the workflow again, and the next quote says so.
+- **Never paid twice by itself.** A partner run that fails is not tried again automatically, even
+  where another would be (out of memory, say). When the server's answer to the prompt is lost,
+  NodeCraft asks the server whether it has the prompt and follows it if so; if not, the run fails
+  and says that credits may have been spent. While the server can't be reached, NodeCraft keeps
+  asking for the prompt, as it does for one it knows was queued, and never sends it again. Only
+  ComfyUI's own queue and history say where the prompt is, or that the server doesn't have it.
+  Anything else at its address counts as not being reached, whatever its status: a tunnel's "not
+  found" or "bad gateway" page, a sign-in page, JSON that is no queue. (An access token the server
+  refuses, HTTP 401 or 403, ends the run at once so you can correct it; the prompt is kept, for up
+  to five such answers.) A result file that isn't found, or comes back as a page, is tried a few
+  times, and the card's next run fetches it. After about three hours without an answer (three tries
+  of an hour each) the run fails, but the prompt is kept: the card's next run, or the next launch,
+  asks for it.
+- **Stopping it too late** keeps the result: a prompt that has finished by the time the server is
+  asked, at the next launch for one, is fetched and not recorded as stopped. ComfyUI stops only
+  between two steps, so one whose last step is already running finishes too, and is fetched as well.
+- **When you run the card again** after such a loss, NodeCraft looks for the old prompt first and
+  sends a new one only if the server doesn't have it. A server forgets its prompts when it is
+  restarted, so the card says that this may cost a second time. A run that was stopped before
+  anything was sent, or that ComfyUI's own check of the workflow refused, keeps no charge.
+  Removing the key, or turning the setting off, before the card runs again changes none of this for
+  a prompt that may already have been paid for.
+- **Without the key**, such a workflow is sent as before, and the server refuses its partner nodes
+  unless it has a key of its own. The error then says what to turn on. As the server may pay with
+  such a key, everything above about not paying twice holds for this run too.
 
 ## Comfy Cloud workflows
 
@@ -1958,7 +2048,8 @@ same template expansion as local servers and still require their models to exist
   file and in total (256 MiB, all NodeCraft keeps of one run) and in count (256), sniffed, and latents are skipped; an
   expired signed link is a retryable failure so the next poll fetches fresh ones, while Comfy's own
   refusal of a download (a revoked key, an expired asset, blocked content) is reported as such.
-- **Cancel** posts to `/api/v2/jobs/{id}/cancel`.
+- **Cancel** posts to `/api/v2/jobs/{id}/cancel`, which also answers for a job that has finished. The
+  job is read afterwards, and a result that is there is kept.
 - **Not sent:** the key in `extra_data`. Partner (API) nodes bill extra credits that no NodeCraft
   quote covers, so a workflow using one (`api_node` in the cloud's node list) is refused before
   anything is uploaded or run.

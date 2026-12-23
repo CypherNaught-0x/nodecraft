@@ -364,6 +364,11 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "export.results_plan",
     // An Export to folder card's preview (#746): the same read-only plan, from the card.
     "export.node_plan",
+    // What an export would store with an image, and what an image already says about itself.
+    "export.recipe_preview",
+    "recipe.read",
+    // Adds unrun cards as one undo step, checked like any card; running them is quoted.
+    "recipe.rebuild",
 ];
 /// Commands only a person (or the host itself) may run: `keys.set` takes a secret, which must not
 /// pass through an agent's context, and `keys.remove` deletes a key with no undo. (The file

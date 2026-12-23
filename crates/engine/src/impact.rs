@@ -10,6 +10,8 @@
 use crate::asset_library::Request as AssetRequest;
 use crate::commands::Effect;
 use crate::element_library::Request as ElementRequest;
+use crate::export::Exported;
+use nodecraft_format::export::{ExportRecipe, PlannedEntry};
 use nodecraft_types::{Currency, Error};
 use std::collections::BTreeMap;
 
@@ -235,17 +237,22 @@ fn asked(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Effe
         }
         Effect::Save { location: Some(location), .. } => said.line(format!("Saves the project to {}", place(location)), false),
         Effect::Save { location: None, .. } => said.line("Saves the project to its file".into(), false),
-        Effect::Export { what: crate::export::Exported::Project(_), path: at, overwrite, .. } => {
+        Effect::Export { what: Exported::Project(_), path: at, overwrite, .. } => {
             said.line(format!("Saves a copy of the project to {}", path(at)), false);
             if *overwrite {
                 said.line("Replaces a file already there".into(), true);
             }
         }
-        Effect::Export { path: at, overwrite, .. } => {
+        Effect::Export { what, path: at, overwrite, .. } => {
             said.line(format!("Writes the file {}", path(at)), false);
             if *overwrite {
                 said.line("Replaces a file already there".into(), true);
             }
+            let (picture, recipe) = match what {
+                Exported::Asset(asset, recipe) => (asset.mime.essence().starts_with("image/"), recipe.as_ref()),
+                what => (matches!(what, Exported::Slides(_)), None),
+            };
+            recipes(&mut said, recipe, picture && *overwrite);
             about(&mut said, params, names);
         }
         Effect::LocalExport { plan, .. } => {
@@ -253,6 +260,18 @@ fn asked(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Effe
             if plan.collision == nodecraft_format::export::Collision::Overwrite {
                 said.line("Replaces files already there".into(), true);
             }
+            let (mut images, mut kept) = (false, Vec::new());
+            for entry in &plan.entries {
+                if let PlannedEntry::Ready { mime, recipe, .. } = entry {
+                    images |= mime.starts_with("image/");
+                    kept.extend(recipe.as_deref());
+                }
+            }
+            recipes(&mut said, kept, images && plan.collision == nodecraft_format::export::Collision::Overwrite);
+            about(&mut said, params, names);
+        }
+        Effect::ResultsExport { plan } => {
+            recipes(&mut said, plan.recipes(), false);
             about(&mut said, params, names);
         }
         Effect::Elements { request } => match request {
@@ -274,6 +293,24 @@ fn asked(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Effe
     // Whatever the lines above leave out still tells one request from another.
     said.mark(params.to_string());
     said.done()
+}
+
+/// What an export of images does about how they were made: a recipe tells whoever gets the image
+/// what was asked for, and a replaced image's recipe file goes with it.
+fn recipes<'a>(said: &mut Gather, recipes: impl IntoIterator<Item = &'a ExportRecipe>, replaces: bool) {
+    let mut any = false;
+    for recipe in recipes {
+        if let ExportRecipe::Text(text) = recipe {
+            any = true;
+            said.mark(text);
+        }
+    }
+    if any {
+        said.line("Includes how the images were made: the model, the settings and the prompt".into(), false);
+    }
+    if replaces {
+        said.line("Replaces or removes the recipe file of a replaced image, if there is one".into(), true);
+    }
 }
 
 /// The cards `params` names, and its other plain values, for a request with no better words.

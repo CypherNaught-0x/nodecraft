@@ -6,7 +6,7 @@
 //! the CLI or MCP cannot grant a folder. *Export* dispatches `export.node_run` with that grant on
 //! the shared background export worker; the progress window's Cancel calls `export.cancel`.
 use super::{NodeCraftApp, Target};
-use crate::app::notices::NoticeKind;
+use crate::app::{notices::NoticeKind, recipe::Tally};
 use crate::controls::{self, Look};
 use nodecraft_engine::{
     export_job::ExportResult,
@@ -108,6 +108,22 @@ impl NodeCraftApp {
         }
     }
 
+    /// The card's *Preview recipe…*: what each of its images would hold.
+    pub(in crate::app) fn preview_card_recipes(&mut self, id: NodeId) {
+        let Some(host) = self.grant(self.canvas, id).cloned() else {
+            self.notice = self.notices.warning("Choose a folder on the card first.");
+            return;
+        };
+        match dispatch_with_host(&mut self.session, &host, "export.node_plan", &json!({"canvas": self.canvas, "node": id, "recipe": true})) {
+            Ok(plan) => {
+                let images = plan["entries"].as_array().into_iter().flatten().filter(|entry| !entry["recipe"].is_null());
+                let images = images.take(crate::app::recipe::MAX_PREVIEWS).map(|entry| super::recipe_target(self.canvas, entry)).collect();
+                self.preview_recipes(images);
+            }
+            Err(error) => self.notice = self.notices.error(error.message),
+        }
+    }
+
     /// Why card `id` can't export right now (in a notice), or its grant.
     fn export_ready(&mut self, id: NodeId) -> Option<ExportHost> {
         if let Some(why) = unavailable() {
@@ -134,7 +150,7 @@ impl NodeCraftApp {
         if let Some(runner) = &self.exports.runner {
             self.session.set_export_runner(Arc::clone(runner));
         }
-        let params = json!({"canvas": self.canvas, "node": id, "background": true});
+        let params = json!({"canvas": self.canvas, "node": id, "background": true, "recipe": self.include_recipe()});
         match dispatch_with_host(&mut self.session, &host, "export.node_run", &params) {
             Ok(_) => match self.session.export_watch() {
                 Some(watch) => self.exports.card = Some((watch, host.label())),
@@ -232,6 +248,7 @@ fn summary_kind(result: &ExportResult) -> NoticeKind {
     match result {
         ExportResult::Batch { outcome } => match (count(outcome, "failed"), count(outcome, "written")) {
             (0, _) if count(outcome, "not_started") > 0 => NoticeKind::Info,
+            (0, _) if Tally::of_entries(&outcome["entries"]).failed() => NoticeKind::Warning,
             (0, _) => NoticeKind::Success,
             (_, 0) => NoticeKind::Error,
             _ => NoticeKind::Warning,
@@ -250,6 +267,7 @@ fn summary(result: &ExportResult, folder: &str) -> String {
             let (written, skipped, failed, left) =
                 (count(outcome, "written"), count(outcome, "skipped"), count(outcome, "failed"), count(outcome, "not_started"));
             let mut text = format!("Exported {written} file{} to {folder}.", if written == 1 { "" } else { "s" });
+            text.push_str(&Tally::of_entries(&outcome["entries"]).sentence(false));
             if skipped > 0 {
                 text.push_str(&format!(" {skipped} kept: a file with that name already exists."));
             }

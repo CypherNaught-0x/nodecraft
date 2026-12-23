@@ -43,6 +43,7 @@ impl NodeCraftApp {
         let result = (|| {
             let host = ExportHost::authorize(&path)?;
             params["destination"] = json!(path);
+            params["recipe"] = json!(self.include_recipe());
             let preview = dispatch_with_host(&mut self.session, &host, "export.results_plan", &params)?;
             Ok::<_, nodecraft_types::Error>((host, preview))
         })();
@@ -76,6 +77,8 @@ impl NodeCraftApp {
         let mut dismiss = false;
         let mut start = false;
         let mut cancel = None;
+        let mut include = self.include_recipe();
+        let mut images = None;
         let title = match &state {
             State::Preview { .. } => "Save workflow results",
             State::Working(_) => "Saving workflow results…",
@@ -98,6 +101,20 @@ impl NodeCraftApp {
                     ..Default::default()
                 };
                 changed |= field.text(ui, &t, pattern).changed();
+                // The same choice as every other export's; the preview window can change it too.
+                ui.horizontal_wrapped(|ui| {
+                    controls::checkbox(ui, &t, crate::app::INCLUDE_RECIPE, &mut include).on_hover_text(crate::app::INCLUDE_RECIPE_HINT);
+                    let show = controls::button(crate::app::PREVIEW_RECIPE).look(Look::Quiet).size(controls::Size::Card).show(ui, &t);
+                    if show.on_hover_text("Show what the saved images would hold").clicked() {
+                        let mut wanted = params.clone();
+                        wanted["recipe"] = json!(true);
+                        images = Some(dispatch_with_host(&mut self.session, host, "export.results_plan", &wanted));
+                    }
+                });
+                if params["recipe"] != json!(include) {
+                    params["recipe"] = json!(include);
+                    changed = true;
+                }
                 if !Arc::ptr_eq(session, &self.session.view_identity()) {
                     *preview = Err("The project was replaced; choose results and a folder again.".into());
                 } else if changed || *revision != self.session.revision() {
@@ -110,6 +127,10 @@ impl NodeCraftApp {
                     Ok(preview) => {
                         crate::floating::facts(ui, &t, |ui| {
                             ui.label(Role::Name.text(format!("{} media files; {} ready", preview["total"], preview["ready"]), t.text));
+                            if include {
+                                let count = preview["recipes"].as_u64().unwrap_or(0);
+                                ui.label(if count == 1 { "1 image has a recipe".to_owned() } else { format!("{count} images have a recipe") });
+                            }
                             ui.label(Role::Hint.text("First filenames:", t.text_muted));
                             if let Some(examples) = preview["examples"].as_array() {
                                 for example in examples {
@@ -152,6 +173,13 @@ impl NodeCraftApp {
                 match result {
                     ExportResult::Results { report } => {
                         ui.label(format!("{} saved • {} failed{}", report.written(), report.failed(), if report.cancelled { " • cancelled" } else { "" }));
+                        let mut recipes = crate::app::recipe::Tally::default();
+                        report.entries.iter().filter_map(|entry| entry.recipe.as_ref()).for_each(|recipe| recipes.add(recipe));
+                        report.entries.iter().filter_map(|entry| entry.old_recipe).for_each(|old| recipes.add_old(old));
+                        let sentence = recipes.sentence(false);
+                        if !sentence.is_empty() {
+                            ui.add(egui::Label::new(sentence.trim()).wrap());
+                        }
                         if let Some(name) = &report.manifest {
                             ui.label(format!("Manifest: {name}"));
                         }
@@ -184,6 +212,17 @@ impl NodeCraftApp {
                 });
             }
         });
+        if include != self.include_recipe() {
+            self.set_include_recipe(include);
+        }
+        match images {
+            Some(Ok(plan)) => {
+                let images = plan["images"].as_array().into_iter().flatten().map(|entry| super::recipe_target(self.canvas, entry)).collect();
+                self.preview_recipes(images);
+            }
+            Some(Err(error)) => self.notice = self.notices.error(error.message),
+            None => {}
+        }
         if let Some(id) = cancel
             && let Err(error) = self.session.dispatch("export.cancel", &json!({"id":id}))
         {

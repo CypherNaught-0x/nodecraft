@@ -99,6 +99,7 @@ pub mod private_cmds;
 pub mod project_storage;
 pub mod provider_names;
 pub mod provider_quotes;
+pub mod recipe;
 pub mod resolve_cmds;
 pub mod results_export;
 pub mod run_job_cmds;

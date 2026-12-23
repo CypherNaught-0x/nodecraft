@@ -5,17 +5,18 @@
 //! settles like any other job's, and a finished one's result is recorded on its card when it can
 //! be (see [`super::RunHost::resume`]).
 use super::held::{self, Held, HeldResult};
+use super::unfinished::GIVEN_UP;
 use super::{HELD_NOTE, RunNotice, assets, lock};
 use crate::Session;
 use crate::jobs::{CompletionAccounting, JobBudget, JobPrice, ProviderRunner, QueuedJob, Sent};
 use crate::provider_routing::RegisteredProvider;
 use crate::run_jobs::{JobKey, JobState, JobView, Reports, RunJobs};
-use crate::run_journal::Submitted;
+use crate::run_journal::{MAX_ANSWERS, Submitted};
 use nodecraft_exec::driver::{CancelToken, JobRunner, Runtime};
 use nodecraft_exec::run::ResumeRecipe;
 use nodecraft_exec::scheduler::{JobId, Lane, Outcome, Start};
 use nodecraft_nodes::GenerateOutput;
-use nodecraft_providers::{Completed, ProviderJob, RunUpdate};
+use nodecraft_providers::{Completed, ProviderJob, RunLimits, RunUpdate};
 use nodecraft_types::{CanvasId, NodeId};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -64,11 +65,9 @@ impl Default for Resumes {
 pub(super) enum Ended {
     /// It ended (finished, failed or was cancelled); its charge has settled.
     Settled,
-    /// The provider couldn't be reached: keep it for the next launch.
+    /// Its provider may still finish it, but couldn't be asked: keep it for a later run and the
+    /// next launch.
     Kept(Box<Submitted>),
-    /// It finished while its project was closed: wait for the project, then follow it again to
-    /// record its result. Its charge has settled, so it isn't charged again.
-    Parked(Box<Submitted>),
 }
 
 impl Resumes {
@@ -76,7 +75,7 @@ impl Resumes {
     pub(super) fn preparation_hook(&mut self, hook: Option<assets::Hook>) {
         self.preparation.hook = hook;
     }
-    fn runner(&mut self, runtime: &Arc<dyn Runtime>, budget: &JobBudget) -> Arc<ProviderRunner> {
+    fn runner(&mut self, runtime: &Arc<dyn Runtime>, budget: &JobBudget, limits: RunLimits) -> Arc<ProviderRunner> {
         if let Some(runner) = &self.runner {
             return Arc::clone(runner);
         }
@@ -86,7 +85,7 @@ impl Resumes {
         let runner = Arc::new(
             ProviderRunner::new(
                 Arc::clone(runtime),
-                nodecraft_providers::RunLimits::default(),
+                limits,
                 Arc::new(move |job, delivery| {
                     let delivery = assets::Delivery::new(delivery, job, &prepare);
                     lock(&deliveries).deliveries.insert(job, delivery);
@@ -105,17 +104,20 @@ impl Resumes {
         runner
     }
 
-    /// Starts following `entry` on `binding`, its provider.
+    /// Starts following `entry` on `binding`, its provider, for as long as the host's `limits`
+    /// have a run's own jobs followed.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         &mut self,
-        entry: Submitted,
+        mut entry: Submitted,
         binding: &RegisteredProvider,
         runtime: &Arc<dyn Runtime>,
         budget: &JobBudget,
+        limits: RunLimits,
         store: Arc<nodecraft_format::AssetStore>,
         up_to: bool,
     ) -> Result<(), Box<(Submitted, String)>> {
-        let runner = self.runner(runtime, budget);
+        let runner = self.runner(runtime, budget, limits);
         let id = JobId(self.next);
         let lane = match Lane::for_target(binding.target()) {
             Ok(lane) => lane,
@@ -141,6 +143,8 @@ impl Resumes {
         self.jobs.started(id, 1);
         let start = Start { job: id, lane, attempt: 1, idempotency_key: entry.key.clone() };
         let stopped = entry.stopped;
+        // How it ends is news again.
+        entry.ended = false;
         self.live.insert(id, (entry, cancel.clone()));
         let mailbox = Arc::clone(&self.mailbox);
         let clock = Arc::clone(runtime);
@@ -231,27 +235,18 @@ impl Resumes {
         self.jobs.absorb_reports(&mut reports);
         let mut ended = Vec::new();
         for (id, outcome) in outcomes {
-            let Some((mut entry, _)) = self.live.remove(&id) else { continue };
+            let Some((entry, _)) = self.live.remove(&id) else { continue };
             self.preparation.forget(id);
             let delivery = lock(&self.mailbox).deliveries.remove(&id);
             let (canvas, node) = (entry.canvas, entry.node);
             let runner = self.runner.clone();
+            let mut entry = entry;
             let forget = || {
                 if let Some(runner) = &runner {
                     runner.forget(id);
                 }
             };
-            let elsewhere = session.document().id() != entry.project;
             match (outcome, delivery) {
-                (Outcome::Done, Some(_)) if elsewhere => {
-                    forget();
-                    // It got past any stop: its result is only waiting to be recorded.
-                    entry.stopped = false;
-                    let reason = "it finished while its project was closed; it is recorded when the project is open again".to_owned();
-                    self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
-                    notices.push(RunNotice::Failed { canvas, node, reason });
-                    ended.push(Ended::Parked(Box::new(entry)));
-                }
                 (Outcome::Done, Some(delivery)) => {
                     forget();
                     let notice = record(session, &entry, delivery, held);
@@ -276,15 +271,29 @@ impl Resumes {
                     notices.push(notice);
                     ended.push(Ended::Settled);
                 }
-                (Outcome::Failed { error, transient: true }, None) => {
-                    // Its reservation stays open, and the job is followed again next launch.
-                    let reason = format!("couldn't reach the provider ({error}); it will be followed again when NodeCraft next starts");
+                (Outcome::Failed { error, transient }, None) => {
+                    let left = left(runner.as_deref(), id, transient);
+                    // Its reservation is closed as unresolved, however it goes on: only then can
+                    // a run of its card take the job over, or a person decide its charge.
+                    forget();
+                    if let Left::There { answered } = left {
+                        entry.answered = entry.answered.saturating_add(u32::from(answered));
+                    }
+                    let kept = !matches!(left, Left::Nothing) && entry.answered < MAX_ANSWERS;
+                    let reason = match left {
+                        Left::Nothing => error,
+                        Left::There { .. } if !kept => format!("{error}; {GIVEN_UP}"),
+                        Left::There { .. } => format!(
+                            "couldn't get its result from the provider ({error}); run its card again to try now, or it is followed when NodeCraft next starts"
+                        ),
+                    };
                     self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
                     notices.push(RunNotice::Failed { canvas, node, reason });
-                    ended.push(Ended::Kept(Box::new(entry)));
+                    ended.push(if kept { Ended::Kept(Box::new(entry)) } else { Ended::Settled });
                 }
                 (Outcome::Cancelled, Some(delivery)) => {
                     forget();
+                    let sent = entry.sent_key();
                     held::hold(
                         held,
                         HeldResult {
@@ -297,6 +306,8 @@ impl Resumes {
                             completed: delivery.completion.completed,
                             routes: entry.routes,
                             recipe: entry.recipe,
+                            part: None,
+                            sent: vec![sent],
                         },
                     );
                     self.jobs.end(id, JobState::Cancelled);
@@ -304,18 +315,25 @@ impl Resumes {
                     ended.push(Ended::Settled);
                 }
                 (Outcome::Cancelled, None) => {
+                    let left = left(runner.as_deref(), id, false);
                     forget();
                     // Stopped before the runner took its charge over: it may still be billed.
                     super::settle_unresolved(budget, &entry);
                     self.jobs.end(id, JobState::Cancelled);
                     notices.push(RunNotice::Cancelled { canvas, node });
-                    ended.push(Ended::Settled);
-                }
-                (Outcome::Failed { error, .. }, None) => {
-                    forget();
-                    self.jobs.end(id, JobState::Failed { reason: error.clone(), cause: None });
-                    notices.push(RunNotice::Failed { canvas, node, reason: error });
-                    ended.push(Ended::Settled);
+                    // Sent before the restart, maybe, and stopped before the provider said it has
+                    // it: its card asks for it under its old key. One the provider has, and didn't
+                    // confirm stopping, may still be finished and billed: its card follows it.
+                    let unanswered = entry.handle.remote_id.is_empty() && entry.staged.is_some();
+                    let unstopped = match left {
+                        Left::There { answered } => {
+                            entry.answered = entry.answered.saturating_add(u32::from(answered));
+                            entry.answered < MAX_ANSWERS
+                        }
+                        Left::Nothing => false,
+                    };
+                    let kept = entry.priced && (unanswered || unstopped);
+                    ended.push(if kept { Ended::Kept(Box::new(entry)) } else { Ended::Settled });
                 }
                 (Outcome::Done, None) => {
                     forget();
@@ -332,6 +350,26 @@ impl Resumes {
     }
 }
 
+/// What is left at the provider of a restored job that ended here without a result.
+enum Left {
+    /// It may still be finished there; whether the provider answered when last asked.
+    There { answered: bool },
+    /// Nothing, or something that can't be used.
+    Nothing,
+}
+
+/// What is left of job `id`, which ended without a result, for a passing reason if `transient`.
+/// Call before the runner forgets it.
+fn left(runner: Option<&ProviderRunner>, id: JobId, transient: bool) -> Left {
+    match runner.and_then(|runner| runner.take_billed(id)) {
+        Some(left) if transient || (left.handle.is_some() && !left.unusable) => Left::There { answered: left.answered },
+        Some(_) => Left::Nothing,
+        // Refused here before its provider was asked (the usage log couldn't take it, say).
+        None if transient || runner.is_some_and(|runner| !runner.is_over(id)) => Left::There { answered: false },
+        None => Left::Nothing,
+    }
+}
+
 /// A restored job as the queue shows it: it was sent before the restart.
 /// `up_to`: the entry's estimate is the most the job can cost.
 fn view(entry: &Submitted, id: JobId, up_to: bool) -> JobView {
@@ -339,6 +377,7 @@ fn view(entry: &Submitted, id: JobId, up_to: bool) -> JobView {
         provider: Some(entry.target.adapter().to_owned()),
         model: Some(entry.model.clone()),
         estimate: entry.estimate,
+        priced: entry.priced && crate::run_jobs::costs(entry.estimate),
         up_to: up_to && entry.estimate.is_some(),
         sent: true,
         reported_sent: true,
@@ -359,16 +398,24 @@ fn failed(notice: &RunNotice) -> JobState {
 fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, held: &Mutex<Held>) -> RunNotice {
     let assets::Delivery { completion: mut delivery, prepared, .. } = delivery;
     let (canvas, node) = (entry.canvas, entry.node);
+    let cut_short = delivery.completed.cut_short.is_some();
     let outcome = match &entry.recipe {
-        _ if session.document().id() != entry.project => Err("it finished after a restart, but its project isn't open, so it wasn't recorded".into()),
+        _ if session.document().id() != entry.project => Err("it finished after a restart while its project was closed, so it wasn't recorded".into()),
         _ if delivery.completed.cut_short.is_some() => Err(delivery.completed.cut_short.take().unwrap_or_default()),
         Some(recipe) => record_prepared(session, canvas, node, &entry.routes, recipe, &delivery.completed, prepared),
         None => Err("it finished after a restart, but its step needs other jobs' results too, so it wasn't recorded".into()),
     };
+    // Its result may have been saved just before NodeCraft stopped, and held at launch: recorded
+    // now, or held already, it isn't kept twice.
+    let sent = entry.sent_key();
     match outcome {
-        Ok(()) => RunNotice::Recorded { canvas, node },
+        Ok(()) => {
+            lock(held).recorded(entry.target.adapter(), &sent);
+            RunNotice::Recorded { canvas, node }
+        }
+        Err(reason) if lock(held).holds(entry.target.adapter(), &sent) => RunNotice::Failed { canvas, node, reason: format!("{reason}; {HELD_NOTE}") },
         Err(reason) => {
-            let result = HeldResult {
+            let mut result = HeldResult {
                 project: entry.project,
                 canvas,
                 node,
@@ -378,7 +425,12 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
                 completed: delivery.completed,
                 routes: entry.routes.clone(),
                 recipe: entry.recipe.clone(),
+                part: None,
+                sent: vec![sent],
             };
+            if cut_short {
+                result.mark_cut_short();
+            }
             held::hold(held, result);
             RunNotice::Failed { canvas, node, reason: format!("{reason}; {HELD_NOTE}") }
         }

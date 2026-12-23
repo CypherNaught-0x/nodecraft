@@ -407,7 +407,9 @@ mod navigation;
 mod notice_actions;
 mod notices;
 mod project_storage;
+mod recipe;
 use notices::NoticeKind;
+pub(crate) use recipe::{INCLUDE as INCLUDE_RECIPE, INCLUDE_HINT as INCLUDE_RECIPE_HINT, PREVIEW as PREVIEW_RECIPE};
 mod option_fetch;
 mod order;
 #[cfg(not(target_arch = "wasm32"))]
@@ -434,6 +436,7 @@ mod result_save967;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal;
 mod reverse_wiring;
+mod run_pictures;
 mod runs;
 mod search;
 mod server_token;
@@ -523,6 +526,8 @@ pub struct NodeCraftApp {
     pub notice: Option<String>,
     /// What the canvas shows for `notice` and the typed notices beside it (#1110); view state.
     notices: notices::Notices,
+    /// The *Include recipe* choice, its preview, and offers to rebuild dropped images.
+    recipes: recipe::Recipes,
     stale_snapshot: Option<stale::StaleSnapshot>,
     /// Which cards show a stale badge, as of a revision (#211).
     stale_badges: Option<stale_badges::StaleBadges>,
@@ -580,6 +585,7 @@ pub struct NodeCraftApp {
     title: String,
     /// Image previews on cards (#386).
     previews: crate::preview::Previews,
+    run_pictures: run_pictures::RunPictures,
     /// Video posters and players on cards (#105).
     videos: crate::video::Videos,
     /// Waveforms and the one sound playing, on cards (#106).
@@ -975,6 +981,7 @@ impl NodeCraftApp {
     pub fn apply_settings(&mut self, ctx: &egui::Context, settings: &NodeCraftSettings) {
         self.apply_look(settings.appearance.theme, settings.appearance.motion);
         self.canvas_prefs = settings.canvas.clone();
+        self.recipes.include = settings.export.include_recipe;
         self.apply_interface_size(settings.appearance.interface_size);
         self.key_accounts = settings.keys.clone();
         self.set_budget_caps(settings.budgets.clone());
@@ -1319,6 +1326,7 @@ impl NodeCraftApp {
             viewport: Rect::NOTHING,
             notice: None,
             notices: notices::Notices::default(),
+            recipes: Default::default(),
             stale_snapshot: None,
             stale_badges: None,
             mask_badges: None,
@@ -1358,6 +1366,7 @@ impl NodeCraftApp {
             recorded_origin: Default::default(),
             title: String::new(),
             previews: crate::preview::Previews::default(),
+            run_pictures: Default::default(),
             videos: crate::video::Videos::default(),
             audios: crate::audio::Audios::default(),
             meshes: crate::mesh_view::Meshes::default(),
@@ -1452,6 +1461,7 @@ impl NodeCraftApp {
         next.theme = self.theme;
         next.look_applied = self.look_applied;
         next.canvas_prefs = self.canvas_prefs.clone();
+        next.recipes.include = self.recipes.include;
         // Retain bounded dirty/orphan discussion drafts with their original Session token.
         // New host services and view caches belong to the replacement Session.
         let mut discussions = std::mem::take(&mut self.comments);
@@ -1550,6 +1560,8 @@ impl NodeCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         let file_owns_input = self.keep_copy_question(ui.ctx()) || file_owns_input;
         let file_owns_input = self.results_overlay(ui.ctx()) || self.card_export_overlay(ui.ctx()) || self.export_overlay(ui.ctx()) || file_owns_input;
+        // Drawn after the results window, which can open it: it goes on top.
+        let file_owns_input = self.recipe_overlay(ui.ctx()) || file_owns_input;
         self.videos.poll(ui.ctx());
         self.audios.poll(ui.ctx());
         self.meshes.poll();
@@ -2025,6 +2037,10 @@ impl NodeCraftApp {
                 .filter(|node| node.kind == nodecraft_nodes::export::ID)
                 .filter_map(|node| Some((node.id, self.card_export_folder(node.id)?)))
                 .collect();
+            // Pictures of what running cards are making, painted over every card.
+            let mut run_pictures = Vec::new();
+            self.run_pictures.keep(|node| self.runs.as_ref().is_some_and(|runs| runs.picture(self.canvas, node).is_some()));
+            let mut top_layer = None;
             for node in
                 canvas.nodes().values().filter(|node| !selected.contains(node.id)).chain(canvas.nodes().values().filter(|node| selected.contains(node.id)))
             {
@@ -2195,6 +2211,7 @@ impl NodeCraftApp {
                         mesh,
                         outdated,
                         export_folder: export_folders.get(&node.id).cloned(),
+                        include_recipe: self.recipes.include,
                         links: Some(card::PortLinks { canvas, kinds, peers: &port_peers }),
                         variations: card::generate::Variations {
                             cards: canvas.variation_cards(),
@@ -2214,6 +2231,7 @@ impl NodeCraftApp {
                     let r = result.response;
                     let context = result.context;
                     self.painted.insert(node.id, r.rect);
+                    top_layer = Some(r.layer_id);
                     let tag_painter = egui::Painter::new(ui.ctx().clone(), r.layer_id, tag_world_clip(&self.view, viewport, ui.clip_rect()));
                     if node.kind == nodecraft_nodes::deck::ID && self.view.zoom >= card::BODY_MIN_ZOOM {
                         let inner = r.rect.shrink(t.card_padding);
@@ -2324,6 +2342,12 @@ impl NodeCraftApp {
                         {
                             stop = Some(node.id);
                         }
+                        if self.view.zoom >= card::BODY_MIN_ZOOM
+                            && let Some(picture) = runs.picture(self.canvas, node.id)
+                        {
+                            let below = Pos2::new(r.rect.left(), text.bottom() + t.control_gap);
+                            run_pictures.extend(self.run_pictures.tile(ui.ctx(), &mut self.previews, node.id, picture, below, self.view.zoom, t));
+                        }
                     }
                     if let Some(drift) = drift {
                         if mask_badges::badge(ui, &tag_painter, &self.view, viewport, r.rect, node.id, drift, t) && !canvas_blocks {
@@ -2380,7 +2404,7 @@ impl NodeCraftApp {
                                 &self.session.view_identity(),
                             );
                             ui.add_enabled_ui(owned && !file_owns_input && !file_menu_owns_input, |ui| {
-                                if let Some(intent) = crate::result_save::menu(ui, &targets, t) {
+                                if let Some(intent) = crate::result_save::menu(ui, &targets, self.recipes.include, t) {
                                     intents.push((node.id, Intent::History(intent)));
                                 }
                             });
@@ -2600,6 +2624,12 @@ impl NodeCraftApp {
                             })
                             .map(|intent| (node.id, intent)),
                     );
+                }
+            }
+            if let Some(layer) = top_layer {
+                let painter = egui::Painter::new(ui.ctx().clone(), layer, tag_world_clip(&self.view, viewport, ui.clip_rect()));
+                for tile in &run_pictures {
+                    tile.paint(ui, &painter, &self.view, viewport.min, t);
                 }
             }
             // Noodles follow this frame's painted cards (drag previews, resolved heights). They are
@@ -2947,6 +2977,14 @@ impl NodeCraftApp {
                 }
                 Intent::Export => {
                     self.export_card(id);
+                    continue;
+                }
+                Intent::IncludeRecipe(include) => {
+                    self.set_include_recipe(include);
+                    continue;
+                }
+                Intent::PreviewRecipe => {
+                    self.preview_card_recipes(id);
                     continue;
                 }
                 Intent::Video(intent) => {
@@ -3552,6 +3590,14 @@ impl NodeCraftApp {
                 self.start_export(self.canvas, id, generation, port, item, &name);
                 return None;
             }
+            HistoryIntent::IncludeRecipe(include) => {
+                self.include_recipe_chosen(include);
+                return None;
+            }
+            HistoryIntent::PreviewRecipe { generation, port, item, name } => {
+                self.preview_recipes(vec![(name, export::export_params(self.canvas, id, generation, port, item))]);
+                return None;
+            }
             HistoryIntent::SaveToFolder { generation, port, item } => {
                 self.start_results_save(Some(vec![nodecraft_engine::results_export::ResultSelector { node: id, generation, port, item }]));
                 return None;
@@ -4133,6 +4179,9 @@ mod reader_tests;
 mod recraft35_tests;
 #[cfg(test)]
 mod retired_model_tests;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod run_pictures_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod runs_tests;

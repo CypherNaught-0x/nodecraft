@@ -85,6 +85,8 @@ struct Canned {
     gated: Arc<AtomicBool>,
     /// A prompt that stays running whatever the gate.
     stuck: Arc<Mutex<Option<String>>>,
+    /// The prompts whose jobs it was asked to stop.
+    stopped: Arc<Mutex<Vec<String>>>,
     /// Say of every result that a file named after its prompt stayed behind.
     leaves_files: Arc<AtomicBool>,
 }
@@ -131,14 +133,17 @@ impl Provider for Canned {
         Box::pin(async move { Ok(submission) })
     }
     fn poll<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
-        let progress = if self.waits(&handle.remote_id) {
+        let progress = if self.stopped.lock().unwrap().contains(&handle.remote_id) {
+            JobProgress::Failed(ProviderError::new(nodecraft_providers::ErrorKind::Cancelled, "it was stopped"))
+        } else if self.waits(&handle.remote_id) {
             JobProgress::Running { fraction: None, message: None, partial: None }
         } else {
             JobProgress::Done(self.result(&handle.remote_id))
         };
         Box::pin(async move { Ok(progress) })
     }
-    fn cancel<'a>(&'a self, _handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+    fn cancel<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+        self.stopped.lock().unwrap().push(handle.remote_id.clone());
         Box::pin(async { Ok(()) })
     }
     fn poll_interval_ms(&self, _progress: &JobProgress) -> u64 {

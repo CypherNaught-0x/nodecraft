@@ -24,7 +24,7 @@ const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native {
     use super::{MAX_MESSAGE_BYTES, Socket, Sockets};
-    use crate::{BoxFuture, ErrorKind, ProviderError};
+    use crate::{BoxFuture, ErrorKind, ProviderError, tls};
     use futures::channel::oneshot;
     use std::cell::RefCell;
     use std::io::{Read, Write};
@@ -181,7 +181,7 @@ pub mod native {
         let _ = tcp.set_nodelay(true);
         tcp.set_read_timeout(Some(IDLE_TIMEOUT)).and_then(|()| tcp.set_write_timeout(Some(IDLE_TIMEOUT))).map_err(|_| unusable())?;
         let closer = tcp.try_clone().map_err(|_| unusable())?;
-        let stream = tls::connect(&host, tcp).ok_or_else(|| failed(ErrorKind::Network, "isn't secure or was refused"))?;
+        let stream = tls::SHIPPED(&host, tcp, None).map(tls::Stream::Tls).ok_or_else(|| failed(ErrorKind::Network, "isn't secure or was refused"))?;
         Ok((shake(request, stream)?, closer))
     }
 
@@ -232,37 +232,6 @@ pub mod native {
                 Err(crate::openai_audio::response::refused(&crate::HttpResponse { status: reply.status().as_u16(), headers: Vec::new(), body }))
             }
             Err(_) => Err(failed(ErrorKind::Network, "couldn't be opened")),
-        }
-    }
-
-    /// The TLS stack the workspace's HTTPS uses on each platform.
-    #[cfg(any(windows, target_os = "macos"))]
-    mod tls {
-        use std::net::TcpStream;
-        pub type Stream = native_tls::TlsStream<TcpStream>;
-        pub fn connect(host: &str, tcp: TcpStream) -> Option<Stream> {
-            native_tls::TlsConnector::new().ok()?.connect(host, tcp).ok()
-        }
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    mod tls {
-        use rustls_platform_verifier::BuilderVerifierExt;
-        use std::net::TcpStream;
-        use std::sync::Arc;
-        pub type Stream = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
-        pub fn connect(host: &str, mut tcp: TcpStream) -> Option<Stream> {
-            let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-                .with_safe_default_protocol_versions()
-                .ok()?
-                .with_platform_verifier()
-                .ok()?
-                .with_no_client_auth();
-            let name = rustls::pki_types::ServerName::try_from(host.to_owned()).ok()?;
-            let mut connection = rustls::ClientConnection::new(Arc::new(config), name).ok()?;
-            while connection.is_handshaking() {
-                connection.complete_io(&mut tcp).ok()?;
-            }
-            Some(rustls::StreamOwned::new(connection, tcp))
         }
     }
 

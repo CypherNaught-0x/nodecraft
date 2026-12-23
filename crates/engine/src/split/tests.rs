@@ -64,6 +64,29 @@ fn tiles_are_row_major_cover_uneven_images_exactly_and_are_one_undo_step() {
     assert_eq!(s.document(), &before, "one undo removes every tile");
 }
 
+/// How the whole picture was made says nothing true about a piece of it.
+#[test]
+fn a_tile_does_not_carry_how_the_whole_picture_was_made() {
+    let mut s = session(4, 4);
+    let whole = s.document().canvases().get(&C).unwrap().nodes().get(&SOURCE).unwrap().params.get("asset").cloned();
+    let Some(Value::Media(whole)) = whole else { panic!("an asset") };
+    let mut described = nodecraft_media::PngTextWriter::new(Vec::new(), "prompt", r#"{"1": {"class_type": "SaveImage", "inputs": {}}}"#).unwrap();
+    std::io::Write::write_all(&mut described, s.assets().get(&whole.hash).unwrap()).unwrap();
+    let described = described.finish().unwrap().0;
+    let found = |bytes: &[u8]| crate::recipe::find(&mut std::io::Cursor::new(bytes)).unwrap();
+    assert!(found(&described).is_some());
+    let source = NodeId::from_bytes([60; 16]);
+    import_files(&mut s, C, Position { x: 0.0, y: 600.0 }, 300.0, &[Incoming { name: "made.png", bytes: &described }], &[source]).unwrap();
+    for (rows, ids) in [(1, ids(1)), (2, ids(3)[1..].to_vec())] {
+        for id in split_grid(&mut s, &Split { canvas: C, node: source, rows, columns: 1, ids: &ids, step: (300.0, 200.0) }).unwrap() {
+            let node = s.document().canvases().get(&C).unwrap().nodes().get(&id).unwrap();
+            let Some(Value::Media(tile)) = node.params.get("asset") else { panic!("an asset") };
+            assert!(found(s.assets().get(&tile.hash).unwrap()).is_none(), "{rows} rows");
+            assert!(node.history.is_empty(), "nor a result to make a recipe of");
+        }
+    }
+}
+
 #[test]
 fn bad_counts_tiny_images_and_nodes_without_images_are_refused_without_storing() {
     let mut s = session(4, 4);

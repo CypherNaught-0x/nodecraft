@@ -1,6 +1,6 @@
 //! Two ComfyUI servers at once (#864): each server is its own provider instance, so two cards on
 //! one canvas run on different servers, and a server's "jobs at once" caps how many of a run's
-//! jobs it holds at a time. Fake servers only; no live calls.
+//! jobs it holds at a time. A job there is free, and may take a while to stop. Fake servers only; no live calls.
 #![cfg(not(target_arch = "wasm32"))]
 use nodecraft_catalog::Catalog;
 use nodecraft_engine::{
@@ -24,6 +24,7 @@ use nodecraft_providers::{BoxFuture, Completed, ErrorKind, JobHandle, JobProgres
 use nodecraft_types::{CanvasId, EdgeId, NodeId, ProjectId, Value};
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -64,7 +65,8 @@ impl Runtime for Threads {
     fn sleep(&self, ms: u64) -> TaskFuture<()> {
         let (tx, rx) = futures::channel::oneshot::channel::<()>();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(ms));
+            // The wait for a job to stop, 15 seconds in all, needn't take that long here.
+            std::thread::sleep(Duration::from_millis(ms.min(5)));
             let _ = tx.send(());
         });
         Box::pin(async move {
@@ -83,6 +85,8 @@ struct Server {
     jobs: Arc<Mutex<BTreeMap<String, usize>>>,
     received: Arc<Mutex<usize>>,
     most_at_once: Arc<Mutex<usize>>,
+    /// In the middle of a long step, so a job neither finishes nor stops.
+    busy: Arc<AtomicBool>,
 }
 
 impl Server {
@@ -111,6 +115,7 @@ impl Provider for Server {
         let mut jobs = self.jobs.lock().unwrap();
         let progress = match jobs.get_mut(&handle.remote_id) {
             None => Err(ProviderError::new(ErrorKind::NotFound, "no such job")),
+            Some(_) if self.busy.load(Ordering::SeqCst) => Ok(JobProgress::Running { fraction: None, message: None, partial: None }),
             Some(polls) if *polls + 1 >= POLLS => {
                 jobs.remove(&handle.remote_id);
                 Ok(JobProgress::Done(Completed::new(vec![image()])))
@@ -126,7 +131,7 @@ impl Provider for Server {
         Box::pin(async { Ok(()) })
     }
     fn poll_interval_ms(&self, _progress: &JobProgress) -> u64 {
-        5
+        1_000
     }
 }
 
@@ -188,21 +193,29 @@ fn fixture() -> Fixture {
 }
 
 fn run(f: &mut Fixture) {
-    let request = json!({"canvas": C, "mode": "selected", "nodes": [STUDIO, LAPTOP]});
+    start(f, &[STUDIO, LAPTOP]);
+    pump_until(f, "the run never finished", |f| !f.host.is_busy());
+}
+
+fn start(f: &mut Fixture, cards: &[NodeId]) {
+    let request = json!({"canvas": C, "mode": "selected", "nodes": cards});
     let q = f.session.dispatch("run.quote", &request).unwrap();
     assert_eq!(q["allowed"], true, "{q}");
     let amounts: serde_json::Map<_, _> = q["totals"].as_object().unwrap().iter().map(|(currency, total)| (currency.clone(), total["micros"].clone())).collect();
     let mut start = request;
     start["accept"] = json!({"token": q["token"], "partial": q["complete"] != true, "unpriced_jobs": 0, "amounts": amounts});
     f.session.dispatch("run.start", &start).unwrap();
+}
+
+fn pump_until(f: &mut Fixture, what: &str, done: impl Fn(&Fixture) -> bool) {
     let mut notices = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         notices.extend(f.host.pump(&mut f.session));
-        if !f.host.is_busy() {
+        if done(f) {
             return;
         }
-        assert!(Instant::now() < deadline, "the run never finished: {notices:?}");
+        assert!(Instant::now() < deadline, "{what}: {notices:?}");
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -221,4 +234,34 @@ fn two_cards_run_on_two_servers_each_within_its_cap() {
     assert_eq!(f.studio.most_at_once(), 1, "studio takes one job at a time");
     assert!(f.laptop.most_at_once() > 1, "laptop has no cap, so its jobs overlap");
     assert!(finished(&f, STUDIO) && finished(&f, LAPTOP));
+}
+
+/// ComfyUI stops a job only between two of its steps, which may take a minute. Its server took the
+/// cancel and the job is free, so nothing says that it was refused or may be billed.
+#[test]
+fn a_job_that_is_slow_to_stop_was_not_refused_and_is_not_billed() {
+    for finishes in [false, true] {
+        let mut f = fixture();
+        f.studio.busy.store(true, Ordering::SeqCst);
+        start(&mut f, &[STUDIO]);
+        let sent = |f: &Fixture| f.host.jobs().into_iter().find(|job| job.sent);
+        pump_until(&mut f, "nothing was sent", |f| sent(f).is_some() && f.studio.received() == 1);
+        assert!(f.host.stop_card(C, STUDIO));
+        pump_until(&mut f, "it never went on past the wait", |f| sent(f).is_some_and(|job| job.stopping || job.cancel_refused || job.state.is_final()));
+        let job = sent(&f).unwrap();
+        assert_eq!((job.status().as_str(), job.cancel_refused), ("Asked to stop; still running", false), "{job:?}");
+        let listed = f.session.dispatch("run.jobs", &json!({})).unwrap();
+        let row = listed["jobs"].as_array().unwrap().iter().find(|row| row["sent"] == true).unwrap();
+        assert_eq!((&row["state"], &row["cancel_requested"], &row["cancel_refused"]), (&json!("running"), &json!(true), &json!(false)), "{row}");
+
+        // Its step is over: the job stops, or was in its last one and finishes.
+        if !finishes {
+            f.studio.jobs.lock().unwrap().clear();
+        }
+        f.studio.busy.store(false, Ordering::SeqCst);
+        pump_until(&mut f, "the job never ended", |f| !f.host.is_busy());
+        let ended = if finishes { "Finished before it could be cancelled" } else { "Cancelled after it was sent" };
+        assert_eq!(sent(&f).unwrap().status(), ended);
+        assert_eq!(f.studio.received(), 1, "the rest of the batch isn't sent");
+    }
 }

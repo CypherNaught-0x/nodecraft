@@ -18,7 +18,8 @@ use crate::planner::{InputSource, MAX_LIST_ITEMS, MAX_PLAN_INPUT_BYTES, MAX_STEP
 use crate::scheduler::{self, JobId, Lane, Outcome, RetryPolicy, Start};
 use crate::staleness::{InputHasher, MAX_QUERY_BYTES};
 use nodecraft_graph::{
-    Canvas, Change, Generation, Incomplete, JobInput, JobSettings, MAX_HISTORY, MAX_NODE_BYTES, MAX_SENT_SEEDS, Missing, MissingItem, Node, SentKey,
+    Canvas, CatalogEntry, Change, Generation, Incomplete, JobInput, JobSettings, MAX_HISTORY, MAX_NODE_BYTES, MAX_SENT_SEEDS, Missing, MissingItem, Node,
+    SentKey,
 };
 use nodecraft_nodes::{InputValue, JobSpec, PlanCtx, Registry};
 use nodecraft_types::{BillableUnits, CanvasId, Error, ErrorKind, GenerationId, NodeId, ParamValues, Value};
@@ -153,6 +154,8 @@ struct StepState {
 struct JobState {
     step: NodeId,
     work: JobSpec,
+    /// The catalog entry of a model call's model when the job was made, recorded with its settings.
+    catalog: Option<CatalogEntry>,
     done: bool,
     /// It reported its result (a repeated report is no result let go).
     reported: bool,
@@ -164,12 +167,16 @@ struct JobState {
     billable_units: Option<BillableUnits>,
     /// Provider-reported execution duration in milliseconds; never a monetary charge.
     execution_ms: Option<u64>,
+    /// Its provider cut its result short, recorded with its settings.
+    cut_short: bool,
     /// The key it may have been billed under without finishing (#517), kept with its item when
     /// the item fails.
     billed_key: Option<String>,
     /// The key it is sent under, when it is not the run's own: a job of an item a partial result
-    /// lacks, sent again under the key it may have been billed under (#517).
+    /// lacks, or one an earlier run may have been billed for, sent again under its key (#517).
     key: Option<String>,
+    /// What it asks for, taken before the run chose its seeds ([`JobRequest::digest`]).
+    asked: Option<nodecraft_types::Blake3>,
     /// The numbers the run chose for its seeds, kept with `billed_key`.
     seeds: ParamValues,
 }
@@ -565,6 +572,14 @@ impl Run {
         }
     }
 
+    /// Notes that `job`'s provider cut its result short, so its settings aren't taken for those
+    /// of a whole one. Call before [`Run::job_done`].
+    pub fn job_cut_short(&mut self, job: JobId) {
+        if let Some(state) = self.jobs.get_mut(&job).filter(|state| !state.done) {
+            state.cut_short = true;
+        }
+    }
+
     /// `job` is about to fail although the provider may have billed it, under `key` (#517): a
     /// reply lost on submit, or a job it accepted whose outputs failed here. A fanned step keeps
     /// the key with the item, so running the item again sends the job under it rather than
@@ -849,6 +864,7 @@ impl Run {
         let mut reused = self.steps.get(&node).map(|s| reused_keys(&s.step, &job_items)).unwrap_or_default();
         let mut taken = BTreeSet::new();
         reused.retain(|_, sent| !self.sent_again.contains(&sent.key) && taken.insert(sent.key.clone()));
+        let mut asked = Vec::new();
         let mut seeds = Vec::new();
         let jobs = jobs.and_then(|mut jobs| {
             let instance = self.canvas.nodes().get(&node).ok_or_else(|| "the step node is missing".to_owned())?;
@@ -864,6 +880,7 @@ impl Run {
                     witness.normalize(node, &mut jobs, usage).map_err(|e| e.message)?;
                 }
                 for (n, job) in jobs.iter_mut().enumerate() {
+                    asked.push(again::digest(job));
                     seeds.push(seed::draw(witness, usage, &self.id, node, n, job, reused.get(&n)).map_err(|e| e.message)?);
                 }
                 let counted = seed::draw_card(usage, &self.id, &self.counts, self.canvas_id, instance, &mut jobs, &reused).map_err(|e| e.message)?;
@@ -885,8 +902,10 @@ impl Run {
             Ok(lanes) => lanes,
             Err(error) => return (self.fail(node, error.message), Vec::new()),
         };
+        let catalog = kinds.get(&instance.kind).ok().and_then(|kind| kind.catalog_entry(instance));
         let mut progress = Progress::default();
         let mut ids = Vec::with_capacity(jobs.len());
+        let mut asked = asked.into_iter();
         let mut seeds = seeds.into_iter();
         for (n, (work, lane)) in jobs.into_iter().zip(lanes).enumerate() {
             let id = JobId(self.next_job);
@@ -898,6 +917,7 @@ impl Run {
                 id,
                 JobState {
                     step: node,
+                    catalog: if matches!(work, JobSpec::Generate { .. }) { catalog.clone() } else { None },
                     work,
                     done: false,
                     reported: false,
@@ -905,8 +925,10 @@ impl Run {
                     output_bytes: 0,
                     billable_units: None,
                     execution_ms: None,
+                    cut_short: false,
                     billed_key: None,
                     key,
+                    asked: asked.next().flatten(),
                     seeds: seeds.next().unwrap_or_default(),
                 },
             );
@@ -1337,8 +1359,14 @@ impl Run {
                 let item = items.as_ref().map(|_| u32::try_from(cell).map_err(|_| "a job's item is out of range")).transpose()?;
                 source_versions.append(cell, nodecraft_nodes::timeline::provenance::source_versions(params, inputs, item));
             }
-            if let Some(JobState { work: JobSpec::Generate { provider, instance, model, params, inputs, .. }, billable_units, execution_ms, .. }) =
-                self.jobs.get(&job)
+            if let Some(JobState {
+                work: JobSpec::Generate { provider, instance, model, params, inputs, .. },
+                catalog,
+                billable_units,
+                execution_ms,
+                cut_short,
+                ..
+            }) = self.jobs.get(&job)
             {
                 let item = if items.is_some() { Some(u32::try_from(cell).map_err(|_| "a job's item is out of range")?) } else { None };
                 let inputs = inputs.iter().map(|input| JobInput { role: input.role.clone(), value: input.value.clone() }).collect();
@@ -1347,11 +1375,13 @@ impl Run {
                     provider: provider.clone(),
                     instance: *instance,
                     model: model.clone(),
+                    catalog: catalog.clone(),
                     params: params.clone(),
                     inputs,
                     item,
                     billable_units: *billable_units,
                     execution_ms: *execution_ms,
+                    cut_short: *cut_short,
                 });
             }
             let outputs = self.jobs.get_mut(&job).map(|j| release(&mut self.held_bytes, j)).unwrap_or_default();
@@ -1447,11 +1477,12 @@ impl Run {
         } else {
             let mut items = Vec::with_capacity(missing.len());
             for (item, (why, _)) in missing {
-                let mut missing = MissingItem::new(u32::try_from(*item).map_err(|_| "a job's item is out of range")?, *why);
-                if *why == Missing::Failed {
-                    missing.keys = billed.get(item).cloned().unwrap_or_default();
-                }
-                items.push(missing);
+                let item_index = u32::try_from(*item).map_err(|_| "a job's item is out of range")?;
+                let keys = billed.get(item).cloned().unwrap_or_default();
+                // Only a failed item has keys. One cancelled although a job of it may have been
+                // billed, in this run or before it, counts as failed, so that job is asked for again.
+                let why = if keys.is_empty() { *why } else { Missing::Failed };
+                items.push(MissingItem { keys, ..MissingItem::new(item_index, why) });
             }
             Some(Incomplete { missing: items })
         };
@@ -1498,7 +1529,8 @@ impl Run {
 
 /// Ends the jobs of `group` (a fanned item, or a variation) other than `job`, which just failed:
 /// they can't make it whole any more. Unfinished ones are cancelled, results already in are let
-/// go. Returns how many jobs ended, `job` included.
+/// go. One that was to go under a key kept from an earlier run keeps it: nothing says that job is
+/// settled. Returns how many jobs ended, `job` included.
 #[allow(clippy::too_many_arguments)]
 fn end_group(
     states: &mut BTreeMap<JobId, JobState>,
@@ -1520,6 +1552,9 @@ fn end_group(
             }
             if !state.done {
                 state.done = true;
+                if state.billed_key.is_none() {
+                    state.billed_key.clone_from(&state.key);
+                }
                 progress.cancel.push(*other);
                 ended = ended.saturating_add(1);
             }
@@ -1820,8 +1855,10 @@ impl crate::driver::JobRunner for SourceRunner {
     }
 }
 
+mod again;
 mod resume;
 mod seed;
+pub use again::JobRequest;
 pub use resume::{RecipePort, ResumeRecipe};
 pub use seed::SeedCounts;
 #[cfg(test)]

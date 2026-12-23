@@ -75,7 +75,7 @@ impl NodeCraftApp {
                         cached.frame = frame;
                         let targets = cached.targets.clone();
                         ui.ctx().data_mut(|data| data.insert_temp(targets_key, cached));
-                        intent = crate::result_save::menu(ui, &targets, t);
+                        intent = crate::result_save::menu(ui, &targets, self.recipes.include, t);
                     });
                     if menu.inner.is_none() {
                         ui.ctx().data_mut(|data| data.remove::<MenuTargets>(targets_key));

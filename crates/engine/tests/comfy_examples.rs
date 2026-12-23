@@ -35,6 +35,9 @@ const PHOTO: NodeId = NodeId::from_bytes([0x33; 16]);
 const RESIZE_PHOTO: &str = include_str!("../../../examples/comfyui/resize-photo.api.json");
 const THREE_IMAGES: &str = include_str!("../../../examples/comfyui/three-images.api.json");
 const NOISE: &str = include_str!("../../../examples/comfyui/noise-variations.ui.json");
+const SOFT_NEGATIVE: &str = include_str!("../../../examples/comfyui/soft-negative.ui.json");
+/// ComfyUI's own API export of [`SOFT_NEGATIVE`].
+const SOFT_NEGATIVE_API: &str = include_str!("fixtures/comfyui/soft-negative.api.json");
 const INT_SEED: &str = include_str!("fixtures/comfyui/int-seed.ui.json");
 const NOISE_CLIP: &str = include_str!("../../../examples/comfyui/noise-clip.ui.json");
 
@@ -47,6 +50,11 @@ const OBJECT_INFO: &str = r#"{
   "ImageAddNoise": {"input": {"required": {"image": ["IMAGE", {}],
     "seed": ["INT", {"default": 0, "min": 0, "max": 18446744073709551615, "control_after_generate": true}],
     "strength": ["FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0}]}}, "output": ["IMAGE"]},
+  "ImageScaleBy": {"input": {"required": {"image": ["IMAGE"], "upscale_method": [["nearest-exact", "lanczos"]],
+    "scale_by": ["FLOAT", {"default": 1.0, "min": 0.01, "max": 8.0}]}}, "output": ["IMAGE"]},
+  "ImageInvert": {"input": {"required": {"image": ["IMAGE"]}}, "output": ["IMAGE"]},
+  "ImageBlend": {"input": {"required": {"image1": ["IMAGE"], "image2": ["IMAGE"], "blend_factor": ["FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0}],
+    "blend_mode": [["normal", "multiply"]]}}, "output": ["IMAGE"]},
   "PrimitiveInt": {"input": {"required": {"value": ["INT", {"min": -9223372036854775807, "max": 9223372036854775807, "control_after_generate": "fixed"}]}}, "output": ["INT"]},
   "ResizeImageMaskNode": {"input": {"required": {
     "input": ["COMFY_MATCHTYPE_V3", {"template": {"template_id": "t", "allowed_types": "IMAGE,MASK"}}],
@@ -90,12 +98,18 @@ impl Runtime for Reactor {
 }
 
 /// A ComfyUI that finishes every prompt at once, saving `images` files; keeps what was queued.
+#[derive(Default)]
 struct Fake {
     images: usize,
     /// A file whose download is refused as too large.
     oversized: Option<&'static str>,
     /// The second prompt runs, but its history can't be read.
     unreadable: AtomicBool,
+    /// The node that adds noise is a partner's, paid with credits.
+    paid: bool,
+    /// The connection drops while a prompt is sent, before it arrives; what was sent.
+    drops: AtomicBool,
+    dropped: Mutex<Vec<serde_json::Value>>,
     prompts: Mutex<Vec<serde_json::Value>>,
 }
 impl Http for Fake {
@@ -106,12 +120,17 @@ impl Http for Fake {
             return Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::TooLarge, "over the limit")) });
         }
         let body = match path.split('?').next().unwrap_or_default() {
+            "/object_info" if self.paid => OBJECT_INFO.replace(r#""ImageAddNoise": {"#, r#""ImageAddNoise": {"api_node": true, "#).into_bytes(),
             "/object_info" => OBJECT_INFO.as_bytes().to_vec(),
             "/queue" => br#"{"queue_running":[],"queue_pending":[]}"#.to_vec(),
             "/upload/image" => br#"{"name":"stored.png","subfolder":"in","type":"input"}"#.to_vec(),
             "/view" => nodecraft_media::encode_png(4, 4, &[90; 64], &Default::default()).unwrap(),
             "/prompt" => {
                 let sent: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+                if self.drops.load(Ordering::SeqCst) {
+                    self.dropped.lock().unwrap().push(sent);
+                    return Box::pin(async { Err(ProviderError::new(nodecraft_providers::ErrorKind::Network, "the connection dropped")) });
+                }
                 let id = sent["prompt_id"].clone();
                 self.prompts.lock().unwrap().push(sent);
                 json!({"prompt_id": id, "number": 1, "node_errors": {}}).to_string().into_bytes()
@@ -120,7 +139,11 @@ impl Http for Fake {
                 let id = p.trim_start_matches("/history/");
                 let prompts = self.prompts.lock().unwrap();
                 match prompts.iter().find(|sent| sent["prompt_id"] == id) {
-                    Some(_) if self.unreadable.load(Ordering::SeqCst) && prompts.get(1).is_some_and(|sent| sent["prompt_id"] == id) => b"{".to_vec(),
+                    Some(_) if self.unreadable.load(Ordering::SeqCst) && prompts.get(1).is_some_and(|sent| sent["prompt_id"] == id) => {
+                        // A paid prompt is followed through anything but a refused token.
+                        let status = if self.paid { 401 } else { 200 };
+                        return Box::pin(async move { Ok(HttpResponse { status, headers: vec![], body: b"{".to_vec() }) });
+                    }
                     Some(sent) => {
                         let saver = sent["prompt"].as_object().unwrap().iter().find(|(_, n)| n["class_type"] == "SaveImage").unwrap().0;
                         let files: Vec<_> = (0..self.images).map(|n| json!({"filename": format!("r{n}.png"), "subfolder": "", "type": "output"})).collect();
@@ -260,12 +283,19 @@ impl Studio {
 
     /// Quotes and starts a run of `node`.
     fn start(&mut self, node: NodeId) {
+        let quote = self.start_quoted(node);
+        assert!(quote["allowed"] == true && quote["complete"] == true, "a card on your own server is free: {quote}");
+    }
+
+    /// The same for a card that may cost something nobody can say in advance; its quote.
+    fn start_quoted(&mut self, node: NodeId) -> serde_json::Value {
         let request = json!({"canvas": C, "mode": "selected", "nodes": [node]});
         let quote = self.session.dispatch("run.quote", &request).unwrap();
-        assert!(quote["allowed"] == true && quote["complete"] == true, "a card on your own server is free: {quote}");
         let mut start = request;
-        start["accept"] = json!({"token": quote["token"], "partial": false, "unpriced_jobs": 0, "amounts": {}});
+        start["accept"] =
+            json!({"token": quote["token"], "partial": quote["complete"] == false, "unpriced_jobs": usize::from(quote["complete"] == false), "amounts": {}});
         self.session.dispatch("run.start", &start).unwrap();
+        quote
     }
 
     /// Waits for every run that was started; none may fail.
@@ -306,7 +336,7 @@ fn fake(images: usize, workflow: &str) -> (Studio, Arc<Fake>) {
 }
 
 fn faking(images: usize, oversized: Option<&'static str>, workflow: &str) -> (Studio, Arc<Fake>) {
-    let server = Arc::new(Fake { images, oversized, unreadable: AtomicBool::new(false), prompts: Mutex::default() });
+    let server = Arc::new(Fake { images, oversized, ..Fake::default() });
     (studio("http://127.0.0.1:8188", server.clone(), workflow), server)
 }
 
@@ -328,6 +358,26 @@ fn a_growing_input_keeps_every_link() {
     assert_eq!(studio.run().len(), 3);
     let sent = server.prompts.lock().unwrap()[0].clone();
     assert_eq!(sent["prompt"]["4"]["inputs"], json!({"images.image0": ["1", 0], "images.image1": ["2", 0], "images.image2": ["3", 0]}));
+}
+
+/// A workflow saved with subgraphs (one inside another, placed twice with their own values and
+/// once bypassed) is queued as the very prompt ComfyUI makes of it.
+#[test]
+fn a_workflow_with_subgraphs_sends_what_comfyui_sends() {
+    let (mut studio, server) = fake(1, SOFT_NEGATIVE);
+    assert_eq!(studio.imported["warnings"], json!([]), "{}", studio.imported);
+    studio.run();
+    let mut sent = server.prompts.lock().unwrap()[0]["prompt"].clone();
+    let mut wanted: serde_json::Value = serde_json::from_str(SOFT_NEGATIVE_API).unwrap();
+    for prompt in [&mut sent, &mut wanted] {
+        for node in prompt.as_object_mut().unwrap().values_mut() {
+            node.as_object_mut().unwrap().remove("_meta");
+        }
+    }
+    // Whole numbers of a fraction input may be written either way.
+    wanted["9:2"]["inputs"]["scale_by"] = json!(2.0);
+    sent["9:2"]["inputs"]["scale_by"] = json!(sent["9:2"]["inputs"]["scale_by"].as_f64());
+    assert_eq!(sent, wanted);
 }
 
 /// One file too large to fetch doesn't cost the others, and the run says where it is.
@@ -499,6 +549,47 @@ fn a_batch_item_recovered_from_the_server_keeps_its_seed() {
     }
 }
 
+/// A paid card alone keeps no partial result: running it again asks for the job it left at the
+/// server, and the seed sent and recorded is that job's, not the one the new run chose.
+#[test]
+fn a_paid_result_recovered_from_the_server_keeps_its_seed() {
+    for mode in ["randomize", "increment"] {
+        let server = Arc::new(Fake { images: 1, paid: true, ..Fake::default() });
+        let mut studio = studio("http://127.0.0.1:8188", server.clone(), NOISE);
+        studio.set_mode(mode);
+        let quote = studio.start_quoted(CARD);
+        assert_eq!(quote["complete"], false, "it spends credits: {quote}");
+        studio.finish();
+        server.unreadable.store(true, Ordering::SeqCst);
+        studio.start_quoted(CARD);
+        let notices = studio.settle();
+        assert!(notices.iter().any(|n| matches!(n, RunNotice::Failed { .. })), "{mode}: {notices:?}");
+        server.unreadable.store(false, Ordering::SeqCst);
+        studio.start_quoted(CARD);
+        studio.finish();
+
+        let sent: Vec<_> = server.prompts.lock().unwrap().iter().map(|sent| sent["prompt"]["2"]["inputs"]["seed"].as_u64().unwrap()).collect();
+        assert_eq!(sent.len(), 2, "{mode}: not bought again");
+        assert_eq!(studio.card().history.len(), 2, "{mode}");
+        assert_eq!(studio.used_seed().0, sent[1], "{mode}: the seed that made it");
+        studio.start_quoted(CARD);
+        studio.finish();
+        let next = server.prompts.lock().unwrap()[2]["prompt"]["2"]["inputs"]["seed"].as_u64().unwrap();
+        assert!(!sent.contains(&next), "{mode}: {next} after {sent:?}");
+
+        // One that never arrived goes out again as it was: the same prompt, under the same id.
+        server.drops.store(true, Ordering::SeqCst);
+        studio.start_quoted(CARD);
+        studio.settle();
+        server.drops.store(false, Ordering::SeqCst);
+        studio.start_quoted(CARD);
+        studio.finish();
+        let (dropped, arrived) = (server.dropped.lock().unwrap()[0].clone(), server.prompts.lock().unwrap()[3].clone());
+        assert_eq!((&arrived["prompt_id"], &arrived["prompt"]), (&dropped["prompt_id"], &dropped["prompt"]), "{mode}");
+        assert_eq!(json!(studio.used_seed().0), arrived["prompt"]["2"]["inputs"]["seed"], "{mode}");
+    }
+}
+
 /// A card's own results aren't kept inside a technique, but its seed still counts on.
 #[test]
 fn a_counting_seed_goes_on_inside_a_technique() {
@@ -622,6 +713,10 @@ fn live_comfyui_runs_every_example() {
     let files = three.run();
     assert_eq!(sizes(&three, &files), [(64, 48); 3]);
     assert!(files[0].hash != files[1].hash && files[1].hash != files[2].hash, "three colours in order");
+
+    let mut negative = open(SOFT_NEGATIVE);
+    let files = negative.run();
+    assert_eq!(sizes(&negative, &files), [(128, 96), (32, 24), (64, 48)], "each placed subgraph with its own values, and a bypassed one");
 
     let mut noise = open(NOISE);
     let (first, one) = (noise.run(), noise.used_seed().0);

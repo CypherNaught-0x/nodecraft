@@ -3,7 +3,7 @@
   "calls": [
     {
       "cancel": 1,
-      "poll": 0,
+      "poll": 1,
       "submit": 1,
       "synthetic": false
     }
