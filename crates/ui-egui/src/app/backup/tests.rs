@@ -256,6 +256,17 @@ fn the_palette_offers_both() {
 }
 
 #[test]
+fn techniques_that_differ_are_named_as_not_restored() {
+    let names: Vec<String> = (1..=7).map(|n| format!("Say (version {n})")).collect();
+    let result = json!({"projects": [], "failed": [], "unknown": 0,
+        "libraries": {"techniques": {"added": 0, "kept": 1, "renamed": 0, "missing": 0, "different": names}}});
+    let done = Done::of(result.as_object().unwrap(), "/films".into());
+    let [problem] = done.problems.as_slice() else { panic!("{:?}", done.problems) };
+    assert!(problem.contains("weren't restored") && problem.contains("Say (version 5) and 2 more."), "{problem}");
+    assert!(!done.lines.iter().any(|line| line.contains("Restoring the backup again")), "that wouldn't bring them: {:?}", done.lines);
+}
+
+#[test]
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
 fn pictures_of_backing_up_and_restoring() {
     let root = tempfile::tempdir().unwrap();
@@ -292,7 +303,7 @@ fn pictures_of_backing_up_and_restoring() {
     });
     pictures("backup-restored", app, (Role::Button, "Open the project"), |h: &mut Shell| {
         let result = json!({"projects": ["Sea.ncraft"], "unknown": 0,
-            "libraries": {"techniques": {"added": 2, "kept": 1, "renamed": 0, "missing": 0}, "assets": {"added": 14, "kept": 3, "renamed": 0, "missing": 1},
+            "libraries": {"techniques": {"added": 2, "kept": 1, "renamed": 0, "missing": 0, "different": ["Poster (version 2)"]}, "assets": {"added": 14, "kept": 3, "renamed": 0, "missing": 1},
                 "elements": {"added": 3, "kept": 0, "renamed": 1, "missing": 0}, "skills": {"added": 1, "kept": 0, "renamed": 0, "missing": 0}},
             "failed": [{"library": "shaders", "reason": "the shader library is busy; try again"}]});
         h.state_mut().backups.shown = Some(Shown::Done(Done::of(result.as_object().unwrap(), "/Users/ana/Documents/Films".into())));

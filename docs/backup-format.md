@@ -119,7 +119,10 @@ replaces nothing:
 
 - The project becomes a new file. A taken name gets a number: `Sea 2.ncraft`.
 - A technique version, saved file, Element, shader version or skill that is already here stays as it is
-  here. An Element, shader or skill of the same name with other contents is added under a numbered name.
+  here. An Element, shader or skill of the same name with other contents is added under a numbered name, also when
+  it is the same skill, edited on one of the computers since.
+- A technique version of the same number with other contents isn't restored. The result names it
+  (`different`): add it to the library as a new version on the other computer to bring it over.
 - Restored skills are turned off until the person turns them on, since they are instructions to the
   assistant.
 - Libraries are added one after the other. One that fails (busy, or full) is named in the result

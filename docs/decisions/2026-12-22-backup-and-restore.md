@@ -13,7 +13,11 @@ copying a project file and finding five library folders by hand.
   passphrase nor `unencrypted: true`. A passphrase has at least 8 characters.
 - **Restoring merges.** Asking "replace or keep?" for every entry is no question anyone can answer, and
   replacing loses work. What is here stays, what is new is added, and what clashes by name but differs is
-  added under a numbered name. The same backup can be restored twice without doubling anything.
+  added under a numbered name. That holds for a skill that came over before and was edited since, too. The
+  same backup can be restored twice without doubling anything.
+- **A technique version that differs is named, not added.** Two computers can each have published a version
+  2. Cards name a technique by its number, so the one here has to stay what it is; the result says which
+  of the backup's weren't restored (`different`), so nobody wipes the other computer believing they were.
 - **Everything is checked before anything is added.** The whole file is read into a staging folder in the
   destination, on the disk the project will be on. A wrong passphrase, damage, a full disk or a cancel
   changes nothing.

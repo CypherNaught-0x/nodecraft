@@ -271,6 +271,41 @@ fn what_is_here_stays_and_what_clashes_gets_another_name() {
     assert_eq!(desk.tree("there"), there);
 }
 
+/// A skill and a technique version reached the other computer and were then edited on both, or on one:
+/// what the backup has is added, or named as not restored, and never counted as there already.
+#[test]
+fn what_was_edited_since_is_not_taken_for_what_is_here() {
+    let mut desk = Desk::new();
+    desk.back_up(json!({"project": false})).unwrap();
+    desk.restore("there", json!({})).unwrap();
+    let edited = Skill { version: 2, ..skill(1, "Shots", "Place two cards.") };
+    fill(&desk.dir.path().join("here"), &[(1, 1), (1, 2)], &[1, 2], 3, &[(1, "a"), (2, "b")], &[edited]);
+    // Version 2 was published there too, from something else.
+    let mut other = technique(1, 2);
+    let info = Technique { description: "Published there".into(), ..other.technique_info().unwrap().clone() };
+    other = Canvas::technique(other.id(), other.title(), info, other.nodes().values().cloned().collect(), Vec::new()).unwrap();
+    let techniques = FileLibrary::new(desk.dir.path().join("there/library"));
+    techniques.save(&serde_json::to_vec(&json!({"version": 1, "techniques": [technique(1, 1), other]})).unwrap()).unwrap();
+
+    desk.session.swap_resource(Some(LibrariesFolder(desk.dir.path().join("here"))));
+    desk.back_up(json!({"project": false})).unwrap();
+    let restored = desk.restore("there", json!({})).unwrap();
+    assert_eq!(restored["libraries"]["skills"], json!({"added": 1, "kept": 0, "renamed": 1, "missing": 0}));
+    assert_eq!(restored["libraries"]["techniques"], json!({"added": 0, "kept": 1, "renamed": 0, "missing": 0, "different": ["Say (version 2)"]}));
+    let there = desk.tree("there");
+    let skills = crate::skills::from_bytes(&there["skills/skills.json"]).unwrap();
+    assert_eq!(skills[&SkillId::from_bytes([1; 16])].instructions, "Place a card.", "the one here stays");
+    let added = skills.values().find(|skill| skill.name == "Shots (2)").unwrap();
+    assert_eq!((added.instructions.as_str(), added.enabled), ("Place two cards.", false));
+    let library = Library::from_bytes(&there["library/techniques.json"]).unwrap();
+    assert_eq!(library.get(TechniqueId::from_bytes([1; 16]), 2).unwrap().technique_info().unwrap().description, "Published there");
+
+    // Restoring again finds it under its new name.
+    let again = desk.restore("there", json!({})).unwrap();
+    assert_eq!(again["libraries"]["skills"], json!({"added": 0, "kept": 1, "renamed": 0, "missing": 0}));
+    assert_eq!(desk.tree("there"), there);
+}
+
 #[test]
 fn a_shader_with_more_versions_there_gets_the_missing_ones() {
     let mut desk = Desk::new();

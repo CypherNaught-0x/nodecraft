@@ -69,7 +69,7 @@ pub struct Restore {
 }
 
 /// What became of a backup's entries in one library.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Merged {
     pub added: usize,
     /// Already here, and left as they are here.
@@ -78,6 +78,9 @@ pub struct Merged {
     pub renamed: usize,
     /// Left out: they are damaged, or the backup lacks a file they need.
     pub missing: usize,
+    /// Left out and still only in the backup: what is here has the same number and other contents.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub different: Vec<String>,
 }
 
 /// Reads the file with a hash out of a backup being restored; none when the backup lacks it.
@@ -257,7 +260,7 @@ pub fn specs() -> Vec<CommandSpec> {
             json!({"path": path_schema(), "passphrase": passphrase_schema(1),
                 "folder": {"type": "string", "minLength": 1, "maxLength": crate::export::MAX_PATH_BYTES, "description": "Absolute path of the folder its projects go to; without it they stay in the backup"},
                 "libraries": {"type": "boolean", "default": true}, "background": {"type": "boolean", "default": false}}),
-            "{path, passphrase?, folder?, libraries?, background?} -> {bytes, projects: [file name], libraries: {library: {added, kept, renamed, missing}}, failed: [{library, reason}], unknown} | {pending}. Reads and checks the whole backup first, then puts its projects into `folder` as new files and adds its library entries to those here. Replaces nothing: a taken file name gets a number, and an entry that is here stays as it is here. Restored skills start disabled. API keys aren't in a backup; enter them again. With `background` poll `export.status {id}`. Desktop only. Human only.",
+            "{path, passphrase?, folder?, libraries?, background?} -> {bytes, projects: [file name], libraries: {library: {added, kept, renamed, missing, different?: [name]}}, failed: [{library, reason}], unknown} | {pending}. Reads and checks the whole backup first, then puts its projects into `folder` as new files and adds its library entries to those here. Replaces nothing: a taken file name gets a number, and an entry that is here stays as it is here. `different` names technique versions that have other contents here and weren't restored. Restored skills start disabled. API keys aren't in a backup; enter them again. With `background` poll `export.status {id}`. Desktop only. Human only.",
             restore
         ),
     ]

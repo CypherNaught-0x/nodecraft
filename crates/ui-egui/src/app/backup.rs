@@ -136,6 +136,9 @@ pub(super) fn left_out(details: &serde_json::Map<String, Json>) -> String {
     text
 }
 
+/// How many entries a message names before it only counts them.
+const MAX_NAMED: usize = 5;
+
 impl Done {
     fn of(result: &serde_json::Map<String, Json>, folder: PathBuf) -> Self {
         let projects: Vec<String> =
@@ -171,6 +174,15 @@ impl Done {
         }
         if !problems.is_empty() {
             lines.push("Restoring the backup again adds only what is still missing.".into());
+        }
+        let different: Vec<&str> = libraries.and_then(|all| all["techniques"]["different"].as_array()).into_iter().flatten().filter_map(Json::as_str).collect();
+        if !different.is_empty() {
+            let shown = different.iter().take(MAX_NAMED).copied().collect::<Vec<_>>().join(", ");
+            let more = different.len().saturating_sub(MAX_NAMED);
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            problems.push(format!(
+                "Techniques that differ from the ones here with the same version number weren't restored, and yours stay as they are: {shown}{more}. To bring one over, add it to the library as a new version on the other computer, then back up again."
+            ));
         }
         if result.get("unknown").and_then(Json::as_u64).unwrap_or(0) > 0 {
             problems.push("The backup holds something this version of NodeCraft doesn't know, which was left out.".into());

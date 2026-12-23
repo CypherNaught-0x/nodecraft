@@ -297,8 +297,46 @@ pub fn handle(store: &dyn SkillStore, request: &Json) -> Result<Json, Error> {
     Ok(result)
 }
 
+/// Whether two skills tell the assistant the same, whatever they are called and whoever keeps them.
+#[cfg(not(target_arch = "wasm32"))]
+fn says_the_same(a: &Skill, b: &Skill) -> bool {
+    (&a.description, &a.instructions, &a.requires) == (&b.description, &b.instructions, &b.requires)
+}
+
+/// As much of `name` as leaves room for a number after it.
+#[cfg(not(target_arch = "wasm32"))]
+fn stem(name: &str) -> &str {
+    let room = nodecraft_graph::MAX_SKILL_NAME_BYTES.saturating_sub(8);
+    name.get(..name.floor_char_boundary(room)).unwrap_or(name).trim_end()
+}
+
+/// Whether `here` is `name` with the number a restore gave it.
+#[cfg(not(target_arch = "wasm32"))]
+fn numbered(here: &str, name: &str) -> bool {
+    let number = here.strip_prefix(stem(name)).and_then(|rest| rest.strip_prefix(" (")).and_then(|rest| rest.strip_suffix(')'));
+    number.is_some_and(|number| number.parse::<u32>().is_ok())
+}
+
+/// `skill`'s id, or when another skill here has it, one made from what the skill says.
+#[cfg(not(target_arch = "wasm32"))]
+fn free_id(skills: &Skills, skill: &Skill) -> SkillId {
+    let (mut id, mut salt) = (skill.id, 0u64);
+    while skills.contains_key(&id) {
+        let mut hash = blake3::Hasher::new_derive_key("nodecraft 2026-12-23 restored skill ids");
+        hash.update(skill.id.as_bytes());
+        hash.update(blake3::hash(skill.instructions.as_bytes()).as_bytes());
+        hash.update(&salt.to_le_bytes());
+        let mut bytes = [0; 16];
+        hash.finalize_xof().fill(&mut bytes);
+        id = SkillId::from_bytes(bytes);
+        salt = salt.saturating_add(1);
+    }
+    id
+}
+
 /// Adds the skills in the file `bytes`, from a backup, that `store` lacks. Like any skill that
-/// comes from a file they start disabled; one whose name is taken gets a number.
+/// comes from a file they start disabled; one whose name is taken gets a number. One that is here
+/// with other contents, edited here or there since, is added as a skill of its own.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn restore(store: &dyn SkillStore, bytes: &[u8]) -> Result<crate::backup::Merged, Error> {
     let theirs = from_bytes(bytes)?;
@@ -306,17 +344,16 @@ pub(crate) fn restore(store: &dyn SkillStore, bytes: &[u8]) -> Result<crate::bac
     let mut skills = read(store)?;
     let mut merged = crate::backup::Merged::default();
     for mut skill in theirs.into_values() {
-        if skills.contains_key(&skill.id) {
+        // An earlier restore may have added it under a number.
+        if skills.values().any(|here| says_the_same(here, &skill) && (here.id == skill.id || here.key() == skill.key() || numbered(&here.name, &skill.name))) {
             merged.kept = merged.kept.saturating_add(1);
             continue;
         }
+        skill.id = free_id(&skills, &skill);
         if name_taken(&skills, &skill).is_err() {
-            let mut stem = skill.name.clone();
-            while stem.len().saturating_add(8) > nodecraft_graph::MAX_SKILL_NAME_BYTES {
-                stem.pop();
-            }
+            let stem = stem(&skill.name).to_owned();
             let free = (2..=nodecraft_graph::MAX_SKILLS.saturating_add(2)).find_map(|n| {
-                skill.name = format!("{} ({n})", stem.trim_end());
+                skill.name = format!("{stem} ({n})");
                 name_taken(&skills, &skill).is_ok().then_some(())
             });
             free.ok_or_else(|| invalid("a skill from the backup has no free name left; rename one of yours and restore again"))?;
