@@ -14,6 +14,11 @@
   only their declared dependencies, because the build machine has the development libraries
   installed. The Windows ARM64 build can't run on its x64 runner, and no job installs the .rpm or an
   MSI: [`releasing.md`](../releasing.md#cutting-a-release) says to try those by hand.
+- **Nothing compiles where a secret can be read.** A dependency's build script runs with whatever its
+  step can see. So macOS and Windows compile first (`--build-only`, `-BuildOnly`), and only then are
+  the certificate and the signing secrets there, for a step that packages what was built. The job
+  that drafts the release builds `xtask` before the update key is set, and its checkout leaves no
+  token behind.
 - **The web build doesn't hold back the desktop.** It is a preview; when it fails, the draft is made
   without it and the run says so.
 - **The packaging scripts are checked when they change**, not on release day (*Packaging lint*), and
