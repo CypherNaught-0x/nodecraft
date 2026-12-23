@@ -564,7 +564,7 @@ fn contents(ui: &mut egui::Ui, name: &str, shown: &Json, t: &Tokens) -> bool {
         quiet(ui, format!("Left out: {}.", left_out.join("; ")));
     }
     ui.add_space(t.control_gap);
-    egui::CollapsingHeader::new(Role::Label.text("Everything in it", t.text)).id_salt("recipe_text").show(ui, |ui| {
+    controls::fold(ui, t, "recipe_text", "Everything in it", |ui| {
         let text = serde_json::to_string_pretty(recipe).unwrap_or_default();
         ui.add(egui::Label::new(egui::RichText::new(text).monospace().size(t.label_size)).wrap().selectable(true));
     });

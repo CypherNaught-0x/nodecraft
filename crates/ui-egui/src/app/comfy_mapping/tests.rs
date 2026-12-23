@@ -111,3 +111,22 @@ fn dialogs1116_workflow_fields_is_a_panel_on_screen_and_escape_closes_only_it() 
     assert_eq!(*h.state().session.document(), before);
     assert!(h.state().selection.nodes().contains(&N), "Escape closed the panel without reaching the canvas");
 }
+
+/// In a narrow window, with the server's nodes unread, every button is on the panel: what helps stands
+/// with the error, the answers in the footer.
+#[test]
+fn a_narrow_panel_keeps_every_button_in_reach() {
+    let mut app = super::super::comfy_workflow9_tests::app();
+    app.open_comfy_mapping(N);
+    let mut h = Harness::builder().with_size(egui::Vec2::new(400.0, 700.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    h.run_steps(6);
+    crate::app::panel_check::check_open_panels(&h, "Workflow fields at 400 wide");
+    let place = |name: &str| h.get_by_role_and_label(egui::accesskit::Role::Button, name).rect();
+    let answers = ["Apply fields", "Cancel", "Reload fields"].map(place);
+    let read = place("Read server nodes");
+    for (rect, next) in answers.iter().zip(answers.iter().skip(1)) {
+        assert!(next.right() < rect.left() && next.center().y == rect.center().y, "{answers:?}");
+    }
+    assert!(answers.iter().all(|rect| read.bottom() < rect.top()), "{read:?} {answers:?}");
+    assert!(h.ctx.content_rect().contains_rect(answers[2]), "{answers:?}");
+}

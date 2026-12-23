@@ -321,7 +321,7 @@ impl NodeCraftApp {
                     }
                     ui.label(Role::Label.text(format!("Item {} of {count}", item.saturating_add(1)), t.text));
                     let last = (item.saturating_add(1) >= count).then_some("This is the last item");
-                    if controls::button("Next").icon(Icon::Right).size(Size::Card).enabled(last).show(ui, t).clicked() {
+                    if controls::button("Next").icon_after(Icon::Right).size(Size::Card).enabled(last).show(ui, t).clicked() {
                         pick = Some(item.saturating_add(1));
                     }
                 });
@@ -387,12 +387,15 @@ impl NodeCraftApp {
         let label = |ui: &mut egui::Ui, text: &str| {
             ui.add_sized(size, egui::Label::new(Role::Name.text(text, t.text)).truncate());
         };
-        egui::ScrollArea::both().id_salt("batch_review_grid").max_height(t.batch_review_cell * 4.0).show_rows(
-            ui,
-            height,
-            grid.len().saturating_add(1),
-            |ui, range| {
-                for row in range {
+        // Sideways here; up and down with the rest of the panel.
+        egui::ScrollArea::horizontal().id_salt("batch_review_grid").auto_shrink([false, true]).show(ui, |ui| {
+            ui.set_min_width((size.x + ui.spacing().item_spacing.x) * columns.labels.len().saturating_add(1) as f32);
+            controls::rows_in_view(
+                ui,
+                height,
+                grid.len().saturating_add(1),
+                |row| row,
+                |ui, row| {
                     ui.horizontal(|ui| {
                         // The first row names the columns.
                         let Some(cells) = row.checked_sub(1).and_then(|row| grid.get(row)) else {
@@ -417,15 +420,15 @@ impl NodeCraftApp {
                             }
                         }
                     });
-                }
-            },
-        );
+                },
+            );
+        });
     }
 
     /// One cell of the grid: the item's first image, its text, or its state.
     fn review_cell(&mut self, ui: &mut egui::Ui, state: &ItemState, size: Vec2, selected: bool, t: &Tokens) -> egui::Response {
         let (text, ink) = match state {
-            ItemState::Failed => ("Failed", t.danger),
+            ItemState::Failed => ("Failed", t.text),
             ItemState::Cancelled => ("Cancelled", t.text_muted),
             ItemState::Done { label, image: Some(asset) } => {
                 let response = ui.allocate_response(size, Sense::click());
@@ -450,8 +453,15 @@ impl NodeCraftApp {
         ui.painter().rect_filled(rect, t.control_radius, fill);
         crate::focus::ring_if_focused(ui, ui.painter(), &response, rect, f32::from(t.control_radius), 1.0, t);
         let words = egui::WidgetText::from(Role::Label.text(text, ink));
-        let words = words.into_galley(ui, Some(egui::TextWrapMode::Truncate), size.x - t.space_s, egui::TextStyle::Body);
-        ui.painter().galley(rect.center() - words.size() / 2.0, words, ink);
+        let sign = if matches!(state, ItemState::Failed) { t.icon_small_size + t.space_xs } else { 0.0 };
+        let words = words.into_galley(ui, Some(egui::TextWrapMode::Truncate), size.x - t.space_s - sign, egui::TextStyle::Body);
+        let mut at = rect.center() - (words.size() + Vec2::new(sign, 0.0)) / 2.0;
+        if sign > 0.0 {
+            let place = Rect::from_center_size(Pos2::new(at.x + t.icon_small_size / 2.0, rect.center().y), Vec2::splat(t.icon_small_size));
+            Icon::Error.paint(ui.ctx(), ui.painter(), place, t.danger, t);
+            at.x += sign;
+        }
+        ui.painter().galley(at, words, ink);
         response
     }
 
