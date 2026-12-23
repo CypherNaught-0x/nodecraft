@@ -294,6 +294,13 @@ impl RecoveryOffer {
         Ok(())
     }
 
+    /// Lets go of the media it replayed, which keep the copy in use: nothing opens it meanwhile.
+    fn let_go(&mut self) {
+        if let Ok(found) = &mut self.found {
+            found.snapshot.assets = Default::default();
+        }
+    }
+
     /// Whether the copy holds changes this version couldn't read.
     fn partial(&self) -> bool {
         self.found.as_ref().is_ok_and(|found| found.partial)
@@ -715,7 +722,9 @@ impl NodeCraftApp {
 
     /// "Recover" has replaced the document with the offered work: the copy is kept until that
     /// work is saved.
-    pub(super) fn recovered_work(&mut self, offer: RecoveryOffer) {
+    pub(super) fn recovered_work(&mut self, mut offer: RecoveryOffer) {
+        // The session has its own copies of the media.
+        offer.let_go();
         let name = offer.kept_name();
         let (changes, title) = match &offer.found {
             Ok(found) => (found.changes, quoted(&found.title)),
@@ -819,6 +828,8 @@ impl NodeCraftApp {
                 // A replacement is not a save of the work promised protection by this copy.
                 self.recovered = None;
             } else if self.session.has_saved_document(&recovered.lineage)
+                // Saved on the way to opening something: that may be one of these very copies.
+                && self.session.file_status().operation.is_none()
                 && let Some(recovered) = self.recovered.take()
                 && let Err(error) = recovered.offer.remove_saved()
             {

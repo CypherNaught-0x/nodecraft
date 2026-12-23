@@ -807,7 +807,8 @@ of its own, so the rows fill in one by one. Each has Open as copy, Show in folde
 startup question has "See 2 other copies…" beside Recover while there are others: the list then takes
 its place, the project stays held, and closing the list asks again. Opening a copy from there answers the
 question and leaves the work it was about under File > Recovery copies; a copy that doesn't open brings
-the question back. It opens without project storage too, where copies can only be deleted: with every slot
+the question back, unless it is the one asked about, which then stays in the list until the next start asks
+again. The window says that a copy opened this way stays, also once what it opened is saved. It opens without project storage too, where copies can only be deleted: with every slot
 taken, that is what lets the next launch keep its work. The browser asks about its slots one at a time instead.
 
 **Back up** (from the File menu or the palette, desktop only) asks what goes into the backup (this

@@ -245,7 +245,7 @@ impl NodeCraftApp {
             controls::note(
                 ui,
                 t,
-                "Unsaved work NodeCraft kept when it ended unexpectedly. A copy stays here until its work is recovered and saved, or you delete it.",
+                "Unsaved work NodeCraft kept when it ended unexpectedly. Work you recover at startup leaves this list once you save it. Work you open from here stays in it until you delete it.",
             );
             if let Some(error) = &window.error {
                 inline_error(ui, t, error);
@@ -291,7 +291,12 @@ impl NodeCraftApp {
                     _ => "The recovery copy".to_owned(),
                 };
                 window.close();
-                window.set_aside = self.recovery.take().map(|offer| (Box::new(offer), path));
+                window.set_aside = self.recovery.take().map(|mut offer| {
+                    if offer.kept == path {
+                        offer.let_go();
+                    }
+                    (Box::new(offer), path)
+                });
                 // The copy may take the project's place now, which is what the question holds.
                 self.hold_while_asking();
                 self.open_kept(crate::app::versions::Kept { command: "recovery.open_copy", params: json!({"id": copy.id}), name }, ctx);
@@ -326,14 +331,22 @@ impl NodeCraftApp {
     }
 
     /// Once the copy opened in place of the startup question has settled: the question is answered
-    /// by it, and what it was about stays; or it didn't open, and the question is asked again.
+    /// by it, and what it was about stays; or it didn't open, and the question is asked again, unless
+    /// it was about that very copy.
     fn settle_set_aside(&mut self) {
         if !self.recovery_window.decides() || self.files.owns_input() || self.session.file_status().operation.is_some() {
             return;
         }
         let Some((offer, opened)) = self.recovery_window.set_aside.take() else { return };
         if offer.offered_over.as_ref().is_none_or(|lineage| self.session.is_current_document(lineage)) {
-            self.ask_again(*offer);
+            if offer.kept != opened {
+                self.ask_again(*offer);
+                return;
+            }
+            // Its media went to let the copy open. It is asked about again at the next start.
+            self.hold_while_asking();
+            let why = self.notice.clone().unwrap_or_default();
+            self.notice = self.notices.warning(format!("{why} The unsaved work stays under File > Recovery copies.").trim());
         } else if offer.kept != opened {
             log::info!("recovery: another copy was opened; {} stays", offer.kept_name());
             let opened = self.notice.as_deref().unwrap_or_default().to_owned();

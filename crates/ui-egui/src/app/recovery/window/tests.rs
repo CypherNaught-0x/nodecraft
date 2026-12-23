@@ -201,6 +201,41 @@ fn the_startup_question_leads_to_the_other_copies_and_back() {
     assert!(slot(dir, 1).exists() && slot(dir, 2).exists());
 }
 
+/// The question holds the copy it is about, and the list opens that one like any other.
+#[test]
+fn the_copy_the_question_is_about_opens_from_the_list_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    left_behind(dir, 1, 1, true);
+    left_behind(dir, 2, 2, true);
+    for gone in [true, false] {
+        let mut h = window(launching(dir));
+        let before = cards(&h);
+        h.get_by_role_and_label(Role::Button, "See 1 other copy…").click();
+        h.step();
+        read(&mut h);
+        let aside = dir.join("aside");
+        if gone {
+            // It can't be opened now, and is still there later.
+            std::fs::rename(slot(dir, 2), &aside).unwrap();
+        }
+        button(&h, "Open as copy, work-2.ncraft").click();
+        wait(&mut h, |app| app.session.file_status().operation.is_none() && !app.files.owns_input() && !app.recovery_deciding());
+        let said = h.state().notice.clone().unwrap_or_default();
+        assert!(!asked(&h) && !shown(&h), "{said}");
+        if gone {
+            assert!(said.contains("couldn't be opened") && said.contains("File > Recovery copies"), "{said}");
+            assert_eq!(cards(&h), before);
+            std::fs::rename(&aside, slot(dir, 2)).unwrap();
+        } else {
+            assert_eq!(cards(&h), before + 2, "{said}");
+            assert!(slot(dir, 2).exists());
+        }
+        // A new launch starts from a clean end of this one.
+        h.state_mut().session.close_recovery(true).unwrap();
+    }
+}
+
 #[test]
 fn a_copy_that_does_not_open_leaves_the_question_standing() {
     let dir = tempfile::tempdir().unwrap();
@@ -233,6 +268,30 @@ fn a_copy_that_does_not_open_leaves_the_question_standing() {
     h.run();
     assert!(!asked(&h) && !slot(dir, 2).exists());
     note(h.state_mut(), 1);
+}
+
+/// Recovered work is saved on the way to opening the copy it came from: saving it must not take that
+/// copy away first.
+#[test]
+fn saving_recovered_work_first_leaves_the_copy_it_came_from_to_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    left_behind(dir, 1, 2, true);
+    let mut h = window(launching(dir));
+    h.state_mut().recovery_window.journal = Some(journal(dir));
+    let before = cards(&h);
+    assert!(asked(&h));
+    h.get_by_role_and_label(Role::Button, "Recover").click();
+    wait(&mut h, |app| app.session.file_status().operation.is_none() && !app.files.owns_input() && !app.recovery_deciding());
+    assert_eq!(cards(&h), before + 2, "{:?}", h.state().notice);
+    note(h.state_mut(), 7);
+    from_the_menu(&mut h);
+    button(&h, "Open as copy, work-1.ncraft").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Save").click();
+    wait(&mut h, |app| app.session.file_status().operation.is_none() && !app.files.owns_input() && !app.recovery_deciding());
+    assert_eq!(cards(&h), before + 2, "the copy, without the later card: {:?}", h.state().notice);
+    assert!(h.state().session.file_status().location.is_none() && slot(dir, 1).exists());
 }
 
 /// With every slot taken the session has no storage, and this window is where to make room.
