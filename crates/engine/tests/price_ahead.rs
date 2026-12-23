@@ -146,3 +146,32 @@ fn a_provider_the_settings_refuse_has_no_price() {
         assert!(quote_ahead(&session, &request, &ProviderSettings::default()).is_err(), "{request}");
     }
 }
+
+/// What the button that runs what changed says before any provider is set up is what `run.changed`
+/// says once each is.
+#[test]
+fn the_price_ahead_of_what_changed_is_the_price_of_run_changed() {
+    let keys = MemoryStore::default();
+    keys.set(&Account::new("openai").unwrap(), &Secret::new("sk-public-fixture").unwrap()).unwrap();
+    let settings = ProviderSettings { comfyui: vec![ComfyServer::new("Studio", "http://127.0.0.1:8188")], install_salt: "s".into(), ..Default::default() };
+    let pending = json!({"canvas": C, "mode": "pending"});
+    let mut session = session();
+    let revision = session.revision();
+    let (ahead, startable) = answer(quote_ahead(&session, &pending, &settings).unwrap());
+    assert!(!startable && session.revision() == revision);
+    assert_eq!(ahead["steps_total"], json!(MODELS.len()));
+    assert_eq!((&ahead["totals"]["USD"]["text"], &ahead["complete"]), (&json!("0.04 USD"), &json!(false)), "one of them is billed by usage");
+
+    let mut setup = ProviderSetup::default();
+    let env = HostEnv { keys: &keys, http: Arc::new(NoNetwork), settings: &settings, now_ms: Arc::new(|| 0), progress: None };
+    let slots: Vec<String> =
+        MODELS.iter().enumerate().map(|(n, (_, provider, _))| slot_for(provider, &session.document().canvases()[&C].nodes()[&card(n)], &settings)).collect();
+    for slot in &slots {
+        assert_eq!(setup.ensure(slot, |slot| make(slot, &env)), &Readiness::Ready);
+    }
+    let routes = slots.iter().enumerate().map(|(n, slot)| (card(n), slot.as_str()));
+    session.set_provider_routing(setup.routing_for(routes, &settings).unwrap()).unwrap();
+    let mut real = session.dispatch("run.changed", &json!({"canvas": C})).unwrap();
+    assert_eq!(real.as_object_mut().unwrap().remove("mode"), Some(json!("pending")));
+    assert_eq!(answer(real), (ahead, true));
+}
