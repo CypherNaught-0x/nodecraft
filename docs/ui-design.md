@@ -123,8 +123,8 @@ and card fill in both themes.
 
 A disabled control keeps its explanation (#1113): egui hides `on_hover_text` once a widget is
 disabled, so every `add_enabled(..)` that sets hover text also sets `on_disabled_hover_text`, written
-as what to do ("Select at least one row to run"), and `ui_ext::command_button` shows a command's own
-`enabled` reason. A test in `ui_ext.rs` fails on a new call site that drops it.
+as what to do ("Select at least one row to run"); a shared control takes it as `enabled(why_not)` or
+`why_not`. A test in `ui_ext.rs` fails on a new call site that drops it.
 
 Labels and names (#1118): menus and buttons use sentence case ("Add note"). An ellipsis marks an
 item that opens a dialog or asks for more before acting ("Export…", "Save project as…"), never a
@@ -802,12 +802,13 @@ closing its window, ask in a centred question whether to keep a copy. See the
 
 ## Starter templates in the Techniques panel
 
-The Starter templates section (#953, #954) heads its list with two buttons: **Update templates**
-(`templates.update`) and **Clear downloaded** (`templates.clear_cache`, disabled until something is
-downloaded). Below them one small `text_muted` status line says what the last update did ("Using
+The Starter templates section (#953, #954) says in a note what a template is, then offers
+**Update templates** (`templates.update`) and, quieter, **Clear downloaded** (`templates.clear_cache`,
+disabled until something is downloaded, and asked about first). Below them one status line
+(`controls::standing`) says what the last update did ("Using
 the bundled templates…", "2 templates were downloaded and verified.", how many were rejected or
-left for the next update), or shows a spinner with "Updating templates…" while one runs; Update is
-disabled meanwhile. A damaged cache shows one `danger` line beginning "Template cache:" with the
+left for the next update), or "Updating templates…" after a clock while one runs; Update is
+disabled meanwhile. A damaged cache shows one inline error beginning "Template cache:" with the
 first problem and a count of the rest. Windows that can't download (the CLI has no panel; a host
 without the fetch service) disable Update and say "Bundled templates only". Nothing in the panel
 touches the network until Update is pressed.
@@ -815,15 +816,18 @@ touches the network until Update is pressed.
 ## Library browsers
 
 The Techniques panel (#96) has four tabs: **Library** (published techniques, the shared
-technique and shader libraries, starter templates), **Assets**, **History** and **Styles**. Each
-browser shows a page of 20 entries with Previous and Next, read with a read-only command when
+technique and shader libraries, starter templates), **Assets**, **History** and **Styles**, in a
+`segmented` row that stays in view while the list below it scrolls. What the Library tab holds are
+`controls::Entry` rows under section heads: a name with its version, its description below, **Place**
+and one icon (**Add to library**, **Remove**) at the right end. Remove asks in the row's place, with
+the focus on **Keep**. Each browser shows a page of 20 entries with Previous and Next, read with a read-only command when
 the tab opens and again whenever the document or a filter changes, so a large project never
 draws more than a page.
 
 - **Assets** (`library.assets`) lists every distinct image, video, sound, 3D model and PDF the
   project's cards hold or made, once each, with how often it is used. Images and PDFs show a
-  `library_thumbnail` (56-point) thumbnail through the shared preview cache; other kinds show
-  their kind's name in the same square. Kind chips (All, Images, Videos, Sounds, 3D, PDFs) and a
+  thumbnail of `object_picture` through the shared preview cache; other kinds show the sign of
+  their kind in its colour. Kind chips (All, Images, Videos, Sounds, 3D, PDFs) and a
   search field filter it. **Insert** adds a source card holding the asset in the middle of the
   view, selected, as one `node.add` undo step.
 - **History** (`library.history`) lists the open canvas's past results, card by card and newest
@@ -832,7 +836,7 @@ draws more than a page.
   canvas as a source card in the middle of the view (`history.extract`). **Selected card only**
   narrows it to one card.
 - **Styles** (`library.styles`) lists every Train style card on every canvas: its family and
-  trigger, a **Soul ID** mark (`accent`) for a trained identity, and "Kept by provider": the
+  trigger, a **Soul ID** mark (`accent_text`) for a trained identity, and "Kept by provider": the
   weights or the identity stay with that provider and only that account can use the handle. A
   Soul ID instead says it is bound to the Higgsfield account that trained it and is not exported,
   and, against the account whose Soul IDs were last fetched, "Unavailable on this account"
@@ -848,8 +852,8 @@ draws more than a page.
 
 **Ticking entries.** In Assets and History, each entry's title is a tick box; up to 32 entries
 per tab can be ticked across pages (the ticks are forgotten when the project or canvas changes,
-and an entry the document no longer holds is unticked). A bar
-above the list then says how many are ticked and offers **Place on canvas** (`library.attach`:
+and an entry the document no longer holds is unticked). The panel's
+footer then says how many are ticked and offers **Place on canvas** (`library.attach`:
 every entry as a source card in a grid centred in the view, selected, one undo step, each card
 titled after where it came from), **Export…** (the workflow-result save with the ticked results
 as targets, after a folder is picked; disabled for an asset that is a card's own file rather

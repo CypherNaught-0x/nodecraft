@@ -5,6 +5,9 @@
 //! The panel's other tabs browse the project's assets, past results and trained styles
 //! (`library_browsers`).
 use super::*;
+use crate::controls::{self, Look, Size};
+use crate::icons::Icon;
+use crate::type_roles::Role;
 use nodecraft_types::TechniqueId;
 use serde::Deserialize;
 use serde_json::Value as Json;
@@ -40,24 +43,51 @@ pub(super) enum Confirm {
     ClearTemplates,
 }
 
-/// The inline question: "Remove *name*?", then **Remove** and **Keep**, with focus on Keep the
-/// first frame so Enter or Space keeps it. `Some(true)` removes, `Some(false)` keeps.
-fn confirm_row(ui: &mut egui::Ui, question: &str, hover: &str, focus: &mut bool, t: &Tokens) -> Option<bool> {
+/// The question that stands in a row's place: "Remove *name*?" and what that takes, then **Remove**
+/// and **Keep**, with focus on Keep the first frame so Enter or Space keeps it. `Some(true)`
+/// removes, `Some(false)` keeps.
+fn confirm_row(ui: &mut egui::Ui, question: &str, hint: &str, focus: &mut bool, t: &Tokens) -> Option<bool> {
     let mut answer = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(question).color(t.text));
-        if ui.button("Remove").on_hover_text(hover).clicked() {
-            answer = Some(true);
-        }
-        let keep = ui.button("Keep");
-        if std::mem::take(focus) {
-            keep.request_focus();
-        }
-        if keep.clicked() {
-            answer = Some(false);
-        }
+    crate::floating::facts(ui, t, |ui| {
+        ui.add(egui::Label::new(Role::Name.text(question, t.text)).wrap());
+        controls::note(ui, t, hint);
+        controls::entry_buttons(ui, t, |ui| {
+            if controls::button("Remove").look(Look::DangerFinal).size(Size::Card).show(ui, t).clicked() {
+                answer = Some(true);
+            }
+            let keep = controls::button("Keep").size(Size::Card).show(ui, t);
+            if std::mem::take(focus) {
+                // It is taller than the row it stands for.
+                keep.scroll_to_me(None);
+                keep.request_focus();
+            }
+            if keep.clicked() {
+                answer = Some(false);
+            }
+        });
     });
     answer
+}
+
+/// What a person wrote about a version, as one paragraph of a few lines at most.
+fn about(description: &str) -> String {
+    let words = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let start = super::library_browsers::bounded(&words, 280);
+    if start.len() < words.len() { format!("{start}…") } else { words }
+}
+
+/// A thing kept here: its name, what it is, and what can be done with it.
+fn kept_row(ui: &mut egui::Ui, t: &Tokens, icon: Icon, name: &str, hint: &str, buttons: impl FnOnce(&mut egui::Ui)) {
+    let picture = Some(controls::Tile::Kind(icon, t.text_muted));
+    controls::Entry { picture, name, hint, whole: true, say: None }.show(ui, t, buttons);
+}
+
+fn place_button(ui: &mut egui::Ui, t: &Tokens, hover: &str) -> bool {
+    controls::button("Place").size(Size::Card).show(ui, t).on_hover_text(hover).clicked()
+}
+
+fn remove_button(ui: &mut egui::Ui, t: &Tokens, hover: &str) -> bool {
+    controls::icon_button(ui, t, Icon::Trash, "Remove", None, Size::Card, false).on_hover_text(hover).clicked()
 }
 
 impl LibraryView {
@@ -193,226 +223,214 @@ impl NodeCraftApp {
         let mut confirm_focus = self.library.confirm_focus;
         let mut confirm_shown = false;
         let cached_templates = nodecraft_engine::templates::catalog::cached(&self.session);
-        crate::floating::panel(ctx, "Techniques", egui::Id::new("nodecraft.techniques"), crate::floating::Home::RightTop, t).open(&mut open).show(ctx, |ui| {
-            ui.set_max_width(t.dialog_width);
-            super::library_browsers::tabs(ui, &mut self.library.browsers);
+        let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
+        let panel = crate::floating::panel(ctx, "Techniques", egui::Id::new("nodecraft.techniques"), crate::floating::Home::RightTop, t);
+        let panel = panel.open(&mut open).default_width(width);
+        let mut tab = self.library.browsers.tab;
+        let mut ticked = self.library.browsers.ticked(&self.session, self.canvas);
+        // The tabs stay above what scrolls, where there is the room.
+        let pinned = crate::floating::has_footer(ctx, t);
+        let mut rest = |ui: &mut egui::Ui| {
             if self.library.browsers.tab != super::library_browsers::Tab::Library {
                 browse = super::library_browsers::show(ui, t, &mut self.library.browsers, &mut self.previews, &self.session, self.canvas, selected);
                 return;
             }
-            ui.scope(|ui| {
-                ui.set_max_width(t.dialog_width);
-                ui.label(crate::type_roles::Role::Name.text("This project", t.text));
-                if own.is_empty() {
-                    ui.label(egui::RichText::new("Nothing published yet. Select nodes and publish them as a technique.").color(t.text_muted));
+            controls::section_head(ui, t, "This project", "");
+            if own.is_empty() {
+                controls::note(ui, t, "Nothing published yet. Select nodes and publish them as a technique.");
+            }
+            for (canvas, technique, version, name, description) in &own {
+                let name = format!("{} · v{version}", sheet_view::line(name));
+                kept_row(ui, t, Icon::Technique, &name, &about(description), |ui| {
+                    if library {
+                        let kept = in_library(*technique, *version);
+                        let (icon, label) = if kept { (Icon::Check, "In library") } else { (Icon::Plus, "Add to library") };
+                        const COPY: &str = "Keep a copy for every project, without its example results";
+                        let add = ui.add_enabled_ui(!kept, |ui| controls::icon_button(ui, t, icon, label, None, Size::Card, false)).inner;
+                        if add.on_hover_text(COPY).on_disabled_hover_text(COPY).clicked() {
+                            action = Some(Action::Add(*canvas));
+                        }
+                    }
+                    if place_button(ui, t, "A node running this version, in the middle of the view") {
+                        action = Some(Action::Place(*canvas));
+                    }
+                });
+            }
+            controls::section_head(ui, t, "Library", "");
+            match &self.library.listed {
+                _ if !library => {
+                    controls::note(ui, t, "The technique library isn't available here.");
                 }
-                for (canvas, technique, version, name, description) in &own {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{} · v{version}", sheet_view::line(name)));
-                        if ui.button("Place").on_hover_text("A node running this version, in the middle of the view").clicked() {
-                            action = Some(Action::Place(*canvas));
-                        }
-                        if library {
-                            let kept = in_library(*technique, *version);
-                            let add = ui.add_enabled(!kept, egui::Button::new(if kept { "In library" } else { "Add to library" }));
-                            if add.on_hover_text("Keep a copy for every project, without its example results").clicked() {
-                                action = Some(Action::Add(*canvas));
-                            }
-                        }
-                    });
-                    if !description.is_empty() {
-                        ui.label(egui::RichText::new(sheet_view::line(description)).small().color(t.text_muted));
-                    }
+                Some(Err(error)) => {
+                    crate::feedback::inline_error(ui, t, error);
                 }
-                ui.separator();
-                ui.label(crate::type_roles::Role::Name.text("Library", t.text));
-                match &self.library.listed {
-                    _ if !library => {
-                        ui.label(egui::RichText::new("The technique library isn't available here.").color(t.text_muted));
-                    }
-                    Some(Err(error)) => {
-                        ui.colored_label(t.danger, error);
-                    }
-                    Some(Ok(kept)) if kept.is_empty() => {
-                        ui.label(egui::RichText::new("The library is empty. Add a version to use it in other projects.").color(t.text_muted));
-                    }
-                    _ => {}
+                Some(Ok(kept)) if kept.is_empty() => {
+                    controls::note(ui, t, "The library is empty. Add a version to use it in other projects.");
                 }
-                for k in kept {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{} · v{}", sheet_view::line(&k.name), k.version));
-                        let hint = if in_project(k.technique, k.version) {
-                            "This project has this version; a node running it, in the middle of the view"
-                        } else {
-                            "Copy this version into the project, and a node running it in the middle of the view"
-                        };
-                        if confirm == Some(Confirm::Technique(k.technique, k.version)) {
-                            let question = format!("Remove {} v{}?", sheet_view::line(&k.name), k.version);
-                            let hover = "Take it out of the library; projects that placed it keep their copy";
-                            confirm_shown = true;
-                            action = confirm_row(ui, &question, hover, &mut confirm_focus, t)
-                                .map(|remove| if remove { Action::Remove(k.technique, k.version) } else { Action::Keep })
-                                .or(action.take());
-                            return;
-                        }
-                        if ui.add(egui::Button::new("Place")).on_hover_text(hint).clicked() {
-                            action = Some(Action::PlaceKept(k.technique, k.version));
-                        }
-                        if ui.button("Remove").on_hover_text("Take it out of the library; projects that placed it keep their copy").clicked() {
-                            action = Some(Action::Ask(Confirm::Technique(k.technique, k.version)));
-                        }
-                    });
-                    if !k.description.is_empty() {
-                        ui.label(egui::RichText::new(sheet_view::line(&k.description)).small().color(t.text_muted));
-                    }
-                    if k.account_bound > 0 {
-                        ui.label(
-                            egui::RichText::new("Uses a Higgsfield Soul ID: it runs only on the account that trained it, in any project")
-                                .small()
-                                .color(t.text_muted),
-                        );
-                    }
+                _ => {}
+            }
+            for k in kept {
+                const TAKEN_OUT: &str = "Take it out of the library; projects that placed it keep their copy";
+                if confirm == Some(Confirm::Technique(k.technique, k.version)) {
+                    let question = format!("Remove {} v{}?", sheet_view::line(&k.name), k.version);
+                    confirm_shown = true;
+                    action = confirm_row(ui, &question, "Projects that placed it keep their copy.", &mut confirm_focus, t)
+                        .map(|remove| if remove { Action::Remove(k.technique, k.version) } else { Action::Keep })
+                        .or(action.take());
+                    continue;
                 }
-                if let Some(listing) = &self.library.shaders {
-                    ui.separator();
-                    ui.label(crate::type_roles::Role::Name.text("Shaders", t.text));
-                    let shaders: &[(String, u32)] = match listing {
-                        Ok(shaders) => shaders,
-                        Err(error) => {
-                            ui.colored_label(t.danger, error);
-                            &[]
-                        }
+                let name = format!("{} · v{}", sheet_view::line(&k.name), k.version);
+                kept_row(ui, t, Icon::Technique, &name, &about(&k.description), |ui| {
+                    if remove_button(ui, t, TAKEN_OUT) {
+                        action = Some(Action::Ask(Confirm::Technique(k.technique, k.version)));
+                    }
+                    let hint = if in_project(k.technique, k.version) {
+                        "This project has this version; a node running it, in the middle of the view"
+                    } else {
+                        "Copy this version into the project, and a node running it in the middle of the view"
                     };
-                    if listing.is_ok() && shaders.is_empty() {
-                        ui.label(egui::RichText::new("No shaders saved yet. Save one from a custom shader card's editor.").color(t.text_muted));
+                    if place_button(ui, t, hint) {
+                        action = Some(Action::PlaceKept(k.technique, k.version));
                     }
-                    for (name, latest) in shaders {
-                        ui.horizontal(|ui| {
-                            if confirm.as_ref() == Some(&Confirm::Shader(name.clone())) {
-                                let question = format!("Remove {} and its versions?", sheet_view::line(name));
-                                let hover = "Take it out of the library; cards placed from it keep their shader";
-                                confirm_shown = true;
-                            action = confirm_row(ui, &question, hover, &mut confirm_focus, t)
-                                    .map(|remove| if remove { Action::RemoveShader(name.clone()) } else { Action::Keep })
-                                    .or(action.take());
-                                return;
-                            }
-                            ui.label(format!("{} · v{latest}", sheet_view::line(name)));
-                            if ui.button("Place").on_hover_text("A custom shader card with its latest version, in the middle of the view").clicked() {
-                                action = Some(Action::PlaceShader(name.clone()));
-                            }
-                            if ui
-                                .button("Remove")
-                                .on_hover_text("Take it and its versions out of the library; cards placed from it keep their shader")
-                                .clicked()
-                            {
-                                action = Some(Action::Ask(Confirm::Shader(name.clone())));
-                            }
-                        });
-                    }
+                });
+                if k.account_bound > 0 {
+                    let bound = "Uses a Higgsfield Soul ID: it runs only on the account that trained it, in any project";
+                    controls::standing(ui, t, Icon::Lock, t.text_muted, bound);
                 }
-                match &self.library.templates {
-                    Some(Ok(listing)) if !listing.templates.is_empty() => {
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            ui.label(crate::type_roles::Role::Name.text("Starter templates", t.text));
-                            let update = if template_waiting {
-                                Err("Templates are being updated, read or cleared; wait for it to finish".to_owned())
-                            } else {
-                                fetch_reason.clone()
-                            };
-                            if crate::ui_ext::command_button(
-                                ui,
-                                egui::Button::new("Update templates"),
-                                update,
-                                "Download new and changed templates from the NodeCraft templates repository. Each is checked against its published digest before it is kept.",
-                            )
-                            .clicked()
-                            {
-                                ui.ctx().request_repaint();
-                                action = Some(Action::UpdateTemplates);
-                            }
-                            if ui
-                                .add_enabled(can_clear_templates, egui::Button::new("Clear downloaded"))
-                                .on_hover_text("Remove downloaded templates from this computer. Bundled templates and templates in your projects stay.").on_disabled_hover_text(if template_waiting { "Templates are being updated, read or cleared; wait for it to finish" } else { "Nothing has been downloaded yet" })
-                                .clicked()
-                            {
-                                action = Some(Action::Ask(Confirm::ClearTemplates));
-                            }
-                        });
-                        if confirm == Some(Confirm::ClearTemplates) && can_clear_templates {
-                            let question = match cached_templates {
-                                1 => "Clear 1 downloaded template?".to_owned(),
-                                n => format!("Clear {n} downloaded templates?"),
-                            };
-                            let hover = "Remove downloaded templates from this computer. Bundled templates and templates in your projects stay.";
-                            confirm_shown = true;
-                            action = confirm_row(ui, &question, hover, &mut confirm_focus, t)
-                                .map(|remove| if remove { Action::ClearTemplates } else { Action::Keep })
-                                .or(action.take());
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            if template_waiting {
-                                ui.spinner();
-                            }
-                            ui.label(egui::RichText::new(&template_status.0).small().color(t.text_muted));
-                        });
-                        if let Some(problem) = &template_status.1 {
-                            ui.add(egui::Label::new(egui::RichText::new(problem).small().color(t.danger)).wrap());
-                        }
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(
-                                    "Bundled examples work offline. Downloaded ones are verified and kept on this computer; adding one copies it into your project.",
-                                )
-                                .small()
-                                .color(t.text_muted),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_field(egui::TextEdit::singleline(&mut self.library.template_query).hint_text("Find a template"));
-                        let query = self.library.template_query.to_lowercase();
-                        for entry in listing.templates.iter().filter(|entry| {
-                            query.is_empty() || entry.title.to_lowercase().contains(&query) || entry.features.iter().any(|feature| feature.contains(&query))
-                        }) {
-                            let added = self.session.document().canvases().contains_key(&entry.canvas);
-                            let identity = nodecraft_engine::templates::catalog::Identity::from(entry);
-                            let available = listing.available(entry);
-                            ui.horizontal(|ui| {
-                                ui.label(format!("{} · v{}", entry.title, entry.version));
-                                let label = if added {
-                                    "In project"
-                                } else if available {
-                                    "Add template"
-                                } else {
-                                    "Retrieve template"
-                                };
-                                let enabled = !added && (available || can_fetch_templates);
-                                if ui
-                                    .add_enabled(enabled, egui::Button::new(label))
-                                    .on_hover_text(if added {
-                                        "Open this canvas from Canvases; duplicate its nodes for another copy"
-                                    } else if available {
-                                        "Add this exact version as a new canvas; save its assets with your project. Undo removes the addition."
-                                    } else {
-                                        "Retrieve and verify this exact version without adding or running it. It stays available for this project session."
-                                    }).on_disabled_hover_text(if added { "Open this canvas from Canvases; duplicate its nodes for another copy" } else { fetch_reason.as_ref().err().map_or("This window can't download templates; only bundled ones can be added", String::as_str) })
-                                    .clicked()
-                                {
-                                    ui.ctx().request_repaint();
-                                    action = Some(if available { Action::AddTemplate(identity) } else { Action::RetrieveTemplate(identity) });
-                                }
-                            });
-                            ui.add(egui::Label::new(egui::RichText::new(&entry.description).small().color(t.text_muted)).wrap());
-                        }
+            }
+            if let Some(listing) = &self.library.shaders {
+                controls::section_head(ui, t, "Shaders", "");
+                let shaders: &[(String, u32)] = match listing {
+                    Ok(shaders) => shaders,
+                    Err(error) => {
+                        crate::feedback::inline_error(ui, t, error);
+                        &[]
                     }
-                    Some(Err(error)) => {
-                        ui.colored_label(t.danger, error);
+                };
+                if listing.is_ok() && shaders.is_empty() {
+                    controls::note(ui, t, "No shaders saved yet. Save one from a custom shader card's editor.");
+                }
+                for (name, latest) in shaders {
+                    if confirm.as_ref() == Some(&Confirm::Shader(name.clone())) {
+                        let question = format!("Remove {} and its versions?", sheet_view::line(name));
+                        confirm_shown = true;
+                        action = confirm_row(ui, &question, "Cards placed from it keep their shader.", &mut confirm_focus, t)
+                            .map(|remove| if remove { Action::RemoveShader(name.clone()) } else { Action::Keep })
+                            .or(action.take());
+                        continue;
                     }
-                    _ => {}
+                    kept_row(ui, t, Icon::Wand, &format!("{} · v{latest}", sheet_view::line(name)), "", |ui| {
+                        if remove_button(ui, t, "Take it and its versions out of the library; cards placed from it keep their shader") {
+                            action = Some(Action::Ask(Confirm::Shader(name.clone())));
+                        }
+                        if place_button(ui, t, "A custom shader card with its latest version, in the middle of the view") {
+                            action = Some(Action::PlaceShader(name.clone()));
+                        }
+                    });
+                }
+            }
+            let listing = match &self.library.templates {
+                Some(Ok(listing)) if !listing.templates.is_empty() => listing,
+                Some(Err(error)) => {
+                    crate::feedback::inline_error(ui, t, error);
+                    return;
+                }
+                _ => return,
+            };
+            controls::section_head(ui, t, "Starter templates", "");
+            const BUSY: &str = "Templates are being updated, read or cleared; wait for it to finish";
+            const CLEARS: &str = "Remove downloaded templates from this computer. Bundled templates and templates in your projects stay.";
+            controls::note(
+                ui,
+                t,
+                "Bundled examples work offline. Downloaded ones are verified and kept on this computer; adding one copies it into your project.",
+            );
+            controls::entry_buttons(ui, t, |ui| {
+                let why_not = if template_waiting { Some(BUSY) } else { fetch_reason.as_ref().err().map(String::as_str) };
+                let update = controls::button("Update templates").size(Size::Card).icon(Icon::Download).enabled(why_not).show(ui, t);
+                if update
+                    .on_hover_text(
+                        "Download new and changed templates from the NodeCraft templates repository. Each is checked against its published digest before it is kept.",
+                    )
+                    .clicked()
+                {
+                    ui.ctx().request_repaint();
+                    action = Some(Action::UpdateTemplates);
+                }
+                let why_not = (!can_clear_templates).then_some(if template_waiting { BUSY } else { "Nothing has been downloaded yet" });
+                let clear = controls::button("Clear downloaded").look(Look::Quiet).size(Size::Card).enabled(why_not).show(ui, t);
+                if clear.on_hover_text(CLEARS).clicked() {
+                    action = Some(Action::Ask(Confirm::ClearTemplates));
                 }
             });
-        });
+            if confirm == Some(Confirm::ClearTemplates) && can_clear_templates {
+                let question = match cached_templates {
+                    1 => "Clear 1 downloaded template?".to_owned(),
+                    n => format!("Clear {n} downloaded templates?"),
+                };
+                confirm_shown = true;
+                action = confirm_row(ui, &question, CLEARS, &mut confirm_focus, t)
+                    .map(|remove| if remove { Action::ClearTemplates } else { Action::Keep })
+                    .or(action.take());
+            }
+            controls::standing(ui, t, if template_waiting { Icon::Clock } else { Icon::Info }, t.text_muted, &template_status.0);
+            if let Some(problem) = &template_status.1 {
+                crate::feedback::inline_error(ui, t, problem);
+            }
+            ui.add_space(t.space_xs);
+            let room = ui.available_width();
+            controls::search_field(ui, t, &mut self.library.template_query, "Find a template", 200, room);
+            ui.add_space(t.space_xs);
+            let query = self.library.template_query.to_lowercase();
+            for entry in listing.templates.iter().filter(|entry| {
+                query.is_empty() || entry.title.to_lowercase().contains(&query) || entry.features.iter().any(|feature| feature.contains(&query))
+            }) {
+                let added = self.session.document().canvases().contains_key(&entry.canvas);
+                let identity = nodecraft_engine::templates::catalog::Identity::from(entry);
+                let available = listing.available(entry);
+                const ADDED: &str = "Open this canvas from Canvases; duplicate its nodes for another copy";
+                let (label, hover) = if added {
+                    ("In project", ADDED)
+                } else if available {
+                    ("Add template", "Add this exact version as a new canvas; save its assets with your project. Undo removes the addition.")
+                } else {
+                    ("Retrieve template", "Retrieve and verify this exact version without adding or running it. It stays available for this project session.")
+                };
+                let why_not = if added {
+                    Some(ADDED)
+                } else if available || can_fetch_templates {
+                    None
+                } else {
+                    Some(fetch_reason.as_ref().err().map_or("This window can't download templates; only bundled ones can be added", String::as_str))
+                };
+                kept_row(ui, t, Icon::File, &format!("{} · v{}", entry.title, entry.version), &entry.description, |ui| {
+                    if controls::button(label).size(Size::Card).enabled(why_not).show(ui, t).on_hover_text(hover).clicked() {
+                        ui.ctx().request_repaint();
+                        action = Some(if available { Action::AddTemplate(identity) } else { Action::RetrieveTemplate(identity) });
+                    }
+                });
+            }
+        };
+        let body = |ui: &mut egui::Ui| {
+            controls::segmented(ui, t, "Show", &mut tab, &super::library_browsers::Tab::ALL.map(|tab| (tab, tab.label())));
+            ui.add_space(t.space_xs);
+            if pinned { crate::floating::scrolled(ui, f32::INFINITY, t, &mut rest) } else { rest(ui) }
+        };
+        let panel = panel.vscroll(!pinned);
+        match &mut ticked {
+            Some(ticked) => panel.show_with_footer(ctx, body, |ui| ticked.show(ui, t)),
+            None => panel.show(ctx, body),
+        };
+        if let Some(ticked) = ticked {
+            if ticked.clear {
+                self.library.browsers.clear_picks();
+            }
+            browse = browse.or(ticked.action);
+        }
+        if tab != self.library.browsers.tab {
+            self.library.browsers.tab = tab;
+            ctx.request_repaint();
+        }
         self.library.open = open;
         self.library.confirm_focus = confirm_focus;
         self.library.confirm_shown = confirm_shown;

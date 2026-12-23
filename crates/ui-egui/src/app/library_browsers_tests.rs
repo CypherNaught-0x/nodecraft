@@ -39,7 +39,7 @@ fn wait_for(h: &mut Harness<'static, NodeCraftApp>, label: &str) -> bool {
 }
 
 /// An image card titled "Holiday photo", far from the view's middle, holding a small PNG.
-fn with_photo(h: &mut Harness<'static, NodeCraftApp>) -> AssetRef {
+pub(super) fn with_photo(h: &mut Harness<'static, NodeCraftApp>) -> AssetRef {
     let png = nodecraft_media::encode_png(6, 4, &[120; 6 * 4 * 4], &Default::default()).unwrap();
     let on = h.state().canvas;
     let session = &mut h.state_mut().session;
@@ -135,7 +135,7 @@ fn the_history_tab_restores_an_older_result_and_places_one_as_a_card() {
 }
 
 /// A Train style card holding a trained style of `family` kept by `provider`.
-fn add_style(h: &mut Harness<'static, NodeCraftApp>, id: NodeId, title: &str, provider: &str, family: &str, trigger: &str) {
+pub(super) fn add_style(h: &mut Harness<'static, NodeCraftApp>, id: NodeId, title: &str, provider: &str, family: &str, trigger: &str) {
     let on = h.state().canvas;
     let session = &mut h.state_mut().session;
     session.dispatch("node.create", &json!({"canvas": on, "id": id, "kind": nodecraft_nodes::generation::STYLE_KIND, "pos": {"x": 900, "y": 900}})).unwrap();
@@ -204,7 +204,7 @@ fn the_styles_tab_marks_soul_ids_and_the_provider_and_uses_a_style_on_the_select
 const PAINTER: NodeId = NodeId::from_bytes([90; 16]);
 
 /// An image card titled "Painter", far from the view's middle, with two image results.
-fn with_paintings(h: &mut Harness<'static, NodeCraftApp>) {
+pub(super) fn with_paintings(h: &mut Harness<'static, NodeCraftApp>) {
     let on = h.state().canvas;
     let session = &mut h.state_mut().session;
     let mut node = session.kinds().get("generation.image").unwrap().descriptor().instantiate(PAINTER, &BTreeMap::new()).unwrap();

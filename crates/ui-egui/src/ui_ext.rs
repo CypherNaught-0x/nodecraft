@@ -2,18 +2,8 @@
 //!
 //! A disabled control keeps its explanation (#1113): egui hides `on_hover_text` once a widget
 //! is disabled, so a control greyed out exactly when a person wants to know why says nothing.
-//! [`command_button`] shows the hover text when the control can act and the reason when it
-//! can't, and a test below fails on an `add_enabled(..)` that sets hover text with no
+//! A shared control takes the reason as `enabled(why_not)` or `why_not`; a test below fails on an `add_enabled(..)` that sets hover text with no
 //! disabled text.
-
-/// Adds `button`, enabled when `enabled` is `Ok`. Its hover text is `hover` while it can act
-/// and the reason in `Err` once it can't. Write reasons as what to do: "Select a row to run".
-pub fn command_button(ui: &mut egui::Ui, button: impl egui::Widget, enabled: Result<(), String>, hover: impl Into<egui::WidgetText>) -> egui::Response {
-    match enabled {
-        Ok(()) => ui.add(button).on_hover_text(hover),
-        Err(why) => ui.add_enabled(false, button).on_disabled_hover_text(why),
-    }
-}
 
 /// Lines in `code` where an `add_enabled(..)` call chains `.on_hover_text(..)` but no
 /// `.on_disabled_hover_text(..)`: hover text that disappears exactly when the control greys out.
