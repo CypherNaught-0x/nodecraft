@@ -2285,3 +2285,6 @@ fn with_no_provider_set_up_the_submit_tooltip_and_quote_say_so() {
     assert!(h.state().keys.open, "the quote's button opens API keys");
     assert!(h.state().run_confirm.is_none(), "and closes the quote");
 }
+
+#[path = "shell/run_bar_tests.rs"]
+mod run_bar;

@@ -30,9 +30,6 @@ impl NodeCraftApp {
         Rect::from_min_size(Pos2::new(right - width, frame.content.top()), Vec2::new(width, t.search_height))
     }
     pub(super) fn search_context(&mut self, ctx: &egui::Context) -> SearchContext {
-        self.search_context_scoped(ctx, None)
-    }
-    pub(super) fn search_context_scoped(&mut self, ctx: &egui::Context, owner: Option<egui::Id>) -> SearchContext {
         self.search.bind_session(&mut self.session);
         self.search.sync(self.session.document(), self.canvas, self.session.revision());
         let own_focus = ctx.memory(|m| m.focused()) == Some(self.search_input_id());
@@ -44,7 +41,7 @@ impl NodeCraftApp {
                 || self.model_choice.is_some()
                 || self.model_frame_owned
                 || self.turn_into.is_some()
-                || (egui::Popup::is_any_open(ctx) && !owner.is_some_and(|id| egui::Popup::is_id_open(ctx, id)))
+                || egui::Popup::is_any_open(ctx)
                 || (focused && !own_focus)
                 || (self.text_focused && !own_focus && !self.search_focused)
                 || self.drag.is_some()

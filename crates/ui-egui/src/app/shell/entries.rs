@@ -1,7 +1,7 @@
 //! Everything the bars, the rail and the project menu open: one list, whatever place each has in
 //! a window of this size.
 use super::super::*;
-use super::Room;
+use super::{Room, run_bar::Fold};
 use crate::icons::Icon;
 use nodecraft_engine::shell_view_cmds::View;
 
@@ -19,6 +19,8 @@ pub(in crate::app) enum Entry {
     OpenApp,
     Queue,
     Share,
+    /// Everything that changed runs, once its price is confirmed.
+    Run,
     Budgets,
     Keys,
     #[cfg(not(target_arch = "wasm32"))]
@@ -43,7 +45,7 @@ pub(in crate::app) enum Place {
 /// The parts of the project menu that hold entries, each after a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Group {
-    /// The rail's, in a window too small for the rail.
+    /// The rail's and the run bar's, in a window too small for them.
     Tools,
     Setup,
     /// What the canvas shows, before the submenu for how it looks.
@@ -66,6 +68,7 @@ impl Entry {
             Self::OpenApp => Icon::Apps,
             Self::Queue => Icon::Queue,
             Self::Share => Icon::Share,
+            Self::Run => Icon::Play,
             Self::Budgets => Icon::Wallet,
             Self::Keys => Icon::Key,
             #[cfg(not(target_arch = "wasm32"))]
@@ -91,6 +94,7 @@ impl Entry {
             Self::OpenApp => "Open as app",
             Self::Queue => "Queue",
             Self::Share => "Share",
+            Self::Run => "Run changed",
             Self::Budgets => "Budgets",
             Self::Keys => "API keys",
             #[cfg(not(target_arch = "wasm32"))]
@@ -102,7 +106,7 @@ impl Entry {
         }
     }
 
-    pub(in crate::app) fn place(self, room: Room) -> Place {
+    fn place(self, room: Room, fold: Fold) -> Place {
         match self {
             Self::File => Place::Project,
             Self::Add => Place::Rail,
@@ -113,6 +117,8 @@ impl Entry {
                     Place::Rail
                 }
             }
+            Self::Run => Place::Actions,
+            Self::OpenApp | Self::Queue | Self::Share if fold >= Fold::Few => Place::Menu(Group::Tools),
             Self::OpenApp | Self::Queue | Self::Share => Place::Actions,
             Self::Tags => Place::Menu(Group::View),
             Self::Shortcuts => Place::Menu(Group::Help),
@@ -135,6 +141,12 @@ pub(in crate::app) struct Control {
 }
 
 impl Control {
+    /// Where it stands in a window of this size, whose run bar says as much as `fold`. What runs and
+    /// what waits for a decision is in the bar at every size.
+    pub fn place(&self, room: Room, fold: Fold) -> Place {
+        if self.entry == Entry::Queue && self.badge.is_some() { Place::Actions } else { self.entry.place(room, fold) }
+    }
+
     /// Draws the entry's control as `add` makes it, which is told whether to look switched off. Its
     /// hint explains it whether or not it can be used now (#1113).
     pub fn gate(&self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui, bool) -> egui::Response) -> egui::Response {
@@ -153,6 +165,7 @@ impl Control {
         let label = self.entry.label();
         match (self.entry, &self.badge) {
             (Entry::Search, _) => crate::shortcut::with_shortcut(ctx, label, "Command+F"),
+            (Entry::Run, _) => crate::shortcut::with_shortcut(ctx, label, "Command+Enter"),
             (Entry::Queue, Some(badge)) => format!("{label} ({badge})"),
             (Entry::File, Some(badge)) => format!("{label} (storage {badge})"),
             _ => label.to_owned(),
@@ -163,29 +176,30 @@ impl Control {
 impl NodeCraftApp {
     pub(in crate::app) fn shell_entries(&mut self, ctx: &egui::Context) -> Vec<Control> {
         use Entry::*;
-        let more = topbar::popup_id();
         let sheet = self.on_sheet();
-        let search = self.search_context_scoped(ctx, Some(more));
-        let comments = self.discussion_context(ctx, Some(more));
+        let search = self.search_context(ctx);
+        let comments = self.discussion_context(ctx, None);
         let queue = self.queue_label();
         let queue_badge = queue.as_deref().and_then(|label| label.strip_prefix("Queue (")).and_then(|label| label.strip_suffix(')')).map(str::to_owned);
-        let shell_enabled = self.palette.is_none()
-            && self.turn_into.is_none()
-            && self.model_choice.is_none()
-            && !self.model_frame_owned
-            && (!egui::Popup::is_any_open(ctx) || egui::Popup::is_id_open(ctx, more));
+        let shell_enabled =
+            self.palette.is_none() && self.turn_into.is_none() && self.model_choice.is_none() && !self.model_frame_owned && !egui::Popup::is_any_open(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         let (file_enabled, file_open) =
             (self.recovery.is_none() && self.files.idle() && self.model_choice.is_none() && !self.model_frame_owned, self.files.menu_open());
         #[cfg(target_arch = "wasm32")]
         let (file_enabled, file_open) = (!self.web_files.blocking() && self.model_choice.is_none() && !self.model_frame_owned, self.web_files.menu_open);
+        // Its answer may replace the project the run would be quoted on.
+        #[cfg(not(target_arch = "wasm32"))]
+        let recovering = self.recovery.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let recovering = self.web_recovery_owns_input();
         let storage = self.storage_nearly_full();
         let storage_badge = storage.map(|percent| format!("{percent}% full"));
         let file_hint = storage.map_or_else(
             || "Open, save and set up; finish a save or open first".to_owned(),
             |percent| format!("This project's storage is {percent}% full. Choose Project storage… in this menu to see what makes room."),
         );
-        let tags = self.tag_context_scoped(ctx, Some(more));
+        let tags = self.tag_context(ctx);
         let tag_badge = tags.active.then(|| match tags.matches {
             1 => "1 match".to_owned(),
             matches => format!("{matches} matches"),
@@ -246,6 +260,13 @@ impl NodeCraftApp {
                 None,
                 self.sharing.as_ref().map_or_else(|| "Live sharing is unavailable in this host".to_owned(), |sharing| sharing.chip()),
             ),
+        ]);
+        if !sheet {
+            let why = self.shell.price.said().why_not().map(str::to_owned);
+            let hint = "Run every card whose result is missing or out of date. It shows the price and asks first".to_owned();
+            entries.push((Run, why.is_none() && !recovering, false, None, why.unwrap_or(hint)));
+        }
+        entries.extend([
             (Budgets, true, self.budgets.open, None, "The most runs may spend per call, per session and in total".to_owned()),
             (Keys, true, self.keys.open, None, "Add, check and remove provider keys".to_owned()),
         ]);
@@ -315,6 +336,7 @@ impl NodeCraftApp {
                     sharing.panel.open = !sharing.panel.open;
                 }
             }
+            Entry::Run => self.shell.run_asked = Some(0),
             Entry::Budgets => {
                 if self.budgets.open {
                     self.budgets.open = false;

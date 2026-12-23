@@ -72,7 +72,7 @@ impl NodeCraftApp {
         let mut waiting = Vec::new();
         let layer = bar(ui, egui::Id::new("nodecraft.shell.rail"), rect, t, |ui| {
             let mut at = rect.min + Vec2::splat(m.around());
-            for control in controls.iter().filter(|control| control.entry.place(frame.room) == Place::Rail) {
+            for control in controls.iter().filter(|control| control.place(frame.room, frame.fold) == Place::Rail) {
                 if control.entry == Entry::Agent {
                     let y = at.y - m.gap + m.line / 2.0 + t.stroke_hairline / 2.0;
                     let span = rect.shrink2(Vec2::new(m.around() + t.space_xs, 0.0)).x_range();

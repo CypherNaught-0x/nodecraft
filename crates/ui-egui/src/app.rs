@@ -459,7 +459,6 @@ mod tags;
 mod technique_menu;
 mod template_fetch;
 mod timeline_editor;
-mod topbar;
 #[cfg(test)]
 mod topbar_tests;
 mod ui_scale;
@@ -1584,6 +1583,7 @@ impl NodeCraftApp {
         let t = self.theme.tokens();
         let viewport = ui.max_rect();
         self.viewport = viewport;
+        self.hand_in_text(ui.ctx());
         // Panels drawn before the row (viewers) use this frame's area; republished below.
         self.publish_floating_bounds(ui.ctx());
         self.cover_navigation(ui.ctx(), false);

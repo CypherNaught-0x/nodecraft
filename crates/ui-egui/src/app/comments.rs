@@ -490,6 +490,7 @@ impl NodeCraftApp {
             && self.text_focused
             && !egui::Popup::is_any_open(&ctx)
             && exposed
+            && !self.shell.wants_text()
             && ctx.memory(|m| m.focused()).is_none_or(|id| Some(id) == self.last_text_focus)
             && ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released())
             && let Some(id) = self.last_text_focus

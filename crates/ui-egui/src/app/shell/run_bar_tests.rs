@@ -1,0 +1,169 @@
+//! The run bar: what runs, what waits for a decision and what a run would cost are in it at every
+//! size, its price is the confirmation's, and working it out asks no provider for anything.
+use super::*;
+use crate::app::shell::run_bar::Fold;
+use egui::accesskit::Role;
+
+const RUN: &str = "Run changed (Ctrl+Enter)";
+const SECOND: NodeId = NodeId::from_bytes([94; 16]);
+
+/// Long enough after the last edit for the price to be worked out.
+fn settle(h: &mut Harness<'static, NodeCraftApp>) {
+    h.run_steps(20);
+    h.run();
+    assert!(h.state().shell.price.settled());
+}
+
+fn two_cards(project: &mut Project, kinds: &nodecraft_nodes::Registry) {
+    let values = [("model".into(), Value::Text("mock-round".into())), ("prompt".into(), Value::Text("A round".into()))].into();
+    let mut node = kinds.get(nodecraft_nodes::generation::KIND).unwrap().instantiate_instance(SECOND, Default::default(), &values).unwrap();
+    node.pos = nodecraft_graph::Position { x: 600.0, y: 120.0 };
+    Change::AddNode { canvas: C, node }.apply(project).unwrap();
+}
+
+fn price(h: &Harness<'static, NodeCraftApp>) -> Option<String> {
+    h.get_by_role_and_label(Role::Button, RUN).accesskit_node().value()
+}
+
+#[test]
+fn the_price_is_the_confirmations_and_pressing_only_asks() {
+    let mock = image(MockModel::new(MockOutput::Image));
+    let mut h = scene_with(making(mock.clone()), two_cards);
+    settle(&mut h);
+    assert_eq!(price(&h).as_deref(), Some("0.08 USD est."), "both cards, before any provider is set up");
+    press(&mut h, Role::Button, RUN);
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Run changed for 0.08 USD");
+    assert!(mock.requests().is_empty(), "nothing starts before it is confirmed");
+    press(&mut h, Role::Button, "Run changed for 0.08 USD");
+    frames_until(&mut h, |app| idle(app) && app.session.document().canvases()[&C].nodes().values().all(|node| !node.history.is_empty()));
+    settle(&mut h);
+    // Everything is up to date: the button says so rather than asking about nothing.
+    let run = h.get_by_role_and_label(Role::Button, RUN);
+    assert!(run.accesskit_node().is_disabled() && run.accesskit_node().value().is_none());
+    assert_eq!(mock.requests().len(), 2);
+}
+
+#[test]
+fn a_price_only_the_provider_knows_is_not_asked_for() {
+    let (mut h, mock) = metered();
+    settle(&mut h);
+    assert_eq!(price(&h).as_deref(), Some("Price not known"));
+    assert!(mock.quoted().is_empty() && mock.requests().is_empty(), "a price to look at asks no provider");
+}
+
+#[test]
+fn the_price_is_worked_out_once_for_each_change_and_never_at_rest() {
+    let mut h = scene(making(image(MockModel::new(MockOutput::Image))));
+    settle(&mut h);
+    let quotes = h.state().shell.price.quotes;
+    h.run_steps(40);
+    assert_eq!(h.state().shell.price.quotes, quotes, "nothing changed");
+    for n in 0..5 {
+        let set = json!({"canvas": C, "id": N, "name": "prompt", "value": {"type": "text", "value": format!("A red square {n}")}});
+        h.state_mut().session.dispatch("node.param_set", &set).unwrap();
+        h.step();
+    }
+    settle(&mut h);
+    assert_eq!(h.state().shell.price.quotes, quotes + 1, "one for all of a burst");
+    assert!(h.run() <= 2, "a settled window asks for no more frames");
+}
+
+/// A press takes the focus from a prompt being written: its words belong to the run.
+#[test]
+fn a_prompt_being_written_is_part_of_the_run() {
+    let mut h = scene(making(image(MockModel::new(MockOutput::Image))));
+    settle(&mut h);
+    h.get_by_role_and_label(Role::TextInput, "Prompt").click();
+    h.run();
+    h.event(egui::Event::Text(" at dusk".into()));
+    h.run();
+    click(&mut h, RUN);
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    assert!(!h.state().run_confirm.as_ref().unwrap().drafts(), "nothing is left out");
+    let Some(Value::Text(prompt)) = node(h.state()).params.get("prompt") else { panic!() };
+    assert!(prompt.contains(" at dusk"), "{prompt}");
+}
+
+#[test]
+fn a_running_job_and_the_price_show_at_every_size() {
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    let mut h = scene_with(making(image(slow)), two_cards);
+    press(&mut h, Role::Button, RUN);
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    press(&mut h, Role::Button, "Run changed for 0.08 USD");
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().filter(|job| job.sent).count() == 2));
+    for window in [Vec2::new(1440.0, 900.0), Vec2::new(1000.0, 700.0), Vec2::new(640.0, 400.0)] {
+        for scale in [0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0] {
+            let what = format!("{window:?} at {scale}");
+            h.set_size(window / scale);
+            h.run_steps(24);
+            let frame = h.state().shell_frame();
+            for name in ["Queue (2)", RUN] {
+                let rect = h.get_by_role_and_label(Role::Button, name).rect();
+                assert!(frame.actions.expand(0.6).contains_rect(rect), "{what}: {name} {rect:?} leaves {:?}", frame.actions);
+            }
+            assert!(frame.fold < Fold::Least, "{what}: the price stays");
+            assert_eq!(h.get_by_role_and_label(Role::Button, "Queue (2)").accesskit_node().value().as_deref(), Some("2 running"), "{what}");
+        }
+    }
+}
+
+/// A paid result without a card, and a charge nobody has settled, wait in sight.
+#[test]
+fn what_needs_a_decision_shows_in_the_bar() {
+    let mut h = scene(making(image(MockModel { cut_short: Some("the mock stopped before the end"), ..MockModel::new(MockOutput::Image) })));
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.held().len() == 1));
+    let said = |h: &Harness<'static, NodeCraftApp>, name: &str| h.get_by_role_and_label(Role::Button, name).accesskit_node().value();
+    assert_eq!(said(&h, "Queue (1 held)").as_deref(), Some("1 needs you"));
+
+    let mut slow = MockModel::new(MockOutput::Image);
+    slow.polls = u32::MAX;
+    let mut h = scene(making(image(slow)));
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    accept(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|job| job.sent)));
+    h.state_mut().session.dispatch("run.cancel_all", &json!({"accept_loss": true})).unwrap();
+    frames_until(&mut h, idle);
+    assert_eq!(said(&h, "Queue").as_deref(), Some("1 needs you"), "it was sent, so it may be billed");
+}
+
+/// Pictures to look at: `NODECRAFT_SHELL_SHOTS=<folder> cargo test … render_the_run_bar -- --ignored`.
+#[test]
+#[ignore = "writes pictures for a person to look at"]
+fn render_the_run_bar() {
+    let Some(root) = std::env::var_os("NODECRAFT_SHELL_SHOTS").map(std::path::PathBuf::from) else { return };
+    for (theme, dark) in [("Dark", true), ("Light", false)] {
+        let mut slow = MockModel::new(MockOutput::Image);
+        slow.polls = u32::MAX;
+        let mut h = scene_with(making(image(slow)), two_cards);
+        h.state_mut().request_run(N, super::super::generate::RunKind::Generate).unwrap();
+        frames_until(&mut h, |app| app.run_confirm.is_some());
+        accept(&mut h);
+        frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|job| job.sent)));
+        let app = h.into_state();
+        let mut h = Harness::builder().wgpu().with_size(Vec2::new(1440.0, 900.0)).with_pixels_per_point(2.0).build_ui_state(
+            move |ui, app: &mut NodeCraftApp| {
+                app.look.set_theme(if dark { nodecraft_engine::settings::Theme::Dark } else { nodecraft_engine::settings::Theme::Light });
+                app.show(ui);
+            },
+            app,
+        );
+        h.state_mut().set_agent_open(false);
+        for size in [Vec2::new(1440.0, 900.0), Vec2::new(1000.0, 700.0), Vec2::new(640.0, 400.0), Vec2::new(320.0, 200.0)] {
+            h.set_size(size);
+            h.state_mut().queue_open = false;
+            h.run_steps(24);
+            h.render().unwrap().save(root.join(format!("{theme}-{}x{}-running.png", size.x, size.y))).unwrap();
+            h.state_mut().queue_open = true;
+            h.run_steps(12);
+            h.render().unwrap().save(root.join(format!("{theme}-{}x{}-queue.png", size.x, size.y))).unwrap();
+        }
+    }
+}

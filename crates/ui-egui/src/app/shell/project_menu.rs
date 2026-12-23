@@ -1,8 +1,9 @@
 //! The project menu (#1123), whose button is the project bar and still answers to "File": the popup
 //! and the rows that the desktop's and the browser's menus share.
 use super::super::*;
-use super::Room;
 use super::entries::{Control, Entry, Group, Place};
+use super::run_bar::Fold;
+use super::{Frame, Room};
 use crate::icons::Icon;
 
 /// The start of a File menu frame (#1123), shared by the desktop and the browser: remembers in
@@ -109,17 +110,17 @@ impl Chosen {
 }
 
 impl NodeCraftApp {
-    /// What both menus have below the rows about files: the rail's entries where there is no rail,
+    /// What both menus have below the rows about files: what the rail and the run bar have no room for,
     /// what is set up once, and how the window looks.
     pub(in crate::app) fn shared_rows(&self, ui: &mut egui::Ui, controls: &[Control], t: &Tokens) -> Chosen {
-        let room = Room::of(self.viewport, t);
+        let Frame { room, fold, .. } = self.shell_frame();
         let mut chosen = Chosen::default();
         let mut rows = |ui: &mut egui::Ui, group| {
-            if let Some(entry) = entry_rows(ui, controls, room, group, t) {
+            if let Some(entry) = entry_rows(ui, controls, (room, fold), group, t) {
                 chosen.entry = Some(entry);
             }
         };
-        if room == Room::Tiny {
+        if controls.iter().any(|control| control.place(room, fold) == Place::Menu(Group::Tools)) {
             ui.separator();
             rows(ui, Group::Tools);
         }
@@ -151,9 +152,9 @@ impl NodeCraftApp {
 }
 
 /// The rows of one group of entries, in the order of `controls`. Returns the one chosen.
-fn entry_rows(ui: &mut egui::Ui, controls: &[Control], room: Room, group: Group, t: &Tokens) -> Option<Entry> {
+fn entry_rows(ui: &mut egui::Ui, controls: &[Control], (room, fold): (Room, Fold), group: Group, t: &Tokens) -> Option<Entry> {
     let mut chosen = None;
-    for control in controls.iter().filter(|control| control.entry.place(room) == Place::Menu(group)) {
+    for control in controls.iter().filter(|control| control.place(room, fold) == Place::Menu(group)) {
         if entry_row(ui, control, t).clicked() {
             chosen = Some(control.entry);
         }

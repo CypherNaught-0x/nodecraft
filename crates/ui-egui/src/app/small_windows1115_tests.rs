@@ -78,23 +78,20 @@ fn toolbar_labels_fit_their_cells() {
     assert!(crate::navigation::toolbar_cells(toolbar, &[]).is_empty());
 }
 
+/// The run bar says less where it has less room, and never more than the size of the window allows.
 #[test]
-fn fit_drops_entries_from_the_right_keeping_open_panels() {
-    use topbar::fit;
-    let widths = [100.0; 4];
-    let none = [0; 4];
-    // Everything fits: nothing moves.
-    assert_eq!(fit(&widths, &none, 50.0, 418.0, 6.0), vec![true; 4]);
-    // A little short: the rightmost entry goes first, and More needs room of its own.
-    assert_eq!(fit(&widths, &none, 50.0, 417.0, 6.0), vec![true, true, true, false]);
-    assert_eq!(fit(&widths, &none, 50.0, 360.0, 6.0), vec![true, true, false, false]);
-    // An open panel's entry stays while others go.
-    let pinned = [0, 0, 0, 1];
-    assert_eq!(fit(&widths, &pinned, 50.0, 300.0, 6.0), vec![true, false, false, true]);
-    // With no room at all, More holds everything.
-    assert_eq!(fit(&widths, &pinned, 50.0, 10.0, 6.0), vec![false; 4]);
-    // Hostile widths never panic.
-    let _ = fit(&[f32::NAN, f32::INFINITY], &[], 50.0, f32::NAN, 6.0);
+fn the_run_bar_takes_the_first_step_that_fits() {
+    use shell::Room;
+    use shell::run_bar::{Fold, fit};
+    let steps = [500.0, 420.0, 300.0, 200.0, 150.0, 40.0];
+    assert_eq!(fit(&steps, Room::Wide, 500.0), (Fold::Full, 500.0));
+    assert_eq!(fit(&steps, Room::Wide, 499.0), (Fold::Alone, 420.0));
+    assert_eq!(fit(&steps, Room::Wide, 199.0), (Fold::Few, 150.0));
+    assert_eq!(fit(&steps, Room::Small, 900.0), (Fold::Icons, 300.0));
+    assert_eq!(fit(&steps, Room::Tiny, 900.0), (Fold::Few, 150.0));
+    // With no room at all it is the last step, and hostile widths never panic.
+    assert_eq!(fit(&steps, Room::Wide, -3.0), (Fold::Least, 40.0));
+    assert_eq!(fit(&[f32::NAN; 6], Room::Wide, f32::NAN).0, Fold::Least);
 }
 
 #[test]

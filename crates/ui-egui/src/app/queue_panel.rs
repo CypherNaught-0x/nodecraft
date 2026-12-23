@@ -565,6 +565,11 @@ fn price(view: &JobView) -> String {
     }
 }
 
+/// Whether a job ended without anyone knowing what it cost: it was sent, so it may be billed.
+pub(super) fn unresolved(view: &JobView) -> bool {
+    view.sent && !view.skipped && view.provider.is_some() && matches!(view.state, JobState::Cancelled | JobState::Failed { .. })
+}
+
 /// Why a card stopped before it got a job has nothing to show.
 const NEVER_SENT: &str = "It was stopped, or a card it waits for was, so nothing of it was sent";
 

@@ -47,7 +47,7 @@ fn assert_apart(frame: &Frame, viewport: Rect, what: &str) {
 #[test]
 fn the_pieces_stand_where_the_design_puts_them() {
     let t = ThemeKind::Dark.tokens();
-    let wants = Wants { project: Want { full: 180.0, least: 120.0 }, actions: [200.0, 140.0, 80.0, 80.0], agent: true, ..Default::default() };
+    let wants = Wants { project: Want { full: 180.0, least: 120.0 }, actions: [200.0, 180.0, 140.0, 120.0, 80.0, 40.0], agent: true, ..Default::default() };
     let lay = |width: f32, height: f32, wants: &Wants| Frame::lay(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height)), wants, t);
     let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
     for width in [1440.0, 1000.0] {
@@ -71,7 +71,7 @@ fn no_piece_lies_on_another_at_any_size() {
     let want = |full: f32, least: f32| Want { full, least };
     for project in [want(64.0, 64.0), want(180.0, 120.0), want(900.0, 210.0)] {
         for chip in [None, Some(want(130.0, 84.0))] {
-            for actions in [[180.0, 120.0, 80.0, 80.0], [420.0, 300.0, 180.0, 80.0]] {
+            for actions in [[180.0, 150.0, 120.0, 100.0, 80.0, 40.0], [420.0, 360.0, 300.0, 180.0, 120.0, 40.0]] {
                 for format in [None, Some(150.0)] {
                     for agent in [false, true] {
                         let wants = Wants { project, chip, actions, format, agent, sheet: false };
@@ -88,7 +88,7 @@ fn no_piece_lies_on_another_at_any_size() {
     }
     // Hostile measures and windows never panic.
     for bad in [f32::NAN, f32::INFINITY, -5.0, 0.0] {
-        let wants = Wants { project: want(bad, bad), chip: Some(want(bad, bad)), actions: [bad; 4], format: Some(bad), agent: true, sheet: false };
+        let wants = Wants { project: want(bad, bad), chip: Some(want(bad, bad)), actions: [bad; 6], format: Some(bad), agent: true, sheet: false };
         for size in [Vec2::ZERO, Vec2::splat(1.0), Vec2::new(60.0, 900.0), Vec2::splat(700.0)] {
             let _ = Frame::lay(Rect::from_min_size(Pos2::ZERO, size), &wants, t);
         }
@@ -151,7 +151,7 @@ fn the_drawn_pieces_are_apart_and_whole_at_every_window_and_interface_size() {
                     }
                     assert_eq!(frame.format.is_none(), frame.room == Room::Tiny, "{what}");
                 }
-                for name in ["Queue", "Share", "More"] {
+                for name in ["Queue", "Share", "Run changed (Ctrl+Enter)"] {
                     if h.query_by_role_and_label(Role::Button, name).is_some() {
                         inside(name, frame.actions);
                     }

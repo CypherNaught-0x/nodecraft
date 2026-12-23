@@ -1,19 +1,21 @@
 //! The frame of the window: the project bar, the chip of an active tag filter, the tool rail, the
-//! bar of actions at the right and the one that formats several selected cards.
+//! run bar at the right and the one that formats several selected cards.
 //!
 //! Where each piece is comes from [`Frame::lay`] and nowhere else. It is worked out from the window's
 //! size and how wide the pieces want to be, so panels (`floating_bounds`), the free canvas
 //! (`usable_canvas`) and the pieces themselves always agree, in the frame a window is resized too.
 //!
-//! `project_bar` and `project_menu` are the left end, `rail` the tools, [`super::topbar`] the right end, and
+//! `project_bar` and `project_menu` are the left end, `rail` the tools, `run_bar` the right end, and
 //! `entries` everything they open.
 use super::*;
 use crate::theme::Tokens;
 
+mod changed_price;
 pub(super) mod entries;
 pub(super) mod project_bar;
 pub(super) mod project_menu;
 pub(super) mod rail;
+pub(super) mod run_bar;
 
 /// How much of the frame a window has room for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,17 +57,14 @@ pub(super) struct Want {
     pub least: f32,
 }
 
-/// How wide the bar at the right is with all its entries, and as one after the other goes into
-/// More; the last is More alone.
-pub(super) type Steps = [f32; 4];
-
 /// What stands in the frame now, and how wide.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Wants {
     pub project: Want,
     /// An active tag filter.
     pub chip: Option<Want>,
-    pub actions: Steps,
+    /// The run bar, saying less and less.
+    pub actions: run_bar::Steps,
     /// Several cards are selected.
     pub format: Option<f32>,
     /// The host has an agent, so the rail has a button for it.
@@ -80,7 +79,9 @@ pub(super) struct Frame {
     pub room: Room,
     pub project: Rect,
     pub chip: Option<Rect>,
+    /// The run bar, and how much it says.
     pub actions: Rect,
+    pub fold: run_bar::Fold,
     pub format: Option<Rect>,
     /// The tools; in the smallest windows the one button that adds a node.
     pub rail: Option<Rect>,
@@ -96,12 +97,12 @@ impl Frame {
         let width = |wanted: f32, most: f32| if wanted.is_finite() { wanted.min(most).max(0.0) } else { most.max(0.0) };
         let bar = |left: f32, top: f32, width: f32| Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, height));
 
-        // The actions keep their words as long as the project's name keeps a few letters of its own.
+        // The run bar keeps its words as long as the project's name keeps a few letters of its own.
         let beside = |chip: f32| if chip > 0.0 { chip + gap } else { 0.0 };
         let (chip_full, chip_least) = wants.chip.map_or((0.0, 0.0), |chip| (chip.full, chip.least));
-        let [_, _, _, more] = wants.actions;
         let most = right - left - gap - wants.project.least - beside(chip_least);
-        let actions = width(wants.actions.into_iter().find(|step| *step <= most).unwrap_or(more), right - left);
+        let (fold, actions) = run_bar::fit(&wants.actions, room, most);
+        let actions = width(actions, right - left);
         let free = (right - left - gap - actions).max(0.0);
         let chip = if wants.project.full + beside(chip_full) <= free { chip_full } else { chip_least };
         let project = bar(left, top, width(wants.project.full, free - beside(chip)));
@@ -124,7 +125,7 @@ impl Frame {
             content.min.y = (below.bottom() + margin).min(viewport.bottom());
             below
         });
-        Self { room, project, chip, actions, format, rail, content }
+        Self { room, project, chip, actions, fold, format, rail, content }
     }
 
     /// Every piece that is there, with what it is called in a test's message.
@@ -141,13 +142,15 @@ pub(super) struct Shell {
     /// How wide the pieces were when last drawn; [`NodeCraftApp::shell_frame`] adds the rest.
     project: Want,
     chip: Want,
-    actions: Steps,
+    actions: run_bar::Steps,
     format: f32,
     /// The rail's buttons for Search and Comments, for what opens beside them.
     pub search: Option<Rect>,
     pub comments: Option<Rect>,
-    /// The More button, while the bar at the right has no room for all its entries.
-    pub more: Option<Rect>,
+    /// What **Run changed** would cost.
+    pub price: changed_price::ChangedPrice,
+    /// Run changed was pressed: how many frames it has waited for an editor to hand in its text.
+    run_asked: Option<u8>,
     /// Whether the host's agent is open, and `None` for a host without one.
     agent: Option<bool>,
     agent_asked: bool,
@@ -156,6 +159,11 @@ pub(super) struct Shell {
 }
 
 impl Shell {
+    /// A run was asked for, which takes in the text being written.
+    pub(super) fn wants_text(&self) -> bool {
+        self.run_asked.is_some()
+    }
+
     /// What belongs to the host rather than to the project that is open.
     pub(super) fn keep_host(&mut self, before: &Self) {
         self.agent = before.agent;
@@ -197,13 +205,16 @@ impl NodeCraftApp {
     pub(super) fn shell(&mut self, ui: &mut egui::Ui) -> bool {
         let t = self.theme.tokens();
         self.offer_views();
+        self.run_what_changed(ui.ctx());
+        self.refresh_changed_price(ui.ctx());
         let controls = self.shell_entries(ui.ctx());
+        let says = self.run_bar_says();
         let room = Room::of(self.viewport, t);
         let project = self.project_words(room);
         let measured = (
             project.want(ui, room, t),
             project_bar::chip_want(ui, room, self.tag_filter.results.len(), t),
-            topbar::steps(ui, room, &controls, t),
+            run_bar::steps(ui, room, &controls, &says, t),
             layout::format_width(ui, room, t),
         );
         if measured != (self.shell.project, self.shell.chip, self.shell.actions, self.shell.format) {
@@ -218,15 +229,11 @@ impl NodeCraftApp {
         self.project_bar(ui, &project, &controls, &frame, &mut drawn, &mut action);
         self.tag_chip(ui, &controls, &frame, &mut drawn, &mut action);
         self.rail(ui, &controls, &frame, &mut drawn, &mut action);
-        let menu = self.topbar(ui, &controls, &frame, &mut drawn, &mut action);
+        self.run_bar(ui, &says, &controls, &frame, &mut drawn, &mut action);
         let pointer = ui.ctx().pointer_interact_pos();
-        let exposed = pointer.is_some_and(|pos| {
-            drawn.layers.iter().any(|(layer, rect)| rect.contains(pos) && ui.ctx().layer_id_at(pos) == Some(*layer))
-                || menu.is_some_and(|rect| rect.contains(pos))
-        });
+        let exposed = pointer.is_some_and(|pos| drawn.layers.iter().any(|(layer, rect)| rect.contains(pos) && ui.ctx().layer_id_at(pos) == Some(*layer)));
         self.keep_editor(ui.ctx(), &drawn);
         if let Some(action) = action {
-            egui::Popup::close_id(ui.ctx(), topbar::popup_id());
             self.open_entry(action, ui.ctx());
         }
         exposed

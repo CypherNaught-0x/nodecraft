@@ -256,6 +256,11 @@ impl Look {
     }
 }
 
+/// The ground of a button that draws what is in it itself. Returns what its words are written in.
+pub(crate) fn ground(ui: &Ui, response: &Response, rect: Rect, look: Look, off: bool, t: &Tokens) -> Color32 {
+    look.paint(ui, response, rect, off, t)
+}
+
 /// A button that is only `icon`. `name` is what a screen reader hears and, with `keys` (a shortcut as
 /// the engine writes it, "Command+D"), what the tooltip says. `on` while what it opens is open.
 pub fn icon_button(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, keys: Option<&str>, size: Size, on: bool) -> Response {

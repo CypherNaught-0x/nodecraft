@@ -416,20 +416,7 @@ impl NodeCraftApp {
             ui.ctx().request_repaint();
             return;
         }
-        // More must admit and preserve the editor before a row's lost_focus commit runs.
-        // Capture its owner before constructing even the disabled chrome widget.
-        let editor = (self.text_focused || canvas::text_input_focused(ui.ctx())).then(|| ui.ctx().memory(|m| m.focused()).or(self.last_text_focus)).flatten();
-        let chrome = self.shell(ui);
-        if self.shell.more.zip(ui.input(|i| i.pointer.interact_pos())).is_some_and(|(more, pointer)| more.contains(pointer))
-            && chrome
-            && !egui::Popup::is_any_open(ui.ctx())
-            && ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released())
-            && let Some(owner) = editor
-            && ui.ctx().memory(|m| m.focused()).is_none_or(|id| id == owner)
-        {
-            ui.ctx().memory_mut(|m| m.request_focus(owner));
-            ui.ctx().options_mut(|o| o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never);
-        }
+        self.shell(ui);
         self.sheet_table(ui, viewport, t, blocked);
         self.sheet_settings(ui, !blocked, t);
         self.bulk.finish_frame(ui.ctx());

@@ -119,19 +119,14 @@ impl NodeCraftApp {
         let height = t.tag_panel_height.min((self.viewport.max.y - top - frame.room.margin(t)).max(1.0));
         Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, height))
     }
-    fn tag_context(&mut self, ctx: &egui::Context) -> TagFilterContext {
-        self.tag_context_scoped(ctx, None)
-    }
-    /// The filter's context, with the popup `owner` (the top bar's More menu, which lists the
-    /// Tag filter entry when the row has no room for it) not counting as a blocking popup.
-    pub(super) fn tag_context_scoped(&mut self, ctx: &egui::Context, owner: Option<egui::Id>) -> TagFilterContext {
+    pub(super) fn tag_context(&mut self, ctx: &egui::Context) -> TagFilterContext {
         self.sync_tag_session();
         self.tag_filter.sync(self.session.document(), self.canvas, self.session.revision());
         TagFilterContext {
             canvas: self.canvas,
             viewport_available: canvas::valid_rect(self.viewport) && self.viewport.width() > 0.0 && self.viewport.height() > 0.0,
             blocked: self.tag_definition.is_some()
-                || (egui::Popup::is_any_open(ctx) && !owner.is_some_and(|id| egui::Popup::is_id_open(ctx, id)))
+                || egui::Popup::is_any_open(ctx)
                 || canvas::text_input_focused(ctx)
                 || (self.text_focused && !self.tag_owns_focus(ctx))
                 || self.drag.is_some()
