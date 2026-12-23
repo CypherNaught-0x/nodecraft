@@ -238,6 +238,15 @@ impl NodeCraftApp {
         }
     }
 
+    /// Makes room for a panel that floats and is opened from one in the dock: where the dock has all of
+    /// the window, the later one stays, as with the tag filter.
+    pub(in crate::app) fn leave_filled_dock(&mut self) {
+        if !beside(self.viewport, self.theme.tokens()) {
+            let open = Flags::of(|panel| self.dockable_open(panel) && !self.shell.dock.loose.has(panel));
+            Dockable::ALL.into_iter().filter(|panel| open.has(*panel)).for_each(|panel| self.close_dockable(panel));
+        }
+    }
+
     /// Gives the dock to the panel that was opened last. Call it before anything asks where the pieces
     /// of the window are, and again before the panels are drawn, for what was opened in between.
     pub(in crate::app) fn arrange_dock(&mut self, ctx: &egui::Context) {

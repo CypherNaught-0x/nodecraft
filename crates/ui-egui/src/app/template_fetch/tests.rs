@@ -200,6 +200,9 @@ fn templates954_pointer_update_shows_status_then_clear_removes_downloads() {
     h.run();
     h.get_by_label("Using the bundled templates. Update to get new and changed ones.");
     assert!(h.get_by_label("Clear downloaded").accesskit_node().is_disabled(), "nothing downloaded yet");
+    // Below what this project and the library list.
+    h.get_by_label("Update templates").scroll_to_me();
+    h.run();
     h.get_by_label("Update templates").click();
     h.run();
     h.run();
@@ -250,6 +253,9 @@ fn templates954_failed_update_is_shown_and_cache_problems_are_reported() {
     );
     h.run();
     assert!(h.query_by_label_contains("Template cache:").is_some());
+    // Below what this project and the library list.
+    h.get_by_label("Update templates").scroll_to_me();
+    h.run();
     h.get_by_label("Update templates").click();
     h.run();
     h.run();

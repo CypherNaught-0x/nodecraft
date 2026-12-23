@@ -477,6 +477,7 @@ fn template(id: &str) -> (Session, Value) {
     };
     // A text source on the canvas, and a published technique version of it.
     let technique_canvas = nodecraft_types::CanvasId::from_bytes([0x61; 16]);
+    let second_technique = nodecraft_types::CanvasId::from_bytes([0x6b; 16]);
     let technique = nodecraft_types::TechniqueId::from_bytes([0x62; 16]);
     if id.starts_with("library.") {
         nodecraft_engine::library::install(&mut session, Box::new(nodecraft_engine::library::MemoryLibrary::default())).unwrap();
@@ -530,7 +531,7 @@ fn template(id: &str) -> (Session, Value) {
     if id.starts_with("technique.") || id.starts_with("library.") || app_form {
         let note = nodecraft_nodes::text::kind().descriptor().instantiate(node_id(0x63), &std::collections::BTreeMap::new()).unwrap();
         session.dispatch("node.add", &json!({"canvas":canvas(),"node":note})).unwrap();
-        if !matches!(id, "technique.check" | "technique.publish" | "technique.list") {
+        if !matches!(id, "technique.publish" | "technique.list") {
             let mut publish = json!({"canvas":canvas(),"published":technique_canvas,"seed":node_id(0x64),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63)}]});
             if app_form {
                 // A technique with an input: the note feeding a replace.
@@ -548,9 +549,13 @@ fn template(id: &str) -> (Session, Value) {
             session.dispatch("library.add", &json!({"canvas":technique_canvas})).unwrap();
             session.dispatch("library.list", &json!({})).unwrap();
         }
-        if matches!(id, "technique.upgrade" | "technique.detach") || app_form {
+        if matches!(id, "technique.upgrade" | "technique.upgrade_all" | "technique.detach") || app_form {
             let place = json!({"canvas":canvas(),"version":technique_canvas,"id":node_id(0x65),"pos":{"x":0,"y":0}});
             session.dispatch("technique.place", &place).unwrap();
+            if id == "technique.upgrade_all" {
+                let again = json!({"canvas":canvas(),"published":second_technique,"seed":node_id(0x6a),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63)}]});
+                session.dispatch("technique.publish", &again).unwrap();
+            }
         }
     }
     if matches!(id, "comfy.workflow.import" | "comfy.workflow.mapping" | "comfy.workflow.mapping_set") {
@@ -655,7 +660,9 @@ fn template(id: &str) -> (Session, Value) {
         "sheet.expand" => {
             json!({"canvas":sheet,"seed":node_id(0x56),"template":"a {{colour}} fox","variables":[{"name":"colour","text":["red","blue"]}],"copies":2})
         }
-        "technique.check" => json!({"canvas":canvas(),"outputs":[{"node":node_id(0x63)}]}),
+        // Against the version already published, so both compare with it.
+        "technique.draft" => json!({"canvas":canvas(),"nodes":[node_id(0x63)],"technique":technique}),
+        "technique.check" => json!({"canvas":canvas(),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63),"name":"Text"}]}),
         "technique.publish" => {
             json!({"canvas":canvas(),"published":technique_canvas,"seed":node_id(0x64),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63)}]})
         }
@@ -709,6 +716,8 @@ fn template(id: &str) -> (Session, Value) {
         "library.place" => {
             json!({"canvas":canvas(),"technique":technique,"version":1,"id":node_id(0x65),"pos":{"x":0,"y":0},"copy":nodecraft_types::CanvasId::from_bytes([0x66; 16])})
         }
+        // A second version, for the card on the first one.
+        "technique.upgrade_all" => json!({"version":second_technique}),
         "technique.upgrade" => json!({"canvas":canvas(),"node":node_id(0x65),"version":technique_canvas}),
         "technique.detach" => json!({"canvas":canvas(),"node":node_id(0x65),"seed":node_id(0x66)}),
         "app.form" => json!({"canvas":canvas(),"id":node_id(0x65)}),

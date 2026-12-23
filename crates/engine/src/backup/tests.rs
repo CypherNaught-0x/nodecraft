@@ -48,7 +48,7 @@ fn technique(id: u8, version: u32) -> Canvas {
         category: String::new(),
         tags: Vec::new(),
         inputs: Vec::new(),
-        outputs: vec![TechniquePort { name: "Out".into(), description: String::new(), node: node.id, port: "out".into(), port_type }],
+        outputs: vec![TechniquePort { name: "Out".into(), description: String::new(), node: node.id, port: "out".into(), port_type, key: None }],
         params: Vec::new(),
         source: None,
         retired: false,
