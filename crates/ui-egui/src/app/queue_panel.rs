@@ -4,7 +4,7 @@
 //! quotes it again first like Generate does. A card that was never sent, because it or a card it
 //! waited for was stopped, has a row too. Cancel all stops what waits behind the running jobs as well.
 //!
-//! Before the failed jobs, paid results a run couldn't keep (#369) wait for a decision: record again,
+//! Before the failed jobs, results a run couldn't keep (#369) wait for a decision: record again,
 //! put on the canvas, or discard. None of these calls the provider again.
 use super::*;
 use crate::controls::{self, Look, Size, Tile};
@@ -140,7 +140,8 @@ impl NodeCraftApp {
     fn held_section(&self, ui: &mut egui::Ui, held: &[HeldView], t: &Tokens, action: &mut Option<Action>) {
         let full = held.len() >= MAX_HELD;
         let heading = if full {
-            format!("{} paid results need a decision before anything else runs", held.len())
+            let paid = held.iter().all(|view| self.runs.as_ref().is_some_and(|runs| runs.held_paid(view)));
+            format!("{} {}results need a decision before anything else runs", held.len(), if paid { "paid " } else { "" })
         } else if held.len() == 1 {
             "1 result isn't on its card".to_owned()
         } else {

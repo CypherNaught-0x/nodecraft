@@ -35,7 +35,11 @@ const WRITER_MODEL: &str = "fixture.writer";
 const PAINTER_MODEL: &str = "fixture.painter";
 
 fn catalog() -> Catalog {
-    Catalog::from_toml(&format!(
+    Catalog::from_toml(&models()).unwrap()
+}
+
+fn models() -> String {
+    format!(
         r#"[[model]]
 id = "{WRITER_MODEL}"
 provider = "mock"
@@ -64,8 +68,7 @@ id = "text-to-image"
 output = "image"
 inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }}]
 "#
-    ))
-    .unwrap()
+    )
 }
 
 /// Each task on its own thread; sleeps on a timer thread. Real concurrency, like the app's.
@@ -150,8 +153,13 @@ fn fixture() -> Fixture {
 
 /// [`fixture`] whose runs keep at most `limits`.
 fn fixture_with(limits: nodecraft_exec::run::RunLimits) -> Fixture {
+    fixture_of(limits, catalog())
+}
+
+/// [`fixture_with`] whose cards run `catalog`'s models.
+fn fixture_of(limits: nodecraft_exec::run::RunLimits, catalog: Catalog) -> Fixture {
     let canned = Canned::default();
-    let snapshot = GenerationCatalog::new(RunCatalog::new(catalog()).unwrap()).unwrap();
+    let snapshot = GenerationCatalog::new(RunCatalog::new(catalog).unwrap()).unwrap();
     let kinds = snapshot.registry().unwrap();
     let mut project = Project::new(ProjectId::from_bytes([70; 16]), "Held results").unwrap();
     Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
@@ -206,6 +214,16 @@ fn drive(f: &mut Fixture) -> Vec<RunNotice> {
             return notices;
         }
         assert!(Instant::now() < deadline, "the run never finished: {notices:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Pumps until the provider has a request.
+fn until_sent(f: &mut Fixture) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while f.canned.requests() == 0 {
+        f.host.pump(&mut f.session);
+        assert!(Instant::now() < deadline, "the job was never sent");
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -416,12 +434,7 @@ fn a_result_whose_card_went_away_is_held_and_recorded_once_it_is_back() {
     f.canned.answer(vec![text("an answer")]);
     f.canned.gated.store(true, Ordering::SeqCst);
     start(&mut f, WRITER);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while f.canned.requests() == 0 {
-        f.host.pump(&mut f.session);
-        assert!(Instant::now() < deadline, "the job was never sent");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    until_sent(&mut f);
     f.session.dispatch("node.remove", &json!({"canvas": C, "id": WRITER})).unwrap();
     f.canned.gated.store(false, Ordering::SeqCst);
     let notices = drive(&mut f);
@@ -463,6 +476,37 @@ fn a_pending_result_refuses_a_second_action_and_retry_needs_its_step() {
     assert!(f.session.dispatch("run.held", &json!({"extra": 1})).is_err());
 }
 
+/// A result is said to be paid for only when its job cost something.
+#[test]
+fn a_free_models_held_result_is_not_called_paid() {
+    let free = models().replace(r#"{ type = "per_call", price = "0.01 USD" }"#, r#"{ type = "free" }"#);
+    assert!(free.contains("free"), "{free}");
+    for (catalog, paid) in [(Catalog::from_toml(&free).unwrap(), false), (catalog(), true)] {
+        let result = if paid { "the paid result is held" } else { "the result is held" };
+        let mut f = fixture_of(Default::default(), catalog.clone());
+        // Two texts don't fit the card: held as they arrive.
+        f.canned.answer(vec![text("one"), text("two")]);
+        let reason = failed(&run(&mut f, WRITER), WRITER).unwrap();
+        assert!(reason.contains(result), "{reason}");
+        assert_eq!(listed(&mut f)[0]["paid"], paid);
+        // Trying again finds the same.
+        let id = f.host.held_results()[0].id;
+        let reason = failed(&act(&mut f, "run.held_retry", id), WRITER).unwrap();
+        assert!(reason.ends_with(if paid { "the paid result is still held" } else { "the result is still held" }), "{reason}");
+        // Its card is gone when the result comes to be recorded.
+        let mut f = fixture_of(Default::default(), catalog);
+        f.canned.answer(vec![text("one")]);
+        f.canned.gated.store(true, Ordering::SeqCst);
+        start(&mut f, WRITER);
+        until_sent(&mut f);
+        f.session.dispatch("node.remove", &json!({"canvas": C, "id": WRITER})).unwrap();
+        f.canned.gated.store(false, Ordering::SeqCst);
+        let reason = failed(&drive(&mut f), WRITER).unwrap();
+        assert!(reason.contains(result), "{reason}");
+        assert_eq!(f.host.held_results()[0].paid, paid);
+    }
+}
+
 #[test]
 fn a_full_store_refuses_new_jobs_before_they_are_sent() {
     let mut f = fixture();
@@ -479,7 +523,7 @@ fn a_full_store_refuses_new_jobs_before_they_are_sent() {
     // Full: the next job is refused unsent.
     let notices = run(&mut f, WRITER);
     let reason = failed(&notices, WRITER).unwrap_or_else(|| panic!("{notices:?}"));
-    assert!(reason.contains("waiting in the queue panel"), "{reason}");
+    assert!(reason.contains(&format!("{MAX_HELD} results are waiting in the queue panel")), "{reason}");
     assert_eq!(f.canned.requests(), MAX_HELD, "nothing was sent");
     assert_eq!(f.host.held_results().len(), MAX_HELD);
     assert_eq!(f.budget.log.lock().unwrap().entries().count(), MAX_HELD, "nothing more was charged");

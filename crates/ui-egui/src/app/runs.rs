@@ -895,16 +895,19 @@ impl Runs {
         &self.jobs
     }
 
-    /// The paid results waiting for a decision, oldest first.
+    /// The results waiting for a decision, oldest first.
     pub(super) fn held(&self) -> &[HeldView] {
         &self.held
     }
 
-    /// Whether `view` is known to have cost something. Only its job knows, and that may have left the
-    /// list since.
+    /// Whether `view` cost something, or may have: as the jobs of its card in the list say, or as was
+    /// noted when it was held once they have left it.
     pub(super) fn held_paid(&self, view: &HeldView) -> bool {
-        let same = |job: &&JobView| job.provider.as_deref() == Some(view.provider.as_str()) && job.model.as_deref() == Some(view.model.as_str());
-        self.jobs.iter().filter(same).any(|job| job.priced)
+        let same = |job: &&JobView| {
+            job.node == view.node && job.provider.as_deref() == Some(view.provider.as_str()) && job.model.as_deref() == Some(view.model.as_str())
+        };
+        let mut jobs = self.jobs.iter().filter(same).peekable();
+        if jobs.peek().is_none() { view.paid } else { jobs.any(|job| job.priced) }
     }
 
     /// Reads the held results again, after a decision about one.
