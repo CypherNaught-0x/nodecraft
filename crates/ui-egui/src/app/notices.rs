@@ -8,11 +8,13 @@
 //!
 //! Errors are sticky until dismissed; information, successes and warnings time out after
 //! [`TIMEOUT_SECS`] while visible, paused while the pointer is over them or they hold focus.
-//! Each entry has its kind's icon and coloured edge (colour is never the only cue), a close
+//! Each entry has its kind's icon in its colour (colour is never the only cue), a close
 //! button (Escape dismisses the focused one) and an optional command button. Only the newest
 //! [`VISIBLE`] show, newest on top. All of it is view state: nothing here touches the document.
 use super::*;
+use crate::controls::{self, Look, Size};
 use crate::icons::Icon;
+use crate::type_roles::Role as Type;
 use std::time::Duration;
 
 /// How many notices show at once, newest on top.
@@ -34,7 +36,7 @@ pub(crate) enum NoticeKind {
 }
 
 impl NoticeKind {
-    /// The edge and icon colour, from the theme.
+    /// The icon's colour, from the theme.
     pub(crate) fn color(self, t: &Tokens) -> egui::Color32 {
         match self {
             Self::Info => t.text_muted,
@@ -313,37 +315,50 @@ impl Notices {
         let mut shown = Shown::default();
         let mut focused = None;
         let mut paused = Vec::new();
-        for (index, notice) in self.entries.iter().rev().take(VISIBLE).enumerate() {
+        ui.spacing_mut().item_spacing = Vec2::new(t.space_s, 0.0);
+        // As wide as the longest of them needs, up to where its words wrap.
+        let chrome = t.icon_size + t.icon_button_height + t.space_s * 3.0;
+        let button = |label| controls::button(label).look(Look::Secondary).size(Size::Card);
+        let visible = || self.entries.iter().rev().take(VISIBLE);
+        let beside = |ui: &egui::Ui, notice: &Notice| notice.action.as_ref().map_or(0.0, |action| button(action.label).width(ui, t) + t.space_s);
+        let widest = visible().map(|notice| controls::width_of(ui, &notice.text, Type::Body.weight(400.0)) + beside(ui, notice)).fold(0.0, f32::max);
+        let width = (widest + chrome).ceil().min(ui.available_width());
+        for (index, notice) in visible().enumerate() {
             if index > 0 {
-                ui.add_space(t.control_gap);
+                ui.add_space(t.space_xs);
+                let line = ui.max_rect().left()..=ui.max_rect().left() + width;
+                ui.painter().hline(line, ui.cursor().top(), egui::Stroke::new(t.stroke_hairline, t.hairline));
+                ui.add_space(t.space_xs);
             }
-            let color = notice.kind.color(t);
             let row = ui.push_id(("notice", notice.id), |ui| {
+                // The button stands beside words that fit on a line with it, and below others.
+                let aside = beside(ui, notice);
+                let fits = controls::width_of(ui, &notice.text, Type::Body.weight(400.0)) + chrome + aside <= width;
+                let room = (width - chrome - if fits { aside } else { 0.0 }).max(t.icon_size);
+                // The sign, the button and the first line of the words share a middle.
+                let over = |height: f32| ((t.icon_button_height - height) / 2.0).max(0.0);
+                let act = |ui: &mut egui::Ui| notice.action.as_ref().map(|action| (&action.target, button(action.label).show(ui, t)));
                 ui.horizontal_top(|ui| {
-                    ui.add_space(t.notice_edge + t.control_gap);
-                    ui.add(notice.kind.icon().image(ui.ctx(), t.icon_size, t).tint(color));
-                    let close_width = t.icon_size + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
-                    let text_width = (ui.available_width() - close_width).max(t.icon_size);
-                    let (label, action) = ui
-                        .scope(|ui| {
-                            ui.set_max_width(text_width);
-                            ui.vertical(|ui| {
-                                let label = ui.add(egui::Label::new(notice.text.as_str()).wrap());
-                                let action = notice.action.as_ref().map(|action| (&action.target, ui.low_button(action.label)));
-                                (label, action)
-                            })
-                            .inner
+                    ui.vertical(|ui| {
+                        ui.add_space(over(t.icon_size));
+                        ui.add(notice.kind.icon().image(ui.ctx(), t.icon_size, t).tint(notice.kind.color(t)));
+                    });
+                    let (label, below) = ui
+                        .vertical(|ui| {
+                            ui.set_width(room);
+                            ui.add_space(over(Type::Body.line_height()));
+                            let label = ui.add(egui::Label::new(Type::Body.text(notice.text.as_str(), t.text)).wrap());
+                            ui.add_space(over(Type::Body.line_height()));
+                            (label, if fits { None } else { act(ui) })
                         })
                         .inner;
-                    let close = ui.add(egui::Button::image(Icon::Close.image(ui.ctx(), t.icon_size, t)));
-                    close.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), DISMISS));
-                    let close = close.on_hover_text(DISMISS);
+                    let action = below.or_else(|| if fits { act(ui) } else { None });
+                    let close = controls::icon_button(ui, t, Icon::Close, DISMISS, None, Size::Card, false);
                     (label, action, close)
                 })
             });
             let (label, action, close) = row.inner.inner;
             let rect = row.response.rect;
-            ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(t.notice_edge, rect.height())), 0.0, color);
             ui.ctx().accesskit_node_builder(label.id, |node| {
                 node.set_live(notice.kind.live());
                 node.set_live_atomic();

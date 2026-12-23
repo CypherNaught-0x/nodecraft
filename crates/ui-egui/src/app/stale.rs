@@ -1,5 +1,6 @@
 //! Explicit, bounded presentation of the engine's read-only last staleness check.
 use super::*;
+use crate::controls;
 use crate::navigation::{Geometry, SessionIdentity};
 use nodecraft_types::ProjectId;
 use std::sync::Arc;
@@ -246,8 +247,8 @@ impl NodeCraftApp {
                 .order(egui::Order::Foreground)
                 .anchor(egui::Align2::LEFT_BOTTOM, Vec2::new(t.card_padding, -t.card_padding))
                 .show(ui.ctx(), |ui| {
-                    crate::theme::bar_frame(t).show(ui, |ui| {
-                        ui.set_max_width((2.0 * t.card_width).min(viewport.width().max(0.0)));
+                    crate::theme::bar_frame(t).inner_margin(Vec2::new(t.space_m, t.space_s)).show(ui, |ui| {
+                        ui.set_max_width(t.notice_width.min((viewport.width() - 4.0 * t.card_padding).max(0.0)));
                         if offer {
                             self.show_offer(ui, t);
                             if !self.notices.is_empty() || hidden.is_some() || self.stale_snapshot.is_some() {
@@ -260,14 +261,15 @@ impl NodeCraftApp {
                         if let Some(hidden) = hidden
                             && self.notices.is_empty()
                         {
-                            ui.label(hidden);
+                            crate::feedback::remark(ui, t, crate::feedback::Tone::Warning, hidden);
                         }
-                        if hidden.is_some() && ui.button("Discard drafts").clicked() {
+                        let button = |words| controls::button(words).size(controls::Size::Card);
+                        if hidden.is_some() && button("Discard drafts").show(ui, t).clicked() {
                             self.editors.clear();
                         }
                         if let Some(snapshot) = &self.stale_snapshot {
                             ui.add(egui::Label::new(snapshot.text.as_str()).wrap());
-                            dismiss_check = ui.low_button("Dismiss check").clicked();
+                            dismiss_check = button("Dismiss check").show(ui, t).clicked();
                         }
                     });
                 });

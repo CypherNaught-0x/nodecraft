@@ -23,7 +23,6 @@
 7 crates/ui-egui/src/app/library_saved.rs
 11 crates/ui-egui/src/app/library_view.rs
 9 crates/ui-egui/src/app/mask_editor.rs
-1 crates/ui-egui/src/app/notices.rs
 13 crates/ui-egui/src/app/ownership_panel.rs
 4 crates/ui-egui/src/app/project_storage.rs
 1 crates/ui-egui/src/app/queue_panel.rs
@@ -33,7 +32,6 @@
 29 crates/ui-egui/src/app/sheet_view.rs
 8 crates/ui-egui/src/app/sheet_view/tools.rs
 1 crates/ui-egui/src/app/split.rs
-2 crates/ui-egui/src/app/stale.rs
 16 crates/ui-egui/src/app/timeline_editor.rs
 8 crates/ui-egui/src/app/timeline_editor/captions.rs
 2 crates/ui-egui/src/app/topbar.rs

@@ -378,9 +378,8 @@ pub struct Tokens {
     pub dim: f32,
     /// A number inside a round badge, as a fraction of the badge's radius (input order badges).
     pub badge_text_ratio: f32,
-    /// Width of the coloured edge on a notice (#1110): `danger` for errors, `stale` for warnings,
-    /// `done` for successes and `text_muted` for information, beside the kind's icon.
-    pub notice_edge: f32,
+    /// The widest a notice (#1110) gets, without its frame.
+    pub notice_width: f32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -641,7 +640,7 @@ pub const DARK: Tokens = Tokens {
     inset: 2.0,
     dim: 0.6,
     badge_text_ratio: 1.2,
-    notice_edge: 3.0,
+    notice_width: 420.0,
 };
 
 pub const LIGHT: Tokens = Tokens {

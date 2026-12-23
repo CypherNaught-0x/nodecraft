@@ -326,3 +326,50 @@ fn pictures_of_the_comments() {
     });
     for_both("comments", WINDOW, plain, (Role::Button, "Close comments"), |h| press(h, "Comments"));
 }
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_notices() {
+    use super::super::notices::NoticeKind;
+    let some = |h: &mut Shell| {
+        h.state_mut().notify(NoticeKind::Success, "Exported 2 files.");
+        h.state_mut()
+            .notify(NoticeKind::Error, "The provider was busy: 503. Nothing was charged. Wait a minute, then run the card again, or choose another model.");
+        let app = h.state_mut();
+        app.notice = app.notices.with_action(NoticeKind::Warning, "This server's nodes haven't been read yet.", "Read nodes", "comfy.nodes.refresh");
+        h.run_steps(8);
+    };
+    for_both("notices", WINDOW, plain, (Role::Button, "Dismiss notice"), some);
+    for_both("notices-small", Vec2::new(320.0, 400.0), plain, (Role::Button, "Dismiss notice"), some);
+    for_both("notice-one", WINDOW, plain, (Role::Button, "Dismiss notice"), |h| {
+        h.state_mut().notify(NoticeKind::Success, "Exported 2 files.");
+        h.run_steps(8);
+    });
+}
+
+/// The first card of [`plain`] with a few results.
+fn with_results() -> NodeCraftApp {
+    let mut app = plain();
+    let canvas = app.canvas;
+    let node = *app.session.document().canvases().get(&canvas).unwrap().nodes().keys().next().unwrap();
+    for n in 1u8..=5 {
+        let id = nodecraft_types::GenerationId::from_bytes([n; 16]);
+        let text = format!("Take {n}: a quiet forest at dawn, soft light through the trees.");
+        let results = serde_json::json!([{"node": node, "generation": {"id": id, "outputs": [{"type": "text", "value": text}]}}]);
+        app.session.dispatch("run.record", &serde_json::json!({"canvas": canvas, "results": results})).unwrap();
+    }
+    app.session
+        .dispatch("history.select", &serde_json::json!({"canvas": canvas, "id": node, "generation": nodecraft_types::GenerationId::from_bytes([3; 16])}))
+        .unwrap();
+    app
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_results() {
+    for_both("results", WINDOW, with_results, (Role::Button, "Previous result"), |h| h.run_steps(8));
+    for_both("results-menu", WINDOW, with_results, (Role::Button, "Delete result"), |h| {
+        let at = h.get_by_label("Result 2 of 5").rect().center();
+        secondary(h, at);
+    });
+}
