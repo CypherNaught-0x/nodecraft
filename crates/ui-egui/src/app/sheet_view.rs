@@ -2,6 +2,8 @@
 //! the "Sheets" panel switches between the project's canvases and makes new sheets. Every edit
 //! dispatches a `sheet.*` or node command; running rows quotes them first like Generate does.
 use super::*;
+use crate::controls;
+use crate::icons::Icon;
 use crate::stock::{Field as _, StockChoice as _};
 use nodecraft_types::GenerationId;
 use serde_json::Value as Json;
@@ -465,7 +467,7 @@ impl NodeCraftApp {
         if !self.sheet.open {
             return;
         }
-        let canvases: Vec<(CanvasId, String, bool)> = self
+        let canvases: Vec<(CanvasId, String, bool, usize)> = self
             .session
             .document()
             .canvases()
@@ -474,32 +476,40 @@ impl NodeCraftApp {
             .map(|canvas| {
                 let sheet = canvas.kind() == nodecraft_graph::CanvasKind::Sheet;
                 let title = if canvas.title().trim().is_empty() { if sheet { "Untitled sheet" } else { "Canvas" }.to_owned() } else { line(canvas.title()) };
-                (canvas.id(), title, sheet)
+                (canvas.id(), title, sheet, canvas.nodes().len())
             })
             .collect();
         let mut open = true;
         let mut action = None;
-        crate::floating::panel(ctx, "Sheets", egui::Id::new("nodecraft.sheets"), crate::floating::Home::RightTop, t).open(&mut open).show(ctx, |ui| {
-            egui::ScrollArea::vertical().max_height(t.sheet_list_height).show(ui, |ui| {
-                for (id, title, sheet) in &canvases {
-                    let label = if *sheet { format!("{title} (sheet)") } else { title.clone() };
-                    if ui.selectable_label(*id == self.canvas, label).clicked() {
-                        action = Some(Action::Open(*id));
-                    }
-                }
+        let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
+        let panel = crate::floating::panel(ctx, "Sheets", egui::Id::new("nodecraft.sheets"), crate::floating::Home::RightTop, t);
+        panel.open(&mut open).default_width(width).show(ctx, |ui| {
+            let why_not = self.sheet.title.trim().is_empty().then_some("Type a title first");
+            let mut made = false;
+            // As tall as the field: its label, the gap below that and its line.
+            let label = crate::type_roles::Role::Label.line_height() + t.space_xs;
+            let row = Vec2::new(ui.available_width(), label + t.control_height);
+            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Max), |ui| {
+                ui.spacing_mut().item_spacing.x = t.space_s;
+                made = controls::button("New sheet").enabled(why_not).show(ui, t).clicked();
+                let field = controls::Field { label: "Title", empty: Some("New sheet"), ..Default::default() }.text(ui, t, &mut self.sheet.title);
+                made |= field.lost_focus() && why_not.is_none() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
-            ui.separator();
-            ui.horizontal(|ui| {
-                let name = ui.label("Title");
-                let field = ui
-                    .add_field(egui::TextEdit::singleline(&mut self.sheet.title).hint_text("New sheet").desired_width(t.sheet_title_width))
-                    .labelled_by(name.id);
-                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let can = !self.sheet.title.trim().is_empty();
-                if (ui.add_enabled(can, egui::Button::new("New sheet")).clicked() || entered) && can {
-                    action = Some(Action::Create(self.sheet.title.trim().to_owned()));
+            if made {
+                action = Some(Action::Create(self.sheet.title.trim().to_owned()));
+            }
+            controls::section_head(ui, t, "This project", "");
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (id, title, sheet, count) in &canvases {
+                let (icon, kind, one, say) =
+                    if *sheet { (Icon::Table, "Sheet", "row", format!("{title} (sheet)")) } else { (Icon::Apps, "Canvas", "card", title.clone()) };
+                let hint = format!("{kind} · {count} {one}{}", if *count == 1 { "" } else { "s" });
+                let tile = controls::Tile::Kind(icon, t.text_muted);
+                let row = controls::ChoiceRow { tile, name: title, say: Some(&say), hint: &hint, lit: *id == self.canvas, ..Default::default() };
+                if row.show(ui, t).clicked() {
+                    action = Some(Action::Open(*id));
                 }
-            });
+            }
         });
         self.sheet.open = open;
         if let Some(action) = action {

@@ -329,7 +329,6 @@ pub struct Tokens {
     /// side of a result thumbnail in the sheet's grid.
     pub sheet_index_width: f32,
     pub sheet_column_width: f32,
-    pub sheet_list_height: f32,
     pub sheet_title_width: f32,
     pub sheet_thumbnail: f32,
     /// The Layer Editor (#101): the width of its layers and properties panels, how near (screen
@@ -629,7 +628,6 @@ pub const DARK: Tokens = Tokens {
     connected_thumb: 40.0,
     sheet_index_width: 32.0,
     sheet_column_width: 120.0,
-    sheet_list_height: 320.0,
     sheet_title_width: 250.0,
     sheet_thumbnail: 160.0,
     layers_panel_width: 250.0,
