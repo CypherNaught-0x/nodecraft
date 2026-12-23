@@ -307,7 +307,8 @@ pub(crate) fn tool(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, side: f32, l
             look.paint(ui, &response, rect, off, t)
         };
         icon.paint(ui.ctx(), ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(t.icon_rail_size)), ink, t);
-        ring(ui, &response, rect, f32::from(t.control_radius), t);
+        // On the lit one a ring of the same light would not show.
+        if lit { ring(ui, &response, rect, f32::from(t.control_radius), t) } else { ring_inside(ui, &response, rect, f32::from(t.control_radius), t) }
     }
     response
 }
@@ -621,6 +622,13 @@ pub(crate) fn ring(ui: &Ui, response: &Response, rect: Rect, radius: f32, t: &To
     if controls_tests::forced_focus(ui) {
         crate::focus::paint_ring(ui.painter(), rect, radius, 1.0, t);
     }
+}
+
+/// [`ring`] just inside `rect`, for a control of a bar or the rail: outside it there is no room between
+/// its neighbours and the bar's edge.
+pub(crate) fn ring_inside(ui: &Ui, response: &Response, rect: Rect, radius: f32, t: &Tokens) {
+    let inset = t.focus_ring_gap + t.focus_ring_width;
+    ring(ui, response, rect.shrink(inset), (radius - inset).max(0.0), t);
 }
 
 /// `text` on one line, whatever its width; its colour is given when it is painted.

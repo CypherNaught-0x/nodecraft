@@ -27,7 +27,7 @@ pub(in crate::app) enum Fold {
     Few,
     /// What runs and what waits are signs without their numbers.
     Signs,
-    /// Run changed is its price alone.
+    /// Everything stands as close together as it can.
     Cost,
     /// Not even the price: only where the bar would leave the window otherwise.
     Least,
@@ -83,7 +83,8 @@ enum Mark {
 struct Part {
     mark: Mark,
     words: String,
-    color: Option<Color32>,
+    /// It asks for something to be done: its sign has that colour, the words don't.
+    alert: bool,
 }
 
 /// Everything the bar says now.
@@ -100,14 +101,14 @@ pub(in crate::app) struct Says {
 pub(in crate::app) const FACES: usize = 3;
 
 impl Says {
-    fn parts(&self, fold: Fold, t: &Tokens) -> Vec<Part> {
+    fn parts(&self, fold: Fold) -> Vec<Part> {
         let short = fold >= Fold::Icons;
         let count = |n: usize| if fold >= Fold::Signs { String::new() } else { n.to_string() };
         let under = self.under;
         let mut parts = Vec::new();
         if under.live > 0 {
             let words = if short { count(under.live) } else { format!("{} running", under.live) };
-            parts.push(Part { mark: Mark::Ring(under.done), words, color: None });
+            parts.push(Part { mark: Mark::Ring(under.done), words, alert: false });
         }
         if under.yours > 0 {
             let words = match (short, under.yours) {
@@ -115,10 +116,10 @@ impl Says {
                 (false, 1) => "1 needs you".to_owned(),
                 (false, n) => format!("{n} need you"),
             };
-            parts.push(Part { mark: Mark::Icon(Icon::Warning), words, color: Some(t.stale) });
+            parts.push(Part { mark: Mark::Icon(Icon::Warning), words, alert: true });
         }
         if parts.is_empty() {
-            parts.push(Part { mark: Mark::Icon(Icon::Queue), words: if short { String::new() } else { Entry::Queue.label().to_owned() }, color: None });
+            parts.push(Part { mark: Mark::Icon(Icon::Queue), words: if short { String::new() } else { Entry::Queue.label().to_owned() }, alert: false });
         }
         parts
     }
@@ -129,11 +130,6 @@ impl Says {
 
     fn run_words(fold: Fold) -> &'static str {
         if fold < Fold::Price { Entry::Run.label() } else { "" }
-    }
-
-    /// Whether Run changed has its sign: always, but where there is room for the price only.
-    fn run_sign(&self, fold: Fold) -> bool {
-        fold != Fold::Cost || self.price(fold).is_none()
     }
 }
 
@@ -153,11 +149,14 @@ fn people_width(ui: &egui::Ui, people: usize, t: &Tokens) -> f32 {
     }
     let shown = people.min(FACES) as f32;
     let more = if people > FACES { t.space_xs + controls::width_of(ui, &format!("+{}", people - FACES), Role::Hint.weight(400.0)) } else { 0.0 };
-    t.space_s + shown * t.min_target + (shown - 1.0) * t.space_xs + more + t.space_xs
+    t.space_s + shown * (t.min_target + t.space_xs) + more
 }
 
 /// Between the edge of a button in the bar and what is in it.
-fn padding(words: bool, room: Room, t: &Tokens) -> f32 {
+fn padding(words: bool, fold: Fold, room: Room, t: &Tokens) -> f32 {
+    if fold >= Fold::Cost {
+        return if words { GAP } else { t.space_xs };
+    }
     let [card, panel, _] = t.button_padding_x;
     let full = if room == Room::Wide { panel } else { card };
     if words { full } else { (bar_control(room, t) - t.icon_size) / 2.0 }
@@ -166,37 +165,50 @@ fn padding(words: bool, room: Room, t: &Tokens) -> f32 {
 /// Between a mark and its words.
 const GAP: f32 = 6.0;
 
+/// Between the play sign and the price, where that is all there is.
+fn after_sign(fold: Fold, t: &Tokens) -> f32 {
+    if fold >= Fold::Cost { t.space_xs } else { GAP }
+}
+
+/// Between what runs and what waits.
+fn between(fold: Fold, t: &Tokens) -> f32 {
+    if fold >= Fold::Cost { t.space_xs } else { t.space_m }
+}
+
 fn part_width(ui: &egui::Ui, part: &Part, t: &Tokens) -> f32 {
     let words = if part.words.is_empty() { 0.0 } else { GAP + controls::width_of(ui, &part.words, Role::Name.weight(500.0)).ceil() };
     t.icon_size + words
 }
 
-fn parts_width(ui: &egui::Ui, parts: &[Part], room: Room, t: &Tokens) -> f32 {
+fn parts_width(ui: &egui::Ui, parts: &[Part], fold: Fold, room: Room, t: &Tokens) -> f32 {
     let words = parts.iter().any(|part| !part.words.is_empty());
-    let inside: f32 = parts.iter().map(|part| part_width(ui, part, t)).sum::<f32>() + t.space_m * parts.len().saturating_sub(1) as f32;
-    inside + padding(words, room, t) * 2.0
+    let inside: f32 = parts.iter().map(|part| part_width(ui, part, t)).sum::<f32>() + between(fold, t) * parts.len().saturating_sub(1) as f32;
+    inside + padding(words, fold, room, t) * 2.0
 }
 
 fn run_width(ui: &egui::Ui, says: &Says, fold: Fold, room: Room, t: &Tokens) -> f32 {
     let words = Says::run_words(fold);
     let price = says.price(fold);
-    let mut wide = if says.run_sign(fold) { t.icon_size } else { -GAP };
+    let mut wide = t.icon_size;
     if !words.is_empty() {
         wide += GAP + controls::width_of(ui, words, Role::Name.weight(500.0)).ceil();
     }
     if let Some(price) = price {
-        wide += if words.is_empty() { GAP } else { t.space_s } + controls::width_of(ui, price, Role::Name.weight(400.0)).ceil();
+        wide += if words.is_empty() { after_sign(fold, t) } else { t.space_s } + controls::width_of(ui, price, Role::Name.weight(400.0)).ceil();
     }
-    wide + padding(!words.is_empty() || price.is_some(), room, t) * 2.0
+    wide + padding(!words.is_empty() || price.is_some(), fold, room, t) * 2.0
 }
+
+/// Half of the dot that says how sharing goes.
+const DOT: f32 = 3.0;
 
 /// A button of words, or of its icon alone.
 fn plain_width(ui: &egui::Ui, control: &Control, detail: Option<&str>, fold: Fold, room: Room, t: &Tokens) -> f32 {
     if fold >= Fold::Icons {
         return bar_control(room, t);
     }
-    let detail = detail.map_or(0.0, |detail| t.space_s + controls::width_of(ui, detail, Role::Name.weight(400.0)).ceil());
-    controls::width_of(ui, control.entry.label(), Role::Name.weight(500.0)).ceil() + detail + padding(true, room, t) * 2.0
+    let detail = detail.map_or(0.0, |detail| t.space_s + DOT * 2.0 + GAP + controls::width_of(ui, detail, Role::Name.weight(400.0)).ceil());
+    controls::width_of(ui, control.entry.label(), Role::Name.weight(500.0)).ceil() + detail + padding(true, fold, room, t) * 2.0
 }
 
 fn width(ui: &egui::Ui, room: Room, controls: &[Control], says: &Says, fold: Fold, t: &Tokens) -> f32 {
@@ -208,7 +220,7 @@ fn width(ui: &egui::Ui, room: Room, controls: &[Control], says: &Says, fold: Fol
     for control in placed(controls, fold) {
         count += 1;
         wide += match control.entry {
-            Entry::Queue => parts_width(ui, &says.parts(fold, t), room, t),
+            Entry::Queue => parts_width(ui, &says.parts(fold), fold, room, t),
             Entry::Run => run_width(ui, says, fold, room, t),
             _ => plain_width(ui, control, says.detail(control.entry), fold, room, t),
         };
@@ -306,9 +318,9 @@ impl NodeCraftApp {
                 if fold == Fold::Full && says.people > 0 {
                     ui.add_space(t.space_s);
                     ui.spacing_mut().item_spacing.x = t.space_xs;
+                    // Each leaves its gap behind it, the last one too.
                     self.people_avatars(ui, FACES, t.min_target, t);
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(t.space_xs);
                 }
                 for (n, control) in placed(controls, fold).enumerate() {
                     if n > 0 {
@@ -338,7 +350,7 @@ impl NodeCraftApp {
 fn ground(ui: &mut egui::Ui, wide: f32, look: Look, off: bool, room: Room, t: &Tokens) -> (Rect, egui::Response, Color32) {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(wide, bar_control(room, t)), Sense::click());
     let ink = controls::ground(ui, &response, rect, look, off, t);
-    controls::ring(ui, &response, rect, f32::from(t.control_radius), t);
+    controls::ring_inside(ui, &response, rect, f32::from(t.control_radius), t);
     (rect, response, ink)
 }
 
@@ -355,27 +367,27 @@ fn words(ui: &egui::Ui, at: Pos2, text: &str, weight: f32, color: Color32) -> f3
 
 #[allow(clippy::too_many_arguments)]
 fn queue(ui: &mut egui::Ui, says: &Says, control: &Control, name: &str, fold: Fold, room: Room, off: bool, t: &Tokens) -> egui::Response {
-    let parts = says.parts(fold, t);
+    let parts = says.parts(fold);
     let worded = parts.iter().any(|part| !part.words.is_empty());
-    let wide = parts_width(ui, &parts, room, t);
+    let wide = parts_width(ui, &parts, fold, room, t);
     let (rect, response, ink) = ground(ui, wide, look(control.active), off, room, t);
-    let said = says.under.any().then(|| says.parts(Fold::Full, t).into_iter().map(|part| part.words).collect::<Vec<_>>().join(", "));
+    let said = says.under.any().then(|| says.parts(Fold::Full).into_iter().map(|part| part.words).collect::<Vec<_>>().join(", "));
     response.widget_info(|| {
         let mut info = egui::WidgetInfo::selected(egui::WidgetType::Button, control.enabled, control.active, name);
         info.current_text_value = said.clone();
         info
     });
-    let mut at = Pos2::new(rect.left() + padding(worded, room, t), rect.center().y);
+    let mut at = Pos2::new(rect.left() + padding(worded, fold, room, t), rect.center().y);
     for part in &parts {
         let place = Rect::from_center_size(at + Vec2::new(t.icon_size / 2.0, 0.0), Vec2::splat(t.icon_size));
         match part.mark {
-            Mark::Icon(icon) => icon.paint(ui.ctx(), ui.painter(), place, if off { t.text_off } else { part.color.unwrap_or(ink) }, t),
+            Mark::Icon(icon) => icon.paint(ui.ctx(), ui.painter(), place, if part.alert && !off { t.stale } else { ink }, t),
             Mark::Ring(done) => progress_ring(ui.painter(), place, done, t),
         }
         if !part.words.is_empty() {
-            words(ui, at + Vec2::new(t.icon_size + GAP, 0.0), &part.words, 500.0, if off { t.text_off } else { part.color.unwrap_or(ink) });
+            words(ui, at + Vec2::new(t.icon_size + GAP, 0.0), &part.words, 500.0, ink);
         }
-        at.x += part_width(ui, part, t) + t.space_m;
+        at.x += part_width(ui, part, t) + between(fold, t);
     }
     response
 }
@@ -383,9 +395,9 @@ fn queue(ui: &mut egui::Ui, says: &Says, control: &Control, name: &str, fold: Fo
 /// How far the jobs are. It stands still between their reports, so a window that waits draws nothing.
 fn progress_ring(painter: &egui::Painter, rect: Rect, done: Option<f32>, t: &Tokens) {
     let radius = rect.width() / 2.0 - t.stroke_medium;
-    painter.circle_stroke(rect.center(), radius, egui::Stroke::new(t.stroke_medium, t.control_fill_pressed));
-    // A quarter where nobody says how far it is.
-    let part = done.unwrap_or(0.25).clamp(0.05, 1.0);
+    painter.circle_stroke(rect.center(), radius, egui::Stroke::new(t.stroke_medium, t.control_stroke));
+    // A quarter where nobody says how far it is; and never so little that it looks like none.
+    let part = done.unwrap_or(0.25).clamp(0.15, 1.0);
     const POINTS: usize = 32;
     let line = (0..=POINTS)
         .map(|n| {
@@ -418,14 +430,15 @@ fn plain(ui: &mut egui::Ui, says: &Says, control: &Control, name: &str, fold: Fo
     if fold >= Fold::Icons {
         control.entry.icon().paint(ui.ctx(), ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(t.icon_size)), ink, t);
         if detail.is_some() {
-            ui.painter().circle_filled(rect.center() + Vec2::new(t.icon_size, -t.icon_size) / 2.0, t.space_xs / 2.0 + t.stroke_hairline, state);
+            ui.painter().circle_filled(rect.center() + Vec2::new(t.icon_size, -t.icon_size) / 2.0, DOT, state);
         }
         return response;
     }
-    let mut at = Pos2::new(rect.left() + padding(true, room, t), rect.center().y);
+    let mut at = Pos2::new(rect.left() + padding(true, fold, room, t), rect.center().y);
     at.x += words(ui, at, control.entry.label(), 500.0, ink) + t.space_s;
     if let Some(detail) = detail {
-        words(ui, at, detail, 400.0, state);
+        ui.painter().circle_filled(at + Vec2::new(DOT, 0.0), DOT, state);
+        words(ui, at + Vec2::new(DOT * 2.0 + GAP, 0.0), detail, 400.0, if off { t.text_off } else { t.text_muted });
     }
     response
 }
@@ -441,11 +454,9 @@ fn run(ui: &mut egui::Ui, says: &Says, name: &str, fold: Fold, room: Room, off: 
         info
     });
     let title = Says::run_words(fold);
-    let mut at = Pos2::new(rect.left() + padding(!title.is_empty() || price.is_some(), room, t), rect.center().y);
-    if says.run_sign(fold) {
-        Icon::Play.paint(ui.ctx(), ui.painter(), Rect::from_center_size(at + Vec2::new(t.icon_size / 2.0, 0.0), Vec2::splat(t.icon_size)), ink, t);
-        at.x += t.icon_size + GAP;
-    }
+    let mut at = Pos2::new(rect.left() + padding(!title.is_empty() || price.is_some(), fold, room, t), rect.center().y);
+    Icon::Play.paint(ui.ctx(), ui.painter(), Rect::from_center_size(at + Vec2::new(t.icon_size / 2.0, 0.0), Vec2::splat(t.icon_size)), ink, t);
+    at.x += t.icon_size + if title.is_empty() { after_sign(fold, t) } else { GAP };
     if !title.is_empty() {
         at.x += words(ui, at, title, 500.0, ink) + t.space_s;
     }
