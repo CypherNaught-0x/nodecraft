@@ -695,6 +695,30 @@ fn presence120_visual() {
     }
 }
 
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_sharing() {
+    use crate::app::appearance::look_tests::save_both;
+    let Some(dir) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let window = |app: NodeCraftApp, size: Vec2| {
+        let builder = egui_kittest::Harness::builder().wgpu().with_size(size).with_pixels_per_point(2.0).with_max_steps(60);
+        let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        h.state_mut().sharing.as_mut().unwrap().panel.open = true;
+        h.run_steps(8);
+        h
+    };
+    let mut idle = app(&opened);
+    idle.sharing.as_mut().unwrap().panel.relay = "ws://relay.example:7070".into();
+    save_both(&mut window(idle, Vec2::new(1000.0, 700.0)), &dir, "share-idle");
+    save_both(&mut window(app(&opened), Vec2::new(640.0, 400.0)), &dir, "share-idle-small");
+    let owner = seen_by_owner(&opened, NodeId::from_bytes([0x6c; 16]), [0.0, 0.0]);
+    let mut h = window(owner, Vec2::new(1000.0, 700.0));
+    save_both(&mut h, &dir, "share-live");
+    live(h.state_mut()).state = State::Reconnecting { why: "the relay went away".into(), at: Instant::now() + Duration::from_secs(9) };
+    save_both(&mut h, &dir, "share-reconnecting");
+}
+
 /// Cards in the large project.
 const LARGE: usize = 3000;
 

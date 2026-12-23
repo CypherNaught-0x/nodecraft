@@ -26,6 +26,11 @@
 //! (hidden until asked for), and Stop. The room id never reaches a log, a notice or a command's
 //! result.
 use super::*;
+use crate::controls::{self, Look};
+use crate::feedback::{Tone, remark};
+use crate::floating;
+use crate::icons::Icon;
+use crate::type_roles::Role as Type;
 use nodecraft_engine::access::Access;
 use nodecraft_engine::collab::{Collab, JoinLink, Key, LINKS_SERVICE, Links, Taken, joining, on_this_machine, relay_to_share, sent_in_the_open};
 use nodecraft_engine::live_cmds::LIVE_SERVICE;
@@ -836,14 +841,14 @@ impl NodeCraftApp {
         let mut command: Option<(&'static str, serde_json::Value)> = None;
         crate::floating::panel(ctx, "Share live", egui::Id::new("nodecraft.share"), crate::floating::Home::RightTop, t).open(&mut open).show(ctx, |ui| {
             ui.set_max_width(t.minimap_height * 2.5);
-            ui.horizontal(|ui| self.people_avatars(ui, t));
+            if self.sharing.as_ref().and_then(|sharing| sharing.live.as_ref()).is_some_and(|live| !live.status.people.is_empty()) {
+                ui.horizontal(|ui| self.people_avatars(ui, t));
+            }
             let Some(sharing) = &mut self.sharing else { return };
             let room = sharing.resumable();
             match &sharing.live {
                 #[cfg(not(target_arch = "wasm32"))]
-                None if sharing.disk.opening() => {
-                    ui.label("Connecting to the relay…");
-                }
+                None if sharing.disk.opening() => state(ui, t, Icon::Clock, t.text_muted, "Connecting to the relay…"),
                 None => idle(ui, t, room.as_ref(), &mut sharing.panel, &mut command),
                 Some(live) => shared(ui, t, live, live.status.role, &mut sharing.panel, &mut command),
             }
@@ -928,14 +933,26 @@ fn account_bound(ui: &mut egui::Ui, t: &Tokens, handles: nodecraft_engine::soul_
     if !handles.any() {
         return;
     }
-    ui.separator();
-    ui.label(
-        egui::RichText::new(
-            "This project uses Higgsfield Soul IDs. They work only on the account that trained them: others see the cards and settings, but runs on another account are refused before anything is paid.",
-        )
-        .small()
-        .color(t.text_muted),
+    floating::rule(ui, t);
+    quiet(
+        ui,
+        t,
+        "This project uses Higgsfield Soul IDs. They work only on the account that trained them: others see the cards and settings, but runs on another account are refused before anything is paid.",
     );
+}
+
+/// A sentence that explains.
+fn quiet(ui: &mut egui::Ui, t: &Tokens, text: &str) {
+    ui.add(egui::Label::new(Type::Hint.text(text, t.text_muted)).wrap());
+}
+
+/// How the sharing is going, after its sign.
+fn state(ui: &mut egui::Ui, t: &Tokens, icon: Icon, color: egui::Color32, text: &str) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().interact_size.y = 0.0;
+        controls::mark(ui, t, icon, color, Type::Name.line_height());
+        ui.add(egui::Label::new(Type::Name.text(text, t.text)).wrap());
+    });
 }
 
 /// Said wherever a relay is named that others on the way could listen to.
@@ -944,83 +961,81 @@ const IN_THE_OPEN: &str = "This relay isn't encrypted and isn't on your local ne
 /// Warns that `relay` carries the project in the open, when it does.
 fn open_warning(ui: &mut egui::Ui, t: &Tokens, relay: &str) {
     if relay_to_share(relay).is_ok_and(|relay| sent_in_the_open(&relay)) {
-        ui.label(egui::RichText::new(IN_THE_OPEN).color(t.stale));
+        remark(ui, t, Tone::Warning, IN_THE_OPEN);
     }
 }
 
 /// Nothing shared: go back to the `room` it was last shared in, share through a relay, or join
 /// with a link.
 fn idle(ui: &mut egui::Ui, t: &Tokens, room: Option<&resume::Room>, panel: &mut Panel, command: &mut Option<(&'static str, serde_json::Value)>) {
-    let intro = match room {
-        Some(room) if !room.goes_on => {
-            ui.label(format!("Last shared {} through {}, but not from the project as it is open here.", resume::ago(room.shared, now()), room.relay));
-            ui.label(
-                egui::RichText::new(
-                    "This is a recovered project, or another copy than the one last saved. Going back into the room from it could undo what others did there. To go back, open the file you last saved.",
-                )
-                .color(t.text_muted),
+    if let Some(room) = room {
+        let ago = resume::ago(room.shared, now());
+        let kept = room.goes_on;
+        floating::facts(ui, t, |ui| {
+            let said = if kept { "." } else { ", but not from the project as it is open here." };
+            ui.add(egui::Label::new(Type::Name.text(format!("Last shared {ago} through {}{said}", room.relay), t.text)).wrap());
+            quiet(
+                ui,
+                t,
+                if kept {
+                    "Links to it work again once you resume. What you changed here since goes to everyone in the room, and their changes come in."
+                } else {
+                    "This is a recovered project, or another copy than the one last saved. Going back into the room from it could undo what others did there. To go back, open the file you last saved."
+                },
             );
-            ui.separator();
-            "Or share this one in a new room, with a new join link. Links to the last room don't lead there."
-        }
-        Some(room) => {
-            ui.label(format!("Last shared {} through {}.", resume::ago(room.shared, now()), room.relay));
-            ui.label(
-                egui::RichText::new(
-                    "Links to it work again once you resume. What you changed here since goes to everyone in the room, and their changes come in.",
-                )
-                .color(t.text_muted),
-            );
+        });
+        if kept {
             open_warning(ui, t, &room.relay);
-            if ui.button("Resume sharing").clicked() {
+            if controls::button("Resume sharing").look(Look::Primary).show(ui, t).clicked() {
                 *command = Some(("share.resume", json!({})));
             }
-            ui.separator();
-            "Or share it in a new room, with a new join link. Links to the last room don't lead there."
         }
-        None => "Share this project with others through a relay. Everyone with the join link can edit it.",
-    };
-    ui.label(egui::RichText::new(intro).color(t.text_muted));
-    ui.horizontal(|ui| {
-        ui.label("Relay");
-        ui.add_field(egui::TextEdit::singleline(&mut panel.relay).hint_text(RELAY_HINT).desired_width(t.minimap_height * 1.5));
-    });
+    }
+    if room.is_some() {
+        controls::section_head(ui, t, "Or share it in a new room", "");
+    }
+    quiet(
+        ui,
+        t,
+        if room.is_some() {
+            "It gets a new join link. Links to the last room don't lead there."
+        } else {
+            "Share this project with others through a relay. Everyone with the join link can edit it."
+        },
+    );
+    controls::Field { label: "Relay", empty: Some(RELAY_HINT), ..Default::default() }.text(ui, t, &mut panel.relay);
     open_warning(ui, t, &panel.relay);
-    ui.horizontal(|ui| {
-        let label = ui.label("Access token");
-        ui.add_field(
-            egui::TextEdit::singleline(&mut panel.token).password(true).hint_text("Only if the relay asks for one").desired_width(t.minimap_height * 1.5),
-        )
-        .labelled_by(label.id)
+    controls::Field { label: "Access token", empty: Some("Only if the relay asks for one"), secret: true, ..Default::default() }
+        .text(ui, t, &mut panel.token)
         .on_hover_text("Whoever runs the relay gives it to you. NodeCraft keeps it in your keychain. People who join don't need it.");
-    });
-    if ui.add_enabled(!panel.relay.trim().is_empty(), egui::Button::new(if room.is_some() { "New room" } else { "Share" })).clicked() {
+    let why_not = panel.relay.trim().is_empty().then_some("Type the relay's address first");
+    // Going back is what most want, when that is offered.
+    let resumes = room.is_some_and(|room| room.goes_on);
+    let share = controls::button(if room.is_some() { "New room" } else { "Share" }).look(if resumes { Look::Secondary } else { Look::Primary });
+    if share.enabled(why_not).show(ui, t).clicked() {
         *command = Some(("share.start", json!({"relay": panel.relay.trim()})));
     }
-    ui.separator();
-    ui.label(egui::RichText::new(JOIN_LABEL).color(t.text_muted));
-    ui.horizontal(|ui| {
-        // Masked: whoever sees a join link can use it.
-        ui.add_field(egui::TextEdit::singleline(&mut panel.join).password(true).hint_text("Paste a join link").desired_width(t.minimap_height * 1.5));
-        if ui.add_enabled(!panel.join.trim().is_empty(), egui::Button::new("Join")).clicked() {
-            *command = Some(("share.join", json!({"link": panel.join.trim()})));
-            panel.join.clear();
-        }
-    });
+    controls::section_head(ui, t, JOIN_LABEL, "");
+    // Masked: whoever sees a join link can use it.
+    controls::Field { label: "Join link", empty: Some("Paste a join link"), secret: true, ..Default::default() }.text(ui, t, &mut panel.join);
+    let why_not = panel.join.trim().is_empty().then_some("Paste a join link first");
+    if controls::button("Join").enabled(why_not).show(ui, t).clicked() {
+        *command = Some(("share.join", json!({"link": panel.join.trim()})));
+        panel.join.clear();
+    }
 }
 
 /// Shared or joined: how it's going, the join link on request, and Stop.
 fn shared(ui: &mut egui::Ui, t: &Tokens, live: &Live, role: Option<Role>, panel: &mut Panel, command: &mut Option<(&'static str, serde_json::Value)>) {
-    let state = match &live.state {
-        State::Connecting => "Connecting to the relay…".to_string(),
-        State::Connected(_) if live.joining => "Connected; waiting for the project…".into(),
-        State::Connected(_) => "Connected.".into(),
+    match &live.state {
+        State::Connecting => state(ui, t, Icon::Clock, t.text_muted, "Connecting to the relay…"),
+        State::Connected(_) if live.joining => state(ui, t, Icon::Clock, t.text_muted, "Connected; waiting for the project…"),
+        State::Connected(_) => state(ui, t, Icon::Success, t.done, "Connected."),
         State::Reconnecting { why, at } => {
             let secs = at.saturating_duration_since(Instant::now()).as_secs();
-            format!("Disconnected: {why}. Trying again in {secs} s; your changes here are kept.")
+            state(ui, t, Icon::Warning, t.stale, &format!("Disconnected: {why}. Trying again in {secs} s; your changes here are kept."));
         }
     };
-    ui.label(state);
     let role = match role {
         // Said below, with why.
         Some(Role::Owner | Role::Edit | Role::Comment) if live.status.needs_newer.read_only => "You can look at this project, not change it.",
@@ -1030,31 +1045,35 @@ fn shared(ui: &mut egui::Ui, t: &Tokens, live: &Live, role: Option<Role>, panel:
         Some(Role::View) => "You can look at this project; changes aren't yours to make.",
         None => "Waiting for the relay to say what you may do.",
     };
-    ui.label(egui::RichText::new(role).color(t.text_muted));
+    quiet(ui, t, role);
     open_warning(ui, t, live.link.relay());
     if let Some(newer) = live.status.needs_newer.said() {
-        ui.label(egui::RichText::new(newer).color(t.stale));
+        remark(ui, t, Tone::Warning, newer);
     }
     if matches!(live.link.key(), Key::Room(_)) {
-        ui.separator();
-        ui.label(egui::RichText::new("Anyone with the join link can open and edit this project.").color(t.text_muted));
+        controls::section_head(ui, t, "Join link", "");
+        quiet(ui, t, "Anyone with the join link can open and edit this project.");
+        if panel.show_link {
+            floating::facts(ui, t, |ui| ui.add(egui::Label::new(egui::RichText::new(live.link.reveal()).monospace()).wrap()));
+        }
         ui.horizontal(|ui| {
-            if ui.button("Copy join link").clicked() {
+            if controls::button("Copy join link").look(Look::Primary).icon(Icon::Copy).show(ui, t).clicked() {
                 ui.ctx().copy_text(live.link.reveal());
             }
             let toggle = if panel.show_link { "Hide" } else { "Show" };
-            if ui.button(toggle).clicked() {
+            if controls::button(toggle).show(ui, t).clicked() {
                 panel.show_link = !panel.show_link;
             }
         });
-        if panel.show_link {
-            ui.add(egui::Label::new(egui::RichText::new(live.link.reveal()).monospace()).wrap());
+    }
+    ui.add_space(t.space_s);
+    floating::rule(ui, t);
+    ui.add_space(t.space_s);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        if floating::flush(ui, t, controls::button("Stop sharing").look(Look::Danger)).clicked() {
+            *command = Some(("share.stop", json!({})));
         }
-    }
-    ui.separator();
-    if ui.button("Stop sharing").clicked() {
-        *command = Some(("share.stop", json!({})));
-    }
+    });
 }
 
 #[cfg(test)]

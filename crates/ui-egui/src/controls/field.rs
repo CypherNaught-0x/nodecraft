@@ -23,6 +23,8 @@ pub struct Field<'a> {
     pub empty: Option<&'a str>,
     /// The most characters it takes.
     pub limit: Option<usize>,
+    /// Whoever sees it could use it: it is shown as dots.
+    pub secret: bool,
     /// Its own id, for a field whose focus is asked for by name.
     pub id: Option<egui::Id>,
 }
@@ -34,7 +36,7 @@ impl Field<'_> {
             let id = self.id.unwrap_or_else(|| ui.make_persistent_id(("field", self.label)));
             // "No cap USD" would say nothing: the unit belongs to a number.
             let unit = self.unit.filter(|_| self.empty.is_none() || !value.is_empty() || ui.memory(|memory| memory.has_focus(id)));
-            let mut edit = egui::TextEdit::singleline(value).id(id).desired_width(f32::INFINITY);
+            let mut edit = egui::TextEdit::singleline(value).id(id).password(self.secret).desired_width(f32::INFINITY);
             if let Some(empty) = self.empty {
                 edit = edit.hint_text(empty);
             }
