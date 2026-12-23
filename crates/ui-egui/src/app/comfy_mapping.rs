@@ -141,7 +141,7 @@ fn rows(ui: &mut Ui, salt: &str, count: usize, t: &Tokens, add: impl FnMut(&mut 
 }
 /// One row: whether `name` is shown and where it stands, `detail`, and `text` to edit. Says whether it
 /// was moved up or down.
-fn field_row(ui: &mut Ui, t: &Tokens, name: &str, key: &str, on: &mut bool, detail: &str, text: (&mut String, usize), ends: [bool; 2]) -> Option<bool> {
+fn field_row(ui: &mut Ui, t: &Tokens, [name, key]: [&str; 2], on: &mut bool, detail: &str, text: (&mut String, usize), ends: [bool; 2]) -> Option<bool> {
     let mut moved = None;
     ui.spacing_mut().item_spacing = Vec2::splat(t.space_xs);
     let line = Vec2::new(ui.available_width(), t.icon_button_height);
@@ -180,7 +180,7 @@ fn inputs(ui: &mut Ui, f: &mut Fields, tab: Tab, filter: &str, t: &Tokens) {
         ui.push_id(&key, |ui| {
             let ends = [place > 0, place.saturating_add(1) < indices.len()];
             let (name, detail) = (format!("Show {key}"), format!("{} · {}", row.label, row.kind));
-            if let Some(up) = field_row(ui, t, &name, &key, &mut row.selected, &detail, (&mut row.name, 256), ends) {
+            if let Some(up) = field_row(ui, t, [&name, &key], &mut row.selected, &detail, (&mut row.name, 256), ends) {
                 moved = beside(&indices, place, up).map(|to| (index, to));
             }
         });
@@ -206,7 +206,7 @@ fn outputs(ui: &mut Ui, f: &mut Fields, filter: &str, t: &Tokens) {
         ui.push_id(&row.node, |ui| {
             let ends = [place > 0, place.saturating_add(1) < indices.len()];
             let (name, key, detail) = (format!("Show result {}", row.node), format!("result {}", row.node), format!("{} result", media_label(row.media)));
-            if let Some(up) = field_row(ui, t, &name, &key, &mut row.selected, &detail, (&mut row.label, 256), ends) {
+            if let Some(up) = field_row(ui, t, [&name, &key], &mut row.selected, &detail, (&mut row.label, 256), ends) {
                 moved = beside(&indices, place, up).map(|to| (index, to));
             }
         });
