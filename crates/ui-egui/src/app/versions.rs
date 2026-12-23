@@ -17,6 +17,21 @@ pub(super) struct Kept {
     pub(super) name: String,
 }
 
+/// What changed since a version, for the document revision it was said at.
+type Since = ((VersionId, u64), Result<Vec<String>, String>);
+/// The earlier saves of a file, for what the file held when they were listed.
+type Saves = ((nodecraft_format::StorageLocation, Option<nodecraft_types::Blake3>), Result<Vec<Save>, String>);
+
+/// An earlier save of the project's file, as `file.versions` says it.
+#[derive(Clone, Debug, serde::Deserialize)]
+struct Save {
+    id: String,
+    saved_ms: u64,
+    cards: u32,
+    canvases: u32,
+    bytes: u64,
+}
+
 /// What the panel remembers between frames.
 #[derive(Default)]
 pub(super) struct VersionsPanel {
@@ -26,8 +41,10 @@ pub(super) struct VersionsPanel {
     /// The version whose details are shown, and whether they are to be scrolled into view.
     chosen: Option<VersionId>,
     reveal: bool,
-    /// What changed since the chosen version, for the document revision it was said at.
-    since: Option<((VersionId, u64), Result<Vec<String>, String>)>,
+    since: Option<Since>,
+    saves: Option<Saves>,
+    /// Asking whether to delete the earlier saves.
+    forgetting: bool,
     /// The chosen version's name and note while they are being changed.
     renaming: Option<(String, String)>,
     /// Asking whether to delete the chosen version.
@@ -47,6 +64,7 @@ enum Asked {
     Open(Kept),
     Rename(VersionId, String, String),
     Delete(VersionId),
+    Forget,
 }
 
 impl VersionsPanel {
@@ -90,13 +108,18 @@ pub(super) fn date(ms: u64) -> Option<String> {
     Some(format!("{} {month} {}, {:02}:{:02}", date.get_date(), date.get_full_year(), date.get_hours(), date.get_minutes()))
 }
 
-/// "22 Dec 2026, 14:03 · 12 cards".
-fn facts(version: &Version) -> String {
-    let cards = match (version.cards, version.canvases) {
+/// "12 cards", or "12 cards on 3 canvases".
+fn holds(cards: u32, canvases: u32) -> String {
+    match (cards, canvases) {
         (1, 0 | 1) => "1 card".to_owned(),
         (cards, 0 | 1) => format!("{cards} cards"),
         (cards, canvases) => format!("{cards} card{} on {canvases} canvases", if cards == 1 { "" } else { "s" }),
-    };
+    }
+}
+
+/// "22 Dec 2026, 14:03 · 12 cards".
+fn facts(version: &Version) -> String {
+    let cards = holds(version.cards, version.canvases);
     // A version kept where there is no clock has no date.
     match (version.created_ms > 0).then(|| date(version.created_ms)).flatten() {
         Some(date) => format!("{date} · {cards}"),
@@ -117,6 +140,7 @@ impl NodeCraftApp {
             self.versions.choose(None);
         }
         self.say_what_changed();
+        self.list_earlier_saves();
         let why_not_save = self.why_not_keep();
         let why = |id: &str, params: serde_json::Value| self.session.enabled(id, &params).err().map(|error| error.message);
         let chosen = self.versions.chosen.map(|id| Offers {
@@ -124,6 +148,7 @@ impl NodeCraftApp {
             open: why("version.open", json!({"id": id, "discard_dirty": true})),
             change: why("version.delete", json!({"id": id})),
         });
+        let why_not_open = why("file.restore_version", json!({"id": "1", "discard_dirty": true}));
         let mut open = true;
         let mut asked = None;
         let panel = &mut self.versions;
@@ -132,6 +157,9 @@ impl NodeCraftApp {
             .open(&mut open)
             .show(ctx, |ui| {
                 asked = body(ui, panel, &versions, why_not_save.as_deref(), chosen.as_ref(), t);
+                if let Some(wanted) = earlier_saves(ui, panel, why_not_open.as_deref(), t) {
+                    asked = Some(wanted);
+                }
             });
         self.versions.open = open;
         if let Some(asked) = asked {
@@ -161,6 +189,25 @@ impl NodeCraftApp {
             lines.into_iter().filter_map(|line| line.as_str().map(str::to_owned)).collect()
         });
         self.versions.since = Some((at, since));
+    }
+
+    /// Lists the earlier saves of the project's file, again after each save.
+    fn list_earlier_saves(&mut self) {
+        let status = self.session.file_status();
+        let Some(location) = status.location else {
+            self.versions.saves = None;
+            return;
+        };
+        // Its storage is with the save or open while that runs.
+        let at = (location, self.session.saved_file());
+        if status.operation.is_some() || self.versions.saves.as_ref().is_some_and(|(listed, _)| *listed == at) {
+            return;
+        }
+        let saves = self.session.dispatch("file.versions", &json!({})).and_then(|mut found| {
+            let saves = found.get_mut("versions").map(serde_json::Value::take).unwrap_or_default();
+            serde_json::from_value(saves).map_err(|_| Error::new(ErrorKind::Internal, "the earlier saves couldn't be listed"))
+        });
+        self.versions.saves = Some((at, saves.map_err(|error| error.message)));
     }
 
     fn versions_asked(&mut self, ctx: &egui::Context, asked: Asked) {
@@ -195,6 +242,10 @@ impl NodeCraftApp {
             }),
             Asked::Rename(id, name, note) => self.session.dispatch("version.rename", &json!({"id": id, "name": name, "note": note})).map(|_| {
                 self.versions.renaming = None;
+            }),
+            Asked::Forget => self.session.dispatch("file.forget_versions", &json!({"confirm": true})).map(|_| {
+                self.versions.forgetting = false;
+                self.versions.saves = None;
             }),
             Asked::Delete(id) => self.session.dispatch("version.delete", &json!({"id": id})).map(|_| ()),
         };
@@ -369,6 +420,50 @@ fn details(ui: &mut egui::Ui, panel: &mut VersionsPanel, version: &Version, offe
             panel.deleting = true;
         }
     });
+    asked
+}
+
+/// What the project's file held before each of its last saves.
+fn earlier_saves(ui: &mut egui::Ui, panel: &mut VersionsPanel, why_not_open: Option<&str>, t: &Tokens) -> Option<Asked> {
+    let mut asked = None;
+    let (_, saves) = panel.saves.as_ref()?;
+    let saves = match saves {
+        // Nothing keeps them here, or nothing was saved over yet.
+        Ok(saves) if saves.is_empty() => return None,
+        Ok(saves) => saves,
+        Err(why) => {
+            controls::section_head(ui, t, "Earlier saves", "");
+            inline_error(ui, t, why);
+            return None;
+        }
+    };
+    controls::section_head(ui, t, "Earlier saves", &saves.len().to_string());
+    controls::note(ui, t, "What this project's file held before each save: the last ten, then one a day for a month.");
+    for save in saves {
+        let name = date(save.saved_ms).unwrap_or_else(|| "Unknown date".into());
+        let hint = format!("{} · {}", holds(save.cards, save.canvases), super::project_storage::amount(save.bytes));
+        controls::Entry { name: &name, hint: &hint, ..Default::default() }.show(ui, t, |ui| {
+            let open = controls::button("Open as copy").name(&format!("Open as copy, {name}")).size(Size::Card).enabled(why_not_open).show(ui, t);
+            if open.on_hover_text("Open it in this window as an unsaved project. This project's file stays as it is.").clicked() {
+                let said = format!("The save of {name}");
+                asked = Some(Asked::Open(Kept { command: "file.restore_version", params: json!({"id": save.id}), name: said }));
+            }
+        });
+    }
+    if panel.forgetting {
+        let bytes = saves.iter().fold(0u64, |sum, save| sum.saturating_add(save.bytes));
+        ui.add(egui::Label::new(Role::Hint.text(format!("Delete these earlier saves ({}) for good?", super::project_storage::amount(bytes)), t.text)).wrap());
+        crate::floating::answers(ui, t, |ui| {
+            if controls::button("Delete for good").look(Look::DangerFinal).show(ui, t).clicked() {
+                asked = Some(Asked::Forget);
+            }
+            if controls::button("Keep them").look(Look::Quiet).show(ui, t).clicked() {
+                panel.forgetting = false;
+            }
+        });
+    } else if controls::button("Delete earlier saves…").look(Look::Quiet).size(Size::Card).show(ui, t).clicked() {
+        panel.forgetting = true;
+    }
     asked
 }
 

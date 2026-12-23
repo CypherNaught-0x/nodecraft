@@ -144,6 +144,17 @@ mod native {
                 _ => FileChange::Changed,
             }
         }
+        /// The same metadata, whatever either says of the content.
+        pub(crate) fn same_stamp(&self, other: &Self) -> bool {
+            self.stamp == other.stamp
+        }
+        /// Whether the metadata differs from `before` in nothing but the time of the last change to
+        /// the metadata itself, as after the file got another name: writing to it moves its
+        /// modification time too.
+        pub(crate) fn only_renamed_since(&self, before: &Self) -> bool {
+            let of = |stamp: &Stamp| (stamp.bytes, stamp.modified, stamp.inode.map(|(device, inode, _, _)| (device, inode)));
+            before.stamp.modified.is_some() && of(&self.stamp) == of(&before.stamp)
+        }
         /// Whether the file at `path` has exactly the metadata recorded here (or still isn't there),
         /// an unknown modification time included. Tells whether a file just compared by content has
         /// moved since; on its own it doesn't prove one unchanged, as [`Self::check`] does.

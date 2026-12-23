@@ -55,7 +55,10 @@ impl StorageSetup {
     }
     /// The storage over [`Self::recovery`], which takes the journal's lock.
     fn storage(&self) -> Result<NativeStorage, Error> {
-        NativeStorage::with_locks(self.recovery.clone(), self.lock_folder())
+        let mut storage = NativeStorage::with_locks(self.recovery.clone(), self.lock_folder())?;
+        // Beside the journal, where every window with these settings looks.
+        storage.keep_earlier_saves(self.recovery.with_file_name("earlier-saves"), nodecraft_format::EarlierLimits::default());
+        Ok(storage)
     }
 }
 

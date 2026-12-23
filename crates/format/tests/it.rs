@@ -8,6 +8,8 @@ mod archive;
 mod archive_plan147;
 #[path = "compatibility.rs"]
 mod compatibility;
+#[path = "earlier_saves.rs"]
+mod earlier_saves;
 #[path = "format_family.rs"]
 mod format_family;
 #[path = "frame_plan147.rs"]

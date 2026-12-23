@@ -109,7 +109,7 @@ struct Save {
     overwrite: bool,
 }
 
-fn available(c: &Context<'_>) -> Result<(), Error> {
+pub(crate) fn available(c: &Context<'_>) -> Result<(), Error> {
     if c.file.available {
         Ok(())
     } else {

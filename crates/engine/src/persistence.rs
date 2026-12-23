@@ -220,6 +220,8 @@ fn restore(
 pub(crate) enum CopyFrom {
     /// A state the project itself keeps.
     Snapshot(Box<Snapshot>),
+    /// What the host kept of a project file from before a save.
+    EarlierSave { location: StorageLocation, id: String },
 }
 enum Outcome {
     Saved {
@@ -790,6 +792,12 @@ impl Persistence {
             Started::Done(Settled::Saved(_) | Settled::Opened(_)) => Err(Error::new(ErrorKind::Internal, "a recovery finished as another operation")),
         }
     }
+    /// Asks the storage something outside a file operation; refused while one runs.
+    pub fn with_storage<T>(&mut self, ask: impl FnOnce(&mut dyn ProjectStorage) -> Result<T, Error>) -> Result<T, Error> {
+        self.idle()?;
+        let storage = self.store.get()?;
+        guard(|| ask(storage))
+    }
     /// Opens a kept state as an untitled, unsaved project, as [`Self::recover`] adopts recovered
     /// work: nothing is replaced until its checkpoint is published.
     pub fn open_copy(
@@ -799,16 +807,21 @@ impl Persistence {
         runner: Option<&dyn SaveRunner>,
     ) -> Result<Started<Box<OpenedDocument>>, Error> {
         self.idle()?;
-        let CopyFrom::Snapshot(snapshot) = &from;
-        self.preflight_recover(snapshot, &context)?;
+        // An earlier save is read, and its room checked, with the rest of the work.
+        if let CopyFrom::Snapshot(snapshot) = &from {
+            self.preflight_recover(snapshot, &context)?;
+        }
         let control = Control::new(FilePhase::Preparing);
         let (capability, metrics) = (self.capability, self.metrics.clone());
         let work = {
             let control = control.clone();
             move |storage: &mut dyn ProjectStorage| {
                 let result = guard(|| {
-                    let CopyFrom::Snapshot(snapshot) = from;
-                    restore(storage, *snapshot, None, context, capability, &control, &metrics)
+                    let snapshot = match from {
+                        CopyFrom::Snapshot(snapshot) => *snapshot,
+                        CopyFrom::EarlierSave { location, id } => storage.earlier_save(&location, &id, &control.cancel, &metrics)?,
+                    };
+                    restore(storage, snapshot, None, context, capability, &control, &metrics)
                 });
                 Outcome::Copied { result }
             }

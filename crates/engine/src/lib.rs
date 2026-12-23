@@ -39,6 +39,7 @@ pub mod describe_cmds;
 pub mod diagnostics;
 pub mod diagnostics_cmds;
 pub mod document_cmds;
+pub mod earlier_save_cmds;
 pub mod edge_cmds;
 pub mod element_bundle;
 pub mod element_cmds;

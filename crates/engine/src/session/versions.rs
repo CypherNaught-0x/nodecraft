@@ -94,6 +94,19 @@ impl Session {
         }
     }
 
+    /// `file.versions` and the commands beside it: what the host kept of the project's file.
+    pub(super) fn earlier_save_request(&mut self, command: &'static str, request: crate::earlier_save_cmds::Request) -> Result<Value, Error> {
+        use crate::earlier_save_cmds::Request as Earlier;
+        if let Earlier::Open { location, id, discard_dirty, background } = request {
+            return self.open_copy(command, CopyFrom::EarlierSave { location, id }, discard_dirty, background);
+        }
+        let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
+        storage.with_storage(|storage| match request {
+            Earlier::Forget { location } => Ok(json!({"deleted": storage.forget_earlier_saves(&location)?})),
+            Earlier::List { location } | Earlier::Open { location, .. } => Ok(crate::earlier_save_cmds::summary(&storage.earlier_saves(&location)?)),
+        })
+    }
+
     /// Replaces the document with a copy of a kept state of a project, untitled and unsaved, as
     /// opening a file replaces it: refused over unsaved changes unless told to discard them, and
     /// with `background` it runs on the save runner until [`Self::poll_file`] says it opened.

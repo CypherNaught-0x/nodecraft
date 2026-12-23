@@ -19,6 +19,12 @@ manifest whose states are assets, so the media they name is held once and counts
 wherever assets do. A file that holds any is manifest version 5 in either container; older builds
 refuse it instead of dropping them. Without versions the numbers stay 3 and 4.
 
+On the desktop each save first links the file it replaces into `earlier-saves/` beside the recovery
+journal ([decision](decisions/2026-12-22-earlier-saves.md)): the last ten saves of a project and then one a
+day for a month, within 5 GiB a project and 20 GiB in all. `file.versions` lists them,
+`file.restore_version` opens one as an untitled copy and `file.forget_versions` deletes them. They are kept
+under the resolved path of the file, so a project that is moved starts a new list.
+
 Native output selects current graph version v3 when the actual stored-ZIP layout fits every
 small limit and uses no ZIP64 field or footer; otherwise it selects streaming container v4,
 carrying the same current graph vocabulary. Both outputs stay sealed StreamingV2 plans;

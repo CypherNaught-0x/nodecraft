@@ -180,7 +180,8 @@ impl Impact {
                 about(&mut said, params, names);
                 Self::Edit(said.done())
             }
-            Effect::Version { request: crate::version_cmds::Request::Compare { .. } } => Self::Read,
+            Effect::Version { request: crate::version_cmds::Request::Compare { .. } }
+            | Effect::EarlierSave { request: crate::earlier_save_cmds::Request::List { .. } } => Self::Read,
             Effect::Version { request: crate::version_cmds::Request::Keep(_) | crate::version_cmds::Request::Restore { .. } }
             | Effect::Edit { .. }
             | Effect::Undo
@@ -206,6 +207,7 @@ impl Impact {
             // A batch export is the same kind of host effect as `history.export`.
             Effect::Open { .. }
             | Effect::Version { .. }
+            | Effect::EarlierSave { .. }
             | Effect::CancelFile
             | Effect::CancelExport { .. }
             | Effect::Save { .. }
@@ -248,6 +250,15 @@ fn asked(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Effe
             if *discard_dirty {
                 said.line("Throws away changes that aren't saved".into(), true);
             }
+        }
+        Effect::EarlierSave { request: crate::earlier_save_cmds::Request::Open { discard_dirty, .. } } => {
+            said.line("Opens a copy of an earlier save in place of this project".into(), false);
+            if *discard_dirty {
+                said.line("Throws away changes that aren't saved".into(), true);
+            }
+        }
+        Effect::EarlierSave { request: crate::earlier_save_cmds::Request::Forget { location } } => {
+            said.line(format!("Deletes the earlier saves of {} for good", place(location)), true);
         }
         Effect::Save { location: Some(location), .. } => said.line(format!("Saves the project to {}", place(location)), false),
         Effect::Save { location: None, .. } => said.line("Saves the project to its file".into(), false),

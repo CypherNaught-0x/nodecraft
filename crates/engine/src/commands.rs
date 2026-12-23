@@ -212,6 +212,10 @@ pub enum Effect {
     Version {
         request: crate::version_cmds::Request,
     },
+    /// Reads or opens what the host kept of the project's file, `file.versions`.
+    EarlierSave {
+        request: crate::earlier_save_cmds::Request,
+    },
     Open {
         location: nodecraft_format::StorageLocation,
         discard_dirty: bool,
@@ -390,6 +394,7 @@ impl Registry {
             crate::deck_export::specs,
             crate::save_copy_cmds::specs,
             crate::version_cmds::specs,
+            crate::earlier_save_cmds::specs,
             crate::timeline_cmds::specs,
             crate::interchange_cmds::specs,
             crate::timeline_captions::specs,

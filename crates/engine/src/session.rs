@@ -1526,6 +1526,7 @@ impl Session {
                 return guard(|| crate::export::write(&self.assets, &what, &path, overwrite));
             }
             Effect::Version { request } => return self.version_request(spec.id, request),
+            Effect::EarlierSave { request } => return self.earlier_save_request(spec.id, request),
             Effect::Copy { what } => {
                 let clip = guard(|| crate::copy_cmds::read(&self.assets, what))?;
                 let result = crate::copy_cmds::summary(&clip);
@@ -1862,6 +1863,7 @@ impl Session {
             }
             Effect::None { .. }
             | Effect::Version { .. }
+            | Effect::EarlierSave { .. }
             | Effect::DocumentExtract { .. }
             | Effect::PreparedRun { .. }
             | Effect::Service { .. }

@@ -128,6 +128,46 @@ fn opening_a_copy_asks_about_unsaved_changes_and_leaves_the_file() {
     assert_eq!(saved.project.canvases().values().map(|canvas| canvas.nodes().len()).sum::<usize>(), before + 1);
 }
 
+/// What a save wrote over can be opened again, and leaves the file alone.
+#[test]
+fn an_earlier_save_is_listed_and_opened_as_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(on_disk(dir.path()));
+    let before = cards(&h);
+    let file = dir.path().join("work.ncraft");
+    h.state_mut().session.dispatch("file.save_as", &json!({"location": file})).unwrap();
+    h.state_mut().versions.open();
+    h.run();
+    assert!(h.query_by_label_contains("Earlier saves").is_none(), "nothing was saved over yet");
+    note(h.state_mut(), 9, "a later idea");
+    h.state_mut().session.dispatch("file.save", &json!({})).unwrap();
+    h.run();
+    let written = std::fs::read(&file).unwrap();
+    h.get_by_label_contains("What this project's file held");
+    let open = |h: &Window| h.query_all_by(|node| node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with("Open as copy, "))).count();
+    assert_eq!(open(&h), 1);
+    h.get_by(|node| node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with("Open as copy, "))).click();
+    for _ in 0..400 {
+        if h.state().session.file_status().location.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
+    h.run();
+    assert_eq!(cards(&h), before, "{:?}", h.state().notice);
+    assert!(h.state().session.file_status().location.is_none());
+    assert_eq!(std::fs::read(&file).unwrap(), written);
+    assert_eq!(open(&h), 0, "the copy has no file, so no earlier saves");
+
+    // Opened again, they can be deleted.
+    h.state_mut().session.dispatch("file.open", &json!({"location": file, "discard_dirty": true})).unwrap();
+    h.run();
+    press(&mut h, "Delete earlier saves…");
+    press(&mut h, "Delete for good");
+    assert_eq!(open(&h), 0);
+}
+
 #[test]
 fn choosing_it_in_the_palette_opens_the_panel() {
     let mut h = window(NodeCraftApp::with_services(Default::default()).unwrap());
@@ -138,6 +178,28 @@ fn choosing_it_in_the_palette_opens_the_panel() {
     h.key_press(egui::Key::Enter);
     h.run();
     assert!(h.state().palette.is_none() && h.state().versions.open, "{:?}", h.state().notice);
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_earlier_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = std::cell::Cell::new(0);
+    let full = || {
+        folder.set(folder.get() + 1);
+        let dir = dir.path().join(folder.get().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = on_disk(&dir);
+        app.session.dispatch("file.save_as", &json!({"location": dir.join("sea.ncraft")})).unwrap();
+        for n in 0..3u8 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            note(&mut app, n + 20, "A calm sea at dusk");
+            app.session.dispatch("file.save", &json!({})).unwrap();
+        }
+        app.versions.open();
+        app
+    };
+    crate::app::appearance::look_tests::at_every_size("earlier-saves", full, (Role::Button, "Open as copy, "), |h| h.run_steps(20));
 }
 
 #[test]

@@ -58,9 +58,9 @@ pub use assets::{AssetStore, MAX_ASSET_BYTES, MAX_ASSETS, MAX_TOTAL_ASSET_BYTES,
 pub use baseline::{FileBaseline, FileChange, is_changed_on_disk};
 pub use checkpoint_plan::CheckpointPlan;
 pub use frame_plan::{FramePlan, MAX_STREAM_JOURNAL_BYTES, MAX_STREAM_TAIL_BYTES, RecordedAssets};
-pub use storage::{LoadedProject, MemoryStorage, PreparedSnapshot, ProjectAccess, ProjectStorage, StorageLocation};
 #[cfg(not(target_arch = "wasm32"))]
-pub use storage::{NativeStorage, SpaceReport};
+pub use storage::{EarlierLimits, NativeStorage, SpaceReport};
+pub use storage::{EarlierSave, LoadedProject, MemoryStorage, PreparedSnapshot, ProjectAccess, ProjectStorage, StorageLocation};
 
 fn invalid(message: &'static str) -> nodecraft_types::Error {
     nodecraft_types::Error::new(nodecraft_types::ErrorKind::InvalidInput, message)
