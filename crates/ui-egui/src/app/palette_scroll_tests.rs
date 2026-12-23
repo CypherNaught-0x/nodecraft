@@ -119,7 +119,8 @@ fn install_turn_into(h: &mut Harness<'static, NodeCraftApp>) {
         Pos2::new(40.0, 80.0),
     );
     // Exercise a registry with more compatible entries than fit, independently of built-in count.
-    menu.entries = (0..30).map(|i| turn_into::Entry { kind: nodecraft_nodes::router::ID.into(), label: format!("Choice {i:02}"), key: None }).collect();
+    let router = menu.entries.iter().find(|entry| entry.kind == nodecraft_nodes::router::ID).unwrap().clone();
+    menu.entries = (0..30).map(|i| turn_into::Entry { label: format!("Choice {i:02}"), key: None, ..router.clone() }).collect();
     h.state_mut().turn_into = Some(menu);
     h.run();
 }
@@ -158,7 +159,7 @@ fn turn_into_scrolls_and_keyboard_highlight_stays_visible() {
     wheel(&mut h, pos, egui::Modifiers::NONE);
     assert!(h.state().turn_into.is_some(), "wheel must not dismiss Turn into");
     assert_eq!(h.state().view, view);
-    h.get_by_label("Turn into Choice 16");
+    h.get_by_label("Turn into Choice 12");
     // Pointer movement during scrolling may highlight a row; start from the first explicitly.
     h.state_mut().turn_into.as_mut().unwrap().highlighted = 0;
     for _ in 0..25 {

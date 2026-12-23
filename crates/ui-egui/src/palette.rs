@@ -4,12 +4,14 @@
 //! without a UI.
 //!
 //! With nothing typed it lists sections (#1121): Recent (the last few chosen, view state only),
-//! the node kinds by the media they make, Actions, then Commands, each row with its modality
-//! colour, a one-line summary and its shortcut right-aligned. Typing ranks every entry together,
-//! naming its section on the right. A command that can't run now is listed greyed, after those
-//! that can, with the reason in place of its summary; choosing it does nothing.
-use crate::stock::StockUi as _;
+//! the node kinds by the media they make, Actions, then Commands, each row with an icon in the
+//! colour of its media, a one-line summary and its shortcut right-aligned. Typing ranks every entry
+//! together, naming its section on the right. A command that can't run now is listed greyed, after
+//! those that can, with the reason in place of its summary; choosing it does nothing.
+use crate::controls::{self, ChoiceRow, Tile};
+use crate::icons::Icon;
 use crate::theme::Tokens;
+use crate::type_roles::Role;
 use egui::{Pos2, Rect, Vec2};
 use nodecraft_types::{Error, ErrorKind, Modality};
 
@@ -160,7 +162,7 @@ fn ports_summary(input: Option<Modality>, output: Option<Modality>) -> String {
 }
 
 /// An error message as a row reads it: its first letter capitalised.
-fn sentence(message: &str) -> String {
+pub(crate) fn sentence(message: &str) -> String {
     let mut chars = message.trim().chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -328,11 +330,36 @@ pub fn row_name(ctx: &egui::Context, entry: &Entry) -> String {
     }
 }
 
-/// A row's shortcut, right-aligned in monospace: `text_muted` at rest, the selection colour on
-/// the highlighted row so it keeps its contrast there.
-pub(crate) fn shortcut_chip(ctx: &egui::Context, shortcut: &str, selected: bool, t: &Tokens) -> egui::RichText {
-    let text = egui::RichText::new(crate::shortcut::format_shortcut(ctx, shortcut)).monospace().size(t.label_size);
-    if selected { text } else { text.color(t.text_muted) }
+/// The picture that leads a node's row: what it makes, or that it is an action, in the colour of the
+/// media it makes or works on.
+pub(crate) fn tile(section: Section, modality: Option<Modality>, t: &Tokens) -> Tile<'static> {
+    let icon = match (section, modality) {
+        (Section::Action, _) => Icon::Sliders,
+        (_, Some(modality)) => Icon::of(modality),
+        (_, None) => Icon::File,
+    };
+    Tile::Kind(icon, modality.map_or(t.text_muted, |modality| t.wire(modality)))
+}
+
+/// The picture that leads a command's row, by what it is about.
+fn command_icon(id: &str) -> Icon {
+    match id.split('.').next().unwrap_or_default() {
+        "run" => Icon::Run,
+        "edit" | "history" => Icon::Clock,
+        "canvas" | "view" | "layers" => Icon::Map,
+        "file" | "project" | "document" | "export" => Icon::File,
+        "library" | "folder" => Icon::Open,
+        "element" => Icon::Elements,
+        "template" | "templates" | "recipe" => Icon::Technique,
+        "comfy" | "comfyui" => Icon::Server,
+        "share" | "comment" => Icon::Share,
+        "keys" => Icon::Key,
+        "usage" => Icon::Wallet,
+        "tag" => Icon::Tag,
+        "plugins" => Icon::Plugin,
+        "app" => Icon::Info,
+        _ => Icon::Sliders,
+    }
 }
 
 /// Where the popup goes: its top-left and the height its list gets. It keeps `width` and `want`
@@ -401,16 +428,6 @@ pub enum Outcome {
     Chosen(Target),
 }
 
-/// Heights of a heading and an entry row, from the current fonts.
-fn heights(ctx: &egui::Context, t: &Tokens) -> (f32, f32) {
-    let style = ctx.global_style();
-    let body = egui::TextStyle::Body.resolve(&style);
-    let small = egui::TextStyle::Small.resolve(&style);
-    let (body, small) = ctx.fonts_mut(|fonts| (fonts.row_height(&body), fonts.row_height(&small)));
-    let pad = t.control_vertical_padding * 2.0;
-    (small + t.control_gap * 2.0, body + small + pad * 2.0)
-}
-
 impl Palette {
     pub(crate) fn query_id() -> egui::Id {
         egui::Id::new("quick_add_palette_query")
@@ -422,6 +439,31 @@ impl Palette {
 
     pub(crate) fn release_text_focus(ctx: &egui::Context) {
         ctx.memory_mut(|memory| memory.surrender_focus(Self::query_id()));
+    }
+
+    /// Where the query is typed, across the top of the popup, and the line below it.
+    fn input(&mut self, ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), INPUT), egui::Sense::hover());
+        let mut place = ui
+            .new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(t.card_padding, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let place = &mut place;
+        place.spacing_mut().item_spacing.x = t.space_s;
+        controls::mark(place, t, Icon::Search, t.text_muted, INPUT);
+        let role = Role::Title.weight(400.0);
+        let cap = controls::key_cap_width(place, t, "esc") + t.space_s;
+        let edit = egui::TextEdit::singleline(&mut self.query)
+            .id(Self::query_id())
+            .hint_text(role.text("Add a node or run a command…", t.text_muted))
+            .font(role.format(t.text).font_id)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .desired_width((place.available_width() - cap).max(0.0))
+            .char_limit(QUERY_CHARS);
+        let edit = place.add(edit);
+        controls::key_cap(place, t, "esc");
+        ui.painter().hline(rect.x_range(), rect.bottom(), egui::Stroke::new(t.stroke_hairline, t.hairline));
+        ui.add_space(t.stroke_hairline);
+        edit
     }
 
     pub fn new(world: Pos2, screen: Pos2) -> Self {
@@ -454,30 +496,24 @@ impl Palette {
         self.highlighted = self.highlighted.min(last);
         // The double-click that opened the palette must not count as a click elsewhere.
         let first_frame = self.focus;
-        let (header_height, row_height) = heights(ctx, t);
+        let (header_height, row_height) = (controls::section_height(t), t.bar_height);
         let item_height = |item: &Item| if matches!(item, Item::Header(_)) { header_height } else { row_height };
         // Placed for the whole list, not this query's matches, so the query field stays where it
         // opened while typing narrows the list.
         let full: f32 = layout(entries, "", &recent).iter().map(item_height).sum();
-        let margin = t.control_gap * 2.0;
         let content = ctx.content_rect();
-        let width = t.dialog_width.min((content.width() - t.navigation_margin * 2.0).max(t.card_width.min(content.width())));
+        let width = t.palette_width.min((content.width() - t.navigation_margin * 2.0).max(t.card_width.min(content.width())));
         // The query field and the frame; measured after the first frame.
-        let chrome = self.chrome.unwrap_or(margin * 2.0 + ctx.global_style().spacing.interact_size.y * 2.0);
+        let chrome = self.chrome.unwrap_or(INPUT + (t.stroke_hairline + t.space_xs) * 2.0);
         let want = chrome + full.min(row_height * MAX_ROWS as f32).max(row_height);
         let (top_left, list_height) = place(self.screen, width, want, chrome, content, t.navigation_margin);
         let mut chosen = None;
         let mut scrolled = None;
         let area = egui::Area::new(egui::Id::new("quick_add_palette")).order(egui::Order::Foreground).constrain(false).fixed_pos(top_left).show(ctx, |ui| {
-            crate::theme::panel_frame(t).inner_margin(margin).show(ui, |ui| {
-                ui.set_width((width - margin * 2.0 - t.stroke_hairline * 2.0).max(0.0));
-                let edit = ui.add_field(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .id(Self::query_id())
-                        .hint_text("Add a node or run a command…")
-                        .desired_width(f32::INFINITY)
-                        .char_limit(QUERY_CHARS),
-                );
+            crate::theme::panel_frame(t).inner_margin(0).show(ui, |ui| {
+                ui.set_width((width - t.stroke_hairline * 2.0).max(0.0));
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let edit = self.input(ui, t);
                 // Keep typing going to the query, even after a click on the popup's padding.
                 if self.focus || ui.ctx().memory(|m| m.focused().is_none()) {
                     edit.request_focus();
@@ -488,8 +524,12 @@ impl Palette {
                     items = layout(entries, &self.query, &recent);
                 }
                 let rows_now = rows(&items);
+                // A head has room above it; a row would touch the line.
+                if matches!(items.first(), Some(Item::Row { .. })) {
+                    ui.add_space(t.space_xs);
+                }
                 if rows_now.is_empty() {
-                    ui.label(egui::RichText::new("Nothing matches").color(t.text_muted));
+                    controls::empty(ui, t, Icon::Search, "Nothing matches", "Try another word.", None);
                 }
                 // Item tops in the list, and the highlighted row's (with its heading when it
                 // starts a section), to keep it in view.
@@ -528,6 +568,8 @@ impl Palette {
                 if first_frame || up || down || edit.changed() {
                     scroll = scroll.vertical_scroll_offset(offset.max(0.0));
                 }
+                // The rows' own right end keeps clear of it.
+                ui.spacing_mut().scroll.floating_allocated_width = 0.0;
                 let output = scroll.show_viewport(ui, |ui, viewport| {
                     ui.set_height(total);
                     let origin = ui.max_rect().min;
@@ -545,13 +587,19 @@ impl Palette {
                         }
                         let rect = Rect::from_min_size(origin + Vec2::new(0.0, top), Vec2::new(width, height));
                         match *item {
-                            Item::Header(title) => header(ui, rect, title, t),
+                            Item::Header(title) => {
+                                let rect = rect.shrink2(Vec2::new(t.space_m, 0.0));
+                                let mut place = ui.new_child(egui::UiBuilder::new().id_salt(("palette_header", title)).max_rect(rect));
+                                controls::section_head(&mut place, t, title, "");
+                            }
                             Item::Row { entry: at, hint } => {
                                 let Some(entry) = entries.get(at) else { continue };
                                 let selected = position == self.highlighted;
-                                let response = paint_row(ui, rect, entry, selected, hint, position, t);
+                                let rect = rect.shrink2(Vec2::new(t.space_xs, 0.0));
+                                let mut place = ui.new_child(egui::UiBuilder::new().id_salt(("palette_row", position)).max_rect(rect));
+                                let response = entry_row(&mut place, entry, selected, hint, t);
                                 // Follow the pointer only when it moves, so resting it doesn't fight ↑/↓.
-                                if response.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
+                                if response.contains_pointer() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
                                     self.highlighted = position;
                                 }
                                 if response.clicked() && entry.available() {
@@ -561,6 +609,7 @@ impl Palette {
                         }
                     }
                 });
+                ui.add_space(t.space_xs);
                 scrolled = Some((output.state.offset.y, output.inner_rect.height(), rows_now.is_empty()));
             });
         });
@@ -592,85 +641,27 @@ impl Palette {
     }
 }
 
-/// A section heading: small `text_muted` text, named for screen readers.
-fn header(ui: &mut egui::Ui, rect: Rect, title: &'static str, t: &Tokens) {
-    let response = ui.interact(rect, ui.id().with(("palette_header", title)), egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
-    let galley = egui::WidgetText::from(crate::type_roles::Role::Caps.text(title, t.text_muted)).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        rect.width(),
-        egui::TextStyle::Small,
-    );
-    let pos = Pos2::new(rect.left() + ui.spacing().button_padding.x, rect.bottom() - galley.size().y - t.control_vertical_padding);
-    ui.painter().galley(pos, galley, t.text_muted);
-}
+/// How tall the part is that the query is typed in.
+const INPUT: f32 = 48.0;
 
-/// One entry: its modality dot, label and shortcut on the first line, its summary (or why it
-/// can't run) and, when ranked, its section on the second. Greyed when it can't run.
-fn paint_row(ui: &mut egui::Ui, rect: Rect, entry: &Entry, selected: bool, hint: bool, position: usize, t: &Tokens) -> egui::Response {
-    let response = ui.interact(rect, ui.id().with(("palette_row", position)), egui::Sense::click());
-    // Named before `widget_info`, whose closure runs under the context's lock.
-    let name = row_name(ui.ctx(), entry);
-    let available = entry.available();
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, available, selected, &name));
-    let description = entry.description().to_owned();
-    if !description.is_empty() {
-        ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(description.clone()));
-    }
-    if !ui.is_rect_visible(rect) {
-        return response;
-    }
-    let painter = ui.painter();
-    if selected {
-        painter.rect_filled(rect, t.control_radius, t.selection_fill);
-    } else if response.hovered() {
-        painter.rect_filled(rect, t.control_radius, ui.visuals().widgets.hovered.weak_bg_fill);
-    }
-    // Greyed when it can't run, highlighted or not.
-    let (strong, muted) = match (selected, available) {
-        (_, false) => (t.text_muted, t.text_muted),
-        (true, true) => (t.selection_text, t.selection_text),
-        (false, true) => (t.text, t.text_muted),
+/// One entry: what it is, its label over its summary (or why it can't run), its section when the list
+/// mixes them, and its shortcut.
+fn entry_row(ui: &mut egui::Ui, entry: &Entry, selected: bool, hint: bool, t: &Tokens) -> egui::Response {
+    let key = entry.shortcut.as_deref().map(|key| crate::shortcut::format_shortcut(ui.ctx(), key));
+    let row = ChoiceRow {
+        tile: match entry.target {
+            Target::Kind(_) => tile(entry.section, entry.modality, t),
+            Target::Command(id) => Tile::Kind(command_icon(id), t.text_muted),
+        },
+        name: &entry.label,
+        say: Some(&row_name(ui.ctx(), entry)),
+        hint: &entry.summary,
+        sort: hint.then(|| entry.section.hint()),
+        key: key.as_deref(),
+        lit: selected,
+        why_not: entry.unavailable.as_deref(),
     };
-    let pad = ui.spacing().button_padding.x;
-    let inner = rect.shrink2(Vec2::new(pad, t.control_vertical_padding * 2.0));
-    let dot = t.tag_identity_size;
-    let text_left = inner.left() + dot + t.control_gap * 2.0;
-    if let Some(modality) = entry.modality {
-        let center = Pos2::new(inner.left() + dot * 0.5, inner.top() + inner.height() * 0.25 + t.control_vertical_padding);
-        let color = if available { t.wire(modality) } else { t.text_muted };
-        painter.circle_filled(center, dot * 0.5, color);
-    }
-    let galley = |text: egui::RichText, width: f32, style: egui::TextStyle| {
-        egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), width.max(0.0), style)
-    };
-    let full = (inner.right() - text_left).max(0.0);
-    let line = inner.top() + (inner.height() * 0.5);
-    // First line: the label, the shortcut against the right edge.
-    let key = entry.shortcut.as_deref().map(|key| galley(shortcut_chip(ui.ctx(), key, selected, t).color(muted), full * 0.5, egui::TextStyle::Monospace));
-    let key_width = key.as_ref().map_or(0.0, |key| key.size().x + t.control_gap * 2.0);
-    let label = galley(egui::RichText::new(&entry.label).color(strong), full - key_width, egui::TextStyle::Body);
-    let label_pos = Pos2::new(text_left, line - label.size().y);
-    if let Some(key) = key {
-        let pos = Pos2::new(inner.right() - key.size().x, line - label.size().y * 0.5 - key.size().y * 0.5);
-        painter.galley(pos, key, muted);
-    }
-    painter.galley(label_pos, label, strong);
-    // Second line: the summary or reason, the section on the right when ranked.
-    let section = hint.then(|| galley(egui::RichText::new(entry.section.hint()).size(t.label_size).color(muted), full * 0.4, egui::TextStyle::Small));
-    let section_width = section.as_ref().map_or(0.0, |section| section.size().x + t.control_gap * 2.0);
-    if let Some(section) = section {
-        painter.galley(Pos2::new(inner.right() - section.size().x, line), section, muted);
-    }
-    if !entry.description().is_empty() {
-        let text = galley(egui::RichText::new(entry.description()).size(t.label_size).color(muted), full - section_width, egui::TextStyle::Small);
-        painter.galley(Pos2::new(text_left, line), text, muted);
-    }
-    if !available {
-        return response.on_hover_text(entry.description());
-    }
-    response
+    row.show(ui, t)
 }
 
 #[cfg(test)]

@@ -116,6 +116,24 @@ fn pictures_of_the_canvas() {
         h.state_mut().open_palette_in_middle(viewport);
         h.run_steps(20);
     });
+    for (name, query) in [("palette-ranked", "undo"), ("palette-actions", "image"), ("palette-none", "no such thing")] {
+        for_both(name, WINDOW, plain, (Role::TextInput, ""), |h| {
+            let viewport = h.state().viewport;
+            h.state_mut().open_palette_in_middle(viewport);
+            h.run_steps(8);
+            h.event(egui::Event::Text(query.into()));
+            h.run_steps(20);
+        });
+    }
+    for_both("turn-into", WINDOW, plain, (Role::Button, "Turn into"), |h| {
+        let app = h.state();
+        let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().values().next().unwrap().id;
+        let port = nodecraft_types::PortType { modality: nodecraft_types::Modality::Image, many: false };
+        let from = Endpoint { node, port: "out".into() };
+        let menu = TurnInto::new(app.session.kinds(), from, port, Pos2::ZERO, Pos2::new(520.0, 120.0));
+        h.state_mut().turn_into = Some(menu);
+        h.run_steps(20);
+    });
 }
 
 #[test]

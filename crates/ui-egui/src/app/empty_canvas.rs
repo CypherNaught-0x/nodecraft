@@ -88,7 +88,10 @@ impl NodeCraftApp {
     /// spot nearest there, since this place wasn't pointed at.
     pub(super) fn open_palette_in_middle(&mut self, viewport: Rect) {
         let at = viewport.center();
-        let mut palette = Palette::new(self.view.to_world(viewport.min, at), at);
+        // The new card goes to the middle; the list opens over it, high enough to be long.
+        let t = self.theme.tokens();
+        let corner = Pos2::new(at.x - t.palette_width / 2.0, viewport.top() + viewport.height() * 0.2);
+        let mut palette = Palette::new(self.view.to_world(viewport.min, at), corner);
         palette.anywhere = true;
         self.palette = Some(palette);
         self.turn_into = None;
