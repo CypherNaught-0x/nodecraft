@@ -345,14 +345,22 @@ fn the_palette_opens_the_window_instead_of_asking_for_parameters() {
     let entries = h.state().palette_entries();
     let listed = |id: &'static str| entries.iter().any(|entry| entry.target == crate::palette::Target::Command(id));
     assert!(listed("export.results_zip") && !listed("export.results_zip_plan") && !listed("export.node_zip"));
-    let at = h.state().viewport.center();
-    h.state_mut().palette = Some(crate::palette::Palette::new(egui::Pos2::ZERO, at));
-    h.run();
-    h.event(egui::Event::Text("results as zip".into()));
-    h.run_steps(3);
-    h.key_press(egui::Key::Enter);
-    h.run_steps(5);
-    assert!(dialog(&h, "Save workflow results"), "{:?}", h.state().notice);
+    // One name in the menu, the palette and the window; "zip" finds it too.
+    let entry = entries.iter().find(|entry| entry.target == crate::palette::Target::Command("export.results_zip")).unwrap();
+    assert_eq!(entry.label, "Save workflow results");
+    for query in ["workflow results", "results_zip"] {
+        let at = h.state().viewport.center();
+        h.state_mut().palette = Some(crate::palette::Palette::new(egui::Pos2::ZERO, at));
+        h.run();
+        h.event(egui::Event::Text(query.into()));
+        h.run_steps(3);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(5);
+        assert!(dialog(&h, "Save workflow results"), "{query}: {:?}", h.state().notice);
+        press_top(&mut h, "Cancel");
+        assert!(!dialog(&h, "Save workflow results"));
+    }
+    assert!(crate::palette::score("zip", entry).is_some());
 }
 
 #[test]

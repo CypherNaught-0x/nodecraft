@@ -3543,8 +3543,9 @@ impl NodeCraftApp {
             if spec.id == "export.results_zip_plan" {
                 continue;
             }
+            // Named like its row in the project menu, which opens the same window.
             if spec.id == "export.results_zip" {
-                entries.push(palette::Entry::command(spec, None));
+                entries.push(palette::Entry { label: shell::project_menu::RESULTS.trim_end_matches('…').to_owned(), ..palette::Entry::command(spec, None) });
                 continue;
             }
             // Live view commands are admitted separately with fresh shell context.
