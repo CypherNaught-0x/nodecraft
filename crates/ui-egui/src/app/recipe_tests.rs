@@ -88,6 +88,7 @@ pub(in crate::app) fn show(app: NodeCraftApp) -> Harness<'static, NodeCraftApp> 
     let builder = Harness::builder().with_size(Vec2::new(1200.0, 800.0));
     let builder = if std::env::var_os("NODECRAFT_RECIPE_EVIDENCE").is_some() { builder.with_pixels_per_point(2.0).wgpu() } else { builder };
     let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    crate::app::tests::pictures(&mut h);
     h.run();
     h
 }

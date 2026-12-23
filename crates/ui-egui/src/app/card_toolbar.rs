@@ -255,6 +255,7 @@ fn save_menu(button: &egui::Response, node: &Node, session: &Arc<()>, recipe: bo
 #[cfg(test)]
 pub(super) fn press(h: &mut egui_kittest::Harness<'static, NodeCraftApp>, label: &str) {
     use egui_kittest::kittest::Queryable as _;
+    super::tests::pictures(h);
     let bar = h.ctx.memory(|memory| {
         let id = h.state().selection.nodes().first().copied();
         id.and_then(|id| memory.area_rect(egui::Id::new(("card_toolbar", id))))
