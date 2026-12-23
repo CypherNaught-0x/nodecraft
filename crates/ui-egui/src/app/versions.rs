@@ -16,6 +16,13 @@ pub(super) struct Kept {
     pub(super) params: serde_json::Value,
     pub(super) name: String,
 }
+impl Kept {
+    /// The id of the earlier save this is, if it is one.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(super) fn earlier_save(&self) -> Option<&str> {
+        self.params.get("id").and_then(serde_json::Value::as_str).filter(|_| self.command == "file.restore_version")
+    }
+}
 
 /// What changed since a version, for the document revision it was said at.
 type Since = ((VersionId, u64), Result<Vec<String>, String>);

@@ -107,6 +107,16 @@ impl Session {
         })
     }
 
+    /// Host boundary for "save, then open an earlier save": keeps `id`, one of the open file's
+    /// earlier saves (`file.versions`), through the next save, which could otherwise let it go to make
+    /// room. `file.restore_version` finds it afterwards even if that save went to another file.
+    pub fn hold_earlier_save(&mut self, id: &str) -> Result<(), Error> {
+        let location =
+            self.file_status().location.ok_or_else(|| Error::new(ErrorKind::NotFound, "this project has no file yet, so it has no earlier saves"))?;
+        let storage = self.persistence.as_mut().ok_or_else(|| Error::new(ErrorKind::Unsupported, "project storage is not configured"))?;
+        storage.with_storage(|storage| storage.hold_earlier_save(&location, id))
+    }
+
     /// `recovery.*`: the unsaved work the host kept from sessions that ended uncleanly.
     pub(super) fn kept_copy_request(&mut self, command: &'static str, request: crate::recovery_cmds::Request) -> Result<Value, Error> {
         use crate::recovery_cmds::Request as Kept;

@@ -44,6 +44,16 @@ impl Default for Limits {
 pub(super) struct Earlier {
     root: PathBuf,
     limits: Limits,
+    held: Option<Held>,
+}
+
+/// An entry somebody is about to open, which the save on the way there must not let go.
+#[derive(Clone, Debug)]
+struct Held {
+    path: PathBuf,
+    id: String,
+    /// That save has been made: the next one counts the entry like any other.
+    saved: bool,
 }
 
 /// An entry linked before its save; [`Earlier::settle`] keeps or removes it.
@@ -56,7 +66,7 @@ struct Entry {
 
 impl Earlier {
     pub(super) fn new(root: PathBuf, limits: Limits) -> Self {
-        Self { root, limits }
+        Self { root, limits, held: None }
     }
 
     /// The folder of the project file at the resolved `path`.
@@ -98,19 +108,32 @@ impl Earlier {
         }
     }
 
+    /// Keeps the entry `id` of the file at the resolved `path` through the next save, whatever the
+    /// limits say, and lets [`Self::open`] find it after that save even under another file.
+    pub(super) fn hold(&mut self, path: &Path, id: &str) -> Result<(), Error> {
+        let Entry { path, save } = self.find(path, id)?;
+        self.held = Some(Held { path, id: save.id, saved: false });
+        Ok(())
+    }
+
     /// After the save: keeps the entry and makes room, or removes it when the file wasn't `replaced`.
-    pub(super) fn settle(&self, linked: Option<Linked>, replaced: bool) {
+    pub(super) fn settle(&mut self, linked: Option<Linked>, replaced: bool) {
         let Some(Linked(path)) = linked else { return };
         if !replaced {
             let _ = std::fs::remove_file(path);
             return;
         }
+        self.held = self.held.take().filter(|held| !held.saved).map(|held| Held { saved: true, ..held });
         if let Some(folder) = path.parent() {
-            for entry in surplus(entries(folder), self.limits) {
+            for entry in surplus(entries(folder), self.limits).into_iter().filter(|entry| !self.holds(entry)) {
                 let _ = std::fs::remove_file(entry.path);
             }
         }
         self.prune_all();
+    }
+
+    fn holds(&self, entry: &Entry) -> bool {
+        self.held.as_ref().is_some_and(|held| held.path == entry.path)
     }
 
     /// Lets the oldest entries of any project go until all of them fit.
@@ -121,7 +144,7 @@ impl Earlier {
         let mut bytes = 0u64;
         for entry in all {
             bytes = bytes.saturating_add(entry.save.bytes);
-            if bytes > self.limits.all {
+            if bytes > self.limits.all && !self.holds(&entry) {
                 let _ = std::fs::remove_file(&entry.path);
                 // Goes only once it is empty.
                 let _ = entry.path.parent().map(std::fs::remove_dir);
@@ -134,11 +157,20 @@ impl Earlier {
         entries(&self.folder(path)).into_iter().map(|entry| entry.save).collect()
     }
 
-    pub(super) fn open(&self, path: &Path, id: &str) -> Result<File, Error> {
-        // Found in the list, so an id is never a path.
+    /// Found in the list, so an id is never a path.
+    fn find(&self, path: &Path, id: &str) -> Result<Entry, Error> {
         let entry = entries(&self.folder(path)).into_iter().find(|entry| entry.save.id == id);
-        let entry = entry.ok_or_else(|| Error::new(ErrorKind::NotFound, "this earlier save isn't kept any more"))?;
-        File::open(entry.path).map_err(|_| io_error("this earlier save can't be read; check the disk and permissions"))
+        entry.ok_or_else(|| Error::new(ErrorKind::NotFound, "this earlier save isn't kept any more"))
+    }
+
+    pub(super) fn open(&self, path: &Path, id: &str) -> Result<File, Error> {
+        let entry = match (self.find(path, id), &self.held) {
+            (Ok(entry), _) => entry.path,
+            // The save on the way here went to another file.
+            (Err(_), Some(held)) if held.id == id => held.path.clone(),
+            (Err(error), _) => return Err(error),
+        };
+        File::open(entry).map_err(|_| io_error("this earlier save can't be read; check the disk and permissions"))
     }
 
     /// Deletes them all; how many there were.

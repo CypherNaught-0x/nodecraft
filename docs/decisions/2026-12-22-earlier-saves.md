@@ -17,6 +17,11 @@ shared folder would carry it to others.
 **It never fails a save.** Anything that goes wrong means no entry. A save that fails after the
 file was already replaced keeps the entry, which is then the only copy of what was there.
 
+**The save on the way to one doesn't drop it.** Opening an earlier save asks about unsaved changes, and
+Save then adds an entry, which could push out the very one that was chosen. The app holds that entry
+first (`Session::hold_earlier_save`): the next save keeps it whatever the limits say, and it is found
+even if that save went to another file. After that it counts like any other.
+
 **The list is the folder.** An entry's name holds when it was saved and how many cards and
 canvases it has, read from the manifest when it is kept, so listing opens no archive and there
 is no index to disagree with the files.

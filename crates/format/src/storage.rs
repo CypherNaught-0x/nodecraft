@@ -137,6 +137,12 @@ pub trait ProjectStorage {
     fn delete_kept_copy(&mut self, _id: &str) -> Result<(), Error> {
         Err(Error::new(ErrorKind::Unsupported, "recovery copies are not kept here"))
     }
+    /// Keeps one of [`Self::earlier_saves`] through the next save, which could otherwise let it go
+    /// to make room: for a host that saves the project first and then opens that one. After the save
+    /// [`Self::earlier_save`] finds it whichever file the project went to.
+    fn hold_earlier_save(&mut self, _location: &StorageLocation, _id: &str) -> Result<(), Error> {
+        Err(Error::new(ErrorKind::Unsupported, "earlier saves are not kept here"))
+    }
     /// Deletes the earlier saves of `location`, and says how many there were.
     fn forget_earlier_saves(&mut self, _location: &StorageLocation) -> Result<usize, Error> {
         Ok(0)
@@ -612,7 +618,7 @@ pub(crate) mod native {
                 &mut |path| Self::still_unchanged(checked.as_mut(), path, cancel),
                 |writer| plan.write_to(writer, cancel, metrics),
             );
-            if let Some(earlier) = &self.earlier {
+            if let Some(earlier) = &mut self.earlier {
                 // A save can fail after the file was replaced: what it held is then only here.
                 earlier.settle(linked, published.is_ok() || !FileBaseline::of_metadata(&candidate.path).only_renamed_since(&before));
             }
@@ -643,6 +649,13 @@ pub(crate) mod native {
             let file = earlier.open(&path, id)?;
             // Counted where the recovery journal is: nothing is written beside the project file.
             self.read_archive(file, &StorageLocation::Path(self.recovery.clone()), cancel, metrics).map(|(snapshot, _, _)| snapshot)
+        }
+        fn hold_earlier_save(&mut self, location: &StorageLocation, id: &str) -> Result<(), Error> {
+            let path = self.earlier(location)?.map(|(_, path)| path);
+            match (&mut self.earlier, path) {
+                (Some(earlier), Some(path)) => earlier.hold(&path, id),
+                _ => Err(Error::new(ErrorKind::Unsupported, "earlier saves are not kept here")),
+            }
         }
         fn forget_earlier_saves(&mut self, location: &StorageLocation) -> Result<usize, Error> {
             self.earlier(location)?.map_or(Ok(0), |(earlier, path)| earlier.forget(&path))

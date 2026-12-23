@@ -24,6 +24,8 @@ journal ([decision](decisions/2026-12-22-earlier-saves.md)): the last ten saves 
 day for a month, within 5 GiB a project and 20 GiB in all. `file.versions` lists them,
 `file.restore_version` opens one as an untitled copy and `file.forget_versions` deletes them. They are kept
 under the resolved path of the file, so a project that is moved starts a new list.
+A host that saves in order to open one calls `hold_earlier_save` first, so that save doesn't make room by
+dropping it. Whatever opens as a copy is checkpointed as unsaved work, and is offered back after a crash.
 
 Unsaved work of a session that ended uncleanly is kept beside the journal, as
 `<journal>.unrecovered-1` to `-99` ([decision](decisions/2026-12-22-recovery-window.md)). `recovery.list` lists the

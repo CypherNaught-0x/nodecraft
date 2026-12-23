@@ -555,6 +555,14 @@ impl NodeCraftApp {
     /// Saves to `path`, or the project's own file. `overwrite` replaces that file even if something
     /// else changed it, once the person has said so.
     fn start_file_save(&mut self, path: Option<PathBuf>, then_open: Option<Next>, stamp: Stamp, overwrite: bool) {
+        // This save adds an earlier save, and must not make room by dropping the one to open next.
+        if let Some(Next::Copy(kept)) = &then_open
+            && let Some(id) = kept.earlier_save()
+            && let Err(error) = self.session.hold_earlier_save(id)
+        {
+            self.notice = self.notices.error(format!("{} couldn't be opened: {}. Nothing was saved.", kept.name, error.message));
+            return;
+        }
         let result = match &path {
             Some(path) => admitted(path, true)
                 .map_err(|message| Error::new(ErrorKind::InvalidInput, message))

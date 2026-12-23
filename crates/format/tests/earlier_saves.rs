@@ -130,3 +130,57 @@ fn all_projects_together_stay_within_their_own_limit() {
     assert_eq!(listed(&mut storage, &files[0]), [0u32; 0], "the oldest goes, whoever's it is");
     assert!(!listed(&mut storage, &files[1]).is_empty());
 }
+
+/// Someone saves in order to open the oldest save kept: that save must not be the one that makes room.
+#[test]
+fn one_that_is_held_survives_the_next_save_at_every_limit() {
+    // Room for the first three by number, by the project's bytes, and by everybody's.
+    let room = {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = storage(dir.path(), LIMITS);
+        let file = StorageLocation::Path(dir.path().join("sea.ncraft"));
+        for cards in 1..=4 {
+            save(&mut storage, &file, cards).unwrap();
+        }
+        storage.earlier_saves(&file).unwrap().iter().map(|save| save.bytes).sum()
+    };
+    for limits in [LIMITS, EarlierLimits { newest: 10, project: room, ..LIMITS }, EarlierLimits { newest: 10, all: room, ..LIMITS }] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = storage(dir.path(), limits);
+        let file = StorageLocation::Path(dir.path().join("sea.ncraft"));
+        for cards in 1..=4 {
+            save(&mut storage, &file, cards).unwrap();
+        }
+        assert_eq!(listed(&mut storage, &file), [3, 2, 1], "{limits:?}");
+        let oldest = storage.earlier_saves(&file).unwrap()[2].id.clone();
+        assert_eq!(storage.hold_earlier_save(&file, "1-2-3").unwrap_err().kind, ErrorKind::NotFound);
+        storage.hold_earlier_save(&file, &oldest).unwrap();
+        save(&mut storage, &file, 5).unwrap();
+        assert!(listed(&mut storage, &file).contains(&1), "{limits:?}");
+        let (cancel, metrics) = (TransferCancel::default(), StreamMetrics::default());
+        assert_eq!(storage.earlier_save(&file, &oldest, &cancel, &metrics).unwrap().project, project(1));
+        // For one save only: after it, it is as old as it is. (By the project's bytes a small old one
+        // may still fit beside a large new one.)
+        save(&mut storage, &file, 6).unwrap();
+        if limits.project != room {
+            assert!(!listed(&mut storage, &file).contains(&1), "{limits:?}");
+            assert_eq!(storage.earlier_save(&file, &oldest, &cancel, &metrics).unwrap_err().kind, ErrorKind::NotFound);
+        }
+    }
+}
+
+/// A project that can't be saved to its own file is saved to another on the way.
+#[test]
+fn one_that_is_held_is_found_after_a_save_to_another_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut storage = storage(dir.path(), LIMITS);
+    let [file, other] = ["sea", "other"].map(|name| StorageLocation::Path(dir.path().join(format!("{name}.ncraft"))));
+    save(&mut storage, &file, 1).unwrap();
+    save(&mut storage, &file, 2).unwrap();
+    let id = storage.earlier_saves(&file).unwrap()[0].id.clone();
+    let (cancel, metrics) = (TransferCancel::default(), StreamMetrics::default());
+    assert!(storage.earlier_save(&other, &id, &cancel, &metrics).is_err());
+    storage.hold_earlier_save(&file, &id).unwrap();
+    save(&mut storage, &other, 3).unwrap();
+    assert_eq!(storage.earlier_save(&other, &id, &cancel, &metrics).unwrap().project, project(1));
+}

@@ -168,6 +168,97 @@ fn an_earlier_save_is_listed_and_opened_as_a_copy() {
     assert_eq!(open(&h), 0);
 }
 
+/// The save on the way to the oldest earlier save adds one, and must not drop that one for it.
+#[test]
+fn saving_first_does_not_lose_the_earlier_save_that_was_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(on_disk(dir.path()));
+    let before = cards(&h);
+    let file = dir.path().join("work.ncraft");
+    h.state_mut().session.dispatch("file.save_as", &json!({"location": file})).unwrap();
+    for n in 1..=12u8 {
+        // A file's time says which save it was.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        note(h.state_mut(), n + 20, "one more");
+        h.state_mut().session.dispatch("file.save", &json!({})).unwrap();
+    }
+    note(h.state_mut(), 40, "not saved yet");
+    h.state_mut().versions.open();
+    h.run();
+    let kept = h.state_mut().session.dispatch("file.versions", &json!({})).unwrap()["versions"].as_array().unwrap().clone();
+    let oldest = kept.last().unwrap().clone();
+    assert_eq!((kept.len(), &oldest["cards"]), (10, &json!(before + 2)), "as many as are kept");
+    // The rows are newest first.
+    let last = |h: &Window, scroll: bool| {
+        let rows = h.get_all_by(|node| node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with("Open as copy, ")));
+        let row = rows.last().unwrap();
+        if scroll { row.scroll_to_me() } else { row.click() }
+    };
+    last(&h, true);
+    h.run();
+    last(&h, false);
+    h.run();
+    h.get_by_label_contains("as a copy");
+    h.get_by_role_and_label(Role::Button, "Save").click();
+    settle(&mut h);
+    assert!(h.state().session.file_status().location.is_none(), "{:?}", h.state().notice);
+    assert_eq!(cards(&h), before + 2, "{:?}", h.state().notice);
+    let saved = nodecraft_format::decode(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved.project.canvases().values().map(|canvas| canvas.nodes().len()).sum::<usize>(), before + 13);
+}
+
+/// Until the opened copy, or whatever else was asked for, is there.
+fn settle(h: &mut Window) {
+    for _ in 0..2000 {
+        h.run_steps(1);
+        if !h.state().files.owns_input() && h.state().session.file_status().operation.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run();
+}
+
+/// An opened copy may be the only place its state is in: nothing takes it for the sample project.
+#[test]
+fn an_opened_copy_is_unsaved_work_when_something_else_opens_and_when_the_app_quits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(on_disk(dir.path()));
+    let before = cards(&h);
+    h.state_mut().versions.open();
+    h.run();
+    note(h.state_mut(), 9, "only in the version");
+    keep(&mut h, "First cut");
+    let kept = h.state().session.document().versions().values().next().unwrap().id;
+    note(h.state_mut(), 10, "a later idea");
+    h.run();
+    press(&mut h, "Open as copy");
+    h.get_by_label_contains("Discard opens “First cut” as a copy");
+    h.get_by_role_and_label(Role::Button, "Discard").click();
+    settle(&mut h);
+    assert_eq!((cards(&h), named(&h).len()), (before + 1, 0), "{:?}", h.state().notice);
+    assert!(!h.state().session.untouched());
+
+    // Something else to open asks about it first.
+    let ctx = h.ctx.clone();
+    h.state_mut().open_kept(Kept { command: "version.open", params: json!({"id": kept}), name: "“Second cut”".into() }, &ctx);
+    h.run();
+    h.get_by_label_contains("Discard opens “Second cut” as a copy");
+    press(&mut h, "Cancel");
+    assert_eq!(cards(&h), before + 1);
+
+    // Quitting leaves it in the journal, and the next launch offers it.
+    let expected = h.state().session.document().clone();
+    h.state_mut().close_storage();
+    drop(h);
+    let offer = crate::app::recovery::RecoveryOffer::read(dir.path().join("recovery"));
+    assert_eq!(offer.found.as_ref().unwrap().snapshot.project, expected);
+    drop(offer);
+    let setup = StorageSetup { recovery: dir.path().join("recovery"), locks: None, open: None };
+    let (_, _, offered, _) = NodeCraftApp::storage_session(setup).unwrap();
+    assert!(offered.is_some(), "a journal that holds nothing unsaved would not be kept");
+}
+
 #[test]
 fn choosing_it_in_the_palette_opens_the_panel() {
     let mut h = window(NodeCraftApp::with_services(Default::default()).unwrap());

@@ -835,7 +835,9 @@ since, card by card, and offers **Restore** (one undoable step, which keeps the 
 a version first), **Open as copy** (asks about unsaved changes as Open does, and leaves this
 project's file alone), Rename… and Delete…, which asks in the panel. Below them **Earlier saves** lists
 what the project's file held before each of its last saves, each with Open as copy; it shows only once
-something was saved over. See the decisions on [named versions](decisions/2026-12-22-named-versions.md) and
+something was saved over. Choosing Save in that question never drops the earlier save that was chosen,
+and an opened copy is unsaved work from the start: opening something else, or leaving the browser tab,
+asks, and quitting keeps it for the next start. See the decisions on [named versions](decisions/2026-12-22-named-versions.md) and
 [earlier saves](decisions/2026-12-22-earlier-saves.md).
 
 **Tag filter** opens the tag panel below the row, and closes it again. While a filter is active the
