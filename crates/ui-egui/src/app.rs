@@ -370,6 +370,7 @@ mod comfy_nodes;
 mod comfy_server;
 mod comments;
 mod copy_result;
+mod current;
 mod deck_editor;
 mod deck_presenter;
 mod deck_thumbnails;
@@ -2035,6 +2036,7 @@ impl NodeCraftApp {
         self.refresh_mask_badges();
         self.refresh_prices(ui.input(|i| i.time));
         self.card_states.refresh(self.runs.as_ref(), self.canvas, ui.ctx());
+        let mut current = current::Current::new(ui.ctx(), self.view.zoom);
         // The cards in sight with a run button, whose price is wanted.
         let mut priced = Vec::new();
         let tag_menu_allowed = !self.text_focused
@@ -2315,6 +2317,7 @@ impl NodeCraftApp {
                     let r = result.response;
                     let context = result.context;
                     self.painted.insert(node.id, r.rect);
+                    current.note(node.id, &status);
                     if !selected.contains(node.id) {
                         arrived |= !painted_before.contains_key(&node.id);
                     } else if self.raised.insert(node.id) || arrived {
@@ -2601,16 +2604,20 @@ impl NodeCraftApp {
                     ));
                 }
                 let hovered = hovered_edge == Some(*id);
+                let fed = current.feeds(canvas.edges().get(id));
+                // Where no light moves along it, the wire says by itself that its card runs.
+                let bright = fed && !current.moves();
                 let width = if self.selection.contains_edge(*id) {
                     t.wire_width_selected
-                } else if hovered {
+                } else if hovered || bright {
                     t.wire_width_hover
                 } else {
                     t.wire_width
                 };
                 let color = t.wire(*modality);
                 // Beside a selection the wires it has nothing to do with stand back.
-                let touched = self.selection.is_empty()
+                let touched = bright
+                    || self.selection.is_empty()
                     || self.selection.contains_edge(*id)
                     || canvas.edges().get(id).is_some_and(|edge| [&edge.from, &edge.to].iter().any(|end| self.selection.contains(end.node)));
                 let color = match (hovered, touched) {
@@ -2619,7 +2626,11 @@ impl NodeCraftApp {
                     (false, false) => t.canvas_bg.lerp_to_gamma(color, t.wire_rest),
                 };
                 painter.add(egui::epaint::CubicBezierShape::from_points_stroke(points, false, egui::Color32::TRANSPARENT, egui::Stroke::new(width, color)));
+                if fed {
+                    current.paint(&painter, &points, viewport, t);
+                }
             }
+            current.go_on(ui.ctx());
             if visibility.is_some() {
                 self.frame_workload = Some(nodecraft_engine::perf::Workload {
                     visible_nodes: self.painted.len(),

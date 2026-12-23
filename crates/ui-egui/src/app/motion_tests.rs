@@ -1,11 +1,13 @@
-//! What moves by itself: menus that open and what waits, with full and with less motion.
-use super::appearance::tests::assert_still;
+//! What moves by itself, and that nothing does otherwise: the current along the wires into a card that
+//! runs, menus that open, and a window at rest, with full and with less motion.
+use super::appearance::tests::{assert_still, next_frame};
 use super::tests::{chain_harness, chain_id};
 use super::topbar_tests::open_entry;
 use super::*;
 use crate::card::states::{Kind, Mark, Status};
 use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
+use nodecraft_types::Modality;
 use std::time::Duration;
 
 type Shell = Harness<'static, NodeCraftApp>;
@@ -30,6 +32,121 @@ fn scene() -> Shell {
 fn less(h: &mut Shell, motion: &str) {
     h.state_mut().session.dispatch("view.motion.set", &json!({"motion": motion})).unwrap();
     h.run_steps(2);
+}
+
+/// The strokes of what is drawn as a wire, and those of the light on top of them at its full strength.
+fn wires(h: &Shell) -> (Vec<egui::Stroke>, Vec<(Pos2, egui::Stroke)>) {
+    let t = h.state().theme.tokens();
+    let solid = |color: &egui::epaint::ColorMode| match color {
+        egui::epaint::ColorMode::Solid(color) => Some(*color),
+        egui::epaint::ColorMode::UV(_) => None,
+    };
+    let (mut wires, mut light) = (Vec::new(), Vec::new());
+    for clipped in &h.output().shapes {
+        match &clipped.shape {
+            egui::Shape::CubicBezier(curve) => wires.extend(solid(&curve.stroke.color).map(|color| egui::Stroke::new(curve.stroke.width, color))),
+            egui::Shape::Path(path) if solid(&path.stroke.color) == Some(t.current) => {
+                light.extend(path.points.last().map(|head| (*head, egui::Stroke::new(path.stroke.width, t.current))));
+            }
+            _ => {}
+        }
+    }
+    (wires, light)
+}
+
+/// The heads of the light seen in the next second.
+fn watch(h: &mut Shell) -> Vec<Pos2> {
+    let mut heads = Vec::new();
+    for _ in 0..60 {
+        h.step();
+        heads.extend(wires(h).1.into_iter().map(|(head, _)| head));
+    }
+    heads
+}
+
+#[test]
+fn light_runs_along_the_wire_into_a_running_card_by_a_timer_and_stops_with_it() {
+    let mut h = scene();
+    let heads = watch(&mut h);
+    assert!(heads.len() > 20, "{heads:?}");
+    let (from, to) = (h.state().painted[&chain_id(1)], h.state().painted[&chain_id(2)]);
+    let app = h.state();
+    let gap = app.view.to_screen(app.viewport.min, from.max).x..=app.view.to_screen(app.viewport.min, to.min).x;
+    assert!(heads.iter().all(|head| (gap.start() - 1.0..=gap.end() + 1.0).contains(&head.x)), "{heads:?} in {gap:?}: not on the wire out of it");
+    assert!(heads.windows(2).filter(|pair| pair[1].x > pair[0].x).count() > heads.len() / 2, "towards the card: {heads:?}");
+    // Its frames come from a timer: no two sooner than a running job is followed anyway.
+    for _ in 0..30 {
+        h.step();
+        let wait = next_frame(&h);
+        assert!((Duration::from_millis(45)..=Duration::from_millis(70)).contains(&wait), "{wait:?}");
+    }
+    h.state_mut().card_states.posed.clear();
+    assert_still(&mut h, "after the run");
+    assert!(watch(&mut h).is_empty());
+}
+
+#[test]
+fn nobody_pays_for_light_nobody_sees() {
+    let mut h = scene();
+    assert!(!watch(&mut h).is_empty());
+    let view = h.state().view;
+
+    h.state_mut().view.pan = Vec2::new(60.0, 3000.0);
+    h.run_steps(2);
+    assert_still(&mut h, "the running card out of sight");
+    assert!(watch(&mut h).is_empty());
+
+    h.state_mut().view = CanvasView { zoom: 0.5, ..view };
+    h.run_steps(2);
+    assert_still(&mut h, "zoomed out to posters");
+    assert!(watch(&mut h).is_empty());
+    h.state_mut().view = view;
+    h.run_steps(2);
+    assert!(!watch(&mut h).is_empty(), "and it goes on when it is back in sight");
+
+    type Hide = fn(&mut egui::ViewportInfo, bool);
+    for (what, hide) in [
+        ("a minimized window", (|info, hidden| info.minimized = Some(hidden)) as Hide),
+        ("a window behind others", |info, hidden| info.occluded = Some(hidden)),
+    ] {
+        // Only both together say that it can be seen.
+        let info = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+        (info.minimized, info.occluded) = (Some(false), Some(false));
+        hide(info, true);
+        h.run_steps(2);
+        assert_still(&mut h, what);
+        assert!(watch(&mut h).is_empty(), "{what}");
+        hide(h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default(), false);
+        h.run_steps(2);
+        assert!(!watch(&mut h).is_empty(), "{what}, back again");
+    }
+}
+
+#[test]
+fn with_less_motion_the_wire_is_only_brighter() {
+    let mut h = scene();
+    let wire = h.state().theme.tokens().wire(Modality::Text);
+    let usual = |stroke: &&egui::Stroke| stroke.color == wire;
+    assert_eq!(wires(&h).0.iter().filter(usual).count(), 2, "with full motion the light says it");
+    less(&mut h, "less");
+    assert_still(&mut h, "a running card with less motion");
+    assert!(watch(&mut h).is_empty(), "nothing moves");
+    let t = h.state().theme.tokens();
+    let (strokes, _) = wires(&h);
+    let as_wide = |width: f32| strokes.iter().filter(|stroke| usual(stroke) && stroke.width == width).count();
+    assert_eq!((as_wide(t.wire_width), as_wide(t.wire_width_hover)), (1, 1), "the wire out of it is as ever, the one into it wider: {strokes:?}");
+    let core = egui::Stroke::new(t.stroke_hairline, t.current);
+    assert_eq!(strokes.iter().filter(|stroke| **stroke == core).count(), 1, "and bright inside: {strokes:?}");
+    // Beside a selection the others stand back, but not one whose card runs.
+    h.state_mut().selection.only(chain_id(4));
+    h.run_steps(2);
+    assert_eq!(wires(&h).0.iter().filter(usual).count(), 1);
+    h.state_mut().selection.clear();
+    h.state_mut().card_states.posed.clear();
+    h.run_steps(2);
+    let strokes = wires(&h).0;
+    assert_eq!(strokes.iter().filter(|stroke| **stroke == egui::Stroke::new(t.wire_width, wire)).count(), 2, "until the run ends: {strokes:?}");
+    assert!(!strokes.contains(&core));
 }
 
 #[test]
@@ -148,5 +265,38 @@ fn a_menu_fades_in_where_it_stays() {
         assert_still(&mut h, name);
         h.key_press(egui::Key::Escape);
         h.run_steps(20);
+    }
+}
+
+/// The wires of a running card, at reading size and with less motion, and a menu halfway in.
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_what_moves() {
+    use super::card_surface_tests::pictured;
+    use super::whole_canvas_tests::everything;
+    let window = Vec2::new(1200.0, 760.0);
+    let near = CanvasView { zoom: 0.9, pan: Vec2::new(110.0, 110.0) };
+    for motion in ["full", "less"] {
+        pictured(&format!("current-{motion}"), window, everything(), |h| {
+            h.state_mut().view = near;
+            less(h, motion);
+            // Where the light is halfway along most of them.
+            h.run_steps(30);
+            while motion == "full" && wires(h).1.len() < 5 {
+                h.step();
+            }
+        });
+    }
+    let folder = std::path::PathBuf::from(std::env::var_os("NODECRAFT_SHOTS").unwrap_or_default());
+    for (kind, theme) in [(ThemeKind::Dark, "dark"), (ThemeKind::Light, "light")] {
+        let mut h = super::appearance::look_tests::shell(everything(), window, kind);
+        open_entry(&mut h, "File");
+        row(&mut h, "Project storage…");
+        for at in ["first", "third", "half"] {
+            h.render().unwrap().save(folder.join(format!("menu-{at}-{theme}.png"))).unwrap();
+            h.run_steps(2);
+        }
+        h.run_steps(20);
+        h.render().unwrap().save(folder.join(format!("menu-open-{theme}.png"))).unwrap();
     }
 }
