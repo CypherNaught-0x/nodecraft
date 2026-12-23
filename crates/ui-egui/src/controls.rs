@@ -8,6 +8,7 @@
 //! Which look: one [`Look::Primary`] at most on a surface, at the far right of its buttons (see
 //! [`crate::floating::answers`]), with a [`Look::Quiet`] way out to its left.
 mod blank;
+mod entry;
 mod field;
 mod price;
 mod rows;
@@ -22,6 +23,7 @@ use crate::theme::{State, Tokens};
 use crate::type_roles::{Role, StyledRole};
 
 pub use blank::{cant_load, empty, loading};
+pub use entry::{Entry, entry, entry_buttons, fold, note, standing};
 pub use field::{Field, Setting, search_field, setting_row};
 pub use price::{KeyState, Price, price_key};
 pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, name_link, section_head, section_height, tile};

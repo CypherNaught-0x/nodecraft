@@ -203,7 +203,7 @@ impl ChoiceRow<'_> {
                 right -= t.space_m;
             }
         }
-        unless_whole(response, whole, hint)
+        if whole { response } else { in_full(response, self.name, hint, t) }
     }
 }
 
@@ -291,28 +291,34 @@ impl ObjectRow<'_> {
             }
             whole = two_lines(ui, left, right, rect.center().y, [(self.name, strong), (&below, quiet)]);
         }
-        unless_whole(response, whole, hint)
+        if whole { response } else { in_full(response, self.name, hint, t) }
     }
 }
 
 /// A name with a quieter line under it, centred on `middle` and cut at `right`. Without a second line
-/// the name stands alone in the middle. Returns whether the second has room for all it says.
-fn two_lines(ui: &Ui, left: f32, right: f32, middle: f32, text: [(&str, Color32); 2]) -> bool {
+/// the name stands alone in the middle. Returns whether both have room for all they say.
+pub(super) fn two_lines(ui: &Ui, left: f32, right: f32, middle: f32, text: [(&str, Color32); 2]) -> bool {
     let [(name, ink), (hint, quiet)] = text;
     let room = (right - left).max(0.0);
     let below = if hint.is_empty() { 0.0 } else { Role::Hint.line_height() };
     let top = middle - (Role::Name.line_height() + below) / 2.0;
     let name = cut(ui, name, Role::Name.weight(500.0), room);
+    let name_cut = name.elided;
     ui.painter().galley(pos2(left, top), name, ink);
     let hint = cut(ui, hint, Role::Hint.weight(400.0), room);
-    let whole = !hint.elided;
+    let whole = !hint.elided && !name_cut;
     ui.painter().galley(pos2(left, top + Role::Name.line_height()), hint, quiet);
     whole
 }
 
-/// What a row had to cut short is said in full on hover.
-fn unless_whole(response: Response, whole: bool, hint: &str) -> Response {
-    if whole { response } else { response.on_hover_text(hint) }
+/// What a row had to cut short, said in full on hover.
+pub(super) fn in_full(response: Response, name: &str, hint: &str, t: &Tokens) -> Response {
+    response.on_hover_ui(|ui| {
+        ui.label(Role::Name.text(name, t.text));
+        if !hint.is_empty() {
+            ui.label(Role::Hint.text(hint, t.text_muted));
+        }
+    })
 }
 
 /// The name of a thing in a row, which goes to it when clicked: cut where the row ends, underlined under

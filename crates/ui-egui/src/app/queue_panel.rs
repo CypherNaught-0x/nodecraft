@@ -164,7 +164,7 @@ impl NodeCraftApp {
         let marked = held.iter().any(|view| view.saved) && held.iter().any(|view| !view.saved);
         for view in held {
             let node = self.session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
-            row(ui, self.tile_of(node, t), 0.0, t, |ui| {
+            controls::entry(ui, t, self.tile_of(node, t), 0.0, |ui| {
                 let made_by = format!("{} · {}", provider_name(&view.provider), view.model);
                 ui.label(Role::Name.text(self.title_of(node), t.text)).on_hover_text(&made_by);
                 ui.horizontal_wrapped(|ui| {
@@ -175,7 +175,7 @@ impl NodeCraftApp {
                         ui.label(Role::Hint.text("until quit", t.text_muted)).on_hover_text("Too large to keep across restarts, or it couldn't be saved");
                     }
                 });
-                buttons(ui, t, |ui| {
+                controls::entry_buttons(ui, t, |ui| {
                     let busy = view.pending.map(|_| "Wait for its pending request to finish");
                     let why_not = if view.retry { busy } else { Some("Its step needed other jobs' results too") };
                     let retry = controls::button("Retry").size(Size::Card).enabled(why_not).show(ui, t);
@@ -224,7 +224,7 @@ impl NodeCraftApp {
         let node = self.session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
         let title = self.title_of(node);
         let column = if stops > 0.0 { stops + t.space_s } else { 0.0 };
-        row(ui, picture.unwrap_or_else(|| self.tile_of(node, t)), column, t, |ui| {
+        controls::entry(ui, t, picture.unwrap_or_else(|| self.tile_of(node, t)), column, |ui| {
             let line = ui.available_rect_before_wrap();
             let button = (!view.state.is_final()).then(|| {
                 let centre = Pos2::new(line.right() + column - stops / 2.0, line.top() + t.min_target / 2.0);
@@ -339,7 +339,7 @@ impl NodeCraftApp {
                 !cards.iter().copied().any(paid)
             })
         });
-        buttons(ui, t, |ui| {
+        controls::entry_buttons(ui, t, |ui| {
             let retry = controls::button("Retry").size(Size::Card).enabled((!can).then_some(WAIT)).show(ui, t);
             if retry.on_hover_text("Quote this card again and run it").clicked() {
                 *action = Some(Action::Retry(view.node));
@@ -405,32 +405,6 @@ fn pictures(
         }
     })
     .collect()
-}
-
-/// A row: its picture, and what `add` says beside it. `column` stays free at the right.
-fn row(ui: &mut egui::Ui, picture: Tile<'_>, column: f32, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = t.space_m;
-        controls::tile(ui, t, picture, t.object_picture);
-        ui.vertical(|ui| {
-            ui.set_width((ui.available_width() - column).max(t.control_height));
-            ui.spacing_mut().item_spacing = Vec2::new(t.space_s, 0.0);
-            // A target of its own height for the title; the lines below follow close.
-            ui.spacing_mut().interact_size.y = t.min_target;
-            add(ui);
-        });
-    });
-    ui.add_space(t.space_xs);
-}
-
-/// The buttons under a row's words.
-fn buttons(ui: &mut egui::Ui, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
-    ui.add_space(t.space_s);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(t.space_s);
-        ui.spacing_mut().interact_size.y = t.card_row_height;
-        add(ui);
-    });
 }
 
 /// The jobs a cancel of everything would stop now: not ended, and not stopping already.
