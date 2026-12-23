@@ -229,11 +229,11 @@ fn picture(
     use crate::preview::Preview;
     let response = ui.interact(area, ui.id().with("image").with(tile), Sense::hover());
     let said = match image {
-        Preview::Ready { texture, size, source_size, mean } => {
+        Preview::Ready { texture, size, source_size, mean, developed } => {
             let fitted = whole(area, *size);
             let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
             beside(&painter, area, fitted, *mean, t);
-            rounded(&painter, fitted, corners(area, fitted, t), *texture);
+            develop(&painter, fitted, corners(area, fitted, t), (*texture, *mean, *developed));
             edge(&painter, area, t);
             let [w, h] = *source_size;
             if let Some((rows, columns, full)) = grid {
@@ -292,9 +292,13 @@ fn edge(painter: &egui::Painter, area: Rect, t: &Tokens) {
     painter.rect_stroke(area, t.control_radius, Stroke::new(t.stroke_hairline, t.card_edge), StrokeKind::Inside);
 }
 
-fn rounded(painter: &egui::Painter, rect: Rect, corners: egui::CornerRadius, texture: egui::TextureId) {
+/// A picture as far as it has come in out of its average colour, and all of it once it has.
+fn develop(painter: &egui::Painter, rect: Rect, corners: egui::CornerRadius, (texture, mean, developed): (egui::TextureId, egui::Color32, f32)) {
+    if developed < 1.0 {
+        painter.rect_filled(rect, corners, mean);
+    }
     let all = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    painter.add(egui::epaint::RectShape::filled(rect, corners, egui::Color32::WHITE).with_texture(texture, all));
+    painter.add(egui::epaint::RectShape::filled(rect, corners, egui::Color32::WHITE.gamma_multiply(developed)).with_texture(texture, all));
 }
 
 /// Several images in `area`, a row each (one per batch item, #519), every tile the same size;
@@ -377,7 +381,7 @@ pub(crate) fn show_image(ui: &mut egui::Ui, area: Rect, image: &crate::preview::
 fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, intents: &mut Vec<Intent>, t: &Tokens) {
     use crate::video::{VideoIntent, VideoView, clock};
     let (above, controls) = area.split_top_bottom_at_y(area.bottom() - video_controls(t));
-    let VideoView::Frame { texture, size, position_us, duration_us, playing } = video else {
+    let VideoView::Frame { texture, size, position_us, duration_us, playing, mean, developed } = video else {
         let response = ui.interact(area, ui.id().with("video"), Sense::hover());
         let text = match video {
             VideoView::Unavailable(why) => *why,
@@ -391,7 +395,7 @@ fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, in
     ground(ui.painter(), area, t);
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     let fitted = whole(above, *size);
-    rounded(&painter, fitted, corners(area, fitted, t), *texture);
+    develop(&painter, fitted, corners(area, fitted, t), (*texture, *mean, *developed));
     edge(&painter, area, t);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("Video, {}", clock(*duration_us))));
     let controls = controls.shrink2(Vec2::new(t.space_xs, 0.0));

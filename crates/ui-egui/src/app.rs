@@ -353,6 +353,7 @@ pub(crate) mod admission;
 
 mod app_mode;
 mod appearance;
+mod arrivals;
 pub mod automation;
 #[cfg(not(target_arch = "wasm32"))]
 mod backup;
@@ -561,6 +562,7 @@ pub struct NodeCraftApp {
     prices: price_cache::PriceCache,
     mask_badges: Option<mask_badges::MaskBadges>,
     card_states: card_states::CardStates,
+    arrivals: arrivals::Arrivals,
     #[cfg(not(target_arch = "wasm32"))]
     drop_acquisition: drop::Acquisition,
     /// A folder being picked or read, to become a Folder card.
@@ -1383,6 +1385,7 @@ impl NodeCraftApp {
             prices: Default::default(),
             mask_badges: None,
             card_states: Default::default(),
+            arrivals: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             drop_acquisition: drop::Acquisition::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -2036,6 +2039,7 @@ impl NodeCraftApp {
         self.refresh_mask_badges();
         self.refresh_prices(ui.input(|i| i.time));
         self.card_states.refresh(self.runs.as_ref(), self.canvas, ui.ctx());
+        self.arrivals.refresh(self.runs.as_ref().map(runs::Runs::jobs).unwrap_or_default(), self.canvas, ui.ctx());
         let mut current = current::Current::new(ui.ctx(), self.view.zoom);
         // The cards in sight with a run button, whose price is wanted.
         let mut priced = Vec::new();
@@ -2133,10 +2137,11 @@ impl NodeCraftApp {
                     let edge = t.card_width / columns * self.view.zoom * ui.ctx().pixels_per_point();
                     let assets = preview.map_or(self.session.assets(), |(_, staged)| staged);
                     let previews = &mut self.previews;
-                    let rows = rows
-                        .iter()
-                        .map(|row| row.iter().map(|asset| previews.request_asset(ui.ctx(), asset.hash, edge, || assets.preview_read(asset))).collect())
-                        .collect();
+                    let mut request = |asset: &&nodecraft_types::AssetRef| {
+                        let picture = previews.request_asset(ui.ctx(), asset.hash, edge, || assets.preview_read(asset));
+                        if preview.is_some() { picture } else { self.arrivals.picture(ui.ctx(), node.id, asset.hash, picture) }
+                    };
+                    let rows = rows.iter().map(|row| row.iter().map(&mut request).collect()).collect();
                     // Each step of a drag makes new images: the last ones stay until these decode.
                     let rows = if preview.is_some() { self.live.steady(node.id, rows) } else { rows };
                     (rows, count)
@@ -2154,7 +2159,7 @@ impl NodeCraftApp {
                             _ => (false, 0),
                         };
                         self.audios.follow(ui.ctx(), node.id, asset, playing, at, || assets.preview_read(asset));
-                        view
+                        self.arrivals.clip(ui.ctx(), node.id, asset.hash, view)
                     });
                 // And sounds; which card plays, and where, is view state too (#106). A sound
                 // still arriving plays from its job's latest preview, then its result (#875).
