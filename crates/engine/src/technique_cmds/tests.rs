@@ -355,4 +355,5 @@ fn an_example_a_batch_fanned_out_stays_behind() {
 }
 
 /// `technique.draft`, what a check says about each field, and republishing under stable names.
+mod generating;
 mod publishing;

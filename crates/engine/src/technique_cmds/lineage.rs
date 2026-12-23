@@ -134,12 +134,13 @@ pub struct TechniqueChange {
     pub affected: usize,
 }
 
-/// The cards that run `technique` on the project's own canvases.
+/// The first cards that run `technique` on the project's own canvases.
 pub(crate) fn uses(document: &Project, technique: TechniqueId) -> Vec<TechniqueUse> {
     placed(document, technique).map(|(canvas, node, pinned)| TechniqueUse { canvas, node: node.id, version: pinned.version }).take(MAX_USES).collect()
 }
 
-fn placed(document: &Project, id: TechniqueId) -> impl Iterator<Item = (CanvasId, &Node, technique::Interface)> {
+/// All of them, each with the interface it pins.
+pub(crate) fn placed(document: &Project, id: TechniqueId) -> impl Iterator<Item = (CanvasId, &Node, technique::Interface)> {
     document
         .canvases()
         .values()
@@ -269,7 +270,7 @@ fn edited(source: &Canvas, last: &Last<'_>, nodes: &BTreeSet<NodeId>) -> Option<
         match last.origin(copy.id).filter(|id| nodes.contains(id)).and_then(|id| source.nodes().get(&id)) {
             Some(node) => {
                 kept.insert(node.id);
-                if node.kind != copy.kind || node.params != copy.params || node.config != copy.config {
+                if node.kind != copy.kind || *super::published_params(source, node) != copy.params || node.config != copy.config {
                     changed = changed.saturating_add(1);
                 }
             }

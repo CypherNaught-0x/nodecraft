@@ -10,15 +10,24 @@
 //! Removing a version retires it: an empty stub keeps its number, so a version number never
 //! names two different graphs.
 use crate::commands::{CommandSpec, Context, Effect, Phase, invalid, params};
-use nodecraft_exec::planner::{Planned, RunMode, plan_expanded};
+use crate::provider_routing::RoutingAuthority;
+use crate::run_cmds::{RunCatalog, assumed};
+use crate::settings::ProviderSettings;
+use nodecraft_exec::{
+    planner::{Planned, RunMode, plan_expanded},
+    technique::Expanded,
+};
 use nodecraft_graph::{
     Canvas, CanvasKind, Change, Changeset, Edge, Endpoint, MAX_TECHNIQUE_NAME_BYTES, MAX_TECHNIQUE_NODES, MAX_TECHNIQUE_PORTS, Node, Technique, TechniqueParam,
     TechniquePort, upstream_of,
 };
-use nodecraft_types::{CanvasId, EdgeId, Error, ErrorKind, GenerationId, NodeId, TechniqueId, Value};
+use nodecraft_types::{CanvasId, EdgeId, Error, ErrorKind, GenerationId, NodeId, ParamValues, ProviderTarget, TargetSelection, TechniqueId, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 mod draft;
 mod lineage;
@@ -26,8 +35,8 @@ mod lineage;
 use draft::draft as draft_run;
 pub use draft::{TechniqueDraft, TechniqueDraftParam, TechniqueDraftPort, TechniqueParamChoice, TechniquePortChoice, TechniqueSuggestion, suggestion};
 use lineage::Last;
-pub(crate) use lineage::uses;
 pub use lineage::{TechniqueChange, TechniqueChangeKind, TechniquePart};
+pub(crate) use lineage::{placed, uses};
 
 /// Most jobs one run of a technique may make, counting each batch item: a published technique
 /// can't fan out without bound.
@@ -272,7 +281,7 @@ fn check_names<'n>(issues: &mut Issues, what: &str, names: impl Iterator<Item = 
 /// with ids from `seed`. Check and publish both use this, so publish refuses exactly what check
 /// reports. Only a missing or non-plain canvas and over-long lists are errors; everything else
 /// is a problem.
-fn build(c: &Context<'_>, draft: &Draft<'_>, published: CanvasId, seed: NodeId, priced: bool) -> Result<Built, Error> {
+fn build(c: &Context<'_>, draft: &Draft<'_>, published: CanvasId, seed: NodeId, pricing: Pricing<'_>) -> Result<Built, Error> {
     let canvas = source(c, draft.canvas)?;
     if draft.inputs.len() > MAX_TECHNIQUE_PORTS || draft.outputs.len() > MAX_TECHNIQUE_PORTS || draft.params.len() > MAX_TECHNIQUE_PORTS {
         return Err(Error::new(
@@ -346,7 +355,7 @@ fn build(c: &Context<'_>, draft: &Draft<'_>, published: CanvasId, seed: NodeId, 
     }
     for id in &nodes {
         // A mention names a card by its id, which its copy doesn't have.
-        if canvas.nodes().get(id).is_some_and(mentions_a_card) {
+        if canvas.nodes().get(id).and_then(|node| nodecraft_exec::node_mentions::prompt(canvas, node)).is_some_and(mentions_a_card) {
             let message = format!("The prompt of {} mentions another card with @. Wire that card into it instead, so it comes along.", name(*id));
             issues.add(TechniquePart::Cards, None, Some(*id), message);
         }
@@ -382,18 +391,25 @@ fn build(c: &Context<'_>, draft: &Draft<'_>, published: CanvasId, seed: NodeId, 
     if issues.is_empty() {
         // Techniques inside the selection run their own versions' nodes.
         let planned = nodecraft_exec::technique::expand(c.document.canvases(), canvas, c.kinds).and_then(|expanded| {
-            let planned = plan_expanded(&expanded, c.kinds, &RunMode::WithUpstream, &given, &nodes, c.routing.routing.targets(), &nodecraft_types::NoOptions)?;
-            Ok((expanded, planned))
+            let assumed = match pricing {
+                Pricing::With(settings) if c.resources.get::<RunCatalog>().is_some() => assumed(c, &expanded, |id| nodes.contains(&id), settings)?,
+                _ => None,
+            };
+            let routing = assumed.as_ref().unwrap_or(c.routing);
+            let (targets, routed) = targets(c, routing, &expanded, &nodes)?;
+            let planned = plan_expanded(&expanded, c.kinds, &RunMode::WithUpstream, &given, &nodes, &targets, &nodecraft_types::NoOptions)?;
+            let price = match &planned {
+                Planned::Ready(plan) if !matches!(pricing, Pricing::Skip) => price_of(c, routing, plan, &expanded.canvas, routed),
+                _ => None,
+            };
+            Ok((planned, price))
         });
         match planned {
-            Ok((expanded, Planned::Ready(plan))) => match job_count(&plan.steps) {
-                Some(count) if count <= MAX_TECHNIQUE_JOBS => {
-                    jobs = Some(count);
-                    price = priced.then(|| price_of(c, &plan, &expanded.canvas)).flatten();
-                }
+            Ok((Planned::Ready(plan), cost)) => match job_count(&plan.steps) {
+                Some(count) if count <= MAX_TECHNIQUE_JOBS => (jobs, price) = (Some(count), cost),
                 _ => issues.add(TechniquePart::Cards, None, None, format!("One run would make more than {MAX_TECHNIQUE_JOBS} jobs; make its batches smaller.")),
             },
-            Ok((_, Planned::Blocked(blockers))) => {
+            Ok((Planned::Blocked(blockers), _)) => {
                 let mut said = BTreeSet::new();
                 for blocker in &blockers {
                     let problem = blocker.message_named(canvas, |node| called(c.kinds, node));
@@ -426,9 +442,24 @@ fn build(c: &Context<'_>, draft: &Draft<'_>, published: CanvasId, seed: NodeId, 
     Ok(built)
 }
 
-/// Whether a prompt typed on `node` names other cards by their ids.
-fn mentions_a_card(node: &Node) -> bool {
-    matches!(node.params.get(nodecraft_nodes::generation::PROMPT), Some(Value::Text(text)) if !nodecraft_nodes::mention::tokens(text).is_empty())
+/// Whether `prompt` names other cards by their ids.
+fn mentions_a_card(prompt: &str) -> bool {
+    !nodecraft_nodes::mention::tokens(prompt).is_empty()
+}
+
+/// The parameters `node` is published with. A prompt that a wire replaces stays behind when it
+/// mentions a card: nothing reads it, and in a copy it could only come back broken.
+fn published_params<'a>(canvas: &Canvas, node: &'a Node) -> Cow<'a, ParamValues> {
+    const PROMPT: &str = nodecraft_nodes::generation::PROMPT;
+    let unused = nodecraft_nodes::generation::is_generation(&node.kind)
+        && matches!(node.params.get(PROMPT), Some(Value::Text(text)) if mentions_a_card(text))
+        && nodecraft_exec::node_mentions::prompt(canvas, node).is_none();
+    if !unused {
+        return Cow::Borrowed(&node.params);
+    }
+    let mut params = node.params.clone();
+    params.remove(PROMPT);
+    Cow::Owned(params)
 }
 
 /// Whether `node` is a source card nothing has been put in yet.
@@ -442,15 +473,50 @@ fn is_empty_source(kinds: &nodecraft_nodes::Registry, node: &Node) -> bool {
         })
 }
 
+/// What a build says about the price of one use.
+#[derive(Clone, Copy)]
+enum Pricing<'a> {
+    Skip,
+    /// As far as this session has set up its providers.
+    Routed,
+    /// As if every provider these settings allow were set up.
+    With(&'a ProviderSettings),
+}
+
+/// The provider each card with a model runs on, and whether all of them are set up. One that isn't
+/// is planned for all the same: publishing sends nothing, and whoever uses the version runs it on
+/// providers of their own.
+fn targets<'r>(
+    c: &Context<'_>,
+    routing: &'r RoutingAuthority,
+    expanded: &Expanded<'_>,
+    nodes: &BTreeSet<NodeId>,
+) -> Result<(Cow<'r, TargetSelection>, bool), Error> {
+    let known = routing.routing.targets();
+    let (mut targets, mut routed) = (Cow::Borrowed(known), true);
+    let Some(catalog) = c.resources.get::<RunCatalog>() else { return Ok((targets, routed)) };
+    for (id, node) in expanded.canvas.nodes().iter().filter(|(id, _)| nodes.contains(&expanded.owner(**id))) {
+        let Some(Value::Text(model)) = node.params.get(nodecraft_nodes::generation::MODEL) else { continue };
+        let Some(model) = catalog.catalog().get(model).filter(|model| known.get(*id, &model.provider).is_none()) else { continue };
+        targets.to_mut().insert(*id, &ProviderTarget::default_instance(&model.provider)?)?;
+        routed = false;
+    }
+    Ok((targets, routed))
+}
+
 /// What the jobs of `plan` cost by the local catalog and the quotes already fetched. Nothing is
-/// asked of a provider; `None` when this host has no catalog or the plan can't be priced.
-fn price_of(c: &Context<'_>, plan: &nodecraft_exec::planner::RunPlan, canvas: &Canvas) -> Option<TechniquePrice> {
-    let catalog = c.resources.get::<crate::run_cmds::RunCatalog>()?.catalog();
+/// asked of a provider; `None` when this host has no catalog or the plan can't be priced. Until all
+/// of it is `routed` the price is unknown: where a card runs decides what it costs.
+fn price_of(c: &Context<'_>, routing: &RoutingAuthority, plan: &nodecraft_exec::planner::RunPlan, canvas: &Canvas, routed: bool) -> Option<TechniquePrice> {
+    let catalog = c.resources.get::<RunCatalog>()?.catalog();
+    if !routed {
+        return Some(TechniquePrice::default());
+    }
     let mut quote = nodecraft_exec::admission::quote(plan, canvas, c.kinds, catalog).ok()?;
-    crate::comfy_partner_quotes::apply(c.resources, &c.routing.routing, canvas, &mut quote).ok()?;
-    let found = crate::provider_quotes::found(plan, c.resources, c.routing.nonce).ok()?;
+    crate::comfy_partner_quotes::apply(c.resources, &routing.routing, canvas, &mut quote).ok()?;
+    let found = crate::provider_quotes::found(plan, c.resources, routing.nonce).ok()?;
     crate::provider_quotes::apply(&mut quote, &found).ok()?;
-    crate::custom_endpoints::apply(&c.routing.routing, &mut quote).ok()?;
+    crate::custom_endpoints::apply(&routing.routing, &mut quote).ok()?;
     Some(TechniquePrice {
         totals: quote.totals.values().copied().collect(),
         complete: quote.is_complete(),
@@ -472,6 +538,7 @@ fn copy(canvas: &Canvas, draft: &Draft<'_>, built: &Built, published: CanvasId, 
         let original = canvas.nodes().get(id).ok_or_else(|| Error::new(ErrorKind::Internal, "a traced node is missing"))?;
         let mut node = original.clone();
         node.id = *new;
+        node.params = published_params(canvas, original).into_owned();
         node.tag = None;
         node.field = None;
         // Only the result in use comes along, as the version's example. One a batch fanned out
@@ -553,9 +620,9 @@ pub struct TechniquePrice {
     pub up_to: bool,
 }
 
-fn checked(c: &Context<'_>, draft: &Draft<'_>) -> Result<TechniqueCheck, Error> {
+fn checked(c: &Context<'_>, draft: &Draft<'_>, pricing: Pricing<'_>) -> Result<TechniqueCheck, Error> {
     // Built on a stand-in canvas: only whether it can be built matters here.
-    let built = build(c, draft, CanvasId::from_bytes([0; 16]), NodeId::from_bytes([0; 16]), true)?;
+    let built = build(c, draft, CanvasId::from_bytes([0; 16]), NodeId::from_bytes([0; 16]), pricing)?;
     let source = source(c, draft.canvas)?;
     let last = draft.technique.and_then(|technique| Last::of(c.document, technique, source));
     let changes = match &last {
@@ -577,9 +644,25 @@ fn checked(c: &Context<'_>, draft: &Draft<'_>) -> Result<TechniqueCheck, Error> 
     })
 }
 
+/// What the answer of [`check`] depends on beside the draft: the document, the catalog, the providers
+/// and the quotes they gave. It is the same as long as none of them changed.
+pub fn check_stamp(session: &crate::session::Session) -> [u8; 32] {
+    let c = session.context(Phase::Preview);
+    let mut hash = blake3::Hasher::new();
+    hash.update(&c.revision.to_le_bytes());
+    if let Some(catalog) = c.resources.get::<RunCatalog>() {
+        hash.update(&catalog.definition_identity());
+    }
+    c.routing.bind(&mut hash);
+    crate::provider_quotes::bind(c.resources, &mut hash);
+    crate::comfy_partner_quotes::stamp(c.resources, &mut hash);
+    *hash.finalize().as_bytes()
+}
+
 /// `technique.check` for a caller that has the session: it can ask on every key press, as nothing
-/// is written as JSON and read again.
-pub fn check(session: &crate::session::Session, draft: &TechniqueDraft) -> Result<TechniqueCheck, Error> {
+/// is written as JSON and read again. It knows the provider settings too, so the price is the one a
+/// run would have once its providers are set up as they say.
+pub fn check(session: &crate::session::Session, draft: &TechniqueDraft, settings: &ProviderSettings) -> Result<TechniqueCheck, Error> {
     let ports = |ports: &[TechniqueDraftPort]| -> Vec<PortParams> {
         let port = |port: &TechniqueDraftPort| PortParams {
             node: port.node,
@@ -608,7 +691,7 @@ pub fn check(session: &crate::session::Session, draft: &TechniqueDraft) -> Resul
         outputs: &ports(&draft.outputs),
         params: &draft.params.iter().map(param).collect::<Vec<_>>(),
     };
-    checked(&session.context(Phase::Dispatch), &draft)
+    checked(&session.context(Phase::Dispatch), &draft, Pricing::With(settings))
 }
 
 fn run_check(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
@@ -628,7 +711,7 @@ fn run_check(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         outputs: &p.outputs,
         params: &p.params,
     };
-    let found = checked(c, &draft)?;
+    let found = checked(c, &draft, Pricing::Routed)?;
     let price = found.price.map(|price| {
         let totals: serde_json::Map<String, Json> =
             price.totals.iter().map(|amount| (String::from(amount.currency), crate::run_cmds::money(*amount))).collect();
@@ -670,7 +753,7 @@ fn publish(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         outputs: &p.outputs,
         params: &p.params,
     };
-    let built = build(c, &draft, p.published, p.seed, false)?;
+    let built = build(c, &draft, p.published, p.seed, Pricing::Skip)?;
     let Some(published) = built.canvas.filter(|_| built.issues.is_empty()) else {
         return Err(Error::new(ErrorKind::InvalidInput, format!("can't publish yet: {}", built.issues.problems.join(" "))));
     };
@@ -799,7 +882,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 &["canvas"],
                 json!({"canvas": uuid(), "nodes": {"type": "array", "maxItems": nodecraft_graph::MAX_NODES, "items": uuid()}, "technique": uuid()})
             ),
-            "{canvas, nodes?: [NodeId], technique?} -> {draft: {canvas, technique?, name, description, category, tags, inputs, outputs, params}, inputs, outputs, params, version, missing}; a first draft for publishing `nodes` (all of the canvas when left out), in the fields technique.check takes: cards nothing is made from are outputs, the text and media sources they are made from inputs, and prompts typed on generation cards settings, named after their cards. With `technique`, its last version again on the cards it was made from, to publish the next one: each input, output and parameter has its `key` from before, `version` is that version and `missing` names what it had and the canvas no longer has. `inputs`, `outputs` and `params` list what else could be chosen, with each card's title and present value. Read-only.",
+            "{canvas, nodes?: [NodeId], technique?} -> {draft: {canvas, technique?, name, description, category, tags, inputs, outputs, params}, inputs, outputs, params, version, missing}; a first draft for publishing `nodes` (all of the canvas when left out), in the fields technique.check takes: cards nothing is made from are outputs, the text and media sources they are made from inputs, and prompts typed on generation cards settings, named after their cards. With `technique`, its last version again on the cards it was made from, to publish the next one: each input, output and parameter has its `key` from before, `version` is that version and `missing` names what it had and the canvas no longer has: the card is gone, or the card has no such output or parameter now. `inputs`, `outputs` and `params` list what else could be chosen, with each card's title and present value. Read-only.",
             draft_run
         ),
         spec!(
@@ -811,7 +894,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     "tags": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 64}},
                     "inputs": ports(), "outputs": ports(), "params": params_schema()})
             ),
-            "{canvas, technique?, name?, description?, category?, tags?, inputs?: [{node, port?, name?, description?, key?}], outputs: [{node, port?, name?, description?, key?}], params?: [{node, param, name?, description?, key?}]} -> {ok, problems: [text], issues: [{message, part, index?, node?}], nodes: [NodeId], inputs, outputs, jobs, price, version, since, changes: [{part, change, message, affected}], uses: [{canvas, node, version}]}; whether technique.publish would accept the same fields, with inputs as the nodes a caller replaces (no incoming wires). `port` may be left out for a node with one output. `jobs` counts one run's jobs, batch items included (at most 1000); `issues` are the problems again with where each belongs: `part` is name, inputs, outputs, params or cards, and `index` its place in that list. `price` is what those jobs cost by the local catalog, {totals, complete, up_to}, or null; nothing is asked of a provider. `version` is the number it would get. With `technique`, `since` is its last version, `changes` what this one changes, `affected` counting the placed cards that lose a wire or a value by it, and `uses` the cards that run the technique. Read-only.",
+            "{canvas, technique?, name?, description?, category?, tags?, inputs?: [{node, port?, name?, description?, key?}], outputs: [{node, port?, name?, description?, key?}], params?: [{node, param, name?, description?, key?}]} -> {ok, problems: [text], issues: [{message, part, index?, node?}], nodes: [NodeId], inputs, outputs, jobs, price, version, since, changes: [{part, change, message, affected}], uses: [{canvas, node, version}]}; whether technique.publish would accept the same fields, with inputs as the nodes a caller replaces (no incoming wires). `port` may be left out for a node with one output. `jobs` counts one run's jobs, batch items included (at most 1000); `issues` are the problems again with where each belongs: `part` is name, inputs, outputs, params or cards, and `index` its place in that list. `price` is what those jobs cost by the local catalog, {totals, complete, up_to}, not complete while a provider it needs isn't set up in this session, or null; nothing is asked of a provider. `version` is the number it would get. With `technique`, `since` is its last version, `changes` what this one changes, `affected` counting the placed cards that lose a wire or a value by it, and `uses` the first 1000 cards that run the technique. Read-only.",
             run_check
         ),
         spec!(

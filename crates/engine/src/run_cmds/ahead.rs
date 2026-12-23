@@ -26,7 +26,9 @@ pub fn quote_ahead(session: &crate::Session, request: &Value, settings: &Provide
             return Err(Error::new(ErrorKind::Unsupported, "only a run of named nodes can be priced before its providers are set up"));
         }
         let c = session.context(Phase::Preview);
-        let assumed = assumed(&c, &p, settings)?;
+        let canvas = run_canvas(c.document, p.canvas)?;
+        let expanded = nodecraft_exec::technique::expand(c.document.canvases(), canvas, c.kinds)?;
+        let assumed = assumed(&c, &expanded, |id| p.nodes.contains(&id), settings)?;
         let mut priced = match &assumed {
             Some(routing) => priced_in(&Context { routing, ..session.context(Phase::Preview) }, &p)?,
             None => priced_in(&c, &p)?,
@@ -38,17 +40,20 @@ pub fn quote_ahead(session: &crate::Session, request: &Value, settings: &Provide
     })
 }
 
-/// Routes for every node the run reaches, unless each has one. A provider that can't be set up under
-/// these settings gets none, which blocks the quote as it blocks the run.
-fn assumed(c: &Context<'_>, p: &super::RunParams, settings: &ProviderSettings) -> Result<Option<RoutingAuthority>, Error> {
+/// Routes for every node run for one that `runs`, unless each has one. A provider that can't be set
+/// up under these settings gets none, which blocks the quote as it blocks the run.
+pub(crate) fn assumed(
+    c: &Context<'_>,
+    expanded: &nodecraft_exec::technique::Expanded<'_>,
+    runs: impl Fn(NodeId) -> bool,
+    settings: &ProviderSettings,
+) -> Result<Option<RoutingAuthority>, Error> {
     let catalog = c.resources.require::<RunCatalog>()?;
-    let canvas = run_canvas(c.document, p.canvas)?;
-    let expanded = nodecraft_exec::technique::expand(c.document.canvases(), canvas, c.kinds)?;
     let mut slots: BTreeMap<NodeId, String> = BTreeMap::new();
     let mut routed = true;
     for (id, node) in expanded.canvas.nodes() {
         let Some(Param::Text(model)) = node.params.get(nodecraft_nodes::generation::MODEL) else { continue };
-        let Some(model) = catalog.catalog().get(model).filter(|_| p.nodes.contains(&expanded.owner(*id))) else { continue };
+        let Some(model) = catalog.catalog().get(model).filter(|_| runs(expanded.owner(*id))) else { continue };
         routed &= c.routing.routing.targets().get(*id, &model.provider).is_some();
         slots.insert(*id, slot_for(&model.provider, node, settings));
     }

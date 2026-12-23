@@ -2,8 +2,11 @@
 
 - **The engine drafts, the window edits.** `technique.draft` reads a selection and answers with
   the fields `technique.check` and `technique.publish` take, already filled in: cards nothing is
-  made from are outputs (for a source alone, what is made from it), the text and media sources behind them inputs, a prompt typed on a
-  generation card a setting, named after their cards. It also lists what else could be chosen.
+  made from are outputs (for a source alone, what is made from it), the text and media sources
+  behind them inputs, a prompt typed on a generation card a setting, named after their cards. It
+  also lists what else could be chosen. That list ends somewhere and leaves out what a card
+  doesn't show at the moment, but it always has what the draft itself uses: whether something of
+  the last version still exists is up to its card, not to the list.
   The publish window, the CLI and an agent all start from the same draft, so none of them has
   rules of its own.
 - **The window asks in Rust, not in JSON.** It checks on every key press, so it calls
@@ -33,6 +36,16 @@
   counts them first and says what an upgrade costs them.
 - **A prompt that mentions a card is refused.** `@[Title](id)` names a card by its id, which its copy
   doesn't have, so the published version could never run. An Element is mentioned by name and is
-  fine.
+  fine. Once a wire feeds the prompt the typed text is unused; then it is left out of the copy and
+  refuses nothing.
+- **A provider needn't be set up to publish.** Publishing sends nothing, and whoever uses the version
+  runs it on providers of their own. A session sets up a provider only when a run asks for it, so
+  a check plans as if they were there. The window passes on the provider settings and gets the price
+  a run would have. The command doesn't know them: until the session has set up every provider
+  that is needed, its `price` isn't `complete`.
+- **What a person typed is never replaced unasked.** Choosing another row under **Publish as** drafts
+  again and takes over what was changed by hand, matched by card and port or parameter. While the
+  window holds such changes, asking for it again brings it to the front.
 - **Publishing never touches the cards that use it.** They are upgraded on request, one by one
-  (`technique.upgrade`) or all at once (`technique.upgrade_all`), which is one undo step.
+  (`technique.upgrade`) or all at once (`technique.upgrade_all`), which is one undo step for up to
+  1000 cards and says how many are `left`.

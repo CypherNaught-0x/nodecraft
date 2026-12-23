@@ -1087,6 +1087,7 @@ mod request_size;
 mod reuse;
 mod storage;
 mod whole;
+pub(crate) use ahead::assumed;
 pub use ahead::quote_ahead;
 pub(crate) use estimate::jobs as estimate_jobs;
 pub use estimate::{EstimateJob, Estimating};

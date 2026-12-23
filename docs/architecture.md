@@ -867,14 +867,14 @@ commands refuse to run one, so a published version never changes. Engine `techni
   (unknown or mistyped ports, wired inputs, planner blockers, more than 500 nodes or 1000
   jobs), each with the field it belongs to, and what one use costs by the local catalog. Against
   an earlier version it says what changes and which placed cards that takes something from. It
-  edits nothing and asks no provider.
+  edits nothing, asks no provider and doesn't need one to be set up.
 - `technique.publish` copies that subgraph into a new technique canvas as version N+1, with
   ids derived from the canvas and a seed, in one undoable change. A port or parameter keeps its
   `key` under a new name, so upgraded cards keep their wires and values.
 - `technique.list` and `technique.show` read versions; `technique.remove` retires one, leaving a
   stub that keeps its version number taken.
 - `technique.upgrade_all` moves every card that runs an older version to this one in one undo step,
-  as `technique.upgrade` does for one card.
+  as `technique.upgrade` does for one card: 1000 at a time, with the number that is left.
 
 See the decisions on [Techniques](decisions/2026-10-20-techniques.md) and on
 [publishing them](decisions/2026-12-22-publishing-a-technique.md).
