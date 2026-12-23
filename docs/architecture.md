@@ -212,6 +212,10 @@ Any error leaves the live document untouched. Apply returns a serializable inver
 applying that inverse returns redo. Node removal captures incident edges in one restore
 operation, preserving IDs and input order without expanding past the operation limit.
 
+A canvas has one optional field for how tall its cards may be, `card_layout` (`Canvas::card_layout`). A file
+without it, or with a value this version doesn't know, is `compact`, and it is written only when it is set, so
+an older project saves byte for byte as it was. Only `Change::SetCanvasCardLayout` changes it.
+
 Validation checks references, map keys, entity identity, port modalities/cardinality, input
 ordering and DAG structure. Cycle detection and value validation are iterative. Recursive
 values are checked before cloning, with depth/item/text limits; positions must be finite and
