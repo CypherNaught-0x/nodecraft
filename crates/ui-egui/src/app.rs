@@ -341,6 +341,8 @@ pub(crate) mod admission;
 mod app_mode;
 mod appearance;
 pub mod automation;
+#[cfg(not(target_arch = "wasm32"))]
+mod backup;
 mod batch_review;
 mod browser_providers;
 mod budget_caps;
@@ -648,6 +650,8 @@ pub struct NodeCraftApp {
     exports: export::Exports,
     #[cfg(not(target_arch = "wasm32"))]
     keep_copy: keep_copy::KeepCopy,
+    #[cfg(not(target_arch = "wasm32"))]
+    backups: backup::Backups,
     /// Includes the closing pass, so release/shortcut events cannot leak to canvas owners.
     model_frame_owned: bool,
     /// egui drops focus on a bare Escape before the frame runs, so remember last frame's.
@@ -966,6 +970,8 @@ impl NodeCraftApp {
         if let Err(error) = nodecraft_engine::skills::install(&mut app.session, skills) {
             log::warn!("your skills are unavailable: {}", error.message);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        app.set_libraries_folder(store.dir().map(std::path::Path::to_owned));
         if let Some(updates) = &mut updates
             && let Some((kind, told)) = updates.take_after_update()
         {
@@ -1418,6 +1424,8 @@ impl NodeCraftApp {
             exports: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             keep_copy: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            backups: Default::default(),
             model_frame_owned: false,
             text_focused: false,
             last_text_focus: None,
@@ -1581,6 +1589,8 @@ impl NodeCraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let file_owns_input = self.keep_copy_question(ui.ctx()) || file_owns_input;
+        #[cfg(not(target_arch = "wasm32"))]
+        let file_owns_input = self.backup_frame(ui.ctx()) || file_owns_input;
         let file_owns_input = self.results_overlay(ui.ctx()) || self.card_export_overlay(ui.ctx()) || self.export_overlay(ui.ctx()) || file_owns_input;
         // Drawn after the results window, which can open it: it goes on top.
         let file_owns_input = self.recipe_overlay(ui.ctx()) || file_owns_input;
@@ -2863,6 +2873,15 @@ impl NodeCraftApp {
                     self.notify(NoticeKind::Info, "In the browser, NodeCraft asks about unsaved work when the page opens.");
                     palette::remember(ui.ctx(), &palette::Target::Command("recovery.list"));
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                palette::Outcome::Chosen(palette::Target::Command(id @ ("backup.create" | "backup.restore"))) => {
+                    if id == "backup.create" {
+                        self.open_back_up()
+                    } else {
+                        self.open_restore_backup()
+                    }
+                    palette::remember(ui.ctx(), &palette::Target::Command(id));
+                }
                 palette::Outcome::Chosen(palette::Target::Command(id @ ("version.list" | "file.versions"))) => {
                     self.versions.open();
                     palette::remember(ui.ctx(), &palette::Target::Command(id));
@@ -3585,6 +3604,12 @@ impl NodeCraftApp {
                 if self.session.file_status().available {
                     entries.push(palette::Entry::command(spec, None));
                 }
+                continue;
+            }
+            // They ask for the rest in a window of their own.
+            #[cfg(not(target_arch = "wasm32"))]
+            if matches!(spec.id, "backup.create" | "backup.restore") {
+                entries.push(palette::Entry::command(spec, None));
                 continue;
             }
             let params = self.palette_command_params(spec.id);

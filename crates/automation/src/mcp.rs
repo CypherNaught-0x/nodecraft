@@ -462,6 +462,11 @@ pub const HUMAN_ONLY: &[&str] = &[
     "history.copy",
     "deck.export",
     "file.save_copy",
+    // A backup takes everything the person has out of the app, or puts it in, and needs a passphrase
+    // no agent should be told (rec-14).
+    "backup.create",
+    "backup.inspect",
+    "backup.restore",
     "deck.export_images",
     // Writing result files into a folder is a person's decision, for the same reason `file.save`
     // is: the destination is outside the project and outside undo (#98).

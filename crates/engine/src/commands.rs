@@ -220,6 +220,10 @@ pub enum Effect {
     KeptCopy {
         request: crate::recovery_cmds::Request,
     },
+    /// Reads a backup file (`backup.inspect`, `backup.restore`); writing one is an `Export`.
+    Backup {
+        request: crate::backup::Request,
+    },
     Open {
         location: nodecraft_format::StorageLocation,
         discard_dirty: bool,
@@ -400,6 +404,7 @@ impl Registry {
             crate::version_cmds::specs,
             crate::earlier_save_cmds::specs,
             crate::recovery_cmds::specs,
+            crate::backup::specs,
             crate::timeline_cmds::specs,
             crate::interchange_cmds::specs,
             crate::timeline_captions::specs,

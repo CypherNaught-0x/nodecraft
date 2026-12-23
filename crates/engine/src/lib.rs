@@ -11,6 +11,7 @@ pub mod appearance_cmds;
 pub mod asset_library;
 pub mod asset_library_cmds;
 pub mod assist_cmds;
+pub mod backup;
 pub mod billing_cmds;
 pub mod browser_providers;
 pub mod build_info;

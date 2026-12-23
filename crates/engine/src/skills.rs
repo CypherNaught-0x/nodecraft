@@ -297,6 +297,42 @@ pub fn handle(store: &dyn SkillStore, request: &Json) -> Result<Json, Error> {
     Ok(result)
 }
 
+/// Adds the skills in the file `bytes`, from a backup, that `store` lacks. Like any skill that
+/// comes from a file they start disabled; one whose name is taken gets a number.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn restore(store: &dyn SkillStore, bytes: &[u8]) -> Result<crate::backup::Merged, Error> {
+    let theirs = from_bytes(bytes)?;
+    let _lock = store.lock()?;
+    let mut skills = read(store)?;
+    let mut merged = crate::backup::Merged::default();
+    for mut skill in theirs.into_values() {
+        if skills.contains_key(&skill.id) {
+            merged.kept = merged.kept.saturating_add(1);
+            continue;
+        }
+        if name_taken(&skills, &skill).is_err() {
+            let mut stem = skill.name.clone();
+            while stem.len().saturating_add(8) > nodecraft_graph::MAX_SKILL_NAME_BYTES {
+                stem.pop();
+            }
+            let free = (2..=nodecraft_graph::MAX_SKILLS.saturating_add(2)).find_map(|n| {
+                skill.name = format!("{} ({n})", stem.trim_end());
+                name_taken(&skills, &skill).is_ok().then_some(())
+            });
+            free.ok_or_else(|| invalid("a skill from the backup has no free name left; rename one of yours and restore again"))?;
+            merged.renamed = merged.renamed.saturating_add(1);
+        }
+        skill.enabled = false;
+        skills.insert(skill.id, skill);
+        merged.added = merged.added.saturating_add(1);
+    }
+    validate_skills(&skills)?;
+    if merged.added > 0 {
+        store.save(&to_bytes(&skills)?)?;
+    }
+    Ok(merged)
+}
+
 /// Gives `session` the person's skills in `store`: what the `skill.*` commands read, and the
 /// `skills.store` service that changes them.
 pub fn install(session: &mut Session, store: Rc<dyn SkillStore>) -> Result<(), Error> {

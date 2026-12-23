@@ -120,6 +120,44 @@ impl Session {
         })
     }
 
+    /// `backup.inspect` and `backup.restore`.
+    pub(super) fn backup_request(&mut self, request: crate::backup::Request) -> Result<Value, Error> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = request;
+            Err(Error::new(ErrorKind::Unsupported, "reading a backup needs the desktop app"))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use crate::backup::{Request, files};
+            match request {
+                Request::Inspect { path, passphrase } => super::guard(|| files::inspect(&path, passphrase.as_ref())),
+                Request::Restore { restore, background: true } => Ok(json!({"pending": self.exports.start_restore(*restore)?})),
+                Request::Restore { restore, background: false } => {
+                    let restored = super::guard(|| files::restore(&restore, &crate::export_job::Control::new(0)));
+                    self.reread_libraries();
+                    restored
+                }
+            }
+        }
+    }
+
+    /// Reads the person's libraries again, after something other than their own commands changed
+    /// them: `backup.restore` in the background, or another program.
+    pub fn reread_libraries(&mut self) {
+        for (service, list) in [(crate::library::LIBRARY_SERVICE, json!({"op": "list"})), (crate::shader_library::SHADERS_SERVICE, json!({"op": "list"}))] {
+            // A host without that library has none to read again.
+            let _ = self.services.invoke(service, &list);
+        }
+        if let Some(shelf) = self.resources.get::<crate::element_library::ElementShelf>().cloned() {
+            let _ = crate::element_library::handle(&shelf, &self.assets, crate::element_library::Request::List);
+        }
+        if let Some(shelf) = self.resources.get::<crate::asset_library::AssetShelf>().cloned() {
+            let list = crate::asset_library::Request::List { offset: 0, limit: 1, kind: None, query: None };
+            let _ = crate::asset_library::handle(&shelf, &self.assets, list);
+        }
+    }
+
     /// Replaces the document with a copy of a kept state of a project, untitled and unsaved, as
     /// opening a file replaces it: refused over unsaved changes unless told to discard them, and
     /// with `background` it runs on the save runner until [`Self::poll_file`] says it opened.

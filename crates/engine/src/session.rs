@@ -621,7 +621,11 @@ impl Session {
         let before = self.file_status();
         let persistence = self.persistence.as_mut()?;
         // Housekeeping has no outcome to tell. Nobody who waits is waiting for it.
-        if wait { persistence.stop_compacting() } else { persistence.settle_compaction(false) }
+        if wait {
+            persistence.stop_compacting()
+        } else {
+            persistence.settle_compaction(false)
+        }
         let outcome = persistence.settle(wait)?;
         let pending = self.pending.take();
         let result = outcome.and_then(|settled| match (settled, pending) {
@@ -1533,6 +1537,7 @@ impl Session {
             Effect::Version { request } => return self.version_request(spec.id, request),
             Effect::EarlierSave { request } => return self.earlier_save_request(spec.id, request),
             Effect::KeptCopy { request } => return self.kept_copy_request(spec.id, request),
+            Effect::Backup { request } => return self.backup_request(request),
             Effect::Copy { what } => {
                 let clip = guard(|| crate::copy_cmds::read(&self.assets, what))?;
                 let result = crate::copy_cmds::summary(&clip);
@@ -1871,6 +1876,7 @@ impl Session {
             | Effect::Version { .. }
             | Effect::EarlierSave { .. }
             | Effect::KeptCopy { .. }
+            | Effect::Backup { .. }
             | Effect::DocumentExtract { .. }
             | Effect::PreparedRun { .. }
             | Effect::Service { .. }

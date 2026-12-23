@@ -464,6 +464,10 @@ impl NodeCraftApp {
         self.after_file_open();
         self.remember_project(&path);
     }
+    /// Opens the project a backup held, as choosing its file would.
+    pub(super) fn open_restored(&mut self, path: PathBuf) {
+        self.choose_open(path, Stamp::capture(self));
+    }
     fn choose_open(&mut self, path: PathBuf, stamp: Stamp) {
         if let Err(error) = admitted(&path, false) {
             self.notice = self.notices.error(error);
@@ -922,6 +926,7 @@ impl NodeCraftApp {
         let mut save_copy = false;
         let mut versions = false;
         let mut recovery = false;
+        let mut backup = [false; 2];
         let mut focus_owner = false;
         let mut storage = false;
         let mut appearance = None;
@@ -1001,6 +1006,7 @@ impl NodeCraftApp {
                 save_copy = item(ui, Some(Icon::Copy), "Save a copy…", None, refused, t).clicked();
                 versions = super::topbar::versions_item(ui, t).clicked();
                 recovery = super::topbar::recovery_item(ui, t).clicked();
+                backup = super::topbar::backup_items(ui, t);
                 ui.separator();
                 save_results = item(ui, Some(Icon::Download), "Save workflow results…", None, super::folder_saving_unavailable(), t)
                     .on_hover_text("Save all history for selected nodes, or all nodes when none are selected")
@@ -1031,6 +1037,7 @@ impl NodeCraftApp {
             || save_copy
             || versions
             || recovery
+            || backup.contains(&true)
             || storage
             || appearance.is_some()
             || diagnostics
@@ -1047,6 +1054,11 @@ impl NodeCraftApp {
         }
         if recovery {
             self.open_recovery_window(ui.ctx());
+        }
+        match backup {
+            [true, _] => self.open_back_up(),
+            [_, true] => self.open_restore_backup(),
+            _ => {}
         }
         if storage {
             self.project_storage.open();

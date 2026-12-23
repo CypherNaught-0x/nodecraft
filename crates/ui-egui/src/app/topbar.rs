@@ -316,6 +316,14 @@ pub(super) fn recovery_item(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
     menu_item(ui, Some(Icon::Retry), "Recovery copies…", None, None, t).on_hover_text("Unsaved work NodeCraft kept when it ended unexpectedly")
 }
 
+/// The File menu's entries for backing up and restoring; which was chosen.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn backup_items(ui: &mut egui::Ui, t: &Tokens) -> [bool; 2] {
+    let back_up = menu_item(ui, Some(Icon::Lock), "Back up…", None, None, t).on_hover_text("The project and your libraries in one protected file");
+    let restore = menu_item(ui, None, "Restore a backup…", None, None, t).on_hover_text("Take a project and libraries out of a backup, beside what you have");
+    [back_up.clicked(), restore.clicked()]
+}
+
 /// The File menu's entry for the Copy diagnostics panel.
 pub(super) fn diagnostics_item(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
     menu_item(ui, Some(Icon::Info), "Copy diagnostics…", None, None, t).on_hover_text("Shows what a bug report needs, for you to read and copy")

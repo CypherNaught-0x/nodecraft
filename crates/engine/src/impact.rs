@@ -166,7 +166,9 @@ impl Impact {
     /// a run is about, are the session's to say ([`crate::Session::impact`]).
     pub(crate) fn of(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Result<Self, Error> {
         Ok(match effect {
-            Effect::None { .. } | Effect::Elements { request: ElementRequest::List } | Effect::Assets { request: AssetRequest::List { .. } }
+            Effect::None { .. }
+            | Effect::Elements { request: ElementRequest::List }
+            | Effect::Assets { request: AssetRequest::List { .. } }
             | Effect::KeptCopy { request: crate::recovery_cmds::Request::List } => Self::Read,
             Effect::TemplateAdd { template } => {
                 let mut said = Gather::default();
@@ -210,6 +212,7 @@ impl Impact {
             | Effect::Version { .. }
             | Effect::EarlierSave { .. }
             | Effect::KeptCopy { .. }
+            | Effect::Backup { .. }
             | Effect::CancelFile
             | Effect::CancelExport { .. }
             | Effect::Save { .. }
@@ -268,6 +271,15 @@ fn asked(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Effe
         Effect::KeptCopy { request: crate::recovery_cmds::Request::Delete { .. } } => {
             said.line("Deletes unsaved work from an earlier session for good".into(), true);
         }
+        Effect::Backup { request: crate::backup::Request::Inspect { path: at, .. } } => said.line(format!("Reads what the backup {} holds", path(at)), false),
+        Effect::Backup { request: crate::backup::Request::Restore { restore, .. } } => {
+            if let Some(folder) = &restore.folder {
+                said.line(format!("Puts the projects of the backup {} into {}", path(&restore.path), path(folder)), false);
+            }
+            if restore.libraries.is_some() {
+                said.line(format!("Adds the libraries of the backup {} to yours", path(&restore.path)), false);
+            }
+        }
         Effect::EarlierSave { request: crate::earlier_save_cmds::Request::Forget { location } } => {
             said.line(format!("Deletes the earlier saves of {} for good", place(location)), true);
         }
@@ -275,6 +287,20 @@ fn asked(effect: &Effect, params: &serde_json::Value, names: &Namer<'_>) -> Effe
         Effect::Save { location: None, .. } => said.line("Saves the project to its file".into(), false),
         Effect::Export { what: Exported::Project(_), path: at, overwrite, .. } => {
             said.line(format!("Saves a copy of the project to {}", path(at)), false);
+            if *overwrite {
+                said.line("Replaces a file already there".into(), true);
+            }
+        }
+        Effect::Export { what: Exported::Backup(what), path: at, overwrite, .. } => {
+            let of = match (&what.project, &what.libraries) {
+                (Some(_), Some(_)) => "the project and your libraries",
+                (Some(_), None) => "the project",
+                _ => "your libraries",
+            };
+            said.line(format!("Writes a backup of {of} to {}", path(at)), false);
+            if what.passphrase.is_none() {
+                said.line("Leaves it readable to anyone who has the file".into(), false);
+            }
             if *overwrite {
                 said.line("Replaces a file already there".into(), true);
             }

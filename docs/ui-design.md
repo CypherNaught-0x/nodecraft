@@ -783,7 +783,7 @@ there as over a canvas.
 
 **File** opens the File menu below it (below More once File has moved there): Open…, Open
 recent ▸ (the recent projects, each with Remove, then Clear recent projects), Save, Save as…,
-Save a copy…, Versions… and Recovery copies…, then Save workflow results… and Import folder…, then Project storage…, Copy diagnostics… (its text
+Save a copy…, Versions…, Recovery copies…, Back up… and Restore a backup…, then Save workflow results… and Import folder…, then Project storage…, Copy diagnostics… (its text
 is shown in a panel, and copied from there) and Open log folder. Shortcuts show on the right as this platform
 spells them, and in each entry's accessible name ("Open… (Ctrl+O)"). The entries run the same
 flows as the shortcuts and the palette (`file.open`, `file.save`, `file.save_as`, the results save,
@@ -809,6 +809,16 @@ its place, the project stays held, and closing the list asks again. Opening a co
 question and leaves the work it was about under File > Recovery copies; a copy that doesn't open brings
 the question back. It opens without project storage too, where copies can only be deleted: with every slot
 taken, that is what lets the next launch keep its work. The browser asks about its slots one at a time instead.
+
+**Back up** (from the File menu or the palette, desktop only) asks what goes into the backup (this
+project, the libraries) and for a passphrase, entered twice, before it asks for the file. The keyboard
+starts in the passphrase. Without one the dialog says that anyone who has the file can read it. The
+button stays disabled until something is chosen and the passphrases are long enough and the same;
+Enter does no more than the button. Writing goes on in the background as an export does.
+**Restore a backup** asks for the file first, then for its passphrase, the project's folder and whether
+to add to the libraries. A wrong passphrase is said under its field. While it restores a dialog shows
+the progress and Cancel, which leaves nothing behind; at the end it lists what was added and what
+wasn't, with **Open the project**. See [the format](backup-format.md).
 
 **Project storage** (from the File menu or the palette) shows how much of its limits the project and
 its recovery copy use, each as a line over a bar. From 80% a line and its bar turn `stale`, File
@@ -1110,6 +1120,8 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 | Unsaved changes (browser) | question (`floating::question`), above panels | no (centred) | no | its buttons; Escape or the backdrop cancels; Enter does nothing |
 | Changed on disk | question (`floating::question`), above panels | no (centred) | no | its buttons (Save a copy…, Save anyway, Reload, Cancel); Enter saves a copy, Escape cancels |
 | Recovery copies (desktop) | question (`floating::question`), above panels | no (centred) | no | its buttons; Escape closes it, back to the recovery question if that is waiting |
+| Back up, Restore a backup, Backup restored (desktop) | question (`floating::question`), above panels | no (centred) | no | its buttons; Enter does what the main button does; Escape cancels |
+| Restoring the backup (desktop) | question (`floating::question`), above panels | no (centred) | no | Cancel, or when it is done |
 | Recovery (desktop and browser) | question (`floating::question`), above panels | no (centred) | no | its buttons; Enter recovers (or keeps a copy that can't be read); Escape does nothing |
 | Run quote, export and the other modals | modal, above panels | no (centred) | no | their buttons only (Escape where noted); Enter is never wired to a paid run |
 | Notice, update banner, pending drop, folder import, library import, background export | notice | no | no | its own button |
