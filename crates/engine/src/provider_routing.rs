@@ -169,12 +169,18 @@ impl ProviderRouting {
         self.bindings.get(adapter).and_then(|instances| instances.get(&instance)).ok_or_else(invalid)
     }
 }
+/// Tells one installed routing from another: a price worked out under one may not hold under the next.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RoutingStamp(Option<[u8; 32]>);
 #[derive(Default)]
 pub(crate) struct RoutingAuthority {
     pub(crate) routing: ProviderRouting,
     pub(crate) nonce: Option<[u8; 32]>,
 }
 impl RoutingAuthority {
+    pub(crate) fn stamp(&self) -> RoutingStamp {
+        RoutingStamp(self.nonce)
+    }
     pub(crate) fn bind(&self, hash: &mut blake3::Hasher) {
         hash.update(&self.nonce.unwrap_or([0; 32]));
     }
