@@ -3,10 +3,30 @@
 //! on something else; a new one has room. **Tidy up** (`canvas.auto_format` with `card_layout`) changes
 //! it and arranges the cards for it in one step.
 use crate::commands::{CommandSpec, Context, Effect, params};
-use nodecraft_graph::{CardLayout, Change, Changeset};
+use nodecraft_graph::{Canvas, CardLayout, Change, Changeset};
 use nodecraft_types::{CanvasId, Error, ErrorKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+/// How far below one another cards go that a command stacks without knowing their size, from one saved place
+/// to the next: a card that makes something, with its settings and prompt, on any canvas. An old canvas has
+/// cards as tall, since no card is lower there than its settings need.
+///
+/// The document knows no heights, so these are as much as such a card takes with an upright picture and the
+/// settings of the models there are; a test of the shell holds them against the cards it draws.
+pub const CARD_STEP: f32 = 880.0;
+/// The same for a card that holds a file or text, on a roomy canvas and on a compact one.
+pub const SOURCE_STEP: f32 = 480.0;
+pub const LOW_SOURCE_STEP: f32 = 320.0;
+
+/// How far below one another cards that hold a file or text go on `canvas`: `low` where none is taller than it
+/// used to be.
+pub fn source_step(canvas: &Canvas, low: f32) -> f32 {
+    match canvas.card_layout() {
+        CardLayout::Compact => low,
+        CardLayout::Roomy => low.max(SOURCE_STEP),
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +79,13 @@ mod tests {
     use nodecraft_types::ProjectId;
 
     const C: CanvasId = CanvasId::from_bytes([1; 16]);
+
+    #[test]
+    fn sources_are_stacked_as_far_apart_as_they_are_tall_on_their_canvas() {
+        let (compact, roomy) = (Canvas::new(C, "Old"), Canvas::roomy(C, "New"));
+        assert_eq!((source_step(&compact, 320.0), source_step(&roomy, 320.0)), (320.0, SOURCE_STEP));
+        assert_eq!(source_step(&roomy, 9_000.0), 9_000.0, "more is as good");
+    }
 
     #[test]
     fn it_is_one_edit_that_undo_takes_back_and_a_bad_layout_changes_nothing() {

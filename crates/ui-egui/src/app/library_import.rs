@@ -430,7 +430,7 @@ impl NodeCraftApp {
         let step = t.card_width + t.card_padding * 4.0;
         // `at` is the first card's centre and the others follow to its right, in a clear row.
         let along = Vec2::new(step * incoming.len().saturating_sub(1) as f32 * 0.5, 0.0);
-        let first = self.free_spot(centre + along, Vec2::new(step * incoming.len().max(1) as f32, step)) - along;
+        let first = self.free_spot(centre + along, Vec2::new(step * incoming.len().max(1) as f32, self.source_step(step))) - along;
         let at = Position { x: first.x, y: first.y };
         let heights = self.card_heights();
         let imported = if incoming.is_empty() {

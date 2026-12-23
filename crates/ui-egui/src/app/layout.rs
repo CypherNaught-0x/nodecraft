@@ -78,6 +78,10 @@ impl NodeCraftApp {
     pub(super) fn card_heights(&self) -> nodecraft_graph::CardLayout {
         self.session.document().canvases().get(&self.canvas).map(nodecraft_graph::Canvas::card_layout).unwrap_or_default()
     }
+    /// How much room below one another cards that hold a file need on the shown canvas, `compact` where they are low.
+    pub(super) fn source_step(&self, compact: f32) -> f32 {
+        self.session.document().canvases().get(&self.canvas).map_or(compact, |canvas| nodecraft_engine::card_layout_cmds::source_step(canvas, compact))
+    }
     /// Measure a fully resolved import payload; no config defaults are copied into the UI.
     /// `heights` are those of the canvas it comes to.
     pub(super) fn creation_position(

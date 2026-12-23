@@ -216,6 +216,23 @@ fn a_new_canvas_has_room_for_what_its_cards_show_and_an_old_one_can_be_given_it(
     assert_eq!(height(&app), low);
 }
 
+/// Commands stack cards they don't know the size of.
+#[test]
+fn cards_stay_within_the_room_commands_leave_between_them() {
+    use nodecraft_engine::card_layout_cmds::{CARD_STEP, LOW_SOURCE_STEP, SOURCE_STEP};
+    for (layout, source) in [(CardLayout::Roomy, SOURCE_STEP), (CardLayout::Compact, LOW_SOURCE_STEP)] {
+        let mut app = gallery(layout);
+        let canvas = app.canvas;
+        app.navigation.geometry.refresh(&mut app.session, canvas, app.theme);
+        for node in app.session.document().canvases()[&canvas].nodes().values() {
+            // A folder is never placed for what it holds.
+            let room = if node.kind.starts_with("source.") && node.kind != "source.folder" { source } else { CARD_STEP };
+            let tall = app.navigation.geometry.rects[&node.id].height();
+            assert!(tall + app.theme.tokens().space_s <= room, "{} is {tall} tall on a {layout:?} canvas", node.kind);
+        }
+    }
+}
+
 fn overlaps(app: &mut NodeCraftApp) -> usize {
     let canvas = app.canvas;
     app.navigation.geometry.refresh(&mut app.session, canvas, app.theme);
