@@ -453,8 +453,11 @@ impl Offer {
 impl Rebuildable {
     fn of(recipe: &Recipe, text: String) -> Self {
         let wired = |input: &&Input| input.role != nodecraft_nodes::generation::PROMPT || input.text.is_none();
-        // One that several calls use gets one card.
-        let sources: BTreeSet<_> = recipe.jobs.iter().flat_map(|job| &job.inputs).filter(wired).map(|input| (&input.text, &input.blake3)).collect();
+        // One that several calls use gets one card. Inserted one by one: collecting them compiles a sort.
+        let mut sources = BTreeSet::new();
+        for input in recipe.jobs.iter().flat_map(|job| &job.inputs).filter(wired) {
+            sources.insert((&input.text, &input.blake3));
+        }
         Self::Recipe { text, models: recipe.models().into_iter().map(shown).collect(), calls: recipe.calls(), sources: sources.len() }
     }
 }
