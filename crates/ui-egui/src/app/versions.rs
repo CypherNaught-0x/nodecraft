@@ -20,7 +20,16 @@ impl Kept {
     /// The id of the earlier save this is, if it is one.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(super) fn earlier_save(&self) -> Option<&str> {
-        self.params.get("id").and_then(serde_json::Value::as_str).filter(|_| self.command == "file.restore_version")
+        self.id_for("file.restore_version")
+    }
+    /// The id of the recovery copy this is, if it is one.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(super) fn recovery_copy(&self) -> Option<&str> {
+        self.id_for("recovery.open_copy")
+    }
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn id_for(&self, command: &str) -> Option<&str> {
+        self.params.get("id").and_then(serde_json::Value::as_str).filter(|_| self.command == command)
     }
 }
 

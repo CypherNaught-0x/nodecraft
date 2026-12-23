@@ -282,18 +282,6 @@ impl RecoveryOffer {
         nodecraft_format::kept_copies::remove(&self.kept)
     }
 
-    /// The copy and the older ones its work was recovered from, now that work is saved. Other
-    /// snapshots are not proven ancestors and stay, and so does a partial copy, which holds more
-    /// than was saved.
-    fn remove_saved(&self) -> std::io::Result<()> {
-        release(&self.kept, self.partial())?;
-        for (ancestor, partial) in self.from.iter().filter_map(|copy| Some((copy.find(&self.kept)?, copy.is_partial()))) {
-            log::info!("recovery: {} holds nothing more this version can read", ancestor.display());
-            release(&ancestor, partial)?;
-        }
-        Ok(())
-    }
-
     /// Lets go of the media it replayed, which keep the copy in use: nothing opens it meanwhile.
     fn let_go(&mut self) {
         if let Ok(found) = &mut self.found {
@@ -325,10 +313,32 @@ fn release(kept: &Path, partial: bool) -> std::io::Result<()> {
 
 /// A recovered copy is released only by an actual save of this adopted document.
 pub(super) struct RecoveredWork {
-    offer: RecoveryOffer,
+    /// The offered copy.
+    kept: PathBuf,
     lineage: nodecraft_engine::session::DocumentLineage,
     /// The offered copy and those it came from: what this session's journal now holds too.
     from: Vec<origin::KeptCopy>,
+}
+impl RecoveredWork {
+    /// Now that the work is saved, removes the copies it came from, all but the one at `opening`,
+    /// which is about to be read. Other snapshots are not proven ancestors and stay, and so does a
+    /// partial copy, which holds more than was saved. The last failure, if any.
+    fn release(&mut self, opening: Option<&Path>) -> std::io::Result<()> {
+        let mut released = Ok(());
+        let kept = &self.kept;
+        self.from.retain(|copy| {
+            let Some(path) = copy.find(kept) else { return false };
+            if Some(path.as_path()) == opening {
+                return true;
+            }
+            log::info!("recovery: {} holds nothing more this version can read", path.display());
+            if let Err(error) = release(&path, copy.is_partial()) {
+                released = Err(error);
+            }
+            false
+        });
+        released
+    }
 }
 
 /// The person's choice.
@@ -748,7 +758,7 @@ impl NodeCraftApp {
         let partial = offer.partial();
         let this = origin::KeptCopy::of(&offer.kept).map(|copy| copy.partial(partial));
         let from = this.into_iter().chain(offer.from.iter().cloned()).take(storage::MAX_KEPT as usize).collect();
-        self.recovered = Some(RecoveredWork { offer, lineage: self.session.document_lineage(), from });
+        self.recovered = Some(RecoveredWork { kept: offer.kept, lineage: self.session.document_lineage(), from });
     }
 
     /// "Recover" didn't restore the work (it failed, was cancelled, or ended without an
@@ -816,6 +826,30 @@ impl NodeCraftApp {
         self.recovery.is_some() || self.recovery_window.decides() || self.last_save_opening() || self.keeping_aside()
     }
 
+    /// The recovery copy that `next` opens, if it is one.
+    pub(super) fn recovery_copy(&self, next: &super::versions::Kept) -> Option<PathBuf> {
+        let id = next.recovery_copy()?;
+        nodecraft_format::kept_copies::find(self.recovery_journal.as_ref()?, id).ok()
+    }
+
+    /// Drops the copies recovered work came from once that work is saved, and only then. The one at
+    /// `opening` waits: it goes after all if it doesn't open, and stays when it does.
+    ///
+    /// A save on the way to opening something else calls this before the open starts, which may
+    /// replace the document at once: nothing can tell afterwards that it was saved.
+    pub(super) fn release_saved_work(&mut self, opening: Option<&Path>) {
+        let Some(recovered) = self.recovered.as_mut().filter(|recovered| self.session.has_saved_document(&recovered.lineage)) else { return };
+        let released = recovered.release(opening);
+        let name = recovered.kept.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        if recovered.from.is_empty() {
+            self.recovered = None;
+        }
+        if let Err(error) = released {
+            log::warn!("recovery: saved work's safety copy couldn't be removed: {error}");
+            self.notice = self.notices.warning(format!("The work was saved, but a recovery copy remains beside {name} in the recovery folder."));
+        }
+    }
+
     /// Every frame: keeps the record of which file this session has open, what that file held, and
     /// which kept copies its work came from beside its journal (so a crash recovers to it), and
     /// once recovered work is saved, drops the copies it holds.
@@ -823,21 +857,12 @@ impl NodeCraftApp {
         if self.recovery_journal.is_none() {
             return;
         }
-        if let Some(recovered) = &self.recovered {
-            if !self.session.is_current_document(&recovered.lineage) {
-                // A replacement is not a save of the work promised protection by this copy.
-                self.recovered = None;
-            } else if self.session.has_saved_document(&recovered.lineage)
-                // Saved on the way to opening something: that may be one of these very copies.
-                && self.session.file_status().operation.is_none()
-                && let Some(recovered) = self.recovered.take()
-                && let Err(error) = recovered.offer.remove_saved()
-            {
-                let name = recovered.offer.kept_name();
-                log::warn!("recovery: saved work's safety copy couldn't be removed: {error}");
-                self.notice = self.notices.warning(format!("The work was saved, but a recovery copy remains beside {name} in the recovery folder."));
-            }
+        if self.recovered.as_ref().is_some_and(|recovered| !self.session.is_current_document(&recovered.lineage)) {
+            // A replacement is not a save of the work promised protection by this copy.
+            self.recovered = None;
         }
+        let opening = self.files.next_copy().and_then(|next| self.recovery_copy(next));
+        self.release_saved_work(opening.as_deref());
         let Some(journal) = &self.recovery_journal else { return };
         let location = self.session.file_status().location;
         let file = match &location {

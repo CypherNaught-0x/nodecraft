@@ -42,6 +42,14 @@ pub(super) enum Next {
     /// A kept state of a project, as an unsaved copy.
     Copy(super::versions::Kept),
 }
+impl Next {
+    fn copy(&self) -> Option<&super::versions::Kept> {
+        match self {
+            Self::Copy(kept) => Some(kept),
+            Self::File(_) => None,
+        }
+    }
+}
 impl From<PathBuf> for Next {
     fn from(path: PathBuf) -> Self {
         Self::File(path)
@@ -223,6 +231,17 @@ impl FileDialogs {
     }
     pub(super) fn blocks_model_picker(&self) -> bool {
         self.pending.is_some() || self.menu_open || self.owner_frame.is_some()
+    }
+    /// The kept state to open as a copy, now or once a question or a save before it is done.
+    pub(super) fn next_copy(&self) -> Option<&super::versions::Kept> {
+        let next = match &self.pending.as_ref()?.phase {
+            Phase::Copying(kept) => return Some(kept),
+            Phase::Confirm(next) => Some(next),
+            Phase::Picking { purpose: Purpose::Save { then_open }, .. } | Phase::Saving { then_open, .. } => then_open.as_ref(),
+            Phase::Changed(changed) => changed.then_open.as_ref(),
+            Phase::Picking { purpose: Purpose::Open, .. } | Phase::Opening { .. } | Phase::Recovering(_) => None,
+        };
+        next.and_then(Next::copy)
     }
     fn own_frame(&mut self, ctx: &egui::Context) {
         self.owner_frame = Some(ctx.cumulative_frame_nr());
@@ -604,6 +623,8 @@ impl NodeCraftApp {
             self.remember_project(&path);
         }
         if let Some(next) = then_open {
+            let opening = next.copy().and_then(|kept| self.recovery_copy(kept));
+            self.release_saved_work(opening.as_deref());
             self.open_next(next, false);
         } else {
             self.say_unapplied_shader();
