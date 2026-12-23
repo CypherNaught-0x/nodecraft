@@ -92,9 +92,14 @@ impl Threads {
     fn pause(&self) {
         *self.paused.lock().unwrap() = Some(Vec::new());
     }
+    /// Starts what waits. Each task that waited first does all it can at once, while the ones it
+    /// starts still wait: a run's driver has taken in a cancel before any of its jobs runs.
     fn resume(&self) {
-        let waiting = self.paused.lock().unwrap().take().unwrap_or_default();
-        for task in waiting {
+        let waiting = self.paused.lock().unwrap().replace(Vec::new()).unwrap_or_default();
+        let mut idle = std::task::Context::from_waker(std::task::Waker::noop());
+        let going: Vec<_> = waiting.into_iter().filter_map(|mut task| task.as_mut().poll(&mut idle).is_pending().then_some(task)).collect();
+        let started = self.paused.lock().unwrap().take().unwrap_or_default();
+        for task in going.into_iter().chain(started) {
             self.spawn(task);
         }
     }
@@ -149,6 +154,8 @@ enum Mode {
     Overloaded,
     /// Queues it; the provider is overloaded, whatever it is asked, a cancel too.
     Swamped,
+    /// Queues it and runs it for good, and refuses to stop it.
+    Stubborn,
     /// Queues it; the provider can't be reached after that, for a cancel either.
     Unreachable,
     /// Runs it and loses the reply, then turns away whatever is sent under its key as one request
@@ -320,6 +327,7 @@ impl Provider for Keeper {
                 | Mode::Outage
                 | Mode::Overloaded
                 | Mode::Swamped
+                | Mode::Stubborn
                 | Mode::Unreachable
                 | Mode::Gone => {
                     self.hold(&key, &prompt, false);
@@ -343,7 +351,7 @@ impl Provider for Keeper {
                 Some(held) => {
                     held.polls += 1;
                     match self.modes.lock().unwrap().get(&held.prompt).copied() {
-                        Some(Mode::Hang) => Ok(JobProgress::Running { fraction: None, message: None, partial: None }),
+                        Some(Mode::Hang | Mode::Stubborn) => Ok(JobProgress::Running { fraction: None, message: None, partial: None }),
                         Some(Mode::LockedOut) => Err(ProviderError::new(ErrorKind::Auth, "the key was refused")),
                         Some(Mode::Outage) if held.polls <= 40 => {
                             Err(ProviderError { retry_after_ms: Some(1), ..ProviderError::new(ErrorKind::Network, "no route to host") })
@@ -368,6 +376,7 @@ impl Provider for Keeper {
         let prompt = self.jobs.lock().unwrap().get(&handle.remote_id).map(|held| held.prompt.clone());
         let answer = match prompt.map(|prompt| self.mode(&prompt)) {
             Some(Mode::Swamped) => Err(overloaded()),
+            Some(Mode::Stubborn) => Err(ProviderError::new(ErrorKind::UnsupportedInput, "it can't be stopped")),
             Some(Mode::Unreachable) => Err(unreachable_host()),
             _ => {
                 if let Some(held) = self.jobs.lock().unwrap().get_mut(&handle.remote_id) {
@@ -1328,6 +1337,10 @@ fn relaunch_seeded(f: &Fixture) -> Fixture {
 fn hen_survives(what: &str, mut f: Fixture, before: &[Lost], stop: impl Fn(&mut Fixture)) {
     let sent = f.keeper.sent().len();
     let whole = what != "the job";
+    if whole {
+        // It answers again, or the owl would be given up on soon after the stop.
+        f.keeper.set("an owl", Mode::Stubborn);
+    }
     stop(&mut f);
     pump_until(&mut f, "the stop was never answered", |f| f.host.jobs().iter().all(|job| job.state.is_final() || job.cancel_refused || !whole));
     f.keeper.set("an owl", Mode::Answer);
