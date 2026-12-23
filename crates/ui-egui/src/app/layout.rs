@@ -215,10 +215,10 @@ impl NodeCraftApp {
         let area = egui::Area::new(egui::Id::new("selection_format_toolbar"))
             .order(egui::Order::Foreground)
             .movable(false)
-            .fixed_pos(Pos2::new(self.viewport.left() + t.navigation_margin, self.topbar_rect().top() + t.navigation_gap))
+            .fixed_pos(Pos2::new(self.viewport.left() + t.navigation_margin, self.topbar_rect().top()))
             .show(&ctx, |ui| {
                 let (width, tall) = (self.layout_toolbar_width(), t.navigation_toolbar_height);
-                let button = crate::theme::bar_frame(t).inner_margin(egui::Margin::ZERO).show(ui, |ui| {
+                let button = crate::theme::bar_frame(t).inner_margin(Vec2::new(0.0, t.navigation_gap)).show(ui, |ui| {
                     let button = crate::controls::button("Format selection").look(crate::controls::Look::Quiet).at_least(width);
                     let button = button.enabled((!can_open).then_some(""));
                     ui.allocate_ui_with_layout(Vec2::new(width, tall), egui::Layout::left_to_right(egui::Align::Center), |ui| button.show(ui, t)).inner

@@ -89,7 +89,7 @@ fn a_person_reviews_previews_and_confirms_who_holds_a_quarantined_charge() {
     h.get_by_label_contains("held by this session's total");
     assert!(confirm_enabled(&h));
     // Changing the decision takes the preview away.
-    press(&mut h, Role::Button, "The earlier total");
+    press(&mut h, Role::RadioButton, "The earlier total");
     assert!(!confirm_enabled(&h));
     press(&mut h, Role::Button, "Preview");
     press(&mut h, Role::Button, "Confirm");
@@ -172,7 +172,7 @@ fn a_person_releases_a_charge_that_was_never_billed() {
     press(&mut h, Role::Button, "Resolve");
     press(&mut h, Role::Button, "Preview");
     // Changing the outcome takes the preview away.
-    press(&mut h, Role::Button, "Never billed");
+    press(&mut h, Role::RadioButton, "Never billed");
     assert!(!confirm_enabled(&h));
     press(&mut h, Role::Button, "Preview");
     h.get_by_label_contains("Leaves the totals");
@@ -326,7 +326,7 @@ fn a_charge_released_elsewhere_meanwhile_is_refused_in_the_panel_and_released_on
     h.state_mut().dispatch_palette_command("usage.unresolved");
     h.run();
     press(&mut h, Role::Button, "Resolve");
-    press(&mut h, Role::Button, "Never billed");
+    press(&mut h, Role::RadioButton, "Never billed");
     press(&mut h, Role::Button, "Preview");
     h.get_by_label_contains("Leaves the totals");
     // Elsewhere (another review of the same charge), it is released first.

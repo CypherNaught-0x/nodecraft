@@ -301,10 +301,19 @@ impl NodeCraftApp {
                             ui.painter().galley(at.min, title, t.text);
                             let say = "Tag filter · highlight matches";
                             header.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), say));
-                            controls::ring(ui, &header, header.rect.expand2(Vec2::new(t.space_xs, 0.0)), f32::from(t.check_radius), t);
+                            // Where the keys go once it is opened, which isn't worth a sign: nothing was chosen.
+                            let given = header.id.with("given");
+                            let quiet = ui.data(|data| data.get_temp::<bool>(given)).unwrap_or(false);
+                            if quiet && !header.has_focus() && !self.tag_focus_pending {
+                                ui.data_mut(|data| data.remove::<bool>(given));
+                            }
+                            if !quiet {
+                                controls::ring(ui, &header, header.rect.expand2(Vec2::new(t.space_xs, 0.0)), f32::from(t.check_radius), t);
+                            }
                             keep(&header);
                             if allowed && (self.tag_focus_pending || header.clicked()) {
                                 header.request_focus();
+                                ui.data_mut(|data| data.insert_temp(given, true));
                                 self.tag_focus_pending = false;
                             }
                             ui.add_space((ui.available_width() - 3.0 * t.icon_button_height - 3.0 * t.space_xs).max(0.0));
@@ -331,6 +340,7 @@ impl NodeCraftApp {
                             };
                             ui.label(Type::Hint.text(status, t.text_muted));
                             let clear = controls::button("Clear tag filter").look(Look::Quiet).size(Size::Card);
+                            let clear = clear.enabled((!self.tag_filter.active()).then_some("Nothing is highlighted"));
                             let wide = clear.width(ui, t);
                             ui.add_space((ui.available_width() - wide).max(0.0));
                             let r = clear.show(ui, t);
@@ -340,6 +350,8 @@ impl NodeCraftApp {
                             }
                         });
                         ui.spacing_mut().item_spacing.y = 0.0;
+                        crate::floating::rule(ui, t);
+                        ui.add_space(t.space_xs);
                         let r = MenuRow { name: "Untagged", ticked: Some(untagged), ..Default::default() }.show(ui, t);
                         keep(&r);
                         if r.clicked() {
@@ -436,7 +448,10 @@ impl NodeCraftApp {
 mod tests {
     use super::*;
     use egui::accesskit::Role;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     fn harness() -> Harness<'static, NodeCraftApp> {
         Harness::builder()
             .with_step_dt(1.0 / 60.0)
@@ -857,6 +872,13 @@ mod tests {
         h.run();
         let selected = NodeId::from_bytes([4; 16]);
         h.state_mut().selection.only(selected);
+        // Something is highlighted already: with nothing to clear the button is off.
+        assert!(h.get_by_role_and_label(Role::Button, "Clear tag filter").accesskit_node().is_disabled());
+        let (tag, on) = (TagId::from_bytes([77; 16]), h.state().canvas);
+        h.state_mut().session.dispatch("tag.put", &json!({"canvas": on, "tag": {"id": tag, "title": "Unused"}})).unwrap();
+        let revision = h.state().session.revision();
+        h.state_mut().dispatch_tag_filter(&ctx, "canvas.tag_filter_set", &json!({"tags":[tag],"untagged":false})).unwrap();
+        h.run();
         let point = h.get_by_role_and_label(Role::Button, "Clear tag filter").rect().center();
         h.hover_at(point);
         h.run();
@@ -874,7 +896,7 @@ mod tests {
             h.state().tag_filter.current,
             h.state().tag_filter.frame_request
         );
-        assert_eq!(h.state().session.revision(), 0);
+        assert_eq!(h.state().session.revision(), revision);
     }
     #[test]
     fn narrow_populated_discussions_and_tags_never_cover_framed_cards() {

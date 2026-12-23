@@ -77,7 +77,7 @@ impl BudgetsPanel {
                 edited |= field.text(ui, t, value).changed();
             }
             if let Some(notice) = notice.as_ref().filter(|_| wrong.is_none()) {
-                ui.label(Role::Hint.text(notice, t.danger));
+                crate::feedback::inline_error(ui, t, notice);
             }
             if let Some(spent) = spent {
                 ui.label(Role::Hint.text(

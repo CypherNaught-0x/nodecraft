@@ -653,7 +653,7 @@ fn resolve_view(ui: &mut egui::Ui, resolving: &Resolving, t: &Tokens, action: &m
     let question = "Your provider's records show it:";
     ui.label(Role::Label.text(question, t.text_muted));
     let mut billed = resolving.billed;
-    if controls::segmented(ui, t, question, &mut billed, &[(true, "Billed"), (false, "Never billed")]).changed() {
+    if controls::radios(ui, t, question, &mut billed, &[(true, "Billed"), (false, "Never billed")]).changed() {
         *action = Some(Action::Billed(billed));
     }
     if resolving.billed {
@@ -728,7 +728,7 @@ fn group_view(ui: &mut egui::Ui, group: &Group, t: &Tokens, action: &mut Option<
     ui.label(Role::Label.text(question, t.text_muted));
     let mut holder = group.holder;
     let holders = [(Holder::Named, "This session's total"), (Holder::Earlier, "The earlier total")];
-    if controls::segmented(ui, t, question, &mut holder, &holders).changed() {
+    if controls::radios(ui, t, question, &mut holder, &holders).changed() {
         *action = Some(Action::Holder(holder));
     }
     found(ui, group.outcome(), group.refused.as_ref(), t);

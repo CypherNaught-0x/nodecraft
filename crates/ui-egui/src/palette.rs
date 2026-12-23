@@ -529,7 +529,11 @@ impl Palette {
                     ui.add_space(t.space_xs);
                 }
                 if rows_now.is_empty() {
-                    controls::empty(ui, t, Icon::Search, "Nothing matches", "Try another word.", None);
+                    ui.scope(|ui| {
+                        // As much as the list may have, whatever the frame took last.
+                        ui.set_max_height(list_height);
+                        controls::empty(ui, t, Icon::Search, "Nothing matches", "Try another word.", None);
+                    });
                 }
                 // Item tops in the list, and the highlighted row's (with its heading when it
                 // starts a section), to keep it in view.

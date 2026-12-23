@@ -840,23 +840,38 @@ impl NodeCraftApp {
         let mut open = true;
         let mut command: Option<(&'static str, serde_json::Value)> = None;
         let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
+        let mut stop = false;
+        let live = self.sharing.as_ref().is_some_and(|sharing| sharing.live.is_some());
+        let footer = live.then_some(|ui: &mut egui::Ui| stop = floating::flush(ui, t, controls::button("Stop sharing").look(Look::Danger)).clicked());
         crate::floating::panel(ctx, "Share live", egui::Id::new("nodecraft.share"), crate::floating::Home::RightTop, t)
             .open(&mut open)
             .default_width(width)
-            .show(ctx, |ui| {
-                if self.sharing.as_ref().and_then(|sharing| sharing.live.as_ref()).is_some_and(|live| !live.status.people.is_empty()) {
-                    ui.horizontal(|ui| self.people_avatars(ui, t));
-                }
-                let Some(sharing) = &mut self.sharing else { return };
-                let room = sharing.resumable();
-                match &sharing.live {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    None if sharing.disk.opening() => state(ui, t, Icon::Clock, t.text_muted, "Connecting to the relay…"),
-                    None => idle(ui, t, room.as_ref(), &mut sharing.panel, &mut command),
-                    Some(live) => shared(ui, t, live, live.status.role, &mut sharing.panel, &mut command),
-                }
-                account_bound(ui, t, handles);
-            });
+            .show_with(
+                ctx,
+                |ui| {
+                    if self
+                        .sharing
+                        .as_ref()
+                        .and_then(|sharing| sharing.live.as_ref())
+                        .is_some_and(|live| matches!(live.state, State::Connected(_)) && !live.status.people.is_empty())
+                    {
+                        ui.horizontal(|ui| self.people_avatars(ui, t));
+                    }
+                    let Some(sharing) = &mut self.sharing else { return };
+                    let room = sharing.resumable();
+                    match &sharing.live {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        None if sharing.disk.opening() => state(ui, t, Icon::Clock, t.text_muted, "Connecting to the relay…"),
+                        None => idle(ui, t, room.as_ref(), &mut sharing.panel, &mut command),
+                        Some(live) => shared(ui, t, live, live.status.role, &mut sharing.panel),
+                    }
+                    account_bound(ui, t, handles);
+                },
+                footer,
+            );
+        if stop {
+            command = Some(("share.stop", json!({})));
+        }
         if let Some(sharing) = &mut self.sharing {
             sharing.panel.open &= open;
         }
@@ -1028,8 +1043,8 @@ fn idle(ui: &mut egui::Ui, t: &Tokens, room: Option<&resume::Room>, panel: &mut 
     }
 }
 
-/// Shared or joined: how it's going, the join link on request, and Stop.
-fn shared(ui: &mut egui::Ui, t: &Tokens, live: &Live, role: Option<Role>, panel: &mut Panel, command: &mut Option<(&'static str, serde_json::Value)>) {
+/// Shared or joined: how it's going, and the join link on request. Stop is in the footer.
+fn shared(ui: &mut egui::Ui, t: &Tokens, live: &Live, role: Option<Role>, panel: &mut Panel) {
     match &live.state {
         State::Connecting => state(ui, t, Icon::Clock, t.text_muted, "Connecting to the relay…"),
         State::Connected(_) if live.joining => state(ui, t, Icon::Clock, t.text_muted, "Connected; waiting for the project…"),
@@ -1069,14 +1084,6 @@ fn shared(ui: &mut egui::Ui, t: &Tokens, live: &Live, role: Option<Role>, panel:
             }
         });
     }
-    ui.add_space(t.space_s);
-    floating::rule(ui, t);
-    ui.add_space(t.space_s);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-        if floating::flush(ui, t, controls::button("Stop sharing").look(Look::Danger)).clicked() {
-            *command = Some(("share.stop", json!({})));
-        }
-    });
 }
 
 #[cfg(test)]

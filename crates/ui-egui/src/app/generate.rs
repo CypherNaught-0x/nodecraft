@@ -929,7 +929,7 @@ impl NodeCraftApp {
                                 }
                                 Some(Mode::NoFit(why)) => {
                                     controls::mark(ui, t, Icon::Error, t.danger, Type::Label.line_height());
-                                    ui.label(Type::Label.text("No mode fits", t.danger)).on_hover_text(why);
+                                    ui.label(Type::Label.text("No mode fits", t.text)).on_hover_text(why);
                                 }
                                 None => {}
                             }

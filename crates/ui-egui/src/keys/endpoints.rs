@@ -126,8 +126,12 @@ impl Endpoints {
                 let (text, color) = match state {
                     InUse::Default => (format!("{} (default)", entry.default), t.text_muted),
                     InUse::Set(url) => (url.clone(), t.text),
-                    InUse::Unusable => ("Saved address can't be used".to_owned(), t.danger),
+                    InUse::Unusable => ("Saved address can't be used".to_owned(), t.text),
                 };
+                if *state == InUse::Unusable {
+                    ui.spacing_mut().item_spacing.x = t.space_xs;
+                    controls::mark(ui, t, crate::icons::Icon::Error, t.danger, Role::Hint.line_height());
+                }
                 let shown = ui.add(egui::Label::new(Role::Hint.text(text, color)).truncate());
                 if *state == InUse::Unusable {
                     shown.on_hover_text("Its runs are refused until you set or reset it here, or fix [providers.base_urls] in config.toml");

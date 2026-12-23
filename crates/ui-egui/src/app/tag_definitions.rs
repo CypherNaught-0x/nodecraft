@@ -28,15 +28,15 @@ pub(super) struct Words {
 }
 
 impl Words {
-    /// `order` lists the tags by title, so one called the same as `order[at]` stands beside it: only
+    /// `order` lists the tags by title, so one that reads the same as `order[at]` stands beside it: only
     /// then does the row show the end of its id too. `state` is what else there is to know.
     pub(super) fn of(canvas: &Canvas, order: &[TagId], at: usize, tag: &Tag, state: &str) -> Self {
         let beside = [at.checked_sub(1), at.checked_add(1)];
-        let twin = beside.into_iter().flatten().filter_map(|at| canvas.tags().get(order.get(at)?)).any(|other| other.title == tag.title);
+        let title = crate::tags::label(&tag.title);
+        let twin = beside.into_iter().flatten().filter_map(|at| canvas.tags().get(order.get(at)?)).any(|other| crate::tags::label(&other.title) == title);
         let id = tag.id.to_string();
         let end: String = if twin { id.chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect() } else { String::new() };
         let detail = [state, end.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
-        let title = crate::tags::label(&tag.title);
         Self { say: format!("{id}\n{title}"), title, detail }
     }
 
@@ -388,5 +388,26 @@ mod tests {
         controls(&mut h, "Blue", "Delete tag…");
         h.render().unwrap().save(folder.join("delete.png")).unwrap();
         assert_eq!(h.state().session.document(), &before, "opening definition controls never edits the document");
+    }
+
+    /// Tags that read the same show the end of their id: so do two without a title, whatever stands
+    /// where the title should be.
+    #[test]
+    fn tags_that_read_the_same_are_told_apart() {
+        let mut app = NodeCraftApp::headless().unwrap();
+        let on = app.canvas;
+        let ids: Vec<TagId> = (1..=5).map(|n| TagId::from_bytes([n; 16])).collect();
+        for (id, title) in ids.iter().zip(["", " ", "Alike", "Alike", "Other"]) {
+            let tag = Tag { id: *id, title: title.into(), color: None };
+            app.session.dispatch("tag.put", &serde_json::json!({"canvas": on, "tag": tag})).unwrap();
+        }
+        let canvas = app.session.document().canvases().get(&on).unwrap();
+        for (at, twin) in [(0, true), (1, true), (2, true), (3, true), (4, false)] {
+            let tag = canvas.tags().get(&ids[at]).unwrap();
+            let words = Words::of(canvas, &ids, at, tag, "");
+            let id = ids[at].to_string();
+            let end = &id[id.len() - 6..];
+            assert_eq!(words.detail, if twin { end } else { "" }, "{:?}", tag.title);
+        }
     }
 }
