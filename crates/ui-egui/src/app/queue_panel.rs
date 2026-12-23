@@ -146,7 +146,11 @@ impl NodeCraftApp {
         } else {
             format!("{} results aren't on their cards", held.len())
         };
-        ui.label(Role::Name.text(heading, if full { t.danger } else { t.text }));
+        if full {
+            crate::feedback::inline_error(ui, t, &heading);
+        } else {
+            ui.label(Role::Name.text(heading, t.text));
+        }
         let kept = if let [view] = held {
             if view.saved {
                 "It is kept across restarts until you decide. Nothing here is sent or charged again."
@@ -169,17 +173,25 @@ impl NodeCraftApp {
                 ui.label(Role::Name.text(self.title_of(node), t.text)).on_hover_text(&made_by);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = t.space_xs;
-                    controls::mark(ui, t, Icon::Error, t.danger, Role::Hint.line_height());
-                    ui.label(Role::Hint.text(&view.reason, t.danger));
+                    // Whatever became of it since, this one needn't be paid for again.
+                    let free = self.runs.as_ref().is_some_and(|runs| {
+                        let same =
+                            |job: &&JobView| job.provider.as_deref() == Some(view.provider.as_str()) && job.model.as_deref() == Some(view.model.as_str());
+                        runs.jobs().iter().filter(same).any(|job| !job.priced)
+                    });
+                    controls::mark(ui, t, Icon::Warning, t.stale, Role::Hint.line_height());
+                    ui.label(Role::Hint.text(if free { "Made, not on its card yet" } else { "Paid for, not on its card yet" }, t.text));
                     if marked && !view.saved {
                         ui.label(Role::Hint.text("until quit", t.text_muted)).on_hover_text("Too large to keep across restarts, or it couldn't be saved");
                     }
                 });
+                controls::note(ui, t, &crate::palette::sentence(&view.reason));
                 controls::entry_buttons(ui, t, |ui| {
                     let busy = view.pending.map(|_| "Wait for its pending request to finish");
                     let why_not = if view.retry { busy } else { Some("Its step needed other jobs' results too") };
-                    let retry = controls::button("Retry").size(Size::Card).enabled(why_not).show(ui, t);
-                    if retry.on_hover_text("Record it on its card; nothing is sent or charged").clicked() {
+                    // Not "Retry", which on a failed job below runs the card again and pays again.
+                    let keep = controls::button("Keep result").size(Size::Card).enabled(why_not).show(ui, t);
+                    if keep.on_hover_text("Record it on its card; nothing is sent or charged").clicked() {
                         *action = Some(Action::Held("run.held_retry", view.id));
                     }
                     let place = controls::button("Put on canvas").size(Size::Card).enabled(busy).show(ui, t);
@@ -191,7 +203,7 @@ impl NodeCraftApp {
                         *action = Some(Action::Held("run.held_discard", view.id));
                     }
                     if let Some(pending) = view.pending {
-                        ui.label(Role::Hint.text(if pending == HeldAction::Retry { "Retrying…" } else { "Placing…" }, t.text_muted));
+                        ui.label(Role::Hint.text(if pending == HeldAction::Retry { "Keeping…" } else { "Placing…" }, t.text_muted));
                     }
                 });
             });
@@ -308,7 +320,7 @@ impl NodeCraftApp {
             ui.spacing_mut().item_spacing.x = t.space_xs;
             // The error icon beside the danger colour: colour is never the only cue (#1110).
             controls::mark(ui, t, Icon::Error, t.danger, Role::Hint.line_height());
-            ui.label(Role::Hint.text(view.status(), t.danger)).on_hover_text(hint.map_or_else(|| reason.clone(), |hint| format!("{reason}\n\n{hint}")));
+            ui.label(Role::Hint.text(view.status(), t.text)).on_hover_text(hint.map_or_else(|| reason.clone(), |hint| format!("{reason}\n\n{hint}")));
             ui.add_space(t.space_xs);
             // A selectable link is read out as plain text.
             ui.style_mut().interaction.selectable_labels = false;
@@ -511,7 +523,7 @@ fn details_id(key: nodecraft_engine::run_jobs::JobKey) -> egui::Id {
 
 /// Why a job failed, what to do about it and what the tool it ran said, to read and copy.
 fn details(ui: &mut egui::Ui, view: &JobView, reason: &str, hint: Option<&str>, t: &Tokens) {
-    ui.add(egui::Label::new(Role::Hint.text(reason, t.text)).wrap());
+    ui.add(egui::Label::new(Role::Hint.text(crate::palette::sentence(reason), t.text)).wrap());
     if let Some(hint) = hint {
         ui.add(egui::Label::new(Role::Hint.text(hint, t.text)).wrap());
     }
