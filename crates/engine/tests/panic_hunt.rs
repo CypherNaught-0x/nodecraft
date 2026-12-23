@@ -796,8 +796,8 @@ fn template(id: &str) -> (Session, Value) {
         }
         // Nor is there a window: opening the palette, the shortcuts or a panel must be refused cleanly.
         "view.palette" | "view.shortcuts" | "view.project_menu" | "view.sheets" | "view.techniques" | "view.elements" | "view.app" | "view.queue"
-        | "view.share" | "view.budgets" | "view.spending" | "view.versions" | "view.api_keys" | "view.comfyui" | "view.providers" | "view.automation"
-        | "view.plugins" | "view.agent" => json!({}),
+        | "view.share" | "view.budgets" | "view.spending" | "view.versions" | "view.details" | "view.api_keys" | "view.comfyui" | "view.providers"
+        | "view.automation" | "view.plugins" | "view.agent" => json!({}),
         "app.diagnostics" | "app.open_log_folder" => json!({}),
         // No MCP server host here either (#116): refused cleanly, never started.
         "automation.mcp_server_set" => json!({"enabled": true}),
@@ -1214,6 +1214,7 @@ fn typed_template_panic_hunt() {
                             | "view.budgets"
                             | "view.spending"
                             | "view.versions"
+                            | "view.details"
                             | "view.api_keys"
                             | "view.comfyui"
                             | "view.providers"

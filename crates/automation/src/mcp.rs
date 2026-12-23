@@ -466,6 +466,7 @@ pub const HUMAN_ONLY: &[&str] = &[
     "view.budgets",
     "view.spending",
     "view.versions",
+    "view.details",
     "view.api_keys",
     "view.comfyui",
     "view.providers",

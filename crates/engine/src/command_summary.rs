@@ -90,6 +90,7 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("view.budgets", "The most runs may spend"),
     ("view.spending", "What was spent, by day, provider, model or project"),
     ("view.versions", "Named versions and earlier saves of this project"),
+    ("view.details", "What a card\u{2019}s result was made with"),
     ("view.api_keys", "Adds, checks and removes provider keys"),
     ("view.comfyui", "Sets up and checks ComfyUI servers"),
     ("view.providers", "Server addresses this site uses"),
