@@ -691,6 +691,100 @@ fn the_panel_follows_the_project_back_to_an_earlier_version_of_it() {
     assert!(says(&h, "1 card runs version 3 now."), "{:?}", h.state().notice);
 }
 
+/// The model of [`painting`] with a setting, one choice of which its provider has switched off or not yet.
+fn with_editions(off: bool) -> nodecraft_engine::generation_catalog::GenerationCatalog {
+    let old = r#"{ value = "one", label = "First" }, "#;
+    let retired = r#"
+[[model.retired_values]]
+param = "edition"
+value = "one"
+label = "First"
+on = "2026-12-01"
+replacement = "two"
+"#;
+    let toml = format!(
+        r#"
+[[model]]
+id = "mock-square"
+provider = "mock"
+provider_model = "mock-image"
+label = "Mock image"
+description = "Public deterministic test fixture"
+quality = 1
+latency_s = 0
+pricing = {{ type = "per_call", price = "0.04 USD" }}
+[[model.modes]]
+id = "text-to-image"
+output = "image"
+inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }}]
+[[model.params.params]]
+name = "edition"
+label = "Edition"
+control = {{ type = "choice", options = [{}{{ value = "two", label = "Second" }}, {{ value = "three", label = "Third" }}] }}
+default = {{ type = "text", value = "{}" }}
+{}"#,
+        if off { "" } else { old },
+        if off { "three" } else { "one" },
+        if off { retired } else { "" },
+    );
+    let catalog = nodecraft_engine::run_cmds::RunCatalog::new(nodecraft_catalog::Catalog::from_toml(&toml).unwrap()).unwrap();
+    nodecraft_engine::generation_catalog::GenerationCatalog::new(catalog).unwrap()
+}
+
+/// `project` opened by an app whose catalog is `snapshot`.
+fn opened(project: Project, snapshot: nodecraft_engine::generation_catalog::GenerationCatalog) -> NodeCraftApp {
+    let kinds = snapshot.registry().unwrap();
+    let mut resources = nodecraft_engine::commands::Resources::default();
+    resources.insert(snapshot.run_catalog());
+    resources.insert(snapshot);
+    let session = Session::with_registries(project, nodecraft_engine::commands::Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources);
+    NodeCraftApp::from_session(session, C).unwrap()
+}
+
+/// A picture on the first edition, published with that setting and used once, opened now that its
+/// provider has switched the first edition off.
+fn switched_off() -> NodeCraftApp {
+    let mut project = Project::new(ProjectId::from_bytes([0xad; 16]), "Untitled").unwrap();
+    Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
+    let mut before = opened(project, with_editions(false));
+    add(&mut before, PHOTO, nodecraft_nodes::generation::KIND, "Harbour", (0.0, 0.0), &[("model", "mock-square"), ("prompt", "A harbour at noon")]);
+    let version = CanvasId::from_bytes([0xc2; 16]);
+    let publish = json!({"canvas": C, "published": version, "seed": named(9), "technique": TechniqueId::from_bytes([7; 16]), "name": "Harbour",
+        "outputs": [{"node": PHOTO, "name": "Picture"}], "params": [{"node": PHOTO, "param": "edition", "name": "Edition"}]});
+    before.session.dispatch("technique.publish", &publish).unwrap();
+    before.session.dispatch("technique.place", &json!({"canvas": C, "version": version, "id": USED, "pos": {"x": 460.0, "y": 0.0}})).unwrap();
+    opened(before.session.document().clone(), with_editions(true))
+}
+
+const SWITCHED_OFF: &str = "Edition First was switched off by its provider on 1 December 2026. Update the card to use Second, or choose another.";
+
+#[test]
+fn a_choice_its_provider_switched_off_is_said_at_its_setting_and_settled_on_the_card() {
+    let mut h = harness(switched_off());
+    h.state_mut().selection.replace([PHOTO].into_iter().collect());
+    let technique = versions(&h)[0].0;
+    h.state_mut().publish_selection(Some(technique));
+    h.run_steps(8);
+    assert_eq!(rows(&h, "Setting"), ["Edition"]);
+    let field = h.get_by_role_and_label(Role::TextInput, "Setting name");
+    assert_eq!(field.accesskit_node().data().description(), Some(SWITCHED_OFF), "beside the setting it is about");
+    assert!(h.get_by_role_and_label(Role::Button, "Publish version 2").accesskit_node().is_disabled());
+    assert!(!says(&h, "Each use"), "what can't run has no price");
+    let revision = h.state().session.revision();
+    click(&mut h, "Show the card");
+    assert!(h.state().selection.contains(PHOTO));
+    assert_eq!(h.state().session.revision(), revision, "nothing is chosen for them");
+    h.state_mut().session.dispatch("node.migrate", &json!({"canvas": C, "node": PHOTO})).unwrap();
+    h.run_steps(8);
+    assert!(says(&h, "now “Second”") && says(&h, "Each use: 1 job · 0.04 USD"));
+    // The card that uses it is on the old choice too, and an upgrade can't keep that.
+    assert!(says(&h, "The setting “Edition” no longer takes the value 1 card using this Technique has for it; upgrading sets it to “Second”."));
+    click(&mut h, "Publish version 2");
+    click(&mut h, "Upgrade 1 card");
+    assert!(says(&h, "1 card runs version 2 now. 1 value didn't fit it any more; this version's own is used instead."));
+    assert_eq!(uses(&h)[0].params.get("edition"), Some(&Value::Text("two".into())));
+}
+
 /// A picture made from a typed prompt by a model with a price, in a session that hasn't set up its provider.
 fn painting() -> NodeCraftApp {
     let snapshot = priced("0.04 USD");

@@ -49,3 +49,13 @@
 - **Publishing never touches the cards that use it.** They are upgraded on request, one by one
   (`technique.upgrade`) or all at once (`technique.upgrade_all`), which is one undo step for up to
   1000 cards and says how many are `left`.
+- **A choice its provider switched off is refused, never replaced (#1221).** Such a card can't run, and what
+  can't run isn't published. `technique.check` says it of the exposed setting that holds the choice,
+  else of its card, and `technique.draft` gives that setting a `problem`. Placed cards keep the choice as
+  their value; when the next version doesn't take it, the check counts them and says what upgrading
+  sets it to. `technique.upgrade_all` counts those values in `dropped_params`.
+- **A number can be given out twice, but never kept twice.** Undoing, and restoring a named version of the
+  project, remove a Technique's version whole, and the next one gets its number. Inside a project that
+  is consistent, as nothing there refers to the other. The library outlives it, so `library.add` compares what
+  the two hold, without their ids, and refuses another version of a number it has. Publishing again gives
+  the next number.

@@ -17,7 +17,7 @@ use nodecraft_engine::Session;
 use nodecraft_engine::session::DocumentLineage;
 use nodecraft_engine::settings::ProviderSettings;
 use nodecraft_engine::technique_cmds::{
-    self, TechniqueChangeKind, TechniqueCheck, TechniqueDraft, TechniqueDraftParam, TechniqueDraftPort, TechniqueParamChoice, TechniquePart,
+    self, TechniqueChangeKind, TechniqueCheck, TechniqueDraft, TechniqueDraftParam, TechniqueDraftPort, TechniqueIssue, TechniqueParamChoice, TechniquePart,
     TechniquePortChoice,
 };
 use nodecraft_engine::technique_node_cmds::MAX_UPGRADES;
@@ -159,8 +159,8 @@ struct Published {
     kept: bool,
     /// Why the library can't keep it.
     unkeepable: Option<String>,
-    /// How many cards were upgraded to it.
-    upgraded: Option<usize>,
+    /// How many cards were upgraded to it, and how many of their values it didn't take.
+    upgraded: Option<(usize, u64)>,
     error: Option<String>,
 }
 
@@ -263,7 +263,10 @@ impl Section {
     fn settings(rows: Vec<TechniqueDraftParam>, choices: Vec<TechniqueParamChoice>) -> Self {
         let rows = rows.into_iter().map(|row| Line::drafted(row.node, row.param, row.name, row.description, row.key)).collect();
         let choice = |choice: TechniqueParamChoice| {
-            let now = choice.example.map(|now| format!("now “{now}”")).unwrap_or_default();
+            let now = match choice.problem {
+                Some(_) => "on a choice its provider switched off".to_owned(),
+                None => choice.example.map(|now| format!("now “{now}”")).unwrap_or_default(),
+            };
             Choice { node: choice.node, of: choice.param, name: choice.name, card: choice.card, what: choice.label, now, port_type: None }
         };
         Self { rows, out: Vec::new(), choices: choices.into_iter().map(choice).collect() }
@@ -498,7 +501,7 @@ impl Form {
     }
 
     /// The first thing wrong with row `at` of `part`; of the section itself without one.
-    fn issue(&self, part: TechniquePart, at: Option<usize>) -> Option<&str> {
+    fn issue(&self, part: TechniquePart, at: Option<usize>) -> Option<&TechniqueIssue> {
         let checked = self.checked.as_ref()?;
         let sent = |rows: &[usize], at: usize| rows.iter().position(|row| *row == at);
         let index = match (part, at) {
@@ -507,7 +510,7 @@ impl Form {
             _ => at,
         };
         let found = checked.found.as_ref().ok()?;
-        found.issues.iter().find(|issue| issue.part == part && issue.index == index).map(|issue| issue.message.as_str())
+        found.issues.iter().find(|issue| issue.part == part && issue.index == index)
     }
 
     /// Whether row `at` counts: some output is made from its card.
@@ -614,17 +617,18 @@ struct Row<'a> {
     what: &'a str,
     picture: (Tile<'static>, String),
     words: String,
-    error: Option<&'a str>,
+    error: Option<&'a TechniqueIssue>,
     /// None of the outputs is made from its card.
     used: bool,
 }
 
 impl Row<'_> {
-    /// Returns whether it was taken out.
-    fn show(self, ui: &mut Ui, t: &Tokens, name: &mut String, description: &mut String) -> bool {
+    /// Returns whether it was taken out, and whether its card is to be shown.
+    fn show(self, ui: &mut Ui, t: &Tokens, name: &mut String, description: &mut String) -> (bool, bool) {
         let noted = self.salt.with("note");
         let mut open = !description.is_empty() || ui.data(|data| data.get_temp::<bool>(noted)).unwrap_or(false);
-        let mut taken_out = false;
+        let (mut taken_out, mut show_card) = (false, false);
+        let error = self.error.map(|issue| issue.message.as_str());
         let called = if name.trim().is_empty() { "this one".to_owned() } else { super::sheet_view::line(name) };
         ui.push_id(self.salt, |ui| {
             ui.horizontal_top(|ui| {
@@ -644,18 +648,22 @@ impl Row<'_> {
                             ui.data_mut(|data| data.insert_temp(noted, open));
                         }
                         let field = field(ui, t, name, &format!("{} name", self.what), "Name", MAX_TECHNIQUE_NAME_BYTES);
-                        if self.error.is_some() && !field.has_focus() {
+                        if error.is_some() && !field.has_focus() {
                             ui.painter().rect_stroke(field.rect, t.control_radius, Stroke::new(t.stroke_medium, t.danger), StrokeKind::Inside);
                         }
-                        if let Some(error) = self.error {
+                        if let Some(error) = error {
                             ui.ctx().accesskit_node_builder(field.id, |node| {
                                 node.set_invalid(egui::accesskit::Invalid::True);
                                 node.set_description(error);
                             });
                         }
                     });
-                    if let Some(error) = self.error {
+                    if let Some(error) = error {
                         controls::standing(ui, t, Icon::Error, t.danger, error);
+                        // What is wrong with its card is put right there.
+                        if self.error.is_some_and(|issue| issue.node.is_some()) {
+                            show_card = controls::button("Show the card").size(Size::Card).show(ui, t).clicked();
+                        }
                     } else if !self.used {
                         controls::note(ui, t, "None of the outputs is made from it, so it is left out.");
                     } else {
@@ -667,7 +675,7 @@ impl Row<'_> {
                 });
             });
         });
-        taken_out
+        (taken_out, show_card)
     }
 }
 
@@ -691,7 +699,7 @@ fn free_name(name: &str, taken: &[&str]) -> String {
 }
 
 /// The inputs, the outputs or the settings: what they are, a row for each, and what else could be one.
-fn section(ui: &mut Ui, t: &Tokens, form: &mut Form, part: TechniquePart, source: &Canvas, session: &Session, previews: &mut Previews) {
+fn section(ui: &mut Ui, t: &Tokens, form: &mut Form, part: TechniquePart, source: &Canvas, session: &Session, previews: &mut Previews) -> Option<Ask> {
     let (what, title, about, none, add, all_listed) = match part {
         TechniquePart::Inputs => (
             "Input",
@@ -719,7 +727,7 @@ fn section(ui: &mut Ui, t: &Tokens, form: &mut Form, part: TechniquePart, source
     controls::section_head(ui, t, title, &if rows.is_empty() { String::new() } else { rows.len().to_string() });
     controls::note(ui, t, if rows.is_empty() { none } else { about });
     ui.add_space(t.space_xs);
-    let mut taken_out = None;
+    let (mut taken_out, mut ask) = (None, None);
     for (at, line) in rows.iter_mut().enumerate() {
         let choice = choices.iter().find(|choice| choice.is(line));
         let picture = match choice.and_then(|choice| choice.port_type) {
@@ -734,12 +742,16 @@ fn section(ui: &mut Ui, t: &Tokens, form: &mut Form, part: TechniquePart, source
             error: form.issue(part, Some(at)),
             used: form.used(part, at),
         };
-        if row.show(ui, t, &mut line.name, &mut line.description) {
+        let (out, show_card) = row.show(ui, t, &mut line.name, &mut line.description);
+        if out {
             taken_out = Some(at);
+        }
+        if show_card && source.nodes().contains_key(&line.node) {
+            ask = Some(Ask::Show(line.node));
         }
     }
     if let Some(issue) = form.issue(part, None) {
-        remark(ui, t, Tone::Error, issue);
+        remark(ui, t, Tone::Error, &issue.message);
     }
     // What cards that use the last version would lose, said where the change was made.
     for change in form.found().into_iter().flat_map(|found| &found.changes).filter(|change| change.part == part && change.affected > 0) {
@@ -801,6 +813,7 @@ fn section(ui: &mut Ui, t: &Tokens, form: &mut Form, part: TechniquePart, source
         rows.push(Line { out: None, ..back.unwrap_or_else(new) });
     }
     *form.section(part) = Section { rows, out, choices };
+    ask
 }
 
 /// What is different from the last version, and what that means for the cards that use it.
@@ -903,7 +916,7 @@ impl Form {
             }
         }
         for part in [TechniquePart::Inputs, TechniquePart::Outputs, TechniquePart::Params] {
-            section(ui, t, self, part, source, session, previews);
+            ask = section(ui, t, self, part, source, session, previews).or(ask);
         }
         if let Some(Checked { found: Ok(found), .. }) = &self.checked {
             since(ui, t, found, &self.missing);
@@ -974,8 +987,12 @@ impl Published {
                     ask = Some(Ask::Upgrade);
                 }
             });
-        } else if let Some(n) = self.upgraded {
-            let words = format!("{} version {} now.", counted(n, "card runs", "cards run"), self.version);
+        } else if let Some((n, dropped)) = self.upgraded {
+            let mut words = format!("{} version {} now.", counted(n, "card runs", "cards run"), self.version);
+            if dropped > 0 {
+                let dropped = usize::try_from(dropped).unwrap_or(usize::MAX);
+                words.push_str(&format!(" {} didn't fit it any more; this version's own is used instead.", counted(dropped, "value", "values")));
+            }
             controls::standing(ui, t, Icon::Success, t.done, &words);
         }
         if library {
@@ -1163,7 +1180,9 @@ impl NodeCraftApp {
                 let result = match ask {
                     Ask::Upgrade => self.session.dispatch("technique.upgrade_all", &json!({"version": done.canvas})).map(|made| {
                         let more = made.get("nodes").and_then(Json::as_array).map_or(0, Vec::len);
-                        done.upgraded = Some(done.upgraded.unwrap_or(0).saturating_add(more));
+                        let dropped = made.get("dropped_params").and_then(Json::as_u64).unwrap_or(0);
+                        let (cards, values) = done.upgraded.unwrap_or_default();
+                        done.upgraded = Some((cards.saturating_add(more), values.saturating_add(dropped)));
                     }),
                     Ask::Keep => self.session.dispatch("library.add", &json!({"canvas": done.canvas})).map(|_| {
                         done.kept = true;
