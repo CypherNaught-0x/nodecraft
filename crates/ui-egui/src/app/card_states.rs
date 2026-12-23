@@ -167,7 +167,8 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
         if status.message.is_none() {
             let reason = runs.failure(canvas, node).unwrap_or_default();
             let charged = runs.card(canvas, node).maybe_charged || says_may_be_billed(reason);
-            status.message = Some(failure(reason, bill(mine, charged, is_skipped(reason)), details));
+            let unsent = runs.failed_unsent(canvas, node) || is_skipped(reason);
+            status.message = Some(failure(reason, bill(mine, charged, unsent), details));
         }
         return;
     }

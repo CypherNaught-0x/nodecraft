@@ -236,3 +236,82 @@ fn a_running_price_does_not_fall_as_variations_come_in() {
     h.run();
     assert_eq!(h.get_by_role_and_label(Role::Button, "Stop this card").accesskit_node().value().as_deref(), Some("0.08 USD est."), "of this run");
 }
+
+/// A run can fail for a card before it makes any request for it: what the card made and paid for
+/// before says nothing about that run.
+#[test]
+fn a_card_that_sent_nothing_is_not_judged_by_the_run_before() {
+    const WRITER: NodeId = NodeId::from_bytes([97; 16]);
+    const READER: NodeId = NodeId::from_bytes([98; 16]);
+    let catalog = format!(
+        "{MOCK_IMAGE}{}",
+        r#"
+[[model]]
+id = "mock-reader"
+provider = "mock"
+provider_model = "mock-text"
+label = "Mock reader"
+description = "Public deterministic test fixture"
+quality = 1
+latency_s = 0
+pricing = { type = "per_call", price = "0.04 USD" }
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+reads = { context_tokens = 100 }
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+
+[[model]]
+id = "mock-writer"
+provider = "mock"
+provider_model = "mock-text"
+label = "Mock writer"
+description = "Public deterministic test fixture"
+quality = 1
+latency_s = 0
+pricing = { type = "per_call", price = "0.01 USD" }
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+"#
+    );
+    let mock = MockProvider::standard();
+    let mut h = scene_in(&catalog, "mock-square", making(mock.clone()), |project, kinds| {
+        for (id, model, x) in [(WRITER, "mock-writer", 80.0), (READER, "mock-reader", 620.0)] {
+            let values = [("model".into(), Value::Text(model.into())), ("prompt".into(), Value::Text("A short line".into()))].into();
+            let mut text = kinds.get(nodecraft_nodes::generation::TEXT_KIND).unwrap().instantiate_instance(id, Default::default(), &values).unwrap();
+            text.pos = nodecraft_graph::Position { x, y: 120.0 };
+            Change::AddNode { canvas: C, node: text }.apply(project).unwrap();
+        }
+        let edge = nodecraft_graph::Edge {
+            id: EdgeId::from_bytes([99; 16]),
+            from: nodecraft_graph::Endpoint { node: WRITER, port: "out".into() },
+            to: nodecraft_graph::Endpoint { node: READER, port: "prompt".into() },
+            order: 0,
+        };
+        Change::Connect { canvas: C, edge }.apply(project).unwrap();
+    });
+    let both = |h: &mut Harness<'static, NodeCraftApp>| {
+        h.state_mut().request_runs(vec![WRITER, READER], super::super::generate::RunKind::Generate).unwrap();
+        frames_until(h, |app| app.run_confirm.is_some());
+        // The second card's price is certain only once it has the first one's text.
+        h.get_by_role_and_label(Role::CheckBox, "Accept the unknown part of the price").click();
+        h.run();
+        accept(h);
+    };
+    both(&mut h);
+    let written_by = |app: &NodeCraftApp| app.session.document().canvases()[&C].nodes()[&READER].history.len();
+    frames_until(&mut h, |app| idle(app) && written_by(app) == 1);
+    // The next text is longer than the second model reads.
+    let long = json!({"canvas": C, "id": WRITER, "name": "prompt", "value": {"type": "text", "value": "long ".repeat(200)}});
+    h.state_mut().session.dispatch("node.param_set", &long).unwrap();
+    both(&mut h);
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, READER).is_some()));
+    let listed: Vec<JobView> = h.state().runs.as_ref().unwrap().jobs().iter().filter(|job| job.node == READER).cloned().collect();
+    assert!(matches!(listed.as_slice(), [job] if job.priced && job.state == JobState::Done), "only the run before asked it: {listed:?}");
+    assert_eq!(mock.requests().len(), 3, "two from the first card, one from the second");
+    h.get_by_label("Try again");
+    assert!(h.query_by_label_contains("was billed").is_none(), "{:?}", written(&h));
+    assert!(h.query_by_label_contains("may still be billed").is_none(), "{:?}", written(&h));
+}

@@ -209,8 +209,9 @@ pub enum RunNotice {
     /// A step's result is missing something the provider made (files too large to fetch), and
     /// where that still is. The rest is recorded.
     Partial { canvas: CanvasId, node: NodeId, reason: String },
-    /// A step produced nothing, and why.
-    Failed { canvas: CanvasId, node: NodeId, reason: String },
+    /// A step produced nothing, and why. `unsent`: its run made no job for its card, so it sent
+    /// nothing, and the card's listed jobs are from before it.
+    Failed { canvas: CanvasId, node: NodeId, reason: String, unsent: bool },
     /// A step was cancelled before it produced anything.
     Cancelled { canvas: CanvasId, node: NodeId },
     /// A card was never sent, because it, or a card it waits on, was stopped.
@@ -600,6 +601,7 @@ impl RunHost {
                         canvas: entry.canvas,
                         node: entry.node,
                         reason: "this saved job uses the legacy starter identity shared by older projects; it will not be reassigned to a migrated project. It remains parked in the run journal, with its charge under the legacy identity".into(),
+                        unsent: false,
                     });
                 }
                 self.parked.push(entry);
@@ -613,6 +615,7 @@ impl RunHost {
                 reason: format!(
                     "it was given up on after {MAX_PARKED_LAUNCHES} launches, because its project wasn't opened again or its provider couldn't be reached; it may have been charged"
                 ),
+                unsent: false,
             });
         }
         // What the journal follows until the next save: a decision kept before then saves these
@@ -665,6 +668,7 @@ impl RunHost {
                     canvas: entry.canvas,
                     node: entry.node,
                     reason: format!("it couldn't be followed after a restart: {reason}"),
+                    unsent: false,
                 });
                 self.journal_changed = true;
             }
@@ -701,7 +705,12 @@ impl RunHost {
         self.parked = waiting;
         for entry in gone {
             settle_unresolved(&self.budget, &entry);
-            self.held.push(RunNotice::Failed { canvas: entry.canvas, node: entry.node, reason: format!("it couldn't be followed after a restart: {reason}") });
+            self.held.push(RunNotice::Failed {
+                canvas: entry.canvas,
+                node: entry.node,
+                reason: format!("it couldn't be followed after a restart: {reason}"),
+                unsent: false,
+            });
             self.journal_changed = true;
         }
         self.publish_following();
@@ -722,7 +731,12 @@ impl RunHost {
                 Some(_) => "its plugin was updated or granted again since it was sent; it may have been charged",
                 None => "it was saved without the grant its plugin ran under, so it isn't followed under today's; it may have been charged",
             };
-            self.held.push(RunNotice::Failed { canvas: entry.canvas, node: entry.node, reason: format!("it couldn't be followed after a restart: {why}") });
+            self.held.push(RunNotice::Failed {
+                canvas: entry.canvas,
+                node: entry.node,
+                reason: format!("it couldn't be followed after a restart: {why}"),
+                unsent: false,
+            });
             self.journal_changed = true;
         }
         self.publish_following();
@@ -1765,9 +1779,9 @@ fn advance(
             };
             let notice = record(session, canvas, result, card);
             notices.push(match notice {
-                RunNotice::Failed { canvas, node, reason } => {
+                RunNotice::Failed { canvas, node, reason, unsent } => {
                     let kept = hold_all(held, awaiting, |_| reason.clone());
-                    RunNotice::Failed { canvas, node, reason: if kept { format!("{reason}; {}", held_note(active.headless)) } else { reason } }
+                    RunNotice::Failed { canvas, node, reason: if kept { format!("{reason}; {}", held_note(active.headless)) } else { reason }, unsent }
                 }
                 // Recorded: the step's results, and its inner steps', were used.
                 notice => {
@@ -1785,11 +1799,14 @@ fn advance(
             // An inner step that finished says its technique failed, and why.
             let reason = |step: NodeId| if run.has_failed(step) { failure.reason.clone() } else { format!("its technique failed: {}", failure.reason) };
             let kept = hold_all(held, awaiting, reason);
+            let unsent = !active.queued.contains(&failure.node);
             notices.push(match failure.reason == CANCELLED {
                 // Cancelled with paid results already in: they are held, and the card shows the cancel.
                 true => stopped(active, failure.node),
-                false if kept => RunNotice::Failed { canvas, node: failure.node, reason: format!("{}; {}", failure.reason, held_note(active.headless)) },
-                false => RunNotice::Failed { canvas, node: failure.node, reason: failure.reason },
+                false if kept => {
+                    RunNotice::Failed { canvas, node: failure.node, reason: format!("{}; {}", failure.reason, held_note(active.headless)), unsent }
+                }
+                false => RunNotice::Failed { canvas, node: failure.node, reason: failure.reason, unsent },
             });
         }
         for node in progress.stopped {
@@ -2441,7 +2458,7 @@ fn act_on_held(
         notices.push(match (outcome, action) {
             (Ok(()), HeldAction::Retry) => RunNotice::Recorded { canvas, node },
             (Ok(()), HeldAction::Place) => RunNotice::Placed { canvas, node },
-            (Err(reason), _) => RunNotice::Failed { canvas, node, reason: format!("{reason}; the paid result is still held") },
+            (Err(reason), _) => RunNotice::Failed { canvas, node, reason: format!("{reason}; the paid result is still held"), unsent: false },
         });
     }
 }
@@ -2456,6 +2473,6 @@ fn record(session: &mut Session, canvas: CanvasId, result: StepResult, card: Opt
     let params = json!({"canvas": canvas, "results": [entry]});
     match session.dispatch("run.record", &params) {
         Ok(_) => RunNotice::Recorded { canvas, node },
-        Err(error) => RunNotice::Failed { canvas, node, reason: format!("the result could not be saved: {}", error.message) },
+        Err(error) => RunNotice::Failed { canvas, node, reason: format!("the result could not be saved: {}", error.message), unsent: false },
     }
 }

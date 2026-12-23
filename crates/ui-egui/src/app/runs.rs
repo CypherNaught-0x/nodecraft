@@ -266,6 +266,13 @@ pub(super) struct Tick {
     pub trained: bool,
 }
 
+/// Why a card's last run gave nothing.
+struct Failure {
+    reason: String,
+    /// It made no job for the card, so it sent nothing.
+    unsent: bool,
+}
+
 /// The cards a run that failed didn't get to, and how the canvas is wired.
 pub(super) struct LeftWaiting {
     /// The cards whose last run failed or was stopped, and whether that was while they waited for
@@ -327,7 +334,7 @@ pub(super) struct Runs {
     /// The run waiting for its adapters.
     waiting: Option<Waiting>,
     /// Why the last run of a card failed, until it runs again.
-    failed: BTreeMap<(CanvasId, NodeId), String>,
+    failed: BTreeMap<(CanvasId, NodeId), Failure>,
     /// The cards whose last run was stopped, until they run again, and whether that was before
     /// anything of them was sent.
     stopped: BTreeMap<(CanvasId, NodeId), bool>,
@@ -816,6 +823,7 @@ impl Runs {
             // The kind comes from one place for every run event (#1110).
             let kind = notices::kind_for(&notice).unwrap_or(NoticeKind::Info);
             let mut say = |text: String| told.push((kind, text));
+            let unsent = matches!(notice, RunNotice::Failed { unsent: true, .. });
             match notice {
                 RunNotice::Started { canvas, nodes } => {
                     for node in nodes {
@@ -837,7 +845,7 @@ impl Runs {
                     self.failed.remove(&(canvas, node));
                     self.stopped.insert((canvas, node), true);
                 }
-                RunNotice::Failed { canvas, node, reason } | RunNotice::Unaccounted { canvas, node, reason } => {
+                RunNotice::Failed { canvas, node, reason, .. } | RunNotice::Unaccounted { canvas, node, reason } => {
                     let card = session.document().canvases().get(&canvas).and_then(|c| c.nodes().get(&node));
                     let text = match card {
                         Some(card) => {
@@ -851,7 +859,7 @@ impl Runs {
                     }
                     say(text);
                     self.stopped.remove(&(canvas, node));
-                    self.failed.insert((canvas, node), reason);
+                    self.failed.insert((canvas, node), Failure { reason, unsent });
                 }
                 RunNotice::Partial { reason, .. } => say(reason),
                 RunNotice::Placed { canvas, node } => {
@@ -1079,7 +1087,7 @@ impl Runs {
     /// The cards of `canvas` a failure or a stop left without their turn, to offer running them
     /// again with the card that failed or was stopped; `None` when there are none.
     pub(super) fn left_waiting(&self, canvas: &nodecraft_graph::Canvas) -> Option<LeftWaiting> {
-        let failed = self.failed.iter().map(|(card, why)| (card, nodecraft_engine::run_jobs::is_skipped(why)));
+        let failed = self.failed.iter().map(|(card, why)| (card, nodecraft_engine::run_jobs::is_skipped(&why.reason)));
         let failed: BTreeMap<NodeId, bool> = failed
             .chain(self.stopped.iter().map(|(card, unsent)| (card, *unsent)))
             .filter(|((on, _), _)| *on == canvas.id())
@@ -1098,7 +1106,13 @@ impl Runs {
     }
 
     pub(super) fn failure(&self, canvas: CanvasId, node: NodeId) -> Option<&str> {
-        self.failed.get(&(canvas, node)).map(String::as_str)
+        self.failed.get(&(canvas, node)).map(|failure| failure.reason.as_str())
+    }
+
+    /// Whether the run behind a card's [`Runs::failure`] made no job for it: the jobs listed for the
+    /// card are from before that run.
+    pub(super) fn failed_unsent(&self, canvas: CanvasId, node: NodeId) -> bool {
+        self.failed.get(&(canvas, node)).is_some_and(|failure| failure.unsent)
     }
 
     /// The job behind a card's [`Runs::failure`], while the queue still lists it.
