@@ -94,6 +94,14 @@ impl Progress {
             .unwrap_or(FilePhase::Checkpointing)
     }
 }
+/// Whether so much of a media ledger's `limit` is used, `base` of it by the last checkpoint, that a new
+/// checkpoint is worth writing. The project's own media are in every checkpoint, so a ledger they
+/// fill counts only once it has grown: by a sixteenth of the limit, or half of what was left.
+fn ledger_fills(used: u64, base: u64, limit: u64) -> bool {
+    let grown = used.saturating_sub(base);
+    let notable = (limit / 16).min(limit.saturating_sub(base) / 2).max(1);
+    used.saturating_mul(4) >= limit.saturating_mul(3) && grown >= notable
+}
 /// What a file operation's thread reports to; inline operations get a fresh one.
 #[derive(Clone)]
 struct Control {
@@ -316,6 +324,9 @@ pub(crate) struct Persistence {
     first: u64,
     /// After a compaction that failed: not again before this many frames.
     compact_after: u64,
+    /// The media the checkpoint itself recorded, by number and bytes: another checkpoint can take
+    /// out only what came after it.
+    base: (u64, u64),
     capability: StorageCapability,
     location: Option<StorageLocation>,
     saved_state: Option<u64>,
@@ -378,6 +389,7 @@ impl Persistence {
             held: 0,
             first: 0,
             compact_after: 0,
+            base: (0, 0),
             capability,
             location: None,
             saved_state: None,
@@ -401,6 +413,7 @@ impl Persistence {
     fn adopt(&mut self, checkpoint: CheckpointState) {
         self.checkpoint = checkpoint.identity;
         self.assets = checkpoint.assets;
+        self.base = (self.assets.len() as u64, self.assets.byte_len());
         self.sequence = checkpoint.sequence;
         self.first = checkpoint.sequence;
         self.held = 0;
@@ -847,7 +860,7 @@ impl Persistence {
     }
     /// Whether the journal has grown enough that replacing its frames with a checkpoint is worth
     /// writing the project once: replaying it after a crash would take long, or it takes much
-    /// room, or its media ledger, which only a checkpoint empties, is nearly full.
+    /// room, or its media ledger is nearly full of media that a checkpoint might take out.
     pub(crate) fn wants_compaction(&self) -> bool {
         const GIB: u64 = 1024 * 1024 * 1024;
         let edits = self.sequence.saturating_sub(self.first);
@@ -861,8 +874,8 @@ impl Persistence {
             StorageCapability::SmallV1 => (16 * 1024 * 1024, nodecraft_format::MAX_TOTAL_ASSET_BYTES as u64),
             StorageCapability::StreamingV2 => (64 * 1024 * 1024, nodecraft_format::asset_source::MAX_LARGE_TOTAL_ASSET_BYTES),
         };
-        let nearly = |used: u64, limit: u64| used.saturating_mul(4) >= limit.saturating_mul(3);
-        let ledger = nearly(self.assets.len() as u64, nodecraft_format::MAX_ASSETS as u64) || nearly(self.assets.byte_len(), media);
+        let ledger = ledger_fills(self.assets.len() as u64, self.base.0, nodecraft_format::MAX_ASSETS as u64)
+            || ledger_fills(self.assets.byte_len(), self.base.1, media);
         edits >= many || (tail >= large && tail >= self.checkpoint_bytes / 2) || (edits >= COMPACT_EDITS / 10 && ledger)
     }
     /// Replaces the journal's frames with a checkpoint of `document`, which every edit so far is

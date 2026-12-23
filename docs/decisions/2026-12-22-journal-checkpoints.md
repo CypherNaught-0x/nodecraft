@@ -7,7 +7,9 @@ of recorded media that could fill up and refuse edits until the next save.
 **The host has it shortened in a pause.** `Session::recovery_wants_checkpoint` says when it is worth
 it: after 1,000 edits, and 1,000 more for each GiB the checkpoint would take to write; when the frames
 take 64 MiB (16 MiB in the browser) and at least half as much as the checkpoint; or when the ledger is
-three quarters full. The app calls `compact_recovery` once nothing has changed for twenty seconds and no
+three quarters full and has grown by a sixteenth of its limit, or half of what was left, since the last
+checkpoint. The project's own media are in every checkpoint, so without that a project that nearly fills
+the ledger by itself would be written again and again for nothing. The app calls `compact_recovery` once nothing has changed for twenty seconds and no
 run is going. The project file isn't written, and the project stays as unsaved as it was.
 
 **It never holds anything up.** It runs on the save runner and is no file operation: nothing shows,

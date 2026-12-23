@@ -258,3 +258,37 @@ fn undo_still_reaches_media_that_only_the_old_journal_held() {
     assert_eq!(recovered.snapshot.project, expected);
     assert!(recovered.snapshot.assets.contains(&hash), "the undo brought it into the new journal");
 }
+
+/// A project whose own media nearly fill the journal's ledger: a checkpoint holds them again, so one
+/// is worth writing only for media that came since the last.
+#[test]
+fn a_project_with_much_media_of_its_own_is_not_checkpointed_over_and_over() {
+    let mut assets = AssetStore::default();
+    let mut file = |n: u32| {
+        let hash = assets.insert(format!("file {n}").as_bytes()).unwrap();
+        Value::Media(AssetRef { hash, mime: "text/plain".parse().unwrap(), meta: Default::default() })
+    };
+    let mut card = Node::new(common::node_id(7), "test.text");
+    card.params.insert("files".into(), Value::List((0..800).map(&mut file).collect()));
+    let mut project = common::project();
+    Change::AddNode { canvas: common::canvas(), node: card }.apply(&mut project).unwrap();
+    let mut session = Session::with_storage(Snapshot { project, assets, epoch: 0 }, Box::new(MemoryStorage::default())).unwrap();
+    for n in 0..150 {
+        move_to(&mut session, n);
+    }
+    assert!(!session.recovery_wants_checkpoint(), "a checkpoint could take nothing out");
+
+    // Media that come and go again are what one takes out.
+    for n in 0..64u8 {
+        let hash = session.import_asset(format!("later file {n}").as_bytes()).unwrap();
+        let mut card = Node::new(common::node_id(100 + n), "test.text");
+        card.params.insert("file".into(), Value::Media(AssetRef { hash, mime: "text/plain".parse().unwrap(), meta: Default::default() }));
+        session.dispatch("node.add", &json!({"canvas": common::canvas(), "node": card})).unwrap();
+    }
+    assert!(session.recovery_wants_checkpoint());
+    assert!(session.compact_recovery().unwrap());
+    for n in 0..150 {
+        assert!(!session.recovery_wants_checkpoint(), "again after {n} edits");
+        move_to(&mut session, n);
+    }
+}
