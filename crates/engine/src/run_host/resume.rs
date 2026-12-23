@@ -288,7 +288,7 @@ impl Resumes {
                         ),
                     };
                     self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
-                    notices.push(RunNotice::Failed { canvas, node, reason });
+                    notices.push(RunNotice::Failed { canvas, node, reason, unsent: false });
                     ended.push(if kept { Ended::Kept(Box::new(entry)) } else { Ended::Settled });
                 }
                 (Outcome::Cancelled, Some(delivery)) => {
@@ -339,7 +339,7 @@ impl Resumes {
                     forget();
                     let reason = "the model's result went missing".to_owned();
                     self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
-                    notices.push(RunNotice::Failed { canvas, node, reason });
+                    notices.push(RunNotice::Failed { canvas, node, reason, unsent: false });
                     ended.push(Ended::Settled);
                 }
             }
@@ -413,7 +413,9 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
             lock(held).recorded(entry.target.adapter(), &sent);
             RunNotice::Recorded { canvas, node }
         }
-        Err(reason) if lock(held).holds(entry.target.adapter(), &sent) => RunNotice::Failed { canvas, node, reason: format!("{reason}; {HELD_NOTE}") },
+        Err(reason) if lock(held).holds(entry.target.adapter(), &sent) => {
+            RunNotice::Failed { canvas, node, reason: format!("{reason}; {HELD_NOTE}"), unsent: false }
+        }
         Err(reason) => {
             let mut result = HeldResult {
                 project: entry.project,
@@ -432,7 +434,7 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
                 result.mark_cut_short();
             }
             held::hold(held, result);
-            RunNotice::Failed { canvas, node, reason: format!("{reason}; {HELD_NOTE}") }
+            RunNotice::Failed { canvas, node, reason: format!("{reason}; {HELD_NOTE}"), unsent: false }
         }
     }
 }

@@ -192,7 +192,7 @@ running job's `message` ([`run_jobs`](../crates/engine/src/run_jobs.rs)); nothin
 saved. The time left is an estimate from the pace so far and is left out until there is one.
 
 A failure says which step failed: a connected video, sound or picture that couldn't be taken in
-is not reported as a failure of the output. **Show details**, on the card and in the queue, adds the last
+is not reported as a failure of the output. **Details** on the card, and **Show details** in the queue, add the last
 lines the tool itself wrote (`run.jobs` gives them as `detail`): at most three, with file paths
 and addresses taken out. They are view state, gone when the queue drops the job.
 

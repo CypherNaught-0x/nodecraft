@@ -24,6 +24,7 @@ use std::{
 
 const MAX_CARDS: usize = 16;
 const MAX_SLIDES: usize = 3;
+const NEWER: &str = "Newer deck version";
 const CARD_TEXTURE_BYTES: u64 = 8 * 1024 * 1024;
 mod font_payloads;
 
@@ -187,6 +188,15 @@ impl Cache {
             self.entries.push_back(entry);
             return;
         };
+        if parsed.slides.is_empty() {
+            let words = if parsed.writable { "No slides yet" } else { NEWER };
+            crate::card::nothing(ui.ctx(), painter, area, crate::icons::Icon::Document, words, 0.0, t);
+            let response = ui.interact(input.view.rect_to_screen(input.origin, area), ui.id().with(("deck_empty", id)), Sense::hover());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, words));
+            entry.textures.clear();
+            self.entries.push_back(entry);
+            return;
+        }
         let area = area.shrink2(Vec2::new(0.0, t.control_gap));
         let room = Rect::from_min_max(area.min, Pos2::new(area.max.x, area.max.y - t.label_size - t.control_gap));
         let count = parsed.slides.len();
@@ -285,8 +295,7 @@ impl Cache {
             response.on_hover_text(format!("{} · {}{fallback}{gaps}", index.saturating_add(1), slide.name));
         }
         let label = match (parsed.writable, parsed.total) {
-            (false, _) => "Newer deck version".to_owned(),
-            (_, 0) => "No slides yet".to_owned(),
+            (false, _) => NEWER.to_owned(),
             (_, 1) => "1 slide".to_owned(),
             (_, n) if n > MAX_SLIDES => format!("{MAX_SLIDES} of {n} slides"),
             (_, n) => format!("{n} slides"),

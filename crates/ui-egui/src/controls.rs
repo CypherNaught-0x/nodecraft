@@ -24,8 +24,9 @@ use crate::type_roles::{Role, StyledRole};
 
 pub use blank::{cant_load, empty, loading};
 pub use entry::{Entry, entry, entry_buttons, entry_row, fold, note, standing};
-pub use field::{Field, Setting, search_field, setting_row};
-pub use price::{KeyState, Price, price_key};
+pub use field::{Field, Setting, search_field, setting_row, slider_row};
+pub(crate) use field::{select_all, typed_row};
+pub use price::{KeyState, Price, price_key, price_key_height, price_key_width};
 pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, name_link, rows_in_view, section_head, section_height, tile};
 
 /// What a button is for.
@@ -493,7 +494,8 @@ pub fn stepper(ui: &mut Ui, t: &Tokens, value: u32, range: std::ops::RangeInclus
         }
         let words = line(ui, &format!("{value}×"), Role::Name.weight(500.0));
         // As wide as two digits, so that the plus stays under the pointer.
-        let (rect, _) = ui.allocate_exact_size(vec2(words.size().x.max(t.min_target), t.min_target), Sense::hover());
+        let (rect, number) = ui.allocate_exact_size(vec2(words.size().x.max(t.min_target), t.min_target), Sense::hover());
+        number.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{value}×")));
         ui.painter().galley(rect.center() - words.size() / 2.0, words, t.text);
         if end(ui, Icon::Plus, more, value < *range.end()) {
             step = step.saturating_add(1);
@@ -625,9 +627,66 @@ fn keys(ui: &Ui, t: &Tokens, text: &str) -> Arc<Galley> {
     ui.painter().layout_job(LayoutJob::single_section(text.to_owned(), format))
 }
 
+/// How wide [`small_choice`] is.
+pub fn small_choice_width(ui: &Ui, t: &Tokens, shown: &str) -> f32 {
+    line(ui, shown, Role::Label.weight(500.0)).size().x + t.space_xs * 3.0 + t.icon_small_size
+}
+
+/// One of several where there is no room for a label: `shown`, the one in use, and a small arrow.
+/// `name` says what is chosen. The caller opens the menu when it is clicked.
+pub fn small_choice(ui: &mut Ui, t: &Tokens, name: &str, shown: &str, why_not: Option<&str>) -> Response {
+    let off = why_not.is_some();
+    switched(ui, why_not, |ui| {
+        let words = line(ui, shown, Role::Label.weight(500.0));
+        let (rect, response) = ui.allocate_exact_size(vec2(small_choice_width(ui, t, shown), t.min_target), Sense::click());
+        response.widget_info(|| info(WidgetType::ComboBox, ui.is_enabled(), name, Some(shown)));
+        let ink = if off {
+            t.text_off
+        } else {
+            ui.painter().rect_filled(rect, t.tile_radius, fill(ui, &response, Color32::TRANSPARENT, t.control_fill_hover, t.control_fill_pressed));
+            if state(ui, &response) == State::Rest { t.text_muted } else { t.text }
+        };
+        let arrow = Rect::from_center_size(pos2(rect.right() - t.space_xs - t.icon_small_size / 2.0, rect.center().y), Vec2::splat(t.icon_small_size));
+        Icon::Down.paint(ui.ctx(), ui.painter(), arrow, ink, t);
+        ui.painter().galley(pos2(rect.left() + t.space_xs, rect.center().y - words.size().y / 2.0), words, ink);
+        ring(ui, &response, rect, f32::from(t.tile_radius), t);
+        response
+    })
+}
+
+/// A setting that is counted, in one row: its name, then `shown` between a minus and a plus named by
+/// `names`. `can` says which of the two there is a step for. Returns the step asked for.
+pub fn count_row(ui: &mut Ui, t: &Tokens, label: &str, shown: &str, can: [bool; 2], names: [&str; 2]) -> i32 {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().max(t.min_target), t.card_row_height), Sense::hover());
+    ui.painter().rect_filled(rect, t.control_radius, t.control_fill);
+    let name = line(ui, label, Role::Label.weight(500.0));
+    ui.painter().galley(pos2(rect.left() + t.space_s, rect.center().y - name.size().y / 2.0), name, t.text_muted);
+    let words = line(ui, shown, Role::Name.weight(500.0));
+    let side = t.min_target;
+    let number = words.size().x.max(side);
+    let mut place = Rect::from_min_size(pos2(rect.right() - t.inset - side * 2.0 - number, rect.center().y - side / 2.0), Vec2::splat(side));
+    let mut step = 0;
+    for ((icon, by), (can, name)) in [(Icon::Minus, -1), (Icon::Plus, 1)].into_iter().zip(can.into_iter().zip(names)) {
+        let mut half = ui.new_child(egui::UiBuilder::new().id_salt((response.id, name)).max_rect(place));
+        let clicked = switched(&mut half, (!can).then_some(""), |ui| glyph(ui, t, icon, name, Size::Card, false, !can));
+        if clicked.on_hover_text(name).clicked() {
+            step = by;
+        }
+        place = place.translate(vec2(side + number, 0.0));
+    }
+    let middle = pos2(rect.right() - t.inset - side - number / 2.0, rect.center().y);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, format!("{label}: {shown}")));
+    ui.painter().galley(middle - words.size() / 2.0, words, t.text);
+    step
+}
+
 #[cfg(test)]
 #[path = "controls/controls_tests.rs"]
 mod controls_tests;
+
+#[cfg(test)]
+#[path = "controls/card_tests.rs"]
+mod card_tests;
 
 #[cfg(test)]
 #[path = "controls/bare_tests.rs"]

@@ -1,7 +1,8 @@
-//! Mask badges (#546): a mask whose image changed since its strokes were painted shows a badge,
-//! and clicking it opens the mask editor, where the strokes are kept or fitted. The set comes
+//! Masks that drifted (#546): one whose image changed since its strokes were painted says so in its
+//! title row, and a click there opens the mask editor, where the strokes are kept or fitted. The set comes
 //! from `mask.status`, asked once per document revision and canvas, never per frame.
 use super::*;
+use crate::card::states::{Act, Kind, Mark};
 
 /// At most this many badges are kept; the engine lists no more.
 const MAX_BADGES: usize = 4096;
@@ -57,51 +58,21 @@ impl NodeCraftApp {
     }
 }
 
-fn galley(painter: &egui::Painter, drift: Drift, t: &Tokens) -> Arc<egui::Galley> {
-    let text = match drift {
-        Drift::Changed => "Image changed",
-        Drift::Reshaped => "Image reshaped",
-    };
-    painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.caps_size), t.card_fill)
-}
-
-/// How wide the badge is, so that the run status beside it ends before it.
-pub(super) fn width(painter: &egui::Painter, drift: Drift, t: &Tokens) -> f32 {
-    galley(painter, drift, t).size().x + t.control_gap * 2.0
-}
-
-/// Paints the badge under a drifted mask's bottom-right corner, where a stale badge would be.
-/// Returns whether it was clicked.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn badge(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasView, viewport: Rect, card: Rect, id: NodeId, drift: Drift, t: &Tokens) -> bool {
-    let (fill, label, hover) = match drift {
-        Drift::Changed => (
-            t.stale,
-            "Mask image changed: check the strokes",
-            "The image under this mask changed since it was painted. Click to check the strokes still cover the right area.",
-        ),
-        Drift::Reshaped => (
-            t.danger,
-            "Mask image reshaped: keep or fit the strokes",
-            "The image under this mask changed shape, so its strokes would stretch. Click to keep them or fit them onto the new image.",
-        ),
-    };
-    let galley = galley(painter, drift, t);
-    let size = galley.size() + Vec2::new(t.control_gap * 2.0, t.control_gap);
-    let rect = Rect::from_min_size(card.right_bottom() + Vec2::new(-size.x, t.control_gap), size);
-    let response = ui.interact(
-        crate::theme::badge_hit(view.rect_to_screen(viewport.min, rect), t.min_target, view.rect_to_screen(viewport.min, card).bottom()),
-        ui.id().with(("mask_badge", id)),
-        Sense::click(),
-    );
-    // Hover and press lift the badge toward the text colour (#1112).
-    let state = crate::theme::State::of(&response);
-    painter.rect_filled(rect, size.y / 2.0, state.tint(fill, t.text));
-    if state != crate::theme::State::Rest {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+impl Drift {
+    /// What the mask's card says.
+    pub(super) fn mark(self) -> Mark {
+        let (word, said, about) = match self {
+            Self::Changed => (
+                "Image changed",
+                "Mask image changed: check the strokes",
+                "The image under this mask changed since it was painted. Click to check the strokes still cover the right area.",
+            ),
+            Self::Reshaped => (
+                "Image reshaped",
+                "Mask image reshaped: keep or fit the strokes",
+                "The image under this mask changed shape, so its strokes would stretch. Click to keep them or fit them onto the new image.",
+            ),
+        };
+        Mark { kind: Kind::Drifted(self == Self::Reshaped), word: word.into(), said: said.into(), about: about.into(), act: Some(Act::Mask) }
     }
-    painter.galley(rect.center() - galley.size() / 2.0, galley, t.card_fill);
-    crate::focus::ring_if_focused(ui, painter, &response, rect, size.y / 2.0, 1.0 / view.zoom, t);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    response.on_hover_text(hover).clicked()
 }
