@@ -152,6 +152,39 @@ fn large_checkpoint_and_inline_asset_recover_after_source_delete_with_bounded_bu
         assert_eq!(stats.live_transfer_bytes, 0);
     }
 }
+/// A checkpoint that stands for unsaved work is told apart from one of saved work at once, and edits
+/// go on after it.
+#[test]
+fn a_checkpoint_of_unsaved_work_says_so_and_how_much_it_holds() {
+    let (cancel, metrics) = (TransferCancel::default(), StreamMetrics::default());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("recovery");
+    let mut storage = NativeStorage::new(path.clone()).unwrap();
+    let mut assets = AssetStore::with_context(storage.asset_context().unwrap());
+    let hash = assets.insert(b"kept in the checkpoint").unwrap();
+    let mut snapshot = root(assets);
+    Change::AddNode { canvas: canvas(), node: source(1, hash) }.apply(&mut snapshot.project).unwrap();
+    let archive = ArchivePlan::prepare(&snapshot, storage.capability(), &cancel, &metrics).unwrap();
+    let plan = CheckpointPlan::of_unsaved(archive, 1200).unwrap();
+    assert_eq!(plan.next_sequence(), 2);
+    storage.checkpoint_plan(&plan, &cancel, &metrics).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), plan.byte_len());
+    let recorded = RecordedAssets::new(plan.asset_lengths()).unwrap();
+    for (sequence, accepted) in [(1, false), (2, true)] {
+        let (frame, _) = AdmittedReplay::new(title("After"), &snapshot.assets)
+            .unwrap()
+            .into_plan(plan.identity(), sequence, &recorded, storage.capability(), &cancel, &metrics)
+            .unwrap();
+        assert_eq!(storage.append_plan(&frame, &cancel, &metrics).is_ok(), accepted, "{sequence}");
+    }
+    storage.flush().unwrap();
+    drop((plan, snapshot, storage));
+    let recovered = NativeStorage::new(path).unwrap().recover().unwrap();
+    assert!(recovered.damage.is_none());
+    assert_eq!((recovered.applied, recovered.changes), (2, 1201));
+    assert_eq!(recovered.snapshot.project.title(), "After");
+    assert_eq!(recovered.snapshot.assets.len(), 1);
+}
 #[test]
 fn physical_damage_returns_exact_validated_prefix_and_does_not_replay_later_frames() {
     let (checkpoint, id) = checkpoint();

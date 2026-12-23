@@ -56,6 +56,8 @@ mod commands;
 mod comments;
 #[path = "context_window1074.rs"]
 mod context_window1074;
+#[path = "compaction.rs"]
+mod compaction;
 #[path = "custom_endpoints960.rs"]
 mod custom_endpoints960;
 // The disk-usage sampler of the space calibrations (#367); its users reach it as `crate::disk_samples1172`.

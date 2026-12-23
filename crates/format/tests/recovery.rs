@@ -95,6 +95,24 @@ pub(crate) fn first_change_is_unreadable(bytes: &[u8]) -> bool {
 }
 
 #[test]
+fn a_small_checkpoint_of_unsaved_work_says_so_too() {
+    let snapshot = snapshot();
+    let (cancel, metrics) = (Default::default(), Default::default());
+    let plan = |changes| {
+        let archive = nodecraft_format::ArchivePlan::prepare(&snapshot, nodecraft_format::StorageCapability::SmallV1, &cancel, &metrics).unwrap();
+        nodecraft_format::CheckpointPlan::of_unsaved(archive, changes).unwrap()
+    };
+    for (changes, counted) in [(0, 1), (7, 7), (u64::MAX, u64::MAX)] {
+        let plan = plan(changes);
+        let bytes = plan.small_bytes().unwrap();
+        assert_eq!(bytes.len() as u64, plan.byte_len());
+        let recovered = journal::recover(bytes).unwrap();
+        assert_eq!((recovered.checkpoint, recovered.applied, recovered.changes), (plan.identity(), 1, counted));
+        assert_eq!(recovered.snapshot.project, snapshot.project);
+    }
+}
+
+#[test]
 fn edits_before_an_unreadable_change_come_back_whole() {
     let mut expected = snapshot();
     let checkpoint = journal::checkpoint(&expected).unwrap();

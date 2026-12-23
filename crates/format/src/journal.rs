@@ -54,11 +54,19 @@ impl Checkpoint {
     }
 }
 
+/// How many changes a frame stands for where it says none.
+fn one() -> u64 {
+    1
+}
 #[derive(Serialize, Deserialize)]
-struct Record {
-    checkpoint: Blake3,
-    sequence: u64,
-    changes: Changeset,
+pub(crate) struct Record {
+    pub checkpoint: Blake3,
+    pub sequence: u64,
+    pub changes: Changeset,
+    /// The changes since the last save that this frame stands for: more than one only in the frame
+    /// written with a checkpoint of unsaved work. Versions that don't know it count one.
+    #[serde(default = "one")]
+    pub holds: u64,
 }
 
 #[derive(Serialize)]
@@ -213,6 +221,9 @@ pub struct Recovered {
     /// one that was, or will be, at the same path.
     pub checkpoint: Blake3,
     pub applied: u64,
+    /// The changes since the last save that these frames stand for: one each, and as many as the
+    /// checkpoint holds for the frame written with a checkpoint of unsaved work.
+    pub changes: u64,
     /// Replay stopped before the end of the file. Retained for existing hosts; `damage` gives detail.
     /// The caller must preserve the original bytes and checkpoint before continuing.
     pub truncated_tail: bool,
@@ -279,6 +290,7 @@ pub fn recover(bytes: &[u8]) -> Result<Recovered, Error> {
     }
     let mut replay = Replay::new(snapshot.project.clone());
     let mut applied = 0_u64;
+    let mut changes = 0_u64;
     let mut damage = None;
     while !input.is_empty() {
         let offset = bytes.len().saturating_sub(input.len()) as u64;
@@ -312,7 +324,7 @@ pub fn recover(bytes: &[u8]) -> Result<Recovered, Error> {
         }
         let sequence = applied.checked_add(1).ok_or_else(|| invalid("recovery sequence overflow"))?;
         // Everything in a frame came from its bytes, so any refusal here is about this change.
-        let Ok(assets) = replay_frame(payload, version, identity, sequence, &mut replay, &snapshot.assets) else {
+        let Ok((assets, holds)) = replay_frame(payload, version, identity, sequence, &mut replay, &snapshot.assets) else {
             damage = stopped(RecoveryDamageReason::UnreadableChange);
             break;
         };
@@ -320,12 +332,14 @@ pub fn recover(bytes: &[u8]) -> Result<Recovered, Error> {
             snapshot.assets = assets;
         }
         applied = sequence;
+        changes = changes.saturating_add(holds);
     }
     snapshot.project = replay.into_document();
-    Ok(Recovered { snapshot, checkpoint: identity, applied, truncated_tail: damage.is_some(), damage, legacy })
+    Ok(Recovered { snapshot, checkpoint: identity, applied, changes, truncated_tail: damage.is_some(), damage, legacy })
 }
 
-/// One checksummed frame, applied to `replay`. The assets it brought come back in a store of
+/// One checksummed frame, applied to `replay`, and how many changes it stands for. The assets it
+/// brought come back in a store of
 /// their own, so a refused frame leaves neither its change nor its media behind.
 fn replay_frame(
     mut frame: &[u8],
@@ -334,7 +348,7 @@ fn replay_frame(
     sequence: u64,
     replay: &mut Replay,
     assets: &AssetStore,
-) -> Result<Option<AssetStore>, Error> {
+) -> Result<(Option<AssetStore>, u64), Error> {
     let json_len = length(&mut frame, MAX_CHANGES_BYTES)?;
     let json = take(&mut frame, json_len)?;
     if version == 1 {
@@ -371,7 +385,7 @@ fn replay_frame(
         replay.take_back()?;
         return Err(error);
     }
-    Ok(added)
+    Ok((added, record.holds))
 }
 
 fn take<'a>(bytes: &mut &'a [u8], len: usize) -> Result<&'a [u8], Error> {

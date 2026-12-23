@@ -18,14 +18,19 @@ use std::sync::{
     mpsc,
 };
 
+/// Edits after which the journal is worth compacting: some seconds of replay.
+const COMPACT_EDITS: u64 = 1000;
+
 struct CheckpointState {
     identity: Blake3,
     assets: RecordedAssets,
     bytes: u64,
+    /// The last frame already written with it.
+    sequence: u64,
 }
 impl CheckpointState {
     fn prepare(plan: &CheckpointPlan) -> Result<Self, Error> {
-        Ok(Self { identity: plan.identity(), assets: RecordedAssets::new(plan.asset_lengths())?, bytes: plan.byte_len() })
+        Ok(Self { identity: plan.identity(), assets: RecordedAssets::new(plan.asset_lengths())?, bytes: plan.byte_len(), sequence: plan.next_sequence().saturating_sub(1) })
     }
 }
 /// The storage, or where it went: a `Send` storage can be lent to a background save.
@@ -223,6 +228,15 @@ pub(crate) enum CopyFrom {
     /// What the host kept of a project file from before a save.
     EarlierSave { location: StorageLocation, id: String },
 }
+/// A checkpoint replacing the journal's frames, on the runner. Nothing waits for it: whatever needs
+/// the storage stops it first.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+struct Compaction {
+    done: mpsc::Receiver<(Box<dyn ProjectStorage + Send>, Result<CheckpointState, Error>)>,
+    cancel: TransferCancel,
+    /// How many unsaved changes the new checkpoint holds.
+    changes: u64,
+}
 enum Outcome {
     Saved {
         location: StorageLocation,
@@ -279,6 +293,13 @@ pub(crate) enum Settled {
 pub(crate) struct Persistence {
     store: Store,
     pending: Option<Pending>,
+    compaction: Option<Compaction>,
+    /// The unsaved changes that the checkpoint itself holds, before the frames after it.
+    held: u64,
+    /// Frames the checkpoint was written with.
+    first: u64,
+    /// After a compaction that failed: not again before this many frames.
+    compact_after: u64,
     capability: StorageCapability,
     location: Option<StorageLocation>,
     saved_state: Option<u64>,
@@ -337,6 +358,10 @@ impl Persistence {
         let mut state = Self {
             store,
             pending: None,
+            compaction: None,
+            held: 0,
+            first: 0,
+            compact_after: 0,
             capability,
             location: None,
             saved_state: None,
@@ -360,7 +385,10 @@ impl Persistence {
     fn adopt(&mut self, checkpoint: CheckpointState) {
         self.checkpoint = checkpoint.identity;
         self.assets = checkpoint.assets;
-        self.sequence = 0;
+        self.sequence = checkpoint.sequence;
+        self.first = checkpoint.sequence;
+        self.held = 0;
+        self.compact_after = 0;
         self.journal_bytes = checkpoint.bytes;
         self.checkpoint_bytes = checkpoint.bytes;
         self.recovery_required = false;
@@ -426,6 +454,7 @@ impl Persistence {
         if self.closed {
             return Err(Error::new(ErrorKind::Conflict, "session recovery was closed"));
         }
+        self.stop_compacting();
         if self.recovery_required {
             return Err(Error::new(ErrorKind::Conflict, "recovery journal needs a checkpoint; save before editing"));
         }
@@ -468,6 +497,7 @@ impl Persistence {
     ) -> Result<Started<bool>, Error> {
         let SaveTarget { location, overwrite } = target;
         self.idle()?;
+        self.stop_compacting();
         if self.read_only && location.as_ref().is_none_or(|location| Some(location) == self.location.as_ref()) {
             return Err(Error::new(ErrorKind::Conflict, "source is read-only; use Save As to a writable destination"));
         }
@@ -539,7 +569,8 @@ impl Persistence {
         epoch: u64,
         location: &StorageLocation,
     ) -> Result<Option<(SpaceInventory, nodecraft_format::space::SpaceProbe)>, Error> {
-        if self.capability != StorageCapability::StreamingV2 {
+        // The storage is away while the journal is compacted, and nobody waits for an estimate.
+        if self.capability != StorageCapability::StreamingV2 || self.compaction.is_some() {
             return Ok(None);
         }
         let probe = guard(|| Ok(self.store.get()?.space_probe(location)))?;
@@ -737,6 +768,7 @@ impl Persistence {
     /// it. Otherwise it runs inline.
     pub fn open(&mut self, location: StorageLocation, state: u64, runner: Option<&dyn SaveRunner>) -> Result<Started<OpenedDocument>, Error> {
         self.idle()?;
+        self.stop_compacting();
         self.preflight_open(&location)?;
         let control = Control::new(FilePhase::Reading);
         let metrics = self.metrics.clone();
@@ -770,6 +802,7 @@ impl Persistence {
     ) -> Result<Started<OpenedDocument>, Error> {
         let (location, baseline) = origin.map_or((None, None), |(location, baseline)| (Some(location), baseline));
         self.idle()?;
+        self.stop_compacting();
         self.preflight_recover(&snapshot, &context)?;
         let control = Control::new(FilePhase::Preparing);
         let (capability, metrics) = (self.capability, self.metrics.clone());
@@ -792,9 +825,154 @@ impl Persistence {
             Started::Done(Settled::Saved(_) | Settled::Opened(_)) => Err(Error::new(ErrorKind::Internal, "a recovery finished as another operation")),
         }
     }
+    /// Whether the journal has grown enough that replacing its frames with a checkpoint is worth
+    /// writing the project once: replaying it after a crash would take long, or it takes much
+    /// room, or its media ledger, which only a checkpoint empties, is nearly full.
+    pub(crate) fn wants_compaction(&self) -> bool {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let edits = self.sequence.saturating_sub(self.first);
+        if self.closed || self.recovery_required || self.pending.is_some() || self.compaction.is_some() || edits < self.compact_after.max(1) {
+            return false;
+        }
+        // A project with much media costs as much to checkpoint as many edits do to replay.
+        let many = COMPACT_EDITS.saturating_add((self.checkpoint_bytes / GIB).saturating_mul(COMPACT_EDITS));
+        let tail = self.journal_bytes.saturating_sub(self.checkpoint_bytes);
+        let (large, media) = match self.capability {
+            StorageCapability::SmallV1 => (16 * 1024 * 1024, nodecraft_format::MAX_TOTAL_ASSET_BYTES as u64),
+            StorageCapability::StreamingV2 => (64 * 1024 * 1024, nodecraft_format::asset_source::MAX_LARGE_TOTAL_ASSET_BYTES),
+        };
+        let nearly = |used: u64, limit: u64| used.saturating_mul(4) >= limit.saturating_mul(3);
+        let ledger = nearly(self.assets.len() as u64, nodecraft_format::MAX_ASSETS as u64) || nearly(self.assets.byte_len(), media);
+        edits >= many || (tail >= large && tail >= self.checkpoint_bytes / 2) || (edits >= COMPACT_EDITS / 10 && ledger)
+    }
+    /// Replaces the journal's frames with a checkpoint of `document`, which every edit so far is
+    /// in, without writing the project file: it stays as unsaved as it was. On `runner` this
+    /// returns at once and [`Self::settle_compaction`] takes the result in; without one it runs
+    /// here, and only for the small storage of a host that has no threads. Whether one was made
+    /// or started. A failure keeps the journal as it was.
+    pub(crate) fn compact(&mut self, document: &Project, assets: &AssetStore, retained: &BTreeSet<Blake3>, runner: Option<&dyn SaveRunner>) -> Result<bool, Error> {
+        self.idle()?;
+        if self.closed || self.recovery_required || self.compaction.is_some() {
+            return Ok(false);
+        }
+        let snapshot = Snapshot { project: document.clone(), assets: assets.clone(), epoch: self.epoch };
+        let context = snapshot.assets.context().clone();
+        if let Err(error) = self.preflight_recover(&snapshot, &context) {
+            self.compaction_failed();
+            return Err(error);
+        }
+        let changes = self.unsaved_changes();
+        let cancel = TransferCancel::default();
+        let work = {
+            let (capability, metrics, retained, cancel) = (self.capability, self.metrics.clone(), retained.clone(), cancel.clone());
+            move |storage: &mut dyn ProjectStorage| -> Result<CheckpointState, Error> {
+                guard(|| {
+                    // As a save does before it replaces the generation that history's media are in.
+                    snapshot.assets.verify_retained(&retained, &cancel, &metrics)?;
+                    let archive = ArchivePlan::prepare(&snapshot, capability, &cancel, &metrics)?;
+                    let checkpoint = CheckpointPlan::of_unsaved(archive, changes)?;
+                    let adopted = CheckpointState::prepare(&checkpoint)?;
+                    cancel.check()?;
+                    storage.checkpoint_plan(&checkpoint, &cancel, &metrics)?;
+                    Ok(adopted)
+                })
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let _ = (runner, cancel);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(runner) = runner {
+            return match std::mem::replace(&mut self.store, Store::Lent) {
+                Store::Sendable(mut storage) => {
+                    let (sender, done) = mpsc::sync_channel(1);
+                    let job = crate::save_runner::SaveJob::new(move || {
+                        let result = work(storage.as_mut());
+                        let _ = sender.send((storage, result));
+                    });
+                    let refused = runner.spawn(job).err();
+                    self.compaction = Some(Compaction { done, cancel, changes });
+                    if let Some(job) = refused {
+                        // No thread for it now. It is housekeeping: stop it before it copies anything.
+                        if let Some(compaction) = &self.compaction {
+                            compaction.cancel.cancel();
+                        }
+                        job.run();
+                        self.settle_compaction(true);
+                        return Ok(false);
+                    }
+                    Ok(true)
+                }
+                other => {
+                    self.store = other;
+                    Ok(false)
+                }
+            };
+        }
+        if self.capability != StorageCapability::SmallV1 {
+            return Ok(false);
+        }
+        let result = work(self.store.get()?);
+        self.compacted(result, changes).map(|()| true)
+    }
+    /// Takes in a compaction that has finished, or with `wait` once it has.
+    pub(crate) fn settle_compaction(&mut self, wait: bool) {
+        let Some(compaction) = &self.compaction else { return };
+        let done = if wait {
+            compaction.done.recv().ok()
+        } else {
+            match compaction.done.try_recv() {
+                Ok(done) => Some(done),
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => None,
+            }
+        };
+        let Some(compaction) = self.compaction.take() else { return };
+        let Some((storage, result)) = done else {
+            // The storage went with the job. The journal on disk still holds every edit.
+            self.recovery_required = true;
+            return;
+        };
+        self.store = Store::Sendable(storage);
+        // A failure changed nothing: the journal still has its frames.
+        let _ = self.compacted(result, compaction.changes);
+    }
+    /// Stops a compaction because something needs the storage now. It ends at its next step, with
+    /// the journal as it was, or finishes if it was already publishing.
+    pub(crate) fn stop_compacting(&mut self) {
+        if let Some(compaction) = &self.compaction {
+            compaction.cancel.cancel();
+            self.settle_compaction(true);
+        }
+    }
+    pub(crate) fn compacting(&self) -> bool {
+        self.compaction.is_some()
+    }
+    fn compacted(&mut self, result: Result<CheckpointState, Error>, changes: u64) -> Result<(), Error> {
+        match result {
+            Ok(adopted) => {
+                self.adopt(adopted);
+                self.held = changes;
+                Ok(())
+            }
+            Err(error) => {
+                if !TransferCancel::is_cancellation(&error) {
+                    self.compaction_failed();
+                }
+                Err(error)
+            }
+        }
+    }
+    fn compaction_failed(&mut self) {
+        self.compact_after = self.sequence.saturating_sub(self.first).saturating_add(COMPACT_EDITS / 5);
+    }
+    /// The changes since the last save that the journal holds.
+    fn unsaved_changes(&self) -> u64 {
+        self.held.saturating_add(self.sequence.saturating_sub(self.first))
+    }
     /// Asks the storage something outside a file operation; refused while one runs.
     pub fn with_storage<T>(&mut self, ask: impl FnOnce(&mut dyn ProjectStorage) -> Result<T, Error>) -> Result<T, Error> {
         self.idle()?;
+        self.stop_compacting();
         let storage = self.store.get()?;
         guard(|| ask(storage))
     }
@@ -807,6 +985,7 @@ impl Persistence {
         runner: Option<&dyn SaveRunner>,
     ) -> Result<Started<Box<OpenedDocument>>, Error> {
         self.idle()?;
+        self.stop_compacting();
         // An earlier save is read, and its room checked, with the rest of the work.
         if let CopyFrom::Snapshot(snapshot) = &from {
             self.preflight_recover(snapshot, &context)?;
@@ -851,6 +1030,7 @@ impl Persistence {
     /// Adopts `snapshot` as the session's new checkpoint inline, at `location` and unsaved: a
     /// joiner's shared project (#698, #714), whose media are already in this workspace.
     pub fn adopt_recovered(&mut self, snapshot: &Snapshot, location: Option<StorageLocation>) -> Result<(), Error> {
+        self.stop_compacting();
         let cancel = TransferCancel::default();
         let archive = ArchivePlan::prepare(snapshot, self.capability, &cancel, &self.metrics)?;
         let checkpoint = CheckpointPlan::new(archive)?;
@@ -869,6 +1049,7 @@ impl Persistence {
         if self.saved_state != Some(state) && !discard_dirty {
             return Err(Error::new(ErrorKind::Conflict, "save changes or explicitly discard them before closing recovery"));
         }
+        self.stop_compacting();
         self.recovery_required = true;
         guard(|| self.store.get()?.flush())?;
         guard(|| self.store.get()?.discard())?;

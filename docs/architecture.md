@@ -579,6 +579,8 @@ The decoder stops there and never applies any later frame. A frame whose checksu
 change can't be read or applied (a newer version's change, a missing or invalid asset, a stale or
 reordered record, a malformed inner envelope) stops it the same way, with the reason
 `UnreadableChange` and nothing of that frame applied. Only an invalid checkpoint is a hard error.
+In a long session without a save the host has the frames replaced by a checkpoint of the document
+(`Session::compact_recovery`) while the person pauses; whatever needs the storage stops it first.
 An ambiguous append failure preserves live state and disables edits until a successful save
 replaces the journal. `NativeStorage::recover` preserves the original bytes and latches a damaged
 journal against append until a fresh checkpoint is published. Pure `journal::recover` cannot

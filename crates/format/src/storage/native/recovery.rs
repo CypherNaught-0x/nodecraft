@@ -6,9 +6,9 @@ use crate::{
     RecordedAssets,
     asset_source::{MAX_LARGE_ASSET_BYTES, TRANSFER_BYTES, TransferBuffer},
     disk_quota::DiskPool,
-    journal::{Recovered, RecoveryDamage, RecoveryDamageReason},
+    journal::{Record, Recovered, RecoveryDamage, RecoveryDamageReason},
 };
-use nodecraft_graph::{Changeset, Replay};
+use nodecraft_graph::Replay;
 use nodecraft_types::Blake3;
 use std::{
     collections::BTreeMap,
@@ -18,12 +18,6 @@ use std::{
 pub(super) struct NativeRecovered {
     pub recovered: Recovered,
     pub wire: durability::Wire,
-}
-#[derive(serde::Deserialize)]
-struct Record {
-    checkpoint: Blake3,
-    sequence: u64,
-    changes: Changeset,
 }
 enum FrameFailure {
     Physical,
@@ -244,6 +238,7 @@ pub(super) fn recover(
     let mut recorded = RecordedAssets::new(&lengths)?;
     let mut replay = Replay::new(snapshot.project.clone());
     let mut applied = 0u64;
+    let mut total = 0u64;
     let mut stopped = None;
     let mut offset = checkpoint_bytes;
     let mut buffer = TransferBuffer::new(metrics)?;
@@ -310,7 +305,7 @@ pub(super) fn recover(
             }
         }
         let assets = snapshot.assets.recovery_ranges(&ranges, cancel, metrics)?;
-        let changes = pending.record.changes;
+        let Record { changes, holds, .. } = pending.record;
         if crate::journal::validate_replay(&changes, &assets).is_err() || replay.apply(changes.clone(), pending.json_bytes).is_err() {
             stopped = damage(offset, RecoveryDamageReason::UnreadableChange);
             break;
@@ -330,6 +325,7 @@ pub(super) fn recover(
         snapshot.assets = assets;
         recorded = pending.recorded;
         applied = sequence;
+        total = total.saturating_add(holds);
         offset = end.ok_or_else(|| invalid("recovery frame extent overflow"))?;
     }
     snapshot.project = replay.into_document();
@@ -338,7 +334,7 @@ pub(super) fn recover(
     }
     workspace.cleanup()?;
     Ok(NativeRecovered {
-        recovered: Recovered { snapshot, checkpoint: identity, applied, truncated_tail: stopped.is_some(), damage: stopped, legacy: false },
+        recovered: Recovered { snapshot, checkpoint: identity, applied, changes: total, truncated_tail: stopped.is_some(), damage: stopped, legacy: false },
         wire: durability::Wire::Streaming { identity, checkpoint_bytes, recorded: Arc::new(recorded) },
     })
 }

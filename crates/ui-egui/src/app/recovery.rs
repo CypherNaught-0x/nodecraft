@@ -165,7 +165,7 @@ impl RecoveryOffer {
         let checkpoint = replayed.as_ref().ok().map(|recovered| recovered.checkpoint);
         let found = replayed.map_err(|error| error.message).map(|recovered| Found {
             title: recovered.snapshot.project.title().to_owned(),
-            changes: recovered.applied,
+            changes: recovered.changes,
             damaged: recovered.damage.is_some() || recovered.truncated_tail,
             partial: recovered.damage.is_some_and(|damage| damage.reason == RecoveryDamageReason::UnreadableChange),
             snapshot: recovered.snapshot,

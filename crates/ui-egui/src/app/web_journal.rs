@@ -345,7 +345,7 @@ fn replay(stored: &Stored) -> Option<Result<Found, String>> {
             let partial = recovered.damage.is_some_and(|damage| damage.reason == RecoveryDamageReason::UnreadableChange);
             (recovered.applied > 0 || damaged || stored.held).then(|| {
                 let title = recovered.snapshot.project.title().to_owned();
-                Ok(Found { title, changes: recovered.applied, damaged, partial, snapshot: recovered.snapshot })
+                Ok(Found { title, changes: recovered.changes, damaged, partial, snapshot: recovered.snapshot })
             })
         }
         Err(error) => Some(Err(error.message)),

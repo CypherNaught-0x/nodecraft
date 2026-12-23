@@ -32,6 +32,7 @@ pub const MAX_HISTORY_STEPS: usize = 4096;
 pub const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_EVENTS: usize = 256;
 
+mod compaction;
 mod document_extract;
 mod imports;
 mod starters;
@@ -618,7 +619,10 @@ impl Session {
     }
     fn settle_file(&mut self, wait: bool) -> Option<Result<Value, Error>> {
         let before = self.file_status();
-        let outcome = self.persistence.as_mut()?.settle(wait)?;
+        let persistence = self.persistence.as_mut()?;
+        // Housekeeping has no outcome to tell. Nobody who waits is waiting for it.
+        if wait { persistence.stop_compacting() } else { persistence.settle_compaction(false) }
+        let outcome = persistence.settle(wait)?;
         let pending = self.pending.take();
         let result = outcome.and_then(|settled| match (settled, pending) {
             (crate::persistence::Settled::Saved(ready), pending) => {
@@ -650,6 +654,7 @@ impl Session {
     /// finished is settled at once, as here.
     pub(crate) fn settle_for_edit(&mut self) -> Result<(), Error> {
         self.not_held()?;
+        self.stop_compacting();
         match &self.pending {
             None => Ok(()),
             Some(pending @ (PendingFile::Open(_) | PendingFile::Recover(_) | PendingFile::Copy(..))) => Err(pending.replacing().unwrap_or_else(opening)),

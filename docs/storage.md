@@ -192,7 +192,9 @@ NCRJ0004 begins with an 80-byte envelope: magic, archive length, archive BLAKE3 
 header digest. Checkpoint identity binds archive length/digest; every tail frame binds identity
 and monotonic sequence. Frames are at most 65 GiB, tails 65 GiB, journals 132 GiB and record JSON
 16 MiB. Distinct recorded asset identities/lengths stay within 1,024/64 GiB until a successful
-checkpoint resets the ledger. Save after GC can reset it; failed Save cannot. Restored undo assets
+checkpoint resets the ledger. Save after GC can reset it; failed Save cannot. So does the checkpoint
+that replaces a long journal in a pause ([decision](decisions/2026-12-22-journal-checkpoints.md)),
+which is written in one piece with its first frame, so that it counts as unsaved work. Restored undo assets
 absent from the new checkpoint are re-emitted in later frames.
 
 Recovery rechecks copied checkpoint metadata/digest before state installation and verifies newly

@@ -127,6 +127,8 @@ pub(crate) struct Publication {
     phase: AtomicU8,
     wire: Wire,
     bytes: u64,
+    /// Frames written in one piece with the checkpoint.
+    appended: u64,
 }
 struct PublicationClaim<'a> {
     publication: &'a Publication,
@@ -238,7 +240,7 @@ impl SharedJournal {
         }
         Ok(())
     }
-    pub(crate) fn prepare(self: &Arc<Self>, bytes: u64, wire: Wire) -> Result<Arc<Publication>, Error> {
+    pub(crate) fn prepare(self: &Arc<Self>, bytes: u64, wire: Wire, appended: u64) -> Result<Arc<Publication>, Error> {
         if bytes > crate::frame_plan::MAX_STREAM_JOURNAL_BYTES {
             return Err(invalid("checkpoint exceeds journal limit"));
         }
@@ -249,7 +251,7 @@ impl SharedJournal {
             }
         }
         let generation = Generation::pending(&self.quota, &self.lock, bytes)?;
-        Ok(Arc::new(Publication { owner: self.clone(), generation, phase: AtomicU8::new(PENDING), wire, bytes }))
+        Ok(Arc::new(Publication { owner: self.clone(), generation, phase: AtomicU8::new(PENDING), wire, bytes, appended }))
     }
     pub(super) fn fail(&self) -> Result<(), Error> {
         if let Some(current) = &self.state()?.current {
@@ -282,7 +284,7 @@ impl SharedJournal {
         if bytes.len() > MAX_JOURNAL_BYTES {
             return Err(invalid("legacy recovery exceeds size limit"));
         }
-        let plan = self.prepare(bytes.len() as u64, Wire::Legacy)?;
+        let plan = self.prepare(bytes.len() as u64, Wire::Legacy, 0)?;
         self.publish(workspace, &plan, |file| file.write_all(bytes).map_err(|_| io_error("cannot write recovery checkpoint")))
     }
     pub(super) fn checkpoint_plan(
@@ -327,7 +329,7 @@ impl SharedJournal {
                 let old = state.current.replace(publication.generation.clone());
                 state.bytes = publication.bytes;
                 state.generation = ordinal;
-                state.appended = 0;
+                state.appended = publication.appended;
                 state.durable = 0;
                 state.wire = publication.wire.clone();
                 state.admitted = true;
@@ -734,7 +736,7 @@ mod tests {
             let state = f.journal.lock().unwrap();
             (state.generation, state.appended, state.durable)
         };
-        let pending = f.journal.prepare(16, Wire::Legacy).unwrap();
+        let pending = f.journal.prepare(16, Wire::Legacy, 0).unwrap();
         assert!(
             f.journal
                 .publish(&f.workspace, &pending, |file| {
@@ -759,7 +761,7 @@ mod tests {
     fn publication_is_owner_bound_single_use_and_clean_failure_alone_is_retryable() {
         let f = Fixture::new();
         let other = Fixture::new();
-        let plan = f.journal.prepare(3, Wire::Legacy).unwrap();
+        let plan = f.journal.prepare(3, Wire::Legacy, 0).unwrap();
         let clone = plan.clone();
         assert_eq!(f.workspace.quota().usage().unwrap().journals, 13);
         assert!(other.journal.publish(&other.workspace, &plan, |_| panic!("foreign plan must refuse before writing")).is_err());
@@ -784,7 +786,7 @@ mod tests {
     #[test]
     fn concurrent_claim_refuses_without_waiting_or_publishing_a_second_generation() {
         let f = Fixture::new();
-        let plan = f.journal.prepare(3, Wire::Legacy).unwrap();
+        let plan = f.journal.prepare(3, Wire::Legacy, 0).unwrap();
         let (entered_tx, entered) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
         let owner = f.journal.clone();
@@ -812,7 +814,7 @@ mod tests {
     #[test]
     fn failed_temp_delete_permanently_fails_claim_and_keeps_exact_debt_charge() {
         let f = Fixture::new();
-        let plan = f.journal.prepare(3, Wire::Legacy).unwrap();
+        let plan = f.journal.prepare(3, Wire::Legacy, 0).unwrap();
         f.workspace.fail_removals(1);
         assert!(
             f.journal
@@ -858,7 +860,7 @@ mod tests {
         f.journal.append(&f.path, b"old").unwrap();
         let old_bytes = f.workspace.quota().usage().unwrap().journals;
         let sync = f.syncing();
-        let prepared = f.journal.prepare(3, Wire::Legacy).unwrap();
+        let prepared = f.journal.prepare(3, Wire::Legacy, 0).unwrap();
         f.journal.publish(&f.workspace, &prepared, |file| file.write_all(b"new").map_err(|_| io_error("test write"))).unwrap();
         let while_pinned = f.workspace.quota().usage().unwrap().journals;
         let while_backings = f.workspace.quota().backing_count().unwrap();

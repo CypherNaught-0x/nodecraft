@@ -374,6 +374,7 @@ mod generate;
 mod host;
 mod image_tools;
 mod input_ports;
+mod journal_upkeep;
 #[cfg(not(target_arch = "wasm32"))]
 mod keep_aside;
 #[cfg(not(target_arch = "wasm32"))]
@@ -677,6 +678,7 @@ pub struct NodeCraftApp {
     pub budgets: crate::budgets::BudgetsPanel,
     project_storage: project_storage::ProjectStoragePanel,
     versions: versions::VersionsPanel,
+    upkeep: journal_upkeep::Upkeep,
     /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
     pub automation: automation::AutomationPanel,
     diagnostics: diagnostics::DiagnosticsPanel,
@@ -1430,6 +1432,7 @@ impl NodeCraftApp {
             budgets: crate::budgets::BudgetsPanel::default(),
             project_storage: Default::default(),
             versions: Default::default(),
+            upkeep: Default::default(),
             automation: automation::AutomationPanel::default(),
             diagnostics: diagnostics::DiagnosticsPanel::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1536,6 +1539,9 @@ impl NodeCraftApp {
             // For hosts that draw without calling `logic` first (tests); a no-op once started.
             self.begin_startup_open();
             self.poll_save(ui.ctx());
+            if !self.recovery_deciding() {
+                self.journal_upkeep(ui.ctx());
+            }
             let t = *self.theme.tokens();
             self.recovery_dialog(ui.ctx(), &t);
             self.track_recovery(ui.ctx());
@@ -1550,6 +1556,7 @@ impl NodeCraftApp {
             // Not while the load's recovery question is pending: its answer may replace the
             // document.
             if !self.web_recovery_owns_input() {
+                self.journal_upkeep(ui.ctx());
                 self.live_recompute(ui.ctx());
             }
         }
