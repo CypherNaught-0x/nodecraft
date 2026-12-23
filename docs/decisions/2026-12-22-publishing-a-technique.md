@@ -59,3 +59,10 @@
   is consistent, as nothing there refers to the other. The library outlives it, so `library.add` compares what
   the two hold, without their ids, and refuses another version of a number it has. Publishing again gives
   the next number.
+- **The panel floats; it is neither a question nor docked.** A question would lock the canvas, but filling this
+  in goes back and forth with it: **Show the card**, **Select them**, a key or a server to set up. The
+  [dock](2026-12-23-run-bar-dock-and-zoom-pill.md) has the panels the bars and the menu open, one at a time, and closes the one
+  before. This one is opened for cards, as Batch items and Workflow fields are, and holds a draft that opening the
+  queue must not close. So it is a tool in the panel area the frame leaves, beside the dock. Where a window is so small that the
+  dock fills it, the later of the two stays, as with the tag filter: publishing from the Techniques panel
+  closes that, while a panel opened over the draft leaves it where it was.

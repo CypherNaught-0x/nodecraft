@@ -1017,7 +1017,10 @@ touches the network until Update is pressed.
 **Publish as Technique…** stands in a card's menu (for the selection), in the palette and in the
 Techniques panel (both for the selection when it has two or more cards, else for the whole canvas). It opens
 one floating panel (`app/publish_technique.rs`) that `technique.draft` has filled in, so that **Publish**
-can be the first click:
+can be the first click. It floats like the other tools opened for cards, above the middle of the canvas and
+clear of the bars, the rail and the dock, and never has the dock itself: opening the queue or the API keys would close
+it, and the draft with it. Opened from the Techniques panel it stands beside that; where the dock has the whole
+window it takes its place.
 
 - **Name** and **What it does**, then **Inputs**, **Outputs** and **Settings**, each a section head with one
   sentence that says what it means for the person who uses the Technique later. Each row has the
@@ -1030,7 +1033,9 @@ can be the first click:
   out. A row whose card has to be put right has **Show the card** below what is wrong. A setting on a choice its
   provider switched off (#1221) is one of these: nothing is chosen for the person, here or on the card.
   The footer says what one use does and costs ("Each use: 2 jobs · No charge"), or how many
-  things there are to fix. It is only local work: nothing is sent to a provider.
+  things there are to fix. With little room the number of jobs goes first, then **Cancel**, which the
+  header's button does too; the price stays. It is only local work: nothing
+  is sent to a provider.
 - **Cards inside** says how many cards are copied, and how many of them weren't selected; **Select them** shows
   which.
 

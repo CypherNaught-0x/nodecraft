@@ -575,11 +575,12 @@ fn counted(n: usize, one: &str, many: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
 
-/// What one use does and costs, as far as this computer knows without asking anyone.
-fn each_use(check: &TechniqueCheck) -> String {
+/// What one use does and costs, as far as this computer knows without asking anyone, and in a narrow
+/// panel what it costs.
+fn each_use(check: &TechniqueCheck) -> [String; 2] {
     let jobs = match check.jobs {
-        None => return String::new(),
-        Some(0) => return "Each use runs nothing".into(),
+        None => return Default::default(),
+        Some(0) => return ["Each use runs nothing", "Runs nothing"].map(str::to_owned),
         Some(n) => counted(n, "job", "jobs"),
     };
     let price = check.price.as_ref().map(|price| {
@@ -587,8 +588,8 @@ fn each_use(check: &TechniqueCheck) -> String {
         super::generate::price_words(&totals, price.complete, price.up_to)
     });
     match price {
-        Some(price) => format!("Each use: {jobs} · {price}"),
-        None => format!("Each use: {jobs}"),
+        Some(price) => [format!("Each use: {jobs} · {price}"), format!("Each use: {price}")],
+        None => [format!("Each use: {jobs}"), jobs],
     }
 }
 
@@ -943,18 +944,27 @@ impl Form {
         if controls::button(publish).look(Look::Primary).enabled(self.why_not()).show(ui, t).clicked() {
             ask = Some(Ask::Publish);
         }
-        if controls::button("Cancel").look(Look::Quiet).show(ui, t).clicked() {
+        let said = self.found().filter(|found| found.issues.is_empty()).map(each_use);
+        let wide = |words: &str| controls::width_of(ui, words, Role::Hint.weight(400.0));
+        let cancel = controls::button("Cancel").look(Look::Quiet);
+        let room = ui.available_width();
+        let beside = room - cancel.width(ui, t) - ui.spacing().item_spacing.x;
+        // The header's button closes it too, so what a use costs has the room of this one first.
+        let shows = said.as_ref().is_none_or(|[_, price]| wide(price) <= beside);
+        let room = if shows { beside } else { room };
+        let said = said.map(|[all, price]| if wide(&all) <= room { all } else { price });
+        if shows && cancel.show(ui, t).clicked() {
             ask = Some(Ask::Close);
         }
         ui.with_layout(Layout::left_to_right(egui::Align::Center), |ui| {
             let Some(checked) = &self.checked else { return };
-            match &checked.found {
-                Ok(found) if found.issues.is_empty() => super::library_browsers::facts(ui, t, each_use(found)),
-                Ok(found) => {
+            match (&checked.found, said) {
+                (_, Some(said)) => super::library_browsers::facts(ui, t, said),
+                (Ok(found), None) => {
                     controls::mark(ui, t, Icon::Error, t.danger, Role::Hint.line_height());
                     super::library_browsers::facts(ui, t, counted(found.issues.len(), "thing to fix", "things to fix"));
                 }
-                Err(error) => super::library_browsers::facts(ui, t, error.as_str()),
+                (Err(error), None) => super::library_browsers::facts(ui, t, error.as_str()),
             }
         });
         ask
@@ -1065,12 +1075,14 @@ impl NodeCraftApp {
                 if !(same && same_cards) {
                     self.notice = self.notices.warning("Publish or cancel this one first. It has changes of yours.");
                 }
+                self.leave_filled_dock();
                 return same;
             }
         }
         match Form::new(&self.session, canvas, &nodes, technique) {
             Ok(form) => {
                 self.publishing = Some(Publishing { canvas, lineage: self.session.document_lineage(), nodes, stage: Stage::Fill(Box::new(form)), front: true });
+                self.leave_filled_dock();
                 true
             }
             Err(error) => {

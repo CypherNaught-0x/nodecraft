@@ -218,10 +218,10 @@ fn what_one_use_costs_is_said_as_far_as_it_is_known() {
         let price = complete.map(|complete| TechniquePrice { totals: vec![usd], complete, up_to: false });
         super::each_use(&TechniqueCheck { jobs, price, ..Default::default() })
     };
-    assert_eq!(said(Some(3), Some(true)), "Each use: 3 jobs · 0.12 USD");
-    assert_eq!(said(Some(3), Some(false)), "Each use: 3 jobs · 0.12 USD so far", "a part of the price isn't given as all of it");
-    assert_eq!(said(Some(1), None), "Each use: 1 job");
-    assert_eq!(said(None, None), "");
+    assert_eq!(said(Some(3), Some(true))[0], "Each use: 3 jobs · 0.12 USD");
+    assert_eq!(said(Some(3), Some(false))[0], "Each use: 3 jobs · 0.12 USD so far", "a part of the price isn't given as all of it");
+    assert_eq!(said(Some(1), None)[0], "Each use: 1 job");
+    assert_eq!(said(None, None)[0], "");
 }
 
 #[test]
@@ -345,6 +345,57 @@ fn it_fits_the_window_and_escape_closes_it_at_every_size() {
             h.run();
             assert!(h.state().publishing.is_none());
         }
+    }
+}
+
+/// The Techniques panel stands in the dock. Beside the canvas it stays while its canvas is published;
+/// where the dock has the whole window the later panel does, and nothing typed goes when another opens.
+#[test]
+fn it_takes_the_place_of_the_dock_in_a_small_window() {
+    for (size, percent, stays) in [(Vec2::new(1200.0, 800.0), 100, true), (Vec2::new(640.0, 400.0), 100, false), (Vec2::new(1280.0, 720.0), 200, false)] {
+        let mut h = Harness::builder().with_max_steps(200).with_size(size).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), postcard());
+        h.state_mut().session.dispatch("view.ui_scale.set", &json!({"percent": percent})).unwrap();
+        h.run();
+        h.state_mut().library.open = true;
+        h.run();
+        click(&mut h, LABEL);
+        assert!(has(&h, Role::Window, "Publish as Technique"), "{size}");
+        assert_eq!(h.state().library.open, stays, "{size}");
+        crate::app::panel_check::check_open_panels(&h, &format!("From the Techniques panel at {size}, {percent} %"));
+        retype(&mut h, "Name", "Postcard");
+        h.state_mut().keys.open = true;
+        h.run();
+        assert!(has(&h, Role::Window, "Publish as Technique"), "{size}: the draft is kept");
+        h.state_mut().keys.open = false;
+        h.run();
+        assert_eq!(value(&h, "Name"), "Postcard", "{size}");
+    }
+}
+
+/// With the interface at twice its size the price of a use is said whole: the number of jobs goes
+/// first, then the button that does what the header's does.
+#[test]
+fn what_a_use_costs_is_said_whole_in_the_smallest_window() {
+    let cases = [
+        ("0.04 USD", 100, "Each use: 1 job · 0.04 USD", true),
+        ("0.04 USD", 200, "Each use: 0.04 USD", true),
+        ("12345.67 USD", 200, "Each use: 1 job · 12345.67 USD", false),
+    ];
+    for (price, percent, words, cancel) in cases {
+        let mut h = Harness::builder()
+            .with_max_steps(200)
+            .with_size(Vec2::new(640.0, 400.0))
+            .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), painting_for(price));
+        h.state_mut().session.dispatch("view.ui_scale.set", &json!({"percent": percent})).unwrap();
+        h.run();
+        h.state_mut().publish_canvas(None);
+        h.run();
+        let label = h.get_by_label(words).rect();
+        assert_eq!(has(&h, Role::Button, "Cancel"), cancel, "{price} at {percent} %");
+        let next = h.get_by_role_and_label(Role::Button, if cancel { "Cancel" } else { "Publish" }).rect();
+        assert!(label.right() < next.left(), "{percent} %: {label:?} {next:?}");
+        let whole = h.ctx.fonts_mut(|fonts| fonts.layout_no_wrap(words.into(), egui::FontId::proportional(12.0), Default::default()).size().x);
+        assert!(label.width() > whole * 0.9, "{price} at {percent} %: {label:?} is cut off");
     }
 }
 
@@ -787,7 +838,11 @@ fn a_choice_its_provider_switched_off_is_said_at_its_setting_and_settled_on_the_
 
 /// A picture made from a typed prompt by a model with a price, in a session that hasn't set up its provider.
 fn painting() -> NodeCraftApp {
-    let snapshot = priced("0.04 USD");
+    painting_for("0.04 USD")
+}
+
+fn painting_for(price: &str) -> NodeCraftApp {
+    let snapshot = priced(price);
     let kinds = snapshot.registry().unwrap();
     let mut project = Project::new(ProjectId::from_bytes([0xac; 16]), "Untitled").unwrap();
     let values = [("model".into(), Value::Text("mock-square".into())), ("prompt".into(), Value::Text("A harbour".into()))].into();
@@ -936,15 +991,37 @@ fn pictures_of_publishing() {
         crate::app::topbar_tests::open_entry(h, "Techniques");
         settle(h);
     });
-    // The interface at twice its size, in a window of a laptop.
-    let mut h = look_tests::shell(postcard(), Vec2::new(1280.0, 720.0), ThemeKind::Dark);
-    h.state_mut().session.dispatch("view.ui_scale.set", &json!({"percent": 200})).unwrap();
-    h.run_steps(20);
-    h.state_mut().publish_canvas(None);
-    settle(&mut h);
-    assert!(has(&h, Role::Window, "Publish as Technique"));
-    if let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") {
-        look_tests::save_both(&mut h, std::path::Path::new(&folder), "publish-200");
+}
+
+/// In the smallest window and with the interface at twice its size: on its own, opened from the
+/// Techniques panel, and once it is published.
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_publishing_with_little_room() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    let folder = std::path::Path::new(&folder);
+    for (size, percent, at) in [((640.0, 400.0), 100, "640x400"), ((1280.0, 720.0), 200, "1280x720-at-200"), ((640.0, 400.0), 200, "640x400-at-200")] {
+        for from_techniques in [false, true] {
+            let mut h = look_tests::shell(postcard(), size.into(), ThemeKind::Dark);
+            h.state_mut().session.dispatch("view.ui_scale.set", &json!({"percent": percent})).unwrap();
+            h.run_steps(20);
+            let from = if from_techniques {
+                h.state_mut().library.open = true;
+                h.run_steps(12);
+                click(&mut h, LABEL);
+                "-from-techniques"
+            } else {
+                h.state_mut().publish_canvas(None);
+                ""
+            };
+            settle(&mut h);
+            assert!(has(&h, Role::Window, "Publish as Technique"));
+            look_tests::save_both(&mut h, folder, &format!("publish-{at}{from}"));
+            click(&mut h, "Publish");
+            settle(&mut h);
+            assert!(has(&h, Role::Window, "Published"));
+            look_tests::save_both(&mut h, folder, &format!("published-{at}{from}"));
+        }
     }
 }
 

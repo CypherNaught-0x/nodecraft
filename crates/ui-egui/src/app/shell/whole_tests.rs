@@ -114,7 +114,7 @@ pub(super) fn assert_nothing_crosses(h: &Harness<'static, NodeCraftApp>, what: &
 
 /// What a person has open.
 type Open = (&'static str, fn(&mut Harness<'static, NodeCraftApp>));
-const OPEN: [Open; 9] = [
+const OPEN: [Open; 11] = [
     ("nothing", |_| {}),
     ("three cards selected", |h| h.state_mut().selection.extend([N, SECOND, THIRD], [])),
     ("the queue", |h| h.state_mut().queue_open = true),
@@ -130,6 +130,13 @@ const OPEN: [Open; 9] = [
         h.state_mut().navigation.visible = true;
         h.state_mut().tag_filter.open = true;
     }),
+    ("the panel to publish with", |h| drop(h.state_mut().publish_canvas(None))),
+    // Where the dock would have the whole window, the later one stays.
+    ("the panel to publish with, the queue and the map", |h| {
+        h.state_mut().navigation.visible = true;
+        h.state_mut().queue_open = true;
+        h.state_mut().publish_canvas(None);
+    }),
 ];
 
 fn close_all(h: &mut Harness<'static, NodeCraftApp>) {
@@ -139,6 +146,7 @@ fn close_all(h: &mut Harness<'static, NodeCraftApp>) {
     app.versions.open = false;
     (app.queue_open, app.navigation.visible, app.tag_filter.open, app.search.open) = (false, false, false, false);
     app.comments.close();
+    app.publishing = None;
     h.run_steps(8);
 }
 
