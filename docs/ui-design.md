@@ -481,6 +481,9 @@ Further out it is a poster. See the decisions on
   row for them: what it holds begins under its title.
 - **Wires beside a selection.** While something is selected, the wires that touch it keep their colour and the
   others stand back to `wire_rest` of it. With nothing selected all are alike.
+- **The order of a list** is a number on each of its wires, near the input or in the middle of a short one.
+  Between cards too close for it the number is there under the pointer and while another is dragged, so that it
+  never covers a port.
 - **State.** What is said about a card stands at the right end of the title row, an icon in the state's
   colour and a word, and its detail where the result goes; nothing stands under a card
   ([decision](decisions/2026-12-22-a-cards-state-is-on-the-card.md)). `app/card_states.rs` works it out
