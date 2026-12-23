@@ -12,7 +12,12 @@ use nodecraft_agent::{Agent, Config, Effects, Focus, FocusNode, Impact, Mode, Ne
 use nodecraft_engine::settings::{AgentEndpoint, AgentMode, AgentSettings};
 use nodecraft_types::{Currency, NodeId};
 use nodecraft_ui_egui::NodeCraftApp;
-use nodecraft_ui_egui::stock::{StockChoice as _, StockUi as _};
+use nodecraft_ui_egui::controls::{self, Look, Size};
+use nodecraft_ui_egui::feedback;
+use nodecraft_ui_egui::icons::Icon;
+use nodecraft_ui_egui::stock::StockUi as _;
+use nodecraft_ui_egui::theme::Tokens;
+use nodecraft_ui_egui::type_roles::Role;
 use std::collections::BTreeMap;
 
 mod toolbox;
@@ -125,7 +130,7 @@ pub struct AgentPanel {
 /// The sidebar's opening width and the range it can be dragged in, for a window `width` wide:
 /// `agent_width` to open, at least `agent_min_width`, at most `agent_max_fraction` of the window
 /// (but never below the minimum, so the sidebar's controls stay usable).
-fn sidebar_width(width: f32, t: &nodecraft_ui_egui::theme::Tokens) -> (f32, egui::Rangef) {
+fn sidebar_width(width: f32, t: &Tokens) -> (f32, egui::Rangef) {
     let half = if width.is_finite() { width * t.agent_max_fraction } else { t.agent_width };
     let max = half.max(t.agent_min_width);
     (t.agent_width.clamp(t.agent_min_width, max), egui::Rangef::new(t.agent_min_width, max))
@@ -355,145 +360,125 @@ impl AgentPanel {
         // Resizable between its narrowest and half the window, so a small window keeps a canvas (#1115).
         let (default, range) = sidebar_width(ui.max_rect().width(), t);
         egui::Panel::right("nodecraft-agent").frame(frame).resizable(true).default_size(default).size_range(range).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = t.space_s;
             let status = self.agent.status();
-            ui.horizontal(|ui| {
-                ui.title("Agent");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(status == Status::Idle, egui::Button::new("Clear")).on_hover_text("Start a new conversation").clicked() {
-                        intents.push(Intent::Clear);
-                    }
-                    let editing = self.draft.is_some();
-                    if ui
-                        .add_enabled(status == Status::Idle || editing, egui::Button::new("Settings").selected(editing))
-                        .on_hover_text("Which endpoint and model the agent asks")
-                        .clicked()
-                    {
-                        intents.push(Intent::Settings(!editing));
-                    }
-                    let current = self.agent.config().mode;
-                    for (mode, label, hint) in [
-                        (Mode::Auto, "Auto", "Changes happen as the agent makes them; runs start while they fit the budget"),
-                        (Mode::Assist, "Assist", "Changes and runs wait for your approval"),
-                    ] {
-                        if ui.selectable_label(current == mode, label).on_hover_text(hint).clicked() && current != mode {
-                            intents.push(Intent::Mode(mode));
-                        }
-                    }
-                });
-            });
-            let model = if self.agent.config().model.is_empty() { "no model chosen".to_owned() } else { self.agent.config().model.clone() };
-            let spent = self.agent.accepted().get(&Currency::USD).copied().unwrap_or(0);
-            let limit = self.agent.config().budget.get(&Currency::USD).copied().unwrap_or(0);
-            ui.label(egui::RichText::new(format!("{model} · runs accepted {} of {} budget", usd(spent), usd(limit))).color(t.text_muted).size(t.label_size));
-            if let Some(notice) = &self.notice {
-                ui.label(egui::RichText::new(notice).color(t.danger));
+            // A window too short for a panel's footer keeps only the message at the bottom: the rest
+            // scrolls, down to what waits for an answer.
+            let short = !nodecraft_ui_egui::floating::has_footer(ui.ctx(), t);
+            self.title(ui, status, &mut intents, t);
+            if !short {
+                self.head(ui, status, &mut intents, t);
             }
-            ui.separator();
-            if let Some(draft) = &mut self.draft {
-                settings_form(ui, draft, status == Status::Idle, &mut intents, t);
-                ui.separator();
-            }
+            nodecraft_ui_egui::floating::rule(ui, t);
             egui::Panel::bottom("nodecraft-agent-input").frame(egui::Frame::NONE).resizable(false).show(ui, |ui| {
-                self.controls(ui, app, status, &mut intents);
+                ui.spacing_mut().item_spacing.y = t.space_s;
+                ui.add_space(t.space_s);
+                if status == Status::Waiting && !short {
+                    nodecraft_ui_egui::floating::facts(ui, t, |ui| self.approval(ui, app, &mut intents, t));
+                }
+                self.message(ui, app, status, if short { 1 } else { 3 }, &mut intents);
             });
             egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                if short {
+                    self.head(ui, status, &mut intents, t);
+                }
                 let mut any = false;
                 for step in self.agent.timeline() {
                     any = true;
                     step_row(ui, step, t);
                 }
-                if !any {
-                    ui.label(
-                        egui::RichText::new("Ask the agent to build, change or run your workflow. It sees what you have selected; mention other nodes with @.")
-                            .color(t.text_muted),
+                if !any && self.draft.is_none() {
+                    controls::empty(
+                        ui,
+                        t,
+                        Icon::Agent,
+                        "Nothing asked yet",
+                        "Ask the agent to build, change or run your workflow. It sees what you have selected; mention other nodes with @.",
+                        None,
                     );
                 }
                 if status == Status::Thinking {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(egui::RichText::new("Thinking…").color(t.text_muted));
-                    });
+                    ui.add_space(t.space_s);
+                    controls::busy(ui, t, "Thinking…");
+                }
+                if status == Status::Waiting && short {
+                    ui.add_space(t.space_s);
+                    nodecraft_ui_egui::floating::facts(ui, t, |ui| self.approval(ui, app, &mut intents, t));
                 }
             });
         });
         intents
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, app: &NodeCraftApp, status: Status, intents: &mut Vec<Intent>) {
-        let t = app.theme.tokens();
-        match status {
-            Status::Waiting => {
-                let planned: Vec<&ToolStep> = self
-                    .agent
-                    .timeline()
-                    .filter_map(|step| match &step.kind {
-                        StepKind::Tool(tool) if tool.status == ToolStatus::Planned => Some(tool),
-                        _ => None,
-                    })
-                    .collect();
-                ui.label(egui::RichText::new(waiting_text(&planned)).color(t.text));
-                ui.horizontal_wrapped(|ui| {
-                    let busy = app.session.file_status().operation.is_some() || app.keeping_aside();
-                    let mut approve = |ui: &mut egui::Ui, label: String, hint: &str, intent: Intent| {
-                        if ui
-                            .add_enabled(!busy, egui::Button::new(label))
-                            .on_hover_text(hint)
-                            .on_disabled_hover_text("Available once the project has finished saving or opening")
-                            .clicked()
-                        {
-                            intents.push(intent);
-                        }
-                    };
-                    if planned.len() > 1 {
-                        approve(ui, "Approve next".into(), "Run the first step that waits; the others ask again", Intent::ApproveNext);
-                        approve(ui, format!("Approve all {}", planned.len()), "Run every step as it is described above", Intent::Approve);
-                    } else {
-                        approve(ui, "Approve".into(), "Run the step as it is described above", Intent::Approve);
-                    }
-                    if ui.button("Decline").clicked() {
-                        intents.push(Intent::Decline);
-                    }
-                    if ui.button("Cancel").on_hover_text("Esc").clicked() {
-                        intents.push(Intent::Cancel);
-                    }
-                });
+    /// The sidebar's name, how it works, and what is set or cleared seldom.
+    fn title(&self, ui: &mut egui::Ui, status: Status, intents: &mut Vec<Intent>, t: &Tokens) {
+        ui.horizontal(|ui| {
+            ui.title("Agent");
+            ui.add_space(t.space_xs);
+            let mut chosen = self.agent.config().mode;
+            if controls::segmented(ui, t, "Mode", &mut chosen, &[(Mode::Assist, "Assist"), (Mode::Auto, "Auto")]).changed() {
+                intents.push(Intent::Mode(chosen));
             }
-            Status::Thinking => {
-                if ui.button("Cancel").on_hover_text("Esc").clicked() {
-                    intents.push(Intent::Cancel);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = t.space_xs;
+                let busy = status != Status::Idle;
+                const WAITS: &str = "Available once the agent has finished";
+                let clear = ui.add_enabled_ui(!busy, |ui| controls::icon_button(ui, t, Icon::Trash, "Clear", None, Size::Panel, false)).inner;
+                if clear.on_hover_text("Start a new conversation").on_disabled_hover_text(WAITS).clicked() {
+                    intents.push(Intent::Clear);
                 }
-            }
-            Status::Idle => {}
-        }
-        let canvas = app.session.document().canvases().get(&app.canvas);
-        ui.horizontal_wrapped(|ui| {
-            for id in &self.mentions {
-                let name = canvas.and_then(|c| c.nodes().get(id)).map_or_else(|| "a removed node".to_owned(), |n| node_name(&n.title, &n.kind));
-                if ui.small_button(format!("@{name} ×")).on_hover_text("Don't mention this node").clicked() {
-                    intents.push(Intent::Unmention(*id));
+                let editing = self.draft.is_some();
+                let settings =
+                    ui.add_enabled_ui(!busy || editing, |ui| controls::icon_button(ui, t, Icon::Sliders, "Settings", None, Size::Panel, editing)).inner;
+                if settings.on_hover_text("Which endpoint and model the agent asks").on_disabled_hover_text(WAITS).clicked() {
+                    intents.push(Intent::Settings(!editing));
                 }
-            }
-            ui.menu("@", |ui| {
-                ui.set_max_height(t.comments_height);
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    let nodes = canvas.map(|c| c.nodes().values().take(MAX_MENTIONS).collect::<Vec<_>>()).unwrap_or_default();
-                    if nodes.is_empty() {
-                        ui.label("No nodes on this canvas");
-                    }
-                    for node in nodes {
-                        if ui.button(node_name(&node.title, &node.kind)).clicked() {
-                            intents.push(Intent::Mention(node.id));
-                            ui.close();
-                        }
-                    }
-                });
-            })
-            .response
-            .on_hover_text("Mention a node");
+            });
         });
+    }
+
+    /// What the mode means, who is asked and at what cost; a problem, and the settings while open.
+    fn head(&mut self, ui: &mut egui::Ui, status: Status, intents: &mut Vec<Intent>, t: &Tokens) {
+        let mode = match self.agent.config().mode {
+            Mode::Assist => "Changes and runs wait for your approval",
+            Mode::Auto => "Changes happen as the agent makes them; runs start while they fit the budget",
+        };
+        let model = if self.agent.config().model.is_empty() { "no model chosen".to_owned() } else { self.agent.config().model.clone() };
+        let spent = self.agent.accepted().get(&Currency::USD).copied().unwrap_or(0);
+        let limit = self.agent.config().budget.get(&Currency::USD).copied().unwrap_or(0);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            controls::note(ui, t, mode);
+            controls::note(ui, t, &format!("{model} · runs accepted {} of {} budget", usd(spent), usd(limit)));
+        });
+        if let Some(notice) = &self.notice {
+            feedback::inline_error(ui, t, notice);
+        }
+        if let Some(draft) = &mut self.draft {
+            settings_form(ui, draft, status == Status::Idle, intents, t);
+        }
+    }
+
+    /// The next message, over `rows` lines, and which nodes it is about.
+    fn message(&mut self, ui: &mut egui::Ui, app: &NodeCraftApp, status: Status, rows: usize, intents: &mut Vec<Intent>) {
+        let t = app.theme.tokens();
+        let canvas = app.session.document().canvases().get(&app.canvas);
+        if !self.mentions.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::splat(t.space_xs);
+                for id in &self.mentions {
+                    let name = canvas.and_then(|c| c.nodes().get(id)).map_or_else(|| "a removed node".to_owned(), |n| node_name(&n.title, &n.kind));
+                    let (words, say) = (format!("@{name}"), format!("@{name} ×"));
+                    let mention = controls::button(words).name(&say).icon_after(Icon::Close).size(Size::Card).show(ui, t);
+                    if mention.on_hover_text("Don't mention this node").clicked() {
+                        intents.push(Intent::Unmention(*id));
+                    }
+                }
+            });
+        }
         let input = egui::TextEdit::multiline(&mut self.input)
             .id(Self::input_id())
-            .desired_rows(3)
+            .desired_rows(rows)
             .desired_width(f32::INFINITY)
             .hint_text("Ask the agent… (Enter to send, Shift+Enter for a new line)");
         // Enter sends, so it's taken before the text field would type it wherever the cursor is.
@@ -504,68 +489,133 @@ impl AgentPanel {
             response.request_focus();
         }
         let can_ask = status == Status::Idle && !self.input.trim().is_empty();
-        let send = ui.add_enabled(can_ask, egui::Button::new("Send")).clicked();
-        if (enter && can_ask) || send {
-            intents.push(Intent::Ask);
+        ui.horizontal(|ui| {
+            ui.menu("@", |ui| {
+                ui.set_max_height(t.comments_height);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let nodes = canvas.map(|c| c.nodes().values().take(MAX_MENTIONS).collect::<Vec<_>>()).unwrap_or_default();
+                    if nodes.is_empty() {
+                        ui.menu_note("No nodes on this canvas");
+                    }
+                    for node in nodes {
+                        let icon = node.outputs.first().map_or(Icon::File, |port| Icon::of(port.port_type.modality));
+                        if ui.menu_row(icon, &node_name(&node.title, &node.kind), None).clicked() {
+                            intents.push(Intent::Mention(node.id));
+                            ui.close();
+                        }
+                    }
+                });
+            })
+            .response
+            .on_hover_text("Mention a node");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // The one strong button is what is asked for now.
+                let look = if status == Status::Waiting || self.draft.is_some() { Look::Secondary } else { Look::Primary };
+                let send = controls::button("Send").look(look).enabled((!can_ask).then_some("")).show(ui, t).clicked();
+                if (enter && can_ask) || send {
+                    intents.push(Intent::Ask);
+                }
+                // It ends the whole answer, so it isn't among the answers to a step.
+                if status != Status::Idle && controls::button("Cancel").look(Look::Quiet).show(ui, t).on_hover_text("Esc").clicked() {
+                    intents.push(Intent::Cancel);
+                }
+            });
+        });
+        ui.add_space(t.space_xs);
+    }
+
+    /// The steps that wait for a yes: what they come to, and the answers.
+    fn approval(&self, ui: &mut egui::Ui, app: &NodeCraftApp, intents: &mut Vec<Intent>, t: &Tokens) {
+        let planned: Vec<&ToolStep> = self
+            .agent
+            .timeline()
+            .filter_map(|step| match &step.kind {
+                StepKind::Tool(tool) if tool.status == ToolStatus::Planned => Some(tool),
+                _ => None,
+            })
+            .collect();
+        ui.add(egui::Label::new(Role::Body.text(waiting_text(&planned), t.text)).wrap());
+        nodecraft_ui_egui::floating::answers(ui, t, |ui| {
+            let busy = app.session.file_status().operation.is_some() || app.keeping_aside();
+            let why_not = busy.then_some("Available once the project has finished saving or opening");
+            let mut approve = |ui: &mut egui::Ui, label: String, look: Look, hint: &str, intent: Intent| {
+                if controls::button(label).look(look).size(Size::Card).enabled(why_not).show(ui, t).on_hover_text(hint).clicked() {
+                    intents.push(intent);
+                }
+            };
+            if planned.len() > 1 {
+                approve(ui, "Approve next".into(), Look::Primary, "Run the first step that waits; the others ask again", Intent::ApproveNext);
+                approve(ui, format!("Approve all {}", planned.len()), Look::Secondary, "Run every step as it is described above", Intent::Approve);
+            } else {
+                approve(ui, "Approve".into(), Look::Primary, "Run the step as it is described above", Intent::Approve);
+            }
+            if controls::button("Decline").size(Size::Card).show(ui, t).clicked() {
+                intents.push(Intent::Decline);
+            }
+        });
+    }
+}
+
+fn step_row(ui: &mut egui::Ui, step: &Step, t: &Tokens) {
+    ui.add_space(t.space_s);
+    match &step.kind {
+        StepKind::Asked(text) => nodecraft_ui_egui::floating::facts(ui, t, |ui| {
+            ui.label(Role::Label.text("You", t.text_muted));
+            ui.add(egui::Label::new(Role::Body.text(text, t.text)).wrap());
+        }),
+        StepKind::Said(text) => {
+            ui.add(egui::Label::new(Role::Body.text(text, t.text)).wrap());
+        }
+        StepKind::Tool(tool) => tool_row(ui, egui::Id::new(("nodecraft-agent-step", step.id)), tool, t),
+        StepKind::Error(why) => {
+            feedback::inline_error(ui, t, why);
+        }
+        StepKind::Cancelled => {
+            controls::standing(ui, t, Icon::Stop, t.text_muted, "Cancelled");
         }
     }
 }
 
-fn step_row(ui: &mut egui::Ui, step: &Step, t: &nodecraft_ui_egui::theme::Tokens) {
-    match &step.kind {
-        StepKind::Asked(text) => {
-            ui.add_space(t.control_gap);
-            ui.label(nodecraft_ui_egui::type_roles::Role::Name.text("You", t.text));
-            ui.label(egui::RichText::new(text).color(t.text));
+/// A step the agent took or asks for: what it is, how it stands, and more on request.
+fn tool_row(ui: &mut egui::Ui, id: egui::Id, tool: &ToolStep, t: &Tokens) {
+    ui.spacing_mut().item_spacing.y = t.space_xs;
+    let what = tool.impact.as_ref().map(impact_text).unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = t.space_xs;
+        controls::mark(ui, t, Icon::Agent, t.text_muted, Role::Name.line_height());
+        ui.label(Role::Name.text(&tool.label, t.text));
+        if !what.is_empty() {
+            ui.label(Role::Hint.text(what, t.text_muted));
         }
-        StepKind::Said(text) => {
-            ui.add_space(t.control_gap);
-            ui.label(egui::RichText::new(text).color(t.text));
-        }
-        StepKind::Tool(tool) => {
-            let (status, colour) = match &tool.status {
-                ToolStatus::Queued => ("waiting".to_owned(), t.text_muted),
-                ToolStatus::Planned => ("needs your approval".to_owned(), t.stale),
-                ToolStatus::Ran(summary) => (if summary.is_empty() { "done".to_owned() } else { summary.clone() }, t.text_muted),
-                ToolStatus::Failed(why) => (format!("failed: {why}"), t.danger),
-                ToolStatus::Declined => ("declined".to_owned(), t.text_muted),
-                ToolStatus::Cancelled => ("cancelled".to_owned(), t.text_muted),
-            };
-            let what = tool.impact.as_ref().map(impact_text).unwrap_or_default();
-            ui.horizontal_wrapped(|ui| {
-                ui.label(nodecraft_ui_egui::type_roles::Role::Name.text(format!("→ {}", tool.label), t.text));
-                if !what.is_empty() {
-                    ui.label(egui::RichText::new(what).color(t.text_muted).size(t.label_size));
-                }
-            });
-            // What an approval agrees to is in sight; afterwards it is there to look up.
-            if tool.status == ToolStatus::Planned {
-                match &tool.impact {
-                    Some(impact) => effect_lines(ui, impact, t),
-                    None => {
-                        let why = "What it would do shows once the steps before it have run. It asks again then.";
-                        ui.label(egui::RichText::new(why).color(t.text_muted).size(t.label_size));
-                    }
-                }
+    });
+    // What an approval agrees to is in sight; afterwards it is there to look up.
+    if tool.status == ToolStatus::Planned {
+        match &tool.impact {
+            Some(impact) => effect_lines(ui, impact, t),
+            None => {
+                controls::note(ui, t, "What it would do shows once the steps before it have run. It asks again then.");
             }
-            ui.label(egui::RichText::new(status).color(colour).size(t.label_size));
-            let id = egui::Id::new(("nodecraft-agent-step", step.id));
-            egui::CollapsingHeader::new(egui::RichText::new("Details").size(t.label_size)).id_salt(id).show(ui, |ui| {
-                if let Some(impact) = tool.impact.as_ref().filter(|_| tool.status != ToolStatus::Planned) {
-                    effect_lines(ui, impact, t);
-                }
-                egui::ScrollArea::vertical().id_salt(id.with("input")).max_height(t.comments_height).show(ui, |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(&tool.input).monospace().size(t.label_size).color(t.text_muted)).wrap());
-                });
-            });
-        }
-        StepKind::Error(why) => {
-            ui.label(egui::RichText::new(why).color(t.danger));
-        }
-        StepKind::Cancelled => {
-            ui.label(egui::RichText::new("Cancelled").color(t.text_muted));
         }
     }
+    let (icon, color, status) = match &tool.status {
+        ToolStatus::Queued => (Icon::Clock, t.text_muted, "waiting".to_owned()),
+        ToolStatus::Planned => (Icon::Warning, t.stale, "needs your approval".to_owned()),
+        ToolStatus::Ran(summary) => (Icon::Check, t.text_muted, if summary.is_empty() { "done".to_owned() } else { summary.clone() }),
+        ToolStatus::Failed(why) => (Icon::Error, t.danger, format!("failed: {why}")),
+        ToolStatus::Declined => (Icon::Close, t.text_muted, "declined".to_owned()),
+        ToolStatus::Cancelled => (Icon::Stop, t.text_muted, "cancelled".to_owned()),
+    };
+    controls::standing(ui, t, icon, color, &status);
+    controls::fold(ui, t, id, "Details", |ui| {
+        if let Some(impact) = tool.impact.as_ref().filter(|_| tool.status != ToolStatus::Planned) {
+            effect_lines(ui, impact, t);
+        }
+        nodecraft_ui_egui::floating::facts(ui, t, |ui| {
+            egui::ScrollArea::vertical().id_salt(id.with("input")).max_height(t.comments_height).min_scrolled_height(t.card_row_height * 4.0).show(ui, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&tool.input).monospace().size(t.label_size).color(t.text_muted)).wrap());
+            });
+        });
+    });
 }
 
 /// What the person is asked to agree to: how many steps, whether any takes something away, and
@@ -601,17 +651,25 @@ fn waiting_text(planned: &[&ToolStep]) -> String {
 }
 
 /// What a step would do, a line each; what it takes away stands out.
-fn effect_lines(ui: &mut egui::Ui, impact: &Impact, t: &nodecraft_ui_egui::theme::Tokens) {
+fn effect_lines(ui: &mut egui::Ui, impact: &Impact, t: &Tokens) {
     let effects: &Effects = match impact {
         Impact::Read => return,
         Impact::Edit(effects) | Impact::Host(effects) => effects,
         Impact::Run(run) => &run.effects,
     };
     for line in &effects.lines {
-        ui.label(egui::RichText::new(&line.text).color(if line.removes { t.danger } else { t.text }).size(t.label_size));
+        if line.removes {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = t.space_xs;
+                controls::mark(ui, t, Icon::Trash, t.danger, Role::Label.line_height());
+                ui.add(egui::Label::new(Role::Label.text(&line.text, t.text)).wrap());
+            });
+        } else {
+            ui.add(egui::Label::new(Role::Label.text(&line.text, t.text)).wrap());
+        }
     }
     if effects.more > 0 {
-        ui.label(egui::RichText::new(format!("and {} more changes", effects.more)).color(t.text).size(t.label_size));
+        ui.label(Role::Label.text(format!("and {} more changes", effects.more), t.text));
     }
 }
 
@@ -649,33 +707,40 @@ fn node_name(title: &str, kind: &str) -> String {
 
 /// The agent's settings form (#1063): the endpoint, its model and, for a local server, its
 /// address. Saved only with Save; keys stay in the keychain (the API keys window).
-fn settings_form(ui: &mut egui::Ui, draft: &mut Draft, idle: bool, intents: &mut Vec<Intent>, t: &nodecraft_ui_egui::theme::Tokens) {
-    ui.label(egui::RichText::new("Endpoint").color(t.text_muted).size(t.label_size));
-    egui::ComboBox::from_id_salt("nodecraft-agent-endpoint").selected_text(endpoint_label(draft.endpoint)).show_choice(ui, |ui| {
-        for endpoint in ENDPOINTS {
-            ui.selectable_value(&mut draft.endpoint, endpoint, endpoint_label(endpoint));
+fn settings_form(ui: &mut egui::Ui, draft: &mut Draft, idle: bool, intents: &mut Vec<Intent>, t: &Tokens) {
+    nodecraft_ui_egui::floating::facts(ui, t, |ui| {
+        ui.spacing_mut().item_spacing.y = t.space_s;
+        controls::Field { label: "Endpoint", ..Default::default() }.choice(ui, t, endpoint_label(draft.endpoint), |ui| {
+            for endpoint in ENDPOINTS {
+                let row = controls::MenuRow { name: endpoint_label(endpoint), chosen: Some(draft.endpoint == endpoint), ..Default::default() };
+                if row.show(ui, t).clicked() {
+                    draft.endpoint = endpoint;
+                }
+            }
+        });
+        let empty = if draft.endpoint == AgentEndpoint::Anthropic { "the endpoint's default" } else { "the model's name, as the endpoint lists it" };
+        let model = controls::Field { label: "Model", empty: Some(empty), limit: Some(AgentSettings::MAX_TEXT_BYTES), ..Default::default() };
+        model.text(ui, t, &mut draft.model);
+        if local(draft.endpoint) {
+            let limit = Some(AgentSettings::MAX_TEXT_BYTES);
+            let address = controls::Field { label: "Server address", empty: Some("its default address"), limit, ..Default::default() };
+            address.text(ui, t, &mut draft.base_url);
+        } else {
+            controls::note(ui, t, "Its key is the one in the API keys window, kept in the system keychain.");
         }
-    });
-    let label = ui.label(egui::RichText::new("Model").color(t.text_muted).size(t.label_size));
-    let hint = if draft.endpoint == AgentEndpoint::Anthropic { "the endpoint's default" } else { "the model's name, as the endpoint lists it" };
-    ui.add_field(egui::TextEdit::singleline(&mut draft.model).hint_text(hint).char_limit(AgentSettings::MAX_TEXT_BYTES)).labelled_by(label.id);
-    if local(draft.endpoint) {
-        let label = ui.label(egui::RichText::new("Server address").color(t.text_muted).size(t.label_size));
-        ui.add_field(egui::TextEdit::singleline(&mut draft.base_url).hint_text("its default address").char_limit(AgentSettings::MAX_TEXT_BYTES))
-            .labelled_by(label.id);
-    } else {
-        ui.label(egui::RichText::new("Its key is the one in the API keys window, kept in the system keychain.").color(t.text_muted).size(t.label_size));
-    }
-    if let Some(problem) = &draft.problem {
-        ui.label(egui::RichText::new(problem).color(t.danger));
-    }
-    ui.horizontal(|ui| {
-        if ui.add_enabled(idle, egui::Button::new("Save")).on_disabled_hover_text("Available once the agent has finished").clicked() {
-            intents.push(Intent::SaveSettings);
+        if let Some(problem) = &draft.problem {
+            feedback::inline_error(ui, t, problem);
         }
-        if ui.button("Cancel").clicked() {
-            intents.push(Intent::Settings(false));
-        }
+        nodecraft_ui_egui::floating::answers(ui, t, |ui| {
+            let why_not = (!idle).then_some("Available once the agent has finished");
+            let look = if idle { Look::Primary } else { Look::Secondary };
+            if controls::button("Save").look(look).size(Size::Card).enabled(why_not).show(ui, t).clicked() {
+                intents.push(Intent::SaveSettings);
+            }
+            if controls::button("Cancel").look(Look::Quiet).size(Size::Card).show(ui, t).clicked() {
+                intents.push(Intent::Settings(false));
+            }
+        });
     });
 }
 

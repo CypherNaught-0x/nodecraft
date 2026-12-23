@@ -3,6 +3,9 @@
 //! the second's as columns. Failed and cancelled items show where they are, and so does a run in
 //! progress. Which result and item are shown is view state: nothing here changes the document.
 use super::*;
+use crate::controls::{self, Size};
+use crate::icons::Icon;
+use crate::type_roles::Role;
 use nodecraft_graph::{Generation, ItemTag, Missing};
 use nodecraft_types::ItemId;
 
@@ -298,30 +301,32 @@ impl NodeCraftApp {
             .open(&mut open)
             .default_width(t.batch_review_width)
             .show(ctx, |ui| {
-                ui.label(crate::type_roles::Role::Name.text(&title, t.text));
+                ui.label(Role::Name.text(&title, t.text));
                 if running {
                     ui.label(egui::RichText::new("Running: these are the results from before; they update when it finishes.").color(t.accent_text));
                 }
                 let Some(review) = &review else {
-                    ui.label(egui::RichText::new("This card's result wasn't made per batch item. Run it with a batch wired in.").color(t.text_muted));
+                    ui.label(Role::Hint.text("This card's result wasn't made per batch item. Run it with a batch wired in.", t.text_muted));
                     return;
                 };
                 for axis in &review.axes {
                     if let Some(problem) = &axis.problem {
-                        ui.label(egui::RichText::new(format!("{} can't list its items: {problem}", axis.title)).color(t.text_muted));
+                        ui.label(Role::Hint.text(format!("{} can't list its items: {problem}", axis.title), t.text_muted));
                     }
                 }
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(item > 0, egui::Button::new("◀ Previous")).clicked() {
+                    let first = (item == 0).then_some("This is the first item");
+                    if controls::button("Previous").icon(Icon::Left).size(Size::Card).enabled(first).show(ui, t).clicked() {
                         pick = Some(item.saturating_sub(1));
                     }
-                    ui.label(format!("Item {} of {count}", item.saturating_add(1)));
-                    if ui.add_enabled(item.saturating_add(1) < count, egui::Button::new("Next ▶")).clicked() {
+                    ui.label(Role::Label.text(format!("Item {} of {count}", item.saturating_add(1)), t.text));
+                    let last = (item.saturating_add(1) >= count).then_some("This is the last item");
+                    if controls::button("Next").icon_after(Icon::Right).size(Size::Card).enabled(last).show(ui, t).clicked() {
                         pick = Some(item.saturating_add(1));
                     }
                 });
                 for (axis, label) in review.axes.iter().zip(review.labels(item)) {
-                    ui.label(format!("{}: {label}", axis.title));
+                    ui.label(Role::Hint.text(format!("{}: {label}", axis.title), t.text_muted));
                 }
                 if let Some((_, state)) = review.items.get(item) {
                     self.review_item(ui, state, &shown, t);
@@ -330,7 +335,7 @@ impl NodeCraftApp {
                     ui.separator();
                     self.review_grid(ui, review, grid, item, &mut pick, t);
                 } else if review.axes.len() > 2 {
-                    ui.label(egui::RichText::new("The grid shows two batches crossed; step through the items to see every one.").color(t.text_muted));
+                    ui.label(Role::Hint.text("The grid shows two batches crossed; step through the items to see every one.", t.text_muted));
                 }
             });
         if open {
@@ -345,10 +350,10 @@ impl NodeCraftApp {
     fn review_item(&mut self, ui: &mut egui::Ui, state: &ItemState, shown: &Shown, t: &Tokens) {
         match (state, shown) {
             (ItemState::Failed, _) => {
-                ui.label(egui::RichText::new("Failed. Run the card again to retry the items that didn't finish.").color(t.danger));
+                crate::feedback::inline_error(ui, t, "Failed. Run the card again to retry the items that didn't finish.");
             }
             (ItemState::Cancelled, _) => {
-                ui.label(egui::RichText::new("Cancelled. Run the card again to finish it.").color(t.text_muted));
+                ui.label(Role::Hint.text("Cancelled. Run the card again to finish it.", t.text_muted));
             }
             (ItemState::Done { .. }, Shown::Text(text)) => {
                 egui::ScrollArea::vertical().id_salt("batch_review_text").max_height(t.card_preview_height).show(ui, |ui| {
@@ -364,7 +369,7 @@ impl NodeCraftApp {
                     });
                 });
                 if *total > images.len() {
-                    ui.label(egui::RichText::new(format!("{} more images on the card", total.saturating_sub(images.len()))).color(t.text_muted));
+                    ui.label(Role::Hint.text(format!("{} more images on the card", total.saturating_sub(images.len())), t.text_muted));
                 }
             }
             (ItemState::Done { .. }, Shown::Missing) => {}
@@ -375,19 +380,22 @@ impl NodeCraftApp {
     /// screen are laid out, and only the cells on screen are drawn.
     fn review_grid(&mut self, ui: &mut egui::Ui, review: &Review, grid: &[Vec<usize>], shown: usize, pick: &mut Option<usize>, t: &Tokens) {
         let (Some(rows), Some(columns)) = (review.axes.first(), review.axes.get(1)) else { return };
-        ui.label(egui::RichText::new(format!("{} × {}", rows.title, columns.title)).color(t.text_muted));
+        ui.label(Role::Hint.text(format!("{} × {}", rows.title, columns.title), t.text_muted));
         let images = review.items.iter().any(|(_, state)| matches!(state, ItemState::Done { image: Some(_), .. }));
         let height = if images { t.batch_review_cell } else { t.control_row_height };
         let size = Vec2::new(t.batch_review_cell, height);
         let label = |ui: &mut egui::Ui, text: &str| {
-            ui.add_sized(size, egui::Label::new(crate::type_roles::Role::Name.text(text, t.text)).truncate());
+            ui.add_sized(size, egui::Label::new(Role::Name.text(text, t.text)).truncate());
         };
-        egui::ScrollArea::both().id_salt("batch_review_grid").max_height(t.batch_review_cell * 4.0).show_rows(
-            ui,
-            height,
-            grid.len().saturating_add(1),
-            |ui, range| {
-                for row in range {
+        // Sideways here; up and down with the rest of the panel.
+        egui::ScrollArea::horizontal().id_salt("batch_review_grid").auto_shrink([false, true]).show(ui, |ui| {
+            ui.set_min_width((size.x + ui.spacing().item_spacing.x) * columns.labels.len().saturating_add(1) as f32);
+            controls::rows_in_view(
+                ui,
+                height,
+                grid.len().saturating_add(1),
+                |row| row,
+                |ui, row| {
                     ui.horizontal(|ui| {
                         // The first row names the columns.
                         let Some(cells) = row.checked_sub(1).and_then(|row| grid.get(row)) else {
@@ -412,16 +420,16 @@ impl NodeCraftApp {
                             }
                         }
                     });
-                }
-            },
-        );
+                },
+            );
+        });
     }
 
     /// One cell of the grid: the item's first image, its text, or its state.
     fn review_cell(&mut self, ui: &mut egui::Ui, state: &ItemState, size: Vec2, selected: bool, t: &Tokens) -> egui::Response {
-        let text = match state {
-            ItemState::Failed => egui::RichText::new("Failed").color(t.danger),
-            ItemState::Cancelled => egui::RichText::new("Cancelled").color(t.text_muted),
+        let (text, ink) = match state {
+            ItemState::Failed => ("Failed", t.text),
+            ItemState::Cancelled => ("Cancelled", t.text_muted),
             ItemState::Done { label, image: Some(asset) } => {
                 let response = ui.allocate_response(size, Sense::click());
                 let preview = self.request_review_preview(ui, asset, size.x.min(size.y));
@@ -431,9 +439,30 @@ impl NodeCraftApp {
                 }
                 return response.on_hover_text(label.as_str());
             }
-            ItemState::Done { label, image: None } => egui::RichText::new(label.as_str()),
+            ItemState::Done { label, image: None } => (label.as_str(), t.text),
         };
-        ui.add_sized(size, egui::Button::selectable(selected, text))
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, text));
+        let fill = if selected {
+            t.control_fill_pressed
+        } else if response.hovered() {
+            t.control_fill_hover
+        } else {
+            t.control_fill
+        };
+        ui.painter().rect_filled(rect, t.control_radius, fill);
+        crate::focus::ring_if_focused(ui, ui.painter(), &response, rect, f32::from(t.control_radius), 1.0, t);
+        let words = egui::WidgetText::from(Role::Label.text(text, ink));
+        let sign = if matches!(state, ItemState::Failed) { t.icon_small_size + t.space_xs } else { 0.0 };
+        let words = words.into_galley(ui, Some(egui::TextWrapMode::Truncate), size.x - t.space_s - sign, egui::TextStyle::Body);
+        let mut at = rect.center() - (words.size() + Vec2::new(sign, 0.0)) / 2.0;
+        if sign > 0.0 {
+            let place = Rect::from_center_size(Pos2::new(at.x + t.icon_small_size / 2.0, rect.center().y), Vec2::splat(t.icon_small_size));
+            Icon::Error.paint(ui.ctx(), ui.painter(), place, t.danger, t);
+            at.x += sign;
+        }
+        ui.painter().galley(at, words, ink);
+        response
     }
 
     fn review_image(&mut self, ui: &mut egui::Ui, asset: &nodecraft_types::AssetRef, edge: f32, t: &Tokens) {

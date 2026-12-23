@@ -23,6 +23,8 @@ pub struct Field<'a> {
     pub empty: Option<&'a str>,
     /// The most characters it takes.
     pub limit: Option<usize>,
+    /// Whoever sees it could use it: it is shown as dots.
+    pub secret: bool,
     /// Its own id, for a field whose focus is asked for by name.
     pub id: Option<egui::Id>,
 }
@@ -34,7 +36,7 @@ impl Field<'_> {
             let id = self.id.unwrap_or_else(|| ui.make_persistent_id(("field", self.label)));
             // "No cap USD" would say nothing: the unit belongs to a number.
             let unit = self.unit.filter(|_| self.empty.is_none() || !value.is_empty() || ui.memory(|memory| memory.has_focus(id)));
-            let mut edit = egui::TextEdit::singleline(value).id(id).desired_width(f32::INFINITY);
+            let mut edit = egui::TextEdit::singleline(value).id(id).password(self.secret).desired_width(f32::INFINITY);
             if let Some(empty) = self.empty {
                 edit = edit.hint_text(empty);
             }
@@ -66,6 +68,8 @@ impl Field<'_> {
         let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, t.space_xs);
         let response = ui
             .vertical(|ui| {
+                // Whatever the controls around it are: a field is one height everywhere.
+                ui.spacing_mut().interact_size.y = t.control_height;
                 let label = ui.label(Role::Label.text(self.label, t.text_muted));
                 let response = add(ui).labelled_by(label.id);
                 if let Some(error) = self.error {
@@ -76,7 +80,7 @@ impl Field<'_> {
                     let said = ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = t.space_xs;
                         super::mark(ui, t, Icon::Error, t.danger, Role::Hint.line_height());
-                        ui.add(egui::Label::new(Role::Hint.text(error, t.danger)).wrap()).id
+                        ui.add(egui::Label::new(Role::Hint.text(error, t.text)).wrap()).id
                     });
                     ui.ctx().accesskit_node_builder(response.id, |node| {
                         node.set_invalid(egui::accesskit::Invalid::True);
@@ -94,6 +98,14 @@ impl Field<'_> {
         ui.add_space((gap - t.space_xs).max(0.0));
         response
     }
+}
+
+/// A line to search a list with, `width` wide: no label of its own, but its sign and `hint`, what an
+/// empty one stands for. It takes at most `limit` characters.
+pub fn search_field(ui: &mut Ui, t: &Tokens, text: &mut String, hint: &str, limit: usize, width: f32) -> Response {
+    let sign = Icon::Search.image(ui.ctx(), t.icon_size, t).tint(t.text_muted);
+    let edit = egui::TextEdit::singleline(text).prefix(sign).hint_text(hint).char_limit(limit).desired_width(width.max(0.0));
+    ui.add_field(edit)
 }
 
 /// What a [`setting_row`] holds.

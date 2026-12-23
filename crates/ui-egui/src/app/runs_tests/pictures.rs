@@ -35,6 +35,8 @@ fn every_row_of_the_queue_ends_at_the_same_edge() {
     h.state_mut().queue_open = true;
     h.state_mut().runs.as_mut().unwrap().test_edit_jobs(every_state);
     h.set_size(Vec2::new(900.0, 1300.0));
+    // The card says its price too: out from under the panel.
+    h.state_mut().view.pan.x -= 5000.0;
     h.run_steps(8);
     let panel = egui::AreaState::load(&h.ctx, egui::Id::new("nodecraft.queue")).unwrap().rect();
     let texts: Vec<_> = super::super::overview_tests::texts(&h).into_iter().filter(|(_, rect)| panel.contains_rect(*rect)).collect();
@@ -128,6 +130,18 @@ fn pictures_of_the_queue_and_the_run_question() {
     frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|view| view.stopping)));
     let mut h = sharp(h, WINDOW);
     save(&mut h, "queue-stopping");
+    let mut h = scene(making(image(MockModel::new(MockOutput::Image))));
+    h.state_mut().queue_open = true;
+    let mut h = sharp(h, WINDOW);
+    save(&mut h, "queue-empty");
+    let short = MockModel { cut_short: Some("the mock stopped before the end"), ..MockModel::new(MockOutput::Image) };
+    let mut h = chain_running(making(image(short)));
+    frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.held().len() == 1));
+    open_queue(&mut h);
+    let mut h = sharp(h, WINDOW);
+    save(&mut h, "queue-held");
+    let mut h = sharp(h, SMALL);
+    save(&mut h, "queue-held-small");
     let mut h = sharp(chain_asked(making(image(MockModel::new(MockOutput::Image)))), WINDOW);
     save(&mut h, "run-question-partly");
 }

@@ -1364,26 +1364,36 @@ fn box_select_ignores_the_static_shape_of_an_undrawn_short_card() {
     assert!(h.state().selection.is_empty());
 }
 
+/// Brings what is called `name` into view and clicks it.
+fn reach(h: &mut Harness<'static, NodeCraftApp>, role: Role, name: &str) {
+    h.get_by_role_and_label(role, name).scroll_to_me();
+    h.run();
+    h.get_by_role_and_label(role, name).click();
+    h.run();
+}
+
+/// Chooses OpenAI in the open keys panel and types `key`.
+fn type_openai_key(h: &mut Harness<'static, NodeCraftApp>, key: &str) {
+    for (role, name) in [(Role::ComboBox, "Provider"), (Role::RadioButton, "OpenAI"), (Role::PasswordInput, "Key")] {
+        reach(h, role, name);
+    }
+    h.event(egui::Event::Text(key.into()));
+    h.run();
+}
+
 #[test]
 fn the_keys_button_opens_the_keys_panel() {
     let mut h = harness();
     assert!(!h.state().keys.open);
     crate::app::topbar_tests::reveal(&mut h, "API keys");
     assert!(h.query_by_label("API keys").is_some());
-    crate::app::topbar_tests::reveal(&mut h, "API keys");
-    h.get_by_role_and_label(Role::Button, "API keys").click();
+    crate::app::topbar_tests::open_entry(&mut h, "API keys");
     h.run();
     assert!(h.state().keys.open);
     assert!(h.query_by_label("No keys yet.").is_some(), "headless: no accounts in settings");
     // No keychain service in the headless app: checking or saving says so instead of failing silently.
-    h.get_by_label("openai").click();
-    h.run();
-    h.get_by_role_and_label(Role::PasswordInput, "Key").click();
-    h.run();
-    h.event(egui::Event::Text("sk-proj-abcdefghij1234".into()));
-    h.run();
-    h.get_by_label("Save").click();
-    h.run();
+    type_openai_key(&mut h, "sk-proj-abcdefghij1234");
+    reach(&mut h, Role::Button, "Save");
     assert!(h.state().keys.notice.as_deref().is_some_and(|n| n.contains("unavailable")), "{:?}", h.state().keys.notice);
 }
 
@@ -1486,15 +1496,9 @@ fn secret_editor_owns_shifted_navigation_events_and_key_service_survives_navigat
     let ctx = h.ctx.clone();
     h.state_mut().dispatch_navigation(&ctx, "canvas.fit_all", &json!({})).unwrap();
     h.run();
-    crate::app::topbar_tests::reveal(&mut h, "API keys");
-    h.get_by_role_and_label(Role::Button, "API keys").click();
+    crate::app::topbar_tests::open_entry(&mut h, "API keys");
     h.run();
-    h.get_by_label("openai").click();
-    h.run();
-    h.get_by_role_and_label(Role::PasswordInput, "Key").click();
-    h.run();
-    h.event(egui::Event::Text("sk-proj-integration-fixture1234".into()));
-    h.run();
+    type_openai_key(&mut h, "sk-proj-integration-fixture1234");
     let view = h.state().view;
     let visible = h.state().navigation.visible;
     let document = h.state().session.document().clone();
@@ -1516,8 +1520,7 @@ fn secret_editor_owns_shifted_navigation_events_and_key_service_survives_navigat
         assert!(!h.state().session.can_undo() && !h.state().session.can_redo());
         assert!(h.state_mut().navigation_enabled(&ctx, "canvas.fit_all", &json!({})).is_err());
     }
-    h.get_by_label("Save").click();
-    h.run();
+    reach(&mut h, Role::Button, "Save");
     let stored = store.get(&Account::new("openai").unwrap()).unwrap().unwrap();
     assert!(stored.expose() == "sk-proj-integration-fixture1234!@M", "secret editor retained its text while navigation stayed inactive");
     assert_eq!(h.state().session.document(), &document);
@@ -2018,8 +2021,7 @@ fn oversized_and_missing_media_pastes_are_refused() {
 #[test]
 fn a_paste_while_the_keys_panel_is_open_never_reaches_the_document() {
     let mut h = harness();
-    crate::app::topbar_tests::reveal(&mut h, "API keys");
-    h.get_by_role_and_label(Role::Button, "API keys").click();
+    crate::app::topbar_tests::open_entry(&mut h, "API keys");
     h.run();
     assert!(h.state().keys.open);
     let before = h.state().session.document().clone();
@@ -3902,8 +3904,7 @@ fn minimap_real_double_click_never_opens_palette() {
 #[test]
 fn quick_add_yields_over_actual_keys_window_without_text_focus() {
     let mut h = harness();
-    crate::app::topbar_tests::reveal(&mut h, "API keys");
-    h.get_by_role_and_label(Role::Button, "API keys").click();
+    crate::app::topbar_tests::open_entry(&mut h, "API keys");
     h.run();
     let key_label = h.get_by_label("Account").rect();
     let at = key_label.left_center() - Vec2::new(5.0, 0.0);

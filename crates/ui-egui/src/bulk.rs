@@ -1,5 +1,7 @@
 //! Bulk view state. Mixed is presentation state, never a document Value or a schema default.
 use crate::controls::{self, Size};
+use crate::icons::Icon;
+use crate::type_roles::Role;
 use nodecraft_engine::Session;
 use nodecraft_nodes::NodeDescriptor;
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, Value};
@@ -210,13 +212,35 @@ pub(crate) struct Place {
     pub noun: &'static str,
     /// The fewest targets it is shown for.
     pub min: usize,
-    /// How many control rows below the top of the window it starts, at the right edge.
-    pub rows_down: f32,
+    /// How many control rows below the top of the window it starts, at the right edge; `None` is
+    /// where the other panels at the right open.
+    pub rows_down: Option<f32>,
 }
 impl Place {
-    pub const CANVAS: Self = Self { title: "Shared parameters", noun: "node", min: 2, rows_down: 1.0 };
+    pub const CANVAS: Self = Self { title: "Shared parameters", noun: "node", min: 2, rows_down: None };
     /// Below a sheet's title and two toolbars, over the right of its table.
-    pub const SHEET: Self = Self { title: "Row settings", noun: "row", min: 1, rows_down: 5.0 };
+    pub const SHEET: Self = Self { title: "Row settings", noun: "row", min: 1, rows_down: Some(5.0) };
+}
+
+/// The line above a field: its name, and at the right whether the cards differ or none has set it, and
+/// the button that puts it back. Returns the name's label and whether that was clicked.
+fn field_head(ui: &mut egui::Ui, spec: &nodecraft_types::ParamSpec, state: &str, resets: bool, t: &crate::theme::Tokens) -> (egui::Response, bool) {
+    let line = egui::vec2(ui.available_width(), t.min_target);
+    ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let reset = resets && controls::icon_button(ui, t, Icon::Retry, "Reset all to default", None, Size::Card, false).clicked();
+        if !state.is_empty() {
+            ui.label(Role::Hint.text(state, t.text_muted));
+        }
+        let label = ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let label = ui.add(egui::Label::new(Role::Label.text(&spec.label, t.text)).truncate());
+            if let Some(description) = &spec.description {
+                label.clone().on_hover_text(description);
+            }
+            label
+        });
+        (label.inner, reset)
+    })
+    .inner
 }
 
 #[derive(Default)]
@@ -282,28 +306,37 @@ impl Panel {
         // Above the settings, which take all the room that is left.
         let said = self.problem().map(str::to_owned);
         // Pinned under the row; floating panels that open over it keep its header in view (#957).
-        let down = t.control_row_height * place.rows_down + t.navigation_margin;
-        let shown = crate::floating::pinned(ui.ctx(), place.title, ui.id().with("bulk_parameters"), down, t)
+        let corner = match place.rows_down {
+            Some(rows) => ui.ctx().content_rect().right_top() + egui::vec2(-t.navigation_margin, t.control_row_height * rows + t.navigation_margin),
+            None => crate::floating::bounds(ui.ctx(), t).home,
+        };
+        let shown = crate::floating::pinned(ui.ctx(), place.title, ui.id().with("bulk_parameters"), corner, t)
             .show(ui.ctx(), |ui| {
-                ui.label(match (ids.len(), place.noun) {
-                    (1, noun) => format!("1 selected {noun}"),
-                    (n, noun) => format!("{n} selected {noun}s"),
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().interact_size.y = Role::Hint.line_height();
+                    let (n, noun) = (ids.len(), place.noun);
+                    ui.label(Role::Hint.text(format!("{n} selected {noun}{}", if n == 1 { "" } else { "s" }), t.text_muted));
+                    if let Some(snapshot) = &self.snapshot {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(Role::Hint.text(&snapshot.descriptor.label, t.text_muted)).truncate());
+                        });
+                    }
                 });
                 if let Some(message) = &said {
                     crate::feedback::inline_error(ui, t, message);
                 }
                 if let Some(snapshot) = &self.snapshot {
-                    ui.label(&snapshot.descriptor.label);
                     if snapshot.model_repair_only {
-                        ui.label(if snapshot.model_missing {
+                        crate::feedback::remark(ui, t, crate::feedback::Tone::Warning, if snapshot.model_missing {
                             "Some saved models are unavailable. Choose a model for all of them to edit their other settings."
                         } else {
                             "Some cards have no model yet. Choose a model for all of them to edit their other settings."
                         });
                     }
-                    if snapshot.fields.is_empty() { ui.label("No parameters are shared by this selection."); }
-                    egui::ScrollArea::vertical().max_height(ui.available_height().max(t.control_row_height))
-                        .show(ui, |ui| {
+                    if snapshot.fields.is_empty() {
+                        controls::empty(ui, t, Icon::Sliders, "No parameters are shared by this selection.", "Select cards of one kind to set them together.", None);
+                    }
+                    crate::floating::to_the_end(ui, t, |ui| {
                             ui.add_enabled_ui(enabled, |ui| {
                                 let mut first = true;
                                 for spec in &snapshot.descriptor.params.params {
@@ -311,34 +344,36 @@ impl Panel {
                                     // A workflow card's model is fixed: it runs the workflow it holds.
                                     if snapshot.descriptor.id == nodecraft_nodes::comfy_workflow::ID && spec.name == nodecraft_nodes::comfy_workflow::MODEL { continue; }
                                     if !std::mem::take(&mut first) {
-                                        ui.separator();
+                                        ui.add_space(t.space_s);
                                     }
                                     let row_enabled = snapshot.enabled.contains(&spec.name) && text_owner.is_none_or(|id| self.editor.field_owns_focus(&spec.name, id));
                                     ui.add_enabled_ui(row_enabled, |ui| { ui.push_id(&spec.name, |ui| {
-                                        let label = ui.label(&spec.label);
-                                        if let Some(description) = &spec.description { label.clone().on_hover_text(description); }
-                                        if matches!(spec.control, nodecraft_types::ParamControl::Model) {
+                                        let model = matches!(spec.control, nodecraft_types::ParamControl::Model);
+                                        let unset = matches!(shared, SharedValue::Uniform(None));
+                                        let mixed_defaults = unset && snapshot.defaults_mixed.contains(&spec.name);
+                                        let mixed = matches!(shared, SharedValue::Mixed) || mixed_defaults;
+                                        let state = if model { "" } else if mixed_defaults { "Mixed defaults" } else if mixed { "Mixed" } else if unset { "Default" } else { "" };
+                                        let (label, reset) = field_head(ui, spec, state, !model, t);
+                                        if model {
                                             if nodecraft_nodes::generation::is_generation(&snapshot.descriptor.id) && spec.name == nodecraft_nodes::generation::MODEL {
                                                 match shared {
-                                                    SharedValue::Mixed => { ui.label("Mixed models"); }
-                                                    SharedValue::Uniform(Some(Value::Text(model))) => { ui.label(model); }
-                                                    _ => { ui.label(crate::card::NO_MODEL); }
+                                                    SharedValue::Mixed => { ui.label(Role::Name.text("Mixed models", t.text)); }
+                                                    SharedValue::Uniform(Some(Value::Text(model))) => { ui.add(egui::Label::new(Role::Name.text(model, t.text)).truncate()); }
+                                                    _ => { ui.label(Role::Name.text(crate::card::NO_MODEL, t.text_muted)); }
                                                 }
-                                                if ui.button(if matches!(shared, SharedValue::Uniform(None)) { "Choose model…" } else { "Change model…" }).clicked() {
+                                                if controls::button(if unset { "Choose model…" } else { "Change model…" }).size(Size::Card).show(ui, t).clicked() {
                                                     request=Some(Intent::OpenModel { canvas:snapshot.canvas,exact_ids:snapshot.ids.iter().copied().collect(),revision:snapshot.revision });
                                                 }
                                             } else { ui.label("This model parameter has no shared migration picker."); }
                                             return;
                                         }
-                                        let mixed = matches!(shared, SharedValue::Mixed) || (matches!(shared, SharedValue::Uniform(None)) && snapshot.defaults_mixed.contains(&spec.name));
                                         let mut intent = None;
                                         if mixed {
-                                            ui.label(if snapshot.defaults_mixed.contains(&spec.name) && matches!(shared, SharedValue::Uniform(None)) { "Mixed defaults" } else { "Mixed" });
                                             match &spec.control {
                                                 nodecraft_types::ParamControl::Toggle => {
                                                     ui.horizontal(|ui| {
-                                                        if ui.button("On for all").clicked() { intent = Some(Some(Value::Bool(true))); }
-                                                        if ui.button("Off for all").clicked() { intent = Some(Some(Value::Bool(false))); }
+                                                        if controls::button("On for all").size(Size::Card).show(ui, t).clicked() { intent = Some(Some(Value::Bool(true))); }
+                                                        if controls::button("Off for all").size(Size::Card).show(ui, t).clicked() { intent = Some(Some(Value::Bool(false))); }
                                                     });
                                                 }
                                                 nodecraft_types::ParamControl::Choice { .. } | nodecraft_types::ParamControl::Asset { .. } => {
@@ -355,10 +390,15 @@ impl Panel {
                                                 }
                                             }
                                         } else if let SharedValue::Uniform(value) = shared {
-                                            if value.is_none() { ui.label(if snapshot.defaults_mixed.contains(&spec.name) { "Mixed defaults" } else { "Default" }); }
-                                            intent = crate::card::control_with_mode(ui, &spec.control, value.as_ref().or(spec.default.as_ref()), &spec.name, &mut self.editor, label.id, t, false);
+                                            // Words not being edited stand on a field's ground, so that an empty one is there to click.
+                                            let ground = ui.painter().add(egui::Shape::Noop);
+                                            let shown = ui.scope(|ui| crate::card::control_with_mode(ui, &spec.control, value.as_ref().or(spec.default.as_ref()), &spec.name, &mut self.editor, label.id, t, false));
+                                            if matches!(spec.control, nodecraft_types::ParamControl::Text { .. }) {
+                                                ui.painter().set(ground, egui::epaint::RectShape::filled(shown.response.rect, t.control_radius, t.prompt_fill));
+                                            }
+                                            intent = shown.inner;
                                         }
-                                        if controls::button("Reset all to default").size(Size::Card).show(ui, t).clicked() { intent = Some(None); }
+                                        if reset { intent = Some(None); }
                                         if let Some(value) = intent {
                                             request = Some(Intent::Parameters(serde_json::json!({"canvas":snapshot.canvas,"ids":snapshot.ids,"revision":snapshot.revision,"name":spec.name,"value":value})));
                                         }

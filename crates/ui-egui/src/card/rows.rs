@@ -136,10 +136,10 @@ pub(super) fn pick(response: &egui::Response, options: &[nodecraft_types::Choice
     let popup = crate::stock::menu_popup(egui::Popup::menu(response)).id(response.id.with("popup")).width(width);
     popup.show(|ui| {
         egui::ScrollArea::vertical().max_height(t.card_preview_height).show(ui, |ui| {
-            let row = ui.spacing().interact_size.y;
-            ui.set_width((width - ui.spacing().menu_margin.sum().x).max(row));
+            ui.set_width((width - ui.spacing().menu_margin.sum().x).max(t.control_height));
             for option in options {
-                if ui.add_sized([ui.available_width(), row], egui::Button::selectable(option.value == current, &option.label).truncate()).clicked() {
+                let row = controls::MenuRow { name: &option.label, chosen: Some(option.value == current), ..Default::default() };
+                if row.show(ui, t).clicked() {
                     chosen = (option.value != current).then(|| Some(Value::Text(option.value.clone())));
                     ui.close();
                 }

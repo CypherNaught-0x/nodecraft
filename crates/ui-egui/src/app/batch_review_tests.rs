@@ -11,7 +11,7 @@ use nodecraft_types::GenerationId;
 
 const SUBJECTS: NodeId = NodeId::from_bytes([1; 16]);
 const TIMES: NodeId = NodeId::from_bytes([2; 16]);
-const CARD: NodeId = NodeId::from_bytes([3; 16]);
+pub(super) const CARD: NodeId = NodeId::from_bytes([3; 16]);
 
 fn batch(session: &Session, id: NodeId, title: &str, text: &str, x: f32) -> Node {
     let mut node = session.kinds().get(nodecraft_nodes::batch::ID).unwrap().instantiate_instance(id, Default::default(), &Default::default()).unwrap();
@@ -23,7 +23,7 @@ fn batch(session: &Session, id: NodeId, title: &str, text: &str, x: f32) -> Node
 
 /// Subjects (a fox, an owl) × times (at dawn, at night) crossed into a text card whose last
 /// combination failed; `pairs` lists which combinations the result holds, in order.
-fn project(pairs: &[(usize, usize)], failed: Option<usize>) -> (Session, CanvasId) {
+pub(super) fn project(pairs: &[(usize, usize)], failed: Option<usize>) -> (Session, CanvasId) {
     let canvas = CanvasId::from_bytes([9; 16]);
     let scratch = Session::new(Project::new(ProjectId::from_bytes([8; 16]), "Scratch").unwrap()).unwrap();
     let mut project = Project::new(ProjectId::from_bytes([7; 16]), "Review").unwrap();
@@ -60,7 +60,7 @@ fn project(pairs: &[(usize, usize)], failed: Option<usize>) -> (Session, CanvasI
     (Session::new(project).unwrap(), canvas)
 }
 
-const CROSS: [(usize, usize); 4] = [(0, 0), (0, 1), (1, 0), (1, 1)];
+pub(super) const CROSS: [(usize, usize); 4] = [(0, 0), (0, 1), (1, 0), (1, 1)];
 
 fn press_at(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2, button: egui::PointerButton) {
     h.hover_at(pos);
@@ -165,7 +165,7 @@ fn review_items_steps_through_each_item_and_the_grid_picks_one() {
     // Built once, then reused frame after frame.
     let built = h.state().batch_review.as_ref().and_then(|r| r.cached()).unwrap();
 
-    click(&mut h, "Next ▶");
+    click(&mut h, "Next");
     assert!(h.query_by_label("Item 2 of 4").is_some());
     assert!(h.query_by_label("Times: at night").is_some());
     assert!(std::sync::Arc::ptr_eq(&built, &h.state().batch_review.as_ref().and_then(|r| r.cached()).unwrap()), "not rebuilt");
@@ -177,9 +177,9 @@ fn review_items_steps_through_each_item_and_the_grid_picks_one() {
     click(&mut h, "Failed");
     assert!(h.query_by_label("Item 4 of 4").is_some());
     assert!(h.query_by_label_contains("Run the card again").is_some());
-    assert!(h.query_by_label("Next ▶").is_some_and(|next| next.accesskit_node().is_disabled()), "the last item");
+    assert!(h.query_by_label("Next").is_some_and(|next| next.accesskit_node().is_disabled()), "the last item");
 
-    click(&mut h, "◀ Previous");
+    click(&mut h, "Previous");
     assert!(h.query_by_label("Item 3 of 4").is_some());
     assert_eq!(h.state().batch_review.as_ref().map(|r| r.item), Some(2));
     // Nothing in the document changed.

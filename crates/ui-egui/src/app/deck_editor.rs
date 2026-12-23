@@ -321,7 +321,7 @@ impl NodeCraftApp {
         let mut present = false;
         // Where an export goes: (as one PDF, the slides as PNGs).
         let mut export: Option<(bool, Vec<String>)> = None;
-        let notice = self.notice.clone();
+        let notice = self.notices.line(self.notice.as_ref());
         let content = ctx.content_rect();
         let gap = t.control_gap * 2.0;
         let frame_params = FrameParams {
@@ -374,8 +374,8 @@ impl NodeCraftApp {
                 });
             });
             // On a line of its own: beside the buttons it would push the editor out of the window.
-            if let Some(notice) = &notice {
-                ui.label(egui::RichText::new(notice).color(t.danger));
+            if let Some(notice) = notice {
+                notice.show(ui, &t);
             }
             let body = ui.available_rect_before_wrap();
             if !deck.writable {

@@ -4,7 +4,8 @@
 //! members' cards (their noodles end at its header). Everything here is view state except the
 //! commands it dispatches.
 use super::*;
-use crate::controls::{self, Look};
+use crate::controls::{self, Look, MenuRow};
+use crate::icons::Icon;
 use nodecraft_graph::Field;
 use nodecraft_types::FieldId;
 
@@ -132,30 +133,32 @@ pub(super) enum FieldAction {
 
 /// The card menu's field entries: put the selected nodes in a field, or take them out.
 pub(super) fn card_menu(ui: &mut egui::Ui, canvas: &Canvas, selection: &Selection, t: &Tokens) -> Option<FieldAction> {
-    let mut action = None;
-    ui.menu("Field", |ui| {
-        let any = !selection.nodes().is_empty();
+    ui.submenu(Icon::Fit, "Field", t.file_menu_width, |ui| {
+        let mut action = None;
+        let nobody = selection.nodes().is_empty().then_some("Select a card first");
         let member = selection.nodes().iter().any(|id| canvas.nodes().get(id).is_some_and(|n| n.field.is_some()));
-        if ui.add_enabled(any && member, egui::Button::new("Remove from field")).clicked() {
+        if ui.menu_row(Icon::Close, "Remove from field", nobody.or((!member).then_some("It is in no field"))).clicked() {
             action = Some(FieldAction::Clear);
-            ui.close();
         }
         if canvas.fields().is_empty() {
             ui.menu_note(egui::RichText::new("No fields yet: press F to make one").color(t.text_muted));
         }
         let fields: Vec<&Field> = canvas.fields().values().collect();
-        egui::ScrollArea::vertical().id_salt("assign_fields").max_height(t.tag_panel_height).show_rows(ui, t.tag_row_height, fields.len(), |ui, range| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        egui::ScrollArea::vertical().id_salt("assign_fields").max_height(t.tag_panel_height).show_rows(ui, t.control_height, fields.len(), |ui, range| {
             for field in fields.get(range).unwrap_or(&[]) {
-                let text = egui::RichText::new(format!("Move into {}", label(&field.title))).color(t.tag_color(field.color.as_deref()));
-                if ui.add_enabled(any, egui::Button::new(text).truncate()).clicked() {
+                let name = format!("Move into {}", label(&field.title));
+                let row = MenuRow { dot: Some(t.tag_color(field.color.as_deref())), name: &name, why_not: nobody, ..Default::default() };
+                if row.show(ui, t).clicked() {
                     action = Some(FieldAction::Assign(field.id));
-                    ui.close();
                 }
             }
         });
-    });
-    action
+        if action.is_some() {
+            ui.close();
+        }
+        action
+    })
+    .flatten()
 }
 
 impl NodeCraftApp {
@@ -353,32 +356,33 @@ impl NodeCraftApp {
             }
             if !blocked || egui::Popup::is_any_open(ui.ctx()) {
                 crate::stock::context_menu(&response, |ui| {
-                    if ui.button("Rename field…").clicked() {
+                    if ui.menu_row(Icon::Text, "Rename field…", None).clicked() {
                         rename = Some((field.id, field.title.clone()));
                         ui.close();
                     }
-                    if ui.button(if field.collapsed { "Expand field" } else { "Collapse field" }).clicked() {
+                    let (icon, words) = if field.collapsed { (Icon::Down, "Expand field") } else { (Icon::Up, "Collapse field") };
+                    if ui.menu_row(icon, words, None).clicked() {
                         action = Some(("field.update", json!({"canvas": self.canvas, "field": field.id, "collapsed": !field.collapsed})));
                         ui.close();
                     }
                     let members =
                         members_rect(canvas, &self.navigation.geometry.rects, canvas.nodes().values().filter(|n| n.field == Some(field.id)).map(|n| n.id));
-                    if ui.add_enabled(members.is_some(), egui::Button::new("Fit to members")).on_disabled_hover_text("The field has no members").clicked()
+                    if ui.menu_row(Icon::Fit, "Fit to members", members.is_none().then_some("The field has no members")).clicked()
                         && let Some(members) = members
                     {
                         action = Some(("field.update", json!({"canvas": self.canvas, "field": field.id, "rect": rect_json(zone(members, t), t)})));
                         ui.close();
                     }
-                    ui.menu("Field colour", |ui| {
-                        for (index, (id, name)) in crate::tags::PALETTE.iter().enumerate() {
-                            let text = egui::RichText::new(*name).color(t.tag_colors.get(index).copied().unwrap_or(t.text));
-                            if ui.button(text).clicked() {
+                    ui.submenu(Icon::Style, "Field colour", t.tag_panel_width, |ui| {
+                        for (id, name) in crate::tags::PALETTE {
+                            let row = crate::controls::MenuRow { name, dot: Some(t.tag_color(Some(id))), ..Default::default() };
+                            if row.show(ui, t).clicked() {
                                 action = Some(("field.update", json!({"canvas": self.canvas, "field": field.id, "color": id})));
                                 ui.close();
                             }
                         }
                     });
-                    if ui.button("Remove field (keep nodes)").clicked() {
+                    if ui.menu_row(Icon::Trash, "Remove field (keep nodes)", None).clicked() {
                         action = Some(("field.remove", json!({"canvas": self.canvas, "field": field.id})));
                         ui.close();
                     }

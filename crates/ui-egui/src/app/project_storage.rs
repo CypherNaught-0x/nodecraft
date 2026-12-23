@@ -2,6 +2,10 @@
 //! numbers are the engine's (`project.storage`); from 80% of a limit on, the window title and the
 //! File entry say so, so that a refusal never comes as a surprise.
 use super::*;
+use crate::controls::{self, Look};
+use crate::feedback::{Tone, remark};
+use crate::icons::Icon;
+use crate::type_roles::Role;
 use nodecraft_engine::project_storage::{Meter, StorageUse, counted};
 
 /// What the panel remembers between frames.
@@ -40,23 +44,15 @@ fn amount(bytes: u64) -> String {
 
 /// One limit: what is used of it in words, over a bar; a warning once nearly full.
 fn meter(ui: &mut egui::Ui, text: String, meter: Meter, t: &Tokens) {
-    if meter.nearly_full() {
-        crate::feedback::remark(ui, t, crate::feedback::Tone::Warning, text);
+    let color = if meter.nearly_full() {
+        remark(ui, t, Tone::Warning, text);
+        t.stale
     } else {
-        ui.label(egui::RichText::new(text).color(t.text));
-    }
-    let fill = match meter.percent() {
-        // egui draws the least it can as a dot, which would say that something is used.
-        0 => egui::Color32::TRANSPARENT,
-        _ if meter.nearly_full() => t.stale,
-        _ => t.text,
+        ui.add(egui::Label::new(Role::Hint.text(text, t.text)).wrap());
+        t.accent
     };
-    ui.add(egui::ProgressBar::new(meter.percent() as f32 / 100.0).fill(fill).desired_height(t.control_gap)).on_hover_text(format!("{}% full", meter.percent()));
-    ui.add_space(t.control_gap / 2.0);
-}
-
-fn heading(ui: &mut egui::Ui, text: &str, t: &Tokens) {
-    ui.label(crate::type_roles::Role::Name.text(text, t.text));
+    controls::meter(ui, t, meter.percent() as f32 / 100.0, color).on_hover_text(format!("{}% full", meter.percent()));
+    ui.add_space(t.space_xs);
 }
 
 impl NodeCraftApp {
@@ -91,7 +87,7 @@ impl NodeCraftApp {
         let mut remove = false;
         let panel = &mut self.project_storage;
         crate::floating::panel(ctx, "Project storage", egui::Id::new("nodecraft.project_storage"), crate::floating::Home::RightTop, t)
-            .default_width(t.tag_panel_width)
+            .default_width(t.side_panel_width.min(crate::floating::body_width(ctx, t)))
             .open(&mut open)
             .show(ctx, |ui| match &used {
                 Ok(used) => remove = body(ui, panel, used, unused, running, t),
@@ -117,8 +113,7 @@ impl NodeCraftApp {
 /// The panel's content; whether the person confirmed removing the unused media. While `running`,
 /// some of it may belong to runs in progress, so none can be removed.
 fn body(ui: &mut egui::Ui, panel: &mut ProjectStoragePanel, used: &StorageUse, (files, bytes): (u64, u64), running: bool, t: &Tokens) -> bool {
-    ui.add_space(t.control_gap);
-    heading(ui, "Media in this project", t);
+    controls::section_head(ui, t, "Media in this project", "");
     meter(ui, format!("{} of {} files", used.files.used, used.files.limit), used.files, t);
     meter(ui, format!("{} of {}", amount(used.bytes.used), amount(used.bytes.limit)), used.bytes, t);
     let mut remove = false;
@@ -129,37 +124,38 @@ fn body(ui: &mut egui::Ui, panel: &mut ProjectStoragePanel, used: &StorageUse, (
             (_, false) => "Every file is in use.",
             (_, true) => "Every file is in use. Delete media or results you don't need to make room.",
         };
-        ui.label(egui::RichText::new(text).color(t.text_muted));
+        controls::note(ui, t, text);
     } else if running {
         panel.confirming = false;
         let text = format!("{} ({}) not on any canvas. Runs in progress may still need some of it.", counted(files), amount(bytes));
-        ui.label(egui::RichText::new(text).color(t.text_muted));
-        ui.add_enabled(false, egui::Button::new("Remove unused media…")).on_disabled_hover_text("Wait for the runs in progress to finish, or cancel them");
+        controls::note(ui, t, &text);
+        controls::button("Remove unused media…").enabled(Some("Wait for the runs in progress to finish, or cancel them")).show(ui, t);
     } else if panel.confirming {
-        ui.label(
-            egui::RichText::new(format!(
+        crate::floating::facts(ui, t, |ui| {
+            let ask = format!(
                 "Remove {} ({}) for good? The canvases stay as they are, but you can no longer undo or redo to a step that shows this media, or past it.",
                 counted(files),
                 amount(bytes)
-            ))
-            .color(t.text),
-        );
-        ui.horizontal(|ui| {
-            remove = ui.button("Remove for good").clicked();
-            if ui.button("Keep").clicked() {
-                panel.confirming = false;
-            }
+            );
+            ui.add(egui::Label::new(Role::Hint.text(ask, t.text)).wrap());
+            crate::floating::answers(ui, t, |ui| {
+                remove = controls::button("Remove for good").look(Look::DangerFinal).show(ui, t).clicked();
+                if controls::button("Keep").look(Look::Quiet).show(ui, t).clicked() {
+                    panel.confirming = false;
+                }
+            });
         });
     } else {
-        ui.label(egui::RichText::new(format!("{} ({}) unused: only undo still keeps this media.", counted(files), amount(bytes))).color(t.text_muted));
-        if ui.button("Remove unused media…").on_hover_text("Make room by letting go of media that no canvas uses").clicked() {
+        controls::note(ui, t, &format!("{} ({}) unused: only undo still keeps this media.", counted(files), amount(bytes)));
+        let button = controls::button("Remove unused media…").show(ui, t);
+        if button.on_hover_text("Make room by letting go of media that no canvas uses").clicked() {
             panel.confirming = true;
             panel.outcome = None;
         }
     }
     match &panel.outcome {
         Some(Ok(done)) => {
-            ui.label(egui::RichText::new(done).color(t.text_muted));
+            controls::standing(ui, t, Icon::Success, t.done, done);
         }
         Some(Err(why)) => {
             crate::feedback::inline_error(ui, t, why);
@@ -167,10 +163,9 @@ fn body(ui: &mut egui::Ui, panel: &mut ProjectStoragePanel, used: &StorageUse, (
         None => {}
     }
     if let Some(recovery) = &used.recovery {
-        ui.add_space(t.control_gap / 2.0);
-        ui.separator();
-        heading(ui, "Recovery copy", t);
-        ui.label(egui::RichText::new("What NodeCraft keeps in case it closes unexpectedly. Saving the project makes room here.").color(t.text_muted));
+        controls::section_head(ui, t, "Recovery copy", "");
+        controls::note(ui, t, "What NodeCraft keeps in case it closes unexpectedly. Saving the project makes room here.");
+        ui.add_space(t.space_xs);
         meter(ui, format!("{} of {} media files", recovery.files.used, recovery.files.limit), recovery.files, t);
         meter(ui, format!("{} of {} of media", amount(recovery.bytes.used), amount(recovery.bytes.limit)), recovery.bytes, t);
         meter(ui, format!("{} of {} of edits since the last save", amount(recovery.edits.used), amount(recovery.edits.limit)), recovery.edits, t);

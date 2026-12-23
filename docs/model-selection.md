@@ -1,9 +1,9 @@
 # Model selection
 
 The production `generation.image` card opens a provider-grouped model picker. Search matches
-catalog IDs, labels and providers. **Selectable only**, on by default, hides options that can't be
-chosen and says how many; turned off, they are listed disabled, with a reason and the model's
-mode/input-role details. Quality and typical latency are catalog hints. Free, usage-based
+catalog IDs, labels and providers. **Fits**, the filter it opens with, hides options that can't be
+chosen and says how many; **All** lists them disabled, with a reason. **Model details** in the header
+shows the highlighted model's modes, input roles, limits and full rate. Quality and typical latency are catalog hints. Free, usage-based
 and per-call/unit rates remain distinct; these are model rates, not a computed run quote.
 Choosing or applying a model never launches a provider or grants paid-run consent.
 

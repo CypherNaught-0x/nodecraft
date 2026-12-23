@@ -447,8 +447,7 @@ mod tests {
     fn click_toolbar_button_opens_search_and_focuses_input() {
         let mut h = harness();
         let label = &crate::shortcut::with_shortcut(&h.ctx, "Search", "Command+F");
-        crate::app::topbar_tests::reveal(&mut h, label);
-        h.get_by_role_and_label(Role::Button, label).click();
+        crate::app::topbar_tests::open_entry(&mut h, label);
         h.run();
         assert!(h.state().search.open);
         assert_eq!(h.ctx.memory(|m| m.focused()), Some(h.state().search_input_id()), "the opened input takes focus");

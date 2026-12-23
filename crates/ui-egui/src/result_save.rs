@@ -1,7 +1,7 @@
 //! The same exact-result save actions on previews, cards and toolbars (#967).
 //! This module only reports history intents; the app owns dialogs and background writers.
 use crate::stock::StockUi as _;
-use crate::{history::HistoryIntent, icons::Icon, theme::Tokens};
+use crate::{controls::MenuRow, history::HistoryIntent, icons::Icon, theme::Tokens};
 use nodecraft_graph::Node;
 use nodecraft_types::{AssetRef, Error, GenerationId, Value};
 use std::sync::Arc;
@@ -132,8 +132,8 @@ pub(crate) fn preview(node: &Node, hit: Hit) -> Targets {
 pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t: &Tokens) -> Option<HistoryIntent> {
     let targets = checked.as_ref().map(Vec::as_slice).unwrap_or_default();
     if targets.is_empty() {
-        ui.add_enabled(false, Icon::Save.button(ui, "Save as…", t));
-        ui.add_enabled(false, Icon::Open.button(ui, "Save to folder…", t));
+        ui.menu_row(Icon::Save, "Save as…", Some(""));
+        ui.menu_row(Icon::Open, "Save to folder…", Some(""));
         let why = checked.as_ref().err().map_or("No saved media result. Generate or select a media result first.", |error| error.message.as_str());
         ui.menu_note(egui::RichText::new(why).color(t.text_muted));
         return None;
@@ -141,40 +141,20 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t
     let mut intent = None;
     let no_folder = crate::app::folder_saving_unavailable();
     if let [target] = targets {
-        if ui.add(Icon::Save.button(ui, "Save as…", t)).clicked() {
+        if ui.menu_row(Icon::Save, "Save as…", None).clicked() {
             intent = Some(target.file());
         }
-        let response = ui.add_enabled(no_folder.is_none(), Icon::Open.button(ui, "Save to folder…", t));
-        if response.clicked() {
+        if ui.menu_row(Icon::Open, "Save to folder…", no_folder).clicked() {
             intent = Some(target.folder());
         }
-        response.on_disabled_hover_text(no_folder.unwrap_or_default());
     } else {
         // A submenu takes no ellipsis; its items open the dialog (#1118).
-        ui.menu("Save as", |ui| {
-            for target in targets {
-                if ui.add(Icon::Save.button(ui, &target.label, t)).clicked() {
-                    intent = Some(target.file());
-                }
-            }
-            if intent.is_some() {
-                ui.close();
-            }
-        });
-        ui.add_enabled_ui(no_folder.is_none(), |ui| {
-            ui.menu("Save to folder", |ui| {
-                for target in targets {
-                    if ui.add(Icon::Open.button(ui, &target.label, t)).clicked() {
-                        intent = Some(target.folder());
-                    }
-                }
-                if intent.is_some() {
-                    ui.close();
-                }
-            });
-        })
-        .response
-        .on_disabled_hover_text(no_folder.unwrap_or_default());
+        intent = each(ui, Icon::Save, "Save as", targets.iter(), Target::file, t);
+        if no_folder.is_some() {
+            ui.menu_row(Icon::Open, "Save to folder", no_folder);
+        } else {
+            intent = each(ui, Icon::Open, "Save to folder", targets.iter(), Target::folder, t).or(intent);
+        }
     }
     if intent.is_none() && !cfg!(target_arch = "wasm32") {
         intent = recipe_items(ui, targets, include_recipe, t);
@@ -185,36 +165,42 @@ pub(crate) fn menu(ui: &mut egui::Ui, checked: &Targets, include_recipe: bool, t
     intent
 }
 
+/// A submenu with a row for each of `targets`; what `ask` makes of the one clicked.
+fn each<'a>(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    name: &str,
+    targets: impl Iterator<Item = &'a Target>,
+    ask: fn(&Target) -> HistoryIntent,
+    t: &Tokens,
+) -> Option<HistoryIntent> {
+    ui.submenu(icon, name, t.file_menu_width, |ui| {
+        let clicked = targets.filter(|target| ui.menu_row(icon, &target.label, None).clicked()).last();
+        if clicked.is_some() {
+            ui.close();
+        }
+        clicked.map(ask)
+    })
+    .flatten()
+}
+
 /// The recipe choice and its preview, when one of `targets` is an image.
-fn recipe_items(ui: &mut egui::Ui, targets: &[Target], mut include: bool, t: &Tokens) -> Option<HistoryIntent> {
+fn recipe_items(ui: &mut egui::Ui, targets: &[Target], include: bool, t: &Tokens) -> Option<HistoryIntent> {
     let images: Vec<&Target> = targets.iter().filter(|target| target.image).collect();
     if images.is_empty() {
         return None;
     }
     let mut intent = None;
-    // Its box stands under the signs of the rows around it.
-    let recipe = ui.horizontal(|ui| {
-        ui.add_space(ui.spacing().button_padding.x);
-        ui.check(&mut include, crate::app::INCLUDE_RECIPE).on_hover_text(crate::app::INCLUDE_RECIPE_HINT)
-    });
-    if recipe.inner.changed() {
-        intent = Some(HistoryIntent::IncludeRecipe(include));
+    let recipe = MenuRow { name: crate::app::INCLUDE_RECIPE, ticked: Some(include), ..Default::default() }.show(ui, t);
+    if recipe.on_hover_text(crate::app::INCLUDE_RECIPE_HINT).clicked() {
+        intent = Some(HistoryIntent::IncludeRecipe(!include));
     }
     if let [target] = images.as_slice() {
-        if ui.add(Icon::Info.button(ui, crate::app::PREVIEW_RECIPE, t)).clicked() {
+        if ui.menu_row(Icon::Info, crate::app::PREVIEW_RECIPE, None).clicked() {
             intent = Some(target.recipe());
         }
     } else {
-        ui.menu("Preview recipe", |ui| {
-            for target in images {
-                if ui.add(Icon::Info.button(ui, &target.label, t)).clicked() {
-                    intent = Some(target.recipe());
-                }
-            }
-            if intent.is_some() {
-                ui.close();
-            }
-        });
+        intent = each(ui, Icon::Info, "Preview recipe", images.into_iter(), Target::recipe, t).or(intent);
     }
     intent
 }

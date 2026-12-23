@@ -1,5 +1,5 @@
 //! Public UI evidence uses each source revision's actual complete builtin catalog.
-use super::*;
+use super::{tests::facts, *};
 use egui_kittest::{Harness, kittest::Queryable};
 
 struct Scene {
@@ -48,7 +48,7 @@ fn magnific38_actual_picker_selects_the_model_and_shows_unknown_usage_cost() {
         let model = harness.state().catalog.get("magnific.precision-v2").unwrap();
         assert_eq!(price_label(model), "Usage based (USD)");
         assert_eq!(model.quote(&Default::default()).unwrap(), None);
-        assert!(harness.query_all_by_label_contains("Usage based (USD)").next().is_some());
+        assert!(facts(&harness, "Magnific Precision V2").contains("Usage based"));
         harness.get_by_label("Magnific Precision V2").click();
         harness.run();
         assert_eq!(harness.state().outcome, Outcome::Chosen("magnific.precision-v2".into()));

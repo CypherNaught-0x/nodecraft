@@ -1,5 +1,6 @@
 //! Explicit, bounded presentation of the engine's read-only last staleness check.
 use super::*;
+use crate::controls;
 use crate::navigation::{Geometry, SessionIdentity};
 use nodecraft_types::ProjectId;
 use std::sync::Arc;
@@ -242,32 +243,43 @@ impl NodeCraftApp {
             let mut shown = notices::Shown::default();
             let notice_id = ui.id().with("notice");
             let previous_size = egui::AreaState::load(ui.ctx(), notice_id).map(|state| state.rect().size());
+            let place = self.notices.make_room(ui.ctx(), viewport, previous_size, t);
             let area = egui::Area::new(notice_id)
                 .order(egui::Order::Foreground)
                 .anchor(egui::Align2::LEFT_BOTTOM, Vec2::new(t.card_padding, -t.card_padding))
                 .show(ui.ctx(), |ui| {
-                    crate::theme::bar_frame(t).show(ui, |ui| {
-                        ui.set_max_width((2.0 * t.card_width).min(viewport.width().max(0.0)));
-                        if offer {
-                            self.show_offer(ui, t);
-                            if !self.notices.is_empty() || hidden.is_some() || self.stale_snapshot.is_some() {
-                                ui.separator();
+                    crate::theme::bar_frame(t).inner_margin(Vec2::new(t.space_m, t.space_s)).show(ui, |ui| {
+                        ui.set_max_width(place.width);
+                        let mut add = |ui: &mut egui::Ui| {
+                            if offer {
+                                self.show_offer(ui, t);
+                                if !self.notices.is_empty() || hidden.is_some() || self.stale_snapshot.is_some() {
+                                    ui.separator();
+                                }
                             }
-                        }
-                        shown = self.notices.show(ui, t);
-                        // The hidden-draft reminder is a standing state, not a message: it shows
-                        // when no notice is up, and its button stays either way.
-                        if let Some(hidden) = hidden
-                            && self.notices.is_empty()
-                        {
-                            ui.label(hidden);
-                        }
-                        if hidden.is_some() && ui.button("Discard drafts").clicked() {
-                            self.editors.clear();
-                        }
-                        if let Some(snapshot) = &self.stale_snapshot {
-                            ui.add(egui::Label::new(snapshot.text.as_str()).wrap());
-                            dismiss_check = ui.low_button("Dismiss check").clicked();
+                            shown = self.notices.show(ui, t);
+                            // The hidden-draft reminder is a standing state, not a message: it shows
+                            // when no notice is up, and its button stays either way.
+                            if let Some(hidden) = hidden
+                                && self.notices.is_empty()
+                            {
+                                crate::feedback::remark(ui, t, crate::feedback::Tone::Warning, hidden);
+                            }
+                            let button = |words| controls::button(words).size(controls::Size::Card);
+                            if hidden.is_some() && button("Discard drafts").show(ui, t).clicked() {
+                                self.editors.clear();
+                            }
+                            if let Some(snapshot) = &self.stale_snapshot {
+                                ui.add(egui::Label::new(snapshot.text.as_str()).wrap());
+                                dismiss_check = button("Dismiss check").show(ui, t).clicked();
+                            }
+                        };
+                        match place.height {
+                            // Below a panel: the newest in sight, the others a scroll away.
+                            Some(height) => {
+                                egui::ScrollArea::vertical().id_salt("notices").max_height(height).show(ui, add);
+                            }
+                            None => add(ui),
                         }
                     });
                 });

@@ -371,11 +371,11 @@ pub(crate) fn control_with_mode(
                 .wrap_mode(egui::TextWrapMode::Truncate)
                 .selected_text(options.iter().find(|o| o.value == current).map_or("Choose…", |o| o.label.as_str()))
                 .show_choice(ui, |ui| {
-                    let row = ui.spacing().interact_size.y;
-                    ui.set_width((width - ui.spacing().menu_margin.sum().x).max(row));
+                    ui.set_width((width - ui.spacing().menu_margin.sum().x).max(t.control_height));
                     // ComboBox owns the popup's only vertical scroll area.
                     for option in options {
-                        if ui.add_sized([ui.available_width(), row], egui::Button::selectable(option.value == current, &option.label).truncate()).clicked() {
+                        let row = controls::MenuRow { name: &option.label, chosen: Some(option.value == current), ..Default::default() };
+                        if row.show(ui, t).clicked() {
                             selected = option.value.clone();
                             ui.close();
                         }
@@ -450,7 +450,7 @@ pub(crate) fn control_with_mode(
                 ),
             };
             ui.add_sized([ui.available_width(), t.body_size + t.control_gap], egui::Label::new(summary).truncate());
-            if value.is_some() && ui.low_button("Remove").clicked() {
+            if value.is_some() && controls::button("Remove").size(controls::Size::Card).show(ui, t).clicked() {
                 return Some(None);
             }
         }
@@ -475,21 +475,16 @@ impl Place<'_> {
     pub(super) fn show(self, ui: &mut egui::Ui, preview: String, multiline: bool, t: &Tokens) -> egui::Response {
         let response = match self {
             Self::Below(label) => {
-                let response = if multiline {
-                    // A wrapping Button treats add_sized as a minimum and can grow beyond the
-                    // card. Keep native button focus/input but paint the wrapped preview ourselves.
-                    let response = ui.add_sized([ui.available_width(), t.body_size * t.text_rows as f32], egui::Button::new("").frame(false));
-                    let area = response.rect;
-                    let mut job = egui::text::LayoutJob::simple(preview, FontId::proportional(t.body_size), t.text, area.width());
-                    job.wrap.max_rows = t.text_rows;
-                    job.wrap.overflow_character = Some('…');
-                    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-                    ui.painter().with_clip_rect(area.intersect(ui.clip_rect())).galley(area.min, galley, t.text);
-                    response
-                } else {
-                    ui.add_sized(Vec2::new(ui.available_width(), t.control_row_height / 2.0), egui::Button::new(preview).frame(false).truncate())
-                }
-                .labelled_by(label);
+                let (rows, height) = if multiline { (t.text_rows, t.body_size * t.text_rows as f32) } else { (1, t.control_row_height / 2.0) };
+                let (area, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+                let mut job = egui::text::LayoutJob::simple(preview, FontId::proportional(t.body_size), t.text, area.width());
+                job.wrap.max_rows = rows;
+                job.wrap.overflow_character = Some('…');
+                let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+                let at = if multiline { area.min } else { area.center() - galley.size() / 2.0 };
+                ui.painter().with_clip_rect(area.intersect(ui.clip_rect())).galley(at, galley, t.text);
+                crate::focus::ring_if_focused(ui, ui.painter(), &response, area, f32::from(t.control_radius), 1.0, t);
+                let response = response.labelled_by(label);
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, ui.is_enabled(), ""));
                 ui.ctx().accesskit_node_builder(response.id, |node| node.clear_label());
                 return response;

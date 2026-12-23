@@ -356,7 +356,7 @@ fn results966_folder_preview_progress_cancel_and_quit_share_the_engine_receipt()
         }
         let dir = tempfile::tempdir().unwrap();
         h.state_mut().exports.answer = Some(dir.path().to_path_buf());
-        h.get_by_label("File").click();
+        crate::app::topbar_tests::open_entry(&mut h, "File");
         h.run_steps(2);
         h.get_by_label("Save workflow results…").click();
         h.run_steps(3);

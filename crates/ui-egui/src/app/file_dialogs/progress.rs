@@ -61,10 +61,7 @@ impl NodeCraftApp {
         let t = *self.theme.tokens();
         let mut cancel = false;
         crate::floating::ask(ctx, egui::Id::new("file_progress367"), shown.title, &t, |ui| {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(shown.step);
-            });
+            controls::busy(ui, &t, shown.step);
             crate::floating::answers(ui, &t, |ui| {
                 let button = controls::button("Cancel").enabled(shown.cannot_cancel).show(ui, &t);
                 cancel = button.on_hover_text("Stop, keeping the file and the open project as they were").clicked();

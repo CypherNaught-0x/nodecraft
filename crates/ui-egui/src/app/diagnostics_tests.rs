@@ -31,8 +31,7 @@ fn harness(size: Vec2, kind: ThemeKind, log: Option<Diagnostics>) -> Harness<'st
 }
 
 fn choose(h: &mut Harness<'static, NodeCraftApp>, entry: &str) {
-    crate::app::topbar_tests::reveal(h, "File");
-    h.get_by_label("File").click();
+    crate::app::topbar_tests::open_entry(h, "File");
     h.run();
     // The menu scrolls in a short window.
     h.get_by_label(entry).scroll_to_me();
@@ -158,8 +157,7 @@ fn without_a_log_folder_its_entry_says_why() {
     let log = Diagnostics::default();
     log.keep_files(None);
     let mut h = harness(Vec2::new(1000.0, 700.0), ThemeKind::Dark, Some(log));
-    crate::app::topbar_tests::reveal(&mut h, "File");
-    h.get_by_label("File").click();
+    crate::app::topbar_tests::open_entry(&mut h, "File");
     h.run();
     let entry = h.get_by_label("Open log folder");
     assert!(entry.accesskit_node().is_disabled());

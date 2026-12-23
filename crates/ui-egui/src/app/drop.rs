@@ -192,8 +192,9 @@ impl NodeCraftApp {
                     .show(ui.ctx(), |ui| {
                         crate::theme::panel_frame(t)
                             .show(ui, |ui| {
-                                ui.label("Reading dropped files…");
-                                let button = ui.add_enabled(!other_owner, egui::Button::new("Cancel file reading"));
+                                ui.label(crate::type_roles::Role::Name.text("Reading dropped files…", t.text));
+                                let why_not = other_owner.then_some("Finish the text edit, menu or gesture first");
+                                let button = crate::controls::button("Cancel file reading").size(crate::controls::Size::Card).enabled(why_not).show(ui, t);
                                 // egui can report a click from the previous pointer position
                                 // when release precedes PointerMoved in this input frame.
                                 // Refuse ambiguous bursts and any actual outside release.
@@ -207,7 +208,7 @@ impl NodeCraftApp {
                                 });
                                 let cancel = button.clicked() && release_inside;
                                 if let Some(notice) = &self.notice {
-                                    ui.label(notice);
+                                    ui.add(egui::Label::new(crate::type_roles::Role::Hint.text(notice, t.text_muted)).wrap());
                                 }
                                 cancel
                             })

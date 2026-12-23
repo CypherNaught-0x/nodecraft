@@ -3,7 +3,7 @@
 //! and Comments stay in the row, the navigation panel leaves the canvas mostly clear, and the
 //! panels and windows opened from the shell stay on the screen.
 use super::panel_check::{check_menu, check_open_panels};
-use super::topbar_tests::reveal;
+use super::topbar_tests::open_entry;
 use super::*;
 use egui::accesskit::Role;
 use egui_kittest::{
@@ -123,8 +123,7 @@ fn the_more_menu_holds_only_what_the_row_has_no_room_for() {
 fn an_open_panels_entry_stays_in_the_row() {
     let mut h = harness(Vec2::new(800.0, 520.0), crate::theme::ThemeKind::Dark);
     assert!(h.query_by_role_and_label(Role::Button, "Budgets").is_none(), "Budgets starts in More at this size");
-    reveal(&mut h, "Budgets");
-    h.get_by_role_and_label(Role::Button, "Budgets").click();
+    open_entry(&mut h, "Budgets");
     h.run_steps(12);
     assert!(h.state().budgets.open);
     let budgets = h.get_by_role_and_label(Role::Button, "Budgets");
@@ -231,15 +230,13 @@ fn panels_and_windows_stay_on_screen_at_every_size() {
     for size in SIZES {
         let mut h = harness(size, crate::theme::ThemeKind::Dark);
         for label in ["Techniques", "Budgets", "API keys"] {
-            reveal(&mut h, label);
-            h.get_by_role_and_label(Role::Button, label).click();
+            open_entry(&mut h, label);
             h.run_steps(12);
             check_open_panels(&h, &format!("{label} at {size:?}"));
-            reveal(&mut h, label);
-            h.get_by_role_and_label(Role::Button, label).click();
+            open_entry(&mut h, label);
             h.run_steps(12);
         }
-        h.get_by_label("File").click();
+        open_entry(&mut h, "File");
         h.run_steps(4);
         check_menu(&h, topbar::file_popup_id(), &format!("File menu at {size:?}"));
         h.key_press(egui::Key::Escape);
@@ -269,7 +266,7 @@ fn file1123_menu_opens_below_file_lists_recent_and_escape_closes_only_it() {
     let file = h.get_by_role_and_label(Role::Button, "File").rect();
     let bar = h.state().topbar_rect();
     assert!(bar.contains_rect(file) && file.left() - bar.left() < 20.0, "File leads the row: {file:?} {bar:?}");
-    h.get_by_role_and_label(Role::Button, "File").click();
+    open_entry(&mut h, "File");
     h.run_steps(4);
     assert!(h.state().files.menu_open());
     check_menu(&h, topbar::file_popup_id(), "File menu at 640 × 400");
@@ -306,13 +303,13 @@ fn tags1123_the_tag_filter_entry_opens_the_panel_and_counts_matches() {
     let mut h = harness(SIZES[2], crate::theme::ThemeKind::Dark);
     let entry = h.get_by_role_and_label(Role::Button, "Tag filter").rect();
     assert!(h.state().topbar_rect().contains_rect(entry));
-    h.get_by_role_and_label(Role::Button, "Tag filter").click();
+    open_entry(&mut h, "Tag filter");
     h.run();
     assert!(h.state().tag_filter.open);
     assert!(h.state().tag_rect().top() >= h.state().topbar_rect().bottom(), "the panel opens below the row");
     h.get_by_label("Tag filter · highlight matches");
     // The entry closes it again.
-    h.get_by_role_and_label(Role::Button, "Tag filter").click();
+    open_entry(&mut h, "Tag filter");
     h.run();
     assert!(!h.state().tag_filter.open);
     // An active filter: every untagged card matches.
@@ -359,7 +356,7 @@ fn file1123_from_more_opens_below_more() {
     let more = h.get_by_role_and_label(Role::Button, "More").rect();
     h.get_by_role_and_label(Role::Button, "More").click();
     h.run();
-    h.get_by_role_and_label(Role::Button, "File").click();
+    open_entry(&mut h, "File");
     h.run_steps(4);
     assert!(h.state().files.menu_open());
     check_menu(&h, topbar::file_popup_id(), "File menu from More at 150 × 400");
@@ -386,7 +383,7 @@ fn file1123_a_full_recent_list_scrolls_in_a_short_window() {
         h.run();
         let what = format!("{percent} %");
         let file = h.get_by_role_and_label(Role::Button, "File").rect();
-        h.get_by_role_and_label(Role::Button, "File").click();
+        open_entry(&mut h, "File");
         h.run_steps(4);
         check_menu(&h, topbar::file_popup_id(), &format!("File menu at {what}"));
         let menu = egui::AreaState::load(&h.ctx, topbar::file_popup_id()).unwrap().rect();
@@ -413,8 +410,7 @@ fn file1123_a_full_recent_list_scrolls_in_a_short_window() {
 fn a_panels_last_button_can_be_pressed_in_the_smallest_window() {
     let mut h = harness(SIZES[0], crate::theme::ThemeKind::Dark);
     assert!(h.query_by_label("Fit all").is_some());
-    reveal(&mut h, "Budgets");
-    h.get_by_role_and_label(Role::Button, "Budgets").click();
+    open_entry(&mut h, "Budgets");
     h.run();
     assert!(h.query_by_label("Fit all").is_none(), "a panel has its room");
     let id = egui::Id::new("nodecraft.budgets");

@@ -1,7 +1,7 @@
 //! The look and the behaviour of questions and panel headers, drawn on their own.
 use egui::accesskit::Role as Kind;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
 use super::*;
 use crate::controls::{Look, button};
@@ -78,6 +78,33 @@ fn a_panels_scroll_bar_takes_nothing_from_its_content() {
     let [_, around, _] = t.button_padding_x;
     assert!((clear.right() - around - (tall.right() - t.card_padding - t.stroke_hairline)).abs() < 1.0, "its words end with the content: {clear:?} {tall:?}");
     assert!(clear.right() < tall.right() && clear.height() >= 32.0);
+}
+
+/// The header's own button is a toggle beside the close button: it says whether it is on, and
+/// pressing it neither closes the panel nor moves it.
+#[test]
+fn a_panels_header_button_turns_something_on_and_off() {
+    let mut h = window(Vec2::new(600.0, 400.0), (true, false), |ctx, t, (open, on): &mut (bool, bool)| {
+        let area = ctx.content_rect();
+        set_bounds(ctx, Bounds { area, home: area.right_top(), opens: area.height() });
+        panel(ctx, "Models", Id::new("models"), Home::RightTop, t).open(open).toggle(Icon::Info, "Model details", on).show(ctx, |ui| {
+            ui.label("Rows");
+        });
+    });
+    h.run();
+    let place = |h: &Harness<'static, (bool, bool)>| egui::AreaState::load(&h.ctx, Id::new("models")).unwrap().rect();
+    let before = place(&h);
+    let (info, close) = (h.get_by_role_and_label(Kind::Button, "Model details").rect(), h.get_by_role_and_label(Kind::Button, "Close window").rect());
+    assert_eq!((info.size(), info.center().y), (close.size(), close.center().y));
+    assert!(info.right() <= close.left() && close.right() <= before.right(), "{info:?} {close:?} in {before:?}");
+    for on in [true, false] {
+        h.get_by_role_and_label(Kind::Button, "Model details").click();
+        h.run();
+        assert_eq!(*h.state(), (true, on));
+        let said = h.get_by_role_and_label(Kind::Button, "Model details").accesskit_node().toggled();
+        assert_eq!(said, Some(if on { egui::accesskit::Toggled::True } else { egui::accesskit::Toggled::False }));
+        assert_eq!(place(&h), before);
+    }
 }
 
 /// The main answer is far right and first for the keyboard, what loses work far left, and each is

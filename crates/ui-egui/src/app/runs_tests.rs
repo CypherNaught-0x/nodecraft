@@ -795,7 +795,7 @@ fn a_stopped_card_can_be_continued_with_what_waited_for_it() {
     slow.polls = u32::MAX;
     let mock = image(slow);
     let mut h = chain_running(making(mock.clone()));
-    press(&mut h, Role::Button, super::queue_panel::STOP);
+    press(&mut h, Role::Button, crate::card::states::STOP);
     frames_until(&mut h, idle);
     assert_eq!((mock.requests().len(), mock.cancelled().len()), (1, 1));
     assert_eq!(h.query_all_by_label("Stopped").count(), 2, "both cards say so");
@@ -990,15 +990,15 @@ fn a_running_card_has_a_button_that_stops_it() {
     slow.polls = u32::MAX;
     let mock = image(slow);
     let mut h = scene(making(mock.clone()));
-    assert!(h.query_by_label(super::queue_panel::STOP).is_none(), "nothing runs yet");
+    assert!(h.query_by_label(crate::card::states::STOP).is_none(), "nothing runs yet");
     press(&mut h, Role::Button, "Generate");
     frames_until(&mut h, |app| app.run_confirm.is_some());
     accept(&mut h);
     frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.card_status(C, N).is_some_and(|s| s.starts_with("Generating "))));
-    press(&mut h, Role::Button, super::queue_panel::STOP);
+    press(&mut h, Role::Button, crate::card::states::STOP);
     frames_until(&mut h, idle);
     assert_eq!(mock.cancelled().len(), 1);
-    assert!(h.query_by_label(super::queue_panel::STOP).is_none());
+    assert!(h.query_by_label(crate::card::states::STOP).is_none());
     h.get_by_label("Stopped");
     assert!(h.query_by_label_contains("failed").is_none());
 }
@@ -1016,11 +1016,20 @@ fn a_result_cut_short_waits_in_the_queue_and_says_why() {
     open_queue(&mut h);
     h.get_by_label("1 result isn't on its card");
     h.run();
-    h.get_by_label(reason);
-    for button in ["Put on canvas", "Discard"] {
-        assert!(h.ctx.content_rect().contains_rect(h.get_by_role_and_label(Role::Button, button).rect()), "{button} stays in the window");
+    h.get_by_label(&crate::palette::sentence(reason));
+    h.get_by_label("Paid for, not on its card yet");
+    // "Retry", on the failed job below, runs the card again and pays again: keeping what was made is
+    // called something else. The card behind the panel offers the first one too.
+    let panel = egui::AreaState::load(&h.ctx, egui::Id::new("nodecraft.queue")).unwrap().rect();
+    for button in ["Keep result", "Put on canvas", "Discard"] {
+        let there: Vec<_> = h.get_all_by_role_and_label(Role::Button, button).map(|button| button.rect()).filter(|rect| panel.contains_rect(*rect)).collect();
+        let [rect] = there.as_slice() else { panic!("one {button} in the queue: {there:?}") };
+        assert!(h.ctx.content_rect().contains_rect(*rect), "{button} stays in the window");
     }
     shot(&mut h, "speech-cut-short-held");
+    // Its job knew that it cost something. With that gone, nothing says so, and it may have been free.
+    press(&mut h, Role::Button, "Clear finished");
+    h.get_by_label("Made, not on its card yet");
 }
 
 #[test]

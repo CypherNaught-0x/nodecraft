@@ -4,7 +4,10 @@
 //! expand open the mask editor, Make Element makes one from this image, and Split into grid
 //! keeps its own size controls (drawn by the caller).
 use super::{NodeCraftApp, mask_editor};
+use crate::controls::MenuRow;
+use crate::icons::Icon;
 use crate::ids;
+use crate::theme::Tokens;
 use nodecraft_engine::image_tool_cmds::{Entry, Tool};
 use nodecraft_engine::mask_cmds;
 use nodecraft_graph::{Endpoint, Node};
@@ -34,7 +37,7 @@ fn paid(tool: Tool) -> bool {
 
 /// Draws `entry` (anything but Split into grid); the request when it is clicked. `has_image`:
 /// the card holds an image now, which the mask editor paints over.
-pub(super) fn button(ui: &mut egui::Ui, entry: &Entry, node: &Node, from: &Endpoint, has_image: bool) -> Option<Request> {
+pub(super) fn row(ui: &mut egui::Ui, entry: &Entry, node: &Node, from: &Endpoint, has_image: bool, t: &Tokens) -> Option<Request> {
     let tool = entry.tool;
     let painted = matches!(tool, Tool::Inpaint | Tool::Expand);
     let why = match &entry.reason {
@@ -44,15 +47,20 @@ pub(super) fn button(ui: &mut egui::Ui, entry: &Entry, node: &Node, from: &Endpo
         }
         None => None,
     };
-    let mut widget = egui::Button::new(tool.label());
-    if paid(tool) {
-        widget = widget.right_text("AI");
-    }
-    let r = ui.add_enabled(why.is_none(), widget);
-    let r = match &why {
-        Some(why) => r.on_disabled_hover_text(why.as_str()),
-        None => r.on_hover_text(hover(entry)),
+    let icon = match tool {
+        Tool::Inpaint => Icon::Wand,
+        Tool::Expand => Icon::Expand,
+        Tool::RemoveBackground => Icon::Image,
+        Tool::Upscale => Icon::Fit,
+        Tool::SplitGrid => Icon::Table,
+        Tool::SplitLayers => Icon::Copy,
+        Tool::Grade => Icon::Sliders,
+        Tool::Element => Icon::Elements,
+        Tool::To3d => Icon::Mesh,
     };
+    let detail = paid(tool).then_some("AI");
+    let r = MenuRow { icon: Some(icon), name: tool.label(), detail, why_not: why.as_deref(), ..Default::default() }.show(ui, t);
+    let r = if why.is_none() { r.on_hover_text(hover(entry)) } else { r };
     if !r.clicked() {
         return None;
     }

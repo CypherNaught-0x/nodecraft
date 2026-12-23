@@ -34,8 +34,14 @@ pub trait StockUi {
     fn menu<'a, R>(&mut self, name: impl egui::IntoAtoms<'a>, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>>;
     /// A row of a menu that opens another one, `width` wide.
     fn submenu<R>(&mut self, icon: Icon, name: &str, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> Option<R>;
+    /// A row of a menu: what it does. `why_not` switches it off and is said on hover.
+    fn menu_row(&mut self, icon: Icon, name: &str, why_not: Option<&str>) -> Response;
+    /// The head of a group of a menu's rows.
+    fn menu_head(&mut self, title: &str);
     /// A line of text in a menu, in line with the words of its rows.
     fn menu_note(&mut self, text: impl Into<RichText>);
+    /// The line between two groups of a menu's rows, set in from the menu's edges as far as they are.
+    fn menu_line(&mut self);
     /// What is wrong, in a menu.
     fn menu_problem(&mut self, text: &str);
     /// `ui.heading`: the title of a panel, a dialog or a part of one.
@@ -142,15 +148,33 @@ impl StockUi for Ui {
         let shown = SubMenu::new().config(config).show(self, &row, |ui| {
             ui.set_min_width(width.min(room));
             ui.set_max_width(width.min(room));
-            contents(ui)
+            // As tall as the window at most, as `context_menu`.
+            let tall = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.control_height);
+            egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).show(ui, contents).inner
         });
         over_parent(self, shown.as_ref());
         shown.map(|shown| shown.inner)
     }
 
+    fn menu_row(&mut self, icon: Icon, name: &str, why_not: Option<&str>) -> Response {
+        MenuRow { icon: Some(icon), name, why_not, ..Default::default() }.show(self, tokens(self))
+    }
+
+    fn menu_head(&mut self, title: &str) {
+        let t = tokens(self);
+        egui::Frame::NONE.inner_margin(egui::vec2(t.space_s, 0.0)).show(self, |ui| crate::controls::section_head(ui, t, title, ""));
+    }
+
     fn menu_note(&mut self, text: impl Into<RichText>) {
         let t = tokens(self);
         note(self, t, |ui| ui.add(egui::Label::new(text.into().size(t.label_size)).wrap()));
+    }
+
+    fn menu_line(&mut self) {
+        let t = tokens(self);
+        let (rect, _) = self.allocate_exact_size(egui::vec2(self.available_width(), t.space_s + t.stroke_hairline), egui::Sense::hover());
+        let span = rect.shrink2(egui::vec2(t.space_s, 0.0)).x_range();
+        self.painter().hline(span, rect.center().y, Stroke::new(t.stroke_hairline, t.hairline));
     }
 
     fn menu_problem(&mut self, text: &str) {
@@ -176,7 +200,10 @@ fn note(ui: &mut Ui, t: &Tokens, add: impl FnOnce(&mut Ui) -> Response) {
     // Not the menu's justified layout, which would stretch the words apart.
     ui.vertical(|ui| {
         ui.set_max_width(t.file_menu_width.min(ui.available_width()));
-        egui::Frame::NONE.inner_margin(egui::vec2(t.space_s, t.space_xs)).show(ui, add);
+        // In line with the names above and below it, where that leaves room for words.
+        let icons = if ui.available_width() >= t.choice_menu_width { t.space_s + t.icon_size } else { 0.0 };
+        let around = egui::Margin { left: (t.space_s + icons) as i8, ..egui::Margin::symmetric(t.space_s as i8, t.space_xs as i8) };
+        egui::Frame::NONE.inner_margin(around).show(ui, add);
     });
 }
 
@@ -311,11 +338,20 @@ pub(crate) fn menu_popup(popup: Popup<'_>) -> Popup<'_> {
     popup.style(menu_rows).info(UiStackInfo::new(UiKind::Menu).with_tag_value(MenuConfig::MENU_CONFIG_TAG, config))
 }
 
+/// Sets how wide a menu is, less in a narrow window.
+fn menu_width(ui: &mut Ui, t: &Tokens) {
+    let room = (ui.ctx().content_rect().width() - t.navigation_margin * 2.0).max(t.control_height);
+    ui.set_min_width(t.file_menu_width.min(room));
+    ui.set_max_width(t.file_menu_width.min(room));
+}
+
 /// `response.context_menu`, scrolling when the window is too short for all of it.
 pub(crate) fn context_menu(response: &Response, contents: impl FnOnce(&mut Ui)) -> Option<InnerResponse<()>> {
     menu_popup(Popup::context_menu(response)).show(|ui| {
         let t = tokens(ui);
         let room = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.control_height);
+        // As wide as the other menus: egui would offer the rows all there is.
+        menu_width(ui, t);
         // Asked for outright: the popup only offers what lies below the pointer, and moves up for more.
         egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, contents);
     })
@@ -517,6 +553,28 @@ mod tests {
         assert_eq!(style.visuals.popup_shadow, near);
         menu_rows(&mut style);
         assert_eq!(style.visuals.popup_shadow, wide);
+    }
+
+    /// A menu at the pointer is as wide as the others, not as wide as what it was opened on, and never
+    /// wider than the window.
+    #[test]
+    fn a_menu_at_the_pointer_is_as_wide_as_the_others() {
+        let t = ThemeKind::Dark.tokens();
+        for (window, wanted) in [(900.0, t.file_menu_width), (200.0, 200.0 - 2.0 * t.navigation_margin)] {
+            let mut harness = Harness::builder().with_size([window, 300.0]).build_ui(|ui| {
+                crate::theme::apply(ui.ctx(), ThemeKind::Dark);
+                let field = ui.add_sized([ui.available_width(), 28.0], egui::Label::new("Field").sense(egui::Sense::click()));
+                context_menu(&field, |ui| {
+                    ui.menu_row(crate::icons::Icon::Copy, "Copy", None);
+                    ui.menu_line();
+                    ui.menu_row(crate::icons::Icon::File, "Paste", None);
+                });
+            });
+            harness.run();
+            harness.get_by_label("Field").click_secondary();
+            harness.run();
+            assert_eq!(harness.get_by_label("Copy").rect().width(), wanted, "{window}");
+        }
     }
 
     /// Rows are 32 high and touch, in a menu and in its submenu, and keep their names.

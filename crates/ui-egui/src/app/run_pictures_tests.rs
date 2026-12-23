@@ -134,7 +134,7 @@ fn a_running_jobs_picture_shows_where_the_result_will_be_and_changes_nothing_els
     assert_eq!(card::world_size(node(app), None, &t), size, "the card keeps its size, so its ports and wires stay put");
     let card = app.view.rect_to_screen(app.viewport.min, *app.painted.get(&N).unwrap());
     let tile = h.get_by_role_and_label(Role::Image, LABEL).rect();
-    let stop = h.get_by_role_and_label(Role::Button, super::queue_panel::STOP).rect();
+    let stop = h.get_by_role_and_label(Role::Button, crate::card::states::STOP).rect();
     assert!(card.contains_rect(tile) && tile.bottom() <= stop.top(), "{tile:?} in {card:?}, over {stop:?}");
     assert!((tile.width() / tile.height() - 1.5).abs() < 0.05, "in its own shape: {tile:?}");
     assert!(node(app).history.is_empty(), "it isn't a result");
@@ -153,9 +153,9 @@ fn a_card_with_a_picture_can_still_be_stopped() {
     generate(&mut h);
     frames_until(&mut h, is_shown);
     let tile = h.get_by_role_and_label(Role::Image, LABEL).rect();
-    let stop = h.get_by_role_and_label(Role::Button, super::queue_panel::STOP).rect();
+    let stop = h.get_by_role_and_label(Role::Button, crate::card::states::STOP).rect();
     assert!(!tile.contains(stop.center()), "{stop:?} over {tile:?}");
-    press(&mut h, Role::Button, super::queue_panel::STOP);
+    press(&mut h, Role::Button, crate::card::states::STOP);
     frames_until(&mut h, |h| !is_shown(h) && !h.state().runs.as_ref().unwrap().is_busy());
     assert_eq!(h.state().runs.as_ref().unwrap().stopped(C, N), Some(false), "stopped after it was sent");
 }

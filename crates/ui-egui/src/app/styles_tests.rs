@@ -77,7 +77,7 @@ fn a_trained_style_starts_a_styled_card_and_another_style_replaces_it() {
     h.state_mut().view.pan += Vec2::new(-400.0, -200.0);
     h.run();
     right_click(&mut h, card);
-    h.get_by_label("Use style ⏵").click();
+    h.get_by_label("Use style").click();
     h.run();
     assert!(h.query_all_by_label("Ink wash").any(|n| n.accesskit_node().is_disabled()), "the style in use is shown, not offered");
     h.get_by_label("Neon").click();
@@ -108,7 +108,7 @@ fn an_untrained_style_card_offers_no_card_and_plain_cards_no_style() {
     let text = canvas(&h).nodes().values().find(|n| n.kind == "source.text").unwrap().id;
     right_click(&mut h, text);
     assert!(h.query_by_label("Select upstream").is_some());
-    assert!(h.query_by_label("Use style ⏵").is_none());
+    assert!(h.query_by_label("Use style").is_none());
 }
 
 /// A project whose trained style's file is gone: the card keeps its result, but offers no card
@@ -187,7 +187,7 @@ fn styles167_visual() {
     shot.state_mut().view.pan += Vec2::new(-400.0, -200.0);
     shot.run();
     right_click(&mut shot, card);
-    shot.get_by_label("Use style ⏵").click();
+    shot.get_by_label("Use style").click();
     shot.run();
     shot.render().unwrap().save(dir.join("styles167-use-style.png")).unwrap();
 }

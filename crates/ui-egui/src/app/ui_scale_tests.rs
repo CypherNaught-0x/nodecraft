@@ -60,7 +60,7 @@ fn at_150_and_200_percent_the_palette_file_menu_and_a_question_fit_the_window() 
 
         // The File menu (#1123), opening below the top bar's File entry, and its Open recent
         // submenu, both on the screen.
-        h.get_by_role_and_label(Role::Button, "File").click();
+        crate::app::topbar_tests::open_entry(&mut h, "File");
         h.run_steps(4);
         check_menu(&h, topbar::file_popup_id(), &format!("File menu at {percent} %"));
         h.get_by_label("Open recent").click();

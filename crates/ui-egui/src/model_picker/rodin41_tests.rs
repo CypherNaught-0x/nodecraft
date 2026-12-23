@@ -1,5 +1,5 @@
 //! Rodin's four model rows, per-call rates and actual picker selection in both themes.
-use super::*;
+use super::{tests::facts, *};
 use egui_kittest::{Harness, kittest::Queryable};
 
 const MODELS: [&str; 4] = ["fal.rodin25", "fal.rodin25-images", "fal.rodin25-fast", "fal.rodin25-fast-images"];
@@ -36,18 +36,18 @@ fn scene(builder: egui_kittest::HarnessBuilder<View>, theme: crate::theme::Theme
 fn rodin41_picker_selects_all_four_models_with_appropriate_image_counts_and_exact_call_rates() {
     for theme in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Light] {
         for (id, label, rate, images) in [
-            ("fal.rodin25", "Rodin 2.5 text (fal)", "0.4 USD / call", 0),
-            ("fal.rodin25-images", "Rodin 2.5 images (fal)", "0.4 USD / call", 5),
-            ("fal.rodin25-fast", "Rodin 2.5 fast text (fal)", "0.1 USD / call", 0),
-            ("fal.rodin25-fast-images", "Rodin 2.5 fast images (fal)", "0.1 USD / call", 5),
+            ("fal.rodin25", "Rodin 2.5 text (fal)", "0.4 USD, per call", 0),
+            ("fal.rodin25-images", "Rodin 2.5 images (fal)", "0.4 USD, per call", 5),
+            ("fal.rodin25-fast", "Rodin 2.5 fast text (fal)", "0.1 USD, per call", 0),
+            ("fal.rodin25-fast-images", "Rodin 2.5 fast images (fal)", "0.1 USD, per call", 5),
         ] {
             let mut wiring = Wiring::new(Modality::Mesh).with_inline_prompt();
             if images > 0 {
                 wiring = wiring.with(Modality::Image, images);
             }
             let mut h = scene(Harness::builder(), theme, true, wiring);
-            assert_eq!(price_label(h.state().catalog.get(id).unwrap()), rate);
-            assert!(h.query_all_by_label_contains(rate).next().is_some(), "rate appears in the rendered picker");
+            assert_eq!(price_label(h.state().catalog.get(id).unwrap()), rate.replace(", per", " /"));
+            assert!(facts(&h, label).contains(rate), "the rate is in its row");
             h.get_by_label(label).click();
             h.run();
             assert_eq!(h.state().outcome, Outcome::Chosen(id.into()));
@@ -71,9 +71,6 @@ fn rodin41_render_model_picker() {
             // image rows are selected with their real wiring in the regular test above.
             for label in ["Rodin 2.5 text (fal)", "Rodin 2.5 fast text (fal)"] {
                 assert_eq!(h.query_all_by_label_contains(label).next().is_some(), after);
-            }
-            for rate in ["0.4 USD / call", "0.1 USD / call"] {
-                assert_eq!(h.query_all_by_label_contains(rate).next().is_some(), after);
             }
             h.render().unwrap().save(root.join(format!("{theme:?}-{}.png", if after { "after" } else { "before" }))).unwrap();
         }

@@ -69,11 +69,11 @@ fn saved(dir: &std::path::Path) -> Option<String> {
     store.get().providers.base_urls.get("openai").and_then(|entry| entry.text()).filter(|text| !text.is_empty()).map(str::to_owned)
 }
 
-/// The OpenAI chat row's button `label`: the one level with its field.
+/// The OpenAI chat row's button `label`: the first one below its field.
 fn click(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
     show_row(h);
     let row = field(h).y;
-    h.get_all_by_role_and_label(Role::Button, label).find(|button| (button.rect().center().y - row).abs() < 12.0).unwrap().click();
+    h.get_all_by_role_and_label(Role::Button, label).find(|button| (0.0..48.0).contains(&(button.rect().center().y - row))).unwrap().click();
     h.run();
 }
 

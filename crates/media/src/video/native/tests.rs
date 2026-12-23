@@ -460,7 +460,9 @@ fn actual_decode_supplies_active_render_and_retained_cancelled_sender_is_busy() 
 
 pub(super) fn isolated_context() -> Context {
     let id = SERVICE_ID.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("nodecraft-video-state-test-{}-{id}", std::process::id()));
+    // The folder stays behind and process ids come round again, so the name has the time in it too.
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("nodecraft-video-state-test-{}-{nanos}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let config = ServiceConfig::new(
         ToolPaths::new(std::env::current_exe().unwrap(), std::env::current_exe().unwrap()).unwrap(),

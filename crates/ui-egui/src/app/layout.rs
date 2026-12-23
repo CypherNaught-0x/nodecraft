@@ -1,5 +1,6 @@
 //! Live geometry capability for one atomic engine layout command. No graph edits in the UI.
 use super::*;
+use crate::icons::Icon;
 use nodecraft_engine::layout_cmds::{LayoutContext, requested_nodes};
 use nodecraft_graph::layout::Extent;
 use serde_json::Value as Json;
@@ -214,22 +215,25 @@ impl NodeCraftApp {
         let area = egui::Area::new(egui::Id::new("selection_format_toolbar"))
             .order(egui::Order::Foreground)
             .movable(false)
-            .fixed_pos(Pos2::new(self.viewport.left() + t.navigation_margin, self.topbar_rect().top() + t.navigation_gap))
+            .fixed_pos(Pos2::new(self.viewport.left() + t.navigation_margin, self.topbar_rect().top()))
             .show(&ctx, |ui| {
-                let button =
-                    ui.add_enabled(can_open, egui::Button::new("Format selection").min_size(Vec2::new(self.layout_toolbar_width(), t.navigation_toolbar_height)));
+                let (width, tall) = (self.layout_toolbar_width(), t.navigation_toolbar_height);
+                let button = crate::theme::bar_frame(t).inner_margin(Vec2::new(0.0, t.navigation_gap)).show(ui, |ui| {
+                    let button = crate::controls::button("Format selection").look(crate::controls::Look::Quiet).at_least(width);
+                    let button = button.enabled((!can_open).then_some(""));
+                    ui.allocate_ui_with_layout(Vec2::new(width, tall), egui::Layout::left_to_right(egui::Align::Center), |ui| button.show(ui, t)).inner
+                });
+                let button = button.inner;
                 button.clone().on_hover_text("Arrange selected nodes in one undo step. Finish text editing or gestures first. Unselected cards stay fixed and may overlap the result. Dependency columns retain ranks through unselected nodes and can have uneven gaps.");
                 crate::stock::menu_popup(egui::Popup::menu(&button).id(popup)).show(|ui| {
-                    for (label, choice) in [("Grid", "grid"), ("Dependency order", "layered")] {
+                    ui.set_min_width(t.tag_panel_width);
+                    ui.set_max_width(t.tag_panel_width);
+                    for (icon, label, choice) in [(Icon::Table, "Grid", "grid"), (Icon::Technique, "Dependency order", "layered")] {
                         let enabled = self.layout_enabled_scoped(&ctx, &json!({"mode":choice}), Some(popup));
-                        let response = ui.add_enabled(enabled.is_ok(), egui::Button::new(label));
-                        if response.clicked() {
+                        // Off, it says why (#1113).
+                        if ui.menu_row(icon, label, enabled.as_ref().err().map(|error| error.message.as_str())).clicked() {
                             mode = Some(choice);
                             ui.close();
-                        }
-                        // Disabled, it says why: plain hover text would be hidden then (#1113).
-                        if let Err(error) = enabled {
-                            response.on_disabled_hover_text(error.message);
                         }
                     }
                 });

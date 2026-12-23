@@ -123,7 +123,7 @@ pub(super) fn show(
         if bypassed {
             tile.outline(ui, place, t)
         } else {
-            tile.paint(ui, place, t)
+            tile.paint(ui, place, false, t)
         }
         row.min.x = place.right() + t.space_s;
         row.max.x -= t.space_m;
