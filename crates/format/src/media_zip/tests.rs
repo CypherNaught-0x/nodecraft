@@ -28,7 +28,9 @@ fn entries_keep_their_order_names_and_bytes_and_are_not_compressed() {
 #[test]
 fn unsafe_names_and_names_that_differ_only_in_case_are_refused() {
     let none = TransferCancel::default();
-    for name in ["", "/a", "../a", "a/../b", "a//b", "./a", "a/", "a\\b", "C:a", "a\nb", &"n".repeat(MAX_ENTRY_NAME_BYTES + 1)] {
+    let long = "n".repeat(MAX_ENTRY_NAME_BYTES + 1);
+    let deep = "n/".repeat(MAX_ENTRY_PATH_BYTES / 2) + "n";
+    for name in ["", "/a", "../a", "a/../b", "a//b", "./a", "a/", "a\\b", "C:a", "a\nb", &long, &format!("a/{long}"), &format!("{long}/a"), &deep] {
         let mut zip = MediaZip::new(Cursor::new(Vec::new()));
         assert_eq!(zip.add_bytes(name, b"x", &none).unwrap_err().kind, ErrorKind::InvalidInput, "{name:?}");
     }
@@ -37,6 +39,9 @@ fn unsafe_names_and_names_that_differ_only_in_case_are_refused() {
     assert!(zip.holds("größe.png"));
     assert_eq!(zip.add_bytes("GRÖßE.png", b"x", &none).unwrap_err().kind, ErrorKind::InvalidInput);
     zip.add_bytes("sub/Größe.PNG", b"x", &none).unwrap();
+    // The limit is each name's, as in a folder, not that of the names together.
+    let longest = "n".repeat(MAX_ENTRY_NAME_BYTES);
+    zip.add_bytes(&format!("{longest}/{longest}/{longest}"), b"x", &none).unwrap();
 }
 
 /// A file whose first bytes are a hole, so an archive past 4 GiB takes no such space.

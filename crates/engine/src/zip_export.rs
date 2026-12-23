@@ -15,8 +15,8 @@ use crate::local_export::{Assigned, assign_names, outcome_json, planned_json, re
 use crate::recipe::store;
 use crate::results_export::{Batch, History, MAX_MANIFEST, Report, ResultSelector, Selection, Stored, manifest_name, numbered};
 use nodecraft_format::asset_source::TransferCancel;
-use nodecraft_format::export::{ExportOutcome, ExportPlan, ExportRecipe, PlannedEntry, RecipeOutcome, sanitize};
-use nodecraft_format::media_zip::{MediaZip, Progress, copy_media, open_media, safe_entry_name};
+use nodecraft_format::export::{ExportOutcome, ExportPlan, ExportRecipe, PlannedEntry, RecipeOutcome, is_reserved_windows_name, sanitize};
+use nodecraft_format::media_zip::{MAX_ENTRY_NAME_BYTES, MediaZip, Progress, copy_media, open_media, safe_entry_name};
 use nodecraft_format::{AssetStore, export::MAX_NAME_BYTES};
 use nodecraft_types::{AssetRef, CanvasId, Error, ErrorKind, NodeId};
 use serde::Deserialize;
@@ -80,7 +80,8 @@ impl Archive {
 
     /// Room for everything but the media: names, recipes and the manifest.
     fn overhead(&self) -> u64 {
-        const NAMES: u64 = 2048;
+        // An entry and its recipe's, each named in full before its bytes and in the directory.
+        const NAMES: u64 = 4 * (nodecraft_format::media_zip::MAX_ENTRY_PATH_BYTES as u64 + 256);
         let texts = self.recipes().into_iter().map(|recipe| if let ExportRecipe::Text(text) = recipe { text.len() as u64 } else { 0 });
         let manifest = if matches!(self.0, Contents::Results(_)) { MAX_MANIFEST as u64 } else { 0 };
         let names = NAMES.saturating_mul((self.files() as u64).saturating_add(1));
@@ -240,7 +241,14 @@ fn put(
     // Everything that can be wrong with this one file is found before its entry begins.
     status.verifying = true;
     progress(*status);
-    let ready = if safe_entry_name(&name) { store::check(asset, recipe).and_then(|()| open_media(assets, asset, cancel)) } else { Err(too_long()) };
+    let ready = if !safe_entry_name(&name) {
+        Err(too_long())
+    } else if zip.holds(&name) {
+        // A recipe beside an earlier image took the name after the names were given out.
+        Err(crate::export::io_error(std::io::ErrorKind::AlreadyExists))
+    } else {
+        store::check(asset, recipe).and_then(|()| open_media(assets, asset, cancel))
+    };
     status.verifying = false;
     let media = match ready {
         Ok(media) => media,
@@ -436,9 +444,26 @@ fn results(c: &Context<'_>, request: &ResultsRequest) -> Result<Batch, Error> {
 
 fn card(c: &Context<'_>, request: &CardRequest) -> Result<(ExportPlan, String), Error> {
     let (plan, subfolder) = crate::node_export::archive(c, request.canvas, request.node, request.recipe)?;
-    // Folder names a system refuses, or that a ZIP can't hold, are changed as file names are.
-    let folder = subfolder.iter().map(|part| format!("{}/", sanitize(part, MAX_NAME_BYTES))).collect();
+    let mut folder = String::new();
+    for part in &subfolder {
+        folder.push_str(&folder_name(part)?);
+        folder.push('/');
+    }
     Ok((plan, folder))
+}
+
+/// A folder of the card's subfolder as the ZIP names it: as the folder export does, but for what a
+/// system refuses that the ZIP may be opened on.
+fn folder_name(part: &str) -> Result<String, Error> {
+    let refused = |c: char| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
+    let name: String = part.chars().map(|c| if refused(c) { '_' } else { c }).collect();
+    // Windows drops dots and spaces at the end, and then finds another folder or none.
+    let name = name.trim_end_matches(['.', ' ']);
+    let name = if name.is_empty() || is_reserved_windows_name(name) { format!("_{name}") } else { name.to_owned() };
+    if name.len() > MAX_ENTRY_NAME_BYTES {
+        return Err(Error::new(ErrorKind::InvalidInput, "a folder name in the card's subfolder is too long; shorten it to 255 bytes"));
+    }
+    Ok(name)
 }
 
 /// The effect of writing `archive`, once it is clear that this host can.
@@ -544,7 +569,7 @@ const RESULTS_ZIP: &str = "Params of export.results_zip_plan and {path: absolute
     replaced once the new ZIP is complete; a cancel or an error leaves nothing new. In the browser leave path out: the ZIP is downloaded, and may hold at most the plan's limit.";
 
 const CARD_PLAN: &str = "Preview the ZIP of what an Export to folder card (media.export) would write. Params: {canvas:uuid, node:uuid, recipe?:bool}. Returns the entries of export.node_plan \
-    with the names they get in the ZIP, and {folder: the card's subfolder inside the ZIP or null, bytes, limit, fits, suggested_name}. Needs no chosen folder.";
+    with the names they get in the ZIP, and {folder: the card's subfolder inside the ZIP or null, with what some systems refuse in a folder name changed to _, bytes, limit, fits, suggested_name}. Needs no chosen folder.";
 
 const CARD_ZIP: &str = "Write what an Export to folder card (media.export) describes as one ZIP. Params: {canvas:uuid, node:uuid, path: absolute file path, overwrite?:bool, background?:bool, recipe?:bool} -> \
     the result of export.node_run with {bytes, folder}, or {pending:id}. The names are those of a run into an empty folder, inside the card's subfolder; its on_collision setting then only \

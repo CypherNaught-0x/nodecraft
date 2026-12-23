@@ -15,8 +15,10 @@ use std::sync::{
 };
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-/// Longest entry name, in bytes.
+/// Longest name of a file or folder in an entry's path, in bytes: what common file systems hold.
 pub const MAX_ENTRY_NAME_BYTES: usize = 255;
+/// Longest entry, its folders included, in bytes.
+pub const MAX_ENTRY_PATH_BYTES: usize = 1024;
 
 /// Content-free progress. Bytes count media only, after verification and while copying into
 /// the staged ZIP; they never imply that a destination has already been published.
@@ -30,12 +32,13 @@ pub struct Progress {
 }
 
 /// Whether `name` is a safe relative entry name: `/`-separated segments, none empty, `.` or
-/// `..`, no backslash, colon or control character, and no longer than [`MAX_ENTRY_NAME_BYTES`].
+/// `..` or longer than [`MAX_ENTRY_NAME_BYTES`], no backslash, colon or control character, and in all
+/// no longer than [`MAX_ENTRY_PATH_BYTES`].
 pub fn safe_entry_name(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= MAX_ENTRY_NAME_BYTES
+        && name.len() <= MAX_ENTRY_PATH_BYTES
         && !name.chars().any(|c| c.is_control() || matches!(c, '\\' | ':'))
-        && name.split('/').all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+        && name.split('/').all(|segment| !segment.is_empty() && segment.len() <= MAX_ENTRY_NAME_BYTES && segment != "." && segment != "..")
 }
 
 fn failed() -> Error {

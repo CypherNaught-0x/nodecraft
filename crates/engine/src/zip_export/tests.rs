@@ -39,6 +39,10 @@ fn id(n: u8) -> NodeId {
 /// Four results, all wired into an Export to folder card, and `extra`. Two titles are one file
 /// name but for their case, and one image is of a kind that can't hold its recipe.
 fn session(extra: Option<(&str, &[u8])>) -> (Session, Arc<Held>) {
+    session_with(extra.map(|(title, bytes)| (title, bytes, "image/png", "image")))
+}
+
+fn session_with(extra: Option<(&str, &[u8], &str, &str)>) -> (Session, Arc<Held>) {
     let (one, two, photo) = (png(10), png(200), jpeg());
     let mut files: Vec<(&str, &[u8], &str, &str)> = vec![
         ("Fox", &one, "image/png", "image"),
@@ -46,9 +50,7 @@ fn session(extra: Option<(&str, &[u8])>) -> (Session, Arc<Held>) {
         ("fox", &photo, "image/jpeg", "image"),
         ("Sound", SOUND, "audio/wav", "audio"),
     ];
-    if let Some((title, bytes)) = extra {
-        files.push((title, bytes, "image/png", "image"));
-    }
+    files.extend(extra);
     let mut project = Project::new(ProjectId::from_bytes([0x24; 16]), "Foxes: a/b").unwrap();
     Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
     let kinds = nodecraft_nodes::Registry::builtins().unwrap();
@@ -57,7 +59,11 @@ fn session(extra: Option<(&str, &[u8])>) -> (Session, Arc<Held>) {
     for (n, (title, bytes, mime, port)) in (1u8..).zip(&files) {
         let mut node = Node::new(id(n), nodecraft_nodes::generation::KIND);
         node.title = (*title).into();
-        let modality = if *port == "audio" { Modality::Audio } else { Modality::Image };
+        let modality = match *port {
+            "audio" => Modality::Audio,
+            "document" => Modality::Document,
+            _ => Modality::Image,
+        };
         node.outputs = vec![Port { name: "out".into(), port_type: PortType { modality, many: false } }];
         let mut made = Generation::new(GenerationId::from_bytes([n; 16]), vec![Value::Media(asset(bytes, mime))]);
         made.settings = vec![job("a fox")];
@@ -155,16 +161,18 @@ fn a_results_zip_holds_exactly_what_the_folder_export_writes() {
 fn a_card_zip_holds_exactly_what_the_folder_export_writes_into_its_subfolder() {
     let (mut s, _) = session(None);
     set(&mut s, "template", "{title}");
-    set(&mut s, "subfolder", "renders/final");
+    // Not a name in it that some system refuses, so none is changed.
+    const FOLDER: &str = ".Renders (final)/Q1+Q2 'Müller' & co, v1.2";
+    set(&mut s, "subfolder", FOLDER);
     for (policy, counts) in [("skip", [3, 0, 1]), ("numbered", [4, 0, 0]), ("overwrite", [3, 1, 0])] {
         set(&mut s, "on_collision", policy);
         let dir = tempfile::tempdir().unwrap();
-        let sub = dir.path().join("renders").join("final");
+        let sub = FOLDER.split('/').fold(dir.path().to_path_buf(), |at, part| at.join(part));
         std::fs::create_dir_all(&sub).unwrap();
         let host = crate::local_export::ExportHost::authorize(dir.path()).unwrap();
         let args = json!({"canvas": C, "node": id(CARD), "recipe": true});
         let ran = crate::local_export::dispatch_with_host(&mut s, &host, "export.node_run", &args).unwrap();
-        let folder: Vec<_> = files_in(&sub).into_iter().map(|(name, bytes)| (format!("renders/final/{name}"), bytes)).collect();
+        let folder: Vec<_> = files_in(&sub).into_iter().map(|(name, bytes)| (format!("{FOLDER}/{name}"), bytes)).collect();
 
         let path = dir.path().join("card.zip");
         let mut result = s.dispatch("export.node_zip", &json!({"canvas": C, "node": id(CARD), "recipe": true, "path": path})).unwrap();
@@ -173,7 +181,7 @@ fn a_card_zip_holds_exactly_what_the_folder_export_writes_into_its_subfolder() {
         assert_eq!(names(&zip), names(&folder));
         assert_eq!(zip, folder, "{policy}");
         assert_eq!([&result["counts"]["written"], &result["counts"]["failed"], &result["counts"]["skipped"]], counts.each_ref().map(|n| json!(n)).each_ref());
-        assert_eq!(result["folder"], "renders/final");
+        assert_eq!(result["folder"], FOLDER);
         assert_eq!(result["bytes"], std::fs::metadata(&path).unwrap().len());
         for own in ["folder", "bytes"] {
             result.as_object_mut().unwrap().remove(own);
@@ -205,6 +213,85 @@ fn names_differ_by_more_than_case_and_are_safe_on_every_system() {
     s.dispatch("export.node_zip", &args).unwrap();
     let card = unzipped(&std::fs::read(dir.path().join("card.zip")).unwrap());
     assert!(card.iter().all(|(name, _)| name.starts_with("_aux/shots/")), "{:?}", names(&card));
+}
+
+#[test]
+fn a_subfolder_is_changed_only_where_a_system_refuses_its_name() {
+    let long = "n".repeat(255);
+    for (part, name) in [
+        ("Renders (final)", "Renders (final)"),
+        (".hidden~", ".hidden~"),
+        ("[a] #1 @2 100% = {b}; `c`!", "[a] #1 @2 100% = {b}; `c`!"),
+        ("a<b>c\"d|e?f*", "a_b_c_d_e_f_"),
+        ("v1. .", "v1"),
+        ("...", "_"),
+        ("NUL.txt", "_NUL.txt"),
+        ("..", "_"),
+        ("a/b\\c:d", "a_b_c_d"),
+        (&long, &long),
+    ] {
+        assert_eq!(folder_name(part).unwrap(), name, "{part}");
+        assert!(safe_entry_name(name));
+    }
+    let too_long = format!("{long}n");
+    assert_eq!(folder_name(&too_long).unwrap_err().kind, ErrorKind::InvalidInput);
+    // Before anything is written, and before a person is asked where to.
+    let (mut s, _) = session(None);
+    set(&mut s, "subfolder", &too_long);
+    let error = s.dispatch("export.node_zip_plan", &json!({"canvas": C, "node": id(CARD)})).unwrap_err();
+    assert!(error.message.contains("255 bytes"), "{}", error.message);
+}
+
+/// As long as the card takes it, with names of the longest there are: the plan says ready, and so
+/// it is, also in a ZIP whose size in memory was reckoned beforehand.
+#[test]
+fn files_under_the_longest_subfolder_are_saved() {
+    let more = png(77);
+    let title = "é".repeat(60);
+    let (mut s, _) = session(Some((&title, &more)));
+    s.import_asset(&more).unwrap();
+    set(&mut s, "template", "{title}");
+    set(&mut s, "on_collision", "numbered");
+    let folder = [&"a".repeat(255)[..], &"b".repeat(255)].join("/");
+    set(&mut s, "subfolder", &folder);
+    let mut args = json!({"canvas": C, "node": id(CARD), "recipe": true});
+    let plan = s.dispatch("export.node_zip_plan", &args).unwrap();
+    assert!(plan["entries"].as_array().unwrap().iter().all(|entry| entry["state"] == "planned"), "{plan}");
+    s.swap_resource(Some(MemoryExports { limit: 1_000_000 }));
+    s.dispatch("export.node_zip", &args).unwrap();
+    let made = std::iter::repeat_with(|| s.step_export()).take(6).last().flatten().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("card.zip");
+    args["path"] = json!(path);
+    let result = s.dispatch("export.node_zip", &args).unwrap();
+    assert_eq!((&result["counts"]["written"], &result["counts"]["failed"]), (&json!(5), &json!(0)), "{result}");
+    assert!(made == std::fs::read(&path).unwrap());
+    let files = unzipped(&made);
+    assert!(files.iter().any(|(name, _)| *name == format!("{folder}/{title}.png")), "{:?}", names(&files));
+    assert!(files.iter().any(|(name, _)| *name == format!("{folder}/fox.jpg.recipe.json")), "{:?}", names(&files));
+}
+
+/// The names are given out before it is known which images get a recipe file beside them.
+#[test]
+fn a_file_named_like_an_earlier_recipe_costs_only_itself() {
+    let notes = br#"{"notes": 1}"#;
+    let (mut s, _) = session_with(Some(("fox.jpg.recipe", notes, "application/json", "document")));
+    s.import_asset(notes).unwrap();
+    set(&mut s, "template", "{title}");
+    set(&mut s, "on_collision", "numbered");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("card.zip");
+    let mut args = json!({"canvas": C, "node": id(CARD), "recipe": true, "path": path, "overwrite": true});
+    let result = s.dispatch("export.node_zip", &args).unwrap();
+    let last = &result["entries"][4];
+    assert_eq!((&last["file"], &last["state"]), (&json!("fox.jpg.recipe.json"), &json!("failed")), "{result}");
+    assert!(last["reason"].as_str().unwrap().contains("already"), "{last}");
+    let saved = unzipped(&std::fs::read(&path).unwrap());
+    assert_eq!(names(&saved), ["Fox.png", "fox (2).png", "fox.jpg", "fox.jpg.recipe.json", "Sound.wav"]);
+    assert_ne!(saved[3].1, notes);
+    // Without recipes the name is free.
+    args["recipe"] = json!(false);
+    assert_eq!(s.dispatch("export.node_zip", &args).unwrap()["counts"]["written"], 5);
 }
 
 #[test]

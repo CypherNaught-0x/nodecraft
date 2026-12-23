@@ -11,7 +11,9 @@ Saving many results at once needed a folder, and folders are written only on mac
   keep their writers. Media is stored, not compressed again; dates are fixed, so the same results make the same
   bytes.
 - **Names are safe on any system.** Entries use `/`, never `..`, a drive, a device name or two names that
-  differ only by case.
+  differ only by case. A card's subfolder keeps its name as a folder export would write it; only what
+  some system refuses is changed: `< > " | ? *`, dots at the end and device names. Each name may have
+  255 bytes, as on disk, and a longer folder name is refused before anything is written.
 - **All or nothing.** A folder export keeps what it finished when it is cancelled. A ZIP is written beside
   its destination and moved there when complete, so a cancel, an error or a full disk leaves an existing
   file as it was. One result that can't be read is named in the outcome and the manifest, and the
