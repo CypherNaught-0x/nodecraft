@@ -240,7 +240,7 @@ mod tests {
             JobView { charged_as: None, ..failed() },
         ];
         for view in unsure {
-            assert_eq!(noted(&log, &[view.clone()]).0, [None], "{view:?}");
+            assert_eq!(noted(&log, std::slice::from_ref(&view)).0, [None], "{view:?}");
         }
     }
 
