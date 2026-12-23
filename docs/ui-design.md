@@ -820,7 +820,7 @@ These signs stay in the bar at every size. **Run changed** runs what is out of
 date on this canvas, as `run.changed`, with the same confirmation as ever. The price on it comes from the local
 read-only quote (`run_cmds::quote_ahead`), never from `run.estimate`, which sends inputs to providers;
 `shell::changed_price` asks for it once the document has rested, and the confirmation quotes again. It is
-off, and says why, when everything is up to date or the canvas can't be run. A sheet has its own way
+off, and says why, when everything is up to date or the canvas can't be run; a text still being written counts as a change. A sheet has its own way
 to run and the bar leaves it out there.
 
 **The dock** (`shell::dock`). The panels that the bars, the rail and the project menu open share one place. Opening one closes the

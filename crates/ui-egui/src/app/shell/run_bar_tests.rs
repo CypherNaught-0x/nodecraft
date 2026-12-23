@@ -86,6 +86,23 @@ fn a_prompt_being_written_is_part_of_the_run() {
     assert!(prompt.contains(" at dusk"), "{prompt}");
 }
 
+/// What is being written isn't in the document yet, so nothing is out of date: the button counts it.
+#[test]
+fn a_prompt_being_written_on_a_finished_card_can_be_run() {
+    let mut h = generated(MockModel::new(MockOutput::Image));
+    settle(&mut h);
+    let off = |h: &Harness<'static, NodeCraftApp>| h.get_by_role_and_label(Role::Button, RUN).accesskit_node().is_disabled();
+    assert!(off(&h), "everything is up to date");
+    h.get_by_role_and_label(Role::TextInput, "Prompt").click();
+    h.run();
+    h.event(egui::Event::Text(" at dusk".into()));
+    h.run();
+    assert!(!off(&h));
+    click(&mut h, RUN);
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    assert!(!h.state().run_confirm.as_ref().unwrap().drafts(), "nothing is left out");
+}
+
 #[test]
 fn a_running_job_and_the_price_show_at_every_size() {
     let mut slow = MockModel::new(MockOutput::Image);

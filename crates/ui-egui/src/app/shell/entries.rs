@@ -262,7 +262,10 @@ impl NodeCraftApp {
             ),
         ]);
         if !sheet {
-            let why = self.shell.price.said().why_not().map(str::to_owned);
+            // What is being written only reaches the document as the button is pressed, and then there is
+            // something to run.
+            let written = *self.shell.price.said() == super::changed_price::Changed::Nothing && self.editors.values().any(EditorState::has_uncommitted);
+            let why = self.shell.price.said().why_not().filter(|_| !written).map(str::to_owned);
             let hint = "Run every card whose result is missing or out of date. It shows the price and asks first".to_owned();
             entries.push((Run, why.is_none() && !recovering, false, None, why.unwrap_or(hint)));
         }
