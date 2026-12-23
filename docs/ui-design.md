@@ -1251,7 +1251,9 @@ is made of, and a table by model, provider, project or day. **Save CSV…** save
 the time shown.
 
 - **One currency at a time.** With several, a choice beside the time says which. They are never added
-  and never share a scale; a row that was also charged in another says so.
+  and never share a scale; a row that was also charged in another says so. The number of jobs beside
+  an amount is that of the jobs it was charged for: "4 of 6 jobs" where others have another currency
+  or no known price.
 - **How sure an amount is** has its own line and its own fill, the same in the bars and beside the
   name: charged is solid `accent`, estimated solid `control_stroke`, running an outline of it, and
   what may have been billed a `stale` outline with stripes. Strength and pattern tell them apart, not

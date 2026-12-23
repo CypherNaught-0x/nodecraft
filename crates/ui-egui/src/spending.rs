@@ -135,7 +135,7 @@ fn body(ui: &mut Ui, t: &Tokens, figures: &Figures, ask: &mut Ask, review: bool)
         ui.spacing_mut().item_spacing.x = t.space_s;
         ui.spacing_mut().interact_size.y = Role::Title.line_height();
         ui.label(Role::Title.text(&figures.total, t.text));
-        ui.label(Role::Hint.text(format!("{}, {}", figures.ask.span.words(), figures::jobs(figures.jobs)), t.text_muted));
+        ui.label(Role::Hint.text(format!("{}, {}", figures.ask.span.words(), figures.behind), t.text_muted));
     });
     chart::show(ui, t, figures);
     if figures.days_per_bar > 1 {

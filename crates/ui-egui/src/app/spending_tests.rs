@@ -172,7 +172,7 @@ fn spending_is_told_apart_by_how_sure_it_is_and_never_adds_currencies() {
     let mut h = harness(mixed, Vec2::new(1000.0, 1200.0));
     open(&mut h);
     h.get_by_label("6.2 USD");
-    h.get_by_label("in the last 30 days, 6 jobs");
+    h.get_by_label("in the last 30 days, 4 of 6 jobs");
     h.get_by_label("Charged, 5.35 USD, 2 jobs, What the provider says, or you confirmed");
     h.get_by_label("Running, 0.25 USD, 1 job, Held at the estimate until they finish");
     h.get_by_label("May have been billed, 0.6 USD, 1 job, Counted at the estimate until you decide");
@@ -181,6 +181,7 @@ fn spending_is_told_apart_by_how_sure_it_is_and_never_adds_currencies() {
 
     choose(&mut h, "EUR");
     h.get_by_label("0.07 EUR");
+    h.get_by_label("in the last 30 days, 1 of 6 jobs");
     h.get_by_label_contains("Estimated, 0.07 EUR, 1 job");
     assert!(h.query_by_label_contains("USD, ").is_none(), "no amount in dollars is left");
     choose(&mut h, "USD");
@@ -191,7 +192,7 @@ fn spending_is_told_apart_by_how_sure_it_is_and_never_adds_currencies() {
     h.key_press(egui::Key::Space);
     h.run_steps(8);
     h.get_by_label("1.2 USD");
-    h.get_by_label("in the last 7 days, 5 jobs");
+    h.get_by_label("in the last 7 days, 3 of 5 jobs");
 }
 
 #[test]
@@ -205,10 +206,10 @@ fn the_tables_list_models_providers_projects_and_days() {
     choose(&mut h, "Provider");
     h.get_by_label("Black Forest Labs, 5.35 USD, 2 jobs, charged");
     choose(&mut h, "Project");
-    h.get_by_label("Harbour film, 5 USD, 2 jobs, charged · 1 job without a known price");
+    h.get_by_label("Harbour film, 5 USD, 1 job, charged · 1 job without a known price");
     h.get_by_label_contains("This project, 1.2 USD, 3 jobs, open now · ");
     choose(&mut h, "Day");
-    h.get_by_label("Today, 0.25 USD, 2 jobs, running · 1 job without a known price · also 0.07 EUR");
+    h.get_by_label("Today, 0.25 USD, 1 job, running · 1 job without a known price · also 0.07 EUR");
     // The chart says the same of each day it has a bar for.
     let bars = h.query_all_by_label_contains(" job (").count();
     let whole = h.get_by_label_contains("Spending per day. The highest is ").accesskit_node().label().unwrap();

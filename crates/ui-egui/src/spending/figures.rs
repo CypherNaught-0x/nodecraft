@@ -155,6 +155,8 @@ pub struct Figures {
     /// All there are, the one most jobs were charged in first.
     pub currencies: Vec<Currency>,
     pub total: String,
+    /// The jobs `total` was charged for, and of how many.
+    pub behind: String,
     /// All jobs of the period, in every currency and without a price.
     pub jobs: u64,
     /// The log has a charge or a job without a price, if not in this period.
@@ -169,6 +171,17 @@ pub struct Figures {
 
 pub fn jobs(count: u64) -> String {
     if count == 1 { "1 job".to_owned() } else { format!("{count} jobs") }
+}
+
+/// The jobs an amount is made of: how many of `all` there are where some aren't in it, because they
+/// were charged in another currency or have no known price. Older ones have no number any more.
+fn behind(priced: u64, all: u64, older: bool) -> String {
+    let counted = if priced == all { jobs(all) } else { format!("{priced} of {}", jobs(all)) };
+    match (older, priced) {
+        (false, _) => counted,
+        (true, 0) => "older charges only".to_owned(),
+        (true, _) => format!("{counted} and older charges"),
+    }
 }
 
 /// The number of an amount, where its currency is said elsewhere.
@@ -279,7 +292,8 @@ impl Figures {
                 name,
                 hint: said.into_iter().filter(|part| !part.is_empty()).chain(unpriced(&words)).chain(also).collect::<Vec<_>>().join(" · "),
                 amount: if priced { format_money(Money::new(currency, part.micros)) } else { "No price".to_owned() },
-                jobs: jobs(part.jobs.saturating_add(sum.unpriced).saturating_add(sum.unpriced_unresolved)),
+                // The ones the amount beside it is for; the hint counts the others.
+                jobs: jobs(if priced { part.jobs } else { sum.unpriced.saturating_add(sum.unpriced_unresolved) }),
                 share: if most == 0 { 0.0 } else { (part.micros as f64 / most as f64).clamp(0.0, 1.0) as f32 },
             }
         };
@@ -310,6 +324,7 @@ impl Figures {
             today,
             currency,
             total,
+            behind: behind(all.tally.total().jobs, daily.total.jobs(), counted > 0),
             jobs: daily.total.jobs(),
             any: log.entries().next().is_some() || log.unpriced().len() > 0 || !daily.total.is_empty() || !currencies.is_empty() || daily.unlisted_unpriced > 0,
             currencies,
@@ -517,8 +532,22 @@ mod tests {
         let (all, week) = (read(&log, Span::All, GroupBy::Provider), read(&log, Span::Week, GroupBy::Provider));
         println!("two readings of {kept} charges: {:?}", started.elapsed());
         assert_eq!((all.total, week.total.clone()), (format!("{} USD", kept + 2), format!("{kept} USD")));
+        assert_eq!((all.behind, week.behind.clone()), (format!("{kept} jobs and older charges"), format!("{kept} jobs")));
         assert_eq!(older(&week), ("Not in the amount above; their days are no longer kept", "2 USD".to_owned()));
         assert_eq!(older(&read(&log, Span::All, GroupBy::Provider)).1, "2 USD");
+    }
+
+    #[test]
+    fn an_amount_says_how_many_of_the_jobs_it_is_for() {
+        for ((priced, all, older), said) in [
+            ((1, 1, false), "1 job"),
+            ((4, 6, false), "4 of 6 jobs"),
+            ((0, 1, false), "0 of 1 job"),
+            ((4, 6, true), "4 of 6 jobs and older charges"),
+            ((0, 0, true), "older charges only"),
+        ] {
+            assert_eq!(behind(priced, all, older), said);
+        }
     }
 
     #[test]
