@@ -184,10 +184,18 @@ fn a_menu_opened_from_a_button_is_about_the_card_wherever_the_pointer_is() {
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
 fn pictures_of_what_opens_over_a_selected_card() {
     let selected = NodeId::from_bytes([2; 16]);
-    for (name, label) in [("toolbar", None), ("run-settings", Some("Run settings")), ("menu", Some(card::MENU)), ("results", Some("Results: "))] {
+    const LARGE: Vec2 = Vec2::new(1440.0, 900.0);
+    for (name, label, size) in [
+        ("toolbar", None, LARGE),
+        ("run-settings", Some("Run settings"), LARGE),
+        ("run-settings-small", Some("Run settings"), Vec2::new(640.0, 400.0)),
+        ("menu", Some(card::MENU), LARGE),
+        ("results", Some("Results: "), LARGE),
+    ] {
         let app = super::card_heights_tests::gallery(nodecraft_graph::CardLayout::Roomy);
-        super::card_surface_tests::pictured(&format!("over-{name}"), Vec2::new(1440.0, 900.0), app, |h| {
-            h.state_mut().view = CanvasView { zoom: 1.0, pan: Vec2::new(70.0, 170.0) };
+        super::card_surface_tests::pictured(&format!("over-{name}"), size, app, |h| {
+            let pan = if size == LARGE { Vec2::new(70.0, 170.0) } else { Vec2::new(-280.0, -80.0) };
+            h.state_mut().view = CanvasView { zoom: 1.0, pan };
             h.state_mut().selection.only(selected);
             h.run_steps(20);
             let card = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&selected).unwrap());

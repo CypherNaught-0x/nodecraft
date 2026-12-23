@@ -539,7 +539,9 @@ Further out it is a poster. See the decisions on
     **Run settings** (which mode the wiring chooses, how many images each request makes, reuse, and what had no
     room here), and the run button. All of them have room beside every usual price, **Price not known** too.
     Beside a longer one the variations go into **Run settings** first and the aspect ratio next; the price is
-    never cut. What a run does that isn't seen
+    never cut. **Run settings** opens over that row, else under it, else beside the card, and scrolls where
+    it must, so that it stays inside the canvas and the price in sight (`card/popover.rs`).
+    What a run does that isn't seen
     there is said above the row: that no mode takes what is wired in, the variations where their counter had no room, several images for each request, reused results, one seed for all variations,
     Elements and mentions.
 - **The price** on the run button is the one the confirmation will ask for, and says how

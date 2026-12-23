@@ -157,8 +157,8 @@ impl<'a> Block<'a> {
         super::layout::prompt_height(text) + over + said
     }
 
-    /// Draws it in `area`. What it holds is left out of the card's rows.
-    pub fn show(self, ui: &mut egui::Ui, area: Rect, editor: &mut EditorState, intents: &mut Vec<Intent>, t: &Tokens) {
+    /// Draws it in `area` of the `card`. What it holds is left out of the card's rows.
+    pub fn show(self, ui: &mut egui::Ui, (area, card): (Rect, Rect), editor: &mut EditorState, intents: &mut Vec<Intent>, t: &Tokens) {
         let Self { composer, prompt, name, value, footer: run, notes } = self;
         let Composer { node, wired, enabled, mentions, .. } = composer;
         let editable = |name: &str| enabled.is_none_or(|names| names.contains(name));
@@ -193,7 +193,7 @@ impl<'a> Block<'a> {
                 ui.painter().rect_stroke(area, t.control_radius, Stroke::new(t.stroke_hairline, t.control_stroke), StrokeKind::Inside);
             }
         }
-        run.show(ui, footer, &editable, intents, t);
+        run.show(ui, (footer, card), &editable, intents, t);
     }
 }
 
@@ -402,7 +402,8 @@ impl Footer<'_> {
         self.steps = steps <= room - shape.filter(|_| self.shape).unwrap_or(0.0);
     }
 
-    fn show(&self, ui: &mut egui::Ui, area: Rect, editable: &dyn Fn(&str) -> bool, intents: &mut Vec<Intent>, t: &Tokens) {
+    /// Draws it in `area` of the `card`.
+    fn show(&self, ui: &mut egui::Ui, (area, card): (Rect, Rect), editable: &dyn Fn(&str) -> bool, intents: &mut Vec<Intent>, t: &Tokens) {
         let mut row = ui.new_child(egui::UiBuilder::new().id_salt("footer").max_rect(area).layout(egui::Layout::left_to_right(egui::Align::Center)));
         row.spacing_mut().item_spacing.x = FOOTER_GAP;
         let ui = &mut row;
@@ -425,12 +426,26 @@ impl Footer<'_> {
             let step = controls::stepper(ui, t, shown, 1..=most, ["Fewer variations", "More variations"]);
             step_variations(current, step, intents);
         }
-        let open = egui::Popup::is_id_open(ui.ctx(), ui.id().with("run settings"));
+        let id = ui.id().with("run settings");
+        let open = egui::Popup::is_id_open(ui.ctx(), id);
         let sliders = controls::icon_button(ui, t, Icon::Sliders, RUN_SETTINGS, None, controls::Size::Card, open);
-        let popup = crate::stock::lasting_menu_popup(egui::Popup::menu(&sliders)).id(ui.id().with("run settings")).width(t.card_width);
+        let frame = egui::Frame::popup(ui.style()).inner_margin(t.space_s);
+        let around = {
+            let on_screen = |rect: Rect| ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(rect, |to_global| to_global * rect);
+            let free = crate::floating::bounds(ui.ctx(), t).area;
+            super::popover::Around { free, card: on_screen(card), row: on_screen(area), left: on_screen(sliders.rect).left() }
+        };
+        let width = t.card_width.min(around.free.width() - t.space_s * 2.0).max(t.min_target);
+        let popup = crate::stock::lasting_menu_popup(egui::Popup::menu(&sliders)).id(id);
+        // How tall it was the last time says nothing: it may hold something else by now.
+        let size = ui.ctx().read_response(id).and_then(|_| popup.get_expected_size());
+        let place = around.place(width, size, t);
+        let popup = popup.anchor(place.anchor).align(place.align).align_alternatives(&[]).gap(0.0).width(width);
         // Sentences, not a menu's rows: those are set flush on both sides.
-        let popup = popup.layout(egui::Layout::top_down(egui::Align::Min)).gap(t.space_s).frame(egui::Frame::popup(ui.style()).inner_margin(t.space_s));
-        popup.show(|ui| self.settings(ui, editable, intents, t));
+        popup.layout(egui::Layout::top_down(egui::Align::Min)).frame(frame).show(|ui| {
+            let room = (place.height - frame.total_margin().sum().y).max(0.0);
+            egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| self.settings(ui, editable, intents, t));
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.key(ui, intents, t));
     }
 

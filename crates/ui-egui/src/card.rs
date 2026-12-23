@@ -28,6 +28,7 @@ mod layout;
 mod layout_tests;
 pub(crate) mod listed;
 pub(crate) mod mention;
+mod popover;
 mod ports;
 pub(crate) mod poster;
 mod results;
@@ -681,7 +682,7 @@ pub fn show(
         }
         if let Some((block, area)) = block.zip(parts.prompt) {
             runs = true;
-            block.show(&mut ui, area, editor, &mut intents, t);
+            block.show(&mut ui, (area, rect), editor, &mut intents, t);
         }
         // Where hovering at overview zoom gives the hint.
         let controls = [parts.settings, parts.prompt];

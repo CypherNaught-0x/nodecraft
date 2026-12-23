@@ -589,6 +589,32 @@ fn a_card_says_that_what_is_wired_in_fits_no_mode() {
 }
 
 #[test]
+fn the_run_settings_stay_in_a_small_window_and_leave_the_price_in_sight() {
+    for (size, pan) in [
+        (Vec2::new(1200.0, 850.0), Vec2::new(100.0, 40.0)),
+        (Vec2::new(1200.0, 850.0), Vec2::new(100.0, 420.0)),
+        (Vec2::new(640.0, 400.0), Vec2::new(-90.0, -40.0)),
+        (Vec2::new(640.0, 400.0), Vec2::new(160.0, -40.0)),
+        (Vec2::new(420.0, 400.0), Vec2::new(-90.0, -80.0)),
+    ] {
+        let (h, _) = scene("mock-square");
+        let mut h = Harness::builder().with_size(size).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), h.into_state());
+        h.state_mut().view = CanvasView { zoom: 1.0, pan };
+        h.run();
+        press(&mut h, Role::Button, "Run settings");
+        h.run();
+        let key = h.get_by_role_and_label(Role::Button, "Generate").rect();
+        let free = h.state().floating_bounds().area;
+        assert!(free.contains_rect(key), "{size:?} {pan:?}: the footer is in sight: {key:?} {free:?}");
+        let id = h.ctx.memory(|memory| memory.layer_ids().filter(|layer| layer.order == egui::Order::Foreground).last()).unwrap().id;
+        let shown = h.ctx.read_response(id).unwrap().rect;
+        assert!(free.contains_rect(shown), "{size:?} {pan:?}: {shown:?} in {free:?}");
+        assert!(!shown.intersects(key), "{size:?} {pan:?}: {shown:?} over {key:?}");
+        assert!(shown.height() >= 90.0 && h.query_by_label("Reuse identical results").is_some(), "{shown:?}");
+    }
+}
+
+#[test]
 fn a_counter_steps_through_a_choice_of_counts() {
     let (mut h, runs) = scene("mock-edit");
     press(&mut h, Role::Button, "Run settings");
