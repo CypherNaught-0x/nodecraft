@@ -144,10 +144,17 @@ struct UpgradeAllParams {
     version: CanvasId,
 }
 
+/// Whether a card of the same technique that pins `pinned` is to go to version `number`, which `canvas`
+/// holds: it runs an older one, or one that had this number before it was undone. That one isn't in the
+/// project, which has each number once, so the card can't run.
+pub fn behind(pinned: &technique::Interface, canvas: CanvasId, number: u32) -> bool {
+    pinned.version < number || (pinned.version == number && pinned.canvas != canvas)
+}
+
 fn upgrade_all(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: UpgradeAllParams = params(value)?;
     let (_, info, _) = placeable(c, p.version)?;
-    let mut older = crate::technique_cmds::placed(c.document, info.id).filter(|(.., pinned)| pinned.version < info.version);
+    let mut older = crate::technique_cmds::placed(c.document, info.id).filter(|(.., pinned)| behind(pinned, p.version, info.version));
     let mut changes = Vec::new();
     let mut nodes = Vec::new();
     let mut off = BTreeSet::new();
@@ -357,7 +364,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "technique.upgrade_all",
             "Upgrade every use of a technique",
             schema(&["version"], json!({"version": uuid()})),
-            "{version: CanvasId of a published version} -> {technique, version, nodes: [{canvas, node}], dropped_params, disconnected, left}; switches every node of the project's canvases that runs an older version of that technique to this one, as technique.upgrade does, in one undo step. At most 1000 nodes at a time; `left` counts the older ones that remain, for the next call.",
+            "{version: CanvasId of a published version} -> {technique, version, nodes: [{canvas, node}], dropped_params, disconnected, left}; switches every node of the project's canvases that runs an older version of that technique, or one that had this number and is gone, to this one, as technique.upgrade does, in one undo step. At most 1000 nodes at a time; `left` counts the older ones that remain, for the next call.",
             upgrade_all
         ),
         spec!(

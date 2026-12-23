@@ -238,3 +238,24 @@ fn older_uses_past_the_limit_are_reached_by_asking_again() {
     }
     assert_eq!(s.enabled("technique.upgrade_all", &json!({"version": V2})).unwrap_err().kind, ErrorKind::Conflict);
 }
+
+/// A card pasted from before a version was undone names a version 2 that is gone. It can't run, and the
+/// version 2 that is here now is what it goes to.
+#[test]
+fn a_card_on_a_version_that_is_gone_goes_to_the_one_with_its_number() {
+    let mut s = session();
+    s.dispatch("technique.place", &json!({"canvas": C, "version": V2, "id": PLACED, "pos": {"x": 0.0, "y": 0.0}})).unwrap();
+    let card = placed(&s).unwrap().clone();
+    // The card, the other Technique and version 2.
+    for _ in 0..3 {
+        s.dispatch("edit.undo", &json!({})).unwrap();
+    }
+    let publish = json!({"canvas": C, "published": OTHER, "seed": id(43), "technique": T, "name": "Swap",
+        "inputs": [{"node": id(1), "name": "Brief"}], "outputs": [{"node": id(2), "name": "Result"}]});
+    assert_eq!(s.dispatch("technique.publish", &publish).unwrap()["version"], json!(2));
+    s.dispatch("node.add", &json!({"canvas": C, "node": card})).unwrap();
+    let made = s.dispatch("technique.upgrade_all", &json!({"version": OTHER})).unwrap();
+    assert_eq!(made["nodes"], json!([{"canvas": C, "node": PLACED}]));
+    assert_eq!(technique::interface(placed(&s).unwrap()).unwrap().canvas, OTHER);
+    assert_eq!(s.enabled("technique.upgrade_all", &json!({"version": OTHER})).unwrap_err().kind, ErrorKind::Conflict, "it runs this one now");
+}

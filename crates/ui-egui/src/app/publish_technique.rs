@@ -20,7 +20,7 @@ use nodecraft_engine::technique_cmds::{
     self, TechniqueChangeKind, TechniqueCheck, TechniqueDraft, TechniqueDraftParam, TechniqueDraftPort, TechniqueIssue, TechniqueParamChoice, TechniquePart,
     TechniquePortChoice,
 };
-use nodecraft_engine::technique_node_cmds::MAX_UPGRADES;
+use nodecraft_engine::technique_node_cmds::{MAX_UPGRADES, behind};
 use nodecraft_graph::{Canvas, MAX_TECHNIQUE_NAME_BYTES, Node, Project};
 use nodecraft_types::{CanvasId, Error, ErrorKind, Modality, NodeId, PortType, TechniqueId, Value};
 use serde_json::{Value as Json, json};
@@ -974,8 +974,9 @@ impl Form {
 impl Published {
     /// How many cards still run an older version of it.
     fn older(&self, document: &Project) -> usize {
-        let older =
-            |node: &&Node| nodecraft_nodes::technique::interface(node).is_ok_and(|pinned| pinned.technique == self.technique && pinned.version < self.version);
+        let older = |node: &&Node| {
+            nodecraft_nodes::technique::interface(node).is_ok_and(|pinned| pinned.technique == self.technique && behind(&pinned, self.canvas, self.version))
+        };
         let plain = document.canvases().values().filter(|canvas| canvas.kind() == nodecraft_graph::CanvasKind::Canvas);
         plain.flat_map(|canvas| canvas.nodes().values()).filter(|node| node.kind == nodecraft_nodes::technique::ID).filter(older).count()
     }

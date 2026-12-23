@@ -4,6 +4,7 @@ use super::NodeCraftApp;
 use crate::icons::Icon;
 use crate::ids;
 use crate::stock::StockUi as _;
+use nodecraft_engine::technique_node_cmds::behind;
 use nodecraft_graph::{Node, Project};
 use nodecraft_nodes::technique;
 use nodecraft_types::{CanvasId, NodeId};
@@ -27,7 +28,7 @@ struct Offer {
     view: Option<CanvasId>,
     /// The canvas the technique was published from, while it is still in the project.
     source: Option<CanvasId>,
-    /// The newest version after the pinned one, and its number.
+    /// The newest version after the pinned one, or with its number when that one is gone; and its number.
     upgrade: Option<(CanvasId, u32)>,
 }
 
@@ -41,7 +42,7 @@ fn offer(project: &Project, node: &Node) -> Option<Offer> {
     let upgrade = canvases
         .values()
         .filter_map(|canvas| canvas.technique_info().map(|info| (canvas.id(), info)))
-        .filter(|(_, info)| info.id == interface.technique && !info.retired && info.version > interface.version)
+        .filter(|(id, info)| info.id == interface.technique && !info.retired && behind(&interface, *id, info.version))
         .max_by_key(|(_, info)| info.version)
         .map(|(id, info)| (id, info.version));
     Some(Offer { version: interface.version, view, source, upgrade })
@@ -71,7 +72,8 @@ pub(super) fn menu(ui: &mut egui::Ui, project: &Project, node: &Node) -> Option<
         action = Some(TechniqueAction::Edit(canvas));
     }
     if let Some((canvas, version)) = offer.upgrade {
-        let row = ui.menu_row(Icon::Run, &format!("Upgrade to v{version}"), None);
+        let label = if version == offer.version { format!("Use this project's v{version}") } else { format!("Upgrade to v{version}") };
+        let row = ui.menu_row(Icon::Run, &label, None);
         if row.on_hover_text("Run the newest version; settings and wires that no longer fit come off").clicked() {
             action = Some(TechniqueAction::Upgrade(node.id, canvas));
         }
