@@ -1,17 +1,15 @@
-//! First run and the empty canvas (#1119): say how to add a node and how to set up a provider.
+//! First run and the empty canvas (#1119): how to begin, and how to set up a provider.
 //!
 //! All of it is view state, drawn by the shell only, so programmatic sessions (CLI, MCP, the
 //! control channel) never see it, and nothing here touches the document.
-//! - An empty canvas shows a quiet panel in its middle: double-click to add a node (with a button
-//!   that opens the quick-add palette there), drop media, or open a Technique.
-//! - While the canvas holds only the sample Text card with nothing wired, a one-time callout beside
-//!   it says to drag from its + to connect a model; dismissing it, or wiring anything, ends it.
+//! - An empty canvas asks what to make ([`super::first_start`]).
+//! - While the canvas holds only a Text card with nothing wired, a one-time callout beside it says to
+//!   drag from its + to connect a model; dismissing it, or wiring anything, ends it.
 //! - With no API key and no ComfyUI server, a generation card's submit tooltip and the run quote
 //!   name the missing setup ([`NodeCraftApp::providers_ready`]).
 use super::*;
 use crate::controls::{self, Size};
 use crate::icons::Icon;
-use crate::type_roles::Role;
 
 /// Where the "nobody has set up a provider" flag is published for the cards each frame.
 pub(crate) fn providers_ready_id() -> egui::Id {
@@ -27,13 +25,13 @@ fn callout_dismissed_id() -> egui::Id {
 pub(crate) const NO_PROVIDER: &str = "No provider is set up yet: add an API key, or a ComfyUI server, before generating";
 
 /// How large area `id` was when it was last drawn.
-fn size_of(ctx: &egui::Context, id: egui::Id) -> Vec2 {
+pub(super) fn size_of(ctx: &egui::Context, id: egui::Id) -> Vec2 {
     egui::AreaState::load(ctx, id).map(|state| state.rect().size()).filter(|size| size.is_finite()).unwrap_or_default()
 }
 
 /// The corner of `rect` once it is moved into `free`. An area told to stay in there would end there
 /// itself, and cut off its own shadow.
-fn kept_in(free: Rect, rect: Rect) -> Pos2 {
+pub(super) fn kept_in(free: Rect, rect: Rect) -> Pos2 {
     rect.min.min(free.max - rect.size()).max(free.min)
 }
 
@@ -71,6 +69,7 @@ impl NodeCraftApp {
     /// One frame of the first-run guidance: the empty-canvas hint or the sample card's callout,
     /// and the providers flag the cards read.
     pub(super) fn empty_canvas(&mut self, ui: &egui::Ui, viewport: Rect, blocked: bool, t: &Tokens) {
+        self.poll_chosen_files(ui.ctx(), viewport, t);
         // Programmatic and test windows without guidance pay nothing; the cards then assume ready.
         if !self.guidance {
             return;
@@ -82,7 +81,7 @@ impl NodeCraftApp {
         }
         let Some(canvas) = self.session.document().canvases().get(&self.canvas) else { return };
         if canvas.nodes().is_empty() {
-            self.empty_hint(ui.ctx(), viewport, blocked, t);
+            self.first_start(ui.ctx(), viewport, blocked, t);
             return;
         }
         let sample = canvas.edges().is_empty() && canvas.nodes().len() == 1;
@@ -111,7 +110,7 @@ impl NodeCraftApp {
 
     /// The canvas between the bars, the rail and the map; in the smallest windows what is left beside
     /// the button that adds a node, where that is more than above it.
-    fn clear_of_the_frame(&self, viewport: Rect, t: &Tokens) -> Rect {
+    pub(super) fn clear_of_the_frame(&self, viewport: Rect, t: &Tokens) -> Rect {
         let mut free = self.usable_canvas(t);
         let frame = self.shell_frame();
         if frame.room == shell::Room::Tiny
@@ -123,63 +122,6 @@ impl NodeCraftApp {
             }
         }
         if free.width() >= t.field_min_width && free.height() >= t.bar_height { free } else { viewport }
-    }
-
-    /// The quiet panel in the middle of an empty canvas. With little room it is its two buttons.
-    fn empty_hint(&mut self, ctx: &egui::Context, viewport: Rect, blocked: bool, t: &Tokens) {
-        let free = self.clear_of_the_frame(viewport, t);
-        let small = free.height() < t.card_width / 2.0;
-        let (padding, size) = if small { (t.space_s, Size::Card) } else { (t.space_l, Size::Panel) };
-        let frame = if small { crate::theme::bar_frame(t) } else { crate::theme::panel_frame(t) };
-        let mut add = false;
-        let mut techniques = false;
-        let id = egui::Id::new("nodecraft.empty_canvas");
-        let middle = if small { free.center() } else { viewport.center() };
-        egui::Area::new(id)
-            .order(egui::Order::Background)
-            .fixed_pos(kept_in(free, Rect::from_center_size(middle, size_of(ctx, id))))
-            .constrain(false)
-            .interactable(!blocked)
-            .show(ctx, |ui| {
-                frame.inner_margin(padding).show(ui, |ui| {
-                    let most = (free.width() - (padding + t.stroke_hairline) * 2.0).max(1.0);
-                    let buttons = ["Add a node", "Open a Technique…"].map(|words| controls::button(words).size(size));
-                    let [first, second] = buttons.each_ref().map(|button| button.width(ui, t));
-                    let across = first + t.space_s + second <= most;
-                    let wide = if across { first + t.space_s + second } else { first.max(second) };
-                    ui.set_max_width(most.min(t.file_menu_width.max(wide)));
-                    ui.vertical_centered(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::splat(t.space_xs);
-                        ui.add(egui::Label::new(Role::Name.text("This canvas is empty", t.text)).wrap());
-                        if !small {
-                            for line in ["Double-click anywhere to add a node", "Drop images, video or a folder here"] {
-                                ui.add(egui::Label::new(Role::Hint.text(line, t.text_muted)).wrap());
-                            }
-                            ui.add_space(t.space_s);
-                        }
-                    });
-                    let [first, second] = buttons;
-                    let both = |ui: &mut egui::Ui| {
-                        ui.spacing_mut().item_spacing = Vec2::splat(if across { t.space_s } else { t.space_xs });
-                        add = first.show(ui, t).on_hover_text("Open the quick-add palette in the middle of the canvas").clicked();
-                        techniques = second.show(ui, t).on_hover_text("Place a saved Technique or a starter template").clicked();
-                    };
-                    if across {
-                        ui.horizontal(|ui| {
-                            ui.add_space(((ui.available_width() - wide) / 2.0).max(0.0));
-                            both(ui);
-                        });
-                    } else {
-                        ui.vertical_centered(both);
-                    }
-                });
-            });
-        if add {
-            self.open_palette_in_middle(viewport);
-        }
-        if techniques && !self.library.open {
-            self.toggle_techniques();
-        }
     }
 
     /// The one-time callout beside the sample card's +, while there is room for it there.

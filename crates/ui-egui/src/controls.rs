@@ -27,7 +27,7 @@ pub use entry::{Entry, entry, entry_buttons, entry_row, fold, note, standing};
 pub use field::{Field, Setting, search_field, setting_row, slider_row};
 pub(crate) use field::{select_all, typed_row};
 pub use price::{KeyState, Price, price_key, price_key_height, price_key_width};
-pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, first_head, name_link, rows_in_view, section_head, section_height, tile};
+pub use rows::{ChoiceRow, MenuRow, ObjectRow, StartRow, Tile, first_head, name_link, rows_in_view, section_head, section_height, tile};
 
 /// What a button is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -206,7 +206,8 @@ impl NodeCraftApp {
                     }
                     _ => (missing_reason.to_owned(), false),
                 };
-                let mut app = Self::with_services(services)?;
+                let (document, canvas) = Self::starter_document()?;
+                let mut app = Self::from_session(Session::new(document)?.with_services(services), canvas)?;
                 let problem = app.remember_storage_problem(reason, owner_busy);
                 app.notice = app.notices.error(problem);
                 Ok((app, None, false))
@@ -217,8 +218,7 @@ impl NodeCraftApp {
     /// to keep aside or offer, the session is built over it here; otherwise the keep-aside
     /// starts on `spawn` and the session starts without storage.
     fn start_storage(setup: StorageSetup, spawn: &super::keep_aside::Spawn) -> Result<Started, Error> {
-        let kinds = nodecraft_engine::generation_catalog::default_registry()?.0;
-        let (document, canvas) = Self::starter_document(&kinds)?;
+        let (document, canvas) = Self::starter_document()?;
         if let Some(folder) = setup.recovery.parent() {
             std::fs::create_dir_all(folder).map_err(|_| Error::new(ErrorKind::Unsupported, "the recovery folder can't be created"))?;
         }
@@ -250,8 +250,7 @@ impl NodeCraftApp {
     /// ([`Self::from_storage_setup`]).
     #[cfg(test)]
     pub(super) fn storage_session(setup: StorageSetup) -> Result<(Session, nodecraft_types::CanvasId, Option<PathBuf>, Option<PathBuf>), Error> {
-        let kinds = nodecraft_engine::generation_catalog::default_registry()?.0;
-        let (document, canvas) = Self::starter_document(&kinds)?;
+        let (document, canvas) = Self::starter_document()?;
         if let Some(folder) = setup.recovery.parent() {
             std::fs::create_dir_all(folder).map_err(|_| Error::new(ErrorKind::Unsupported, "the recovery folder can't be created"))?;
         }

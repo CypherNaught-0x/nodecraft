@@ -287,7 +287,7 @@ fn an_empty_canvas_says_how_to_begin_clear_of_the_bars_at_every_size() {
                     .map(|(name, rect)| format!("{what}: {name} {rect:?} lies on {hint:?}")),
             );
             let canvas = h.ctx.layer_id_at(hint.center());
-            for name in ["Add a node", "Open a Technique…"] {
+            for name in ["Put on the canvas", "Open files", "Use a template"] {
                 let button = h.get_by_role_and_label(Role::Button, name).rect();
                 if !hint.contains_rect(button) || h.ctx.layer_id_at(button.center()) != canvas {
                     wrong.push(format!("{what}: {name} {button:?} can't be pressed"));

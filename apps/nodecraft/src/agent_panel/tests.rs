@@ -63,6 +63,13 @@ fn first_node(app: &NodeCraftApp) -> NodeId {
     *app.session.document().canvases().get(&app.canvas).unwrap().nodes().keys().next().unwrap()
 }
 
+/// Puts a Text card on the canvas of a new window, which starts empty.
+fn add_card(app: &mut NodeCraftApp) -> NodeId {
+    let id = NodeId::from_bytes([3; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": app.canvas, "id": id, "kind": "source.text", "pos": {"x": 0, "y": 0}})).unwrap();
+    id
+}
+
 #[test]
 fn a_question_is_sent_with_the_selection_and_the_agent_reads_through_the_live_session() {
     let mut app = NodeCraftApp::headless().unwrap();
@@ -529,7 +536,7 @@ fn a_reply_waits_for_a_background_save_instead_of_spending_turns_on_busy() {
     let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(base.path().join("settings")));
     let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), locks: None, open: None };
     let mut app = NodeCraftApp::with_settings_and_storage(&ctx, store, Some(storage)).unwrap();
-    let node = first_node(&app);
+    let node = add_card(&mut app);
     let (mut panel, script) = panel(AgentSettings::default());
     panel.apply(vec![Intent::Mode(Mode::Auto)], &mut app, &ctx);
     let gate = Arc::new(Gate::default());
@@ -577,7 +584,7 @@ fn approval_and_replies_wait_for_a_background_open() {
     let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(base.path().join("settings")));
     let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: base.path().join("settings/recovery/session.journal"), locks: None, open: None };
     let mut app = NodeCraftApp::with_settings_and_storage(&ctx, store, Some(storage)).unwrap();
-    let node = first_node(&app);
+    let node = add_card(&mut app);
     let file = base.path().join("agent-open.ncraft");
     app.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap()})).unwrap();
     let (mut panel, script) = panel(AgentSettings::default());

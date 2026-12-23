@@ -384,6 +384,7 @@ mod export;
 mod fields;
 #[cfg(not(target_arch = "wasm32"))]
 mod file_dialogs;
+mod first_start;
 mod floating_bounds;
 #[cfg(not(target_arch = "wasm32"))]
 mod folder_import;
@@ -712,6 +713,8 @@ pub struct NodeCraftApp {
     /// First-run guidance on an empty canvas and beside the sample card (#1119): on in the
     /// desktop and browser apps, off in headless sessions.
     pub guidance: bool,
+    /// What is typed on an empty canvas, and the files being chosen for it (#1231).
+    first_start: first_start::FirstStart,
     /// The Budgets panel, and the caps runs are checked against (from settings, #201).
     pub budgets: crate::budgets::BudgetsPanel,
     spending: spending_view::Spending,
@@ -1235,10 +1238,16 @@ impl NodeCraftApp {
         ctx.request_repaint();
     }
 
-    /// The headless app with these host services on its session (the keychain, for one).
+    /// The headless app with these host services on its session (the keychain, for one), and a sample
+    /// Text card on its canvas.
     pub fn with_services(services: nodecraft_engine::commands::Services) -> Result<Self, Error> {
         let kinds = nodecraft_engine::generation_catalog::default_registry()?.0;
-        let (document, canvas) = Self::starter_document(&kinds)?;
+        let (mut document, canvas) = Self::starter_document()?;
+        let mut values = BTreeMap::new();
+        values.insert("text".into(), Value::Text("A quiet forest at dawn, soft light through the trees.".into()));
+        let mut node = kinds.get("source.text")?.descriptor().instantiate(NodeId::from_bytes([3; 16]), &values)?;
+        node.pos = nodecraft_graph::Position { x: -160.0, y: -110.0 };
+        Change::AddNode { canvas, node }.apply(&mut document)?;
         let session = Session::new(document)?.with_services(services);
         Self::from_session(session, canvas)
     }
@@ -1278,16 +1287,11 @@ impl NodeCraftApp {
         self.after_file_open();
     }
 
-    /// The project a new window starts with: one canvas holding a sample Text node.
-    fn starter_document(kinds: &nodecraft_nodes::Registry) -> Result<(Project, CanvasId), Error> {
+    /// The project a new window starts with: one empty canvas, which asks what to make.
+    fn starter_document() -> Result<(Project, CanvasId), Error> {
         let canvas = CanvasId::from_bytes([1; 16]);
         let mut document = Project::new(ProjectId::from_bytes(starter_id()), "Untitled")?;
         Change::AddCanvas { canvas: Canvas::roomy(canvas, "Canvas") }.apply(&mut document)?;
-        let mut values = BTreeMap::new();
-        values.insert("text".into(), Value::Text("A quiet forest at dawn, soft light through the trees.".into()));
-        let mut node = kinds.get("source.text")?.descriptor().instantiate(NodeId::from_bytes([3; 16]), &values)?;
-        node.pos = nodecraft_graph::Position { x: -160.0, y: -110.0 };
-        Change::AddNode { canvas, node }.apply(&mut document)?;
         Ok((document, canvas))
     }
     pub fn from_session(mut session: Session, canvas: CanvasId) -> Result<Self, Error> {
@@ -1480,6 +1484,7 @@ impl NodeCraftApp {
             plugin_panel: crate::plugins::PluginsPanel::default(),
             key_accounts: nodecraft_engine::settings::KeySettings::default(),
             guidance: false,
+            first_start: Default::default(),
             budgets: crate::budgets::BudgetsPanel::default(),
             spending: Default::default(),
             project_storage: Default::default(),

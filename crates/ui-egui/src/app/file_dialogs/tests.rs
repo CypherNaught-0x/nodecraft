@@ -423,6 +423,8 @@ fn recovery_modal_owns_file_shortcuts_and_cannot_launch_a_picker() {
 fn uncommitted_text_draft_is_not_silently_saved_or_replaced() {
     let dir = Scratch::new("draft-owner");
     let mut app = dir.app("journal");
+    let card = json!({"canvas": app.canvas, "id": NodeId::from_bytes([3; 16]), "kind": "source.text", "pos": {"x": -160, "y": -110}});
+    app.session.dispatch("node.create", &card).unwrap();
     let calls = stub(&mut app, vec![]);
     let mut h = harness(app);
     settle(&mut h);

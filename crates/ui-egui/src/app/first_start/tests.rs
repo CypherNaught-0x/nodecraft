@@ -1,0 +1,265 @@
+//! #1231: an empty canvas asks what to make. The answer becomes a card and nothing else happens;
+//! files and templates are one press away, by keyboard and for a screen reader too.
+use super::*;
+use crate::app::appearance::look_tests::{save_both, shell};
+use crate::app::appearance::tests::assert_still;
+use crate::app::tests::node;
+use crate::theme::ThemeKind;
+use egui::accesskit::Role as Kind;
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use std::time::{Duration, Instant};
+
+type Shell = Harness<'static, NodeCraftApp>;
+
+/// A window right after the first start.
+fn started() -> NodeCraftApp {
+    let mut app = NodeCraftApp::headless().unwrap();
+    app.guidance = true;
+    let id = node(&app).id;
+    app.session.dispatch("node.remove", &json!({"canvas": app.canvas, "id": id})).unwrap();
+    app
+}
+
+fn window(size: Vec2) -> Shell {
+    let mut h = Harness::builder().with_size(size).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), started());
+    h.run_steps(8);
+    h
+}
+
+fn cards(h: &Shell) -> Vec<nodecraft_graph::Node> {
+    h.state().session.document().canvases()[&h.state().canvas].nodes().values().cloned().collect()
+}
+
+fn prompt(node: &nodecraft_graph::Node) -> Option<&str> {
+    match node.params.get("prompt") {
+        Some(Value::Text(text)) => Some(text),
+        _ => None,
+    }
+}
+
+fn field<'h>(h: &'h Shell) -> egui_kittest::Node<'h> {
+    h.get_by_role_and_label(Kind::TextInput, QUESTION)
+}
+
+fn write(h: &mut Shell, text: &str) {
+    field(h).click();
+    h.run_steps(3);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(3);
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_new_window_starts_empty_and_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(dir.path().to_path_buf())).0;
+    let mut app = NodeCraftApp::with_settings_and_storage(&egui::Context::default(), store, None).unwrap();
+    app.guidance = true;
+    app.notice = None;
+    let mut h = Harness::builder().with_size(Vec2::new(1000.0, 700.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    h.run_steps(8);
+    assert!(cards(&h).is_empty() && h.state().session.untouched());
+    for words in [QUESTION, NOTHING_RUNS] {
+        assert!(h.query_by_label(words).is_some(), "{words}");
+    }
+}
+
+#[test]
+fn what_is_typed_becomes_a_card_with_that_prompt_as_one_step_and_nothing_runs() {
+    for enter in [true, false] {
+        for (make, kind) in [("Image", "generation.image"), ("Video", "generation.video"), ("Audio", "generation.audio")] {
+            let mut h = window(Vec2::new(1000.0, 700.0));
+            h.get_by_label(make).click();
+            h.run_steps(3);
+            write(&mut h, "  A lighthouse in heavy fog ");
+            let before = h.state().session.revision();
+            if enter {
+                h.key_press(egui::Key::Enter);
+            } else {
+                h.get_by_role_and_label(Kind::Button, PUT).click();
+            }
+            h.run_steps(8);
+            let cards = cards(&h);
+            let [card] = cards.as_slice() else { panic!("{} cards", cards.len()) };
+            assert_eq!((card.kind.as_str(), prompt(card)), (kind, Some("A lighthouse in heavy fog")), "enter {enter}");
+            let app = h.state();
+            assert!(app.selection.contains(card.id) && app.selection.nodes().len() == 1);
+            assert_eq!(app.session.revision(), before + 1);
+            assert!(app.run_confirm.is_none() && app.notice.is_none(), "nothing is asked for: {:?}", app.notice);
+            assert!(h.query_by_label(QUESTION).is_none());
+            let shown = app.view.rect_to_screen(app.viewport.min, app.painted[&card.id]);
+            assert!(app.viewport.contains_rect(shown), "{shown:?}");
+            // One undo takes the whole of it back, and the question returns without the old words.
+            h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+            h.run_steps(8);
+            assert!(h.query_by_label(QUESTION).is_some());
+            assert_eq!(h.state().first_start.prompt, "");
+        }
+    }
+}
+
+#[test]
+fn enter_needs_words_but_the_button_puts_an_empty_card_down() {
+    let mut h = window(Vec2::new(1000.0, 700.0));
+    write(&mut h, "   ");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(cards(&h).is_empty());
+    h.get_by_role_and_label(Kind::Button, PUT).click();
+    h.run_steps(4);
+    assert_eq!(cards(&h).iter().map(prompt).collect::<Vec<_>>(), [Some("")]);
+}
+
+/// Keys that are shortcuts on the canvas are letters here.
+#[test]
+fn typing_is_typing_and_the_keyboard_reaches_all_of_it_in_order() {
+    let mut h = window(Vec2::new(1000.0, 700.0));
+    write(&mut h, "t");
+    h.key_press(egui::Key::T);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    assert!(cards(&h).is_empty() && h.state().palette.is_none());
+    let mut reached = Vec::new();
+    for _ in 0..3 {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        let node = h.get_by(|node| node.is_focused());
+        reached.push((node.accesskit_node().role(), node.accesskit_node().label().unwrap_or_default()));
+    }
+    assert_eq!(reached, [PUT, "Open files", "Use a template"].map(|name| (Kind::Button, name.to_owned())));
+    h.key_press(egui::Key::Space);
+    h.run_steps(8);
+    assert!(h.state().library.open, "a template is chosen in the Techniques panel");
+    // The panel shows them, whichever of its tabs was seen last.
+    let library = "The library is empty. Add a version to use it in other projects.";
+    h.get_by_label("Assets").click();
+    h.run_steps(4);
+    assert!(h.query_by_label(library).is_none());
+    h.get_by_label("Use a template").click();
+    h.run_steps(4);
+    h.get_by_label(library);
+}
+
+fn read(h: &mut Shell) {
+    let end = Instant::now() + Duration::from_secs(10);
+    h.run_steps(2);
+    while h.state().drop_pending() {
+        h.step();
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    h.run_steps(4);
+}
+
+#[test]
+fn opened_files_go_where_dropped_ones_would_side_by_side_and_a_cancelled_picker_changes_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let files = ["one", "two"].map(|name| {
+        let path = folder.path().join(format!("{name}.txt"));
+        std::fs::write(&path, name).unwrap();
+        path
+    });
+    let mut h = window(Vec2::new(1440.0, 900.0));
+    h.get_by_label("Open files").click();
+    h.run_steps(4);
+    assert!(cards(&h).is_empty() && h.state().notice.is_none());
+    h.state_mut().first_start.answer = files.to_vec();
+    h.get_by_label("Open files").click();
+    read(&mut h);
+    assert_eq!(cards(&h).len(), 2, "{:?}", h.state().notice);
+    let app = h.state();
+    let shown: Vec<Rect> = app.painted.values().map(|rect| app.view.rect_to_screen(app.viewport.min, *rect)).collect();
+    let all = shown.iter().copied().reduce(Rect::union).unwrap();
+    assert!(app.viewport.contains_rect(all) && (all.center().x - app.viewport.center().x).abs() < 1.0, "{all:?}");
+    assert!(!shown[0].intersects(shown[1]));
+}
+
+/// What can't be opened says why; the window keeps its project.
+#[test]
+fn a_chosen_project_is_opened_rather_than_put_on_the_canvas() {
+    let mut h = window(Vec2::new(1000.0, 700.0));
+    h.state_mut().first_start.answer = vec![std::env::temp_dir().join("nodecraft-there-is-no-such-file.NCRAFT")];
+    h.get_by_label("Open files").click();
+    h.run_steps(4);
+    assert_eq!(h.state().notice.as_deref(), Some("The selected project cannot be found or inspected; choose another file."));
+    assert!(!h.state().drop_pending() && cards(&h).is_empty());
+}
+
+#[test]
+fn it_makes_way_for_cards_and_for_who_cannot_add_any() {
+    let mut h = window(Vec2::new(1000.0, 700.0));
+    let canvas = h.state().canvas;
+    let params = json!({"canvas": canvas, "id": NodeId::from_bytes([0x19; 16]), "kind": "source.image", "pos": {"x": 0.0, "y": 0.0}});
+    h.state_mut().session.dispatch("node.create", &params).unwrap();
+    h.run_steps(4);
+    assert!(h.query_by_label(QUESTION).is_none() && h.query_by_label("Open files").is_none());
+    let mut h = window(Vec2::new(1000.0, 700.0));
+    h.state_mut().guidance = false;
+    h.run_steps(4);
+    assert!(h.query_by_label(QUESTION).is_none(), "nor in a window without guidance");
+}
+
+/// The last ones are 640 x 400 at 200 % and smaller still.
+#[test]
+fn all_of_it_fits_clear_of_the_bars_at_every_size() {
+    for size in [(1440.0, 900.0), (1000.0, 700.0), (720.0, 450.0), (640.0, 400.0), (500.0, 350.0), (400.0, 300.0), (320.0, 200.0)] {
+        let h = window(size.into());
+        let app = h.state();
+        let free = app.clear_of_the_frame(app.viewport, app.theme.tokens()).expand(0.5);
+        let mut above = free.top();
+        for (kind, name) in [
+            (Kind::Label, QUESTION),
+            (Kind::TextInput, QUESTION),
+            (Kind::Button, PUT),
+            (Kind::Button, "Open files"),
+            (Kind::Button, "Use a template"),
+            (Kind::Label, NOTHING_RUNS),
+        ] {
+            let rect = h.get_by_role_and_label(kind, name).rect();
+            assert!(free.contains_rect(rect), "{size:?}: {name} at {rect:?} in {free:?}");
+            assert!(rect.top() >= above - 0.5 || name == PUT || name == "Use a template", "{size:?}: {name}");
+            above = rect.top();
+        }
+        let [field, put, files, template] =
+            [field(&h).rect(), h.get_by_role_and_label(Kind::Button, PUT).rect(), h.get_by_label("Open files").rect(), h.get_by_label("Use a template").rect()];
+        assert!(field.width() >= 120.0 && !field.expand(-0.5).intersects(put) && !files.intersects(template), "{size:?}");
+        assert!((files.left() - field.left()).abs() < 0.6 && put.right() < template.right() + 0.6, "{size:?}: {field:?} {put:?} {files:?} {template:?}");
+    }
+}
+
+#[test]
+fn it_asks_for_no_frame_while_nobody_types() {
+    for motion in ["full", "less"] {
+        let mut h = window(Vec2::new(1000.0, 700.0));
+        h.state_mut().session.dispatch("view.motion.set", &json!({"motion": motion})).unwrap();
+        assert_still(&mut h, "an empty canvas");
+    }
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_first_start() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    // At 100 % and at 200 %.
+    for (name, size) in [("1440", (1440.0, 900.0)), ("1000", (1000.0, 700.0)), ("640", (640.0, 400.0))] {
+        for (scale, at) in [(1.0, ""), (2.0, "-200")] {
+            let mut h = shell(started(), Vec2::from(size) / scale, ThemeKind::Dark);
+            save_both(&mut h, &folder, &format!("first-{name}{at}"));
+            if scale > 1.0 {
+                continue;
+            }
+            write(&mut h, "A lighthouse in heavy fog, seen from the water");
+            save_both(&mut h, &folder, &format!("first-{name}-typing"));
+            h.key_press(egui::Key::Enter);
+            h.run_steps(30);
+            save_both(&mut h, &folder, &format!("first-{name}-put"));
+        }
+    }
+    let mut h = shell(started(), Vec2::new(1440.0, 900.0), ThemeKind::Dark);
+    h.get_by_label("Use a template").click();
+    h.run_steps(30);
+    save_both(&mut h, &folder, "first-1440-template");
+}
