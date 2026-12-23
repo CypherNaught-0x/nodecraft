@@ -29,7 +29,6 @@
 8 crates/ui-egui/src/app/timeline_editor/captions.rs
 2 crates/ui-egui/src/app/topbar.rs
 5 crates/ui-egui/src/app/updates.rs
-3 crates/ui-egui/src/bulk.rs
 11 crates/ui-egui/src/card.rs
 6 crates/ui-egui/src/card/generate.rs
 2 crates/ui-egui/src/card/listed.rs
