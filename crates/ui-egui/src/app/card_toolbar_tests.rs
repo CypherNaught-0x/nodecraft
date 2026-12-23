@@ -194,7 +194,7 @@ fn pictures_of_what_opens_over_a_selected_card() {
     ] {
         let app = super::card_heights_tests::gallery(nodecraft_graph::CardLayout::Roomy);
         super::card_surface_tests::pictured(&format!("over-{name}"), size, app, |h| {
-            let pan = if size == LARGE { Vec2::new(70.0, 170.0) } else { Vec2::new(-280.0, -80.0) };
+            let pan = if size == LARGE { Vec2::new(70.0, 170.0) } else { Vec2::new(-280.0, -340.0) };
             h.state_mut().view = CanvasView { zoom: 1.0, pan };
             h.state_mut().selection.only(selected);
             h.run_steps(20);
