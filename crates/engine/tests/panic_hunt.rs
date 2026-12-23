@@ -803,6 +803,7 @@ fn template(id: &str) -> (Session, Value) {
             let token: String = legacy.ownership_group("a", nodecraft_types::Currency::USD).unwrap().token.iter().map(|b| format!("{b:02x}")).collect();
             json!({"session":"a","currency":"USD","token":token,"holder":"earlier","except":[{"provider":"t","key":"old"}],"only":[{"provider":"t","key":"old"}],"dry_run":false})
         }
+        "usage.summary" => json!({"by":"day","from_ms":0,"to_ms":1,"utc_offset_minutes":120,"limit":1}),
         "usage.unsettled" => json!({"offset":0,"limit":1}),
         "usage.resolve_charge" => {
             // A real token for the fixture's reconciled charge; not a dry run, so the service's
@@ -1069,6 +1070,9 @@ fn typed_template_panic_hunt() {
             if (id.starts_with("layers.") || id == "node.layers_set") && params == valid && !needs_font {
                 assert!(result.is_ok(), "the valid {id} template reaches the layer code: {result:?}");
             }
+            if id == "usage.summary" && params == valid {
+                assert!(result.is_ok(), "the valid {id} template reaches the adding up: {result:?}");
+            }
             // The interchange commands need media the template's Timeline doesn't have; their
             // own tests cover a valid export.
             let needs_media = matches!(id, "timeline.interchange" | "timeline.export_interchange");
@@ -1140,6 +1144,7 @@ fn typed_template_panic_hunt() {
                             | "project.storage"
                             | "usage.ownership"
                             | "usage.reconcile_ownership"
+                            | "usage.summary"
                             | "usage.unsettled"
                             | "usage.resolve_charge"
                             | "usage.unresolved"
