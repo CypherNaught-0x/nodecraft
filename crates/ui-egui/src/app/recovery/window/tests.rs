@@ -106,7 +106,11 @@ fn every_copy_is_listed_with_what_it_holds_and_opens_as_a_copy() {
     // Saved again after that work was left behind.
     let file = dir.join("work-2.ncraft");
     let mut bytes = std::fs::read(&file).unwrap();
-    std::fs::write(&file, { bytes.push(0); &bytes }).unwrap();
+    std::fs::write(&file, {
+        bytes.push(0);
+        &bytes
+    })
+    .unwrap();
     set_time(&file, 9);
     let mut app = launching(dir);
     answered(&mut app);
@@ -288,11 +292,16 @@ fn pictures_of_the_recovery_window() {
         }
         app
     };
-    crate::app::appearance::look_tests::at_every_size("recovery-window", || full(false), (Role::Button, "Close"), |h| {
-        let ctx = h.ctx.clone();
-        h.state_mut().open_recovery_window(&ctx);
-        read(h);
-        h.run_steps(20);
-    });
+    crate::app::appearance::look_tests::at_every_size(
+        "recovery-window",
+        || full(false),
+        (Role::Button, "Close"),
+        |h| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_recovery_window(&ctx);
+            read(h);
+            h.run_steps(20);
+        },
+    );
     crate::app::appearance::look_tests::at_every_size("recovery-question", || full(true), (Role::Button, "Recover"), |h| h.run_steps(80));
 }

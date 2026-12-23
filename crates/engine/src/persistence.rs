@@ -30,7 +30,12 @@ struct CheckpointState {
 }
 impl CheckpointState {
     fn prepare(plan: &CheckpointPlan) -> Result<Self, Error> {
-        Ok(Self { identity: plan.identity(), assets: RecordedAssets::new(plan.asset_lengths())?, bytes: plan.byte_len(), sequence: plan.next_sequence().saturating_sub(1) })
+        Ok(Self {
+            identity: plan.identity(),
+            assets: RecordedAssets::new(plan.asset_lengths())?,
+            bytes: plan.byte_len(),
+            sequence: plan.next_sequence().saturating_sub(1),
+        })
     }
 }
 /// The storage, or where it went: a `Send` storage can be lent to a background save.
@@ -852,7 +857,13 @@ impl Persistence {
     /// returns at once and [`Self::settle_compaction`] takes the result in; without one it runs
     /// here, and only for the small storage of a host that has no threads. Whether one was made
     /// or started. A failure keeps the journal as it was.
-    pub(crate) fn compact(&mut self, document: &Project, assets: &AssetStore, retained: &BTreeSet<Blake3>, runner: Option<&dyn SaveRunner>) -> Result<bool, Error> {
+    pub(crate) fn compact(
+        &mut self,
+        document: &Project,
+        assets: &AssetStore,
+        retained: &BTreeSet<Blake3>,
+        runner: Option<&dyn SaveRunner>,
+    ) -> Result<bool, Error> {
         self.idle()?;
         if self.closed || self.recovery_required || self.compaction.is_some() {
             return Ok(false);

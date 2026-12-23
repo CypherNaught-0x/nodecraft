@@ -558,7 +558,10 @@ fn a_partial_copy_outlives_a_save_made_after_another_crash() {
     h.get_by_label("Recover").click();
     settle(&mut h);
     let canvas = h.state().canvas;
-    h.state_mut().session.dispatch("node.create", &json!({"canvas":canvas,"id":nodecraft_types::NodeId::from_bytes([81; 16]),"kind":"source.text","pos":{"x":0.0,"y":400.0}})).unwrap();
+    h.state_mut()
+        .session
+        .dispatch("node.create", &json!({"canvas":canvas,"id":nodecraft_types::NodeId::from_bytes([81; 16]),"kind":"source.text","pos":{"x":0.0,"y":400.0}}))
+        .unwrap();
     h.run();
     drop(h);
     let mut h = launch(&dir, None);

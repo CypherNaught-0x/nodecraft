@@ -242,7 +242,11 @@ impl NodeCraftApp {
         let mut close = keys.escape;
         let mut asked = None;
         crate::floating::ask(ctx, id, "Recovery copies", t, |ui| {
-            controls::note(ui, t, "Unsaved work NodeCraft kept when it ended unexpectedly. A copy stays here until its work is recovered and saved, or you delete it.");
+            controls::note(
+                ui,
+                t,
+                "Unsaved work NodeCraft kept when it ended unexpectedly. A copy stays here until its work is recovered and saved, or you delete it.",
+            );
             if let Some(error) = &window.error {
                 inline_error(ui, t, error);
             }

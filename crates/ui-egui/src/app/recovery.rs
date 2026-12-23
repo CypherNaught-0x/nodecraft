@@ -177,7 +177,21 @@ impl RecoveryOffer {
         let (origin, file_unknown) = origin::belonging(&kept, checkpoint);
         let origin::Origin { file: location, baseline, from, .. } = origin;
         let saved = location.as_ref().map(|location| SavedFile::look(location, baseline, worked, earlier, cancel));
-        Self { kept, location, found, unreadable, worked, earlier, saved, watch: None, file_unknown, last_save_failed: false, from, others: 0, offered_over: None }
+        Self {
+            kept,
+            location,
+            found,
+            unreadable,
+            worked,
+            earlier,
+            saved,
+            watch: None,
+            file_unknown,
+            last_save_failed: false,
+            from,
+            others: 0,
+            offered_over: None,
+        }
     }
 
     /// The question about an earlier copy that still replays (work recovered and never saved),

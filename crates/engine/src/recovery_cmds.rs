@@ -20,10 +20,7 @@ pub enum Request {
 const MAX_ID_BYTES: usize = 96;
 
 pub(crate) fn summary(copies: &[KeptCopy]) -> Json {
-    let copies: Vec<Json> = copies
-        .iter()
-        .map(|copy| json!({"id": copy.id, "name": copy.name, "bytes": copy.bytes, "changed_ms": copy.changed_ms}))
-        .collect();
+    let copies: Vec<Json> = copies.iter().map(|copy| json!({"id": copy.id, "name": copy.name, "bytes": copy.bytes, "changed_ms": copy.changed_ms})).collect();
     json!({"copies": copies})
 }
 

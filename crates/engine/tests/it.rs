@@ -54,10 +54,10 @@ mod comfy_workflow9;
 mod commands;
 #[path = "comments.rs"]
 mod comments;
-#[path = "context_window1074.rs"]
-mod context_window1074;
 #[path = "compaction.rs"]
 mod compaction;
+#[path = "context_window1074.rs"]
+mod context_window1074;
 #[path = "custom_endpoints960.rs"]
 mod custom_endpoints960;
 // The disk-usage sampler of the space calibrations (#367); its users reach it as `crate::disk_samples1172`.
@@ -146,8 +146,6 @@ mod perf_clock370;
 mod persistence_faults367;
 #[path = "project_identity879.rs"]
 mod project_identity879;
-#[path = "recovery_copies.rs"]
-mod recovery_copies;
 #[path = "prompt_assist582.rs"]
 mod prompt_assist582;
 #[path = "provider_mock.rs"]
@@ -156,6 +154,8 @@ mod provider_mock;
 mod provider_quotes663;
 #[path = "pump_during_save367.rs"]
 mod pump_during_save367;
+#[path = "recovery_copies.rs"]
+mod recovery_copies;
 #[path = "replicate.rs"]
 mod replicate;
 #[path = "request_size307.rs"]
