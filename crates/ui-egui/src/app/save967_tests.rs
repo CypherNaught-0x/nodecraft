@@ -103,8 +103,7 @@ fn save967_each_media_card_writes_only_the_chosen_bytes() {
         let before = h.state().session.document().clone();
         let point = card_point(&h);
         secondary(&mut h, point);
-        // Where folders can't be written (Windows) the same row makes a ZIP.
-        let row = if folder_saving_unavailable().is_none() { "Save to folder…" } else { zip_button_label() };
+        let row = crate::result_save::folder_row();
         assert!(h.query_by_label(row).is_some(), "{kind} context at {point:?}, popup {}", egui::Popup::is_any_open(&h.ctx));
         h.get_by_label("Save as…").click();
         finish_file(&mut h);
@@ -143,7 +142,7 @@ fn save967_no_result_is_disabled_with_an_explanation() {
     let point = card_point(&h);
     secondary(&mut h, point);
     assert!(h.get_by_label("Save as…").accesskit_node().is_disabled());
-    assert!(h.get_by_label("Save to folder…").accesskit_node().is_disabled());
+    assert!(h.get_by_label(crate::result_save::folder_row()).accesskit_node().is_disabled());
     assert!(h.query_by_label("No saved media result. Generate or select a media result first.").is_some());
     assert!(!h.state().export_pending());
 }
