@@ -31,7 +31,7 @@ pub(super) fn is_block(control: &ParamControl) -> bool {
 
 /// How tall `spec` is with the gap under it.
 pub(super) fn height(spec: &ParamSpec, t: &Tokens) -> f32 {
-    let row = if is_block(&spec.control) { Role::Label.line_height() + GAP + block_least(t) } else { t.card_row_height };
+    let row = if is_block(&spec.control) { Role::Label.line_height() + GAP + block_least(t) + t.space_xs } else { t.card_row_height };
     row + GAP
 }
 
@@ -75,18 +75,37 @@ pub(super) fn show(ui: &mut egui::Ui, row: Row<'_>, block: f32, editor: &mut Edi
         control => {
             let place = if is_block(control) { Place::Block { label, height: block, hint: "", off: !editable } } else { Place::Row { label, empty, why_not } };
             if !is_block(control) {
-                return entry(ui, control, value, &spec.name, editor, place, t);
+                let row = Rect::from_min_size(ui.next_widget_position(), Vec2::new(ui.available_width(), t.card_row_height));
+                let changed = entry(ui, control, value, &spec.name, editor, place, t);
+                if let (ParamControl::Color, Some(Value::Text(color)), false) = (control, value, editor.text.contains_key(&spec.name)) {
+                    swatch(ui, row, color, t);
+                }
+                return changed;
             }
-            let name = ui.label(Role::Label.text(label, t.text_muted));
+            // Its name starts where those in the rows do.
+            let inset = egui::Frame::NONE.inner_margin(egui::Margin { left: (t.space_s + t.inset) as i8, ..Default::default() });
+            let name = inset.show(ui, |ui| ui.label(Role::Label.text(label, t.text_muted))).inner;
             if let Some(description) = &spec.description {
                 name.on_hover_text(description);
             }
-            framed(ui, block, t, |ui, height| {
+            let changed = framed(ui, block, t, |ui, height| {
                 let place = Place::Block { label, height, hint: "", off: !editable };
                 entry(ui, control, value, &spec.name, editor, place, t)
-            })
+            });
+            // It is set off from the rows after it as its name is from those before.
+            ui.add_space(t.space_xs);
+            changed
         }
     }
+}
+
+/// The colour a row holds, before its value.
+fn swatch(ui: &egui::Ui, row: Rect, color: &str, t: &Tokens) {
+    let Ok(fill) = egui::Color32::from_hex(color) else { return };
+    let words = controls::width_of(ui, color, Role::Name.weight(500.0));
+    let right = row.right() - (t.space_s + t.inset) - words - t.space_s;
+    let place = Rect::from_center_size(Pos2::new(right - t.icon_small_size / 2.0, row.center().y), Vec2::splat(t.icon_small_size));
+    ui.painter().rect(place, t.space_xs, fill, Stroke::new(t.stroke_hairline, t.control_stroke), StrokeKind::Inside);
 }
 
 /// Runs `add` in a field's ground `height` tall and as wide as there is room, with how tall its
