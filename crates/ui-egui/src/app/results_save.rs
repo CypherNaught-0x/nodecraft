@@ -9,13 +9,14 @@ use crate::type_roles::Role;
 use nodecraft_engine::{
     export_job::{ExportResult, ExportWatch},
     local_export::{ExportHost, dispatch_with_host},
+    session::DocumentLineage,
 };
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
 pub(super) enum State {
     Preview {
-        session: Arc<()>,
+        document: DocumentLineage,
         revision: u64,
         params: Value,
         pattern: String,
@@ -118,7 +119,7 @@ impl NodeCraftApp {
             Ok(preview) => {
                 let active = params["history"] == "active";
                 self.exports.results = Some(State::Preview {
-                    session: self.session.view_identity(),
+                    document: self.session.document_lineage(),
                     revision: self.session.revision(),
                     params,
                     pattern: nodecraft_engine::results_export::DEFAULT_TEMPLATE.into(),
@@ -178,7 +179,7 @@ impl NodeCraftApp {
             State::Done(..) => "Workflow result save finished",
         };
         crate::floating::ask(ctx, egui::Id::new("results_save966"), title, &t, |ui| match &mut state {
-            State::Preview { session, revision, params, pattern, active, preview } => {
+            State::Preview { document, revision, params, pattern, active, preview } => {
                 quiet(ui, "Original media and recorded run settings.", &t);
                 let explicit = params.get("targets").is_some();
                 let mut changed = false;
@@ -208,7 +209,7 @@ impl NodeCraftApp {
                     params["recipe"] = json!(include);
                     changed = true;
                 }
-                if !Arc::ptr_eq(session, &self.session.view_identity()) {
+                if !self.session.is_current_document(document) {
                     *preview = Err("The project was replaced; choose the results again.".into());
                 } else if changed || *revision != self.session.revision() {
                     params["template"] = json!(pattern);
