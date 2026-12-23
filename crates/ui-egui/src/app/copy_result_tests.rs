@@ -46,6 +46,7 @@ fn with_results() -> Harness<'static, NodeCraftApp> {
 
 /// Presses Copy in the menu of chip `chip` and returns the clipboard commands of that frame.
 fn copy(h: &mut Harness<'static, NodeCraftApp>, chip: &str) -> Vec<egui::OutputCommand> {
+    super::history_tests::open_results(h, "Results: 2 of 2");
     h.get_by_label(chip).click_secondary();
     h.run();
     h.get_by_label("Copy").click();
@@ -75,6 +76,7 @@ fn the_chip_menu_copies_text_and_image_results() {
 #[test]
 fn a_video_result_offers_no_copy() {
     let mut h = with_results();
+    super::history_tests::open_results(&mut h, "Results");
     h.get_by_label("Result 1 of 1").click_secondary();
     h.run();
     assert!(h.get_by_label("Copy").accesskit_node().is_disabled());

@@ -173,12 +173,7 @@ impl NodeCraftApp {
                 ui.label(Role::Name.text(self.title_of(node), t.text)).on_hover_text(&made_by);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = t.space_xs;
-                    // Only its job knows whether it cost something, and that may have left the list since.
-                    let paid = self.runs.as_ref().is_some_and(|runs| {
-                        let same =
-                            |job: &&JobView| job.provider.as_deref() == Some(view.provider.as_str()) && job.model.as_deref() == Some(view.model.as_str());
-                        runs.jobs().iter().filter(same).any(|job| job.priced)
-                    });
+                    let paid = self.runs.as_ref().is_some_and(|runs| runs.held_paid(view));
                     controls::mark(ui, t, Icon::Warning, t.stale, Role::Hint.line_height());
                     ui.label(Role::Hint.text(if paid { "Paid for, not on its card yet" } else { "Made, not on its card yet" }, t.text));
                     if marked && !view.saved {
@@ -492,26 +487,6 @@ fn now(ui: &mut egui::Ui, jobs: &[JobView], behind: (usize, bool), t: &Tokens, a
     ui.add_space(t.space_xs);
 }
 
-/// The stop button beside a running card's status. `at` is where it starts, in the canvas's
-/// world space. Returns whether it was clicked.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn stop_button(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasView, viewport: Rect, card: Rect, at: Pos2, node: NodeId, t: &Tokens) -> bool {
-    let rect = Rect::from_min_size(at, Vec2::splat(t.label_size));
-    let hit = crate::theme::badge_hit(view.rect_to_screen(viewport.min, rect), t.min_target, view.rect_to_screen(viewport.min, card).bottom());
-    let response = ui.interact(hit, ui.id().with(("run_stop", node)), Sense::click());
-    let state = crate::theme::State::of(&response);
-    if state != crate::theme::State::Rest {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    crate::icons::Icon::Close.paint(ui.ctx(), painter, rect, state.tint(t.text_muted, t.text), t);
-    crate::focus::ring_if_focused(ui, painter, &response, rect, t.control_gap, 1.0 / view.zoom, t);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, STOP));
-    response.on_hover_text("Stop this card for this run, and what waits for it. A job already sent may still be billed.").clicked()
-}
-
-/// The stop button's name.
-pub(super) const STOP: &str = "Stop this card";
-
 /// The link beside a failure that says more about it, and what it says once it does.
 pub(super) const SHOW_DETAILS: &str = "Show details";
 const HIDE_DETAILS: &str = "Hide details";
@@ -568,7 +543,7 @@ fn price(view: &JobView) -> String {
 /// Why a card stopped before it got a job has nothing to show.
 const NEVER_SENT: &str = "It was stopped, or a card it waits for was, so nothing of it was sent";
 
-/// The run status a card shows under itself.
+/// The run status a card shows in its title row.
 pub(super) struct CardStatus {
     pub text: String,
     pub color: egui::Color32,

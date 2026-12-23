@@ -1,0 +1,127 @@
+//! What a run would cost once its providers are set up. A run is routed to its providers only when
+//! it is asked for: that reads keys, and may start an adapter. A price shown beside the button that
+//! asks for it can't wait for that, so here [`run.quote`](super) is answered as if each provider the
+//! run needs stood ready under the current settings. Nothing is read, built or sent, and the session
+//! stays as it was. It is a price to look at: it carries no token, so no run can start from it.
+use super::{RunCatalog, RunMode, check_requested, mode_of, params, priced_in, run_canvas};
+use crate::commands::{Context, Phase};
+use crate::provider_routing::{ProviderRouting, RoutingAuthority};
+use crate::provider_setup::{comfy_instance, comfy_slot_server, slot_adapter, slot_for};
+use crate::settings::ProviderSettings;
+use nodecraft_providers::{BoxFuture, ErrorKind as Failure, JobHandle, JobProgress, Provider, ProviderError, ProviderJob, Submission};
+use nodecraft_types::{Error, ErrorKind, NodeId, Value as Param};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// The response of `run.quote` for `request`, in mode `selected`, priced as if the providers of its
+/// nodes were set up as `settings` say. Nodes that are routed already are quoted as they are. The
+/// `token` is empty.
+pub fn quote_ahead(session: &crate::Session, request: &Value, settings: &ProviderSettings) -> Result<Value, Error> {
+    crate::session::guard(|| {
+        crate::commands::validate_json(request)?;
+        check_requested(request)?;
+        let p: super::RunParams = params(request)?;
+        if !matches!(mode_of(&p)?, RunMode::Selected) {
+            return Err(Error::new(ErrorKind::Unsupported, "only a run of named nodes can be priced before its providers are set up"));
+        }
+        let c = session.context(Phase::Preview);
+        let assumed = assumed(&c, &p, settings)?;
+        let mut priced = match &assumed {
+            Some(routing) => priced_in(&Context { routing, ..session.context(Phase::Preview) }, &p)?,
+            None => priced_in(&c, &p)?,
+        };
+        if let Some(token) = priced.response.get_mut("token") {
+            *token = json!("");
+        }
+        Ok(priced.response)
+    })
+}
+
+/// Routes for every node the run reaches, unless each has one. A provider that can't be set up under
+/// these settings gets none, which blocks the quote as it blocks the run.
+fn assumed(c: &Context<'_>, p: &super::RunParams, settings: &ProviderSettings) -> Result<Option<RoutingAuthority>, Error> {
+    let catalog = c.resources.require::<RunCatalog>()?;
+    let canvas = run_canvas(c.document, p.canvas)?;
+    let expanded = nodecraft_exec::technique::expand(c.document.canvases(), canvas, c.kinds)?;
+    let mut slots: BTreeMap<NodeId, String> = BTreeMap::new();
+    let mut routed = true;
+    for (id, node) in expanded.canvas.nodes() {
+        let Some(Param::Text(model)) = node.params.get(nodecraft_nodes::generation::MODEL) else { continue };
+        let Some(model) = catalog.catalog().get(model).filter(|_| p.nodes.contains(&expanded.owner(*id))) else { continue };
+        routed &= c.routing.routing.targets().get(*id, &model.provider).is_some();
+        slots.insert(*id, slot_for(&model.provider, node, settings));
+    }
+    if routed {
+        return Ok(None);
+    }
+    let mut routing = ProviderRouting::new();
+    let mut bound = BTreeMap::new();
+    for (node, slot) in &slots {
+        if !bound.contains_key(slot) {
+            let Some(provider) = Assumed::new(slot, settings) else { continue };
+            let provider: Arc<dyn Provider> = Arc::new(provider);
+            let binding = match comfy_slot_server(slot) {
+                Some(name) => match comfy_instance(name) {
+                    Some(instance) => routing.bind_named(provider, instance)?,
+                    None => continue,
+                },
+                None => routing.bind_default(provider)?,
+            };
+            bound.insert(slot, binding);
+        }
+        if let Some(binding) = bound.get(slot) {
+            routing.select(*node, slot_adapter(slot), binding.target())?;
+        }
+    }
+    Ok(Some(RoutingAuthority { routing, nonce: None }))
+}
+
+/// Stands in for a provider in a price: it has what a quote asks of one, and does nothing.
+struct Assumed {
+    adapter: String,
+    base_url: Option<String>,
+    metered_comfy: bool,
+}
+
+impl Assumed {
+    /// `None` where these settings refuse the provider.
+    fn new(slot: &str, settings: &ProviderSettings) -> Option<Self> {
+        let adapter = slot_adapter(slot);
+        if crate::custom_endpoints::shared_key_conflict(settings, adapter).is_some() {
+            return None;
+        }
+        let base_url = crate::custom_endpoints::base_url(settings, adapter).ok()?.map(|url| url.as_str().to_owned());
+        let server = comfy_slot_server(slot).and_then(|name| settings.comfy_server(name));
+        // Without a server there is nothing to tell a free run from a hosted one.
+        if adapter == "comfyui" && server.is_none() {
+            return None;
+        }
+        Some(Self { adapter: adapter.to_owned(), base_url, metered_comfy: server.is_some_and(crate::settings::ComfyServer::is_cloud) })
+    }
+}
+
+fn refused<'a, T: 'a>() -> BoxFuture<'a, Result<T, ProviderError>> {
+    Box::pin(async { Err(ProviderError::new(Failure::UnsupportedInput, "this provider hasn't been set up")) })
+}
+
+impl Provider for Assumed {
+    fn id(&self) -> &str {
+        &self.adapter
+    }
+    fn custom_base_url(&self) -> Option<&str> {
+        self.base_url.as_deref()
+    }
+    fn metered_comfy_workflows(&self) -> bool {
+        self.metered_comfy
+    }
+    fn submit<'a>(&'a self, _: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+        refused()
+    }
+    fn poll<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
+        refused()
+    }
+    fn cancel<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+        refused()
+    }
+}

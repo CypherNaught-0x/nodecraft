@@ -354,9 +354,9 @@ impl Icon {
     /// Paints this icon into `rect` with `painter` (for a layer, such as the canvas's world space,
     /// that isn't a `Ui`), tinted `tint`. Nothing is painted until its texture has loaded.
     pub fn paint(self, ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, tint: egui::Color32, t: &Tokens) {
-        // A scaled layer (the zoomed canvas) shows the icon at its scale: raster it that size.
+        // A scaled layer (the zoomed canvas) shows the icon at its scale: raster it about that size.
         let scale = ctx.layer_transform_to_global(painter.layer_id()).map_or(1.0, |to_global| to_global.scaling);
-        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        let scale = raster_scale(scale);
         let image = self.image(ctx, rect.height() * scale, t);
         match image.load_for_size(ctx, rect.size() * scale) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
@@ -381,6 +381,15 @@ impl Icon {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
         response.on_hover_text(label)
     }
+}
+
+/// The scale to raster an icon at that is shown at `scale`: the next one up in steps of √2, so that
+/// zooming through the scales in between makes a handful of textures and not one for every frame.
+fn raster_scale(scale: f32) -> f32 {
+    if !scale.is_finite() || scale <= 0.0 {
+        return 1.0;
+    }
+    ((scale.log2() * 2.0 - 0.001).ceil() / 2.0).exp2()
 }
 
 #[cfg(test)]
@@ -431,6 +440,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn zooming_rasters_an_icon_at_a_handful_of_sizes() {
+        assert_eq!(raster_scale(1.0), 1.0, "sharp where most work is done");
+        let sizes: std::collections::BTreeSet<u32> = (150..=2000).map(|step| (raster_scale(step as f32 / 1000.0) * 1000.0).round() as u32).collect();
+        assert!(sizes.len() <= 9, "{sizes:?}");
+        for step in 1..400 {
+            let scale = step as f32 / 100.0;
+            let raster = raster_scale(scale);
+            assert!(raster >= scale * 0.99 && raster <= scale * 1.42, "{scale} is drawn from {raster}");
+        }
+        assert_eq!([f32::NAN, 0.0, -1.0, f32::INFINITY].map(raster_scale), [1.0; 4]);
     }
 
     #[test]

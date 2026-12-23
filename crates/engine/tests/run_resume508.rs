@@ -623,7 +623,7 @@ fn a_job_whose_provider_is_gone_is_given_up_and_charged_as_unresolved() {
     let notices = second.host.pump(&mut second.session);
     let failed: Vec<_> =
         notices.iter().filter_map(|n| if let RunNotice::Failed { node, reason, .. } = n { Some((*node, reason.clone())) } else { None }).collect();
-    assert_eq!(failed, [(WRITER, "it couldn't be followed after a restart: its plugin is no longer enabled or granted".to_owned())]);
+    assert_eq!(failed, [(WRITER, "it couldn't be followed after a restart: its plugin is no longer enabled or granted; it may have been charged".to_owned())]);
     let saved = journal.saved().unwrap();
     assert!(saved.submitted.is_empty(), "{saved:?}");
     assert_eq!(saved.usage.entries().map(|e| e.status).collect::<Vec<_>>(), [Charge::Unresolved]);

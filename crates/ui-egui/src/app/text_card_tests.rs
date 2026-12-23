@@ -119,6 +119,7 @@ fn a_wired_prompt_is_locked_and_keeps_its_draft() {
     let wired = format!("Prompt · {}", crate::card::generate::WIRED);
     let field = h.get_by_role_and_label(Role::TextInput, &wired);
     assert!(field.accesskit_node().is_disabled(), "connected text owns the prompt");
+    assert_eq!(field.accesskit_node().value().as_deref(), Some("A limerick about snow"), "what a run is asked with is what is shown");
     assert_eq!(card(h.state()).params.get("prompt"), Some(&Value::Text("A haiku about rain".into())), "the draft is kept");
     let t = h.state().theme.tokens();
     let plain = scene(false, false);
@@ -126,6 +127,40 @@ fn a_wired_prompt_is_locked_and_keeps_its_draft() {
 
     assert!(plain.query_by_label_contains(crate::card::generate::WIRED).is_none());
     assert!(!plain.get_by_role_and_label(Role::TextInput, "Prompt").accesskit_node().is_disabled(), "an unwired prompt is editable");
+}
+
+/// What the locked prompt says it is and what it reads.
+fn prompt(h: &Harness<'static, NodeCraftApp>) -> (String, String) {
+    let node = h.get_all_by_role(Role::TextInput).find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with("Prompt"))).unwrap();
+    let node = node.accesskit_node();
+    assert!(node.is_disabled());
+    (node.label().unwrap_or_default(), node.value().unwrap_or_default())
+}
+
+#[test]
+fn a_wired_prompt_shows_what_the_run_will_be_asked_with() {
+    let mut h = scene(false, true);
+    let says = |h: &mut Harness<'static, NodeCraftApp>, words: &str| {
+        let set = json!({"canvas": C, "id": S, "name": "text", "value": {"type": "text", "value": words}});
+        h.state_mut().session.dispatch("node.param_set", &set).unwrap();
+        h.run();
+        prompt(h)
+    };
+    assert_eq!(says(&mut h, "An ode to fog"), ("Prompt · from connected text".into(), "An ode to fog".into()));
+    // An empty text leaves the card its own prompt, as `compose_text` does.
+    assert_eq!(says(&mut h, ""), ("Prompt · connected text is empty".into(), "A haiku about rain".into()));
+    // A second text comes under the first, in the order of the wires.
+    says(&mut h, "An ode to fog");
+    let more = NodeId::from_bytes([92; 16]);
+    let create = json!({"canvas": C, "id": more, "kind": "text.concat", "pos": {"x": 60, "y": 500}});
+    h.state_mut().session.dispatch("node.create", &create).unwrap();
+    h.state_mut().session.dispatch("node.title", &json!({"canvas": C, "id": more, "title": "Mood"})).unwrap();
+    h.state_mut().session.dispatch("edge.disconnect", &json!({"canvas": C, "id": EdgeId::from_bytes([89; 16])})).unwrap();
+    let edge = json!({"id": EdgeId::from_bytes([93; 16]), "from": {"node": more, "port": "out"}, "to": {"node": N, "port": "prompt"}, "order": 0});
+    h.state_mut().session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    h.run();
+    assert_eq!(prompt(&h), ("Prompt · from connected text".into(), String::new()));
+    assert_eq!(card(h.state()).params.get("prompt"), Some(&Value::Text("A haiku about rain".into())), "nothing of it is stored on the card");
 }
 
 #[test]

@@ -1,7 +1,10 @@
 //! The history strip on a card with results (#81), driven through real pointer and key events.
 use super::tests::harness;
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use nodecraft_types::GenerationId;
 
 const NODE: NodeId = NodeId::from_bytes([3; 16]);
@@ -10,7 +13,16 @@ fn g(n: u8) -> GenerationId {
     GenerationId::from_bytes([0x40 + n; 16])
 }
 
-/// The headless app's text node with `n` results, the newest active.
+/// Opens the strip of a card's results from the chip called `chip`, unless it is open.
+pub(super) fn open_results(h: &mut Harness<'static, NodeCraftApp>, chip: &str) {
+    let at = h.get_by_label(chip);
+    if at.accesskit_node().toggled() != Some(egui::accesskit::Toggled::True) {
+        at.click();
+        h.run();
+    }
+}
+
+/// The headless app's text node with `n` results, the newest active, and its strip of them open.
 fn with_results(n: u8) -> Harness<'static, NodeCraftApp> {
     let mut h = harness();
     for i in 1..=n {
@@ -19,6 +31,7 @@ fn with_results(n: u8) -> Harness<'static, NodeCraftApp> {
         h.state_mut().session.dispatch("run.record", &json!({"canvas": canvas, "results": results})).unwrap();
     }
     h.run();
+    open_results(&mut h, &if n > 1 { format!("Results: {n} of {n}") } else { "Results".to_owned() });
     h
 }
 
@@ -29,14 +42,14 @@ fn card(app: &NodeCraftApp) -> &Node {
 #[test]
 fn the_strip_steps_through_results_with_buttons_chips_and_arrow_keys() {
     let mut h = with_results(3);
-    assert!(h.query_by_label("3 / 3").is_some());
+    assert!(h.query_by_label("Results: 3 of 3").is_some(), "the card says which one it shows");
     h.get_by_label("Previous result").click();
     h.run();
     assert_eq!(card(h.state()).active, Some(g(2)));
     h.get_by_label("Result 1 of 3").click();
     h.run();
     assert_eq!(card(h.state()).active, Some(g(1)));
-    assert!(h.query_by_label("1 / 3").is_some());
+    assert!(h.query_by_label("Results: 1 of 3").is_some());
     // The clicked chip keeps focus, and → / ← step from there.
     h.key_press(egui::Key::ArrowRight);
     h.run();
@@ -66,14 +79,16 @@ fn the_strip_steps_through_results_with_buttons_chips_and_arrow_keys() {
 }
 
 #[test]
-fn the_active_chip_stays_inside_the_card_however_many_results() {
+fn the_active_chip_stays_in_sight_however_many_results() {
     for n in [12u8, 40, 150] {
         let mut h = with_results(n);
         for _ in 0..3 {
             let card_rect = screen_rect(h.state());
             let active = card(h.state()).active.and_then(|id| card(h.state()).history.iter().position(|g| g.id == id)).unwrap();
             let chip = h.get_by_label(&format!("Result {} of {n}, active", active + 1)).rect();
-            assert!(card_rect.contains_rect(chip), "{n} results: chip {chip:?} outside card {card_rect:?}");
+            assert!(h.ctx.content_rect().contains_rect(chip), "{n} results: chip {chip:?} outside the window");
+            let number = h.get_by_label(&format!("Results: {} of {n}", active + 1)).rect();
+            assert!(card_rect.contains_rect(number), "{n} results: {number:?} outside card {card_rect:?}");
             h.get_by_label("Previous result").click();
             h.run();
         }
@@ -137,7 +152,7 @@ fn the_context_menu_deletes_and_extracts_and_clear_is_undoable() {
     h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
     h.run();
     assert_eq!(card(h.state()).active, Some(g(2)));
-    assert!(h.query_by_label("2 / 2").is_some());
+    open_results(&mut h, "Results: 2 of 2");
 
     h.get_by_label("Result 1 of 2").click_secondary();
     h.run();

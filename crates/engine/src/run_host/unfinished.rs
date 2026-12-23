@@ -286,3 +286,20 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
     active.journal_changed = true;
     priced.then_some(left)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Left;
+    use crate::run_jobs::says_may_be_billed;
+
+    /// A card reads from the reason whether it may claim that nothing was charged.
+    #[test]
+    fn every_note_about_an_unfinished_job_reads_as_maybe_billed() {
+        for left in [Left::Accepted, Left::Again, Left::Unusable, Left::Lost, Left::LostUnlessKnown, Left::GivenUp] {
+            for headless in [false, true] {
+                assert!(says_may_be_billed(&format!("network error: no answer; {}", left.note(headless))), "{}", left.note(headless));
+            }
+        }
+        assert!(!says_may_be_billed("rate limited: the provider asked to wait"));
+    }
+}

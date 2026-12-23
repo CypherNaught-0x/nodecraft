@@ -347,6 +347,7 @@ mod budget_caps;
 #[cfg(test)]
 mod card_controls1114_tests;
 mod card_menu;
+mod card_states;
 mod comfy_mapping;
 #[cfg(not(target_arch = "wasm32"))]
 mod comfy_nodes;
@@ -407,6 +408,7 @@ mod models;
 mod navigation;
 mod notice_actions;
 mod notices;
+mod price_cache;
 mod project_storage;
 mod recipe;
 use notices::NoticeKind;
@@ -532,7 +534,9 @@ pub struct NodeCraftApp {
     stale_snapshot: Option<stale::StaleSnapshot>,
     /// Which cards show a stale badge, as of a revision (#211).
     stale_badges: Option<stale_badges::StaleBadges>,
+    prices: price_cache::PriceCache,
     mask_badges: Option<mask_badges::MaskBadges>,
+    card_states: card_states::CardStates,
     #[cfg(not(target_arch = "wasm32"))]
     drop_acquisition: drop::Acquisition,
     /// A folder being picked or read, to become a Folder card.
@@ -555,6 +559,9 @@ pub struct NodeCraftApp {
     /// World rectangles painted this frame: authoritative for selection, noodle anchors,
     /// port drop targets and scoped host geometry, independent of schema-cache eviction.
     painted: BTreeMap<NodeId, Rect>,
+    /// The selected cards that have come to the front since they were selected: it happens once, and
+    /// again when another card comes into view.
+    raised: BTreeSet<NodeId>,
     input_ports: input_ports::Cache,
     wiring: Option<Wiring>,
     /// A connection started from the keyboard (#1109), separate from a pointer drag.
@@ -1330,7 +1337,9 @@ impl NodeCraftApp {
             recipes: Default::default(),
             stale_snapshot: None,
             stale_badges: None,
+            prices: Default::default(),
             mask_badges: None,
+            card_states: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             drop_acquisition: drop::Acquisition::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1347,6 +1356,7 @@ impl NodeCraftApp {
             marquee: None,
             fields: fields::Fields::default(),
             painted: BTreeMap::new(),
+            raised: BTreeSet::new(),
             input_ports: input_ports::Cache::default(),
             wiring: None,
             key_wiring: None,
@@ -1947,22 +1957,20 @@ impl NodeCraftApp {
         // Fields sit on the canvas layer, under the noodles and the card layers.
         let mut pan = self.fields_show(ui, viewport, canvas_blocks);
         let mut menu_action = None;
-        let mut mask_request = None;
-        // The failed card whose "Show details" was clicked.
-        let mut explain = None;
         // Element card menus offer saving to, or updating from, the library: know what it holds.
         self.element_library_listed();
         let mut wire_command = None;
         // The owning context menu may invoke layout; unrelated popups have no such route.
         let layout_context_ready = self.layout_base_available(ui.ctx());
-        let mut mask_after = None;
-        let mut explain_after = None;
         #[cfg(not(target_arch = "wasm32"))]
         let comfy_choices = comfy_server::ServerChoices::of(&self.provider_settings());
-        let mut refresh = None;
-        let mut stop = None;
+        let mut act = None;
         self.refresh_stale_badges();
         self.refresh_mask_badges();
+        self.refresh_prices(ui.input(|i| i.time));
+        self.card_states.refresh(self.runs.as_ref(), self.canvas, ui.ctx());
+        // The cards in sight with a run button, whose price is wanted.
+        let mut priced = Vec::new();
         let tag_menu_allowed = !self.text_focused
             && !canvas::text_input_focused(ui.ctx())
             && self.drag.is_none()
@@ -1983,15 +1991,20 @@ impl NodeCraftApp {
         self.input_ports.prepare(&mut self.session);
         if let Some(canvas) = self.session.document().canvases().get(&self.canvas) {
             let kinds = self.session.kinds();
+            let catalog = self.session.generation_catalog().ok().map(|catalog| catalog.run_catalog());
+            let models = catalog.as_ref().map(|catalog| catalog.catalog());
             self.editors.retain(|id, _| canvas.nodes().contains_key(id));
             self.videos.retain(|id| canvas.nodes().contains_key(&id));
             self.audios.retain(|id| canvas.nodes().contains_key(&id));
             self.mesh_views.retain(|id, _| canvas.nodes().contains_key(id));
             self.schemas.retain(|id| canvas.nodes().contains_key(id));
             self.selection.retain_existing(canvas);
-            // Selected cards draw last, on top.
+            // Selected cards draw last. What lies on top is the order of their layers: see `raised`.
             let selected = self.selection.clone();
-            self.painted.clear();
+            self.raised.retain(|id| selected.contains(*id));
+            let painted_before = std::mem::take(&mut self.painted);
+            // A card that comes into view for the first time arrives on top of all others.
+            let mut arrived = false;
             let prompt_wired: BTreeSet<NodeId> =
                 canvas.edges().values().filter(|edge| edge.to.port == nodecraft_nodes::generation::PROMPT).map(|edge| edge.to.node).collect();
             let connected_wires = card::connected::incoming(canvas);
@@ -2010,10 +2023,7 @@ impl NodeCraftApp {
                 .filter(|node| node.kind == nodecraft_nodes::export::ID)
                 .filter_map(|node| Some((node.id, self.card_export_folder(node.id)?)))
                 .collect();
-            // Pictures of what running cards are making, painted over every card.
-            let mut run_pictures = Vec::new();
             self.run_pictures.keep(|node| self.runs.as_ref().is_some_and(|runs| runs.picture(self.canvas, node).is_some()));
-            let mut top_layer = None;
             for node in
                 canvas.nodes().values().filter(|node| !selected.contains(node.id)).chain(canvas.nodes().values().filter(|node| selected.contains(node.id)))
             {
@@ -2153,6 +2163,17 @@ impl NodeCraftApp {
                     Some(child) => child,
                     None => &mut *ui,
                 };
+                let facts = card_states::Facts {
+                    runs: self.runs.as_ref(),
+                    states: &self.card_states,
+                    stale: self.stale_badges.as_ref(),
+                    masks: self.mask_badges.as_ref(),
+                };
+                let status = facts.of(self.canvas, node.id, t);
+                let mut sketch = self.runs.as_ref().and_then(|runs| runs.picture(self.canvas, node.id)).map(|picture| {
+                    let (tiles, previews, zoom) = (&mut self.run_pictures, &mut self.previews, self.view.zoom);
+                    move |ui: &egui::Ui, area: Rect| card_states::sketch(ui, tiles, previews, node.id, picture, area, zoom, t)
+                });
                 let result = card::show(
                     card_ui,
                     &self.view,
@@ -2171,7 +2192,7 @@ impl NodeCraftApp {
                         roles: schema.map(|cached| &cached.roles),
                         listed: schema.map(|cached| &cached.listed),
                         lists: self.session.option_lists(),
-                        prompt_wired: prompt_wired.contains(&node.id),
+                        prompt_wired: prompt_wired.contains(&node.id).then(|| self.text_previews.wired(node.id)),
                         prompt_overlay: self.prompt_overlays,
                         elements: &element_names,
                         mentions: mention_cards,
@@ -2183,9 +2204,18 @@ impl NodeCraftApp {
                         audio,
                         mesh,
                         outdated,
+                        // Nothing switches a card off yet; how one looks is ready.
+                        bypassed: false,
                         export_folder: export_folders.get(&node.id).cloned(),
                         include_recipe: self.recipes.include,
                         links: Some(card::PortLinks { canvas, kinds, peers: &port_peers }),
+                        model: models.and_then(|models| match node.params.get(nodecraft_nodes::generation::MODEL)? {
+                            nodecraft_types::Value::Text(id) => models.get(id).map(|model| model.label.as_str()),
+                            _ => None,
+                        }),
+                        price: self.prices.shown(node.id),
+                        status: &status,
+                        sketch: sketch.as_mut().map(|sketch| sketch as card::Sketch<'_>),
                         variations: card::generate::Variations {
                             cards: canvas.variation_cards(),
                             alike: nodecraft_exec::variations::requested(node) > 1
@@ -2204,11 +2234,18 @@ impl NodeCraftApp {
                     let r = result.response;
                     let context = result.context;
                     self.painted.insert(node.id, r.rect);
-                    top_layer = Some(r.layer_id);
+                    if !selected.contains(node.id) {
+                        arrived |= !painted_before.contains_key(&node.id);
+                    } else if self.raised.insert(node.id) || arrived {
+                        ui.ctx().move_to_top(r.layer_id);
+                    }
                     let tag_painter = egui::Painter::new(ui.ctx().clone(), r.layer_id, tag_world_clip(&self.view, viewport, ui.clip_rect()));
-                    if node.kind == nodecraft_nodes::deck::ID && self.view.zoom >= card::BODY_MIN_ZOOM {
-                        let inner = r.rect.shrink(t.card_padding);
-                        let area = Rect::from_min_size(inner.min, Vec2::new(inner.width(), t.card_preview_height));
+                    if result.runs && self.view.rect_to_screen(viewport.min, r.rect).intersects(viewport) {
+                        priced.push(node.id);
+                    }
+                    if node.kind == nodecraft_nodes::deck::ID
+                        && let Some(area) = result.slot
+                    {
                         self.deck_thumbnails.paint(
                             ui,
                             &tag_painter,
@@ -2227,10 +2264,7 @@ impl NodeCraftApp {
                         );
                     }
                     if let Some(tag) = node.tag.and_then(|id| canvas.tags().get(&id)) {
-                        let marker = Rect::from_min_size(
-                            r.rect.min + Vec2::splat(t.navigation_gap),
-                            Vec2::new(t.tag_marker_width, t.tag_row_height.min(r.rect.height())),
-                        );
+                        let marker = card::tag_marker(r.rect, self.view.zoom, t);
                         tag_painter.rect_filled(marker, t.tag_marker_width, t.tag_color(tag.color.as_deref()));
                         let name = format!("Tag: {}", crate::tags::label(&tag.title));
                         let response = ui.interact(self.view.rect_to_screen(viewport.min, marker), ui.id().with(("tag_marker", node.id)), Sense::hover());
@@ -2238,106 +2272,13 @@ impl NodeCraftApp {
                         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &name));
                         response.on_hover_text(name);
                     }
-                    // A card being refreshed keeps its stale result until the run records, but
-                    // offers no second refresh meanwhile.
-                    let running = self.runs.as_ref().is_some_and(|runs| runs.is_running(self.canvas, node.id));
-                    // A mask whose image drifted shows that instead of the stale badge: refreshing
-                    // it would paint the old strokes onto the new image.
-                    let drift = self.mask_badges.as_ref().and_then(|badges| badges.masks.get(&node.id).copied());
-                    let unchecked = self.stale_badges.as_ref().and_then(|badges| badges.unchecked.as_ref()).filter(|(id, _)| *id == node.id);
-                    let stale = !running && self.stale_badges.as_ref().is_some_and(|badges| badges.nodes.contains(&node.id));
-                    if let Some(runs) = &self.runs
-                        && let Some(status) = queue_panel::card_status(runs, self.canvas, node.id, t)
-                    {
-                        let queue_panel::CardStatus { text: label, color, why, failed, live } = status;
-                        let mut pos = r.rect.left_bottom() + Vec2::new(0.0, t.control_gap);
-                        // A failure leads with the error icon, so colour isn't its only cue (#1110).
-                        let size = card::overview::text_size(t.caps_size, self.view.zoom, t);
-                        let icon = failed.then(|| Rect::from_min_size(pos, Vec2::splat(size)));
-                        if let Some(icon) = icon {
-                            crate::icons::Icon::Error.paint(ui.ctx(), &tag_painter, icon, color, t);
-                            pos.x += icon.width() + t.control_gap;
-                        }
-                        // Kept readable zoomed out, it no longer fits beside its neighbours: it
-                        // stays under its own card, clear of the badge in the other corner.
-                        let badge = match drift {
-                            Some(drift) => mask_badges::width(&tag_painter, drift, t) + t.control_gap,
-                            None if unchecked.is_some() || stale => {
-                                stale_badges::width(&tag_painter, &self.view, r.rect, unchecked.is_some(), t) + t.control_gap
-                            }
-                            None => 0.0,
-                        };
-                        let room = r.rect.right() - pos.x - badge;
-                        let room = if size > t.caps_size { room } else { f32::INFINITY };
-                        let galley = card::overview::one_line(&tag_painter, &label, size, room, color);
-                        let text = Rect::from_min_size(pos, galley.size());
-                        tag_painter.galley(pos, galley, color);
-                        let text = icon.map_or(text, |icon| text.union(icon));
-                        let hover = ui.interact(self.view.rect_to_screen(viewport.min, text), ui.id().with(("run_status", node.id)), Sense::hover());
-                        hover.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
-                        if let Some(why) = why {
-                            hover.on_hover_text(why);
-                            // Too small to read or hit below the zoom where a card's controls go.
-                            if self.view.zoom >= card::BODY_MIN_ZOOM && runs.failed_job(self.canvas, node.id).is_some() {
-                                let link = card::overview::one_line(&tag_painter, queue_panel::SHOW_DETAILS, size, f32::INFINITY, t.accent_text);
-                                // Beside the status, or under it where that would reach the badge
-                                // in the other corner or the next card.
-                                let beside = text.right_top() + Vec2::new(t.control_gap * 2.0, 0.0);
-                                let at = if beside.x + link.size().x <= r.rect.right() - badge {
-                                    beside
-                                } else {
-                                    text.left_bottom() + Vec2::new(0.0, t.control_gap)
-                                };
-                                let area = Rect::from_min_size(at, link.size());
-                                tag_painter.galley(at, link, t.accent_text);
-                                tag_painter.hline(area.x_range(), area.bottom(), egui::Stroke::new(t.stroke_hairline, t.accent_text));
-                                let link = ui.interact(self.view.rect_to_screen(viewport.min, area), ui.id().with(("run_details", node.id)), Sense::click());
-                                link.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, queue_panel::SHOW_DETAILS));
-                                if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !canvas_blocks {
-                                    explain = Some(node.id);
-                                }
-                            }
-                        }
-                        if live
-                            && self.view.zoom >= card::BODY_MIN_ZOOM
-                            && runs.stoppable(self.canvas, node.id)
-                            && queue_panel::stop_button(
-                                ui,
-                                &tag_painter,
-                                &self.view,
-                                viewport,
-                                r.rect,
-                                text.right_top() + Vec2::new(t.control_gap, 0.0),
-                                node.id,
-                                t,
-                            )
-                            && !canvas_blocks
-                        {
-                            stop = Some(node.id);
-                        }
-                        if self.view.zoom >= card::BODY_MIN_ZOOM
-                            && let Some(picture) = runs.picture(self.canvas, node.id)
-                        {
-                            let below = Pos2::new(r.rect.left(), text.bottom() + t.control_gap);
-                            run_pictures.extend(self.run_pictures.tile(ui.ctx(), &mut self.previews, node.id, picture, below, self.view.zoom, t));
-                        }
-                    }
-                    if let Some(drift) = drift {
-                        if mask_badges::badge(ui, &tag_painter, &self.view, viewport, r.rect, node.id, drift, t) && !canvas_blocks {
-                            mask_request = Some(node.id);
-                        }
-                    } else if let Some((_, hover)) = unchecked {
-                        stale_badges::unchecked_badge(ui, &tag_painter, &self.view, viewport, r.rect, node.id, hover, t);
-                    } else if stale && stale_badges::badge(ui, &tag_painter, &self.view, viewport, r.rect, node.id, t) && !canvas_blocks {
-                        refresh = Some(node.id);
-                    }
                     if self.tag_filter.active() {
                         let matches = self.tag_filter.matches(node.id);
                         if matches {
-                            tag_definitions::match_cue(ui, &tag_painter, &self.view, viewport, r.rect, node.id, t);
+                            tag_definitions::match_cue(ui, &tag_painter, &self.view, viewport, card::under_head(r.rect, self.view.zoom, t), node.id, t);
                         }
                         tag_painter.rect_stroke(
-                            r.rect.expand(t.tag_marker_width),
+                            card::object(r.rect, self.view.zoom, t).expand(t.tag_marker_width),
                             t.card_radius,
                             egui::Stroke::new(if matches { t.handle_stroke * 2.0 } else { t.handle_stroke }, if matches { t.accent } else { t.panel_stroke }),
                             egui::StrokeKind::Outside,
@@ -2435,6 +2376,12 @@ impl NodeCraftApp {
                             }
                         }
                     }
+                    if !canvas_blocks {
+                        act = act.or(result.intents.iter().find_map(|intent| match intent {
+                            Intent::State(act) => Some((node.id, *act)),
+                            _ => None,
+                        }));
+                    }
                     // A Choice popup can close while producing its parameter intent over the
                     // overlay. Preserve its ownership from frame start, without admitting moves.
                     intents.extend(
@@ -2450,12 +2397,6 @@ impl NodeCraftApp {
                             })
                             .map(|intent| (node.id, intent)),
                     );
-                }
-            }
-            if let Some(layer) = top_layer {
-                let painter = egui::Painter::new(ui.ctx().clone(), layer, tag_world_clip(&self.view, viewport, ui.clip_rect()));
-                for tile in &run_pictures {
-                    tile.paint(ui, &painter, &self.view, viewport.min, t);
                 }
             }
             // Noodles follow this frame's painted cards (drag previews, resolved heights). They are
@@ -2598,8 +2539,6 @@ impl NodeCraftApp {
                     self.notice = self.notices.warning(notice);
                 }
             }
-            mask_after = mask_request;
-            explain_after = explain;
             if let Some(marquee) = &mut self.marquee
                 && !marquee.cancelled
                 && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
@@ -2647,12 +2586,6 @@ impl NodeCraftApp {
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             self.wiring = None;
-        }
-        if let Some(node) = explain_after {
-            self.show_failure(ui.ctx(), node);
-        }
-        if let Some(node) = mask_after {
-            self.mask_editor = Some(mask_editor::MaskEditor::new(self.canvas, node));
         }
         if let Some((command, params)) = wire_command {
             match self.session.dispatch(command, &params) {
@@ -2740,6 +2673,8 @@ impl NodeCraftApp {
                     self.audios.act(ui.ctx(), id, intent);
                     continue;
                 }
+                // Taken up in the card loop.
+                Intent::State(_) => continue,
                 Intent::KeepPartial | Intent::DiscardPartial => {
                     self.partial_intent(id, matches!(intent, Intent::KeepPartial));
                     continue;
@@ -2772,16 +2707,8 @@ impl NodeCraftApp {
             }
         }
         // After this pass's edits, like Generate, so the quote sees them.
-        if let Some(id) = refresh
-            && let Err(error) = self.request_run(id, generate::RunKind::Refresh)
-        {
-            self.notice = self.notices.error(error.message);
-        }
-        // The button says what stopping a job already sent may cost, so clicking it accepts that.
-        if let Some(id) = stop
-            && let Err(error) = self.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": self.canvas, "node": id}))
-        {
-            self.notice = self.notices.error(error.message);
+        if let Some((id, act)) = act {
+            self.act_on_state(ui.ctx(), id, act);
         }
         if !ui.input(|i| i.pointer.primary_down())
             && let Some(drag) = self.drag.take()
@@ -2803,6 +2730,7 @@ impl NodeCraftApp {
         if self.drag.is_some() || self.marquee.is_some() || self.wiring.is_some() || self.reordering.is_some() || self.view != view_before {
             self.palette = None;
         }
+        self.quote_one(ui.ctx(), &priced);
         // First-run guidance on an empty canvas or beside the sample card (#1119).
         self.empty_canvas(ui, viewport, canvas_blocks, t);
         if !self.model_frame_owned {
@@ -2927,7 +2855,7 @@ impl NodeCraftApp {
                 // Canvas-owned navigation is not a floating Window, so quick-add over a visible
                 // minimap stays available; a *held* minimap gesture is refused by the busy gate.
                 || layer == egui::LayerId::new(egui::Order::Foreground, ui.id().with("navigation_overlay"))
-                || (layer.order == canvas.order && self.painted.keys().any(|id| layer.id == ui.id().with(("node_layer", *id))))
+                || (layer.order == canvas.order && self.painted.keys().any(|id| layer == card::layer(canvas, *id)))
         };
         if ui.ctx().layer_id_at(pointer).is_some_and(|layer| layer.order >= canvas.order && !canvas_family(layer)) {
             return false;
@@ -3618,7 +3546,11 @@ impl NodeCraftApp {
         let target = on_canvas
             .then(|| {
                 best.map(|(_, _, node, input, at)| (node, input, at)).or_else(|| {
-                    wire_body::target(canvas, &self.painted, &self.input_ports, &self.selection, wiring, world, |node, input| accepts(node, input).is_ok())
+                    let front = |node| {
+                        let layer = card::layer(ui.layer_id(), node);
+                        ui.ctx().memory(|memory| memory.layer_ids().position(|other| other == layer))
+                    };
+                    wire_body::target(canvas, &self.painted, &self.input_ports, front, wiring, world, |node, input| accepts(node, input).is_ok())
                 })
             })
             .flatten();
@@ -3626,7 +3558,7 @@ impl NodeCraftApp {
             && let Some(rect) = self.painted.get(&node.id).filter(|rect| rect.contains(world))
         {
             painter.rect_stroke(
-                self.view.rect_to_screen(origin, *rect).expand(t.drop_ring_gap),
+                self.view.rect_to_screen(origin, card::object(*rect, self.view.zoom, t)).expand(t.drop_ring_gap),
                 t.card_radius,
                 egui::Stroke::new(t.drop_ring_width, t.accent),
                 egui::StrokeKind::Outside,
@@ -4008,6 +3940,10 @@ mod held_restart_tests;
 #[cfg(test)]
 mod stale_tests;
 
+#[cfg(test)]
+mod card_states_tests;
+#[cfg(test)]
+mod card_surface_tests;
 #[cfg(test)]
 mod floating957_tests;
 #[cfg(test)]

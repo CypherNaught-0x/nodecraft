@@ -152,7 +152,7 @@ fn pictures_of_what_is_opened_to_look_at() {
             h.state_mut().view.pan -= Vec2::new(420.0, 60.0);
             h.run_steps(8);
             save(h, &format!("{name}-card"));
-            click(h, "Expand Output out");
+            click(h, "Expand Result");
         });
     }
 }

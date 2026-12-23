@@ -427,6 +427,13 @@ pub fn is_skipped(reason: &str) -> bool {
     reason.starts_with(nodecraft_exec::run::SKIPPED)
 }
 
+/// Whether a failure reason itself says that the job may be billed: its provider may have taken it,
+/// or may still finish it. [`JobView::may_have_been_charged`] goes by the cause alone, and an answer
+/// that names a refusal doesn't always prove that nothing was accepted.
+pub fn says_may_be_billed(reason: &str) -> bool {
+    ["may have been charged", "may still finish it", "couldn't get its result from the provider"].iter().any(|words| reason.contains(words))
+}
+
 /// The cause named by a job's failure reason: a provider error's own prefix, or a budget refusal.
 pub fn cause_of(reason: &str) -> Option<Cause> {
     if crate::jobs::is_budget_refusal(reason) {

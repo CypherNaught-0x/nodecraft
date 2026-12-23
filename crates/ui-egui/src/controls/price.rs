@@ -11,6 +11,8 @@ use crate::type_roles::Role;
 pub enum Price<'a> {
     /// The most it can cost: an amount and its currency ("0.08 USD").
     UpTo(&'a str),
+    /// An amount in words that say themselves how sure it is ("up to 0.08 USD so far").
+    Said(&'a str),
     Free,
     /// It can't be worked out before the run.
     Unknown,
@@ -22,6 +24,7 @@ impl Price<'_> {
     pub fn words(self) -> Option<String> {
         match self {
             Self::UpTo(amount) => Some(format!("up to {amount}")),
+            Self::Said(words) => Some(words.to_owned()),
             Self::Free => Some("Free".to_owned()),
             Self::Unknown => Some("Price not known".to_owned()),
             Self::Pending => None,
@@ -48,12 +51,28 @@ pub fn price_key(ui: &mut Ui, t: &Tokens, price: Price<'_>, key: KeyState) -> Re
     super::switched(ui, (key == KeyState::Off).then_some(""), |ui| paint(ui, t, price, key))
 }
 
+/// How tall a run button is.
+pub fn price_key_height(t: &Tokens) -> f32 {
+    t.submit_size + t.inset * 2.0
+}
+
+/// How wide a run button with `price` is.
+pub fn price_key_width(ui: &Ui, t: &Tokens, price: Price<'_>) -> f32 {
+    let words = price.words().map(|words| line(ui, &words, Role::Name.weight(500.0)).size().x);
+    width_with(words, t)
+}
+
+/// The width of a button whose words are `words` wide.
+fn width_with(words: Option<f32>, t: &Tokens) -> f32 {
+    price_key_height(t) + words.map_or(0.0, |words| t.space_m + words + t.space_s - t.inset)
+}
+
 fn paint(ui: &mut Ui, t: &Tokens, price: Price<'_>, key: KeyState) -> Response {
-    let height = t.submit_size + t.inset * 2.0;
+    let height = price_key_height(t);
     let words = price.words();
     let galley = words.as_deref().map(|words| line(ui, words, Role::Name.weight(500.0)));
-    let width = galley.as_ref().map_or(0.0, |galley| t.space_m + galley.size().x + t.space_s - t.inset);
-    let (rect, response) = ui.allocate_exact_size(vec2(width + height, height), Sense::click());
+    let width = width_with(galley.as_ref().map(|galley| galley.size().x), t);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let name = if key == KeyState::Stop { "Stop" } else { "Generate" };
     response.widget_info(|| info(WidgetType::Button, ui.is_enabled(), name, words.as_deref()));
     if ui.is_rect_visible(rect) {
