@@ -32,6 +32,16 @@ const SEVERAL: usize = 2;
 
 impl NodeCraftApp {
     pub(super) fn card_toolbar(&mut self, ui: &mut egui::Ui, viewport: Rect, interactive: bool) -> Vec<(NodeId, Intent)> {
+        let before = self.toolbar.take();
+        let intents = self.show_toolbar(ui, viewport, interactive);
+        if self.toolbar != before {
+            // The pins, which are placed earlier in a frame, make way for it.
+            ui.ctx().request_repaint();
+        }
+        intents
+    }
+
+    fn show_toolbar(&mut self, ui: &mut egui::Ui, viewport: Rect, interactive: bool) -> Vec<(NodeId, Intent)> {
         let ids = self.selection.nodes();
         let (Some(&id), 1, true) = (ids.first(), ids.len(), self.selection.edges().is_empty()) else { return Vec::new() };
         if self.drag.is_some() || self.marquee.is_some() || self.wiring.is_some() {
@@ -74,6 +84,7 @@ impl NodeCraftApp {
         let warned = retiring.as_ref().map_or(0.0, |(.., button)| button.width(ui, t) + gap);
         let size = Vec2::new(shown as f32 * (side + gap) - gap + line + gap + warned + margin * 2.0, t.toolbar_height);
         let place = self.toolbar_place(viewport, screen, size, t);
+        self.toolbar = Some(place);
 
         let session = self.session.view_identity();
         let mut tool = None;

@@ -133,3 +133,20 @@ fn shown(app: NodeCraftApp, zoom: f32) -> egui_kittest::Harness<'static, NodeCra
     h.run_steps(8);
     h
 }
+
+#[test]
+fn a_comment_pin_keeps_clear_of_the_toolbar_and_goes_back() {
+    let mut h = shown(everything(), 0.15);
+    let pin = |h: &egui_kittest::Harness<'static, NodeCraftApp>, n: u8| {
+        let id = CommentId::from_bytes([n; 16]);
+        h.ctx.memory(|memory| memory.area_rect(egui::Id::new("comment_pin").with(id))).unwrap()
+    };
+    let bar = h.state().toolbar.expect("a card is selected");
+    let aside = pin(&h, 2);
+    assert!(!bar.intersects(aside) && !bar.intersects(pin(&h, 1)), "{bar:?} and {aside:?}");
+    h.state_mut().selection.clear();
+    h.run_steps(4);
+    assert_eq!(h.state().toolbar, None);
+    let own = pin(&h, 2);
+    assert!(own != aside && bar.intersects(own), "it was in the way: {own:?}, {bar:?}");
+}

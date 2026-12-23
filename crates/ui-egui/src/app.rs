@@ -643,6 +643,8 @@ pub struct NodeCraftApp {
     run_confirm: Option<generate::RunConfirm>,
     /// The card whose menu a button opened, and where.
     menu_at: Option<card_toolbar::MenuAt>,
+    /// Where the toolbar over the selected card is, for what keeps clear of it.
+    toolbar: Option<Rect>,
     /// The node whose image the toolbar's Expand shows.
     viewer: Option<NodeId>,
     /// The PDF reader, when open (#590).
@@ -1414,6 +1416,7 @@ impl NodeCraftApp {
             model_choice: None,
             run_confirm: None,
             menu_at: None,
+            toolbar: None,
             viewer: None,
             reader: None,
             mask_editor: None,

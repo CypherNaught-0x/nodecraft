@@ -626,6 +626,15 @@ impl NodeCraftApp {
                         }
                     }
                 }
+                // A pin lies over everything on the canvas, so it would take the clicks of a toolbar under it.
+                if dragging.is_none()
+                    && let Some(bar) = self.toolbar
+                    && bar.intersects(Rect::from_min_size(screen, Vec2::splat(t.comment_marker_size)).expand(t.comment_marker_ring))
+                {
+                    let past = bar.right() + t.comment_marker_gap + t.comment_marker_ring;
+                    let before = bar.left() - t.comment_marker_gap - t.comment_marker_ring - t.comment_marker_size;
+                    screen.x = if past + t.comment_marker_size <= self.viewport.right() { past } else { before };
+                }
                 if !self.viewport.expand(t.comment_marker_size).contains(screen) {
                     continue;
                 }
