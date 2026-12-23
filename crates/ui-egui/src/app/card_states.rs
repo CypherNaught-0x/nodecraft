@@ -4,7 +4,7 @@ use super::queue_panel::{CardStatus, card_status};
 use super::runs::Runs;
 use super::*;
 use crate::card::states::{Act, Cost, Going, Kind, Mark, Message, Status};
-use nodecraft_engine::run_jobs::{JobKey, JobState, JobView, cause_of, failure_hint, failure_label, is_skipped};
+use nodecraft_engine::run_jobs::{JobKey, JobState, JobView, cause_of, failure_hint, failure_label, is_skipped, says_may_be_billed};
 
 /// How long a card says that it is done, in seconds.
 const DONE_FOR: f64 = 3.0;
@@ -165,7 +165,7 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
         status.marks.push(mark(Kind::Failed, "Failed", details));
         if status.message.is_none() {
             let reason = runs.failure(canvas, node).unwrap_or_default();
-            status.message = Some(failure(reason, bill(last, runs.card(canvas, node).maybe_charged), details));
+            status.message = Some(failure(reason, bill(last, runs.card(canvas, node).maybe_charged || says_may_be_billed(reason)), details));
         }
         return;
     }

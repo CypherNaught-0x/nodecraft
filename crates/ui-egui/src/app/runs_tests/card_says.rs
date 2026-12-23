@@ -111,7 +111,8 @@ fn a_failed_card_says_what_happened_and_whether_it_cost_something() {
     let failed = |app: &NodeCraftApp| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some());
     frames_until(&mut h, failed);
     assert!(written(&h).iter().any(|text| text == "Failed"));
-    let charged = h.state().runs.as_ref().unwrap().jobs().iter().any(|job| job.may_have_been_charged());
+    // The card and the notice about the same run agree, and the card is never the more hopeful one.
+    let charged = h.state().runs.as_ref().unwrap().failure(C, N).is_some_and(|reason| reason.contains("may have been charged"));
     assert_eq!(h.query_by_label_contains("Not charged.").is_some(), !charged);
     assert_eq!(h.query_by_label_contains("It may still be billed.").is_some(), charged);
     // Details lead to the queue; trying again asks about the price first.

@@ -18,7 +18,8 @@ where what was recorded with the result proves it; otherwise it says "An input o
 
 **Money is said as the queue says it.** The run button is the stop button while its card runs, and shows what
 that run was admitted at. A failed or stopped card says **Not charged** only when nothing was sent or the
-provider refused it, and otherwise that it may still be billed. **Try again** and **Run again** quote first
+provider proved that it took nothing, and otherwise that it may still be billed; it never says less than the
+notice about the same failure. **Try again** and **Run again** quote first
 and ask, as Generate does; **Keep result** records what was already paid for and sends nothing.
 
 **The picture of a running job is in the slot.** This changes one part of
