@@ -418,6 +418,9 @@ fn a_dropped_picture_offers_to_rebuild_its_cards() {
     evidence(&mut h, "9-drop-offer");
     // It waits: notices time out, this doesn't.
     h.input_mut().time = Some(1000.0);
+    h.step();
+    // The clock goes on, or the next notice would never finish fading in.
+    h.input_mut().time = None;
     h.run();
     press(&mut h, "Rebuild as cards");
     h.run();

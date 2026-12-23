@@ -380,7 +380,7 @@ fn saving_results_has_the_choice_and_its_preview() {
     h.state_mut().start_results_save(None);
     // The window takes its new height first.
     h.run_steps(4);
-    h.get_by_label("Save workflow results");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Save workflow results");
     assert!(h.query_by_label("1 image has a recipe").is_none());
     press_top(&mut h, INCLUDE);
     h.run();
@@ -395,7 +395,7 @@ fn saving_results_has_the_choice_and_its_preview() {
     h.run();
     press(&mut h, "Save files");
     let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while h.query_by_label("Workflow result save finished").is_none() {
+    while h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Workflow result save finished").is_none() {
         h.step();
         assert!(std::time::Instant::now() < end, "{:?}", h.state().notice);
         std::thread::sleep(std::time::Duration::from_millis(1));
