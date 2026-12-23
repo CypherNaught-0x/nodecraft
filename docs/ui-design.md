@@ -185,12 +185,16 @@ size in every state ([decision](decisions/2026-12-22-own-controls-and-questions.
 | `setting_row` | a setting on one line: its label left, its value right | 28 |
 | `price_key` | the run button: the price and an arrow, or a square that stops the run | 32 |
 | `MenuRow` / `ChoiceRow` / `ObjectRow` | a line of a menu / something to choose, with what it does, what sort of thing it is and its key / something made or found, with a picture and two facts at the right, and an outline and a word when it is the one in use | 32 / 44 / 56, or 52 (`low`) in a long list |
+| `Entry` / `entry_row` | a line about something that is kept or set up here, with buttons of its own: a key, a plugin, a server, a template | its content |
+| `pick` | a checkbox whose words are the name of the thing beside it, in a list several things are taken from | 24 |
 | `section_head` | the head of a part of a list, with a word about it at the right | 30 |
 | `loading` / `empty` / `cant_load` | a list that is being read / has nothing in it / couldn't be read | the rows to come / any |
 | `tile` | the icon square that says what kind of thing a row is | any |
 | `chip` | one of a strip of small buttons on a card, such as its results | as high as its row |
 | `name_link` | the name of a thing in a row, which goes to it | 24 |
-| `progress` | how far something is, as a thin line below words that say the same | 2 |
+| `progress` / `meter` | how far something is / how full it is, as a thin line below words that say the same | 2 |
+| `note` / `standing` | a quiet sentence about what is above or below it / how something stands now, with its icon | wraps |
+| `fold` | what few people need, closed until asked for | 28 |
 
 | `Look` | Rest | Use |
 |---|---|---|
@@ -207,6 +211,13 @@ button: painting a second one on the same surface fails the test.
 screen reader, with its other words as its value. `lit` is the row the keyboard is on. A row that
 can't be chosen now stays in its place with `why_not` where its second line was. Words that don't fit
 end in an ellipsis and are said in full on hover; a row that shows them all has no tooltip.
+
+A thing that needs buttons of its own is an `Entry` instead, and the row itself can't be pressed
+([decision](decisions/2026-12-22-side-panels-and-rows-with-buttons.md)): its icon square, its name, what
+it is below the name, and at most two buttons at the right, or a line of small ones below (`entry_buttons`)
+when there are more. What it says never hides behind a tooltip. A question about one row (**Remove**,
+then **Confirm remove**) is answered where the button was; one that needs a sentence takes the row's
+place as a `floating::facts` box.
 
 A `MenuRow` can stand for a colour (`dot`), be one of several (`chosen`, a check in the icon's place) or
 be a checkbox (`ticked`). A menu's groups have a head (`StockUi::menu_head`) and a line between them, and
@@ -987,6 +998,10 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
 - **Body**: 16 points from the edges (8 in a small panel area). Its scroll bar stands in that margin, so
   words never run under it and the content is as wide with it as without.
 - **Move** by dragging the header (title bar). Dragging inside the body never moves a panel.
+- **Width**: a panel at the right is 360 wide (`side_panel_width`), whatever it holds; the pinned
+  Comments panel is too. Viewers and choosers in the middle are as wide as what they show.
+- **Tabs** (Techniques, Workflow fields) are a `segmented` that stays while the body scrolls. What can be
+  done with ticked rows stands in the footer with their number, and only while something is ticked.
 - **Resize** from the right or bottom edge or the bottom-right corner, never larger than the
   panel area. Every panel is pivoted at its top-left corner, so the header and the top-left stay
   where they are while resizing; the left and top edges are not handles. The pointer says so; there is
@@ -1032,7 +1047,8 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
   is asked again after an answer failed or was cancelled, or changed with the file; Recover never
   waits. And where the question only confirms the one thing that was
   asked for (Discard and open, Replace files, Delete tag), that thing is the main answer, in red
-  (`DangerFinal`). A way back to
+  (`DangerFinal`). The same goes for a question inside a panel: its answers stand at the right of its
+  box, the red one last and Keep before it. A way back to
   the step before (Back to models) is `apart` as well. Answers are verbs ("Discard and open"), and one
   that can't be given says why on hover. A question taller than the window scrolls, answers included.
 - What a run costs is a list in the box: each card and its model at the left, its price at the right,
@@ -1101,6 +1117,7 @@ and no crossing controls inside their `Dialog` node.
 | Batch items | a fanned card's menu, Review items… | floating panel | `batch_review_tests` (with the layout check; at 640 × 400 with Escape) |
 | Workflow fields | a ComfyUI workflow card's menu, Edit workflow fields… | floating panel | `comfy_mapping::tests` (with the layout check; at 640 × 400 with Escape) |
 | Copy diagnostics | File menu, Copy diagnostics…; palette `app.diagnostics` | floating panel | `diagnostics::tests` (with the layout check, at 640 × 400, 1000 × 700 and 1600 × 900; copies what it shows, private text left out, Refresh, close) |
+| Update banner | an update check that finds a newer release | notice | `updates::tests` (below the top bar, Release notes, Dismiss) |
 | File menu | top bar, File (first entry) | menu | `file_dialogs::tests` (`panel_check::check_menu` at 1000 × 700 and 1600 × 900; Open recent, Remove, Clear; disabled with reasons), `small_windows1115_tests` (640 × 400: below File, Open recent lists entries, Escape), `ui_scale_tests` (150 % and 200 %, with Open recent) |
 | Tags panel | top bar, Tag filter | pinned chrome | `small_windows1115_tests` (opens below the row, closes, the count badge) |
 | Choose a model | a card's Choose model… or Change model… | floating panel | `models::comfy970_tests` (with the layout check, while searching), `models::tests` (640 × 400, Escape; a failed choice shows at its top) |
@@ -1126,7 +1143,7 @@ its shape, so the panel fits (`floating::body_room`).
 
 **Not yet reviewed or covered:** Provider servers (browser only), every modal (app mode, deck editor and presenter, tag
 definition, export, results save, file progress, unsaved-changes confirmation),
-the update banner, card and field context menus, the inspector and bulk panels, notices, and the
+card and field context menus, the inspector and bulk panels, notices, and the
 Tag filter (#958). The issue's per-surface checklist (focus order, Enter, empty and disabled
 states, tokens), before-and-after screenshots, and Escape closing a floating panel are open too.
 The dialogs migrated in #1116 consume their Escape (each test checks the canvas selection
