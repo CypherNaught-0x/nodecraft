@@ -2279,7 +2279,7 @@ impl NodeCraftApp {
                         let queue_panel::CardStatus { text: label, color, why, failed, live } = status;
                         let mut pos = r.rect.left_bottom() + Vec2::new(0.0, t.control_gap);
                         // A failure leads with the error icon, so colour isn't its only cue (#1110).
-                        let size = card::overview::text_size(t.caps_size, self.view.zoom, t);
+                        let size = card::poster::text_size(t.caps_size, self.view.zoom, t);
                         let icon = failed.then(|| Rect::from_min_size(pos, Vec2::splat(size)));
                         if let Some(icon) = icon {
                             crate::icons::Icon::Error.paint(ui.ctx(), &tag_painter, icon, color, t);
@@ -2296,7 +2296,7 @@ impl NodeCraftApp {
                         };
                         let room = r.rect.right() - pos.x - badge;
                         let room = if size > t.caps_size { room } else { f32::INFINITY };
-                        let galley = card::overview::one_line(&tag_painter, &label, size, room, color);
+                        let galley = card::poster::one_line(&tag_painter, &label, size, room, color);
                         let text = Rect::from_min_size(pos, galley.size());
                         tag_painter.galley(pos, galley, color);
                         let text = icon.map_or(text, |icon| text.union(icon));
@@ -2306,7 +2306,7 @@ impl NodeCraftApp {
                             hover.on_hover_text(why);
                             // Too small to read or hit below the zoom where a card's controls go.
                             if self.view.zoom >= card::BODY_MIN_ZOOM && runs.failed_job(self.canvas, node.id).is_some() {
-                                let link = card::overview::one_line(&tag_painter, queue_panel::SHOW_DETAILS, size, f32::INFINITY, t.accent_text);
+                                let link = card::poster::one_line(&tag_painter, queue_panel::SHOW_DETAILS, size, f32::INFINITY, t.accent_text);
                                 // Beside the status, or under it where that would reach the badge
                                 // in the other corner or the next card.
                                 let beside = text.right_top() + Vec2::new(t.control_gap * 2.0, 0.0);

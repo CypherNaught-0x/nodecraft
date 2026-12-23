@@ -4,12 +4,7 @@
 use crate::{preview::Preview, theme::Tokens};
 use egui::{Align, FontId, Pos2, Rect, Vec2};
 use nodecraft_graph::Node;
-use nodecraft_nodes::{Category, NodeDescriptor};
-
-/// What a card that makes a result says while it has none, and once it has one. It may have run
-/// all the same, and failed or been stopped: the status under the card says so.
-pub const NO_RESULT: &str = "No result yet";
-pub const HAS_RESULT: &str = "Has a result";
+use nodecraft_nodes::NodeDescriptor;
 
 /// The font size, in world points, of text that is `size` at 100% and never smaller than the
 /// card titles' least size on screen.
@@ -28,12 +23,6 @@ fn wrapped(painter: &egui::Painter, text: &str, size: f32, width: f32, rows: usi
     job.wrap = egui::text::TextWrapping { max_width: width.max(0.0), max_rows: rows, break_anywhere: rows == 1, overflow_character: Some('…') };
     job.halign = if rows == 1 { Align::Min } else { Align::Center };
     painter.layout_job(job)
-}
-
-/// Whether a card that makes something has made it; `None` for a source, a note and the like.
-pub(super) fn state(node: &Node, descriptor: Option<&NodeDescriptor>) -> Option<&'static str> {
-    let makes = node.kind == nodecraft_nodes::technique::ID || descriptor.is_some_and(|d| matches!(d.category, Category::Generation | Category::Action));
-    makes.then_some(if node.active.is_some() { HAS_RESULT } else { NO_RESULT })
 }
 
 pub(super) fn show(ui: &egui::Ui, card: Rect, node: &Node, descriptor: Option<&NodeDescriptor>, image: Option<&Preview>, zoom: f32, t: &Tokens) {
@@ -61,7 +50,7 @@ pub(super) fn show(ui: &egui::Ui, card: Rect, node: &Node, descriptor: Option<&N
     if readable {
         let kind = descriptor.map_or("Unknown node", |d| d.label.as_str());
         lines.push(wrapped(&painter, kind, size, inner.width(), 2, t.text));
-        if let Some(state) = state(node, descriptor) {
+        if let Some(state) = super::states::state(node, descriptor) {
             lines.push(wrapped(&painter, state, size, inner.width(), 1, t.text_muted));
         }
     }

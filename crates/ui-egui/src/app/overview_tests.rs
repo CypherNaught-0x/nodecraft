@@ -62,11 +62,11 @@ fn a_zoomed_out_card_says_its_kind_and_whether_it_has_a_result() {
     };
     app.session.dispatch("run.record", &json!({"canvas": canvas, "results": [{"node": chain_id(2), "generation": generation}]})).unwrap();
     h.run();
-    assert!(says(&h, chain_id(2), card::overview::HAS_RESULT), "{:?}", painted(&h, chain_id(2)));
+    assert!(says(&h, chain_id(2), card::states::HAS_RESULT), "{:?}", painted(&h, chain_id(2)));
     // At reading zoom the body is back, and the overview's words are gone.
     h.state_mut().view.zoom = 0.9;
     h.run();
-    assert!(!says(&h, chain_id(2), card::overview::HAS_RESULT));
+    assert!(!says(&h, chain_id(2), card::states::HAS_RESULT));
 }
 
 #[test]
