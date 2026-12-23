@@ -116,6 +116,7 @@ pub(crate) fn job(prompt: &str) -> JobSettings {
         billable_units: None,
         execution_ms: None,
         cut_short: false,
+        drawn: None,
     }
 }
 fn result(output: Value, settings: Vec<JobSettings>) -> Generation {

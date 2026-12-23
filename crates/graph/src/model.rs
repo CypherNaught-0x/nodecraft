@@ -188,6 +188,11 @@ pub struct JobSettings {
     /// they ask for. Absent for a whole result, and for one recorded before this was kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut_short: bool,
+    /// The names of those `params` the run chose itself, because the card asked for a new number
+    /// each time. Absent on a result recorded before this was kept: whether its seed was the
+    /// card's own is then unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn: Option<Vec<String>>,
 }
 
 /// Which catalog entry a job's model came from.

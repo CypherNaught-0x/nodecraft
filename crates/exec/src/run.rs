@@ -310,6 +310,46 @@ pub fn record_before_changes(canvas: CanvasId, node: &Node, generation: Generati
     Ok(changes)
 }
 
+/// The id of the result a run `run` records on `node` for its `variant`th variation.
+pub fn result_id(run: &[u8; 16], node: NodeId, variant: usize) -> GenerationId {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"nodecraft.run.generation");
+    hasher.update(run);
+    hasher.update(node.as_bytes());
+    if variant > 0 {
+        hasher.update(&u64::try_from(variant).unwrap_or(u64::MAX).to_le_bytes());
+    }
+    let mut bytes = [0u8; 16];
+    if let Some(head) = hasher.finalize().as_bytes().get(..16) {
+        bytes.copy_from_slice(head);
+    }
+    GenerationId::from_bytes(bytes)
+}
+
+/// The run an idempotency key was made in and the job's number in it, or `None` for a key of
+/// another form. What a provider or the engine adds to a key (a retry) is left out.
+fn run_of_key(key: &str) -> Option<([u8; 16], u32)> {
+    let (run, job) = key.strip_prefix("nodecraft:")?.split_once(':')?;
+    if run.len() != 32 || !run.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut id = [0u8; 16];
+    for (at, byte) in id.iter_mut().enumerate() {
+        let from = at.checked_mul(2)?;
+        *byte = u8::from_str_radix(run.get(from..from.checked_add(2)?)?, 16).ok()?;
+    }
+    let digits = job.bytes().take_while(u8::is_ascii_digit).count();
+    Some((id, job.get(..digits)?.parse().ok()?))
+}
+
+/// The run and job a charge's `key` names, when the result `generation` of `node` was recorded by
+/// that run: a result's id is derived from its run, so a charge is matched to a result exactly,
+/// never by its time or price. A run of several variations shares one charge list among them.
+pub fn job_behind(key: &str, node: NodeId, generation: GenerationId) -> Option<([u8; 16], u32)> {
+    let (run, job) = run_of_key(key)?;
+    (0..crate::variations::MAX_VARIATIONS).any(|variant| result_id(&run, node, variant) == generation).then_some((run, job))
+}
+
 /// Drops part of a result's settings so it can fit (#162): first its jobs' inputs, which can
 /// be large and are often wired from elsewhere, so the parameters, drawn seeds among them,
 /// survive; then the settings altogether; last, the seeds kept with a missing item's keys, whose
@@ -533,18 +573,7 @@ impl Run {
     /// The generation id of `node`'s result in this run: of its `variant`th variation (#81),
     /// the first having the id a step of one variation has.
     fn generation_id(&self, node: NodeId, variant: usize) -> GenerationId {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(b"nodecraft.run.generation");
-        hasher.update(&self.id);
-        hasher.update(node.as_bytes());
-        if variant > 0 {
-            hasher.update(&u64::try_from(variant).unwrap_or(u64::MAX).to_le_bytes());
-        }
-        let mut bytes = [0u8; 16];
-        if let Some(head) = hasher.finalize().as_bytes().get(..16) {
-            bytes.copy_from_slice(head);
-        }
-        GenerationId::from_bytes(bytes)
+        result_id(&self.id, node, variant)
     }
 
     /// The node a step's results and failures belong to: its technique node when it is inlined,
@@ -1365,6 +1394,7 @@ impl Run {
                 billable_units,
                 execution_ms,
                 cut_short,
+                seeds,
                 ..
             }) = self.jobs.get(&job)
             {
@@ -1382,6 +1412,7 @@ impl Run {
                     billable_units: *billable_units,
                     execution_ms: *execution_ms,
                     cut_short: *cut_short,
+                    drawn: Some(seeds.keys().cloned().collect()),
                 });
             }
             let outputs = self.jobs.get_mut(&job).map(|j| release(&mut self.held_bytes, j)).unwrap_or_default();

@@ -184,6 +184,13 @@ fn settings(generation: &Generation) -> Result<(), Error> {
             text(name, 256)?;
             value(param)?;
         }
+        let drawn = job.drawn.iter().flatten();
+        if drawn.clone().count() > MAX_JOB_PARAMS {
+            return Err(invalid("job settings name too many chosen numbers"));
+        }
+        for name in drawn {
+            text(name, 256)?;
+        }
         if job.inputs.len() > MAX_JOB_INPUTS {
             return Err(invalid("job settings exceed the input limit"));
         }

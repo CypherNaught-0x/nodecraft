@@ -26,6 +26,7 @@ fn job(item: Option<u32>) -> JobSettings {
         billable_units: None,
         execution_ms: Some(1234),
         cut_short: false,
+        drawn: None,
     }
 }
 
@@ -45,6 +46,13 @@ fn settings_round_trip_and_results_without_them_keep_their_shape() {
     assert!(serde_json::to_value(job(None)).unwrap().get("cut_short").is_none());
     let short = JobSettings { cut_short: true, ..job(None) };
     assert_eq!(serde_json::from_value::<JobSettings>(serde_json::to_value(&short).unwrap()).unwrap(), short);
+
+    // Which numbers the run chose: unknown on an older result, which is written as before.
+    assert!(serde_json::to_value(job(None)).unwrap().get("drawn").is_none());
+    for drawn in [vec![], vec!["seed".to_owned()]] {
+        let said = JobSettings { drawn: Some(drawn), ..job(None) };
+        assert_eq!(serde_json::from_value::<JobSettings>(serde_json::to_value(&said).unwrap()).unwrap(), said);
+    }
 
     // No settings, no field: files written before them stay byte-identical.
     let plain = serde_json::to_value(Generation::new(GenerationId::from_bytes([4; 16]), vec![])).unwrap();
@@ -93,6 +101,9 @@ fn malformed_settings_are_rejected() {
     assert!(record(with(vec![JobSettings { inputs: vec![input(&"r".repeat(257), Value::Bool(true))], ..job(None) }])).is_err());
     let many = (0..257).map(|_| input("image", Value::Bool(true))).collect();
     assert!(record(with(vec![JobSettings { inputs: many, ..job(None) }])).is_err());
+    for drawn in [vec!["s".repeat(257)], vec!["seed".to_owned(); 257]] {
+        assert!(record(with(vec![JobSettings { drawn: Some(drawn), ..job(None) }])).is_err());
+    }
 }
 
 #[test]
