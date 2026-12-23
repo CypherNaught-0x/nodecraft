@@ -134,6 +134,121 @@ fn what_needs_a_decision_shows_in_the_bar() {
     assert_eq!(said(&h, "Queue").as_deref(), Some("1 needs you"), "it was sent, so it may be billed");
 }
 
+/// The faces take the room they were given: what stands right of them ends where the bar does.
+#[test]
+fn the_bar_ends_with_its_last_button_however_many_are_here() {
+    let mut h = scene(making(image(MockModel::new(MockOutput::Image))));
+    h.set_size(Vec2::new(1440.0, 900.0));
+    for names in [&["Mara"][..], &["Mara", "Jon", "Ida"], &["Mara", "Jon", "Ida", "Noor", "Per", "Sol", "Wim"]] {
+        h.state_mut().sharing = Some(crate::app::sharing::tests::crowd(names));
+        h.run_steps(8);
+        let frame = h.state().shell_frame();
+        assert_eq!(frame.fold, Fold::Full);
+        let run = h.get_by_role_and_label(Role::Button, RUN).rect();
+        let [above, right] = [run.top() - frame.actions.top(), frame.actions.right() - run.right()];
+        assert!((above - right).abs() <= 1.0, "{} here: {above} above, {right} right of it", names.len());
+    }
+}
+
+/// What the Queue button says needs a decision.
+fn yours(h: &Harness<'static, NodeCraftApp>) -> Option<String> {
+    let button = h.query_all_by_label_contains("Queue").find(|node| node.accesskit_node().role() == Role::Button).unwrap();
+    button.accesskit_node().value()
+}
+
+/// One card that was run with `model`, and is done with it.
+fn generated(model: MockModel) -> Harness<'static, NodeCraftApp> {
+    let mut h = scene(making(image(model)));
+    generate(&mut h);
+    frames_until(&mut h, idle);
+    h
+}
+
+fn generate(h: &mut Harness<'static, NodeCraftApp>) {
+    press(h, Role::Button, "Generate");
+    frames_until(h, |app| app.run_confirm.is_some());
+    accept(h);
+}
+
+/// Sends the card's job and stops it.
+fn stopped(mut h: Harness<'static, NodeCraftApp>) -> Harness<'static, NodeCraftApp> {
+    generate(&mut h);
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|job| job.sent)));
+    h.state_mut().session.dispatch("run.cancel_all", &json!({"accept_loss": true})).unwrap();
+    frames_until(&mut h, idle);
+    h.run_steps(4);
+    h
+}
+
+fn slow() -> MockModel {
+    MockModel { polls: u32::MAX, ..MockModel::new(MockOutput::Image) }
+}
+
+/// Nothing was billed, so there is nothing to decide: a provider that refused the job, and free work.
+#[test]
+fn what_cost_nothing_needs_nobody() {
+    let h = generated(MockModel { fail: Some(MockFailure::Refused(nodecraft_providers::ErrorKind::Auth)), ..MockModel::new(MockOutput::Image) });
+    assert_eq!(h.state().runs.as_ref().unwrap().jobs().len(), 1);
+    assert_eq!(yours(&h), None, "it was refused");
+
+    let free = MOCK_IMAGE.replace(r#"pricing = { type = "per_call", price = "0.04 USD" }"#, r#"pricing = { type = "free" }"#);
+    let mut h = scene_in(&free, "mock-square", making(image(slow())), |_, _| {});
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    press(&mut h, Role::Button, "Generate now");
+    frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|job| job.sent)));
+    h.state_mut().session.dispatch("run.cancel_all", &json!({"accept_loss": true})).unwrap();
+    frames_until(&mut h, idle);
+    h.run_steps(4);
+    assert_eq!(yours(&h), None, "it was free");
+    h.state_mut().queue_open = true;
+    h.run_steps(8);
+    assert!(h.query_by_label("Needs you").is_none() && h.query_by_label("Finished").is_some());
+}
+
+/// The charge outlives the job's row, and goes once a person has said what became of it.
+#[test]
+fn a_charge_waits_in_sight_until_it_is_settled() {
+    let mut h = stopped(scene(making(image(slow()))));
+    assert_eq!(yours(&h).as_deref(), Some("1 needs you"));
+    h.state_mut().queue_open = true;
+    h.run_steps(8);
+    let needs = h.get_by_label("Needs you").rect().top();
+    assert!(h.get_by_label("Cancelled after it was sent (cost unresolved)").rect().top() > needs);
+    assert!(h.query_by_label("Finished").is_none(), "it isn't done with");
+    press(&mut h, Role::Button, "Clear finished");
+    assert!(h.state().runs.as_ref().unwrap().jobs().is_empty());
+    assert_eq!(yours(&h).as_deref(), Some("1 needs you"), "the row is gone, the charge isn't");
+    h.get_by_label("1 charge may have been billed");
+    press(&mut h, Role::Button, "Review charges");
+    assert!(h.state().ownership.is_some(), "there it can be settled");
+    settle_charge(&mut h);
+    assert_eq!(yours(&h), None);
+    assert!(h.query_by_label("1 charge may have been billed").is_none());
+}
+
+/// Settled with its row still there, the row says so.
+#[test]
+fn a_settled_charge_needs_nobody() {
+    let mut h = stopped(scene(making(image(slow()))));
+    h.state_mut().queue_open = true;
+    settle_charge(&mut h);
+    assert_eq!(yours(&h), None);
+    h.get_by_label("Cancelled after it was sent (cost settled)");
+    assert!(h.query_by_label("Needs you").is_none() && h.query_by_label("Finished").is_some());
+}
+
+/// As a person does after a look at the provider's records.
+fn settle_charge(h: &mut Harness<'static, NodeCraftApp>) {
+    let session = &mut h.state_mut().session;
+    let page = session.dispatch("usage.unresolved", &json!({})).unwrap();
+    let charge = &page["charges"][0];
+    let decision =
+        json!({"provider": charge["provider"], "key": charge["key"], "token": charge["token"], "instance": charge["instance"], "outcome": "released"});
+    session.dispatch("usage.resolve_unresolved", &decision).unwrap();
+    h.run_steps(8);
+}
+
 /// Pictures to look at: `NODECRAFT_SHELL_SHOTS=<folder> cargo test … render_the_run_bar -- --ignored`.
 #[test]
 #[ignore = "writes pictures for a person to look at"]

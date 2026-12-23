@@ -12,6 +12,10 @@ the lower left. Each of them now has one place, worked out by `shell::Frame::lay
   told: `arrange_dock` compares what is open with the frame before. Adding a panel is one `Dockable`.
 - **What costs money or waits for a person never hides.** The run bar gives up words, then faces and entries, but
   "2 running", "1 needs you" and Run changed stay at every size.
+- **What needs the person comes from the spending log.** "1 needs you" and the queue count `UsageLog::unresolved_charges`,
+  because the queue's rows go with **Clear finished**, with newer jobs and with a restart, and money that may have been
+  taken must not go with them. A refusal that proves nothing was taken releases its charge and isn't counted. Only where the
+  log knows nothing, as for a job that never had a price or in the browser, does the row decide.
 - **The price on Run changed is a local quote.** It is `quote_ahead` in mode `pending`, which reads the catalog and
   the document and sends nothing. `run.estimate` would send inputs to providers without anybody having asked.
   The confirmation still quotes for itself and is what decides. Where a part has no known price the

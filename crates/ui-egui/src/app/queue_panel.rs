@@ -26,6 +26,9 @@ enum Action {
     Clear,
     /// A held result's command (`run.held_retry`, …) and its id.
     Held(&'static str, u64),
+    /// Settle what may have been billed.
+    #[cfg(not(target_arch = "wasm32"))]
+    Charges,
 }
 
 impl NodeCraftApp {
@@ -54,7 +57,9 @@ impl NodeCraftApp {
         let pictures = pictures(&mut self.previews, &self.session, &jobs, ctx, t);
         let Some(runs) = &self.runs else { return };
         let left = self.session.document().canvases().get(&self.canvas).and_then(|canvas| runs.left_waiting(canvas));
-        let empty = jobs.is_empty() && held.is_empty();
+        self.shell.charges.read(&self.session);
+        let charges = self.shell.charges.count();
+        let empty = jobs.is_empty() && held.is_empty() && charges == 0;
         let finished = jobs.iter().any(|view| view.state.is_final());
         // The room at the right of every row for the button that stops one, while any has one.
         let stops = if jobs.iter().any(|view| !view.state.is_final()) { t.card_row_height } else { 0.0 };
@@ -72,20 +77,34 @@ impl NodeCraftApp {
                 let picture = pictures.get(&view.key).copied();
                 self.queue_row(ui, view, picture, stops, left.as_ref(), t, action);
             };
-            let of = |group: Group| jobs.iter().filter(move |view| Group::of(view) == group).peekable();
-            if of(Group::Now).peek().is_some() {
+            let open = &self.shell.charges;
+            let of = |group: Group| jobs.iter().filter(move |view| Group::of(view, open.has(view)) == group).peekable();
+            let head = |ui: &mut egui::Ui, title: &str, first: bool| {
+                if first {
+                    controls::first_head(ui, t, title)
+                } else {
+                    controls::section_head(ui, t, title, "")
+                };
+            };
+            let live = of(Group::Now).peek().is_some();
+            let yours = !held.is_empty() || charges > 0 || of(Group::NeedsYou).peek().is_some();
+            if live {
                 now(ui, &jobs, runs.behind(), t, &mut action);
                 of(Group::Now).for_each(|view| row(ui, view, &mut action));
             }
-            if !held.is_empty() || of(Group::NeedsYou).peek().is_some() {
-                controls::section_head(ui, t, "Needs you", "");
+            if yours {
+                head(ui, "Needs you", !live);
+                #[cfg(not(target_arch = "wasm32"))]
+                if charges > 0 && open_charges(ui, charges, t) {
+                    action = Some(Action::Charges);
+                }
                 if !held.is_empty() {
                     self.held_section(ui, &held, t, &mut action);
                 }
                 of(Group::NeedsYou).for_each(|view| row(ui, view, &mut action));
             }
             if of(Group::Finished).peek().is_some() {
-                controls::section_head(ui, t, "Finished", "");
+                head(ui, "Finished", !live && !yours);
                 of(Group::Finished).for_each(|view| row(ui, view, &mut action));
             }
         };
@@ -129,6 +148,11 @@ impl NodeCraftApp {
                 }
                 done
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(Action::Charges) => {
+                self.open_ownership_review();
+                Ok(())
+            }
             None => Ok(()),
         };
         if let Err(error) = result {
@@ -164,7 +188,8 @@ impl NodeCraftApp {
         } else {
             "They are kept until NodeCraft quits. Nothing here is sent or charged again."
         };
-        ui.label(Role::Hint.text(kept, t.text_muted));
+        controls::note(ui, t, kept);
+        ui.add_space(t.space_xs);
         let marked = held.iter().any(|view| view.saved) && held.iter().any(|view| !view.saved);
         for view in held {
             let node = self.session.document().canvases().get(&view.canvas).and_then(|canvas| canvas.nodes().get(&view.node));
@@ -194,6 +219,8 @@ impl NodeCraftApp {
                     if keep.on_hover_text("Record it on its card; nothing is sent or charged").clicked() {
                         *action = Some(Action::Held("run.held_retry", view.id));
                     }
+                    // The next has no ground of its own: closer, it stands on the same line in a panel as wide as it opens.
+                    ui.spacing_mut().item_spacing.x = t.space_xs;
                     let place = controls::button("Put on canvas").size(Size::Card).enabled(busy).show(ui, t);
                     if place.on_hover_text("Add its outputs as source nodes beside its card").clicked() {
                         *action = Some(Action::Held("run.held_place", view.id));
@@ -243,8 +270,9 @@ impl NodeCraftApp {
                 Rect::from_center_size(centre, Vec2::splat(stops))
             });
             ui.horizontal(|ui| {
-                let price = controls::width_of(ui, &price(view), Role::Name.weight(500.0));
-                let room = (ui.available_width() - price - t.space_m).max(t.control_height);
+                let price = price(view, self.shell.charges.has(view));
+                let wide = controls::width_of(ui, &price, Role::Name.weight(500.0));
+                let room = (ui.available_width() - wide - t.space_m).max(t.control_height);
                 ui.scope(|ui| {
                     ui.set_max_width(room);
                     if node.is_none() {
@@ -263,7 +291,7 @@ impl NodeCraftApp {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(Role::Name.text(self::price(view), t.text));
+                    ui.label(Role::Name.text(price, t.text));
                 });
             });
             ui.spacing_mut().interact_size.y = Role::Hint.line_height();
@@ -280,6 +308,7 @@ impl NodeCraftApp {
 
     /// Who makes it, and how far it is: on one line where both fit.
     fn made_by_and_status(&self, ui: &mut egui::Ui, view: &JobView, t: &Tokens) {
+        let open = self.shell.charges.has(view);
         let made_by = match (&view.provider, &view.model) {
             (Some(provider), Some(model)) => format!("{} · {model}", provider_name(provider)),
             (Some(provider), None) => provider_name(provider).to_owned(),
@@ -292,7 +321,7 @@ impl NodeCraftApp {
             }
         };
         let JobState::Failed { reason, cause } = &view.state else {
-            let status = view.status();
+            let status = status(view, open);
             let color = if view.state.is_final() { t.text_muted } else { t.text };
             let say = |ui: &mut egui::Ui| {
                 let said = ui.add(egui::Label::new(Role::Hint.text(&status, color)).wrap());
@@ -308,11 +337,13 @@ impl NodeCraftApp {
                 });
             } else {
                 made_by_label(ui);
+                ui.add_space(t.space_xs);
                 say(ui);
             }
             return;
         };
         made_by_label(ui);
+        ui.add_space(t.space_xs);
         let hint = cause.or_else(|| cause_of(reason)).map(|cause| failure_hint(cause, reason));
         let id = details_id(view.key);
         let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
@@ -320,7 +351,7 @@ impl NodeCraftApp {
             ui.spacing_mut().item_spacing.x = t.space_xs;
             // The error icon beside the danger colour: colour is never the only cue (#1110).
             controls::mark(ui, t, Icon::Error, t.danger, Role::Hint.line_height());
-            ui.label(Role::Hint.text(view.status(), t.text)).on_hover_text(hint.map_or_else(|| reason.clone(), |hint| format!("{reason}\n\n{hint}")));
+            ui.label(Role::Hint.text(status(view, open), t.text)).on_hover_text(hint.map_or_else(|| reason.clone(), |hint| format!("{reason}\n\n{hint}")));
             ui.add_space(t.space_xs);
             // A selectable link is read out as plain text.
             ui.style_mut().interaction.selectable_labels = false;
@@ -372,15 +403,17 @@ impl NodeCraftApp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Group {
     Now,
-    /// It failed: read why, and run it again or let it be.
+    /// It failed: read why, and run it again or let it be. Or it was stopped, and may still be billed.
     NeedsYou,
     Finished,
 }
 
 impl Group {
-    fn of(view: &JobView) -> Self {
+    /// `open` when nobody knows yet what it cost.
+    fn of(view: &JobView, open: bool) -> Self {
         match view.state {
             JobState::Failed { .. } => Self::NeedsYou,
+            JobState::Cancelled if open => Self::NeedsYou,
             JobState::Done | JobState::Cancelled => Self::Finished,
             _ => Self::Now,
         }
@@ -461,7 +494,7 @@ fn now(ui: &mut egui::Ui, jobs: &[JobView], behind: (usize, bool), t: &Tokens, a
     let count = stoppable(jobs).count();
     let (waiting, more) = behind;
     if count < 2 && !more {
-        controls::section_head(ui, t, "Now", "");
+        controls::first_head(ui, t, "Now");
         return;
     }
     let label = if count < 2 { "Cancel all".to_owned() } else { format!("Cancel all {count} jobs") };
@@ -471,7 +504,7 @@ fn now(ui: &mut egui::Ui, jobs: &[JobView], behind: (usize, bool), t: &Tokens, a
         if button.on_hover_text("Stop everything running or queued, and what waits for it").clicked() {
             *action = Some(Action::CancelAll);
         }
-        controls::section_head(ui, t, "Now", "");
+        controls::first_head(ui, t, "Now");
     });
     let (billed, may_be) = may_be_billed(jobs);
     let unsent = match waiting {
@@ -544,8 +577,9 @@ impl NodeCraftApp {
 }
 
 /// The price column: the run's estimate, since the settled charge isn't shown here yet. A job
-/// that may have reached the provider is never shown as refunded or free.
-fn price(view: &JobView) -> String {
+/// that may have been charged is never shown as refunded or free: [`status`] says that its cost isn't
+/// known.
+fn price(view: &JobView, open: bool) -> String {
     if view.skipped {
         return "Not charged".into();
     }
@@ -557,17 +591,42 @@ fn price(view: &JobView) -> String {
         if view.up_to { format!("Up to {estimate}") } else { format!("{estimate} est.") }
     });
     match (&view.state, estimate) {
-        (JobState::Cancelled | JobState::Failed { .. }, _) if !view.sent => "Not charged".into(),
-        (JobState::Cancelled | JobState::Failed { .. }, Some(estimate)) => format!("{estimate}, unresolved"),
-        (JobState::Cancelled | JobState::Failed { .. }, None) => "Unresolved".into(),
+        (JobState::Cancelled | JobState::Failed { .. }, _) if !open && !view.may_have_been_charged() => "Not charged".into(),
+        (JobState::Cancelled | JobState::Failed { .. }, _) if !view.priced => "Free".into(),
         (_, Some(estimate)) => estimate,
         (_, None) => "Unpriced".into(),
     }
 }
 
-/// Whether a job ended without anyone knowing what it cost: it was sent, so it may be billed.
-pub(super) fn unresolved(view: &JobView) -> bool {
-    view.sent && !view.skipped && view.provider.is_some() && matches!(view.state, JobState::Cancelled | JobState::Failed { .. })
+/// What a row says of a charge nobody knows, and once somebody has settled it.
+const UNRESOLVED: &str = "cost unresolved";
+const SETTLED: &str = "cost settled";
+
+/// How a job stands, in a few words. The run host's view of it doesn't learn that a person settled its
+/// charge; `open` is whether that is still to be done.
+fn status(view: &JobView, open: bool) -> String {
+    let status = view.status();
+    match view.state {
+        JobState::Cancelled if !open => status.replace(UNRESOLVED, SETTLED),
+        JobState::Failed { .. } if open || view.priced && view.may_have_been_charged() => format!("{status} ({})", if open { UNRESOLVED } else { SETTLED }),
+        _ => status,
+    }
+}
+
+/// The charges that may have been billed, with the way to settle them. Returns whether that was asked for.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_charges(ui: &mut egui::Ui, charges: usize, t: &Tokens) -> bool {
+    let mut review = false;
+    controls::entry(ui, t, Tile::Kind(Icon::Wallet, t.stale), 0.0, |ui| {
+        let title = if charges == 1 { "1 charge may have been billed".to_owned() } else { format!("{charges} charges may have been billed") };
+        ui.label(Role::Name.text(title, t.text));
+        controls::note(ui, t, "NodeCraft didn't learn what became of it. Check your provider's records, then say what it billed.");
+        controls::entry_buttons(ui, t, |ui| {
+            let button = controls::button("Review charges").size(Size::Card).show(ui, t);
+            review = button.on_hover_text("Record what was billed, or that nothing was").clicked();
+        });
+    });
+    review
 }
 
 /// Why a card stopped before it got a job has nothing to show.

@@ -445,6 +445,12 @@ impl Session {
         self.resources.get::<nodecraft_types::OptionLists>()
     }
 
+    /// What runs have cost so far, as the host last published it; another `Arc` once that changed. For a
+    /// view of the charges nobody has settled ([`UsageLog::unresolved_charges`](nodecraft_exec::cost::UsageLog::unresolved_charges)).
+    pub fn usage_log(&self) -> Option<&Arc<nodecraft_exec::cost::UsageLog>> {
+        self.resources.get::<crate::run_cmds::UsageSnapshot>().map(|usage| &usage.0)
+    }
+
     /// A resource the host installed, for engine code outside a command.
     pub(crate) fn resource<T: std::any::Any>(&self) -> Option<&T> {
         self.resources.get::<T>()

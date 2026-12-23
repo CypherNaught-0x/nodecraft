@@ -14,6 +14,7 @@ mod changed_price;
 pub(super) mod dock;
 pub(super) mod entries;
 pub(super) mod notice_place;
+mod open_charges;
 pub(super) mod project_bar;
 pub(super) mod project_menu;
 pub(super) mod rail;
@@ -200,6 +201,8 @@ pub(super) struct Shell {
     pub dock: dock::Dock,
     /// What **Run changed** would cost.
     pub price: changed_price::ChangedPrice,
+    /// What may have been billed and nobody has settled.
+    pub charges: open_charges::OpenCharges,
     /// Run changed was pressed: how many frames it has waited for an editor to hand in its text.
     run_asked: Option<u8>,
     /// Whether the host's agent is open, and `None` for a host without one.
@@ -294,6 +297,12 @@ impl NodeCraftApp {
         self.offer_views();
         self.run_what_changed(ui.ctx());
         self.refresh_changed_price(ui.ctx());
+        // One settled by an agent or in another place is off the list at once.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(runs) = &self.runs {
+            runs.sync_usage(&mut self.session);
+        }
+        self.shell.charges.read(&self.session);
         let controls = self.shell_entries(ui.ctx());
         let says = self.run_bar_says();
         let room = Room::of(self.viewport, t);

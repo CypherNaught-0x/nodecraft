@@ -270,8 +270,8 @@ impl NodeCraftApp {
             .collect();
         let done = (!said.is_empty()).then(|| said.iter().sum::<f32>() / said.len() as f32);
         // A result that is held says it for its job, too.
-        let held = |canvas, node| runs.held().iter().any(|held| (held.canvas, held.node) == (canvas, node));
-        let open = runs.jobs().iter().filter(|job| super::super::queue_panel::unresolved(job) && !held(job.canvas, job.node)).count();
+        let held = |job: &&nodecraft_engine::run_jobs::JobView| runs.held().iter().any(|held| (held.canvas, held.node) == (job.canvas, job.node));
+        let open = self.shell.charges.waiting(runs.jobs().iter().filter(|job| !held(job)));
         Under { live: live.len(), done, yours: runs.held().len() + open }
     }
 
