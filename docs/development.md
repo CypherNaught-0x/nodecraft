@@ -286,6 +286,7 @@ rather than reusing an old recorder-only nanosecond estimate.
 | `cargo xtask wasm` | `cargo check --target wasm32-unknown-unknown` for every layered crate and the `nodecraft-web` app |
 | `cargo xtask browser` | the browser tests (#1038), compiled to wasm32 and run in headless Chrome by `wasm-bindgen-test-runner`; needs `cargo install wasm-bindgen-cli --version <Cargo.lock's wasm-bindgen> --locked` and a `chromedriver` matching the installed Chrome (on `PATH`, or `CHROMEDRIVER`). CI's Linux leg runs it |
 | `cargo xtask web-boot [SITE] [--shots DIR]` | start the packaged browser app in headless Chrome and fail if it doesn't come up ([below](#starting-the-packaged-browser-app)); needs Chrome, no WebDriver. The nightly and release workflows run it |
+| `cargo xtask web-pack FILE.wasm` | shrink a finished WebAssembly module after wasm-opt: keep one copy of functions that do the same, and compress the data section, which the module then unpacks itself when it starts; `packaging/web/package.sh` does this to the browser app ([why](decisions/2026-12-23-smaller-browser-build.md)) |
 | `cargo xtask catalog-check` | validate `assets/catalog/*.toml` and that each file is built in (`docs/catalog.md`), and warn about prices last checked more than 90 days ago; also part of `cargo test` |
 | `cargo xtask decisions` | check `docs/decisions/`: dated record files with matching headings, and no entries in `docs/decisions.md`; also part of the `layers` step of `ci` |
 | `cargo xtask ci` | all of the above plus fmt, clippy and tests; stops at the first failure |
@@ -550,5 +551,5 @@ Chrome is found where it is normally installed, or through `CHROME`. It draws We
 resolves no host name, so the check does the same on every machine and reaches no provider. A console
 *error* is a failure, so log what a person can go on working with as a warning.
 
-`cargo test -p xtask --bin xtask web_boot -- --ignored` tries the check on small pages that fail in
-each of these ways.
+`cargo test -p xtask --bin xtask web_ -- --ignored` tries the check on small pages that fail in
+each of these ways, and has the browser run small modules that `web-pack` packed.

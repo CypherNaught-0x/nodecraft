@@ -178,11 +178,11 @@ fn low_zoom_hides_body_controls_and_offscreen_nodes_are_culled() {
     h.state_mut().view.zoom = 0.2;
     h.run();
     assert!(h.query_by_role_and_label(Role::TextInput, "Text").is_none());
-    assert!(h.query_by_role_and_label(Role::Button, "Rename A QUIET FOREST AT DAWN, SOFT LIGHT THROUGH THE TREES.").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Rename A quiet forest at dawn, soft light through the trees.").is_some());
     h.state_mut().view.pan = Vec2::splat(100_000.0);
     h.run();
     assert!(h.query_by_role_and_label(Role::TextInput, "Text").is_none());
-    assert!(h.query_by_role_and_label(Role::Button, "Rename A QUIET FOREST AT DAWN, SOFT LIGHT THROUGH THE TREES.").is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "Rename A quiet forest at dawn, soft light through the trees.").is_none());
 }
 
 use egui::accesskit::Role;
@@ -374,7 +374,7 @@ fn low_zoom_15_percent_keeps_named_labels_but_no_body_controls() {
     let mut h = harness();
     h.state_mut().view.zoom = 0.15;
     h.run();
-    assert!(h.query_by_role_and_label(Role::Button, "Rename A QUIET FOREST AT DAWN, SOFT LIGHT THROUGH THE TREES.").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Rename A quiet forest at dawn, soft light through the trees.").is_some());
     assert!(h.query_by_role_and_label(Role::TextInput, "Text").is_none());
 }
 
@@ -527,11 +527,13 @@ fn typing_slider_value_commits_once_after_enter() {
         Value::Number(Number::new(0.5).unwrap()),
     )]);
     let before = h.state().session.document().clone();
-    // Exact entry uses its own full-width row below the full-width slider track.
-    let rect = h.get_by_role_and_label(Role::TextInput, "strength").rect();
-    click(&mut h, Pos2::new(rect.center().x as f32, rect.center().y as f32));
+    // A double-click on the slider's row turns its number into a field, all of it marked.
+    let rect = h.get_by_role_and_label(Role::Slider, "strength").rect();
+    click(&mut h, rect.center());
+    click(&mut h, rect.center());
     h.run();
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    let entry = h.get_by_role_and_label(Role::TextInput, "strength").rect();
+    assert!(rect.contains_rect(entry), "in the same row: {entry:?} {rect:?}");
     for character in ["0", ".", "7", "5"] {
         h.event(egui::Event::Text(character.into()));
         h.run();
@@ -763,7 +765,7 @@ fn title_at_four_times_zoom_remains_when_body_is_below_viewport() {
     h.state_mut().view.pan = Vec2::new(300.0 - position.x * 4.0, 740.0 - position.y * 4.0);
     h.run();
     assert!(screen(h.state()).min.y > h.state().viewport.max.y);
-    assert!(h.query_by_role_and_label(Role::Button, "Rename A QUIET FOREST AT DAWN, SOFT LIGHT THROUGH THE TREES.").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Rename A quiet forest at dawn, soft light through the trees.").is_some());
 }
 
 /// Text A → relay B → relay C, and a lone Text D, at 30% zoom so cards have no body controls.
@@ -2949,9 +2951,15 @@ fn emitted_tag_marker_and_outline_use_world_clip_then_respect_tighter_screen_par
         let t = app.theme.tokens();
         let world = app.painted[&id];
         assert!(world.min.x < 0.0 && world.min.y < 0.0);
-        let marker = Rect::from_min_size(world.min + Vec2::splat(t.navigation_gap), Vec2::new(t.tag_marker_width, t.tag_row_height.min(world.height())));
+        let marker = if zoom < card::BODY_MIN_ZOOM {
+            Rect::from_min_size(world.min + Vec2::splat(t.navigation_gap), Vec2::new(t.tag_marker_width, t.tag_row_height.min(world.height())))
+        } else {
+            // In the title row, between the card's edge and its tile.
+            let top = card::object(world, zoom, t).top();
+            Rect::from_center_size(Pos2::new(world.left() + 4.0, (top + world.top() + t.space_s) / 2.0), Vec2::new(t.tag_marker_width, 14.0))
+        };
         let expected = app.view.rect_to_screen(app.viewport.min, marker);
-        let outline = app.view.rect_to_screen(app.viewport.min, world.expand(t.tag_marker_width));
+        let outline = app.view.rect_to_screen(app.viewport.min, card::object(world, zoom, t).expand(t.tag_marker_width));
         let parent = app.viewport.shrink(40.0);
         let marker_shape = h
             .output()
@@ -4377,7 +4385,8 @@ mod clipboard_native273;
 mod clipboard_capture273;
 
 /// How many nodes other than port buttons and connections carry `text` in their name. Ports and
-/// noodles repeat their cards' titles (#1109), so a card's own element is the only other match.
+/// noodles repeat their cards' titles (#1109), and so does the title that renames the card, so a card's
+/// own element is the only other match.
 pub(super) fn named_outside_wiring(h: &Harness<'_, NodeCraftApp>, text: &str) -> usize {
     h.query_all_by_label_contains(text)
         .filter(|node| {
@@ -4385,7 +4394,8 @@ pub(super) fn named_outside_wiring(h: &Harness<'_, NodeCraftApp>, text: &str) ->
             let name = node.label().or_else(|| node.value()).unwrap_or_default();
             let port = node.role() == Role::Button && (name.contains(" input of ") || name.contains(" output of "));
             let edge = node.role() == Role::Label && name.contains(" from ") && name.contains(" · ");
-            !port && !edge
+            let rename = node.role() == Role::Button && name.starts_with("Rename ");
+            !port && !edge && !rename
         })
         .count()
 }

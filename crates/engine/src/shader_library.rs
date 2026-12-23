@@ -209,6 +209,66 @@ impl ShaderLibrary {
         Ok((version, true))
     }
 
+    /// Adds what `other` has and this lacks. A version number names one shader, so where both have
+    /// a number for different code, `other`'s comes under a new name with all its versions.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn merge(&mut self, other: Self) -> Result<crate::backup::Merged, Error> {
+        let mut merged = crate::backup::Merged::default();
+        for mut theirs in other.entries.into_values() {
+            let Some(mine) = self.entries.get_mut(&key(&theirs.name)) else {
+                if let Some(next) = self.retired.remove(&key(&theirs.name)) {
+                    theirs.next = theirs.next.max(next);
+                }
+                self.entries.insert(key(&theirs.name), theirs);
+                merged.added = merged.added.saturating_add(1);
+                continue;
+            };
+            let new: Vec<Version> = theirs.versions.iter().filter(|kept| mine.get(kept.version).is_none()).cloned().collect();
+            let differs = theirs.versions.iter().any(|kept| mine.get(kept.version).is_some_and(|here| here != kept));
+            if !differs && mine.versions.len().saturating_add(new.len()) <= MAX_VERSIONS {
+                mine.next = mine.next.max(theirs.next);
+                if new.is_empty() {
+                    merged.kept = merged.kept.saturating_add(1);
+                } else {
+                    mine.versions.extend(new);
+                    mine.versions.sort_by_key(|kept| kept.version);
+                    merged.added = merged.added.saturating_add(1);
+                }
+                continue;
+            }
+            // An earlier restore may have added it under another name.
+            if self.entries.values().any(|here| here.versions == theirs.versions) {
+                merged.kept = merged.kept.saturating_add(1);
+                continue;
+            }
+            theirs.name = (2..=MAX_SHADERS.saturating_add(2))
+                .map(|n| {
+                    let number = format!(" {n}");
+                    let stem: String = theirs.name.chars().take(MAX_NAME_CHARS.saturating_sub(number.len())).collect();
+                    format!("{}{number}", stem.trim_end())
+                })
+                .find(|name| !self.entries.contains_key(&key(name)) && !self.retired.contains_key(&key(name)))
+                .ok_or_else(|| invalid("the shader library has no free name left for a shader from the backup"))?;
+            self.entries.insert(key(&theirs.name), theirs);
+            merged.added = merged.added.saturating_add(1);
+            merged.renamed = merged.renamed.saturating_add(1);
+        }
+        if self.entries.len() > MAX_SHADERS {
+            return Err(invalid("the shader library has no room for the backup's shaders; remove shaders you no longer use and restore again"));
+        }
+        // A name removed there carries on from the higher number, so an old card's version never
+        // comes to mean a different shader.
+        for (name, next) in other.retired {
+            if let Some(mine) = self.entries.get_mut(&name) {
+                mine.next = mine.next.max(next);
+            } else if self.retired.len() < MAX_RETIRED || self.retired.contains_key(&name) {
+                let mine = self.retired.entry(name).or_insert(next);
+                *mine = next.max(*mine);
+            }
+        }
+        Ok(merged)
+    }
+
     /// Removes one version of `name`, or all of it. A shader left with no versions goes, and its
     /// next version number is remembered for when the name is saved again.
     fn remove(&mut self, name: &str, version: Option<u32>) -> Result<(), Error> {
@@ -318,6 +378,20 @@ pub fn handle(store: &dyn LibraryStore, shelf: &ShaderShelf, request: &Json) -> 
     store.save(&library.to_bytes()?)?;
     shelf.put(Ok(library.clone()));
     Ok(result)
+}
+
+/// Adds what the library file `bytes`, from a backup, has and `store` lacks.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn restore(store: &dyn LibraryStore, bytes: &[u8]) -> Result<crate::backup::Merged, Error> {
+    let theirs = ShaderLibrary::from_bytes(bytes)?;
+    let _lock = store.lock()?;
+    let mut library = read(store)?;
+    let before = library.clone();
+    let merged = library.merge(theirs)?;
+    if library != before {
+        store.save(&library.to_bytes()?)?;
+    }
+    Ok(merged)
 }
 
 /// Gives `session` the shader library in `store`: the service, and the shelf placing reads,

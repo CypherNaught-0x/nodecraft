@@ -63,6 +63,8 @@ views! {
     Queue "view.queue" "Queue" None, "the queue of jobs";
     Share "view.share" "Share" None, "the live sharing panel";
     Budgets "view.budgets" "Budgets" None, "the spending limits";
+    Spending "view.spending" "Spending" None, "what jobs cost by day, model, provider and project";
+    Versions "view.versions" "Versions" None, "the versions kept of the project and its earlier saves";
     ApiKeys "view.api_keys" "API keys" None, "the provider keys panel; it shows no key";
     Comfy "view.comfyui" "ComfyUI" None, "the ComfyUI servers panel";
     Providers "view.providers" "Providers" None, "this site's provider server addresses";

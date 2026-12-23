@@ -1136,6 +1136,9 @@ catalog models share it:
   image. Prepaid packs can be cheaper, so quotes say "up to". Kling 2.1 Master and Kling 1.6 are no
   longer listed there: they stay by usage, with no price before the run, and finite budgets refuse
   them.
+- **Reported units.** A finished task's `final_unit_deduction` ("the deduction units of task") is kept
+  with its result as billable units. What a unit costs depends on the package bought, and the
+  balance deduction beside it names no currency, so the charge stays the estimate.
 - **Cancel.** Kling has no cancel endpoint; a task runs to the end and is billed.
 - **Not verified live.** The official docs refuse scripted reads; the contract follows the
   public mirrors linked below. Open: whether Kling 2.5 Turbo text to video takes Standard mode
@@ -1515,7 +1518,10 @@ the **Generate 3D** card (`generation.mesh`, which also offers fal's Trellis):
 | `tripo.image-to-3d` | `image_to_model` | one image | 0.30 USD |
 | `tripo.multiview-to-3d` | `multiview_to_model` | a front view plus one to three of left, back, right | 0.30 USD |
 
-Estimates were verified 2026-10-21 (1 credit = 0.01 USD) and are per task, not actual charges.
+Estimates were verified 2026-10-21 (1 credit = 0.01 USD) and are per task, not actual charges. A
+finished task is charged what Tripo says it cost: the credits its status names (`consumed_credit`,
+`credits_consumed` in the [current API](https://developers.tripo3d.ai/en/docs/task-query)) at
+[0.01 USD each](https://developers.tripo3d.ai/en/docs/billing), or the estimate when it names none.
 They cover a textured PBR model at standard quality, so the adapter always sends `texture` and
 `pbr` as true and exposes no setting that would change the price (detailed textures, quad meshes,
 smart low-poly). The settings it does expose are `model_version` (v2.5, v3.0 or v3.1, dated),
@@ -1575,7 +1581,9 @@ share it and appear on the **Generate 3D** card:
 | `meshy.remesh` | `remesh` | a wired GLB model | 0.10 USD |
 
 Estimates were verified 2026-10-21 at 0.02 USD a credit (the Pro plan's rate; other plans pay a
-little more or less per credit) and are per task, not actual charges. The adapter fixes
+little more or less per credit) and are per task, not actual charges. The credits a finished task
+says it used ([`consumed_credits`](https://docs.meshy.ai/en/api/text-to-3d)) are kept with its result
+as billable units; the charge stays the estimate, since a credit has no one price. The adapter fixes
 everything that changes the price: Text to 3D asks for the untextured preview stage (20 credits);
 image and multi-image ask for textured PBR models with 2K textures (30 credits); retexture paints
 2K PBR textures (10 credits); remesh is 5. The settings it exposes are the model (Meshy 6 or 7.1,
@@ -2282,8 +2290,10 @@ text-to-image doesn't send), billed in credits of $0.01
 of 1024 × 1024 pixels. The card's width and height are known before the run, so the quote follows
 BFL's list price as checked (the invoice itself is in credits): 0.014 USD for the default 1024 × 1024, 0.001 USD more per started megapixel above the
 first (at most 0.017 USD at 1984 × 1984), through the catalog's `per_output_megapixel` pricing.
-A run needs that price accepted, and a budget counts it. The API's credit fields are not
-recorded as dollars. Once the paid request is sent, lost replies are never retried
+A run needs that price accepted, and a budget counts it. A finished image is charged the `cost` in
+BFL's receipt ("Cost in credits for this request",
+[API reference](https://docs.bfl.ai/api-reference/)) at 0.01 USD a credit, or the estimate when the
+receipt names none; the saved handle carries it, so a restart keeps it. Once the paid request is sent, lost replies are never retried
 automatically: BFL documents no idempotency key. A documented refusal (bad input, no credits, too
 many active tasks) releases the reservation, with BFL's reason. Cancellation stops local waiting but
 cannot confirm a remote stop or prevent billing. A successful saved handle can be resumed

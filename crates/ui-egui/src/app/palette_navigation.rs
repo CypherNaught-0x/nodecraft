@@ -23,6 +23,8 @@ impl NodeCraftApp {
                 Err(_) => {}
             }
         }
+        // What these answer is read in a panel, which the palette opens by its own name.
+        entries.retain(|entry| !matches!(entry.target, palette::Target::Command("usage.summary" | "version.list" | "file.versions")));
         // These read the live window too, so their services answer nobody but this shell.
         let open = [("canvas.search_open", self.search.open), ("canvas.tag_filter_open", self.tag_filter.open), ("canvas.comments_toggle", false)];
         for (id, open) in open {

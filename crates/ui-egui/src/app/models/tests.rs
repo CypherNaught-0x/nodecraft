@@ -520,7 +520,7 @@ fn quote_blocked(h: &mut Harness<'static, NodeCraftApp>) -> String {
 fn a_new_card_says_no_model_is_chosen_and_offers_to_choose_one() {
     let mut h = card_with(None);
     h.run();
-    assert!(h.query_by_label("No model chosen").is_some());
+    assert_eq!(h.get_by_label("Choose model…").accesskit_node().value().as_deref(), Some("No model chosen"));
     assert!(h.query_by_label_contains("navailable").is_none(), "nothing is unavailable: nobody chose a model yet");
     let said = quote_blocked(&mut h);
     assert!(said.contains("no image model is chosen"), "{said}");
@@ -539,8 +539,7 @@ fn a_new_card_says_no_model_is_chosen_and_offers_to_choose_one() {
 fn a_card_whose_model_left_the_catalog_still_says_it_is_unavailable() {
     let mut h = card_with(Some("gone.model-of-last-year"));
     h.run();
-    assert!(h.query_by_label("Unavailable: gone.model-of-last-year").is_some());
-    assert!(h.query_by_label("Change model…").is_some());
+    assert_eq!(h.get_by_label("Change model…").accesskit_node().value().as_deref(), Some("Unavailable: gone.model-of-last-year"));
     let said = quote_blocked(&mut h);
     assert!(said.contains("model") && said.contains("unavailable") && !said.contains("chosen"), "{said}");
 }

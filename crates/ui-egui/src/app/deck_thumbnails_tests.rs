@@ -224,3 +224,29 @@ fn deck695_real_duplicate_and_paste_follow_copied_sources_as_one_undo_step() {
     h.run_steps(3);
     assert_eq!(selected_deck_sources(&h), [IMAGE, TEXT], "copying only the deck keeps its external references");
 }
+
+/// A deck without slides says so where every other empty card does: in the middle of its slot, under
+/// its sign. The count stays at the bottom of one that has some.
+#[test]
+fn a_deck_without_slides_says_so_in_the_middle_of_its_slot() {
+    const EMPTY: NodeId = NodeId::from_bytes([98; 16]);
+    let mut h = headless();
+    let canvas = h.state().canvas;
+    h.state_mut().session.dispatch("deck.create", &json!({"canvas":canvas,"id":EMPTY,"pos":{"x":0,"y":180},"title":"Next","nodes":[]})).unwrap();
+    h.run_steps(4);
+    let said = |h: &Harness<'static, NodeCraftApp>, words: &str| {
+        let texts = super::overview_tests::texts(h);
+        texts.into_iter().find(|(text, _)| text == words).unwrap_or_else(|| panic!("no {words:?}")).1
+    };
+    let slot = h.get_by_label("No slides yet").rect();
+    let words = said(&h, "No slides yet");
+    let t = *h.state().theme.tokens();
+    let zoom = h.state().view.zoom;
+    // Sign and words together stand in the middle.
+    let sign = (t.icon_large_size + t.space_s) * zoom;
+    assert!((words.center().x - slot.center().x).abs() < 2.0, "{words:?} in {slot:?}");
+    assert!((words.center().y - sign / 2.0 - slot.center().y).abs() < 2.0, "{words:?} in {slot:?}");
+    let body = |id| h.state().view.rect_to_screen(h.state().viewport.min, h.state().painted[&id]);
+    let count = said(&h, "3 of 4 slides");
+    assert!(body(DECK).contains_rect(count) && body(DECK).bottom() - count.bottom() < slot.height() / 2.0, "{count:?}");
+}

@@ -206,7 +206,10 @@ fn wait_for_generate(h: &mut Harness<'static, NodeCraftApp>) {
 }
 
 fn press(h: &mut Harness<'static, NodeCraftApp>, role: Role, label: &str) {
-    crate::app::topbar_tests::reveal(h, label);
+    // Not for what isn't a button: that would open the project menu over it.
+    if role == Role::Button {
+        crate::app::topbar_tests::reveal(h, label);
+    }
     let pos = h.get_by_role_and_label(role, label).rect().center();
     h.hover_at(pos);
     h.run();
@@ -333,6 +336,42 @@ fn a_by_usage_card_is_priced_by_its_providers_quote_before_it_runs() {
     accept(&mut h);
     frames_until(&mut h, |app| idle(app) && !node(app).history.is_empty());
     assert_eq!(mock.requests().len(), 1);
+}
+
+/// A catalogue price needs no provider: it is there before the first run has set one up.
+#[test]
+fn a_card_says_its_price_before_its_provider_is_set_up() {
+    let mock = image(MockModel::new(MockOutput::Image));
+    let mut h = scene(making(mock.clone()));
+    (0..12).for_each(|_| h.step());
+    assert_eq!(h.get_by_role_and_label(Role::Button, "Generate").accesskit_node().value().as_deref(), Some("0.04 USD est."));
+    assert!(!h.state().runs.as_ref().unwrap().has_cached_adapters(), "and none was set up for it");
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.is_some());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Generate for 0.04 USD");
+    assert!(mock.requests().is_empty());
+}
+
+/// The card says that its price isn't known rather than asking for it: asking sends the inputs.
+#[test]
+fn a_price_on_a_card_never_asks_a_provider() {
+    let (mut h, mock) = metered();
+    let key = |h: &Harness<'static, NodeCraftApp>| h.get_by_role_and_label(Role::Button, "Generate").accesskit_node().value();
+    let settle = |h: &mut Harness<'static, NodeCraftApp>| (0..12).for_each(|_| h.step());
+    settle(&mut h);
+    assert_eq!(key(&h).as_deref(), Some("Price not known"));
+    assert!(mock.quoted().is_empty() && mock.requests().is_empty(), "nothing left this computer");
+    // Once the question has asked, the card knows too.
+    press(&mut h, Role::Button, "Generate");
+    frames_until(&mut h, |app| app.run_confirm.as_ref().is_some_and(|confirm| !confirm.estimating()));
+    assert_eq!(mock.quoted().len(), 1);
+    h.run();
+    h.run();
+    click(&mut h, "Cancel");
+    settle(&mut h);
+    assert_eq!(key(&h).as_deref(), Some("0.30 USD est."));
+    assert_eq!(mock.quoted().len(), 1, "and didn't ask again");
 }
 
 #[test]
@@ -741,7 +780,7 @@ fn a_job_that_is_slow_to_stop_says_it_was_asked_to() {
     open_queue(&mut h);
     click(&mut h, "Cancel all");
     frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.jobs().iter().any(|view| view.stopping)));
-    h.get_by_label("Asked to stop; still running (may be billed)");
+    assert_eq!(h.query_all_by_label("Asked to stop; still running (may be billed)").count(), 2, "in the queue and on its card");
     let status = h.state().runs.as_ref().and_then(|runs| runs.card_status(C, N));
     assert_eq!(status.as_deref(), Some("Cancelling…"));
     assert!(h.query_by_label_contains("efused").is_none());
@@ -759,28 +798,29 @@ fn a_stopped_card_can_be_continued_with_what_waited_for_it() {
     slow.polls = u32::MAX;
     let mock = image(slow);
     let mut h = chain_running(making(mock.clone()));
-    press(&mut h, Role::Button, super::queue_panel::STOP);
+    press(&mut h, Role::Button, crate::card::states::STOP);
     frames_until(&mut h, idle);
     assert_eq!((mock.requests().len(), mock.cancelled().len()), (1, 1));
     assert_eq!(h.query_all_by_label("Stopped").count(), 2, "both cards say so");
     assert!(h.state().notice.is_none(), "a stop is no failure: {:?}", h.state().notice);
     open_queue(&mut h);
     shoot(&mut h, "queue-stopped-cards.png");
-    // The longest row, in the smallest window: the panel stays in it and its rows scroll sideways.
+    // The longest row, in a small window: the panel stays in it and its rows scroll.
     h.set_size(Vec2::new(640.0, 400.0));
     h.run();
     h.run();
     super::panel_check::check_open_panels(&h, "the queue with a stopped card at 640x400");
     shoot(&mut h, "queue-stopped-cards-640x400.png");
-    let row = h.get_by_label("Stopped before it was sent").rect().center();
-    h.hover_at(row);
+    h.get_by_label("Stopped before it was sent");
+    let panel = h.state().shell_frame().dock.unwrap();
+    h.hover_at(panel.center());
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
-        delta: Vec2::new(-600.0, 0.0),
+        delta: Vec2::new(0.0, -600.0),
         phase: egui::TouchPhase::Move,
         modifiers: egui::Modifiers::NONE,
     });
-    h.run();
+    h.run_steps(30);
     let last = h.get_by_role_and_label(Role::Button, super::generate::CONTINUE).rect();
     assert!(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 400.0)).contains_rect(last), "the last button can be reached: {last:?}");
     // The rows scroll above the panel's own button, which stays in sight.
@@ -909,10 +949,10 @@ fn shoot(h: &mut Harness<'static, NodeCraftApp>, name: &str) {
     }
 }
 
-/// Zoomed out, the reason a card failed ends before the badge in its other corner, whichever form
-/// the badge takes.
+/// Zoomed out, that a card failed and that its old result is out of date are two signs side by side,
+/// each big enough to press.
 #[test]
-fn a_failure_ends_before_the_badge_beside_it() {
+fn a_failure_stands_beside_the_badge_of_a_zoomed_out_card() {
     let provider = stubborn();
     provider.go.store(true, Ordering::SeqCst);
     let made = provider.clone();
@@ -924,23 +964,24 @@ fn a_failure_ends_before_the_badge_beside_it() {
     frames_until(&mut h, |app| app.run_confirm.is_some());
     accept(&mut h);
     frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
-    for forms in [["Stale ↻", "↻"], ["Can't check", "?"]] {
+    for badge in ["Stale result: refresh", "Inputs can't be checked"] {
         for zoom in [0.3, 0.35, 0.4, 0.45, 0.5, 0.54] {
             h.state_mut().view.zoom = zoom;
             h.run();
-            if forms[0] == "Can't check" {
+            if badge != "Stale result: refresh" {
                 let badges = h.state_mut().stale_badges.as_mut().unwrap();
                 badges.nodes.clear();
                 badges.unchecked = Some((N, "It can't be checked".into()));
                 h.run();
             }
-            let texts = super::overview_tests::texts(&h);
-            let badge =
-                texts.iter().find(|(text, _)| forms.contains(&text.as_str())).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("no badge at {zoom}: {texts:?}"));
-            // The status is the other text on the badge's line.
-            let status = texts.iter().find(|(text, rect)| text.starts_with('R') && rect.y_range().intersects(badge.y_range())).map(|(_, rect)| *rect);
-            let status = status.unwrap_or_else(|| panic!("no status at {zoom}: {texts:?}"));
-            assert!(status.right() <= badge.left(), "the reason runs under {forms:?} at {zoom}: {status:?} {badge:?}");
+            let card = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&N).unwrap());
+            let failed = h.get_by_role_and_label(Role::Link, "Show details").rect();
+            let other = h.get_by_label(badge).rect();
+            for place in [failed, other] {
+                assert!(place.width() >= 23.9 && place.height() >= 23.9, "{place:?} at {zoom}");
+                assert!(card.expand(1.0).contains_rect(place), "{place:?} leaves {card:?} at {zoom}");
+            }
+            assert!(!failed.shrink(0.1).intersects(other), "{failed:?} runs under {badge} at {zoom}: {other:?}");
         }
     }
     shoot(&mut h, "failed-and-stale-zoomed-out.png");
@@ -952,15 +993,15 @@ fn a_running_card_has_a_button_that_stops_it() {
     slow.polls = u32::MAX;
     let mock = image(slow);
     let mut h = scene(making(mock.clone()));
-    assert!(h.query_by_label(super::queue_panel::STOP).is_none(), "nothing runs yet");
+    assert!(h.query_by_label(crate::card::states::STOP).is_none(), "nothing runs yet");
     press(&mut h, Role::Button, "Generate");
     frames_until(&mut h, |app| app.run_confirm.is_some());
     accept(&mut h);
     frames_until(&mut h, |app| app.runs.as_ref().is_some_and(|runs| runs.card_status(C, N).is_some_and(|s| s.starts_with("Generating "))));
-    press(&mut h, Role::Button, super::queue_panel::STOP);
+    press(&mut h, Role::Button, crate::card::states::STOP);
     frames_until(&mut h, idle);
     assert_eq!(mock.cancelled().len(), 1);
-    assert!(h.query_by_label(super::queue_panel::STOP).is_none());
+    assert!(h.query_by_label(crate::card::states::STOP).is_none());
     h.get_by_label("Stopped");
     assert!(h.query_by_label_contains("failed").is_none());
 }
@@ -981,14 +1022,25 @@ fn a_result_cut_short_waits_in_the_queue_and_says_why() {
     h.get_by_label(&crate::palette::sentence(reason));
     h.get_by_label("Paid for, not on its card yet");
     // "Retry", on the failed job below, runs the card again and pays again: keeping what was made is
-    // called something else.
+    // called something else. The card behind the panel offers the first one too.
+    let panel = egui::AreaState::load(&h.ctx, egui::Id::new("nodecraft.queue")).unwrap().rect();
     for button in ["Keep result", "Put on canvas", "Discard"] {
-        assert!(h.ctx.content_rect().contains_rect(h.get_by_role_and_label(Role::Button, button).rect()), "{button} stays in the window");
+        let there: Vec<_> = h.get_all_by_role_and_label(Role::Button, button).map(|button| button.rect()).filter(|rect| panel.contains_rect(*rect)).collect();
+        let [rect] = there.as_slice() else { panic!("one {button} in the queue: {there:?}") };
+        assert!(h.ctx.content_rect().contains_rect(*rect), "{button} stays in the window");
     }
     shot(&mut h, "speech-cut-short-held");
-    // Its job knew that it cost something. With that gone, nothing says so, and it may have been free.
-    press(&mut h, Role::Button, "Clear finished");
+    // A free one isn't said to be paid for.
+    let paid = |h: &mut Harness<'static, NodeCraftApp>, paid| {
+        h.state_mut().runs.as_mut().unwrap().test_edit_jobs(|jobs| jobs.iter_mut().for_each(|job| job.priced = paid));
+        h.run();
+    };
+    paid(&mut h, false);
     h.get_by_label("Made, not on its card yet");
+    paid(&mut h, true);
+    // The result still knows that it cost something once its job has left the list.
+    press(&mut h, Role::Button, "Clear finished");
+    h.get_by_label("Paid for, not on its card yet");
 }
 
 #[test]
@@ -1679,6 +1731,13 @@ fn a_finished_job_shows_done_next_to_its_recorded_image() {
     frames_until(&mut h, |app| app.run_confirm.is_some());
     accept(&mut h);
     frames_until(&mut h, |app| idle(app) && !node(app).history.is_empty());
+    // Until its picture is read and its card has stopped saying that it is done: a frame counts as a
+    // quarter of a second here, so one that waits for something is too long for a click.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while h.output().viewport_output.values().any(|view| view.repaint_delay < Duration::from_secs(5)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
     open_queue(&mut h);
     h.get_by_label("Done");
     h.get_by_label("0.04 USD est.");
@@ -1746,40 +1805,31 @@ fn a_failed_card_shows_its_details_in_the_queue() {
     assert_eq!(in_queue, 2, "one on the card, one in the queue");
 }
 
-/// The link follows the rules of the status it belongs to: readable, clear of the badge in the
-/// card's other corner, and gone where the card's other controls are.
+/// What failed is readable in the title row whatever else stands there, and leads to its details at
+/// every zoom that shows a sign.
 #[test]
-fn a_failed_cards_link_stays_readable_and_clear_of_the_badge() {
+fn a_failed_cards_word_stays_readable_and_clear_of_the_badge() {
     let mut h = failed_render();
-    let badges = |h: &mut Harness<'static, NodeCraftApp>| {
+    for zoom in [1.0, 0.8, 0.7, 0.6, super::card::BODY_MIN_ZOOM, 0.54, 0.4, 0.3] {
+        h.state_mut().view.zoom = zoom;
+        h.run();
         let badges = h.state_mut().stale_badges.as_mut().unwrap();
         badges.nodes.clear();
         badges.unchecked = Some((N, "It can't be checked".into()));
         h.run();
-    };
-    for zoom in [1.0, 0.8, 0.7, 0.6, super::card::BODY_MIN_ZOOM] {
-        h.state_mut().view.zoom = zoom;
-        h.run();
-        badges(&mut h);
-        let texts = super::overview_tests::texts(&h);
-        let find = |what: &str, is: &dyn Fn(&str) -> bool| {
-            texts.iter().find(|(text, _)| is(text)).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("no {what} at {zoom}: {texts:?}"))
-        };
-        let status = find("status", &|text| text.starts_with("Run f"));
-        let link = find("link", &|text| text == super::queue_panel::SHOW_DETAILS);
-        let badge = find("badge", &|text| text == "Can't check" || text == "?");
-        assert!(!link.intersects(badge), "the link runs under the badge at {zoom}: {link:?} {badge:?}");
-        assert!(!link.intersects(status), "the link runs over the status at {zoom}: {link:?} {status:?}");
-        // 59 points wide at 100%, in 11-point letters; card text is never under 9.
-        assert!(link.width() >= 59.0 * 9.0 / 11.0 - 1.0, "the link is too small to read at {zoom}: {link:?}");
+        let link = h.get_by_role_and_label(Role::Link, "Show details").rect();
+        let badge = h.get_by_label("Inputs can't be checked").rect();
+        assert!(!link.shrink(0.1).intersects(badge), "the badge is over the link at {zoom}: {link:?} {badge:?}");
+        assert!(link.height() >= 23.9, "{link:?} at {zoom}");
+        if zoom >= super::card::BODY_MIN_ZOOM {
+            let texts = super::overview_tests::texts(&h);
+            let word = texts.iter().find(|(text, _)| text == "Failed").map(|(_, rect)| *rect).unwrap_or_else(|| panic!("no word at {zoom}: {texts:?}"));
+            // 33 points wide at 100%, in 12-point letters; a card's title row is never under 9.
+            assert!(word.width() >= 33.0 * 8.5 / 12.0 - 1.0, "too small to read at {zoom}: {word:?}");
+            assert!(link.expand(1.0).contains_rect(word) && !word.intersects(badge), "{word:?} {link:?} {badge:?} at {zoom}");
+        }
         shoot(&mut h, &format!("failed-link-{}.png", (zoom * 100.0).round()));
     }
-    for zoom in [0.54, 0.4, 0.3] {
-        h.state_mut().view.zoom = zoom;
-        h.run();
-        assert!(h.query_by_role_and_label(Role::Link, "Show details").is_none(), "nothing to hit at {zoom}");
-    }
-    shoot(&mut h, "failed-link-zoomed-out.png");
 }
 
 #[test]
@@ -1918,7 +1968,8 @@ fn three_variations(as_cards: bool) -> Harness<'static, NodeCraftApp> {
     press(&mut h, Role::Button, "More variations");
     press(&mut h, Role::Button, "More variations");
     if as_cards {
-        press(&mut h, Role::Button, "Variations as cards");
+        press(&mut h, Role::Button, "Run settings");
+        press(&mut h, Role::CheckBox, "Variations as cards");
         assert!(h.state().session.document().canvases().get(&C).unwrap().variation_cards());
     }
     press(&mut h, Role::Button, "Generate");
@@ -1976,9 +2027,9 @@ default = { type = "unsigned", value = "7" }
 #[test]
 fn variations_with_a_pinned_seed_are_flagged_on_the_card_and_in_the_quote() {
     let mut h = scene_in(SEEDED, "mock-seeded", making(image(MockModel::new(MockOutput::Image))), |_, _| {});
-    assert!(h.query_by_label("same seed").is_none(), "one result can't come out alike");
+    assert!(h.query_by_label(crate::card::composer::SAME_SEED).is_none(), "one result can't come out alike");
     press(&mut h, Role::Button, "More variations");
-    assert!(h.query_by_label("same seed").is_some(), "the card warns as soon as there are two");
+    assert!(h.query_by_label(crate::card::composer::SAME_SEED).is_some(), "the card warns as soon as there are two");
     press(&mut h, Role::Button, "Generate");
     frames_until(&mut h, |app| app.run_confirm.is_some());
     assert!(h.query_by_label(super::generate::ALIKE).is_some(), "the quote warns before anything is spent");
@@ -2138,8 +2189,11 @@ fn budgets201_visual() {
     h.render().unwrap().save(dir.join("budgets201-panel.png")).unwrap();
 }
 
+mod card_says;
 mod known_media795;
 mod pictures;
+mod put_back;
+mod queue_costs;
 mod whole965;
 
 /// Quitting while a save writes (#367): run results that arrived during the save waited for it,

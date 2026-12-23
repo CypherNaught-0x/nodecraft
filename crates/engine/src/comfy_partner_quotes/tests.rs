@@ -252,8 +252,22 @@ fn hosted_prices_ignore_custom_catalog_amounts(session: &Session) {
     let context = session.context(Phase::Preview);
     let canvas = session.document().canvases().get(&CANVAS).unwrap();
     for (currency, micros, jobs) in [(Currency::USD, 3, 2), (Currency::USD, 0, 1), (Currency::EUR, 9, 0), (Currency::EUR, 4, 3)] {
-        let other = StepQuote { node: NodeId::from_bytes([9; 16]), models: vec![], per_job: Ok(Some(Money::new(Currency::USD, 5))), jobs: 1, jobs_known: true };
-        let card = StepQuote { node: CARD, models: vec!["custom.comfy-model".into()], per_job: Ok(Some(Money::new(currency, micros))), jobs, jobs_known: true };
+        let other = StepQuote {
+            node: NodeId::from_bytes([9; 16]),
+            models: vec![],
+            per_job: Ok(Some(Money::new(Currency::USD, 5))),
+            jobs: 1,
+            jobs_known: true,
+            up_to: false,
+        };
+        let card = StepQuote {
+            node: CARD,
+            models: vec!["custom.comfy-model".into()],
+            per_job: Ok(Some(Money::new(currency, micros))),
+            jobs,
+            jobs_known: true,
+            up_to: false,
+        };
         let mut quote = Quote { steps: vec![card, other.clone()], totals: Default::default() };
         for step in &quote.steps {
             let total = step.total().unwrap().unwrap();

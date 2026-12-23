@@ -9,7 +9,7 @@ fn a_waveform_drag_previews_and_commits_only_on_release_in_both_themes() {
             move |ui, intents: &mut Vec<Intent>| {
                 let view =
                     AudioView::Sound { peaks: Some(std::sync::Arc::from([80u8; 64])), position_us: 0, duration_us: 10_000_000, playing: true, notice: None };
-                show_audio(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(400.0, 200.0)), &view, intents, kind.tokens());
+                slot::show_audio(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(400.0, 200.0)), &view, intents, kind.tokens());
             },
             Vec::<Intent>::new(),
         );

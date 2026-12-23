@@ -25,9 +25,9 @@ use std::task::{Context, Poll, Wake, Waker};
 #[cfg(target_arch = "wasm32")]
 mod browser;
 #[cfg(target_arch = "wasm32")]
-pub(super) use browser::guard_unload;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use browser::pick_package;
+#[cfg(target_arch = "wasm32")]
+pub(super) use browser::{download, guard_unload};
 
 pub(super) type PickFuture<T, E = String> = Pin<Box<dyn Future<Output = Result<T, E>>>>;
 
@@ -420,7 +420,9 @@ impl NodeCraftApp {
                     chosen = Some(id);
                 }
             }
-            shared = self.shared_rows(ui, &controls, t);
+            let versions = self.entry_rows(ui, &controls, super::shell::entries::Group::File, t);
+            shared = self.shared_rows(ui, &controls, t, |_| ());
+            shared.entry = shared.entry.or(versions);
         });
         self.web_files.menu_open = open && chosen.is_none() && !shared.any();
         let owns = was_open || self.web_files.menu_open || chosen.is_some() || shared.any();
@@ -429,6 +431,30 @@ impl NodeCraftApp {
             self.web_file(id, ui.ctx());
         }
         owns
+    }
+
+    /// Opens a kept state as an unsaved copy in this page, which the person has agreed may replace
+    /// what is in it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn web_open_kept(&mut self, kept: &super::versions::Kept) {
+        if self.web_files.blocking() {
+            self.notice = self.notices.warning("Wait for the current save or open to finish.");
+            return;
+        }
+        let mut params = kept.params.clone();
+        if let Some(params) = params.as_object_mut() {
+            params.insert("discard_dirty".into(), true.into());
+        }
+        match self.session.dispatch(kept.command, &params) {
+            Ok(_) => {
+                self.web_files.unwritten = false;
+                self.kept_opened();
+                self.notice = self
+                    .notices
+                    .success(format!("{} is open as an unsaved copy. Save it to keep it as a file of its own.", crate::palette::sentence(&kept.name)));
+            }
+            Err(error) => self.notice = self.notices.error(error.message),
+        }
     }
 
     /// Asks before a picked project replaces one with unsaved changes.

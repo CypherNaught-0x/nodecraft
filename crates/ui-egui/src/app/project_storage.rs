@@ -27,7 +27,7 @@ impl ProjectStoragePanel {
 }
 
 /// `bytes` in the binary units the limits are given in: "512 bytes", "3.4 MiB", "64 GiB".
-fn amount(bytes: u64) -> String {
+pub(super) fn amount(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
     if bytes < 1024 {
         return if bytes == 1 { "1 byte".into() } else { format!("{bytes} bytes") };

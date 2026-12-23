@@ -100,7 +100,7 @@ fn the_run_bar_takes_the_first_step_that_fits() {
 fn panels_and_windows_stay_on_screen_at_every_size() {
     for size in SIZES {
         let mut h = harness(size, crate::theme::ThemeKind::Dark);
-        for label in ["Techniques", "Budgets", "API keys"] {
+        for label in ["Techniques", "Budgets", "Spending", "Versions…", "API keys"] {
             open_entry(&mut h, label);
             h.run_steps(12);
             check_open_panels(&h, &format!("{label} at {size:?}"));
@@ -149,12 +149,19 @@ fn file1123_menu_opens_below_file_lists_recent_and_escape_closes_only_it() {
         let row = h.get_by_label(label).rect();
         assert_eq!((row.x_range(), row.height()), (open.x_range(), 32.0), "{label}");
     }
-    for label in ["Save (Ctrl+S)", "Save as… (Ctrl+Shift+S)", "Save workflow results…", "Import folder…"] {
+    for label in ["Save (Ctrl+S)", "Save as… (Ctrl+Shift+S)", "Versions…", shell::project_menu::COPIES, "Import folder…"] {
         h.get_by_label(label);
+    }
+    let screen = h.ctx.content_rect();
+    // What is needed rarely has a menu of its own, which stays inside this window too.
+    h.get_by_label(shell::project_menu::COPIES).click();
+    h.run_steps(4);
+    for label in ["Save a copy…", "Save workflow results…", "Back up…", "Restore a backup…", "Recovery copies…"] {
+        let rect = h.get_by_label(label).rect();
+        assert!(screen.contains_rect(rect), "{label} {rect:?} leaves the window");
     }
     h.get_by_label("Open recent").click();
     h.run_steps(4);
-    let screen = h.ctx.content_rect();
     for label in ["Public river.ncraft", "Public forest.ncraft", "Clear recent projects"] {
         let rect = h.get_by_label(label).rect();
         assert!(screen.contains_rect(rect), "{label} {rect:?} leaves the window");

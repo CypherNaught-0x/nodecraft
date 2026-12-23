@@ -1,6 +1,6 @@
 //! Writes one asset's bytes (`history.export`, #557), a timeline interchange archive
-//! (`timeline.export_interchange`, #166), a deck's slides (`deck.export`, #692) or a copy of the
-//! project (`file.save_copy`) to a file the caller names: never over an existing file unless asked, staged so a failed write leaves
+//! (`timeline.export_interchange`, #166), a deck's slides (`deck.export`, #692), a copy of the
+//! project (`file.save_copy`) or a backup (`backup.create`) to a file the caller names: never over an existing file unless asked, staged so a failed write leaves
 //! nothing behind.
 #[cfg(not(target_arch = "wasm32"))]
 use crate::recipe::store;
@@ -26,6 +26,8 @@ pub enum Exported {
     /// A deck's slides, each drawn as a PNG of its own in the folder the path names, called
     /// `name` and a number (`deck.export_images`).
     SlideImages { slides: Box<crate::deck_export::SlidesExport>, name: String },
+    /// The project and the person's libraries as one backup (`backup.create`).
+    Backup(Box<crate::backup::Backup>),
 }
 
 /// Longest export path, in bytes.
@@ -173,7 +175,7 @@ fn write_controlled(
         Exported::Bundle(bundle) => {
             bundle.check_assets(assets)?;
         }
-        Exported::Slides(_) | Exported::Project(_) => {}
+        Exported::Slides(_) | Exported::Project(_) | Exported::Backup(_) => {}
         Exported::Timeline(_) | Exported::SlideImages { .. } => return Err(unprepared()),
     }
     // Slides are drawn before the file appears, so a slide that can't be drawn leaves nothing.
@@ -193,11 +195,16 @@ fn write_controlled(
             };
             Some(crate::deck_export::render(assets, slides, &wait, &step)?)
         }
-        Exported::Asset(..) | Exported::Bundle(_) | Exported::Timeline(_) | Exported::SlideImages { .. } | Exported::Project(_) => None,
+        Exported::Asset(..) | Exported::Bundle(_) | Exported::Timeline(_) | Exported::SlideImages { .. } | Exported::Project(_) | Exported::Backup(_) => None,
     };
     // The archive is prepared, and all its media checked, before the file appears.
     let archive = match what {
         Exported::Project(project) => Some(wait.read(|| archive(project, assets, &cancel))?),
+        Exported::Backup(backup) => backup.project.as_ref().map(|project| wait.read(|| archive(project, assets, &cancel))).transpose()?,
+        _ => None,
+    };
+    let backup = match what {
+        Exported::Backup(backup) => Some(crate::backup::files::prepare(backup, archive.clone(), &cancel)?),
         _ => None,
     };
     if let Some(control) = control {
@@ -235,6 +242,13 @@ fn write_controlled(
             Exported::Project(_) => {
                 archive.as_ref().ok_or_else(unprepared).and_then(|plan| plan.write_to(&mut out, &cancel, &StreamMetrics::default()).map(|()| plan.byte_len()))
             }
+            Exported::Backup(what) => backup.as_ref().ok_or_else(unprepared).and_then(|backup| {
+                backup.write_to(&mut out, what.passphrase.as_ref(), &cancel, |progress| {
+                    if let Some(control) = control {
+                        control.archive_progress(progress);
+                    }
+                })
+            }),
             Exported::Timeline(_) | Exported::SlideImages { .. } => Err(unprepared()),
         };
         if copied.is_ok()
@@ -261,6 +275,11 @@ fn write_controlled(
             let old_recipe = picture.then(|| store::clear_old(path, recipe.as_ref(), replaced)).flatten();
             let mut result = match (what, &drawn) {
                 (Exported::Slides(slides), Some(drawn)) => slides.result(bytes, drawn),
+                (Exported::Backup(_), _) if let Some(backup) = &backup => {
+                    let mut result = backup.result();
+                    result["bytes"] = serde_json::json!(bytes);
+                    result
+                }
                 _ => serde_json::json!({"bytes": bytes}),
             };
             if let Some(recipe) = &recipe {

@@ -304,7 +304,7 @@ impl NodeCraftApp {
             let well = short == "Live";
             (short, well)
         });
-        Says { people: self.people_here(), under: self.under_way(), share, changed: self.shell.price.said().clone(), settled: self.shell.price.settled() }
+        Says { people: self.people_here(), under: self.under_way(), share, changed: self.prices.changed().clone(), settled: self.prices.settled() }
     }
 
     /// The bar at the right.

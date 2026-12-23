@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
+mod put_back;
 
 /// Adapters the provider thread may be asked for before it answers; more fail as busy.
 #[cfg(not(target_arch = "wasm32"))]
@@ -266,6 +267,13 @@ pub(super) struct Tick {
     pub trained: bool,
 }
 
+/// Why a card's last run gave nothing.
+struct Failure {
+    reason: String,
+    /// It made no job for the card, so it sent nothing.
+    unsent: bool,
+}
+
 /// The cards a run that failed didn't get to, and how the canvas is wired.
 pub(super) struct LeftWaiting {
     /// The cards whose last run failed or was stopped, and whether that was while they waited for
@@ -327,10 +335,11 @@ pub(super) struct Runs {
     /// The run waiting for its adapters.
     waiting: Option<Waiting>,
     /// Why the last run of a card failed, until it runs again.
-    failed: BTreeMap<(CanvasId, NodeId), String>,
+    failed: BTreeMap<(CanvasId, NodeId), Failure>,
     /// The cards whose last run was stopped, until they run again, and whether that was before
     /// anything of them was sent.
     stopped: BTreeMap<(CanvasId, NodeId), bool>,
+    asked_for: put_back::Asked,
     /// Cards with no job yet that wait for another's result, and the running cards something not
     /// sent yet waits for.
     waiting_cards: BTreeSet<(CanvasId, NodeId)>,
@@ -490,6 +499,7 @@ impl Runs {
             waiting: None,
             failed: BTreeMap::new(),
             stopped: BTreeMap::new(),
+            asked_for: Default::default(),
             waiting_cards: BTreeSet::new(),
             holding: BTreeSet::new(),
             running: BTreeSet::new(),
@@ -816,6 +826,7 @@ impl Runs {
             // The kind comes from one place for every run event (#1110).
             let kind = notices::kind_for(&notice).unwrap_or(NoticeKind::Info);
             let mut say = |text: String| told.push((kind, text));
+            let unsent = matches!(notice, RunNotice::Failed { unsent: true, .. });
             match notice {
                 RunNotice::Started { canvas, nodes } => {
                     for node in nodes {
@@ -837,7 +848,7 @@ impl Runs {
                     self.failed.remove(&(canvas, node));
                     self.stopped.insert((canvas, node), true);
                 }
-                RunNotice::Failed { canvas, node, reason } | RunNotice::Unaccounted { canvas, node, reason } => {
+                RunNotice::Failed { canvas, node, reason, .. } | RunNotice::Unaccounted { canvas, node, reason } => {
                     let card = session.document().canvases().get(&canvas).and_then(|c| c.nodes().get(&node));
                     let text = match card {
                         Some(card) => {
@@ -851,7 +862,7 @@ impl Runs {
                     }
                     say(text);
                     self.stopped.remove(&(canvas, node));
-                    self.failed.insert((canvas, node), reason);
+                    self.failed.insert((canvas, node), Failure { reason, unsent });
                 }
                 RunNotice::Partial { reason, .. } => say(reason),
                 RunNotice::Placed { canvas, node } => {
@@ -879,6 +890,7 @@ impl Runs {
         self.jobs = self.host.jobs();
         self.held = self.host.held_results();
         self.summarize();
+        self.follow_document(session);
         tick
     }
 
@@ -887,9 +899,19 @@ impl Runs {
         &self.jobs
     }
 
-    /// The paid results waiting for a decision, oldest first.
+    /// The results waiting for a decision, oldest first.
     pub(super) fn held(&self) -> &[HeldView] {
         &self.held
+    }
+
+    /// Whether `view` cost something, or may have: as the jobs of its card in the list say, or as was
+    /// noted when it was held once they have left it.
+    pub(super) fn held_paid(&self, view: &HeldView) -> bool {
+        let same = |job: &&JobView| {
+            job.node == view.node && job.provider.as_deref() == Some(view.provider.as_str()) && job.model.as_deref() == Some(view.model.as_str())
+        };
+        let mut jobs = self.jobs.iter().filter(same).peekable();
+        if jobs.peek().is_none() { view.paid } else { jobs.any(|job| job.priced) }
     }
 
     /// Reads the held results again, after a decision about one.
@@ -1079,7 +1101,7 @@ impl Runs {
     /// The cards of `canvas` a failure or a stop left without their turn, to offer running them
     /// again with the card that failed or was stopped; `None` when there are none.
     pub(super) fn left_waiting(&self, canvas: &nodecraft_graph::Canvas) -> Option<LeftWaiting> {
-        let failed = self.failed.iter().map(|(card, why)| (card, nodecraft_engine::run_jobs::is_skipped(why)));
+        let failed = self.failed.iter().map(|(card, why)| (card, nodecraft_engine::run_jobs::is_skipped(&why.reason)));
         let failed: BTreeMap<NodeId, bool> = failed
             .chain(self.stopped.iter().map(|(card, unsent)| (card, *unsent)))
             .filter(|((on, _), _)| *on == canvas.id())
@@ -1098,12 +1120,19 @@ impl Runs {
     }
 
     pub(super) fn failure(&self, canvas: CanvasId, node: NodeId) -> Option<&str> {
-        self.failed.get(&(canvas, node)).map(String::as_str)
+        self.failed.get(&(canvas, node)).map(|failure| failure.reason.as_str())
     }
 
-    /// The job behind a card's [`Runs::failure`], while the queue still lists it.
+    /// Whether the run behind a card's [`Runs::failure`] made no job for it: the jobs listed for the
+    /// card are from before that run.
+    pub(super) fn failed_unsent(&self, canvas: CanvasId, node: NodeId) -> bool {
+        self.failed.get(&(canvas, node)).is_some_and(|failure| failure.unsent)
+    }
+
+    /// The job behind a card's [`Runs::failure`], while the queue still lists it. A run that made no
+    /// job for the card has none: what is listed failed earlier, for a reason of its own.
     pub(super) fn failed_job(&self, canvas: CanvasId, node: NodeId) -> Option<JobKey> {
-        self.failure(canvas, node)?;
+        self.failed.get(&(canvas, node)).filter(|failure| !failure.unsent)?;
         let view = self.jobs.iter().rev().find(|view| view.canvas == canvas && view.node == node)?;
         matches!(view.state, JobState::Failed { .. }).then_some(view.key)
     }
@@ -1111,6 +1140,12 @@ impl Runs {
     #[cfg(test)]
     pub(super) fn test_edit_jobs(&mut self, edit: impl FnOnce(&mut Vec<JobView>)) {
         edit(&mut self.jobs);
+    }
+
+    /// As if a run that `node` waited in was stopped before anything of it was sent.
+    #[cfg(test)]
+    pub(super) fn test_never_started(&mut self, canvas: CanvasId, node: NodeId) {
+        self.stopped.insert((canvas, node), true);
     }
 }
 
@@ -1309,6 +1344,8 @@ mod plugin_maker_tests {
                 idempotency_key: nodecraft_engine::jobs::sent_key("k", 0),
                 status: Charge::Estimate,
                 project: Some(P),
+                basis: None,
+                quoted: None,
             })
             .unwrap();
         let job = Submitted {
@@ -1372,9 +1409,13 @@ mod plugin_maker_tests {
         let tick = runs.tick(&mut session, C);
         assert_eq!(
             tick.notice,
-            Some((NoticeKind::Error, "A run failed: it couldn't be followed after a restart: its plugin is no longer enabled or granted".to_owned()))
+            Some((
+                NoticeKind::Error,
+                "A run failed: it couldn't be followed after a restart: its plugin is no longer enabled or granted; it may have been charged".to_owned()
+            ))
         );
-        assert!(runs.failure(C, N).is_some());
+        // The card takes from this what it says about a bill: no job is listed after a restart.
+        assert!(runs.failure(C, N).is_some_and(nodecraft_engine::run_jobs::says_may_be_billed));
         assert!(asked.lock().unwrap().is_empty(), "no provider was asked for: {:?}", asked.lock().unwrap());
         let saved = journal.load().unwrap().unwrap();
         assert!(saved.submitted.is_empty());

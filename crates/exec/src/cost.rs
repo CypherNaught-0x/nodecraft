@@ -23,13 +23,19 @@ mod ownership;
 use ownership::Ownership;
 pub use ownership::{ChargeOwnership, LegacyGroupEvidence, QuarantineLocation, QuarantinedCharge};
 mod billing;
+mod csv;
+mod notes;
 mod reconcile;
 mod resolve;
+mod summary;
 pub use billing::{BillingDecision, BillingResolution, MAX_BILLING_NOTE, MAX_BILLING_RESOLUTIONS, UnresolvedCharge};
+use notes::Notes;
+pub use notes::{Basis, MAX_PROJECT_NAME, MAX_UNPRICED, UnpricedJob, UnpricedOutcome};
 pub use reconcile::{
     Holder, MAX_RECONCILE_EXCEPTIONS, MAX_STAGE_CHARGES, OwnershipDecision, OwnershipGroup, OwnershipPlan, OwnershipReconciliation, ReconciledCharge,
 };
 pub use resolve::{ChargeResolution, Resolution, ResolutionDecision, ResolvableCharge};
+pub use summary::{Drift, Group, GroupBy, Part, Period, Summary, SummaryRow, Tally};
 
 /// Why a step has no price yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +65,8 @@ pub struct StepQuote {
     /// Whether `jobs` is known. A paid step whose jobs are planned later (it waits on another
     /// step of the run) is an estimate: the driver checks budgets again before each job (#207).
     pub jobs_known: bool,
+    /// `per_job` is the most a job can cost, not its price: its provider bills what it measures.
+    pub up_to: bool,
 }
 
 impl StepQuote {
@@ -143,8 +151,9 @@ pub enum Scope {
 /// Why a run can't start under the caps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
-    /// The run (or one job, for `PerCall`) would go past the cap.
-    Over { scope: Scope, node: Option<NodeId>, limit: Money, would_be: Money },
+    /// The run (or one job, for `PerCall`) would go past the cap. `up_to`: `would_be` counts a
+    /// price that is only the most a job can cost, so the run could cost less.
+    Over { scope: Scope, node: Option<NodeId>, limit: Money, would_be: Money, up_to: bool },
     /// A capped run has a step whose price isn't known.
     Unknown { scope: Scope, node: NodeId },
     /// An amount is in a currency the cap isn't.
@@ -161,8 +170,9 @@ impl Block {
             Scope::ThisProject => "project",
         };
         match self {
-            Self::Over { scope, limit, would_be, .. } => {
-                format!("This would exceed the {} budget: {} of {}.", name(scope), format_money(*would_be), format_money(*limit))
+            Self::Over { scope, limit, would_be, up_to, .. } => {
+                let (would, most) = if *up_to { ("could", "up to ") } else { ("would", "") };
+                format!("This {would} exceed the {} budget: {most}{} of {}.", name(scope), format_money(*would_be), format_money(*limit))
             }
             Self::Unknown { scope, .. } => format!("A step's price isn't known yet, so the {} budget can't be checked.", name(scope)),
             Self::Currency { scope, limit, amount } => {
@@ -220,7 +230,7 @@ pub fn check(quote: &Quote, budgets: &Budgets, spent: &Spent) -> Result<Admissio
                 Ok(None) => {}
                 Ok(Some(amount)) if amount.currency != limit.currency => blocks.push(Block::Currency { scope: Scope::PerCall, limit, amount: *amount }),
                 Ok(Some(amount)) if amount.micros > limit.micros => {
-                    blocks.push(Block::Over { scope: Scope::PerCall, node: Some(step.node), limit, would_be: *amount });
+                    blocks.push(Block::Over { scope: Scope::PerCall, node: Some(step.node), limit, would_be: *amount, up_to: step.up_to });
                 }
                 Ok(Some(_)) => {}
             }
@@ -248,7 +258,9 @@ pub fn check(quote: &Quote, budgets: &Budgets, spent: &Spent) -> Result<Admissio
         let before = already.get(&limit.currency).copied().unwrap_or(Money::zero(limit.currency));
         let would_be = before.checked_add(run)?;
         if would_be.micros > limit.micros {
-            blocks.push(Block::Over { scope, node: None, limit, would_be });
+            let priced = |step: &&StepQuote| step.per_job.as_ref().is_ok_and(|price| price.is_some_and(|m| m.currency == limit.currency && m.micros > 0));
+            let up_to = quote.steps.iter().filter(|step| !step.runs_nothing()).filter(priced).any(|step| step.up_to);
+            blocks.push(Block::Over { scope, node: None, limit, would_be, up_to });
         }
     }
     let provisional =
@@ -320,6 +332,13 @@ pub struct UsageEntry {
     pub idempotency_key: String,
     #[serde(default)]
     pub status: Charge,
+    /// Where an actual charge's amount comes from; `None` for an estimate. Like `quoted`, written
+    /// only when known, so logs without them stay readable by older NodeCraft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<Basis>,
+    /// What the job was expected to cost, for one settled at another amount than its estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quoted: Option<Money>,
 }
 
 /// Most entries kept; older ones leave the list (export them first) but stay in the totals.
@@ -400,6 +419,7 @@ pub struct UsageLog {
     billing: VecDeque<BillingResolution>,
     /// Billing decisions dropped from the front of a full `billing`.
     billing_dropped: u64,
+    notes: Notes,
     metadata: Metadata,
     entry_order: VecDeque<u64>,
     next_order: u64,
@@ -498,6 +518,7 @@ impl PartialEq for UsageLog {
             && self.ownership == other.ownership
             && self.billing == other.billing
             && self.billing_dropped == other.billing_dropped
+            && self.notes == other.notes
     }
 }
 impl Eq for UsageLog {}
@@ -531,6 +552,15 @@ pub struct UsageLogFile {
     /// How many older billing decisions were dropped past the kept limit.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub billing_resolutions_dropped: u64,
+    /// Jobs whose price was never known, oldest first; never counted as money.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unpriced: Vec<UnpricedJob>,
+    /// How many older jobs without a price were dropped past the kept limit.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unpriced_dropped: u64,
+    /// What charged projects are called.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_names: BTreeMap<ProjectId, String>,
     pub entries: Vec<UsageEntry>,
     pub project: Totals,
     #[serde(default)]
@@ -609,6 +639,14 @@ fn sub_floor(map: &mut Totals, amount: Money) {
     }
 }
 
+impl UsageEntry {
+    fn settle(&mut self, cost: Money, status: Charge, basis: Option<Basis>) {
+        let basis = basis.filter(|_| status == Charge::Actual);
+        self.quoted = basis.map(|_| self.cost);
+        (self.cost, self.status, self.basis) = (cost, status, basis);
+    }
+}
+
 fn check_entry(entry: &UsageEntry) -> Result<(), Error> {
     let bad = |m: &str| Err(Error::new(ErrorKind::InvalidInput, m.to_owned()));
     if entry.idempotency_key.is_empty() {
@@ -622,6 +660,12 @@ fn check_entry(entry: &UsageEntry) -> Result<(), Error> {
     }
     if entry.cost.micros > MAX_CHARGE_MICROS {
         return bad("a charge is larger than any job could cost");
+    }
+    if entry.basis.is_some() && entry.status != Charge::Actual {
+        return bad("only an actual charge says where its amount comes from");
+    }
+    if entry.quoted.is_some_and(|quoted| entry.basis.is_none() || quoted.currency != entry.cost.currency || quoted.micros > MAX_CHARGE_MICROS) {
+        return bad("a charge's quote doesn't match it");
     }
     Ok(())
 }
@@ -723,6 +767,9 @@ impl UsageLog {
         self.next_order = next_order;
         if entry_instance_named {
             self.provider_identity_version = 1;
+        }
+        if let Some(entry) = self.entries.back() {
+            self.notes.priced(&entry.provider, entry.instance, &entry.idempotency_key);
         }
         Ok(true)
     }
@@ -880,10 +927,21 @@ impl UsageLog {
     /// list while pending was full (its last amount stays in the totals, the conservative
     /// outcome). Don't `record` it again, which would count it twice.
     pub fn settle(&mut self, provider: &str, idempotency_key: &str, cost: Money, status: Charge) -> Result<(), Error> {
-        self.settle_identity(provider, None, idempotency_key, cost, status)
+        self.settle_identity(provider, None, idempotency_key, cost, status, None)
     }
     pub fn settle_target(&mut self, target: &nodecraft_types::ProviderTarget, idempotency_key: &str, cost: Money, status: Charge) -> Result<(), Error> {
-        self.settle_identity(target.adapter(), target.instance(), idempotency_key, cost, status)
+        self.settle_identity(target.adapter(), target.instance(), idempotency_key, cost, status, None)
+    }
+    /// Settles an open charge as actual at `cost`, noting where that amount comes from and what the
+    /// job was quoted at. Totals move exactly as by [`Self::settle_target`].
+    pub fn settle_target_as(
+        &mut self,
+        target: &nodecraft_types::ProviderTarget,
+        idempotency_key: &str,
+        cost: Money,
+        basis: Option<Basis>,
+    ) -> Result<(), Error> {
+        self.settle_identity(target.adapter(), target.instance(), idempotency_key, cost, Charge::Actual, basis)
     }
     fn settle_identity(
         &mut self,
@@ -892,6 +950,7 @@ impl UsageLog {
         idempotency_key: &str,
         cost: Money,
         status: Charge,
+        basis: Option<Basis>,
     ) -> Result<(), Error> {
         if cost.micros > MAX_CHARGE_MICROS {
             return Err(Error::new(ErrorKind::InvalidInput, "a charge is larger than any job could cost"));
@@ -932,8 +991,7 @@ impl UsageLog {
         match location {
             Location::Listed(index) => {
                 if let Some(entry) = self.entries.get_mut(index) {
-                    entry.cost = cost;
-                    entry.status = status;
+                    entry.settle(cost, status, basis);
                 }
             }
             Location::Pending => {
@@ -944,8 +1002,7 @@ impl UsageLog {
                     self.pending_identities.remove(&ownership::identity_target(provider, instance, idempotency_key));
                     // Finite dedup delta was admitted before the monetary update.
                 } else if let Some(entry) = self.pending.get_mut(&key) {
-                    entry.cost = cost;
-                    entry.status = status;
+                    entry.settle(cost, status, basis);
                 }
             }
         }
@@ -1247,36 +1304,10 @@ impl UsageLog {
         mut accept: impl FnMut(&[u8]) -> bool,
         scoped: bool,
     ) -> std::io::Result<usize> {
-        out.write_all(if scoped {
-            b"time_ms,session,node,provider,model,amount,currency,status,idempotency_key,provider_instance,project\r\n"
-        } else {
-            b"time_ms,session,node,provider,model,amount,currency,status,idempotency_key,project\r\n"
-        })?;
+        out.write_all(csv::header(scoped))?;
         let mut written = 0;
         for e in self.entries().skip(offset).take(limit) {
-            let amount = plain_amount(e.cost);
-            let row = [
-                e.at_ms.to_string(),
-                cell(&e.session),
-                e.node.to_string(),
-                cell(&e.provider),
-                cell(&e.model),
-                amount,
-                String::from(e.cost.currency),
-                e.status.as_str().to_owned(),
-                cell(&e.idempotency_key),
-            ];
-            let mut row = row.join(",");
-            if scoped {
-                row.push(',');
-                if let Some(instance) = e.instance {
-                    row.push_str(&instance.to_string());
-                }
-            }
-            row.push(',');
-            if let Some(project) = e.project {
-                row.push_str(&project.to_string());
-            }
+            let mut row = self.csv_charge(e, scoped);
             let body_len = row.len();
             row.push_str("\r\n");
             if !accept(row.as_bytes()) {
@@ -1339,6 +1370,9 @@ impl From<UsageLog> for UsageLogFile {
             }
         }
         Self {
+            unpriced: log.notes.unpriced.into(),
+            unpriced_dropped: log.notes.dropped,
+            project_names: log.notes.names,
             provider_identity_version: log.provider_identity_version,
             open_session_ownership: if !log.ownership.resolutions.is_empty() {
                 4
@@ -1523,6 +1557,7 @@ impl TryFrom<UsageLogFile> for UsageLog {
         let ownership = Ownership::admit(&mut file)?;
         billing::admit_billing(&file)?;
         let billing = VecDeque::from(std::mem::take(&mut file.billing_resolutions));
+        let notes = Notes::admit(&mut file)?;
         let mut session_clock = BTreeMap::new();
         let mut project_clock = BTreeMap::new();
         for (seq, entry) in file.entries.iter().enumerate() {
@@ -1569,6 +1604,7 @@ impl TryFrom<UsageLogFile> for UsageLog {
             ownership,
             billing,
             billing_dropped: file.billing_resolutions_dropped,
+            notes,
             metadata: Metadata::default(),
             entry_order,
             next_order: clock,

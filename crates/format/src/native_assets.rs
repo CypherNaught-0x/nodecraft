@@ -693,6 +693,13 @@ struct InputFile {
     file: Mutex<File>,
     length: u64,
 }
+/// The index of the project archive in `file`, read in place.
+pub(crate) fn index_file(file: File) -> Result<crate::zip_index::ArchiveIndex, Error> {
+    let meta = file.metadata().map_err(|_| error("cannot inspect project source"))?;
+    let range = AssetRange::new(Arc::new(InputFile { file: Mutex::new(file), length: meta.len() }), 0, meta.len())?;
+    crate::zip_index::ArchiveIndex::read(&range, &TransferCancel::default(), &StreamMetrics::default())
+}
+
 impl AssetSource for InputFile {
     fn byte_len(&self) -> u64 {
         self.length

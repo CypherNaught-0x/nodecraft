@@ -349,7 +349,10 @@ fn every_top_bar_panel_opens_on_a_sheet() {
     let controls = h.state_mut().shell_entries(&ctx);
     for control in controls {
         // These open a menu, a part of the canvas or the technique form, not a panel.
-        if !control.enabled || matches!(control.entry, Entry::File | Entry::Tags | Entry::OpenApp | Entry::Search | Entry::Comments) {
+        if !control.enabled || matches!(control.entry, Entry::File | Entry::Tags | Entry::OpenApp | Entry::Search | Entry::Comments)
+            // Questions, over everything as they are on a canvas.
+            || matches!(control.entry, Entry::BackUp | Entry::RestoreBackup | Entry::RecoveryCopies)
+        {
             continue;
         }
         let label = control.entry.label();
@@ -373,6 +376,10 @@ fn every_top_bar_panel_opens_on_a_sheet() {
     h.state_mut().open_diagnostics();
     h.run();
     assert_eq!(crate::floating::shown(&h.ctx).len(), before + 2, "Copy diagnostics opens");
+    h.state_mut().versions.open();
+    h.run();
+    assert!(h.state().versions.open && !h.state().dockable_open(super::shell::dock::Dockable::Storage), "Versions opens, in the dock");
+    assert_eq!(crate::floating::shown(&h.ctx).len(), before + 2, "in place of Project storage");
 }
 
 #[test]

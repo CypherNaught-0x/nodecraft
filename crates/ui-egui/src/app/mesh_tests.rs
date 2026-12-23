@@ -21,7 +21,7 @@ fn wait_for(h: &mut Harness<'static, NodeCraftApp>, label: &str) -> bool {
 fn add_cube(h: &mut Harness<'static, NodeCraftApp>) -> NodeId {
     let canvas = h.state().canvas;
     let id = NodeId::from_bytes([60; 16]);
-    let at = nodecraft_graph::Position { x: 200.0, y: -110.0 };
+    let at = nodecraft_graph::Position { x: 100.0, y: -190.0 };
     import_files(&mut h.state_mut().session, canvas, at, 300.0, &[Incoming { name: "cube.obj", bytes: CUBE }], &[id]).unwrap();
     id
 }
@@ -78,7 +78,7 @@ fn mesh928_a_3d_card_saves_one_drag_and_restores_it_after_undo_and_reopen() {
     assert!(wait_for(&mut reopened, "3D model, 12 triangles, shaded view"));
     assert_eq!(reopened.state().mesh_views.get(&id).unwrap().orbit, turned.orbit, "a real .ncraft round trip restores the rendered camera");
     let node = h.state().session.document().canvases().get(&h.state().canvas).and_then(|c| c.nodes().get(&id)).map(|n| n.pos);
-    assert_eq!(node, Some(nodecraft_graph::Position { x: 200.0, y: -110.0 }), "the drag turned the model instead of moving the card");
+    assert_eq!(node, Some(nodecraft_graph::Position { x: 100.0, y: -190.0 }), "the drag turned the model instead of moving the card");
 
     h.get_by_label("Shaded").click();
     assert!(wait_for(&mut h, "3D model, 12 triangles, unlit view"));
@@ -205,17 +205,16 @@ fn mesh111_visual() {
         h.state_mut().session.dispatch("mesh.view_set", &json!({"canvas":canvas,"id":id,"view":view})).unwrap();
         h.run_steps(3);
         let ctx = h.ctx.clone();
-        h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
         h.state_mut().dispatch_navigation(&ctx, "canvas.fit_all", &json!({})).unwrap();
         h.run_steps(3);
         let area = h.get_by_role(egui::accesskit::Role::Image).rect();
         let image = h.render().unwrap();
-        let background = h.state().theme.tokens().canvas_bg;
+        let background = h.state().theme.tokens().prompt_fill;
         let differs = (area.min.y as u32 + 4..area.max.y as u32 - 4)
             .flat_map(|y| (area.min.x as u32 + 4..area.max.x as u32 - 4).map(move |x| (x, y)))
             .filter(|&(x, y)| image.get_pixel(x, y).0[..3] != [background.r(), background.g(), background.b()])
             .count();
-        assert!(differs > 200, "{name}: the model is drawn over the preview's background ({differs} pixels)");
+        assert!(differs > 200, "{name}: the model is drawn over the preview's ground ({differs} pixels)");
         if let Some(dir) = &dir {
             image.save(dir.join(name)).unwrap();
         }
@@ -345,8 +344,6 @@ fn turntable575_visual() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(ready, "the pointer-created card renders and shows its ordinary video: {:?}", h.state().notice);
-    let ctx = h.ctx.clone();
-    h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
     // Keep the saved camera and full card below the toolbar without shrinking the evidence text.
     h.state_mut().view.zoom = 0.9;
     h.state_mut().view.pan = Vec2::new(430.0, 260.0);
@@ -395,7 +392,6 @@ fn mesh569_visual_format_choices() {
         }
         assert!(ready, "the connected original is decoded for both cards");
         let ctx = h.ctx.clone();
-        h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
         h.state_mut().dispatch_navigation(&ctx, "canvas.fit_all", &json!({})).unwrap();
         h.run_steps(3);
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Format").click();

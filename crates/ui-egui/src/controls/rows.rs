@@ -24,6 +24,13 @@ impl Default for Tile<'_> {
 }
 
 impl Tile<'_> {
+    /// The kind of thing as an outline, for a card that is switched off.
+    pub(crate) fn outline(self, ui: &Ui, rect: Rect, t: &Tokens) {
+        let Self::Kind(icon, color) = self else { return self.paint(ui, rect, false, t) };
+        ui.painter().rect_stroke(rect, t.tile_radius, Stroke::new(t.stroke_hairline, color), StrokeKind::Inside);
+        icon.paint(ui.ctx(), ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(t.icon_small_size)), color, t);
+    }
+
     /// `off` is for a thing that can't be chosen now.
     pub(crate) fn paint(self, ui: &Ui, rect: Rect, off: bool, t: &Tokens) {
         let radius = if rect.height() < t.control_height { t.tile_radius } else { t.control_radius };

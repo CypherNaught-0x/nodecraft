@@ -10,11 +10,11 @@
 use super::*;
 use crate::theme::Tokens;
 
-mod changed_price;
+pub(super) mod changed_price;
 pub(super) mod dock;
 pub(super) mod entries;
 pub(super) mod notice_place;
-mod open_charges;
+pub(super) mod open_charges;
 pub(super) mod project_bar;
 pub(super) mod project_menu;
 pub(super) mod rail;
@@ -212,8 +212,6 @@ pub(super) struct Shell {
     /// The button that opens the project menu, which is always there.
     file: Option<egui::Id>,
     pub dock: dock::Dock,
-    /// What **Run changed** would cost.
-    pub price: changed_price::ChangedPrice,
     /// What may have been billed and nobody has settled.
     pub charges: open_charges::OpenCharges,
     /// The point of the canvas that stays in the middle while the interface size changes.
@@ -316,7 +314,6 @@ impl NodeCraftApp {
         self.shell.canvas_id.replace(ui.id());
         self.offer_views();
         self.run_what_changed(ui.ctx());
-        self.refresh_changed_price(ui.ctx());
         // One settled by an agent or in another place is off the list at once.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(runs) = &self.runs {

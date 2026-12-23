@@ -143,6 +143,12 @@ impl StockUi for Ui {
         let id = SubMenu::id_from_widget_id(self.next_auto_id());
         let open = MenuState::from_ui(self, |state, _| state.open_item == Some(id));
         let row = MenuRow { icon: Some(icon), name, submenu: true, open, ..Default::default() }.show(self, t);
+        // egui opens it under the pointer wherever the row is, also scrolled out of the menu's list: then
+        // it came up over the rows by itself while the pointer still stood on the button of the menu.
+        let pointed = self.ctx().pointer_latest_pos().is_some_and(|pos| self.clip_rect().contains(pos));
+        if !(open || pointed || row.clicked() || row.has_focus()) {
+            return None;
+        }
         let config = MenuConfig::find(self).style(menu_rows);
         let room = (self.ctx().content_rect().width() - t.navigation_margin * 2.0).max(t.control_height);
         let shown = SubMenu::new().config(config).show(self, &row, |ui| {

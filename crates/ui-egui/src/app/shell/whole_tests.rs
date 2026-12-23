@@ -114,7 +114,7 @@ pub(super) fn assert_nothing_crosses(h: &Harness<'static, NodeCraftApp>, what: &
 
 /// What a person has open.
 type Open = (&'static str, fn(&mut Harness<'static, NodeCraftApp>));
-const OPEN: [Open; 7] = [
+const OPEN: [Open; 9] = [
     ("nothing", |_| {}),
     ("three cards selected", |h| h.state_mut().selection.extend([N, SECOND, THIRD], [])),
     ("the queue", |h| h.state_mut().queue_open = true),
@@ -122,6 +122,8 @@ const OPEN: [Open; 7] = [
         h.state_mut().selection.extend([N, SECOND, THIRD], []);
         h.state_mut().queue_open = true;
     }),
+    ("spending", |h| h.state_mut().spending.toggle()),
+    ("versions", |h| h.state_mut().versions.toggle()),
     ("discussions", |h| open_entry(h, "Comments")),
     ("search", |h| open_entry(h, "Search (Ctrl+F)")),
     ("the tag filter and the map", |h| {
@@ -133,6 +135,8 @@ const OPEN: [Open; 7] = [
 fn close_all(h: &mut Harness<'static, NodeCraftApp>) {
     let app = h.state_mut();
     app.selection = Default::default();
+    app.spending.close();
+    app.versions.open = false;
     (app.queue_open, app.navigation.visible, app.tag_filter.open, app.search.open) = (false, false, false, false);
     app.comments.close();
     h.run_steps(8);

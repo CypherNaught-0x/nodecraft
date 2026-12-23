@@ -6,7 +6,7 @@
 //! be (see [`super::RunHost::resume`]).
 use super::held::{self, Held, HeldResult};
 use super::unfinished::GIVEN_UP;
-use super::{HELD_NOTE, RunNotice, assets, lock};
+use super::{RunNotice, assets, held_note, lock};
 use crate::Session;
 use crate::jobs::{CompletionAccounting, JobBudget, JobPrice, ProviderRunner, QueuedJob, Sent};
 use crate::provider_routing::RegisteredProvider;
@@ -126,7 +126,7 @@ impl Resumes {
         let job = ProviderJob { model: entry.model.clone(), params: Default::default(), inputs: Vec::new(), idempotency_key: entry.key.clone() };
         // A resumed job carries no token rates (#595): one that reports tokens but no cost settles
         // at its estimate. Chat adapters answer from submit, so they save no handle to resume.
-        let price = entry.priced.then(|| JobPrice { project: Some(entry.project), ..JobPrice::new(entry.node, entry.model.clone(), entry.estimate) });
+        let price = entry.priced.then(|| JobPrice { project: Some(entry.project), up_to, ..JobPrice::new(entry.node, entry.model.clone(), entry.estimate) });
         runner.register(id, QueuedJob::resume(binding.clone(), job, price));
         let restored = match &entry.staged {
             Some(staged) if entry.handle.remote_id.is_empty() => runner.restore_target_staged(binding, entry.key.clone(), entry.generation, staged.clone()),
@@ -288,12 +288,12 @@ impl Resumes {
                         ),
                     };
                     self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
-                    notices.push(RunNotice::Failed { canvas, node, reason });
+                    notices.push(RunNotice::Failed { canvas, node, reason, unsent: false });
                     ended.push(if kept { Ended::Kept(Box::new(entry)) } else { Ended::Settled });
                 }
                 (Outcome::Cancelled, Some(delivery)) => {
                     forget();
-                    let sent = entry.sent_key();
+                    let (sent, free) = (entry.sent_key(), !entry.is_paid());
                     held::hold(
                         held,
                         HeldResult {
@@ -302,12 +302,13 @@ impl Resumes {
                             node,
                             provider: entry.target.adapter().to_owned(),
                             model: entry.model,
-                            reason: "cancelled while keeping a completed paid result".into(),
+                            reason: super::CANCELLED_HELD.into(),
                             completed: delivery.completion.completed,
                             routes: entry.routes,
                             recipe: entry.recipe,
                             part: None,
                             sent: vec![sent],
+                            free,
                         },
                     );
                     self.jobs.end(id, JobState::Cancelled);
@@ -339,7 +340,7 @@ impl Resumes {
                     forget();
                     let reason = "the model's result went missing".to_owned();
                     self.jobs.end(id, JobState::Failed { reason: reason.clone(), cause: None });
-                    notices.push(RunNotice::Failed { canvas, node, reason });
+                    notices.push(RunNotice::Failed { canvas, node, reason, unsent: false });
                     ended.push(Ended::Settled);
                 }
             }
@@ -377,8 +378,9 @@ fn view(entry: &Submitted, id: JobId, up_to: bool) -> JobView {
         provider: Some(entry.target.adapter().to_owned()),
         model: Some(entry.model.clone()),
         estimate: entry.estimate,
-        priced: entry.priced && crate::run_jobs::costs(entry.estimate),
+        priced: entry.is_paid(),
         up_to: up_to && entry.estimate.is_some(),
+        charged_as: Some((entry.target.clone(), entry.key.clone())),
         sent: true,
         reported_sent: true,
         ..JobView::new(JobKey { run: RESUMED_RUN, job: id }, entry.canvas, entry.node, false)
@@ -408,12 +410,15 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
     // Its result may have been saved just before NodeCraft stopped, and held at launch: recorded
     // now, or held already, it isn't kept twice.
     let sent = entry.sent_key();
+    let note = held_note(false, entry.is_paid());
     match outcome {
         Ok(()) => {
             lock(held).recorded(entry.target.adapter(), &sent);
             RunNotice::Recorded { canvas, node }
         }
-        Err(reason) if lock(held).holds(entry.target.adapter(), &sent) => RunNotice::Failed { canvas, node, reason: format!("{reason}; {HELD_NOTE}") },
+        Err(reason) if lock(held).holds(entry.target.adapter(), &sent) => {
+            RunNotice::Failed { canvas, node, reason: format!("{reason}; {note}"), unsent: false }
+        }
         Err(reason) => {
             let mut result = HeldResult {
                 project: entry.project,
@@ -427,12 +432,13 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
                 recipe: entry.recipe.clone(),
                 part: None,
                 sent: vec![sent],
+                free: !entry.is_paid(),
             };
             if cut_short {
                 result.mark_cut_short();
             }
             held::hold(held, result);
-            RunNotice::Failed { canvas, node, reason: format!("{reason}; {HELD_NOTE}") }
+            RunNotice::Failed { canvas, node, reason: format!("{reason}; {note}"), unsent: false }
         }
     }
 }

@@ -79,8 +79,11 @@ pub(super) fn created(body: &[u8], key: &auth::Key) -> Result<String, ProviderEr
 }
 pub(super) enum Status {
     Progress(JobProgress),
-    /// Finished: the link to download.
-    Done(String),
+    /// Finished: the link to download, and the units Kling says it deducted.
+    Done {
+        url: String,
+        usage: Usage,
+    },
 }
 pub(super) fn status(body: &[u8], id: &str, image: bool, key: &auth::Key) -> Result<Status, ProviderError> {
     let task = data(body)?;
@@ -104,7 +107,12 @@ pub(super) fn status(body: &[u8], id: &str, image: bool, key: &auth::Key) -> Res
             if key.appears_in(url) {
                 return Err(malformed("Kling result link refused"));
             }
-            Ok(Status::Done(crate::model_file::public_link(url, "Kling")?))
+            // "The deduction units of task"
+            // (https://kling.ai/document-api/api/video/3-0-omni/text-to-video/query-text-to-video-single/legacy,
+            // read 2026-12-23). What a unit costs depends on the package bought, and the balance
+            // it reports beside them names no currency, so neither is money.
+            let billable_units = crate::billed::units(task.get("final_unit_deduction"));
+            Ok(Status::Done { url: crate::model_file::public_link(url, "Kling")?, usage: Usage { billable_units, ..Usage::default() } })
         }
         "failed" => {
             let detail = task.get("task_status_msg").and_then(Value::as_str).map(|m| said(m, key)).unwrap_or_default();

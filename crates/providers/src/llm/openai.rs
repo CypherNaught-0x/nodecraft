@@ -408,6 +408,17 @@ fn zai_event_error(err: &Value) -> ProviderError {
 }
 
 impl LlmClient {
+    /// What xAI says it charged for a request: `usage.cost_in_usd_ticks`, 10,000,000,000 to the
+    /// dollar, also in the last piece of a streamed answer
+    /// (https://docs.x.ai/developers/cost-tracking, read 2026-12-23). Read only from xAI's own
+    /// address: another server's word for it isn't trusted.
+    fn xai_cost(&self, usage: Option<&Value>) -> Option<nodecraft_types::Money> {
+        if self.custom || self.endpoint.id != XAI_ID {
+            return None;
+        }
+        crate::billed::ticks(usage?.get("cost_in_usd_ticks"))
+    }
+
     /// Sends `req` to an OpenAI-compatible endpoint, streamed when `on_text` takes the pieces,
     /// through the runner's delivery scope when there is one.
     pub(super) async fn openai_chat(
@@ -442,7 +453,7 @@ impl LlmClient {
         let response = rig_chat::send(model, &transport, request, on_text, rules).await?;
         let mut reply = reply(&response, reasoning, self.endpoint.id == XAI_ID)?;
         if let Exchange::Answered { headers, .. } = transport.exchange() {
-            reply.usage.cost = self.reported_cost(&headers);
+            reply.usage.cost = self.reported_cost(&headers).or_else(|| self.xai_cost(response.raw.get("usage")));
         }
         Ok(reply)
     }

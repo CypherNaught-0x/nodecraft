@@ -15,7 +15,7 @@ mod tests;
 use crate::reason::About;
 use crate::secrets::Secret;
 use crate::{
-    BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission,
+    BoxFuture, Completed, ErrorKind, Http, HttpRequest, HttpResponse, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission, Usage,
 };
 use std::sync::Arc;
 
@@ -176,10 +176,10 @@ impl Kling {
         let request = HttpRequest::get(format!("{API}/v1/{path}/{}", handle.remote_id)).timeout_ms(30_000);
         let reply = self.send(request, &key, &bearer, About::Status, None).await?;
         match response::status(&reply.body, &handle.remote_id, image, &key)? {
-            response::Status::Done(url) => {
+            response::Status::Done { url, usage } => {
                 drop(reply);
                 let (mime, bytes) = self.download(&url, image).await?;
-                Ok(JobProgress::Done(Completed::new(vec![Output::Bytes { mime, bytes }])))
+                Ok(JobProgress::Done(Completed { usage, ..Completed::new(vec![Output::Bytes { mime, bytes }]) }))
             }
             response::Status::Progress(progress) => Ok(progress),
         }

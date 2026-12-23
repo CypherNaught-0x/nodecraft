@@ -1,11 +1,11 @@
 # Backup file format
 
-A NodeCraft backup (#182) is one file holding named entries (projects, media, library items,
-settings) with a manifest and integrity checks, optionally encrypted. Encryption is
+A NodeCraft backup (#182) is one `.ncbackup` file holding named entries (projects, library items
+and their media) with a manifest and integrity checks, optionally encrypted. Encryption is
 recommended: an unencrypted backup can be read by anyone who has the file. A lost passphrase
 can't be recovered; there is no reset. `nodecraft_format::backup` reads and writes the
-container. Choosing what goes in, staging a restore and publishing it atomically are the host's
-work.
+container. Choosing what goes in, staging a restore and publishing it are `nodecraft_engine::backup`'s
+work ([below](#what-the-app-puts-in-one), [decision](decisions/2026-12-22-backup-and-restore.md)).
 
 ## Layout (version 1)
 
@@ -94,3 +94,41 @@ freed but not wiped. Key derivation takes
 seconds on purpose, so hosts run it off the UI thread. Passphrases are used as typed; they are not
 Unicode-normalized. Provider credentials and keychain entries are never offered as backup entries. After a
 restore, connections need their keys entered again.
+
+## What the app puts in one
+
+**File > Back up…** (`backup.create`) writes the open project as it is now, unsaved changes included,
+and the person's libraries. Either can be left out. The manifest's label is the project's name.
+
+| Entry | What |
+|---|---|
+| `projects/<name>.ncraft` | the project with its media and named versions, as Save writes it |
+| `library/techniques.json` | techniques |
+| `assets/library.json`, `assets/media/<BLAKE3>` | saved files |
+| `elements/elements.json`, `elements/element-media/<BLAKE3>` | Elements and their pictures |
+| `shaders/shaders.json` | shaders, every version |
+| `skills/skills.json` | skills |
+
+Settings, accounts, API keys, plugins, recovery copies, earlier saves and logs are not in it. A library
+that can't be read is left out and named in the result (`skipped`), and media that is gone from the disk
+is counted (`missing_media`); neither stops the rest.
+
+**File > Restore a backup…** (`backup.restore`) reads and checks the whole file into a hidden folder,
+`.nodecraft-restore-*`, inside the folder chosen for the project, and only then adds anything. It
+replaces nothing:
+
+- The project becomes a new file. A taken name gets a number: `Sea 2.ncraft`. If one of several can't be
+  put into the folder, those already there are taken out again.
+- A technique version, saved file, Element, shader version or skill that is already here stays as it is
+  here. An Element, shader or skill of the same name with other contents is added under a numbered name, also when
+  it is the same skill, edited on one of the computers since.
+- A technique version of the same number with other contents isn't restored. The result names it
+  (`different`): add it to the library as a new version on the other computer to bring it over.
+- Restored skills are turned off until the person turns them on, since they are instructions to the
+  assistant.
+- Libraries are added one after the other. One that fails (busy, or full) is named in the result
+  (`failed`), and restoring the same backup again adds only what is still missing.
+
+Entries the app doesn't know are passed over and counted (`unknown`), so a later version can add kinds
+of entry. No entry's path is used as a path on disk. `backup.inspect` tells whether a file is encrypted
+and, given the passphrase, lists what it holds without checking the contents.

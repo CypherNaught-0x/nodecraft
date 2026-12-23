@@ -31,12 +31,7 @@ fn harness(size: Vec2, kind: ThemeKind, log: Option<Diagnostics>) -> Harness<'st
 }
 
 fn choose(h: &mut Harness<'static, NodeCraftApp>, entry: &str) {
-    crate::app::topbar_tests::open_entry(h, "File");
-    h.run();
-    // The menu scrolls in a short window.
-    h.get_by_label(entry).scroll_to_me();
-    h.run_steps(12);
-    h.get_by_label(entry).click();
+    crate::app::topbar_tests::open_entry(h, entry);
 }
 
 /// Clicks `button` and returns the text the frame put on the clipboard.

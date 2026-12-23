@@ -6,19 +6,33 @@
 //! (`usage.resolve_unresolved`). A job whose price was never known has no charge there; its row in the
 //! queue is what is left of it.
 use super::super::*;
-use nodecraft_engine::run_jobs::{JobState, JobView};
+use nodecraft_engine::run_jobs::JobView;
 use nodecraft_exec::cost::UsageLog;
 
 /// The browser keeps its log only as long as its tab, and has no panel to settle a charge in. There a
 /// job's row stands for its charge, until it is cleared.
 const SETTLES: bool = cfg!(not(target_arch = "wasm32"));
 
+/// Whether `job` ended, and may have been billed without anybody knowing. The run host notes on each job
+/// what the usage log says of it ([`JobView::charge`]): the log keeps a charge open that a provider
+/// refused without proving that it took nothing. Where it says nothing, how the job ended decides.
+pub(in crate::app) fn is_open(job: &JobView) -> bool {
+    if !job.state.is_final() {
+        return false;
+    }
+    match job.charge {
+        Some(charge) if charge.moved || charge.released => false,
+        Some(charge) if charge.unresolved.is_some() => true,
+        Some(charge) if charge.settled.is_some() => false,
+        _ => job.priced && job.may_have_been_charged(),
+    }
+}
+
 #[derive(Default)]
 pub(in crate::app) struct OpenCharges {
-    /// The log they were read from: it is another one once anything in it changed.
+    /// The log they were counted in: it is another one once anything in it changed.
     log: Option<Arc<UsageLog>>,
-    /// The card of each.
-    cards: Vec<NodeId>,
+    count: usize,
 }
 
 impl OpenCharges {
@@ -32,28 +46,17 @@ impl OpenCharges {
             return;
         }
         let open = now.map(|log| log.unresolved_charges()).unwrap_or_default();
-        self.cards = open.iter().filter(|charge| charge.entry.cost.micros > 0).map(|charge| charge.entry.node).collect();
+        self.count = open.iter().filter(|charge| charge.entry.cost.micros > 0).count();
         self.log = now.cloned();
     }
 
     pub fn count(&self) -> usize {
-        self.cards.len()
+        self.count
     }
 
-    /// Whether the log says how `job`'s charge stands.
-    fn knows(&self, job: &JobView) -> bool {
-        SETTLES && self.log.is_some() && job.estimate.is_some()
-    }
-
-    /// Whether `job` ended without anyone knowing what it cost, and nobody has settled that since. The log
-    /// keeps a charge open that a provider refused without proving that it took nothing.
-    pub fn has(&self, job: &JobView) -> bool {
-        let stopped = matches!(job.state, JobState::Failed { .. } | JobState::Cancelled);
-        job.priced && if self.knows(job) { stopped && job.sent && self.cards.contains(&job.node) } else { job.may_have_been_charged() }
-    }
-
-    /// How many wait for a decision: those of the log, and `jobs` it says nothing about.
+    /// How many wait for a decision: those of the log, and those of `jobs` it has no charge of.
     pub fn waiting<'a>(&self, jobs: impl Iterator<Item = &'a JobView>) -> usize {
-        self.count() + jobs.filter(|job| self.has(job) && !self.knows(job)).count()
+        let counted = |job: &JobView| self.log.is_some() && job.charge.is_some_and(|charge| charge.unresolved.is_some());
+        self.count + jobs.filter(|job| is_open(job) && !counted(job)).count()
     }
 }

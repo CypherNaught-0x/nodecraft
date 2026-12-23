@@ -84,7 +84,8 @@ fn templates953_pointer_refresh_retrieves_only_selected_version_and_adds_it_as_o
     h.get_all_by_label("Add template").nth(1).unwrap().scroll_to_me();
     h.run_steps(12);
     h.get_all_by_label("Add template").nth(1).unwrap().click();
-    h.run();
+    // The prices of the new cards come in one a frame.
+    h.run_steps(20);
     assert!(h.state().session.document().canvases().contains_key(&entry.canvas), "{:?}", h.state().notice);
     h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
     h.run();

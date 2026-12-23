@@ -208,7 +208,7 @@ impl Port for Browser {
 }
 
 /// Saves `bytes` as a download named `name`.
-fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
+pub(in crate::app) fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
     let failed = |_| "The browser couldn't start the download.".to_owned();
     let window = window()?;
     let document = window.document().ok_or_else(|| "The page has no document.".to_owned())?;

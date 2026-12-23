@@ -21,6 +21,7 @@
 //! [`crate::run_host::RunHost::register`] does).
 
 use crate::commands::{CommandSpec, Context, Effect, params};
+use crate::ownership_cmds::money;
 use crate::run_jobs::{JobKey, JobState, JobView};
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId};
 use serde::Deserialize;
@@ -314,6 +315,13 @@ fn view(v: &JobView) -> Value {
         "model": v.model,
         "estimate": v.estimate,
         "up_to": v.up_to,
+        "charge": v.charge.map(|charge| json!({
+            "settled": charge.settled.map(money),
+            "reported": charge.reported,
+            "unresolved": charge.unresolved.map(money),
+            "released": charge.released,
+            "moved": charge.moved,
+        })),
         "state": state,
         "waiting_at_provider": waiting,
         "position": position,
@@ -364,7 +372,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: list_schema,
-            params_doc: "{} -> {jobs: [{run, job, canvas, node, provider, model, estimate, up_to, state: queued|running|retrying|done|failed|cancelled, waiting_at_provider, position, fraction, elapsed_ms, typical_ms, reason, detail, status, sent, skipped, cancel_requested, cancel_refused, note, may_be_billed, may_have_been_charged}], max}. The host's jobs as of its last frame, newest last, at most `max` (ended jobs are dropped first, so live ones stay listed); `up_to`: `estimate` is the most the job can cost, and it may cost less. `position` and `fraction` only where the provider says. `elapsed_ms`: how long it has been working, without time in a queue (null while it isn't running, or was followed after a restart). `typical_ms`: how long this model usually takes, from past runs here or else the catalog's hint (null when unknown). `detail`: what the tool a failed local job ran said, in a few lines (else null). `sent` false proves nothing reached the provider. `skipped`: a card that never got a job, because it or a card it waits on was stopped. `note`: what a finished job left behind (files too large to fetch) and where, else null. `may_be_billed`: it reached the provider and wasn't proven refused, finished or not; count these when tallying spend. `may_have_been_charged`: it ended without a kept result (failed or cancelled) and may still be billed. Read-only.",
+            params_doc: "{} -> {jobs: [{run, job, canvas, node, provider, model, estimate, up_to, charge, state: queued|running|retrying|done|failed|cancelled, waiting_at_provider, position, fraction, elapsed_ms, typical_ms, reason, detail, status, sent, skipped, cancel_requested, cancel_refused, note, may_be_billed, may_have_been_charged}], max}. The host's jobs as of its last frame, newest last, at most `max` (ended jobs are dropped first, so live ones stay listed); `up_to`: `estimate` is the most the job can cost, and it may cost less. `charge`: what the usage log has for an ended job, else null: {settled, reported (`settled` is what the provider said or a person confirmed, else an estimate), unresolved (may have been billed besides), released (a person found it was never billed), moved (a newer job has its charge)}. `position` and `fraction` only where the provider says. `elapsed_ms`: how long it has been working, without time in a queue (null while it isn't running, or was followed after a restart). `typical_ms`: how long this model usually takes, from past runs here or else the catalog's hint (null when unknown). `detail`: what the tool a failed local job ran said, in a few lines (else null). `sent` false proves nothing reached the provider. `skipped`: a card that never got a job, because it or a card it waits on was stopped. `note`: what a finished job left behind (files too large to fetch) and where, else null. `may_be_billed`: it reached the provider and wasn't proven refused, finished or not; count these when tallying spend. `may_have_been_charged`: it ended without a kept result (failed or cancelled) and may still be billed. Read-only.",
             enabled: enabled_list,
             run: run_list,
         },
@@ -439,7 +447,22 @@ mod tests {
             made: None,
             detail: None,
             timing: Default::default(),
+            charge: None,
+            charged_as: None,
         }
+    }
+
+    #[test]
+    fn an_ended_jobs_charge_is_given_beside_its_estimate() {
+        use crate::run_jobs::JobCharge;
+        let usd = |micros| nodecraft_types::Money::new(nodecraft_types::Currency::USD, micros);
+        let charge = JobCharge { settled: Some(usd(350_000)), reported: true, ..JobCharge::default() };
+        let mut ended = JobView { estimate: Some(usd(500_000)), charge: Some(charge), ..job(1, JobState::Done, true) };
+        let listed = view(&ended);
+        assert_eq!(listed["charge"]["settled"], json!({"currency": "USD", "micros": 350_000, "text": "0.35 USD"}));
+        assert_eq!((&listed["charge"]["reported"], &listed["charge"]["unresolved"]), (&json!(true), &Value::Null));
+        ended.charge = None;
+        assert_eq!(view(&ended)["charge"], Value::Null);
     }
 
     fn running() -> JobState {

@@ -22,6 +22,14 @@ pub(in crate::app) enum Entry {
     /// Everything that changed runs, once its price is confirmed.
     Run,
     Budgets,
+    Spending,
+    Versions,
+    #[cfg(not(target_arch = "wasm32"))]
+    BackUp,
+    #[cfg(not(target_arch = "wasm32"))]
+    RestoreBackup,
+    #[cfg(not(target_arch = "wasm32"))]
+    RecoveryCopies,
     Keys,
     #[cfg(not(target_arch = "wasm32"))]
     Comfy,
@@ -42,9 +50,14 @@ pub(in crate::app) enum Place {
     Menu(Group),
 }
 
-/// The parts of the project menu that hold entries, each after a line.
+/// The parts of the project menu that hold entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Group {
+    /// Below the ways to save.
+    File,
+    /// **Copies and backups**, a menu of its own: what is needed rarely.
+    #[cfg(not(target_arch = "wasm32"))]
+    Copies,
     /// The rail's and the run bar's, in a window too small for them.
     Tools,
     Setup,
@@ -70,6 +83,14 @@ impl Entry {
             Self::Share => Icon::Share,
             Self::Run => Icon::Play,
             Self::Budgets => Icon::Wallet,
+            Self::Spending => Icon::Chart,
+            Self::Versions => Icon::Clock,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::BackUp => Icon::Lock,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::RestoreBackup => Icon::Open,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::RecoveryCopies => Icon::Retry,
             Self::Keys => Icon::Key,
             #[cfg(not(target_arch = "wasm32"))]
             Self::Comfy => Icon::Server,
@@ -96,6 +117,14 @@ impl Entry {
             Self::Share => "Share",
             Self::Run => "Run changed",
             Self::Budgets => "Budgets",
+            Self::Spending => "Spending",
+            Self::Versions => "Versions…",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::BackUp => "Back up…",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::RestoreBackup => "Restore a backup…",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::RecoveryCopies => "Recovery copies…",
             Self::Keys => "API keys",
             #[cfg(not(target_arch = "wasm32"))]
             Self::Comfy => "ComfyUI",
@@ -120,6 +149,9 @@ impl Entry {
             Self::Run => Place::Actions,
             Self::OpenApp | Self::Queue | Self::Share if fold >= Fold::Few => Place::Menu(Group::Tools),
             Self::OpenApp | Self::Queue | Self::Share => Place::Actions,
+            Self::Versions => Place::Menu(Group::File),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::BackUp | Self::RestoreBackup | Self::RecoveryCopies => Place::Menu(Group::Copies),
             Self::Tags => Place::Menu(Group::View),
             Self::Shortcuts => Place::Menu(Group::Help),
             _ => Place::Menu(Group::Setup),
@@ -272,13 +304,21 @@ impl NodeCraftApp {
         if !sheet {
             // What is being written only reaches the document as the button is pressed, and then there is
             // something to run.
-            let written = *self.shell.price.said() == super::changed_price::Changed::Nothing && self.editors.values().any(EditorState::has_uncommitted);
-            let why = self.shell.price.said().why_not().filter(|_| !written).map(str::to_owned);
+            let written = *self.prices.changed() == super::changed_price::Changed::Nothing && self.editors.values().any(EditorState::has_uncommitted);
+            let why = self.prices.changed().why_not().filter(|_| !written).map(str::to_owned);
             let hint = "Run every card whose result is missing or out of date. It shows the price and asks first".to_owned();
             entries.push((Run, why.is_none() && !recovering, false, None, why.unwrap_or(hint)));
         }
+        entries.extend([(Versions, true, self.versions.open, None, "Keep the project as it is under a name, and go back to an earlier state".to_owned())]);
+        #[cfg(not(target_arch = "wasm32"))]
+        entries.extend([
+            (BackUp, true, false, None, "The project and your libraries in one protected file".to_owned()),
+            (RestoreBackup, true, false, None, "Take a project and libraries out of a backup, beside what you have".to_owned()),
+            (RecoveryCopies, true, false, None, "Unsaved work NodeCraft kept when it ended unexpectedly".to_owned()),
+        ]);
         entries.extend([
             (Budgets, true, self.budgets.open, None, "The most runs may spend per call, per session and in total".to_owned()),
+            (Spending, true, self.spending.open(), None, "What jobs cost: by day, model, provider and project".to_owned()),
             (Keys, true, self.keys.open, None, "Add, check and remove provider keys".to_owned()),
         ]);
         #[cfg(not(target_arch = "wasm32"))]
@@ -357,6 +397,14 @@ impl NodeCraftApp {
                     self.budgets.open();
                 }
             }
+            Entry::Spending => self.spending.toggle(),
+            Entry::Versions => self.versions.toggle(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Entry::BackUp => self.open_back_up(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Entry::RestoreBackup => self.open_restore_backup(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Entry::RecoveryCopies => self.open_recovery_window(ctx),
             Entry::Keys => self.keys.open = !self.keys.open,
             #[cfg(not(target_arch = "wasm32"))]
             Entry::Comfy => self.comfy_server.open = !self.comfy_server.open,
@@ -402,6 +450,8 @@ impl NodeCraftApp {
             View::Queue => Entry::Queue,
             View::Share => Entry::Share,
             View::Budgets => Entry::Budgets,
+            View::Spending => Entry::Spending,
+            View::Versions => Entry::Versions,
             View::ApiKeys => Entry::Keys,
             #[cfg(not(target_arch = "wasm32"))]
             View::Comfy => Entry::Comfy,

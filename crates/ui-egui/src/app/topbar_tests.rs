@@ -1,5 +1,6 @@
 //! The bars' and the rail's entries: their names, icons, order and focus, wherever each stands (#956).
 use super::shell::entries::{Entry, Place};
+use super::shell::project_menu::{COPIES, HELP};
 use super::*;
 use egui::accesskit::Role;
 use egui_kittest::{
@@ -21,7 +22,8 @@ pub(super) fn open_entry(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
     h.get_by_role_and_label(Role::Button, label).click();
 }
 
-/// Brings an entry into view without clicking it: through the project menu when it is in no bar.
+/// Brings an entry into view without clicking it: through the project menu when it is in no bar, and
+/// through the menus of that when it isn't in that either.
 pub(super) fn reveal(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
     if h.query_all_by_label(label).any(|node| matches!(node.accesskit_node().role(), Role::Button | Role::Link)) {
         return;
@@ -34,6 +36,14 @@ pub(super) fn reveal(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
     };
     button.click();
     h.run_steps(4);
+    if h.query_by_role_and_label(Role::Button, label).is_none() {
+        let menu = if matches!(label, "Keyboard shortcuts" | "Copy diagnostics…" | "Open log folder") { HELP } else { COPIES };
+        let Some(row) = h.query_by_role_and_label(Role::Button, menu) else { return };
+        row.scroll_to_me();
+        h.run_steps(30);
+        h.get_by_role_and_label(Role::Button, menu).click();
+        h.run_steps(4);
+    }
     if let Some(node) = h.query_by_role_and_label(Role::Button, label)
         && !egui::AreaState::load(&h.ctx, shell::project_menu::file_popup_id())
             .is_some_and(|menu| menu.rect().shrink(12.0).y_range().contains(node.rect().center().y))
@@ -198,7 +208,7 @@ fn tab_focus_follows_the_wide_visual_order_and_skips_disabled_entries() {
 fn keyboard_focus_follows_the_menus_visible_order() {
     let mut h = harness(1600.0, crate::theme::ThemeKind::Dark);
     reveal(&mut h, "Budgets");
-    let labels: Vec<_> = ["Budgets", "API keys", "ComfyUI", "Plugins", "Tag filter", "Appearance", "Keyboard shortcuts"]
+    let labels: Vec<_> = ["Budgets", "Spending", "API keys", "ComfyUI", "Plugins", "Tag filter", "Appearance", HELP]
         .into_iter()
         .filter(|label| !h.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled())
         .collect();

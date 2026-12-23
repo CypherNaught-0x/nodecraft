@@ -692,6 +692,40 @@ fn another_persons_initial_takes_you_to_their_pointer() {
     }
 }
 
+/// What another person has selected is outlined whole: the title row is a part of the card (zoomed
+/// out there is only the body).
+#[test]
+fn another_persons_ring_goes_round_the_whole_card() {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let note = NodeId::from_bytes([0x6d; 16]);
+    let owner = seen_by_owner(&opened, note, [0.0, 0.0]);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(Vec2::new(1200.0, 800.0))
+        .with_max_steps(60)
+        .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), owner);
+    for (zoom, titled) in [(1.0, true), (0.2, false)] {
+        h.state_mut().view.zoom = zoom;
+        h.run();
+        let app = h.state();
+        let t = app.theme.tokens();
+        let body = app.view.rect_to_screen(app.viewport.min, app.painted[&note]);
+        let rings: Vec<egui::Rect> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(ring) if ring.stroke.width == t.presence_ring && t.presence_colors.contains(&ring.stroke.color) => Some(ring.rect),
+                _ => None,
+            })
+            .collect();
+        let [ring] = rings.as_slice() else { panic!("one ring at {zoom}: {rings:?}") };
+        assert!((ring.bottom() - body.bottom() - t.presence_gap).abs() < 0.5, "{ring:?} round {body:?}");
+        let above = body.top() - ring.top() - t.presence_gap;
+        let title = body.top() - app.view.rect_to_screen(app.viewport.min, crate::card::object(app.painted[&note], zoom, t)).top();
+        assert!((above - title).abs() < 0.5 && (title > 20.0) == titled, "at {zoom}: {above} above the body, its title row is {title}");
+    }
+}
+
 #[test]
 #[ignore = "manual public-safe capture; PRESENCE120_RENDER_DIR"]
 fn presence120_visual() {
@@ -1171,9 +1205,7 @@ fn the_file_menu_saves_a_copy_of_a_joined_project() {
     until(&mut [&mut owner, &mut joiner], |apps| holds(apps[1], card) && chip(apps[1]) == "Live");
     let mut h = window(joiner);
     h.state_mut().exports.answer = Some(path.clone());
-    let ctx = h.ctx.clone();
-    h.state_mut().toggle_file_menu(&ctx);
-    h.run_steps(2);
+    super::super::topbar_tests::reveal(&mut h, "Save a copy…");
     shot(&mut h, "file-menu-joined");
     h.get_by_label("Save a copy…").click();
     h.run_steps(2);

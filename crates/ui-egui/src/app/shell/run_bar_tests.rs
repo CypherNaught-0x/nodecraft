@@ -11,7 +11,7 @@ const SECOND: NodeId = NodeId::from_bytes([94; 16]);
 fn settle(h: &mut Harness<'static, NodeCraftApp>) {
     h.run_steps(20);
     h.run();
-    assert!(h.state().shell.price.settled());
+    assert!(h.state().prices.settled());
 }
 
 fn two_cards(project: &mut Project, kinds: &nodecraft_nodes::Registry) {
@@ -57,16 +57,16 @@ fn a_price_only_the_provider_knows_is_not_asked_for() {
 fn the_price_is_worked_out_once_for_each_change_and_never_at_rest() {
     let mut h = scene(making(image(MockModel::new(MockOutput::Image))));
     settle(&mut h);
-    let quotes = h.state().shell.price.quotes;
+    let quotes = h.state().prices.wholes;
     h.run_steps(40);
-    assert_eq!(h.state().shell.price.quotes, quotes, "nothing changed");
+    assert_eq!(h.state().prices.wholes, quotes, "nothing changed");
     for n in 0..5 {
         let set = json!({"canvas": C, "id": N, "name": "prompt", "value": {"type": "text", "value": format!("A red square {n}")}});
         h.state_mut().session.dispatch("node.param_set", &set).unwrap();
         h.step();
     }
     settle(&mut h);
-    assert_eq!(h.state().shell.price.quotes, quotes + 1, "one for all of a burst");
+    assert_eq!(h.state().prices.wholes, quotes + 1, "one for all of a burst");
     assert!(h.run() <= 2, "a settled window asks for no more frames");
 }
 
@@ -251,7 +251,8 @@ fn a_settled_charge_needs_nobody() {
     h.state_mut().queue_open = true;
     settle_charge(&mut h);
     assert_eq!(yours(&h), None);
-    h.get_by_label("Cancelled after it was sent (cost settled)");
+    h.get_by_label("Cancelled after it was sent");
+    assert!(h.query_by_label_contains("unresolved").is_none(), "nothing is open any more");
     assert!(h.query_by_label("Needs you").is_none() && h.query_by_label("Finished").is_some());
 }
 
@@ -279,7 +280,8 @@ fn a_failed_jobs_charge_is_open_until_it_is_settled() {
     assert_eq!(said_of_cost(&mut h), [Some("cost unresolved"); 2]);
     settle_charge(&mut h);
     assert_eq!(yours(&h), None);
-    assert_eq!(said_of_cost(&mut h), [Some("cost settled"); 2]);
+    assert_eq!(said_of_cost(&mut h), [None; 2]);
+    h.get_by_label("Not charged");
 
     let mut h = generated(MockModel { fail: Some(MockFailure::Refused(nodecraft_providers::ErrorKind::Auth)), ..MockModel::new(MockOutput::Image) });
     assert_eq!(said_of_cost(&mut h), [None; 2], "nothing was taken");
@@ -323,6 +325,8 @@ fn settle_charge(h: &mut Harness<'static, NodeCraftApp>) {
     let decision =
         json!({"provider": charge["provider"], "key": charge["key"], "token": charge["token"], "instance": charge["instance"], "outcome": "released"});
     session.dispatch("usage.resolve_unresolved", &decision).unwrap();
+    // The run host reads the log again on its next turn.
+    frames_until(h, |_| true);
     h.run_steps(8);
 }
 

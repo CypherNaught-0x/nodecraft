@@ -22,6 +22,8 @@ pub(in crate::app) enum Dockable {
     Sheets,
     Share,
     Budgets,
+    Spending,
+    Versions,
     Keys,
     #[cfg(not(target_arch = "wasm32"))]
     Comfy,
@@ -33,9 +35,9 @@ pub(in crate::app) enum Dockable {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-const COUNT: usize = 14;
+const COUNT: usize = 16;
 #[cfg(target_arch = "wasm32")]
-const COUNT: usize = 13;
+const COUNT: usize = 15;
 
 impl Dockable {
     pub(in crate::app) const ALL: [Self; COUNT] = [
@@ -46,6 +48,8 @@ impl Dockable {
         Self::Sheets,
         Self::Share,
         Self::Budgets,
+        Self::Spending,
+        Self::Versions,
         Self::Keys,
         #[cfg(not(target_arch = "wasm32"))]
         Self::Comfy,
@@ -66,6 +70,8 @@ impl Dockable {
             Self::Sheets => "nodecraft.sheets",
             Self::Share => "nodecraft.share",
             Self::Budgets => "nodecraft.budgets",
+            Self::Spending => return crate::spending::panel_id(),
+            Self::Versions => "nodecraft.versions",
             Self::Keys => "nodecraft.keys",
             #[cfg(not(target_arch = "wasm32"))]
             Self::Comfy => "nodecraft.comfy_server",
@@ -187,6 +193,8 @@ impl NodeCraftApp {
             Dockable::Sheets => self.sheet.open,
             Dockable::Share => self.sharing.as_ref().is_some_and(|sharing| sharing.panel.open),
             Dockable::Budgets => self.budgets.open,
+            Dockable::Spending => self.spending.open(),
+            Dockable::Versions => self.versions.open,
             Dockable::Keys => self.keys.open,
             #[cfg(not(target_arch = "wasm32"))]
             Dockable::Comfy => self.comfy_server.open,
@@ -213,6 +221,8 @@ impl NodeCraftApp {
                 }
             }
             Dockable::Budgets => self.budgets.open = false,
+            Dockable::Spending => self.spending.close(),
+            Dockable::Versions => self.versions.open = false,
             Dockable::Keys => self.keys.open = false,
             #[cfg(not(target_arch = "wasm32"))]
             Dockable::Comfy => self.comfy_server.open = false,

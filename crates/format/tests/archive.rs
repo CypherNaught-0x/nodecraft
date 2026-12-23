@@ -156,10 +156,11 @@ fn journals_replay_edits_tolerate_only_incomplete_tail_and_reject_stale_frames()
     let newer = Snapshot { epoch: 1, ..s };
     let mut stale = journal::checkpoint(&newer).unwrap().bytes;
     stale.extend_from_slice(&frame);
-    assert!(journal::recover(&stale).is_err());
+    assert!(crate::recovery::first_change_is_unreadable(&stale));
     let mut duplicate = bytes;
     duplicate.extend_from_slice(&frame);
-    assert!(journal::recover(&duplicate).is_err());
+    let twice = journal::recover(&duplicate).unwrap();
+    assert_eq!((twice.applied, twice.damage.unwrap().reason), (1, journal::RecoveryDamageReason::UnreadableChange));
 }
 
 #[test]

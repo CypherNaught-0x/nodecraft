@@ -45,8 +45,11 @@ pub(super) fn created(body: &[u8], key: &Secret) -> Result<String, ProviderError
 }
 pub(super) enum Status {
     Progress(JobProgress),
-    /// Finished: the link to download.
-    Done(String),
+    /// Finished: the link to download, and the credits Meshy says it used.
+    Done {
+        url: String,
+        usage: Usage,
+    },
 }
 pub(super) fn status(body: &[u8], id: &str, key: &Secret) -> Result<Status, ProviderError> {
     let task = json(body)?;
@@ -72,7 +75,10 @@ pub(super) fn status(body: &[u8], id: &str, key: &Secret) -> Result<Status, Prov
             if url.contains(key.expose()) {
                 return Err(malformed("Meshy result link refused"));
             }
-            Ok(Status::Done(crate::model_file::public_link(url, "Meshy")?))
+            // "Number of credits the task used" (https://docs.meshy.ai/en/api/text-to-3d, read
+            // 2026-12-23). What a credit costs depends on the plan, so this is never money.
+            let billable_units = crate::billed::units(task.get("consumed_credits"));
+            Ok(Status::Done { url: crate::model_file::public_link(url, "Meshy")?, usage: Usage { billable_units, ..Usage::default() } })
         }
         "FAILED" => {
             let detail = said(task.get("task_error").and_then(|e| e.get("message")).and_then(Value::as_str), key);

@@ -2,7 +2,6 @@
 //! and the rows that the desktop's and the browser's menus share.
 use super::super::*;
 use super::entries::{Control, Entry, Group};
-use super::run_bar::Fold;
 use super::{Frame, Room};
 use crate::icons::Icon;
 
@@ -96,6 +95,10 @@ pub(in crate::app) fn diagnostics_item(ui: &mut egui::Ui, t: &Tokens) -> egui::R
     menu_item(ui, Some(Icon::Info), "Copy diagnostics…", None, None, t).on_hover_text("Shows what a bug report needs, for you to read and copy")
 }
 
+/// The project menu's own menus of what is needed rarely.
+pub(in crate::app) const COPIES: &str = "Copies and backups";
+pub(in crate::app) const HELP: &str = "Help";
+
 /// What was chosen of [`shared_rows`].
 #[derive(Default)]
 pub(in crate::app) struct Chosen {
@@ -115,12 +118,13 @@ impl Chosen {
 
 impl NodeCraftApp {
     /// What both menus have below the rows about files: what the rail and the run bar have no room for,
-    /// what is set up once, and how the window looks.
-    pub(in crate::app) fn shared_rows(&self, ui: &mut egui::Ui, controls: &[Control], t: &Tokens) -> Chosen {
+    /// what is set up once, how the window looks, and help, with `more` below the rest of that. Help has
+    /// a menu of its own, so that all of this fits a window 720 high.
+    pub(in crate::app) fn shared_rows(&self, ui: &mut egui::Ui, controls: &[Control], t: &Tokens, more: impl FnOnce(&mut egui::Ui)) -> Chosen {
         let Frame { room, fold, .. } = self.shell_frame();
         let mut chosen = Chosen::default();
         let mut rows = |ui: &mut egui::Ui, group| {
-            if let Some(entry) = entry_rows(ui, controls, (room, fold), group, t) {
+            if let Some(entry) = self.entry_rows(ui, controls, group, t) {
                 chosen.entry = Some(entry);
             }
         };
@@ -135,8 +139,12 @@ impl NodeCraftApp {
         rows(ui, Group::View);
         let view = if room == Room::Tiny && !self.on_sheet() { self.zoom_rows(ui, t) } else { None };
         let appearance = self.appearance_menu(ui);
-        rows(ui, Group::Help);
-        let diagnostics = diagnostics_item(ui, t).clicked();
+        let mut diagnostics = false;
+        ui.submenu(Icon::Info, HELP, t.file_menu_width, |ui| {
+            rows(ui, Group::Help);
+            diagnostics = diagnostics_item(ui, t).clicked();
+            more(ui);
+        });
         Chosen { storage, appearance, diagnostics, view, ..chosen }
     }
 
@@ -151,6 +159,18 @@ impl NodeCraftApp {
         ] {
             if menu_item(ui, icon, label, key, why_not, t).clicked() {
                 chosen = Some(id);
+            }
+        }
+        chosen
+    }
+
+    /// The rows of one group of entries, in the order of `controls`. Returns the one chosen.
+    pub(in crate::app) fn entry_rows(&self, ui: &mut egui::Ui, controls: &[Control], group: Group, t: &Tokens) -> Option<Entry> {
+        let Frame { room, fold, .. } = self.shell_frame();
+        let mut chosen = None;
+        for control in controls.iter().filter(|control| control.listed(room, fold, group)) {
+            if entry_row(ui, control, t).clicked() {
+                chosen = Some(control.entry);
             }
         }
         chosen
@@ -174,17 +194,6 @@ impl NodeCraftApp {
             self.open_entry(entry, ctx);
         }
     }
-}
-
-/// The rows of one group of entries, in the order of `controls`. Returns the one chosen.
-fn entry_rows(ui: &mut egui::Ui, controls: &[Control], (room, fold): (Room, Fold), group: Group, t: &Tokens) -> Option<Entry> {
-    let mut chosen = None;
-    for control in controls.iter().filter(|control| control.listed(room, fold, group)) {
-        if entry_row(ui, control, t).clicked() {
-            chosen = Some(control.entry);
-        }
-    }
-    chosen
 }
 
 /// An entry as a row of a menu.

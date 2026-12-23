@@ -121,6 +121,8 @@ fn job(canvas: CanvasId, node: NodeId, n: u64, state: JobState, sent: bool) -> J
         made: None,
         detail: None,
         timing: Default::default(),
+        charge: None,
+        charged_as: None,
     }
 }
 
@@ -148,6 +150,7 @@ fn holds_come_from_the_latest_job_of_each_row_and_the_held_results_on_this_sheet
         retry: false,
         pending: None,
         saved: false,
+        paid: true,
     }];
     let holds = RetryHolds::of(SHEET, &jobs, &held, &BTreeSet::new());
     assert_eq!(holds, RetryHolds { running: [c].into(), held: [d].into(), maybe_charged: [a].into() });

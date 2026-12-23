@@ -1,5 +1,6 @@
 //! Generate from a card (#83): every run is quoted and confirmed before `run.start`, which
 //! reaches a fake run host routed to the mock provider. Nothing here calls a real provider.
+mod card_price;
 mod reasons655;
 mod whole965;
 
@@ -242,7 +243,7 @@ fn same_contract_renderer_uses_optional_composer_ownership() {
                     roles: ownership.as_ref(),
                     listed: None,
                     lists: None,
-                    prompt_wired: false,
+                    prompt_wired: None,
                     elements: &BTreeMap::new(),
                     mentions: &[],
                     mention_blocked: None,
@@ -253,11 +254,16 @@ fn same_contract_renderer_uses_optional_composer_ownership() {
                     audio: None,
                     mesh: None,
                     outdated: false,
+                    bypassed: false,
                     prompt_overlay: true,
                     variations: Default::default(),
                     export_folder: None,
                     include_recipe: false,
                     links: None,
+                    model: None,
+                    price: crate::controls::Price::Pending,
+                    status: &card::states::IDLE,
+                    sketch: None,
                 };
                 *body = card::show(ui, &CanvasView::default(), &node, card, &mut editor, false, &theme::DARK).unwrap().response.rect;
             },
@@ -379,6 +385,7 @@ fn an_already_active_cached_result_confirms_without_promising_an_edit_or_running
     let revision = h.state().session.revision();
     let quote = h.state_mut().session.dispatch("run.quote", &json!({"canvas": C, "mode": "selected", "nodes": [N]})).unwrap();
     assert_eq!((quote["reused"].clone(), quote["steps"].clone()), (json!([N]), json!([])));
+    h.run();
     press(&mut h, Role::Button, "Generate");
     assert!(h.query_by_label_contains("1 reused, free").is_some());
     assert!(h.query_by_label_contains("results already active stay in place").is_some(), "the dialog must not promise an edit for a no-op");
@@ -405,7 +412,7 @@ fn an_edit_after_the_quote_closes_nothing_silently_and_never_starts_the_old_run(
 #[test]
 fn enter_on_the_card_generates_and_f2_still_renames() {
     let (mut h, runs) = scene("mock-square");
-    let card = "Rename A RED SQUARE";
+    let card = "Rename A red square";
     h.get_by_role_and_label(Role::Button, card).focus();
     h.run();
     h.key_press(egui::Key::Enter);
@@ -478,6 +485,7 @@ fn without_run_resources_generate_reports_why_instead_of_spending() {
     assert!(h.state().notice.is_some(), "the person is told why nothing ran");
 
     // The counter steps the model's own image count, found by its meaning tag.
+    press(&mut h, Role::Button, "Run settings");
     press(&mut h, Role::Button, "More images");
     assert_eq!(node(h.state()).params.get("n"), Some(&Value::Unsigned(nodecraft_types::Unsigned(3))));
     press(&mut h, Role::Button, "Fewer images");
@@ -555,6 +563,7 @@ fn the_toolbar_names_the_mode_the_wired_inputs_choose() {
 #[test]
 fn a_counter_steps_through_a_choice_of_counts() {
     let (mut h, runs) = scene("mock-edit");
+    press(&mut h, Role::Button, "Run settings");
     press(&mut h, Role::Button, "More images");
     assert_eq!(node(h.state()).params.get("n"), Some(&Value::Text("2".into())));
     press(&mut h, Role::Button, "More images");
@@ -743,11 +752,14 @@ fn the_reuse_switch_turns_caching_on_and_a_reused_result_is_not_paid_for() {
     let shown_on = |h: &Harness<'static, NodeCraftApp>| {
         h.get_by_role_and_label(Role::CheckBox, "Reuse identical results").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
     };
+    let noted = |h: &Harness<'static, NodeCraftApp>| h.query_by_label_contains(card::composer::REUSES).is_some();
+    assert!(!noted(&h));
+    press(&mut h, Role::Button, "Run settings");
     assert!(!shown_on(&h), "a model card runs fresh by default");
     assert!(!nodecraft_engine::cache::enabled(node(h.state()), h.state().session.kinds()));
     press(&mut h, Role::CheckBox, "Reuse identical results");
     assert!(nodecraft_engine::cache::enabled(node(h.state()), h.state().session.kinds()), "pressed, it reuses");
-    assert!(shown_on(&h), "and the card says so");
+    assert!(shown_on(&h) && noted(&h), "and the card says so, also with its run settings closed");
 
     // An identical result already made: the quote reuses it and prices nothing.
     let hash = {
@@ -774,5 +786,5 @@ fn the_reuse_switch_turns_caching_on_and_a_reused_result_is_not_paid_for() {
     h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
     h.run();
     assert!(!nodecraft_engine::cache::enabled(node(h.state()), h.state().session.kinds()), "one undo step turns it off");
-    assert!(!shown_on(&h));
+    assert!(!shown_on(&h) && !noted(&h));
 }

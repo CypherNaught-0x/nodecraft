@@ -145,6 +145,7 @@ mod tests {
                 per_job: Err(Unpriced::ByUsage(model.into())),
                 jobs,
                 jobs_known: known,
+                up_to: false,
             }],
             ..Default::default()
         }
@@ -267,6 +268,7 @@ mod minimax27_tests {
                         models: vec!["custom.endpoint".into()],
                         jobs: 1,
                         jobs_known,
+                        up_to: false,
                         per_job: Err(Unpriced::ByUsage("custom.endpoint".into())),
                     }],
                     ..Default::default()

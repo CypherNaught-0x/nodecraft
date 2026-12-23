@@ -191,14 +191,16 @@ fn the_drawn_pieces_are_apart_and_whole_at_every_window_and_interface_size() {
     }
 }
 
-/// Every entry of the bar of before, by the name it had there, and whether what it opens is open.
+/// Every entry of the bars of before, by the name it had there, and whether what it opens is open.
 type Opened = fn(&NodeCraftApp) -> bool;
-const ENTRIES: [(&str, View, Opened); 10] = [
+const ENTRIES: [(&str, View, Opened); 12] = [
     ("Sheets", View::Sheets, |app| app.sheet.open),
     ("Techniques", View::Techniques, |app| app.library.open),
     ("Elements", View::Elements, |app| app.element_library.open),
     ("Queue", View::Queue, |app| app.queue_open),
     ("Budgets", View::Budgets, |app| app.budgets.open),
+    ("Spending", View::Spending, |app| app.spending.open()),
+    ("Versions…", View::Versions, |app| app.versions.open),
     ("API keys", View::ApiKeys, |app| app.keys.open),
     ("ComfyUI", View::Comfy, |app| app.comfy_server.open),
     ("Plugins", View::Plugins, |app| app.plugin_panel.open),
@@ -236,6 +238,22 @@ fn every_old_entry_is_there_by_its_old_name_at_every_size() {
     }
 }
 
+/// With every entry there can be, the project menu shows all its rows in a window 720 high.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_project_menu_fits_a_window_720_high() {
+    let mut app = NodeCraftApp::headless().unwrap();
+    crate::app::automation::tests::install_fake(&mut app);
+    let mut h = with(app, Vec2::new(1280.0, 720.0), ThemeKind::Dark);
+    open_entry(&mut h, "File");
+    h.run_steps(8);
+    let menu = egui::AreaState::load(&h.ctx, super::project_menu::file_popup_id()).unwrap().rect();
+    for name in ["Open… (Ctrl+O)", "Versions…", "Copies and backups", "Budgets", "Spending", "Automation", "Help"] {
+        let row = h.get_by_role_and_label(Role::Button, name).rect();
+        assert!(menu.contains_rect(row) && h.state().viewport.contains_rect(row), "{name} {row:?} is outside {menu:?}");
+    }
+}
+
 #[test]
 fn every_old_entry_opens_from_the_palette() {
     let mut h = harness(WINDOWS[0], ThemeKind::Dark);
@@ -246,7 +264,7 @@ fn every_old_entry_opens_from_the_palette() {
         }
         let entries = h.state().palette_entries();
         let entry = entries.iter().find(|entry| entry.target == palette::Target::Command(view.id())).unwrap();
-        assert_eq!(entry.label, name);
+        assert_eq!(entry.label, name.trim_end_matches('…'));
         h.state_mut().session.dispatch(view.id(), &json!({})).unwrap();
         h.run_steps(6);
         let app = h.state();

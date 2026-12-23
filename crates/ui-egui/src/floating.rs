@@ -430,11 +430,11 @@ impl<'open> Panel<'open> {
         let mut added = None;
         let footer = add_footer.map(|add| Box::new(add) as Add<'_>);
         let shown = self.lay(ctx, Box::new(|ui| added = Some(add_contents(ui))), footer)?;
-        Some(egui::InnerResponse::new(added, shown.response))
+        Some(egui::InnerResponse::new(added, shown))
     }
 
     /// All of a panel but what it holds: once for every panel, or the browser would load a copy for each.
-    fn lay(self, ctx: &Context, add_contents: Add<'_>, add_footer: Option<Add<'_>>) -> Option<egui::InnerResponse<Option<()>>> {
+    fn lay(self, ctx: &Context, add_contents: Add<'_>, add_footer: Option<Add<'_>>) -> Option<egui::Response> {
         let Panel { window, id, title, hint, open, mut toggle, vscroll, opens: _, dock, docks, t } = self;
         if open.as_deref() == Some(&false) {
             return None;
@@ -532,7 +532,7 @@ impl<'open> Panel<'open> {
             *open = false;
             ctx.request_repaint();
         }
-        shown
+        shown.map(|shown| shown.response)
     }
 }
 

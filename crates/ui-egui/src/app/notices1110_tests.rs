@@ -233,7 +233,7 @@ fn run_events_map_to_kinds_in_one_place() {
     let (canvas, node) = (CanvasId::from_bytes([7; 16]), NodeId::from_bytes([8; 16]));
     let reason = || "the provider refused the request".to_owned();
     for event in [
-        RunNotice::Failed { canvas, node, reason: reason() },
+        RunNotice::Failed { canvas, node, reason: reason(), unsent: false },
         RunNotice::Unaccounted { canvas, node, reason: reason() },
         RunNotice::Refused { reason: reason() },
         RunNotice::Unsaved { reason: reason() },

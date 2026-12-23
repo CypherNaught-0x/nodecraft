@@ -31,6 +31,11 @@ pub struct Tokens {
     /// The fine line that gives a card its edge: light along the inner top in the dark theme, a
     /// dark outline in the light one.
     pub card_edge: Color32,
+    /// `card_edge` goes all the way round rather than along the top.
+    pub card_edge_round: bool,
+    /// The accent ring of a selected card, outside it, in screen points.
+    pub selection_ring: f32,
+    /// The outline of a card too small to have a shadow, under the pointer and selected.
     pub card_stroke: Color32,
     pub card_stroke_hover: Color32,
     pub card_stroke_selected: Color32,
@@ -210,6 +215,9 @@ pub struct Tokens {
     pub dock_min_width: f32,
     pub dock_max_width: f32,
     pub dock_canvas_width: f32,
+    /// A chart in a panel, its scale and its days included, and its widest bar.
+    pub chart_height: f32,
+    pub chart_bar_width: f32,
     /// The widest a tooltip gets before it wraps.
     pub tooltip_width: f32,
     /// Heights: an icon button on a card, a card's rows, controls in panels and dialogs, the rail
@@ -236,6 +244,13 @@ pub struct Tokens {
     pub card_lift: f32,
     /// A bypassed card's outline: width, dash and gap, in `control_stroke`.
     pub bypass_dash: [f32; 3],
+    /// Its rows, which are outlines too, how much of its picture is left, and the dots that carry a
+    /// wire through it: their size and how far apart they are.
+    pub bypass_row: Color32,
+    pub bypass_picture: f32,
+    pub bypass_dots: [f32; 2],
+    /// The icon tile before a card's title.
+    pub card_tile: f32,
     /// How much of its type's colour an icon tile's fill takes.
     pub tile_tint: f32,
     /// How much a wire keeps of its colour while something it doesn't touch is selected.
@@ -414,6 +429,8 @@ pub const DARK: Tokens = Tokens {
     card_fill: rgb(0x202024),
     card_head: rgb(0x19191c),
     card_edge: rgba(0xffffff, 0x0f),
+    card_edge_round: false,
+    selection_ring: 2.0,
     card_stroke: rgb(0x2d2d31),
     card_stroke_hover: rgb(0x7e7e89),
     card_stroke_selected: rgb(0xf4f0e7),
@@ -546,6 +563,8 @@ pub const DARK: Tokens = Tokens {
     dock_min_width: 320.0,
     dock_max_width: 480.0,
     dock_canvas_width: 200.0,
+    chart_height: 148.0,
+    chart_bar_width: 24.0,
     tooltip_width: 320.0,
     icon_button_height: 24.0,
     card_row_height: 28.0,
@@ -561,6 +580,10 @@ pub const DARK: Tokens = Tokens {
     shadow_float: shadows((2, 6, 102), (16, 40, 115)),
     card_lift: 18.0,
     bypass_dash: [1.5, 5.0, 5.0],
+    bypass_row: rgb(0x33333a),
+    bypass_picture: 0.4,
+    bypass_dots: [2.5, 8.0],
+    card_tile: 22.0,
     tile_tint: 0.16,
     wire_rest: 0.72,
     motion_press: 0.09,
@@ -658,6 +681,7 @@ pub const LIGHT: Tokens = Tokens {
     card_fill: rgb(0xffffff),
     card_head: rgb(0xf7f7f8),
     card_edge: rgba(0x000000, 0x14),
+    card_edge_round: true,
     card_stroke: rgb(0xd9d9de),
     card_stroke_hover: rgb(0x82828c),
     card_stroke_selected: rgb(0x1d1c1a),
@@ -722,6 +746,7 @@ pub const LIGHT: Tokens = Tokens {
     control_fill_pressed: rgb(0xd5d5da),
     shadow_card: shadows((2, 3, 26), (10, 28, 31)),
     shadow_float: shadows((2, 6, 26), (16, 40, 31)),
+    bypass_row: rgb(0xcacad0),
     tile_tint: 0.12,
     wire_rest: 0.86,
     ..DARK
@@ -985,19 +1010,6 @@ pub fn at_least(rect: egui::Rect, side: f32) -> egui::Rect {
     let side = if side.is_finite() { side.max(0.0) } else { 0.0 };
     let grow = egui::vec2((side - rect.width()).max(0.0), (side - rect.height()).max(0.0)) * 0.5;
     rect.expand2(grow)
-}
-
-/// A badge's hit rect under a card (#1114): [`at_least`] `side` square, but grown down and sideways
-/// only, never above `below` (the card's bottom edge), so it can't take the card's or a port's
-/// clicks.
-pub fn badge_hit(rect: egui::Rect, side: f32, below: f32) -> egui::Rect {
-    let mut hit = at_least(rect, side);
-    if below.is_finite() && hit.min.y < below {
-        let lift = below - hit.min.y;
-        hit.min.y = below;
-        hit.max.y += lift;
-    }
-    hit
 }
 
 impl Tokens {
@@ -1296,9 +1308,6 @@ mod tests {
         let big = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(30.0, 30.0));
         assert_eq!(at_least(big, 24.0), big);
         assert_eq!(at_least(big, f32::NAN), big, "a hostile side changes nothing");
-        let under = egui::Rect::from_min_size(egui::pos2(0.0, 103.0), egui::vec2(40.0, 9.5));
-        let hit = badge_hit(under, 24.0, 100.0);
-        assert_eq!((hit.min.y, hit.height()), (100.0, 24.0), "never above the card, still 24 tall");
         const { assert!(DARK.min_target >= 24.0 && DARK.noodle_hit >= 10.0) };
     }
 
@@ -1331,10 +1340,11 @@ mod tests {
     }
 
     #[test]
-    fn a_waveform_shows_on_the_canvas_and_what_played_stands_out() {
+    fn a_waveform_shows_on_its_ground_and_what_played_stands_out() {
         for kind in [ThemeKind::Dark, ThemeKind::Light] {
             let t = kind.tokens();
-            assert!(contrast(t.waveform, t.canvas_bg) >= 2.0, "{kind:?} waveform: {}", contrast(t.waveform, t.canvas_bg));
+            // Its ground on a card.
+            assert!(contrast(t.waveform, t.prompt_fill) >= 2.0, "{kind:?} waveform: {}", contrast(t.waveform, t.prompt_fill));
             assert!(contrast(t.wire_audio, t.canvas_bg) >= 3.0, "{kind:?} played");
             assert_ne!(t.waveform, t.wire_audio);
         }

@@ -83,6 +83,8 @@ fn there_is_one_panel_at_a_time() {
         ("Comments", Dockable::Comments),
         ("Elements", Dockable::Elements),
         ("API keys", Dockable::Keys),
+        ("Spending", Dockable::Spending),
+        ("Versions…", Dockable::Versions),
         ("Budgets", Dockable::Budgets),
     ] {
         open(&mut h, name);
@@ -126,6 +128,8 @@ fn every_control_of_every_panel_is_inside_it() {
                 Dockable::Comfy => h.state_mut().comfy_server.open = true,
                 Dockable::Plugins => h.state_mut().plugin_panel.open = true,
                 Dockable::Storage => h.state_mut().project_storage.open(),
+                Dockable::Spending => h.state_mut().spending.toggle(),
+                Dockable::Versions => h.state_mut().versions.toggle(),
                 Dockable::Shortcuts => h.state_mut().shortcuts_open = true,
                 // Their hosts aren't in this one.
                 Dockable::Queue | Dockable::Share | Dockable::Providers | Dockable::Automation => continue,

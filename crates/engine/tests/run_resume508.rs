@@ -299,6 +299,8 @@ fn an_estimate_left_open_without_a_handle_is_charged_as_unresolved() {
         cost: Money::new(Currency::USD, 10_000),
         idempotency_key: key.into(),
         status: Charge::Estimate,
+        basis: None,
+        quoted: None,
     };
     log.record(entry("lost")).unwrap();
     let journal = MemoryJournal::default();
@@ -623,7 +625,7 @@ fn a_job_whose_provider_is_gone_is_given_up_and_charged_as_unresolved() {
     let notices = second.host.pump(&mut second.session);
     let failed: Vec<_> =
         notices.iter().filter_map(|n| if let RunNotice::Failed { node, reason, .. } = n { Some((*node, reason.clone())) } else { None }).collect();
-    assert_eq!(failed, [(WRITER, "it couldn't be followed after a restart: its plugin is no longer enabled or granted".to_owned())]);
+    assert_eq!(failed, [(WRITER, "it couldn't be followed after a restart: its plugin is no longer enabled or granted; it may have been charged".to_owned())]);
     let saved = journal.saved().unwrap();
     assert!(saved.submitted.is_empty(), "{saved:?}");
     assert_eq!(saved.usage.entries().map(|e| e.status).collect::<Vec<_>>(), [Charge::Unresolved]);
@@ -671,4 +673,26 @@ fn a_restored_plugin_job_is_followed_only_under_the_grant_it_was_sent_under() {
         }
         assert_eq!(mock.requests().len(), 1, "never sent again");
     }
+}
+
+/// The project's file name goes into the journal beside the charges. One that starts with a
+/// character nobody sees, then a space, must not cost the charges at the next launch.
+#[test]
+fn a_project_file_with_an_odd_name_keeps_the_journal_readable() {
+    let mock = MockProvider::new("mock", [("mock-text".to_owned(), MockModel::new(MockOutput::Text))]);
+    let journal = MemoryJournal::default();
+    let (mut first, opened) = launch(&mock, &journal, None, 0);
+    opened.unwrap();
+    first.session.attach_storage(Box::<nodecraft_format::MemoryStorage>::default()).unwrap();
+    first.session.dispatch("file.save_as", &json!({"location": "/projects/\u{200e} Harbour.ncraft"})).unwrap();
+    start(&mut first);
+    pump_until(&mut first, "the run never ended", |f| !f.host.is_busy() && !history(&f.session).is_empty());
+    let project = first.session.document().clone();
+    drop(first);
+
+    let (second, opened) = launch(&mock, &journal, Some(project), 0);
+    opened.expect("the journal is read again");
+    let log = second.budget.log.lock().unwrap();
+    assert_eq!(log.project_name(PROJECT), Some("Harbour"));
+    assert_eq!(log.spent_in("resume", Some(PROJECT)).this_project.get(&Currency::USD).unwrap().micros, 10_000);
 }
