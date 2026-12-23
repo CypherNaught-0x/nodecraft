@@ -192,7 +192,12 @@ fn recipe_items(ui: &mut egui::Ui, targets: &[Target], mut include: bool, t: &To
         return None;
     }
     let mut intent = None;
-    if ui.check(&mut include, crate::app::INCLUDE_RECIPE).on_hover_text(crate::app::INCLUDE_RECIPE_HINT).changed() {
+    // Its box stands under the signs of the rows around it.
+    let recipe = ui.horizontal(|ui| {
+        ui.add_space(ui.spacing().button_padding.x);
+        ui.check(&mut include, crate::app::INCLUDE_RECIPE).on_hover_text(crate::app::INCLUDE_RECIPE_HINT)
+    });
+    if recipe.inner.changed() {
         intent = Some(HistoryIntent::IncludeRecipe(include));
     }
     if let [target] = images.as_slice() {
