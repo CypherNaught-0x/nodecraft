@@ -21,7 +21,7 @@ use nodecraft_types::{CanvasId, Error, ProjectId};
 /// project files can be opened (#54).
 pub fn blank_session(project: ProjectId, canvas: CanvasId) -> Result<Session, Error> {
     let mut document = Project::new(project, "Untitled")?;
-    Changeset::new(vec![Change::AddCanvas { canvas: Canvas::new(canvas, "Canvas") }]).apply(&mut document)?;
+    Changeset::new(vec![Change::AddCanvas { canvas: Canvas::roomy(canvas, "Canvas") }]).apply(&mut document)?;
     let mut session = Session::new(document)?;
     session.perf_mut().set_clock(nodecraft_engine::perf::native_clock());
     Ok(session)
