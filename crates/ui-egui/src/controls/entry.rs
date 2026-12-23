@@ -8,11 +8,11 @@ use crate::type_roles::Role;
 
 /// A thing and what `add` says and offers about it, beside its picture. `column` stays free at the
 /// right. Its first line is as tall as a target, the ones below follow close; end with
-/// [`entry_buttons`].
-pub fn entry(ui: &mut Ui, t: &Tokens, picture: Tile<'_>, column: f32, add: impl FnOnce(&mut Ui)) {
-    ui.horizontal_top(|ui| {
+/// [`entry_buttons`]. Returns the picture, to say what it shows if the words don't.
+pub fn entry(ui: &mut Ui, t: &Tokens, picture: Tile<'_>, column: f32, add: impl FnOnce(&mut Ui)) -> Response {
+    let shown = ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = t.space_m;
-        tile(ui, t, picture, t.object_picture);
+        let shown = tile(ui, t, picture, t.object_picture);
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - column).max(t.control_height));
             ui.spacing_mut().item_spacing = Vec2::new(t.space_s, 0.0);
@@ -20,8 +20,10 @@ pub fn entry(ui: &mut Ui, t: &Tokens, picture: Tile<'_>, column: f32, add: impl 
             ui.spacing_mut().interact_size.y = t.min_target;
             add(ui);
         });
+        shown
     });
     ui.add_space(t.space_xs);
+    shown.inner
 }
 
 /// The buttons under the words of an [`entry`], of [`super::Size::Card`].
@@ -43,13 +45,22 @@ pub struct Entry<'a> {
     pub say: Option<&'a str>,
     /// A quieter line under the name.
     pub hint: &'a str,
+    /// The hint is said over as many lines as it takes, below the buttons too.
+    pub whole: bool,
 }
 
 impl Entry<'_> {
     /// `add` puts the buttons in, the one at the far right first. What the words have no room for is
     /// said on hover.
     pub fn show(self, ui: &mut Ui, t: &Tokens, add: impl FnOnce(&mut Ui)) -> Response {
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().max(t.control_height), t.bar_height), Sense::hover());
+        let width = ui.available_width().max(t.control_height);
+        let lead = if self.picture.is_some() { t.control_height + t.space_m } else { 0.0 };
+        let below =
+            (self.whole && !self.hint.is_empty()).then(|| super::wrapped(ui, self.hint, Role::Hint.weight(400.0), (width - lead).max(t.control_height)));
+        let height = below.as_ref().map_or(t.bar_height, |below| t.control_height + below.size().y + t.space_s);
+        let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        // Where the name, the picture and the buttons stand.
+        let first = if below.is_some() { rect.with_max_y(rect.top() + t.control_height) } else { rect };
         let said = |name: &str| WidgetInfo::labeled(WidgetType::Label, true, name);
         response.widget_info(|| said(self.say.unwrap_or(self.name)));
         if !self.hint.is_empty() {
@@ -57,7 +68,7 @@ impl Entry<'_> {
             ui.interact(rect, response.id.with("hint"), Sense::hover()).widget_info(|| said(self.hint));
         }
         let layout = Layout::right_to_left(egui::Align::Center);
-        let mut beside = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
+        let mut beside = ui.new_child(UiBuilder::new().max_rect(first).layout(layout));
         beside.spacing_mut().item_spacing.x = t.space_s;
         beside.spacing_mut().interact_size.y = t.card_row_height;
         add(&mut beside);
@@ -66,11 +77,19 @@ impl Entry<'_> {
         if !ui.is_rect_visible(rect) {
             return response;
         }
-        let mut left = rect.left();
+        let left = rect.left() + lead;
         if let Some(picture) = self.picture {
             let side = Vec2::splat(t.control_height);
-            picture.paint(ui, Rect::from_center_size(rect.left_center() + vec2(side.x / 2.0, 0.0), side), false, t);
-            left += side.x + t.space_m;
+            picture.paint(ui, Rect::from_center_size(first.left_center() + vec2(side.x / 2.0, 0.0), side), false, t);
+        }
+        if let Some(below) = below {
+            let middle = first.center().y;
+            if !two_lines(ui, left, right, middle, [(self.name, t.text), ("", t.text_muted)]) {
+                let words = Rect::from_x_y_ranges(left..=right.max(left), first.y_range());
+                in_full(ui.interact(words, response.id.with("whole"), Sense::hover()), self.name, "", t);
+            }
+            ui.painter().galley(pos2(left, rect.top() + t.control_height), below, t.text_muted);
+            return response;
         }
         let words = [(self.name, t.text), (self.hint, t.text_muted)];
         if two_lines(ui, left, right, rect.center().y, words) {
@@ -80,6 +99,31 @@ impl Entry<'_> {
         in_full(ui.interact(words, response.id.with("whole"), Sense::hover()), self.name, self.hint, t);
         response
     }
+}
+
+/// A thing in a list with a control among its words, such as a [`super::pick`], and what can be done
+/// with it at the right end, `column` wide: its picture, what the picture is called, then the words.
+pub fn entry_row(ui: &mut Ui, t: &Tokens, picture: (Tile<'_>, &str), column: f32, words: impl FnOnce(&mut Ui), buttons: impl FnOnce(&mut Ui)) {
+    let (picture, name) = picture;
+    let size = vec2(ui.available_width(), t.object_picture + t.space_s);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = t.space_m;
+        tile(ui, t, picture, t.object_picture).widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, name));
+        let room = (ui.available_width() - if column > 0.0 { column + t.space_m } else { 0.0 }).max(t.control_height);
+        // A line as tall as a target and a quieter one, in the middle of the row.
+        let height = t.min_target + Role::Hint.line_height();
+        ui.allocate_ui_with_layout(vec2(room, height), Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_size(vec2(room, height));
+            ui.spacing_mut().item_spacing = vec2(t.space_s, 0.0);
+            ui.spacing_mut().interact_size.y = t.min_target;
+            words(ui);
+        });
+        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = t.space_s;
+            ui.spacing_mut().interact_size.y = t.card_row_height;
+            buttons(ui);
+        });
+    });
 }
 
 /// A sentence that explains what is above or below it.

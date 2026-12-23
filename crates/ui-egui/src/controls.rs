@@ -23,7 +23,7 @@ use crate::theme::{State, Tokens};
 use crate::type_roles::{Role, StyledRole};
 
 pub use blank::{cant_load, empty, loading};
-pub use entry::{Entry, entry, entry_buttons, fold, note, standing};
+pub use entry::{Entry, entry, entry_buttons, entry_row, fold, note, standing};
 pub use field::{Field, Setting, search_field, setting_row};
 pub use price::{KeyState, Price, price_key};
 pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, name_link, section_head, section_height, tile};
@@ -408,8 +408,26 @@ fn paint_switch(ui: &Ui, response: &Response, rect: Rect, on: bool, off: bool, t
 
 /// A checkbox and what it means. The words are part of it: a press on them counts.
 pub fn checkbox(ui: &mut Ui, t: &Tokens, label: &str, on: &mut bool) -> Response {
+    let room = check_room(ui, t);
+    let words = wrapped(ui, label, Role::Body.weight(400.0), room);
+    check(ui, t, label, words, on)
+}
+
+/// A [`checkbox`] that picks a thing out of a list by its name, on one line: a name cut short is said
+/// in full on hover. A reason in `why_not` switches it off, and is said instead.
+pub fn pick(ui: &mut Ui, t: &Tokens, name: &str, on: &mut bool, why_not: Option<&str>) -> Response {
+    let words = cut(ui, name, Role::Name.weight(500.0), check_room(ui, t));
+    let elided = words.elided;
+    let response = switched(ui, why_not, |ui| check(ui, t, name, words, on));
+    if elided { response.on_hover_text(name) } else { response }
+}
+
+fn check_room(ui: &Ui, t: &Tokens) -> f32 {
+    (ui.available_width() - t.check_size - t.space_s).max(t.control_height)
+}
+
+fn check(ui: &mut Ui, t: &Tokens, label: &str, words: Arc<Galley>, on: &mut bool) -> Response {
     let lead = t.check_size + t.space_s;
-    let words = wrapped(ui, label, Role::Body.weight(400.0), (ui.available_width() - lead).max(t.control_height));
     let (rect, mut response) = ui.allocate_exact_size(vec2(lead + words.size().x, words.size().y.max(t.min_target)), Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -420,7 +438,8 @@ pub fn checkbox(ui: &mut Ui, t: &Tokens, label: &str, on: &mut bool) -> Response
         // Beside the first line of what may be several.
         let first = rect.top() + (rect.height() - words.size().y) / 2.0 + Role::Body.line_height() / 2.0;
         let tick = tick_box(ui, &response, pos2(rect.left() + t.check_size / 2.0, first), *on, t);
-        ui.painter().galley(pos2(rect.left() + lead, rect.center().y - words.size().y / 2.0), words, t.text);
+        let ink = if ui.is_enabled() { t.text } else { t.text_off };
+        ui.painter().galley(pos2(rect.left() + lead, rect.center().y - words.size().y / 2.0), words, ink);
         ring(ui, &response, tick, f32::from(t.check_radius), t);
     }
     response
