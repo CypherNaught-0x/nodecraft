@@ -302,6 +302,33 @@ fn two_windows_follow_each_other() {
     assert_eq!((kept.appearance.interface_size.percent(), kept.canvas.zoom_speed(), kept.budgets.per_call_usd_cents), (110, 2.0, Some(25)));
 }
 
+/// The settings are there before the first frame: a command may come while the window is still hidden.
+#[test]
+fn a_command_before_the_first_frame_changes_only_its_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = store(dir.path());
+    file.update(|kept| {
+        kept.canvas.zoom_speed = 2.5;
+        kept.updates.check = false;
+    });
+    file.flush().unwrap();
+    let ctx = egui::Context::default();
+    let mut app = NodeCraftApp::with_settings(&ctx, store(dir.path())).unwrap();
+    let speed = |app: &mut NodeCraftApp| app.session.dispatch("settings.get", &json!({"name": "canvas.zoom_speed"})).unwrap()["settings"][0]["value"].clone();
+    assert_eq!(speed(&mut app), json!(2.5), "not the default");
+    app.session.dispatch(SET, &json!({"name": "canvas.scroll", "value": "zoom"})).unwrap();
+    // Another window changes the speed, and this one's save finds it, all before a frame is drawn.
+    file.update(|kept| kept.canvas.zoom_speed = 3.0);
+    file.flush().unwrap();
+    app.store.as_mut().unwrap().refresh();
+    eframe::App::logic(&mut app, &ctx, &mut eframe::Frame::_new_kittest());
+    assert_eq!(speed(&mut app), json!(3.0));
+    let mut h = window(app, Vec2::new(1200.0, 850.0));
+    assert_eq!((h.state().canvas_prefs.scroll, h.state().canvas_prefs.zoom_speed()), (nodecraft_engine::settings::ScrollAction::Zoom, 3.0));
+    let kept = saved(&mut h, dir.path());
+    assert_eq!((kept.canvas.scroll, kept.canvas.zoom_speed(), kept.updates.check), (nodecraft_engine::settings::ScrollAction::Zoom, 3.0, false));
+}
+
 #[test]
 fn a_settings_file_that_cannot_be_written_is_said() {
     let dir = tempfile::tempdir().unwrap();
@@ -419,6 +446,43 @@ fn a_person_chooses_a_program_and_it_is_checked_and_kept() {
     checked(&mut h);
     assert_eq!(saved(&mut h, dir.path()).media, MediaSettings::default());
     assert_eq!(asked.lock().unwrap().len(), 2, "it looks again for the one that is used now");
+}
+
+/// The programs in the settings file are used at startup as they are: none runs until somebody asks.
+#[test]
+fn opening_a_window_runs_no_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths =
+        |name: &str| MediaSettings { ffmpeg: Some(dir.path().join(format!("{name}-ffmpeg"))), ffprobe: Some(dir.path().join(format!("{name}-ffprobe"))) };
+    let mut file = store(dir.path());
+    file.update(|kept| {
+        kept.media = paths("one");
+        kept.updates.check = false;
+    });
+    file.flush().unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let given = Arc::clone(&asked);
+    let mut app = NodeCraftApp::with_settings(&egui::Context::default(), store(dir.path())).unwrap();
+    app.set_media_tool_finder(Arc::new(move |settings: &MediaSettings| {
+        given.lock().unwrap().push(settings.clone());
+        Found::default()
+    }));
+    let mut h = window(app, Vec2::new(1200.0, 850.0));
+    press_comma(&mut h);
+    let next = NodeCraftApp::headless().unwrap();
+    let session = Session::new(next.session.document().clone()).unwrap();
+    h.state_mut().replace_session(session, next.canvas).unwrap();
+    h.run_steps(20);
+    assert!(asked.lock().unwrap().is_empty());
+    assert_eq!(h.state().settings.desk.get().media, paths("one"));
+    // Chosen in another window, they are looked at when this one is used again.
+    file.update(|kept| kept.media = paths("two"));
+    file.flush().unwrap();
+    h.state_mut().settings.open = false;
+    h.run();
+    press_comma(&mut h);
+    checked(&mut h);
+    assert_eq!(asked.lock().unwrap().as_slice(), [paths("two")]);
 }
 
 /// A second file can't be chosen while the first dialog is open.
@@ -546,10 +610,10 @@ mod in_a_browser {
         let mut settings = NodeCraftSettings::default();
         settings.canvas.scroll = nodecraft_engine::settings::ScrollAction::Zoom;
         settings.canvas.zoom_speed = 1.5;
-        keep(&origin, &settings, Section::Canvas);
+        keep(&origin, &NodeCraftSettings::default(), &settings);
         assert_eq!(kept(&origin).canvas.zoom_speed(), 1.5);
         assert_eq!(kept(&origin).canvas.scroll, nodecraft_engine::settings::ScrollAction::Zoom);
-        keep(&origin, &NodeCraftSettings::default(), Section::Canvas);
+        keep(&origin, &settings, &NodeCraftSettings::default());
         assert_eq!(origin.keys().unwrap(), Vec::<String>::new());
     }
 
@@ -559,10 +623,21 @@ mod in_a_browser {
         // A tab that never saw the speed changes the recipe.
         let mut settings = NodeCraftSettings::default();
         settings.export.include_recipe = !settings.export.include_recipe;
-        keep(&origin, &settings, Section::Exports);
+        keep(&origin, &NodeCraftSettings::default(), &settings);
         assert_eq!(kept(&origin).canvas.zoom_speed(), 2.0);
         assert_eq!(kept(&origin).export.include_recipe, settings.export.include_recipe);
         assert!(origin.get(KEY).unwrap().unwrap().contains("from.a.newer.version"));
+
+        // Nor does it take back another setting of the same section, which it still has at the default.
+        let origin = Origin::default();
+        let before = NodeCraftSettings::default();
+        let (mut one, mut two) = (before.clone(), before.clone());
+        one.canvas.scroll = nodecraft_engine::settings::ScrollAction::Zoom;
+        keep(&origin, &before, &one);
+        two.canvas.zoom_speed = 1.5;
+        keep(&origin, &before, &two);
+        let both = kept(&origin).canvas;
+        assert_eq!((both.scroll, both.zoom_speed()), (nodecraft_engine::settings::ScrollAction::Zoom, 1.5));
     }
 
     #[test]

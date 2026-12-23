@@ -27,7 +27,8 @@ checks had a banner button and two commands. The Settings panel now shows all of
   keep the others from saving.
 - **What is cleared leaves the file.** The shared store never removes a key, so a cleared path, address or limit came back at the next start.
   The wrapper takes it out first. Both belong upstream in `craft-settings` one day.
-- **Nothing here needs a restart.** The media tools are looked for again on a worker thread and handed to the players and the run host.
+- **Nothing here needs a restart.** The media tools are looked for again on a worker thread and handed to the players and the run host. That
+  runs both programs, so it happens only when the paths change or a person presses Check, never because a window opens.
 
 *Rejected:* a flag in the command's parameters that says a person asked (anyone could send it), and leaving it to each caller's list
 of commands (a new caller would forget it).

@@ -11,7 +11,7 @@ use super::*;
 use crate::controls::{self, Look, Size};
 use crate::icons::Icon;
 use crate::theme::Tokens;
-use nodecraft_engine::settings::schema::{Control, Section, Setting};
+use nodecraft_engine::settings::schema::{Control, SETTINGS, Section, Setting};
 use nodecraft_engine::settings_cmds::{Desk, SET};
 use serde_json::Value as Json;
 
@@ -25,8 +25,11 @@ pub(super) const PANEL_ID: &str = "nodecraft.settings";
 pub(super) struct SettingsPanel {
     pub(super) open: bool,
     desk: Desk,
-    /// What was on the desk when the shell last looked.
+    /// What the shell last put on the desk.
     seen: NodeCraftSettings,
+    /// The paths the media tools in use were looked up with, at startup or since.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) media: nodecraft_engine::settings::MediaSettings,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) tools: tools::Tools,
     /// The panel was open, and the window in front, in the last frame.
@@ -41,6 +44,8 @@ impl SettingsPanel {
             seen: desk.get(),
             desk,
             #[cfg(not(target_arch = "wasm32"))]
+            media: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             tools: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             was: (false, true),
@@ -52,6 +57,7 @@ impl SettingsPanel {
         self.open = before.open;
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.media = std::mem::take(&mut before.media);
             self.tools = std::mem::take(&mut before.tools);
             self.was = before.was;
         }
@@ -101,53 +107,70 @@ impl NodeCraftApp {
             Some(Err(why)) => self.notice = self.notices.error(why),
             None => {}
         }
-        let wanted = self.settings.desk.get();
-        let seen = std::mem::take(&mut self.settings.seen);
-        if (wanted.canvas.scroll, wanted.canvas.zoom_speed) != (seen.canvas.scroll, seen.canvas.zoom_speed) {
-            (self.canvas_prefs.scroll, self.canvas_prefs.zoom_speed) = (wanted.canvas.scroll, wanted.canvas.zoom_speed);
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(store) = &mut self.store {
-                store.update(|kept| (kept.canvas.scroll, kept.canvas.zoom_speed) = (wanted.canvas.scroll, wanted.canvas.zoom_speed));
-            }
-            #[cfg(target_arch = "wasm32")]
-            browser::keep(&crate::web_storage::LocalStorage, &wanted, Section::Canvas);
-        }
-        if wanted.export.include_recipe != seen.export.include_recipe {
-            self.set_include_recipe(wanted.export.include_recipe);
-        }
+        self.use_desk();
         #[cfg(not(target_arch = "wasm32"))]
-        self.desktop_settings(ctx, &wanted, &seen);
-        #[cfg(target_arch = "wasm32")]
         {
-            let _ = ctx;
-            self.settings.desk.offer(offers(false, false));
+            self.follow_other_windows(ctx);
+            self.media_tools_frame(ctx);
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = ctx;
+        self.settle_desk();
+    }
+
+    /// Uses and saves what the commands put on the desk since it was last settled: only the settings
+    /// that changed there, so that none of the others is written back as it was.
+    pub(super) fn use_desk(&mut self) {
+        let seen = &self.settings.seen;
+        let wanted = NodeCraftSettings { appearance: seen.appearance.clone(), ..self.settings.desk.get() };
+        if wanted == *seen {
+            return;
+        }
+        let changed: Vec<_> = SETTINGS.iter().map(|setting| (setting, setting.get(&wanted))).filter(|(setting, value)| *value != setting.get(seen)).collect();
+        let change = |settings: &mut NodeCraftSettings| {
+            for (setting, value) in &changed {
+                if let Err(error) = setting.set(settings, value) {
+                    log::warn!("{} wasn't changed: {}", setting.name, error.message);
+                }
+            }
+        };
+        let mut now = self.settings_in_use();
+        change(&mut now);
+        (self.canvas_prefs.scroll, self.canvas_prefs.zoom_speed) = (now.canvas.scroll, now.canvas.zoom_speed);
+        self.recipes.include = now.export.include_recipe;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(store) = &mut self.store {
+            store.update(change);
+        }
+        #[cfg(target_arch = "wasm32")]
+        browser::keep(&crate::web_storage::LocalStorage, &self.settings.seen, &now);
+        self.settle_desk();
+    }
+
+    /// Puts what the window uses on the desk, for the commands and the panel. Also as soon as settings
+    /// are applied: a command may come before the first frame, or while the window is hidden.
+    pub(super) fn settle_desk(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let offered = offers(self.store.is_some(), self.settings.tools.can_look());
+        #[cfg(target_arch = "wasm32")]
+        let offered = offers(false, false);
+        self.settings.desk.offer(offered);
         self.settings.seen = self.settings_in_use();
         self.settings.desk.put(&self.settings.seen);
     }
 
-    /// The part of [`Self::settings_frame`] about what only the desktop has: updates, the media tools
-    /// and other windows.
+    /// Looks for the media tools when the paths in the settings changed, and uses what was found.
     #[cfg(not(target_arch = "wasm32"))]
-    fn desktop_settings(&mut self, ctx: &egui::Context, wanted: &NodeCraftSettings, seen: &NodeCraftSettings) {
-        if let Some(store) = &mut self.store {
-            if wanted.updates != seen.updates {
-                store.update(|kept| (kept.updates.check, kept.updates.channel) = (wanted.updates.check, wanted.updates.channel));
-            }
-            if wanted.media != seen.media {
-                store.update(|kept| kept.media = wanted.media.clone());
-            }
-        }
-        self.follow_other_windows(ctx);
+    fn media_tools_frame(&mut self, ctx: &egui::Context) {
         if let Some(store) = &self.store
-            && store.get().media != seen.media
+            && store.get().media != self.settings.media
         {
-            self.settings.tools.check(store.get().media.clone(), ctx);
+            self.settings.media = store.get().media.clone();
+            self.settings.tools.check(self.settings.media.clone(), ctx);
         }
         if let Some(found) = self.settings.tools.poll(ctx) {
             self.set_media_tools(found.pair());
         }
-        self.settings.desk.offer(offers(self.store.is_some(), self.settings.tools.can_look()));
     }
 
     /// Looks at the settings file when this window comes to the front or its panel opens, and uses
@@ -191,6 +214,7 @@ impl NodeCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_media_tool_finder(&mut self, find: tools::FindTools) {
         self.settings.tools.find_with(find);
+        self.settle_desk();
     }
 
     /// Takes the settings this browser kept.
@@ -199,12 +223,13 @@ impl NodeCraftApp {
         let kept = browser::kept(&crate::web_storage::LocalStorage);
         self.canvas_prefs = CanvasSettings { minimap: self.canvas_prefs.minimap, ..kept.canvas };
         self.recipes.include = kept.export.include_recipe;
+        self.settle_desk();
     }
 
     /// Keeps whether exports include the recipe in this browser.
     #[cfg(target_arch = "wasm32")]
     pub(super) fn keep_include_recipe(&self) {
-        browser::keep(&crate::web_storage::LocalStorage, &self.settings_in_use(), Section::Exports);
+        browser::keep(&crate::web_storage::LocalStorage, &self.settings.seen, &self.settings_in_use());
     }
 
     /// Sets a setting as the person at the panel does.

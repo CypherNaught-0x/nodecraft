@@ -34,11 +34,15 @@ pub(super) fn kept(storage: &impl OriginStorage) -> NodeCraftSettings {
     settings
 }
 
-/// Keeps what `settings` holds of `section`.
-pub(super) fn keep(storage: &impl OriginStorage, settings: &NodeCraftSettings, section: Section) {
+/// Keeps the settings that differ between `before` and `now`. The others stay as another tab may have
+/// left them.
+pub(super) fn keep(storage: &impl OriginStorage, before: &NodeCraftSettings, now: &NodeCraftSettings) {
     let mut stored = stored(storage);
-    for setting in kept_here().filter(|setting| setting.section == section) {
-        let value = setting.get(settings);
+    for setting in kept_here() {
+        let value = setting.get(now);
+        if value == setting.get(before) {
+            continue;
+        }
         if value == setting.default() {
             stored.remove(setting.name);
         } else {

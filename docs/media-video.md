@@ -12,7 +12,7 @@ paths through Timeline and video-action commands. The service calls no providers
 ## Tools and platforms
 
 The desktop host discovers installed **ffmpeg** and **ffprobe** at startup, and again when a person presses
-**Check** or chooses a program in Settings › Media tools (then on a thread of its own, asking each its version with
+**Check** or changes a program in Settings › Media tools, in this window or another (then on a thread of its own, asking each its version with
 `video::tool_version`: 10 seconds and 64 KiB of answer at most): each absolute
 `NODECRAFT_FFMPEG` / `NODECRAFT_FFPROBE` override takes precedence over its absolute `[media]`
 setting, followed by the first executable on `PATH` (`.exe` on Windows). Empty and relative

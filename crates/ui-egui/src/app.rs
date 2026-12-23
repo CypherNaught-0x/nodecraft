@@ -1003,6 +1003,7 @@ impl NodeCraftApp {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         app.apply_settings(ctx, &settings);
         app.store = Some(store);
+        app.settle_desk();
         Ok(app)
     }
 
@@ -1018,6 +1019,10 @@ impl NodeCraftApp {
         self.set_media_tools(settings.media.tools());
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.settings.media = settings.media.clone();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
             self.files.projects = nodecraft_engine::settings::ProjectSettings { recent: settings.projects.recent() };
         }
         if let Some(sharing) = self.sharing.as_mut() {
@@ -1025,6 +1030,7 @@ impl NodeCraftApp {
         }
         theme::set_reduced_motion(ctx, self.reduced_motion());
         theme::apply(ctx, self.theme);
+        self.settle_desk();
     }
 
     /// Configure playback and rendering together from trusted host settings or startup discovery.
@@ -1506,6 +1512,7 @@ impl NodeCraftApp {
     /// Replace a document session together with scoped view services and all view caches.
     /// Assigning the public session field directly is not a supported live-host replacement path.
     pub fn replace_session(&mut self, session: Session, canvas: CanvasId) -> Result<(), Error> {
+        self.use_desk();
         let mut next = Self::from_session(session, canvas)?;
         next.apply_look(self.look.theme(), self.look.motion());
         next.theme = self.theme;
@@ -1527,6 +1534,7 @@ impl NodeCraftApp {
             // slot and original Session stamp until completion, plus bounded recents.
             next.files = std::mem::take(&mut self.files);
         }
+        next.settle_desk();
         *self = next;
         Ok(())
     }
@@ -3827,6 +3835,8 @@ impl eframe::App for NodeCraftApp {
             }
         }
         self.sync_mcp_setting();
+        // What a command changed is saved also while the window is hidden and draws no frame.
+        self.use_desk();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(store) = &mut self.store {
             let tick = store.tick(std::time::Instant::now());

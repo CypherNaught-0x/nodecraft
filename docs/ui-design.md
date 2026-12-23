@@ -1164,7 +1164,8 @@ palette) is a docked panel drawn from `engine::settings::schema::SETTINGS`: a se
 setting (`controls::Entry`) with its name, its control at the right and one plain sentence below. The schema says which
 control: a `segmented` choice, a `number_stepper`, a `switch`, or **Choose…** for a program. **Reset**, quiet,
 stands beside the control only while the value differs from the default. There is no Save button: `settings.set`
-puts the value on a `Desk` the session and the shell share, and the shell uses and saves it on the next frame.
+puts the value on a `Desk` the session and the shell share, and the shell uses and saves it on the next frame, or in
+`logic` while the window is hidden: only the settings that changed on the desk, never the others as they were.
 Whatever changes a setting elsewhere (Appearance, the update banner, an agent, another window) shows in
 the open panel.
 
