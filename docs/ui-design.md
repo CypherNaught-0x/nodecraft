@@ -1567,8 +1567,9 @@ These actions share the existing `history.export` background file writer and its
 which suggests the stored media's extension. Saving one file writes nothing beside it (except a
 recipe the person asked for, below) and does not edit the document or history selection. Save to folder passes the same exact historical
 selector to the workflow-result preview, manifest and worker (#966). The secure folder writer
-supports macOS and Linux; where folders can't be written the menu has **Save as ZIP…** instead
-(**Download as ZIP** in the browser).
+supports macOS and Linux; where folders can't be written the menu has **Save as ZIP…** instead.
+The browser can't ask where to save a file either: its menus have only **Download as ZIP**, and
+**Save result** and a result's **Export…** open the window of that ZIP (#1224).
 Individual Save as remains available on desktop Windows.
 
 **Save workflow results** (`app/results_save.rs`) shows what would be saved before it asks where:

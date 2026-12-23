@@ -91,6 +91,7 @@ impl NodeCraftApp {
         self.toolbar = Some(place);
 
         let session = self.session.view_identity();
+        let zipped = self.exports.memory.is_some();
         let mut tool = None;
         egui::Area::new(egui::Id::new(("card_toolbar", id))).fixed_pos(place.min).movable(false).order(egui::Order::Middle).show(ui.ctx(), |ui| {
             crate::stock::live_ui(ui, interactive, |ui| {
@@ -114,7 +115,7 @@ impl NodeCraftApp {
                     let about = if several { "Save these results to files" } else { "Save this result to a file" };
                     let button = controls::tool_button(ui, t, Icon::Download, "Save result", None, about, why_not);
                     if several {
-                        tool = save_menu(&button, node, &session, self.recipes.include, t).or(tool.take());
+                        tool = save_menu(&button, node, &session, self.recipes.include, zipped, t).or(tool.take());
                     } else if button.clicked()
                         && let Some(only) = results.as_ref().ok().and_then(|results| results.first())
                     {
@@ -218,8 +219,8 @@ pub(super) struct MenuAt {
     pub asked: bool,
 }
 
-/// The menu under Save of a card with several results.
-fn save_menu(button: &egui::Response, node: &Node, session: &Arc<()>, recipe: bool, t: &Tokens) -> Option<Tool> {
+/// The menu under Save of a card with several results. In the browser all of them are `zipped`.
+fn save_menu(button: &egui::Response, node: &Node, session: &Arc<()>, recipe: bool, zipped: bool, t: &Tokens) -> Option<Tool> {
     use crate::stock::StockUi as _;
     let key = egui::Id::new("card_toolbar_targets");
     let mut tool = None;
@@ -238,7 +239,8 @@ fn save_menu(button: &egui::Response, node: &Node, session: &Arc<()>, recipe: bo
         tool = crate::result_save::menu(ui, &targets, recipe, t).map(Tool::Save);
         ui.separator();
         let all = targets.unwrap_or_default();
-        if ui.menu_row(Icon::Open, &format!("All {} to a folder…", all.len()), None).clicked() {
+        let place = if zipped { "as one ZIP…" } else { "to a folder…" };
+        if ui.menu_row(Icon::Open, &format!("All {} {place}", all.len()), None).clicked() {
             tool = Some(Tool::SaveAll(all));
             ui.close();
         }

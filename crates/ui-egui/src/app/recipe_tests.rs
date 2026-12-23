@@ -6,7 +6,7 @@ use egui_kittest::{Harness, kittest::Queryable};
 use nodecraft_graph::{Canvas, CatalogEntry, Generation, JobInput, JobSettings};
 use nodecraft_types::{AssetRef, GenerationId, ProjectId, Value};
 
-const C: CanvasId = CanvasId::from_bytes([0xa1; 16]);
+pub(in crate::app) const C: CanvasId = CanvasId::from_bytes([0xa1; 16]);
 pub(in crate::app) const PICTURE: NodeId = NodeId::from_bytes([0xa2; 16]);
 pub(in crate::app) const CARD: NodeId = NodeId::from_bytes([0xa3; 16]);
 const RESULT: GenerationId = GenerationId::from_bytes([0xa4; 16]);
