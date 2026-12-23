@@ -708,33 +708,25 @@ impl NodeCraftApp {
 
         if self.comments.open {
             let rect = self.discussion_rect();
-            let width = rect.width();
-            let height = rect.height();
-            let panel = egui::Area::new(egui::Id::new("discussions_panel"))
-                .order(egui::Order::Foreground)
-                .movable(false)
-                .fixed_pos(rect.min)
-                .constrain(false)
-                .show(&ctx, |ui| {
-                    if !available {
-                        crate::stock::inert(ui);
-                    }
-                    crate::theme::panel_frame(t).inner_margin(egui::vec2(t.space_m, 0.0)).show(ui, |ui| {
-                        ui.set_width((width - 2.0 * t.space_m).max(1.0));
-                        ui.set_max_height(height);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.horizontal(|ui| {
-                            ui.set_height(t.bar_height.min(height));
-                            ui.title("Comments · Local");
-                            ui.add_space((ui.available_width() - t.icon_button_height).max(0.0));
-                            if controls::icon_button(ui, t, Icon::Close, "Close comments", None, Size::Card, false).clicked() {
-                                action = Some(Action::Close);
+            let panel =
+                egui::Area::new(egui::Id::new("discussions_panel")).order(egui::Order::Foreground).movable(false).fixed_pos(rect.min).constrain(false).show(
+                    &ctx,
+                    |ui| {
+                        if !available {
+                            crate::stock::inert(ui);
+                        }
+                        let writing = self.comments.editing.is_some_and(|key| self.comments.drafts.contains_key(&key));
+                        let mut answered = None;
+                        let footer = writing.then_some(|ui: &mut egui::Ui| {
+                            if controls::button("Save message").look(Look::Primary).show(ui, t).clicked() {
+                                answered = Some(Action::Save);
+                            }
+                            if controls::button("Cancel draft").look(Look::Quiet).show(ui, t).clicked() {
+                                answered = Some(Action::Cancel);
                             }
                         });
-                        ui.separator();
-                        egui::ScrollArea::vertical().max_height((height - t.bar_height - t.space_l).max(1.0)).show(ui, |ui| {
+                        let body = |ui: &mut egui::Ui| {
                             ui.spacing_mut().item_spacing = Vec2::splat(t.space_xs);
-                            ui.add_space(t.space_s);
                             crate::stock::live_ui(ui, available, |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     let small = |words: &'static str| controls::button(words).size(Size::Card);
@@ -809,6 +801,18 @@ impl NodeCraftApp {
                                                 Err(error) => self.notice = self.notices.error(error.message),
                                             }
                                         }
+                                        if root.node.is_some() && quiet("Detach pin").show(ui, t).clicked() {
+                                            action = Some(Action::Detach);
+                                        }
+                                        if self.selection.len() == 1
+                                            && quiet("Attach to selected node").show(ui, t).clicked()
+                                            && let Some(id) = self.selection.nodes().iter().next()
+                                        {
+                                            action = Some(Action::Attach(*id));
+                                        }
+                                    });
+                                    // The same three as under a reply.
+                                    ui.horizontal_wrapped(|ui| {
                                         if quiet("Read").name("Read root message").show(ui, t).clicked() {
                                             self.comments.message = Some(root.id);
                                             self.comments.chunk = 0;
@@ -818,15 +822,6 @@ impl NodeCraftApp {
                                         }
                                         if quiet("Delete").name("Delete discussion").look(Look::Danger).show(ui, t).clicked() {
                                             action = Some(Action::Remove);
-                                        }
-                                        if root.node.is_some() && quiet("Detach pin").show(ui, t).clicked() {
-                                            action = Some(Action::Detach);
-                                        }
-                                        if self.selection.len() == 1
-                                            && quiet("Attach to selected node").show(ui, t).clicked()
-                                            && let Some(id) = self.selection.nodes().iter().next()
-                                        {
-                                            action = Some(Action::Attach(*id));
                                         }
                                     });
                                     let page = self
@@ -897,12 +892,16 @@ impl NodeCraftApp {
                                     let label = ui.label(Type::Label.text("Discussion message", t.text_muted));
                                     let editing = self.comments.focus_pending == Some(key) || ctx.memory(|m| m.focused()) == Some(id);
                                     let response = if editing {
-                                        let editor_height = Type::Body.line_height() * t.text_rows as f32 + 2.0 * t.space_s;
+                                        // With the room round its words, so that only a longer message scrolls.
+                                        let editor_height = Type::Body.line_height() * t.text_rows as f32 + t.control_height;
                                         let area = egui::ScrollArea::vertical()
                                             .id_salt(("discussion_buffer", key))
                                             .max_height(editor_height)
-                                            .auto_shrink([false, false])
+                                            // Whatever is left of the panel, which scrolls to the rest.
+                                            .min_scrolled_height(editor_height)
+                                            .auto_shrink([false, true])
                                             .show(ui, |ui| {
+                                                ui.spacing_mut().interact_size.y = t.control_height;
                                                 ui.add_field(
                                                     egui::TextEdit::multiline(&mut crate::comments::Buffer::new(&mut draft.text, ceiling, &mut rejected))
                                                         .id(id)
@@ -963,14 +962,6 @@ impl NodeCraftApp {
                                     }
                                     ui.add_space(t.space_xs);
                                     ui.horizontal_wrapped(|ui| {
-                                        if controls::button("Save message").look(Look::Primary).show(ui, t).clicked() {
-                                            action = Some(Action::Save);
-                                        }
-                                        if controls::button("Cancel draft").look(Look::Quiet).show(ui, t).clicked() {
-                                            action = Some(Action::Cancel);
-                                        }
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
                                         if quiet("Reload current message").show(ui, t).clicked() {
                                             action = Some(Action::Reload);
                                         }
@@ -1015,10 +1006,16 @@ impl NodeCraftApp {
                                     });
                                 }
                             }
-                            ui.add_space(t.space_m);
-                        });
-                    });
-                });
+                        };
+                        let closed = crate::floating::fixed(ui, rect, ["Comments · Local", "Close comments"], t, body, footer);
+                        if closed {
+                            answered = Some(Action::Close);
+                        }
+                        if let Some(answered) = answered {
+                            action = Some(answered);
+                        }
+                    },
+                );
             if !egui::Popup::is_any_open(&ctx) && panel.response.rect.intersects(crate::navigation::layout(self.viewport, self.navigation.visible, t).overlay) {
                 ctx.move_to_top(panel.response.layer_id);
             }
