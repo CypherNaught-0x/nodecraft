@@ -216,3 +216,25 @@ fn every_older_use_is_upgraded_in_one_step() {
     s.dispatch("edit.undo", &json!({})).unwrap();
     assert_eq!(s.document(), &before);
 }
+
+#[test]
+fn older_uses_past_the_limit_are_reached_by_asking_again() {
+    let mut project = session().document().clone();
+    let kinds = nodecraft_nodes::Registry::builtins().unwrap();
+    let use_of = |version: CanvasId, n: u16| {
+        let interface = technique::interface_of(project.canvases().get(&version).unwrap(), &kinds).unwrap();
+        let mut bytes = [0xee; 16];
+        [bytes[0], bytes[1]] = n.to_be_bytes();
+        let node = kinds.get(technique::ID).unwrap().instantiate_instance(NodeId::from_bytes(bytes), interface.config().unwrap(), &Default::default()).unwrap();
+        Change::AddNode { canvas: C, node }
+    };
+    // As many cards that run the new version come first, in the order they are looked at.
+    let changes: Vec<Change> = (0..1000).map(|n| use_of(V2, n)).chain((1000..2100).map(|n| use_of(V1, n))).collect();
+    Changeset::new(changes).apply(&mut project).unwrap();
+    let mut s = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap();
+    for (upgraded, left) in [(1000, 100), (100, 0)] {
+        let made = s.dispatch("technique.upgrade_all", &json!({"version": V2})).unwrap();
+        assert_eq!((made["nodes"].as_array().unwrap().len(), made["left"].clone()), (upgraded, json!(left)));
+    }
+    assert_eq!(s.enabled("technique.upgrade_all", &json!({"version": V2})).unwrap_err().kind, ErrorKind::Conflict);
+}
