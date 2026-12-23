@@ -1,9 +1,9 @@
 //! Deterministic selected-node layout. No document mutation or UI dependencies.
 //! Outer cell origins and spans use an 8-world-point lattice, deliberately, so converting
 //! bodies to f32 does not reorder aligned rows with different positive decoration insets.
-use crate::{Canvas, FieldRect, MAX_CHANGES, Position};
+use crate::{Canvas, Field, FieldRect, MAX_CHANGES, Node, Position};
 use nodecraft_types::{Error, ErrorKind, FieldId, NodeId};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 const LATTICE: f64 = 8.0;
 const COORD: f64 = 10_000_000.0;
@@ -50,27 +50,19 @@ impl Extent {
         }
         Ok(())
     }
-    /// Its cell where it is saved at `pos` now.
-    fn cell<K>(self, key: K, pos: Position, mode: Mode) -> Cell<K> {
+    /// Its cell where it is saved now, as `card` of the canvas.
+    fn cell(self, card: (usize, &Node), ranks: &[usize], mode: Mode) -> Cell {
+        let (key, pos) = (card.0, card.1.pos);
         let (x, y) = (f64::from(pos.x) - self.left, f64::from(pos.y) - self.top);
         // Recover a previously emitted row origin only when the current body is its exact
         // f32 roundtrip. At legal coordinates f32 ULP <= 1, below the 8-point lattice;
         // tiny positive heights must not split an emitted row after inset cancellation.
         let canonical_y = lattice(y);
-        let row_y = if mode == Mode::Grid && (canonical_y + self.top) as f32 == pos.y { canonical_y } else { y };
-        Cell { key, x, y, row_y, width: self.width + self.left + self.right, height: self.height + self.top + self.bottom }
+        let y = if mode == Mode::Grid && (canonical_y + self.top) as f32 == pos.y { canonical_y } else { y };
+        let (width, height) = (self.width + self.left + self.right, self.height + self.top + self.bottom);
+        let rank = ranks.get(key).copied().unwrap_or(0);
+        Cell { key, rank, x, y, width, height, left: self.left, top: self.top }.ordered(mode)
     }
-}
-/// What is placed as one: a card with its insets, or a whole group.
-#[derive(Clone, Copy)]
-struct Cell<K> {
-    key: K,
-    x: f64,
-    y: f64,
-    /// Where its row starts, for a grid.
-    row_y: f64,
-    width: f64,
-    height: f64,
 }
 fn invalid(message: &str) -> Error {
     Error::new(ErrorKind::InvalidInput, message)
@@ -84,36 +76,109 @@ fn key(n: f64) -> i64 {
 fn lattice(n: f64) -> f64 {
     key(n) as f64 * LATTICE
 }
-fn ranks(canvas: &Canvas) -> Result<BTreeMap<NodeId, usize>, Error> {
-    let mut degree: BTreeMap<_, usize> = canvas.nodes().keys().map(|id| (*id, 0)).collect();
-    let mut links: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-    for edge in canvas.edges().values() {
-        if !degree.contains_key(&edge.from.node) {
-            return Err(invalid("layout edge endpoint is unavailable"));
+/// What is placed as one: a card with its insets, or a whole group.
+#[derive(Clone, Copy)]
+struct Cell {
+    /// The number of its [`Blocks`].
+    key: usize,
+    /// Its column among layers; 0 in a grid.
+    rank: usize,
+    /// Its outer origin: where it counts as being now, and once placed where it goes.
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    left: f64,
+    top: f64,
+}
+impl Cell {
+    /// Ready to be sorted: layers go by the lattice, and a grid has none.
+    fn ordered(self, mode: Mode) -> Self {
+        match mode {
+            Mode::Grid => Self { rank: 0, ..self },
+            Mode::Layered => Self { x: lattice(self.x), y: lattice(self.y), ..self },
         }
-        let d = degree.get_mut(&edge.to.node).ok_or_else(|| invalid("layout edge endpoint is unavailable"))?;
-        *d = d.checked_add(1).ok_or_else(|| invalid("layout degree overflow"))?;
-        links.entry(edge.from.node).or_default().push(edge.to.node);
     }
-    let mut ready: BTreeSet<_> = degree.iter().filter(|(_, n)| **n == 0).map(|(id, _)| *id).collect();
-    let mut result: BTreeMap<NodeId, usize> = BTreeMap::new();
-    while let Some(id) = ready.pop_first() {
-        let rank = result.get(&id).copied().unwrap_or(0);
-        result.insert(id, rank);
-        for next in links.get(&id).into_iter().flatten() {
-            let next_rank = rank.checked_add(1).ok_or_else(|| invalid("layout rank overflow"))?;
-            result.entry(*next).and_modify(|r| *r = (*r).max(next_rank)).or_insert(next_rank);
-            let d = degree.get_mut(next).ok_or_else(|| invalid("layout endpoint is unavailable"))?;
-            *d = d.checked_sub(1).ok_or_else(|| invalid("layout degree underflow"))?;
+}
+/// The cards of a canvas by number, in the order of their ids, and its groups numbered on from there. With
+/// one kind of key for both, sorting and ranking are compiled once.
+struct Blocks<'a> {
+    nodes: Vec<(&'a NodeId, &'a Node)>,
+    fields: Vec<(&'a FieldId, &'a Field)>,
+}
+impl<'a> Blocks<'a> {
+    fn new(canvas: &'a Canvas) -> Self {
+        Self { nodes: canvas.nodes().iter().collect(), fields: canvas.fields().iter().collect() }
+    }
+    fn card(&self, id: &NodeId) -> Result<(usize, &'a Node), Error> {
+        let found = self.nodes.binary_search_by(|(at, _)| (*at).cmp(id)).ok();
+        found.and_then(|number| Some((number, self.nodes.get(number)?.1))).ok_or_else(|| invalid("layout node is unavailable"))
+    }
+    /// The number of the group a card is in, counted from the first group.
+    fn group(&self, node: &Node) -> Option<usize> {
+        let id = node.field?;
+        self.fields.binary_search_by(|(at, _)| (*at).cmp(&id)).ok()
+    }
+    /// The number of a card, or of the group that holds it.
+    fn outer(&self, number: usize) -> usize {
+        self.nodes.get(number).and_then(|(_, node)| self.group(node)).map_or(number, |group| self.nodes.len().saturating_add(group))
+    }
+    fn wires(&self, canvas: &Canvas) -> Result<Vec<(usize, usize)>, Error> {
+        canvas.edges().values().map(|edge| Ok((self.card(&edge.from.node)?.0, self.card(&edge.to.node)?.0))).collect()
+    }
+    /// Adds the card of `cell` at its new place in a frame at `x`, `y` to `result`, unless it is there already.
+    fn moved(&self, cell: &Cell, x: f64, y: f64, result: &mut Vec<(NodeId, Position)>) -> Result<(), Error> {
+        let (x, y) = (x + cell.x + cell.left, y + cell.y + cell.top);
+        if !x.is_finite() || !y.is_finite() || x.abs() > COORD || y.abs() > COORD {
+            return Err(invalid("formatted selection would exceed canvas coordinate bounds"));
+        }
+        let pos = Position { x: x as f32, y: y as f32 };
+        let (id, node) = self.nodes.get(cell.key).ok_or_else(|| invalid("layout node is unavailable"))?;
+        if node.pos != pos {
+            result.push((**id, pos));
+        }
+        Ok(())
+    }
+}
+/// How many wires in a row lead to each number, at most. Where they lead round in a circle there is no
+/// order: with `first`, what comes first in it then goes first, and without it that is an error.
+fn ranks(mut wires: Vec<(usize, usize)>, count: usize, first: Option<Vec<usize>>) -> Result<Vec<usize>, Error> {
+    wires.sort_unstable();
+    let mut degree = vec![0_usize; count];
+    for (_, to) in &wires {
+        let d = degree.get_mut(*to).ok_or_else(|| invalid("layout edge endpoint is unavailable"))?;
+        *d = d.saturating_add(1);
+    }
+    let mut ready: Vec<usize> = (0..count).filter(|key| degree.get(*key) == Some(&0)).collect();
+    let circles = first.is_some();
+    let mut order: Vec<(usize, usize)> = first.unwrap_or_else(|| vec![0; count]).into_iter().zip(0..count).collect();
+    order.sort_unstable();
+    let mut order = order.into_iter();
+    let mut done = vec![false; count];
+    let mut result = vec![0_usize; count];
+    loop {
+        let key = match ready.pop() {
+            Some(key) => key,
+            None => match order.find(|(_, key)| done.get(*key) == Some(&false)) {
+                Some((_, key)) if circles => key,
+                Some(_) => return Err(invalid("layout requires an acyclic canvas")),
+                None => return Ok(result),
+            },
+        };
+        if let Some(done) = done.get_mut(key) {
+            *done = true;
+        }
+        let after = result.get(key).copied().unwrap_or(0).saturating_add(1);
+        let start = wires.partition_point(|(from, _)| *from < key);
+        for (_, next) in wires.iter().skip(start).take_while(|(from, _)| *from == key) {
+            let (Some(false), Some(rank), Some(d)) = (done.get(*next), result.get_mut(*next), degree.get_mut(*next)) else { continue };
+            *rank = (*rank).max(after);
+            *d = d.saturating_sub(1);
             if *d == 0 {
-                ready.insert(*next);
+                ready.push(*next);
             }
         }
     }
-    if degree.values().any(|n| *n != 0) {
-        return Err(invalid("layout requires an acyclic canvas"));
-    }
-    Ok(result)
 }
 /// Bounded structural admission only: no topology traversal, arrangement or project clone.
 /// Output-coordinate overflow remains an execution-time error.
@@ -149,17 +214,16 @@ pub fn validate_input(canvas: &Canvas, extents: &[Extent], mode: Mode, columns: 
 /// membership and MAX_CHANGES. Every proposed position is checked before returning any.
 pub fn arrange(canvas: &Canvas, extents: &[Extent], mode: Mode, columns: Option<usize>, gap: f64) -> Result<Vec<(NodeId, Position)>, Error> {
     validate_input(canvas, extents, mode, columns, gap)?;
-    let ranks = if mode == Mode::Layered { ranks(canvas)? } else { BTreeMap::new() };
+    let blocks = Blocks::new(canvas);
+    let ranks = if mode == Mode::Layered { ranks(blocks.wires(canvas)?, blocks.nodes.len(), None)? } else { Vec::new() };
     let mut cells = Vec::with_capacity(extents.len());
-    let mut insets = BTreeMap::new();
     for e in extents {
-        cells.push(e.cell(e.id, position(canvas, e.id)?, mode));
-        insets.insert(e.id, (e.left, e.top));
+        cells.push(e.cell(blocks.card(&e.id)?, &ranks, mode));
     }
     let mut result = Vec::with_capacity(cells.len());
-    for (id, x, y) in place(cells, &ranks, mode, columns, gap)? {
-        let (left, top) = insets.get(&id).ok_or_else(|| invalid("layout node is unavailable"))?;
-        moved(canvas, id, x + left, y + top, &mut result)?;
+    place(&mut cells, mode, columns, gap)?;
+    for cell in &cells {
+        blocks.moved(cell, 0.0, 0.0, &mut result)?;
     }
     Ok(result)
 }
@@ -171,240 +235,146 @@ pub fn arrange_all(canvas: &Canvas, extents: &[Extent], mode: Mode, columns: Opt
     if ![frame.padding, frame.header, frame.least[0], frame.least[1]].into_iter().all(|n| n.is_finite() && (0.0..=4096.0).contains(&n)) {
         return Err(invalid("layout group frame is outside bounds"));
     }
-    let group = |id: &NodeId| canvas.nodes().get(id)?.field.filter(|field| canvas.fields().contains_key(field));
-    let mut members: BTreeMap<FieldId, Vec<Extent>> = canvas.fields().keys().map(|id| (*id, Vec::new())).collect();
-    let mut cells = Vec::with_capacity(extents.len());
-    let mut insets = BTreeMap::new();
-    for e in extents {
-        match group(&e.id).and_then(|id| members.get_mut(&id)) {
-            Some(members) => members.push(*e),
-            None => cells.push(e.cell(Block::Card(e.id), position(canvas, e.id)?, mode)),
+    let blocks = Blocks::new(canvas);
+    let cards = blocks.nodes.len();
+    let count = cards.saturating_add(blocks.fields.len());
+    // The ranks of the cards, those of cards and whole groups, and which groups have wires inside.
+    let (mut inner, mut outer) = (Vec::new(), Vec::new());
+    let mut wired = vec![false; blocks.fields.len()];
+    if mode == Mode::Layered {
+        let mut wires = blocks.wires(canvas)?;
+        inner = ranks(wires.clone(), cards, None)?;
+        let mut first = vec![usize::MAX; count];
+        for (number, rank) in inner.iter().enumerate() {
+            if let Some(first) = first.get_mut(blocks.outer(number)) {
+                *first = (*first).min(*rank);
+            }
         }
-        insets.insert(e.id, (e.left, e.top));
+        for (from, to) in &mut wires {
+            (*from, *to) = (blocks.outer(*from), blocks.outer(*to));
+            if let Some(wired) = from.checked_sub(cards).filter(|_| from == to).and_then(|group| wired.get_mut(group)) {
+                *wired = true;
+            }
+        }
+        wires.retain(|(from, to)| from != to);
+        // Wires can lead out of a group and back in: then what holds the first of the cards goes first.
+        outer = ranks(wires, count, Some(first))?;
     }
-    let ranks = if mode == Mode::Layered { ranks(canvas)? } else { BTreeMap::new() };
-    let wired: BTreeSet<FieldId> =
-        canvas.edges().values().filter_map(|edge| group(&edge.from.node).filter(|from| group(&edge.to.node) == Some(*from))).collect();
-    // Where the cards of each group go in its frame, and how large that is.
-    let mut inside: BTreeMap<FieldId, Contents> = BTreeMap::new();
-    for (id, members) in members {
-        let field = canvas.fields().get(&id).ok_or_else(|| invalid("layout group is unavailable"))?;
-        let mode = if wired.contains(&id) { mode } else { Mode::Grid };
-        let mut own = Vec::with_capacity(members.len());
-        for e in &members {
-            own.push(e.cell(e.id, position(canvas, e.id)?, mode));
+    let mut cells = Vec::with_capacity(extents.len());
+    let mut members: Vec<Vec<Cell>> = blocks.fields.iter().map(|_| Vec::new()).collect();
+    for e in extents {
+        let card = blocks.card(&e.id)?;
+        match blocks.group(card.1).and_then(|group| Some((members.get_mut(group)?, wired.get(group)?))) {
+            Some((members, wired)) => members.push(e.cell(card, &inner, if *wired { mode } else { Mode::Grid })),
+            None => cells.push(e.cell(card, &outer, mode)),
         }
-        let sizes: BTreeMap<_, _> = own.iter().map(|cell| (cell.key, (cell.width, cell.height))).collect();
-        let mut placed = if own.is_empty() { Vec::new() } else { place(own, &ranks, mode, None, gap)? };
-        let corner = placed.iter().fold((f64::INFINITY, f64::INFINITY), |(left, top), (_, x, y)| (left.min(*x), top.min(*y)));
-        let mut far = (0.0_f64, 0.0_f64);
-        for (id, x, y) in &mut placed {
-            (*x, *y) = (*x - corner.0 + frame.padding, *y - corner.1 + frame.padding + frame.header);
-            let (width, height) = sizes.get(id).copied().unwrap_or_default();
-            far = (far.0.max(*x + width), far.1.max(*y + height));
+    }
+    for (group, ((_, field), members)) in blocks.fields.iter().zip(&mut members).enumerate() {
+        let mut size = [f64::from(field.rect.width), f64::from(field.rect.height)];
+        if !members.is_empty() {
+            let mode = if wired.get(group) == Some(&true) { mode } else { Mode::Grid };
+            place(members, mode, None, gap)?;
+            let corner = corner(members);
+            size = frame.least;
+            for cell in members {
+                (cell.x, cell.y) = (cell.x - corner.0 + frame.padding, cell.y - corner.1 + frame.padding + frame.header);
+                size = [size[0].max(cell.x + cell.width + frame.padding), size[1].max(cell.y + cell.height + frame.padding)];
+            }
         }
-        let size = if placed.is_empty() {
-            [f64::from(field.rect.width), f64::from(field.rect.height)]
-        } else {
-            [(far.0 + frame.padding).max(frame.least[0]), (far.1 + frame.padding).max(frame.least[1])]
-        };
         let (x, y) = (f64::from(field.rect.pos.x), f64::from(field.rect.pos.y));
         if ![x, y].into_iter().all(|n| n.is_finite() && n.abs() <= COORD) || !size.into_iter().all(|n| n.is_finite() && n > 0.0) {
             return Err(invalid("layout group is outside bounds"));
         }
-        cells.push(Cell { key: Block::Group(id), x, y, row_y: y, width: size[0], height: size[1] });
-        inside.insert(id, (placed, size));
+        let key = cards.saturating_add(group);
+        cells.push(Cell { key, rank: outer.get(key).copied().unwrap_or(0), x, y, width: size[0], height: size[1], left: 0.0, top: 0.0 }.ordered(mode));
     }
-    let block = |id: &NodeId| group(id).map_or(Block::Card(*id), Block::Group);
-    let ranks = if mode == Mode::Layered { block_ranks(canvas, &cells, &ranks, block)? } else { BTreeMap::new() };
+    place(&mut cells, mode, columns, gap)?;
     let mut result = Arranged::default();
-    for (key, x, y) in place(cells, &ranks, mode, columns, gap)? {
-        let id = match key {
-            Block::Card(id) => {
-                let (left, top) = insets.get(&id).ok_or_else(|| invalid("layout node is unavailable"))?;
-                moved(canvas, id, x + left, y + top, &mut result.cards)?;
-                continue;
-            }
-            Block::Group(id) => id,
-        };
-        let (placed, [width, height]) = inside.remove(&id).ok_or_else(|| invalid("layout group is unavailable"))?;
-        for (id, dx, dy) in placed {
-            let (left, top) = insets.get(&id).ok_or_else(|| invalid("layout node is unavailable"))?;
-            moved(canvas, id, x + dx + left, y + dy + top, &mut result.cards)?;
-        }
-        let rect = FieldRect { pos: Position { x: x as f32, y: y as f32 }, width: width as f32, height: height as f32 };
-        rect.validate().map_err(|_| invalid("a formatted group would exceed canvas coordinate bounds"))?;
-        if canvas.fields().get(&id).is_some_and(|field| field.rect != rect) {
-            result.groups.push((id, rect));
-        }
-    }
-    Ok(result)
-}
-/// Where the cards of a group go in its frame, and the size of the frame.
-type Contents = (Vec<(NodeId, f64, f64)>, [f64; 2]);
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Block {
-    Card(NodeId),
-    Group(FieldId),
-}
-/// The ranks of cards and whole groups. Wires can lead out of a group and back in, which has no order: then
-/// what holds the first of the cards that are left goes first.
-fn block_ranks(
-    canvas: &Canvas,
-    cells: &[Cell<Block>],
-    ranks: &BTreeMap<NodeId, usize>,
-    block: impl Fn(&NodeId) -> Block,
-) -> Result<BTreeMap<Block, usize>, Error> {
-    let mut degree: BTreeMap<Block, usize> = cells.iter().map(|cell| (cell.key, 0)).collect();
-    let mut links: BTreeMap<Block, BTreeSet<Block>> = BTreeMap::new();
-    for edge in canvas.edges().values() {
-        let (from, to) = (block(&edge.from.node), block(&edge.to.node));
-        if from != to && links.entry(from).or_default().insert(to) {
-            let d = degree.get_mut(&to).ok_or_else(|| invalid("layout edge endpoint is unavailable"))?;
-            *d = d.saturating_add(1);
-        }
-    }
-    let mut first: BTreeMap<Block, usize> = degree.keys().map(|key| (*key, usize::MAX)).collect();
-    for (id, rank) in ranks {
-        first.entry(block(id)).and_modify(|first| *first = (*first).min(*rank));
-    }
-    let mut left: BTreeSet<(usize, Block)> = first.iter().map(|(key, rank)| (*rank, *key)).collect();
-    let mut ready: BTreeSet<Block> = degree.iter().filter(|(_, n)| **n == 0).map(|(key, _)| *key).collect();
-    let mut result: BTreeMap<Block, usize> = BTreeMap::new();
-    while let Some(key) = ready.pop_first().or_else(|| left.first().map(|(_, key)| *key)) {
-        if !left.remove(&(first.get(&key).copied().unwrap_or(usize::MAX), key)) {
+    for cell in &cells {
+        let Some(group) = cell.key.checked_sub(cards) else {
+            blocks.moved(cell, 0.0, 0.0, &mut result.cards)?;
             continue;
+        };
+        for card in members.get(group).into_iter().flatten() {
+            blocks.moved(card, cell.x, cell.y, &mut result.cards)?;
         }
-        let rank = *result.entry(key).or_insert(0);
-        for next in links.get(&key).into_iter().flatten() {
-            if !left.contains(&(first.get(next).copied().unwrap_or(usize::MAX), *next)) {
-                continue;
-            }
-            let after = rank.saturating_add(1);
-            result.entry(*next).and_modify(|rank| *rank = (*rank).max(after)).or_insert(after);
-            let d = degree.get_mut(next).ok_or_else(|| invalid("layout endpoint is unavailable"))?;
-            *d = d.saturating_sub(1);
-            if *d == 0 {
-                ready.insert(*next);
-            }
+        let rect = FieldRect { pos: Position { x: cell.x as f32, y: cell.y as f32 }, width: cell.width as f32, height: cell.height as f32 };
+        rect.validate().map_err(|_| invalid("a formatted group would exceed canvas coordinate bounds"))?;
+        if let Some((id, _)) = blocks.fields.get(group).filter(|(_, field)| field.rect != rect) {
+            result.groups.push((**id, rect));
         }
     }
     Ok(result)
 }
-/// Where `id` is saved; [`validate_input`] checked that it is within bounds.
-fn position(canvas: &Canvas, id: NodeId) -> Result<Position, Error> {
-    canvas.nodes().get(&id).map(|node| node.pos).ok_or_else(|| invalid("selected layout node is unavailable"))
+/// The least outer origin of `cells`.
+fn corner(cells: &[Cell]) -> (f64, f64) {
+    cells.iter().fold((f64::INFINITY, f64::INFINITY), |(left, top), cell| (left.min(cell.x), top.min(cell.y)))
 }
-/// Adds `id` at its new place to `result`, unless it is there already.
-fn moved(canvas: &Canvas, id: NodeId, x: f64, y: f64, result: &mut Vec<(NodeId, Position)>) -> Result<(), Error> {
-    if !x.is_finite() || !y.is_finite() || x.abs() > COORD || y.abs() > COORD {
-        return Err(invalid("formatted selection would exceed canvas coordinate bounds"));
-    }
-    let pos = Position { x: x as f32, y: y as f32 };
-    if canvas.nodes().get(&id).is_some_and(|n| n.pos != pos) {
-        result.push((id, pos));
-    }
-    Ok(())
+/// Layer by layer, and in each by row and then from left to right.
+fn sort(cells: &mut [Cell]) {
+    cells.sort_unstable_by(|a, b| a.rank.cmp(&b.rank).then(a.y.total_cmp(&b.y)).then(a.x.total_cmp(&b.x)).then(a.key.cmp(&b.key)));
 }
-/// The new outer origin of each cell.
-fn place<K: Copy + Ord>(
-    mut ordered: Vec<Cell<K>>,
-    ranks: &BTreeMap<K, usize>,
-    mode: Mode,
-    columns: Option<usize>,
-    gap: f64,
-) -> Result<Vec<(K, f64, f64)>, Error> {
-    let count = ordered.len();
-    let anchor = ordered.iter().fold((f64::INFINITY, f64::INFINITY), |(left, top), cell| (left.min(cell.x), top.min(cell.y)));
-    ordered.sort_by(|a, b| {
-        if mode == Mode::Grid {
-            a.row_y.total_cmp(&b.row_y).then(a.x.total_cmp(&b.x)).then(a.key.cmp(&b.key))
-        } else {
-            (key(a.y), key(a.x), a.key).cmp(&(key(b.y), key(b.x), b.key))
-        }
-    });
-    if mode == Mode::Grid {
-        // Positive vertical overlap is transitive: a tall card may bridge a row chain.
-        // Touching intervals start separate rows. Resolve every component left-to-right.
-        let mut start = 0;
-        while start < ordered.len() {
-            let first = ordered.get(start).ok_or_else(|| invalid("layout row unavailable"))?;
-            let mut bottom = first.row_y + first.height;
-            let mut end = start + 1;
-            while let Some(next) = ordered.get(end) {
-                if next.row_y >= bottom {
-                    break;
-                }
-                bottom = bottom.max(next.row_y + next.height);
-                end += 1;
-            }
-            if let Some(row) = ordered.get_mut(start..end) {
-                row.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.key.cmp(&b.key)));
-            }
-            start = end;
-        }
-    }
+/// Gives each cell its new outer origin.
+fn place(cells: &mut [Cell], mode: Mode, columns: Option<usize>, gap: f64) -> Result<(), Error> {
+    let anchor = corner(cells);
     let anchor = (lattice(anchor.0), lattice(anchor.1));
     let gap = align(gap);
-    let mut cells = Vec::with_capacity(count);
-    match mode {
-        Mode::Grid => {
-            let n = columns.unwrap_or_else(|| {
-                let mut n = 1usize;
-                while n.saturating_mul(n) < count {
-                    n += 1;
-                }
-                n
-            });
-            let rows = count.div_ceil(n.max(1));
-            let mut widths = vec![0.0_f64; n];
-            let mut heights = vec![0.0_f64; rows];
-            for (i, cell) in ordered.iter().enumerate() {
-                if let Some(w) = widths.get_mut(i % n.max(1)) {
-                    *w = w.max(align(cell.width));
-                }
-                if let Some(h) = heights.get_mut(i / n.max(1)) {
-                    *h = h.max(align(cell.height));
-                }
+    sort(cells);
+    if mode == Mode::Layered {
+        let (mut x, mut y) = anchor;
+        let (mut rank, mut width) = (cells.first().map_or(0, |cell| cell.rank), 0.0_f64);
+        for cell in cells {
+            if cell.rank != rank {
+                (x, y) = (x + width + gap, anchor.1);
+                (rank, width) = (cell.rank, 0.0);
             }
-            let offsets = |sizes: &[f64]| {
-                let mut p = 0.0;
-                sizes
-                    .iter()
-                    .map(|s| {
-                        let old = p;
-                        p += s + gap;
-                        old
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let xs = offsets(&widths);
-            let ys = offsets(&heights);
-            for (i, cell) in ordered.into_iter().enumerate() {
-                let x = xs.get(i % n.max(1)).ok_or_else(|| invalid("layout column is unavailable"))?;
-                let y = ys.get(i / n.max(1)).ok_or_else(|| invalid("layout row is unavailable"))?;
-                cells.push((cell.key, anchor.0 + x, anchor.1 + y));
-            }
+            (cell.x, cell.y) = (x, y);
+            y += align(cell.height) + gap;
+            width = width.max(align(cell.width));
         }
-        Mode::Layered => {
-            let mut groups: BTreeMap<usize, Vec<Cell<K>>> = BTreeMap::new();
-            for cell in ordered {
-                let rank = ranks.get(&cell.key).ok_or_else(|| invalid("layout rank is unavailable"))?;
-                groups.entry(*rank).or_default().push(cell);
-            }
-            let mut x = anchor.0;
-            for group in groups.values() {
-                let width = group.iter().map(|cell| align(cell.width)).fold(0.0_f64, f64::max);
-                let mut y = anchor.1;
-                for cell in group {
-                    cells.push((cell.key, x, y));
-                    y += align(cell.height) + gap;
-                }
-                x += width + gap;
-            }
+        return Ok(());
+    }
+    // Positive vertical overlap is transitive: a tall card may bridge a row chain.
+    // Touching intervals start separate rows. Resolve every component left-to-right.
+    let (mut row, mut bottom) = (0.0, f64::NEG_INFINITY);
+    for cell in &mut *cells {
+        if cell.y >= bottom {
+            row = cell.y;
+        }
+        bottom = bottom.max(cell.y + cell.height);
+        cell.y = row;
+    }
+    sort(cells);
+    let count = cells.len();
+    let n = columns.unwrap_or_else(|| {
+        let mut n = 1usize;
+        while n.saturating_mul(n) < count {
+            n += 1;
+        }
+        n
+    });
+    let n = n.max(1);
+    let mut xs = vec![0.0_f64; n];
+    let mut ys = vec![0.0_f64; count.div_ceil(n)];
+    for (i, cell) in cells.iter().enumerate() {
+        if let (Some(w), Some(h)) = (xs.get_mut(i % n), ys.get_mut(i / n)) {
+            (*w, *h) = (w.max(align(cell.width)), h.max(align(cell.height)));
         }
     }
-    Ok(cells)
+    // Where each starts, from how large it is.
+    for (sizes, start) in [(&mut xs, anchor.0), (&mut ys, anchor.1)] {
+        let mut at = 0.0;
+        for size in sizes {
+            let next = at + *size + gap;
+            *size = start + at;
+            at = next;
+        }
+    }
+    for (i, cell) in cells.iter_mut().enumerate() {
+        cell.x = *xs.get(i % n).ok_or_else(|| invalid("layout column is unavailable"))?;
+        cell.y = *ys.get(i / n).ok_or_else(|| invalid("layout row is unavailable"))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
