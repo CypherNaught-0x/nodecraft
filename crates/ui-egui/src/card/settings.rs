@@ -67,6 +67,8 @@ pub(super) struct Settings<'a> {
     pub outdated: bool,
     pub export_folder: Option<&'a str>,
     pub include_recipe: bool,
+    /// The parameters that have a row, in order: worked out once, for a card asks for them many times a frame.
+    rows: Vec<&'a ParamSpec>,
 }
 
 impl<'a> Settings<'a> {
@@ -91,18 +93,26 @@ impl<'a> Settings<'a> {
             outdated: false,
             export_folder: None,
             include_recipe: false,
+            rows: Vec::new(),
         };
+        settings.rows = settings.shown();
         let file = |empty: bool| settings.rows().find(|spec| matches!(spec.control, ParamControl::Asset { .. }) && settings.value(spec).is_none() == empty);
         // A source has the left half of its first row of ports to spare.
         let row = node.inputs.is_empty() && descriptor.is_some_and(|d| d.inputs.is_empty() && !d.outputs.is_empty());
         let held = file(false).filter(|_| row);
         let missing = file(true).filter(|_| layout == nodecraft_graph::CardLayout::Roomy);
         (settings.held, settings.missing) = (held, missing);
+        // What the slot or the row of its port says has none here.
+        settings.rows.retain(|spec| [missing, held].iter().flatten().all(|file| file.name != spec.name));
         settings
     }
 
-    /// The parameters that have a row, the model first: everything else depends on it.
     fn rows(&self) -> impl Iterator<Item = &'a ParamSpec> + use<'a, '_> {
+        self.rows.iter().copied()
+    }
+
+    /// The parameters there is something to set of, the model first: everything else depends on it.
+    fn shown(&self) -> Vec<&'a ParamSpec> {
         let specs = self.descriptor.map_or(&[][..], |d| d.params.params.as_slice());
         let shown = |spec: &&'a ParamSpec| {
             self.visible.is_some_and(|visible| visible.contains(&spec.name))
@@ -110,12 +120,12 @@ impl<'a> Settings<'a> {
                 // is the point of a clean board (#321).
                 && !generate::owns_parameter(self.composer, self.roles, &spec.name)
                 && self.in_footer != Some(spec.name.as_str())
-                && [self.missing, self.held].iter().flatten().all(|file| file.name != spec.name)
                 // A workflow card's model is fixed: it runs the workflow it holds.
                 && !(self.node.kind == nodecraft_nodes::comfy_workflow::ID && spec.name == nodecraft_nodes::comfy_workflow::MODEL)
         };
-        let first = specs.iter().filter(shown).filter(|spec| self.is_model(spec));
-        first.chain(specs.iter().filter(shown).filter(|spec| !self.is_model(spec)))
+        let (mut rows, rest): (Vec<_>, Vec<_>) = specs.iter().filter(shown).partition(|spec| self.is_model(spec));
+        rows.extend(rest);
+        rows
     }
 
     fn is_model(&self, spec: &ParamSpec) -> bool {
