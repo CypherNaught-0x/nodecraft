@@ -4,6 +4,9 @@ use crate::icons::Icon;
 use nodecraft_engine::layout_cmds::{LayoutContext, requested_card_layout, requested_nodes};
 use nodecraft_graph::layout::Extent;
 use serde_json::Value as Json;
+pub(super) const COMMAND: &str = "canvas.auto_format";
+pub(super) const TIDY: &str = "Tidy up all cards";
+pub(super) const ABOUT_TIDY: &str = "Make every card as tall as what it shows, and arrange them all";
 // Consume a disabled toolbar's pointer input before *any* widgets are built, including
 // editors supplied by a host before app.show. The capability lasts just one pass and is
 // rearmed by the visible owner; it never restores a prior focus or changes focus policy.
@@ -170,7 +173,7 @@ impl NodeCraftApp {
     pub(super) fn layout_enabled_scoped(&mut self, ctx: &egui::Context, params: &Json, owner: Option<egui::Id>) -> Result<(), Error> {
         let host = self.layout_context(ctx, owner, params);
         let old = self.session.swap_resource(Some(host));
-        let result = self.session.enabled("canvas.auto_format", params);
+        let result = self.session.enabled(COMMAND, params);
         self.session.swap_resource(old);
         result
     }
@@ -180,7 +183,7 @@ impl NodeCraftApp {
     fn dispatch_layout_scoped(&mut self, ctx: &egui::Context, params: &Json, owner: Option<egui::Id>) -> Result<Json, Error> {
         let host = self.layout_context(ctx, owner, params);
         let old = self.session.swap_resource(Some(host));
-        let result = self.session.dispatch("canvas.auto_format", params);
+        let result = self.session.dispatch(COMMAND, params);
         self.session.swap_resource(old);
         if result.is_ok() {
             ctx.request_repaint();
@@ -191,9 +194,30 @@ impl NodeCraftApp {
     pub(super) fn layout_impact(&mut self, ctx: &egui::Context, params: &Json) -> Result<nodecraft_engine::impact::Impact, Error> {
         let host = self.layout_context(ctx, None, params);
         let old = self.session.swap_resource(Some(host));
-        let result = self.session.impact("canvas.auto_format", params);
+        let result = self.session.impact(COMMAND, params);
         self.session.swap_resource(old);
         result
+    }
+    /// Whether all cards could be arranged from a card's menu.
+    pub(super) fn tidy_available(&self, ctx: &egui::Context) -> bool {
+        !self.layout_busy(ctx)
+    }
+    /// Makes every card as tall as what it shows and arranges them all for it, along their wires where there are
+    /// any, in one undo step. How a canvas from before cards could be that tall gets there. `owner` is the menu
+    /// it was asked from; whether it was done.
+    pub(super) fn tidy_up(&mut self, ctx: &egui::Context, owner: Option<egui::Id>) -> bool {
+        let Some(scene) = self.session.document().canvases().get(&self.canvas) else { return false };
+        let nodes: Vec<_> = scene.nodes().keys().copied().collect();
+        let result = if nodes.len() < 2 {
+            // Nothing to arrange it by.
+            self.session.dispatch("canvas.set_card_layout", &json!({"canvas": self.canvas, "layout": nodecraft_graph::CardLayout::Roomy}))
+        } else {
+            let mode = if scene.edges().is_empty() { "grid" } else { "layered" };
+            self.dispatch_layout_scoped(ctx, &json!({"mode": mode, "nodes": nodes, "card_layout": nodecraft_graph::CardLayout::Roomy}), owner)
+        };
+        self.notice = result.as_ref().err().and_then(|error| self.notices.error(error.message.as_str()));
+        ctx.request_repaint();
+        result.is_ok()
     }
     fn layout_busy(&self, ctx: &egui::Context) -> bool {
         self.model_choice.is_some()

@@ -23,6 +23,15 @@ impl NodeCraftApp {
                 Err(_) => {}
             }
         }
+        let cards = self.session.document().canvases().get(&self.canvas).is_some_and(|canvas| !canvas.nodes().is_empty());
+        if let Some(spec) = self.session.registry().specs().find(|spec| cards && spec.id == super::layout::COMMAND) {
+            // With all it needs, which its own name doesn't say.
+            entries.push(palette::Entry {
+                label: super::layout::TIDY.into(),
+                summary: super::layout::ABOUT_TIDY.into(),
+                ..palette::Entry::command(spec, None)
+            });
+        }
         palette::sort(&mut entries);
         entries
     }
@@ -41,6 +50,10 @@ impl NodeCraftApp {
                     false
                 }
             }
+        } else if id == super::layout::COMMAND {
+            Palette::release_text_focus(ctx);
+            self.text_focused = canvas::text_input_focused(ctx);
+            self.tidy_up(ctx, None)
         } else {
             self.dispatch_palette_command(id)
         }

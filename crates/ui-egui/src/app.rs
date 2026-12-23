@@ -1977,6 +1977,7 @@ impl NodeCraftApp {
         let mut wire_command = None;
         // The owning context menu may invoke layout; unrelated popups have no such route.
         let layout_context_ready = self.layout_base_available(ui.ctx());
+        let tidy_ready = self.tidy_available(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         let comfy_choices = comfy_server::ServerChoices::of(&self.provider_settings());
         let mut act = None;
@@ -2377,6 +2378,7 @@ impl NodeCraftApp {
                                 allowed: card_menu::Allowed {
                                     save: owned && !file_owns_input && !file_menu_owns_input,
                                     layout: layout_context_ready && owned,
+                                    tidy: tidy_ready && owned,
                                     comment: owned && !self.text_focused && !canvas::text_input_focused(ui.ctx()),
                                     tag: tag_menu_allowed,
                                 },

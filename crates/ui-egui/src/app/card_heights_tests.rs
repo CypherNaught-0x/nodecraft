@@ -126,6 +126,26 @@ fn pictures_of_cards_as_tall_as_what_they_show() {
     }
 }
 
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_an_old_canvas_tidied_up() {
+    let entry = nodecraft_engine::templates::entries().unwrap().into_iter().next().unwrap();
+    for tidied in [false, true] {
+        let mut app = NodeCraftApp::headless().unwrap();
+        app.session.dispatch("template.add", &json!({"id": entry.id})).unwrap();
+        app.canvas = entry.canvas;
+        pictured(if tidied { "tidy-after" } else { "tidy-before" }, Vec2::new(1440.0, 900.0), app, |h| {
+            let ctx = h.ctx.clone();
+            if tidied {
+                assert!(h.state_mut().tidy_up(&ctx, None));
+            }
+            h.run_steps(5);
+            h.state_mut().dispatch_navigation(&ctx, "canvas.fit_all", &json!({})).unwrap();
+            h.run_steps(30);
+        });
+    }
+}
+
 /// Where the bottom edges of all cards of a project are, and where they were.
 fn bottoms(app: &mut NodeCraftApp, canvas: CanvasId) -> Vec<(String, f32, f32)> {
     app.navigation.geometry.refresh(&mut app.session, canvas, app.theme);
@@ -194,4 +214,55 @@ fn a_new_canvas_has_room_for_what_its_cards_show_and_an_old_one_can_be_given_it(
     assert!(height(&app) > low + 100.0, "an upright picture has all of its height: {low} -> {}", height(&app));
     app.session.dispatch("edit.undo", &json!({})).unwrap();
     assert_eq!(height(&app), low);
+}
+
+fn overlaps(app: &mut NodeCraftApp) -> usize {
+    let canvas = app.canvas;
+    app.navigation.geometry.refresh(&mut app.session, canvas, app.theme);
+    let rects: Vec<_> = app.navigation.geometry.rects.values().copied().collect();
+    rects.iter().enumerate().map(|(n, a)| rects.iter().skip(n + 1).filter(|b| a.intersects(**b)).count()).sum()
+}
+
+#[test]
+fn tidying_up_lets_the_cards_of_an_old_canvas_grow_and_moves_them_apart_in_one_step() {
+    use egui_kittest::kittest::Queryable as _;
+    for by_menu in [true, false] {
+        let app = gallery(CardLayout::Compact);
+        let canvas = app.canvas;
+        let before = app.session.document().clone();
+        let mut h = egui_kittest::Harness::builder().with_size(Vec2::new(1440.0, 900.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        h.state_mut().view = CanvasView { zoom: 1.0, pan: Vec2::new(70.0, 170.0) };
+        let node = NodeId::from_bytes([2; 16]);
+        h.state_mut().selection.only(node);
+        h.run_steps(5);
+        if by_menu {
+            card_toolbar::press(&mut h, card::MENU);
+            h.run_steps(3);
+            h.get_by_label(layout::TIDY).click();
+        } else {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+            h.run_steps(3);
+            h.event(egui::Event::Text("tidy up".into()));
+            h.run_steps(3);
+            h.key_press(egui::Key::Enter);
+        }
+        h.run_steps(5);
+        assert_eq!(h.state().notice, None, "by menu {by_menu}");
+        assert_eq!(h.state().session.document().canvases()[&canvas].card_layout(), CardLayout::Roomy, "by menu {by_menu}");
+        assert_eq!(overlaps(h.state_mut()), 0, "by menu {by_menu}");
+        h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+        let positions = |document: &nodecraft_graph::Project| document.canvases()[&canvas].nodes().values().map(|node| (node.id, node.pos)).collect::<Vec<_>>();
+        assert_eq!(positions(h.state().session.document()), positions(&before), "one step");
+        assert_eq!(h.state().session.document().canvases()[&canvas].card_layout(), CardLayout::Compact);
+    }
+}
+
+#[test]
+fn a_canvas_with_one_card_is_tidied_up_as_well() {
+    let ctx = egui::Context::default();
+    let mut app = Gallery::new(CardLayout::Compact);
+    app.add("source.image", "", &[], vec![]);
+    let mut app = app.app;
+    assert!(app.tidy_up(&ctx, None), "{:?}", app.notice);
+    assert_eq!(app.card_heights(), CardLayout::Roomy);
 }
