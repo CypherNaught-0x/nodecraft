@@ -493,3 +493,7 @@ fn keys(ui: &Ui, t: &Tokens, text: &str) -> Arc<Galley> {
 #[cfg(test)]
 #[path = "controls/controls_tests.rs"]
 mod controls_tests;
+
+#[cfg(test)]
+#[path = "controls/bare_tests.rs"]
+mod bare_tests;
