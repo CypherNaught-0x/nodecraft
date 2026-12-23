@@ -201,7 +201,7 @@ fn a_rows_aspect_and_model_are_set_from_the_table_and_a_swap_says_what_it_drops(
     all.sort_unstable();
     assert_eq!(h.state().model_choice.as_ref().unwrap().nodes(), all);
     choose_model(&mut h, "mock-square");
-    assert_eq!(h.query_all_by_label_contains("Drop aspect").count(), 2, "the swap reports the setting the new model doesn't have, per row");
+    assert_eq!(h.query_all_by_label_contains("Not carried over: aspect.").count(), 2, "the swap reports the setting the new model doesn't have, per row");
     let at = h.get_by_label("Apply model change").rect().center();
     click_steps(&mut h, at);
     for id in &rows {

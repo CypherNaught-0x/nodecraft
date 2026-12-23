@@ -345,3 +345,41 @@ fn the_list_still_scrolls_in_the_smallest_window() {
     // Eighteen of the first twenty can be chosen (009 and 019 can't).
     assert_highlight_in_view(&h, "a model 013");
 }
+
+/// Where a list has no room for one row of the usual height, a lower one still marks the one in use and
+/// says what its price is for.
+#[test]
+fn a_low_row_keeps_the_unit_and_the_one_in_use() {
+    let toml = model("a", 1).replace("type = \"free\"", "type = \"per_call\"\nprice = \"0.04 USD\"");
+    let (catalog, picker) = {
+        let catalog = Catalog::from_toml(&toml).unwrap();
+        let picker = ModelPicker::for_targets(&catalog, |_| Ok(())).unwrap();
+        (catalog, ModelPicker { current: ["a.m001".to_owned()].into_iter().collect(), ..picker })
+    };
+    let h = Harness::builder().with_size(egui::vec2(300.0, 60.0)).build_ui(move |ui| {
+        picker.model_row(ui, catalog.get("a.m001").unwrap(), None, false, true, &T);
+    });
+    let row = h.get_by_label("a model 001");
+    assert_eq!(row.rect().height(), T.control_height);
+    assert_eq!(row.accesskit_node().value().as_deref(), Some("In use, 0.04 USD per call"));
+}
+
+/// Under its provider a model's name and description don't say again who makes it.
+#[test]
+fn a_row_says_only_what_its_head_doesnt() {
+    for (label, provider, wanted) in [
+        ("FLUX.2 max (BFL)", "bfl", "FLUX.2 max"),
+        ("LTX 2.3 Pro (fal)", "fal", "LTX 2.3 Pro"),
+        ("GPT OSS 120B (Groq)", "huggingface", "GPT OSS 120B (Groq)"),
+        ("SDXL (local)", "comfyui", "SDXL (local)"),
+        ("Veo 3.1", "google-veo", "Veo 3.1"),
+        ("(BFL)", "bfl", "(BFL)"),
+    ] {
+        assert_eq!(list::own_name(label, provider), wanted, "{label}");
+    }
+    assert_eq!(list::without_name("FLUX.2 max image generation from a prompt.", "FLUX.2 max"), "Image generation from a prompt.");
+    assert_eq!(list::without_name("FLUX.2 max, BFL's best.", "FLUX.2 max"), "BFL's best.");
+    for whole in ["FLUX.2 max.", "FLUX.2 maximal pictures.", "Pictures from a prompt.", "é"] {
+        assert_eq!(list::without_name(whole, "FLUX.2 max"), whole);
+    }
+}

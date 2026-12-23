@@ -331,7 +331,12 @@ impl NodeCraftApp {
                         ui.spacing_mut().item_spacing.y = t.space_s;
                         ui.title("Review model change");
                         let cards = if preview.targets.len() == 1 { "1 card".to_owned() } else { format!("{} cards", preview.targets.len()) };
-                        ui.label(format!("Change {cards} to {}", preview.model));
+                        let catalog = choice.snapshot.run_catalog();
+                        let catalog = catalog.catalog();
+                        // Its name; the id it is known by in files and commands on hover.
+                        let named = |id: &str| catalog.get(id).map_or_else(|| id.to_owned(), |model| model.label.clone());
+                        let to = named(&preview.model);
+                        ui.label(format!("Change {cards} to {to}")).on_hover_text(preview.model.as_str());
                         if let Some((_, name)) = &choice.server_model {
                             ui.label(format!("Checkpoint from the ComfyUI server: {name}"));
                         }
@@ -360,22 +365,21 @@ impl NodeCraftApp {
                                         || target.id.to_string(),
                                         |node| card::title(node, self.session.kinds().get(&node.kind).ok().map(|kind| kind.descriptor())),
                                     );
-                                    let before = target.previous_model.as_deref().unwrap_or(if self.model_chosen(target.id) {
-                                        "Unavailable saved model"
-                                    } else {
-                                        card::NO_MODEL
-                                    });
+                                    let before = target.previous_model.as_deref().map(named);
+                                    let before =
+                                        before.as_deref().unwrap_or(if self.model_chosen(target.id) { "Unavailable saved model" } else { card::NO_MODEL });
                                     ui.label(Role::Name.text(card, t.text));
-                                    controls::note(ui, &t, &format!("{before} to {}", preview.model));
-                                    for dropped in &target.dropped {
-                                        ui.label(format!("Drop {}: {}", spoken(&dropped.param), reason_label(&dropped.reason)));
+                                    let ids = format!("{} to {}", target.previous_model.as_deref().unwrap_or(before), preview.model);
+                                    controls::note(ui, &t, &format!("{before} to {to}")).on_hover_text(ids);
+                                    let mut say = |text: String| ui.add(egui::Label::new(Role::Hint.text(text, t.text)).wrap());
+                                    for (why, names) in by_reason(&target.dropped) {
+                                        say(format!("Not carried over: {names}. {why}"));
                                     }
-                                    for name in &target.reset {
-                                        ui.label(format!("Reset {}: hidden or disabled under the destination's rules", spoken(name)));
+                                    if !target.reset.is_empty() {
+                                        say(format!("Reset: {}. {to} hides or switches these off.", listed(target.reset.iter())));
                                     }
                                     if !target.defaults.is_empty() {
-                                        let names: Vec<String> = target.defaults.iter().map(|name| spoken(name)).collect();
-                                        ui.label(format!("Use destination default: {}", names.join(", ")));
+                                        say(format!("Set as {to} suggests: {}.", listed(target.defaults.iter())));
                                     }
                                     ui.add_space(t.space_xs);
                                 }
@@ -518,17 +522,38 @@ fn spoken(param: &str) -> String {
     param.replace('_', " ")
 }
 
-fn reason_label(code: &str) -> &str {
+/// Several parameters in one go.
+fn listed<'a>(params: impl Iterator<Item = &'a String>) -> String {
+    params.map(|param| spoken(param)).collect::<Vec<_>>().join(", ")
+}
+
+/// What a change of model leaves behind, each reason once with all it holds for.
+fn by_reason(dropped: &[nodecraft_engine::model_swap::Dropped]) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    for one in dropped {
+        let why = reason_label(&one.reason);
+        match out.iter_mut().find(|(known, _)| *known == why) {
+            Some((_, names)) => {
+                names.push_str(", ");
+                names.push_str(&spoken(&one.param));
+            }
+            None => out.push((why, spoken(&one.param))),
+        }
+    }
+    out
+}
+
+fn reason_label(code: &str) -> &'static str {
     match code {
-        "not_in_source" => "not declared by the saved source contract",
-        "not_in_target" => "not supported by the destination",
-        "control_changed" => "control type changed",
-        "unit_changed" => "units differ",
-        "meaning_changed" => "parameter meaning differs",
-        "unverified_meaning" => "shared meaning is not verified between models",
-        "invalid_in_target" => "outside destination types, options or range",
-        "source_unavailable" => "saved source model is unavailable; no value compatibility can be inferred",
-        _ => "not compatible",
+        "not_in_source" => "The model used until now doesn't describe this.",
+        "not_in_target" => "The new model doesn't have this.",
+        "control_changed" => "The new model sets this in another way.",
+        "unit_changed" => "The new model counts this in other units.",
+        "meaning_changed" => "This means something else to the new model.",
+        "unverified_meaning" => "Nothing says it means the same to both models.",
+        "invalid_in_target" => "The value is outside what the new model takes.",
+        "source_unavailable" => "The model used until now isn't known here, so its values can't be compared.",
+        _ => "The two models don't match here.",
     }
 }
 

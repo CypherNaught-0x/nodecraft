@@ -543,3 +543,15 @@ fn a_card_whose_model_left_the_catalog_still_says_it_is_unavailable() {
     let said = quote_blocked(&mut h);
     assert!(said.contains("model") && said.contains("unavailable") && !said.contains("chosen"), "{said}");
 }
+
+/// Settings lost for one reason are said in one sentence, and none is left out.
+#[test]
+fn lost_settings_are_gathered_by_reason() {
+    let lost = |param: &str, reason: &str| nodecraft_engine::model_swap::Dropped { param: param.into(), reason: reason.into() };
+    let all = [lost("seed", "not_in_target"), lost("image_size", "invalid_in_target"), lost("safety_level", "not_in_target"), lost("x", "new")];
+    let said = by_reason(&all);
+    assert_eq!(said.len(), 3);
+    assert_eq!(said[0], ("The new model doesn't have this.", "seed, safety level".to_owned()));
+    assert_eq!(said[1].1, "image size");
+    assert_eq!(said[2].1, "x");
+}

@@ -17,7 +17,7 @@ const DETAILS: f32 = 200.0;
 
 /// What the pointer or the keyboard did to a row.
 #[derive(Default)]
-struct Touched {
+pub(super) struct Touched {
     chosen: bool,
     /// The pointer moved onto it, or the keyboard did.
     came: bool,
@@ -171,37 +171,70 @@ impl ModelPicker {
         done
     }
 
-    fn model_row(&self, ui: &mut egui::Ui, model: &ModelDescriptor, unavailable: Option<&str>, lit: bool, low: bool, t: &Tokens) -> Touched {
+    pub(super) fn model_row(&self, ui: &mut egui::Ui, model: &ModelDescriptor, unavailable: Option<&str>, lit: bool, low: bool, t: &Tokens) -> Touched {
         let [amount, unit] = price::price_parts(model);
         let time = price::usual_time(model.latency_s);
         let below = if unit.is_empty() { time } else { format!("{unit}, {time}") };
         // The day it ends decides more than what it is good at.
         let hint = model.retires.as_ref().map_or_else(|| model.description.clone(), |retires| format!("Ends {}. {}", retires.on, model.description));
         let why_not = unavailable.map(crate::palette::sentence);
+        // Its provider stands above the rows, and its name before the hint.
+        let provider = provider_name(&model.provider);
+        let name = own_name(&model.label, &model.provider);
+        let brief = without_name(&hint, name);
         let row = ObjectRow {
-            picture: Tile::Letter(&model.label),
+            picture: Tile::Letter(provider),
             name: &model.label,
             hint: &hint,
+            short: Some([name, &brief]),
             right: [&amount, &below],
             chosen: self.current.contains(&model.id).then_some("In use"),
             lit,
             why_not: why_not.as_deref(),
             low: true,
         };
-        let response = shown(ui, row, low, t);
+        let rate = [amount.as_str(), unit.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+        let response = shown(ui, row, &rate, low, t);
         Touched::by(ui, &response)
     }
 }
 
-/// A row, or a lower one with only its name and price.
-fn shown(ui: &mut egui::Ui, row: ObjectRow<'_>, low: bool, t: &Tokens) -> egui::Response {
-    if low {
-        let [amount, _] = row.right;
-        MenuRow { name: row.name, detail: Some(amount).filter(|amount| !amount.is_empty()), open: row.lit, why_not: row.why_not, ..Default::default() }
-            .show(ui, t)
-    } else {
-        row.show(ui, t)
+/// A model's label without the provider in brackets after it: "FLUX.2 max (BFL)" under Black Forest Labs.
+/// Brackets that say something else, such as who runs it, stay.
+pub(super) fn own_name<'a>(label: &'a str, provider: &str) -> &'a str {
+    let Some((name, inside)) = label.strip_suffix(')').and_then(|label| label.rsplit_once(" (")) else { return label };
+    let inside = inside.to_lowercase();
+    let known = provider == inside || provider_name(provider).to_lowercase().contains(&inside);
+    if known && !name.is_empty() && !inside.is_empty() { name } else { label }
+}
+
+/// A description without the model's name at its start.
+pub(super) fn without_name(text: &str, name: &str) -> String {
+    let rest = text.get(..name.len()).filter(|start| start.eq_ignore_ascii_case(name)).and_then(|_| text.get(name.len()..));
+    // Only a whole word, followed by more words: "FLUX.2 pro image generation", "FLUX.2 max, the best".
+    match rest.and_then(|rest| rest.strip_prefix(", ").or_else(|| rest.strip_prefix(' '))) {
+        Some(rest) if !rest.is_empty() => crate::palette::sentence(rest),
+        _ => text.to_owned(),
     }
+}
+
+/// A row, or a lower one with its name, whether it is the one in use, and `price`: the whole rate,
+/// with what it is for.
+fn shown(ui: &mut egui::Ui, row: ObjectRow<'_>, price: &str, low: bool, t: &Tokens) -> egui::Response {
+    if !low {
+        return row.show(ui, t);
+    }
+    let facts: Vec<&str> = row.chosen.into_iter().chain([price]).filter(|fact| !fact.is_empty()).collect();
+    let facts = facts.join(", ");
+    MenuRow {
+        icon: row.chosen.map(|_| Icon::Check),
+        name: row.name,
+        detail: Some(facts.as_str()).filter(|facts| !facts.is_empty()),
+        open: row.lit,
+        why_not: row.why_not,
+        ..Default::default()
+    }
+    .show(ui, t)
 }
 
 /// The line under a head that says where its rows come from.
@@ -258,17 +291,19 @@ fn server_row(ui: &mut egui::Ui, server: &ServerSection, row: Row, lit: bool, lo
         }
         Row::ServerModel(g, e) => {
             let Some(entry) = server.groups.get(g).and_then(|group| group.entries.get(e)) else { return nothing };
+            let free = if entry.unavailable.is_none() { "Free" } else { "" };
             let row = ObjectRow {
                 picture: Tile::Letter(&entry.name),
                 name: &entry.name,
                 hint: &entry.detail,
-                right: [if entry.unavailable.is_none() { "Free" } else { "" }, ""],
+                right: [free, ""],
                 chosen: entry.current.then_some("In use"),
                 lit,
                 why_not: entry.unavailable.as_deref(),
                 low: true,
+                ..Default::default()
             };
-            let response = shown(ui, row, low, t);
+            let response = shown(ui, row, free, low, t);
             Touched::by(ui, &response)
         }
         Row::Workflows => {
@@ -287,7 +322,7 @@ fn server_row(ui: &mut egui::Ui, server: &ServerSection, row: Row, lit: bool, lo
                 low: true,
                 ..Default::default()
             };
-            let response = shown(ui, row, low, t);
+            let response = shown(ui, row, "", low, t);
             Touched::by(ui, &response)
         }
         Row::Provider(_) | Row::Model(_) => nothing,
@@ -299,7 +334,7 @@ fn problem(ui: &mut egui::Ui, icon: Icon, text: &str, color: egui::Color32, t: &
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = t.space_xs;
         controls::mark(ui, t, icon, color, Role::Hint.line_height());
-        ui.add(egui::Label::new(Role::Hint.text(text, color)).truncate()).on_hover_text(text);
+        ui.add(egui::Label::new(Role::Hint.text(text, t.text)).truncate()).on_hover_text(text);
     });
 }
 
