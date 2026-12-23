@@ -11,6 +11,7 @@
 //! Each entry has its kind's icon in its colour (colour is never the only cue), a close
 //! button (Escape dismisses the focused one) and an optional command button. Only the newest
 //! [`VISIBLE`] show, newest on top. All of it is view state: nothing here touches the document.
+use super::shell::notice_place::{self, Ground, Place};
 use super::*;
 use crate::controls::{self, Look, Size};
 use crate::icons::Icon;
@@ -135,24 +136,21 @@ impl Line {
     }
 }
 
-/// Work going on, above the corner of the notices, and the button that stops it. `ratio` is how far it
-/// is, where that is known. Returns whether to stop.
+/// Work going on, above the notices, and the button that stops it. `ratio` is how far it is, where
+/// that is known. Returns whether to stop.
 pub(super) fn working(ctx: &egui::Context, t: &Tokens, id: &str, words: String, ratio: Option<f32>, stop: &str) -> bool {
-    let shown = egui::Area::new(egui::Id::new(id))
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::LEFT_BOTTOM, Vec2::new(t.card_padding, -t.card_padding * 6.0))
-        .show(ctx, |ui| {
-            let frame = crate::theme::bar_frame(t).inner_margin(Vec2::splat(t.space_m));
-            frame.show(ui, |ui| {
-                ui.set_max_width(t.notice_width.min((ctx.content_rect().width() - 4.0 * t.card_padding).max(t.control_height)));
-                ui.spacing_mut().item_spacing.y = t.space_s;
-                ui.add(egui::Label::new(Type::Name.text(words, t.text)).wrap());
-                if let Some(ratio) = ratio {
-                    controls::progress(ui, t, ratio);
-                }
-                controls::button(stop).size(Size::Card).show(ui, t).clicked()
-            })
-        });
+    let shown = notice_place::above(ctx, egui::Id::new(id), t, |ui, width| {
+        let frame = crate::theme::bar_frame(t).inner_margin(Vec2::splat(t.space_m));
+        frame.show(ui, |ui| {
+            ui.set_max_width(width);
+            ui.spacing_mut().item_spacing.y = t.space_s;
+            ui.add(egui::Label::new(Type::Name.text(words, t.text)).wrap());
+            if let Some(ratio) = ratio {
+                controls::progress(ui, t, ratio);
+            }
+            controls::button(stop).size(Size::Card).show(ui, t).clicked()
+        })
+    });
     shown.inner.inner
 }
 
@@ -183,42 +181,28 @@ pub(crate) struct Notices {
     tall: f32,
 }
 
-/// How wide the stack may be, and how tall where it stands below an open panel.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Place {
-    pub width: f32,
-    pub height: Option<f32>,
-}
-
 impl Notices {
-    /// The stack never lies on an open panel's controls: it stays left of one, or, in a window too narrow
-    /// for that, keeps to a few lines at the bottom, which panels then leave free ([`Self::strip`]).
-    /// `size` is what it took last.
-    pub(crate) fn make_room(&mut self, ctx: &egui::Context, viewport: Rect, size: Option<Vec2>, t: &Tokens) -> Place {
-        /// Narrower than this its words would take a line each.
-        const NARROWEST: f32 = 240.0;
-        let around = 2.0 * (t.card_padding + t.space_m);
-        let full = t.notice_width.min((viewport.width() - 4.0 * t.card_padding).max(0.0));
-        let gap = t.navigation_gap + t.card_padding;
+    /// The stack never lies on an open panel's controls, a bar or the zoom pill: it stands beside them,
+    /// or, in a window with no room for that, keeps to a few lines at the bottom, which panels then
+    /// leave free ([`Self::strip`]). `size` is what it took last.
+    pub(crate) fn make_room(&mut self, ctx: &egui::Context, ground: &Ground, size: Option<Vec2>, t: &Tokens) -> Place {
         match (size, self.strip) {
             (Some(size), None) => self.tall = size.y,
-            (None, None) => self.tall = t.card_row_height,
+            (None, None) => self.tall = t.card_row_height + 2.0 * t.space_s,
             _ => {}
         }
-        // Panels end above the strip while there is one; they would reach lower without it.
-        let reach = viewport.bottom() - self.tall - gap - self.strip.unwrap_or(0.0);
-        let low = crate::floating::open_panels(ctx).into_iter().filter(|panel| panel.bottom() > reach);
-        let left = low.map(|panel| panel.left()).fold(f32::INFINITY, f32::min);
-        let free = left - viewport.left() - around;
-        let (place, strip) = if free >= full {
-            (Place { width: full, height: None }, None)
-        } else if free >= NARROWEST {
-            (Place { width: free, height: None }, None)
-        } else {
-            // Two lines of words and a button below them.
-            let height = t.icon_button_height + Type::Body.line_height() + t.card_row_height;
-            let taken = size.map_or(height + 2.0 * t.space_s, |size| size.y);
-            (Place { width: (viewport.width() - around).max(0.0), height: Some(height) }, Some(taken + 2.0 * t.card_padding))
+        let above = notice_place::height_above(ctx);
+        let (place, strip) = match ground.beside(self.tall + above, self.strip.unwrap_or(0.0), t) {
+            Some(place) => (place, None),
+            None => {
+                // Two lines of words and a button below them.
+                let around = 2.0 * t.space_s;
+                let most = ground.strip - ground.margin - t.space_s - around;
+                let height = (t.icon_button_height + Type::Body.line_height() + t.card_row_height).min(most).max(t.icon_button_height);
+                let taken = size.map_or(height + around, |size| size.y);
+                let place = Place { height: Some(height), ..ground.below(height + around, t) };
+                (place, Some(taken + ground.margin + t.space_s))
+            }
         };
         if self.strip != strip {
             self.strip = strip;

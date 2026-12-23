@@ -13,6 +13,7 @@ use crate::theme::Tokens;
 mod changed_price;
 pub(super) mod dock;
 pub(super) mod entries;
+pub(super) mod notice_place;
 pub(super) mod project_bar;
 pub(super) mod project_menu;
 pub(super) mod rail;
@@ -250,6 +251,33 @@ impl NodeCraftApp {
     pub(super) fn panel_left(&self) -> f32 {
         let frame = self.shell_frame();
         frame.content.left().max(frame.project.left())
+    }
+
+    /// What notices keep clear of.
+    pub(super) fn notice_ground(&self, ctx: &egui::Context) -> notice_place::Ground {
+        let t = self.theme.tokens();
+        let frame = self.shell_frame();
+        let beside = self.beside_dock();
+        let mut fixed: Vec<_> = frame.pieces().filter(|(name, _)| !matches!(*name, "rail" | "dock")).map(|(_, rect)| rect).collect();
+        // Whether or not something hides them just now, or notices would come and go with them.
+        if !self.on_sheet() && frame.room != Room::Tiny && (frame.dock.is_none() || frame.beside) {
+            let corner = crate::navigation::layout(beside, self.navigation.visible, t);
+            fixed.extend([corner.toolbar, corner.map]);
+        }
+        let mut panels = crate::floating::open_panels(ctx);
+        panels.extend(frame.dock);
+        if self.tag_filter.open && !self.on_sheet() {
+            panels.push(self.tag_rect());
+        }
+        notice_place::Ground {
+            viewport: self.viewport,
+            margin: frame.room.margin(t),
+            center: beside.center().x,
+            fixed,
+            left: frame.rail,
+            strip: frame.content.with_max_y(self.viewport.bottom()).height() / 2.0,
+            panels,
+        }
     }
 
     /// Draws the frame. Returns whether the pointer is on it.

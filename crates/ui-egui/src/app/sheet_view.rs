@@ -425,9 +425,9 @@ impl NodeCraftApp {
         if !blocked {
             self.drop_files(ui, viewport, t);
         }
-        self.show_notices(ui, viewport, t);
+        self.show_notices(ui, t);
         #[cfg(not(target_arch = "wasm32"))]
-        self.show_update_banner(ui, viewport, t);
+        self.show_update_banner(ui, t);
         self.text_focused = canvas::text_input_focused(ui.ctx());
         self.last_text_focus = self.text_focused.then(|| ui.ctx().memory(|m| m.focused())).flatten();
         self.arrange_dock(ui.ctx());

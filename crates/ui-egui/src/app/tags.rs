@@ -115,7 +115,9 @@ impl NodeCraftApp {
         let left = self.panel_left();
         let width = t.tag_panel_width.min((frame.actions.right().min(frame.content.right()) - left).max(1.0));
         let top = if self.search.open { self.search_rect().bottom() + t.navigation_gap } else { frame.content.top() };
-        let height = t.tag_panel_height.min((self.viewport.max.y - top - frame.room.margin(t)).max(1.0));
+        let height = t
+            .tag_panel_height
+            .min((self.viewport.max.y - top - frame.room.margin(t).max(self.notices.strip().min((self.viewport.max.y - top) / 2.0))).max(1.0));
         Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, height))
     }
     pub(super) fn tag_context(&mut self, ctx: &egui::Context) -> TagFilterContext {

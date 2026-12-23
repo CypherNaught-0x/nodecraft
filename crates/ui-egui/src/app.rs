@@ -2863,9 +2863,9 @@ impl NodeCraftApp {
             }
         }
         // All document-changing frame effects precede the last-check stamp test and paint.
-        self.show_notices(ui, viewport, t);
+        self.show_notices(ui, t);
         #[cfg(not(target_arch = "wasm32"))]
-        self.show_update_banner(ui, viewport, t);
+        self.show_update_banner(ui, t);
         self.navigation.finish_frame(ui.ctx());
         self.tag_focused = self.tag_filter.open && ui.ctx().memory(|m| m.focused()).is_some_and(|id| self.tag_focus_ids.contains(&id));
         self.search_focused = ui.ctx().memory(|m| m.focused()) == Some(self.search_input_id());
@@ -2895,7 +2895,7 @@ impl NodeCraftApp {
         ui.ctx().options_mut(|o| o.input_options.surrender_focus_on = surrender_focus_on);
     }
 
-    /// Every panel the top bar opens, on a canvas and on a sheet alike. Only the windows that
+    /// Every panel the bars and the project menu open, on a canvas and on a sheet alike. Only the windows that
     /// edit a card of the open canvas are drawn elsewhere.
     fn shared_panels(&mut self, ctx: &egui::Context, t: &Tokens) {
         self.keys_panel(ctx, t);

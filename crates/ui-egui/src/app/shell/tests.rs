@@ -466,7 +466,13 @@ fn render_the_frame() {
             h.state_mut().navigation.visible = true;
             save(&mut h, "map");
             h.state_mut().navigation.visible = false;
+            use crate::app::notices::NoticeKind;
+            h.state_mut().notice =
+                h.state_mut().notices.with_action(NoticeKind::Error, "The provider is busy. Nothing was charged.", "Show card", "canvas.fit_all");
+            save(&mut h, "notice-beside");
             h.state_mut().budgets.open = false;
+            h.state_mut().notify(NoticeKind::Success, "Saved 2 results to the folder.");
+            save(&mut h, "notices");
             open_entry(&mut h, "File");
             h.run_steps(4);
             reveal(&mut h, "Appearance");
