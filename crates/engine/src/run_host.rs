@@ -697,8 +697,8 @@ impl RunHost {
     }
 
     /// Gives up on the restored jobs of `project` that ran on `adapter`, which can't be followed
-    /// any more (its plugin's grant is gone, #174): each is reported with `reason` and its charge
-    /// settled as unresolved, since it may have been billed.
+    /// any more (its plugin's grant is gone, #174): each is reported with `reason`, and as possibly
+    /// charged, and its charge settled as unresolved, since it may have been billed.
     pub fn abandon(&mut self, project: ProjectId, adapter: &str, reason: &str) {
         let (gone, waiting): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.parked).into_iter().partition(|entry| entry.project == project && entry.target.adapter() == adapter);
@@ -708,7 +708,7 @@ impl RunHost {
             self.held.push(RunNotice::Failed {
                 canvas: entry.canvas,
                 node: entry.node,
-                reason: format!("it couldn't be followed after a restart: {reason}"),
+                reason: format!("it couldn't be followed after a restart: {reason}; it may have been charged"),
                 unsent: false,
             });
             self.journal_changed = true;

@@ -1386,9 +1386,13 @@ mod plugin_maker_tests {
         let tick = runs.tick(&mut session, C);
         assert_eq!(
             tick.notice,
-            Some((NoticeKind::Error, "A run failed: it couldn't be followed after a restart: its plugin is no longer enabled or granted".to_owned()))
+            Some((
+                NoticeKind::Error,
+                "A run failed: it couldn't be followed after a restart: its plugin is no longer enabled or granted; it may have been charged".to_owned()
+            ))
         );
-        assert!(runs.failure(C, N).is_some());
+        // The card takes from this what it says about a bill: no job is listed after a restart.
+        assert!(runs.failure(C, N).is_some_and(nodecraft_engine::run_jobs::says_may_be_billed));
         assert!(asked.lock().unwrap().is_empty(), "no provider was asked for: {:?}", asked.lock().unwrap());
         let saved = journal.load().unwrap().unwrap();
         assert!(saved.submitted.is_empty());
