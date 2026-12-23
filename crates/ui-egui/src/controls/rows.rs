@@ -315,6 +315,23 @@ fn unless_whole(response: Response, whole: bool, hint: &str) -> Response {
     if whole { response } else { response.on_hover_text(hint) }
 }
 
+/// The name of a thing in a row, which goes to it when clicked: cut where the row ends, underlined under
+/// the pointer.
+pub fn name_link(ui: &mut Ui, t: &Tokens, name: &str) -> Response {
+    let words = cut(ui, name, Role::Name.weight(500.0), ui.available_width());
+    let (rect, response) = ui.allocate_exact_size(vec2(words.size().x, t.min_target), Sense::click());
+    response.widget_info(|| info(WidgetType::Button, true, name, None));
+    if ui.is_rect_visible(rect) {
+        let at = egui::Align2::LEFT_CENTER.align_size_within_rect(words.size(), rect);
+        if state(ui, &response) != State::Rest {
+            ui.painter().hline(at.x_range(), at.bottom(), Stroke::new(t.stroke_hairline, t.text_muted));
+        }
+        ui.painter().galley(at.min, words, t.text);
+        ring(ui, &response, at, f32::from(t.control_radius), t);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// How tall a [`section_head`] is.
 pub fn section_height(t: &Tokens) -> f32 {
     t.space_m + Role::Caps.line_height() + t.space_xs

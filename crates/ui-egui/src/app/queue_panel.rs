@@ -65,7 +65,7 @@ impl NodeCraftApp {
             .default_width(t.side_panel_width.min(crate::floating::body_width(ctx, t)));
         let body = |ui: &mut egui::Ui| {
             if empty {
-                nothing_yet(ui, t);
+                controls::empty(ui, t, Icon::Queue, "Nothing has run yet", "Jobs appear here while they run.", None);
                 return;
             }
             let row = |ui: &mut egui::Ui, view: &JobView, action: &mut Option<Action>| {
@@ -78,14 +78,14 @@ impl NodeCraftApp {
                 of(Group::Now).for_each(|view| row(ui, view, &mut action));
             }
             if !held.is_empty() || of(Group::NeedsYou).peek().is_some() {
-                caption(ui, "Needs you", t);
+                controls::section_head(ui, t, "Needs you", "");
                 if !held.is_empty() {
                     self.held_section(ui, &held, t, &mut action);
                 }
                 of(Group::NeedsYou).for_each(|view| row(ui, view, &mut action));
             }
             if of(Group::Finished).peek().is_some() {
-                caption(ui, "Finished", t);
+                controls::section_head(ui, t, "Finished", "");
                 of(Group::Finished).for_each(|view| row(ui, view, &mut action));
             }
         };
@@ -235,15 +235,9 @@ impl NodeCraftApp {
                 let room = (ui.available_width() - price - t.space_m).max(t.control_height);
                 ui.scope(|ui| {
                     ui.set_max_width(room);
-                    let words = Role::Name.text(&title, t.text);
                     if node.is_none() {
-                        ui.add(egui::Label::new(words).truncate());
-                    } else if ui
-                        .add(egui::Button::new(words).frame(false).truncate())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Show this card")
-                        .clicked()
-                    {
+                        ui.add(egui::Label::new(Role::Name.text(&title, t.text)).truncate());
+                    } else if controls::name_link(ui, t, &title).on_hover_text("Show this card").clicked() {
                         *action = Some(Action::Show(view.canvas, view.node));
                     }
                 });
@@ -412,22 +406,6 @@ fn pictures(
     .collect()
 }
 
-/// What an empty queue says.
-fn nothing_yet(ui: &mut egui::Ui, t: &Tokens) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(t.space_l);
-        controls::tile(ui, t, Tile::Kind(Icon::Queue, t.text_muted), t.object_picture);
-        ui.add_space(t.space_xs);
-        ui.label(Role::Hint.text("Nothing has run yet. Jobs appear here while they run.", t.text_muted));
-        ui.add_space(t.space_l);
-    });
-}
-
-/// The small heading of a group.
-fn caption(ui: &mut egui::Ui, text: &str, t: &Tokens) {
-    ui.label(Role::Caps.text(text.to_uppercase(), t.text_muted));
-}
-
 /// A row: its picture, and what `add` says beside it. `column` stays free at the right.
 fn row(ui: &mut egui::Ui, picture: Tile<'_>, column: f32, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal_top(|ui| {
@@ -506,18 +484,17 @@ fn now(ui: &mut egui::Ui, jobs: &[JobView], behind: (usize, bool), t: &Tokens, a
     let count = stoppable(jobs).count();
     let (waiting, more) = behind;
     if count < 2 && !more {
-        caption(ui, "Now", t);
+        controls::section_head(ui, t, "Now", "");
         return;
     }
     let label = if count < 2 { "Cancel all".to_owned() } else { format!("Cancel all {count} jobs") };
-    ui.horizontal(|ui| {
-        caption(ui, "Now", t);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let button = controls::button(label).size(Size::Card).show(ui, t);
-            if button.on_hover_text("Stop everything running or queued, and what waits for it").clicked() {
-                *action = Some(Action::CancelAll);
-            }
-        });
+    let line = Vec2::new(ui.available_width(), t.card_row_height);
+    ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Max), |ui| {
+        let button = controls::button(label).size(Size::Card).show(ui, t);
+        if button.on_hover_text("Stop everything running or queued, and what waits for it").clicked() {
+            *action = Some(Action::CancelAll);
+        }
+        controls::section_head(ui, t, "Now", "");
     });
     let (billed, may_be) = may_be_billed(jobs);
     let unsent = match waiting {

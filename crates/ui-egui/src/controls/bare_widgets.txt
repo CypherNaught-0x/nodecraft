@@ -25,7 +25,6 @@
 9 crates/ui-egui/src/app/mask_editor.rs
 13 crates/ui-egui/src/app/ownership_panel.rs
 4 crates/ui-egui/src/app/project_storage.rs
-1 crates/ui-egui/src/app/queue_panel.rs
 7 crates/ui-egui/src/app/reader.rs
 1 crates/ui-egui/src/app/search.rs
 10 crates/ui-egui/src/app/shader_editor.rs

@@ -24,7 +24,7 @@ use crate::type_roles::{Role, StyledRole};
 pub use blank::{cant_load, empty, loading};
 pub use field::{Field, Setting, search_field, setting_row};
 pub use price::{KeyState, Price, price_key};
-pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, section_head, section_height, tile};
+pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, name_link, section_head, section_height, tile};
 
 /// What a button is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
