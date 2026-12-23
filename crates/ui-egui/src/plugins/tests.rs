@@ -18,7 +18,7 @@ const SHOUT: &str = r#"{"id":"user.shout","inputs":[{"kind":"text","name":"words
 const PROVIDER: &str = r#"{"credential":"bearer","idempotency":"idempotency-key","label":"Acme","limits":{"concurrency":1,"response_bytes":65536,"timeout_ms":30000},"models":[{"id":"acme/v1","price":{"currency":"USD","micros":"40000"}}],"origin":"https://api.acme.example","output_origins":["https://cdn.acme.example"],"schema":1,"submit":{"body":{"prompt":"{text:prompt}"},"method":"POST","outputs":[{"at":"/url","kind":"url","mime":"image/png"}],"path":"/v1/{model}"}}"#;
 
 /// A text action package file in `dir`, with `license` as its LICENSE text; its path.
-fn package(dir: &std::path::Path, runtime: &str, license: &str) -> String {
+pub(crate) fn package(dir: &std::path::Path, runtime: &str, license: &str) -> String {
     let s = |t: &str| Json::Str(t.to_owned());
     let obj = |f: Vec<(&str, Json)>| Json::Object(f.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
     let (runtime, kind) = match runtime {
@@ -53,7 +53,7 @@ fn package(dir: &std::path::Path, runtime: &str, license: &str) -> String {
     path.to_str().unwrap().to_owned()
 }
 
-fn host() -> PluginHost {
+pub(crate) fn host() -> PluginHost {
     PluginHost { trust: None, taken: Default::default(), bindings: Default::default() }
 }
 

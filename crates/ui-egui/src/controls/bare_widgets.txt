@@ -31,6 +31,5 @@
 1 crates/ui-egui/src/card/mention.rs
 3 crates/ui-egui/src/mesh_view.rs
 1 crates/ui-egui/src/navigation.rs
-14 crates/ui-egui/src/plugins.rs
 3 crates/ui-egui/src/stock.rs
 3 crates/ui-egui/src/text_preview.rs
