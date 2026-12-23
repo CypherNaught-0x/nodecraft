@@ -963,7 +963,7 @@ The project's canvases and Batch Generate sheets in one list (#1226), from the r
 also finds it as "Sheets". **New canvas** and **New sheet** at the top make one, open it and put its name in a field to type
 over. A row (`bar_height`) has the kind's icon, the name and how many cards or rows it holds; the open one is lit and says
 **Current**. They stand by name as people count ("Shot 2" before "Shot 10"); published Technique versions aren't listed. Choosing
-a row opens it and closes the panel. The **…** at its end, or a right click, has **Rename** (F2 on the row), **Duplicate** and
+a row opens it, where it was last looked at while the project is open, and closes the panel. The **…** at its end, or a right click, has **Rename** (F2 on the row), **Duplicate** and
 **Remove**, each off with its reason when it can't be done. A name is typed in the row: Enter or leaving the field keeps it,
 Escape doesn't. Nothing is asked before a removal, since one undo step brings all of it back: the notice has **Undo**, as
 it has after a copy, and that button never takes back anything else. With more than eight there is a line to find one,

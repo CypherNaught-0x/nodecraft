@@ -348,6 +348,7 @@ impl NodeCraftApp {
             self.sheet.last_plain = Some(self.canvas);
         }
         self.sheet.target = None;
+        self.keep_place();
         self.canvas = canvas;
         // Like a menu, the panel closes once it has done its job.
         self.sheet.open = false;
@@ -363,7 +364,7 @@ impl NodeCraftApp {
         self.sheet.renaming = None;
         self.palette = None;
         self.turn_into = None;
-        self.centred = false;
+        self.return_to_place();
     }
 
     /// Whether row `id` has a prompt typed but not yet committed.

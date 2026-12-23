@@ -13,6 +13,9 @@ use nodecraft_graph::CanvasKind;
 /// With more rows than this, the list has a line to find one.
 const FIND_FROM: usize = 8;
 
+/// Said when the open canvas is gone.
+const OPEN_REMOVED: &str = "The canvas you had open was removed.";
+
 /// What the panel is in the middle of.
 #[derive(Default)]
 pub(super) struct List {
@@ -29,6 +32,15 @@ pub(super) struct List {
     reveal: Option<CanvasId>,
     /// The canvas that was open when it was removed: an undo opens it again.
     pub(super) left: Option<CanvasId>,
+    /// Where each canvas left was looked at, so that it opens there again.
+    places: std::collections::HashMap<CanvasId, Place>,
+}
+
+/// What was in the middle of the window, and how large: that holds when the window changes its size.
+#[derive(Clone, Copy)]
+struct Place {
+    middle: Pos2,
+    zoom: f32,
 }
 
 /// A canvas getting another name, in its row.
@@ -109,7 +121,7 @@ impl NodeCraftApp {
     pub(super) fn canvases_panel(&mut self, ctx: &egui::Context, t: &Tokens) {
         let mut list = std::mem::take(&mut self.sheet.list);
         if !self.sheet.open {
-            self.sheet.list = List { left: list.left, ..List::default() };
+            self.sheet.list = List { left: list.left, places: list.places, ..List::default() };
             return;
         }
         let rows = self.listed_canvases();
@@ -329,6 +341,34 @@ impl NodeCraftApp {
         self.sheet.open = true;
     }
 
+    /// Remembers where the open canvas is looked at, before another is opened. A sheet has no such place.
+    pub(super) fn keep_place(&mut self) {
+        if !self.centred || self.on_sheet() {
+            return;
+        }
+        let canvases = self.session.document().canvases();
+        let places = &mut self.sheet.list.places;
+        places.retain(|id, _| canvases.contains_key(id));
+        places.insert(self.canvas, Place { middle: self.view.to_world(self.viewport.min, self.viewport.center()), zoom: self.view.zoom });
+    }
+
+    /// Looks at the canvas just opened as it was left; one not seen before centres on its cards.
+    pub(super) fn return_to_place(&mut self) {
+        self.centred = self.sheet.list.places.get(&self.canvas).is_some_and(|place| {
+            let mut view = CanvasView { zoom: place.zoom, ..self.view };
+            let found = view.center_on(self.viewport, f64::from(place.middle.x), f64::from(place.middle.y));
+            if found {
+                self.view = view;
+            }
+            found
+        });
+    }
+
+    /// Forgets the places of another project's canvases, whose ids can be the same.
+    pub(super) fn forget_places(&mut self) {
+        self.sheet.list.places.clear();
+    }
+
     /// Opens `canvas`, keeping the panel as it is: more may be done there.
     fn turn_to_canvas(&mut self, canvas: CanvasId) {
         let open = self.sheet.open;
@@ -444,11 +484,12 @@ impl NodeCraftApp {
             && document.canvases().contains_key(&left)
         {
             self.turn_to_canvas(left);
+            self.notices.retract(OPEN_REMOVED, &mut self.notice);
         }
         if self.session.document().canvases().contains_key(&self.canvas) {
             self.sheet.present = Some(self.canvas);
         } else if self.sheet.present == Some(self.canvas) && self.leave_missing_canvas() {
-            self.notify(NoticeKind::Info, "The canvas you had open was removed.");
+            self.notify(NoticeKind::Info, OPEN_REMOVED);
         }
     }
 

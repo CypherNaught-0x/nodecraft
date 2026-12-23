@@ -247,6 +247,41 @@ fn a_full_project_is_searched_by_typing() {
     assert_eq!((h.state().canvas, h.state().sheet.open), (CanvasId::from_bytes([41; 16]), false));
 }
 
+/// Going to another canvas and back shows it where it was left, also when it was removed meanwhile
+/// and when the window changed its size. One not seen before shows its cards.
+#[test]
+fn a_canvas_opens_where_it_was_left() {
+    let mut h = harness(app());
+    let middle = |h: &Harness<'static, NodeCraftApp>| {
+        let app = h.state();
+        app.view.to_world(app.viewport.min, app.viewport.center())
+    };
+    h.state_mut().view = CanvasView { pan: Vec2::new(-310.0, 95.0), zoom: 0.5 };
+    h.run_steps(2);
+    let left = middle(&h);
+    h.state_mut().open_canvas(D);
+    h.run_steps(4);
+    assert_ne!(middle(&h), left);
+    h.set_size(Vec2::new(900.0, 700.0));
+    h.run_steps(4);
+    h.state_mut().open_canvas(C);
+    h.run_steps(4);
+    assert!(middle(&h).distance(left) < 1.0, "{:?} is not {left:?}", middle(&h));
+    assert_eq!(h.state().view.zoom, 0.5);
+
+    for command in ["canvas.remove", "edit.undo"] {
+        let params = if command == "edit.undo" { json!({}) } else { json!({"canvas": C}) };
+        h.state_mut().session.dispatch(command, &params).unwrap();
+        h.run_steps(4);
+    }
+    assert_eq!(h.state().canvas, C);
+    assert!(middle(&h).distance(left) < 1.0, "{:?} is not {left:?}", middle(&h));
+
+    h.state_mut().after_file_open();
+    h.run_steps(4);
+    assert!(h.state().sheet.list.places.is_empty(), "another project's canvases are others");
+}
+
 /// Someone else can remove the canvas that is open, or the last one there is.
 #[test]
 fn a_removed_open_canvas_is_left_and_a_project_without_one_offers_a_new_one() {
@@ -255,6 +290,10 @@ fn a_removed_open_canvas_is_left_and_a_project_without_one_offers_a_new_one() {
     h.run_steps(4);
     assert_eq!(h.state().canvas, D);
     assert_eq!(notice(&h), "The canvas you had open was removed.");
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().canvas, C);
+    assert!(h.state().notices.is_empty(), "it is there again");
 
     // No command leaves a project without a canvas, but two people's removals can.
     let mut app = bare();
