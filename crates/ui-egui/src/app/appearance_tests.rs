@@ -228,3 +228,21 @@ fn the_file_menu_sets_the_look() {
         assert!(h.query_by_label("Appearance").is_none(), "choosing closes the menu");
     }
 }
+
+/// It also changes the interface size, says the keys that do, and offers nothing that does nothing.
+#[test]
+fn the_file_menu_sets_the_interface_size() {
+    let mut h = chain_harness();
+    h.run();
+    for (choice, percent) in [("Larger interface", 110), ("Smaller interface", 100), ("Smaller interface", 90), ("Reset interface size", 100)] {
+        crate::app::topbar_tests::open_entry(&mut h, "File");
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Appearance").click();
+        h.run_steps(3);
+        let reset = h.get_by_role_and_label(Role::Button, "Reset interface size").accesskit_node().is_disabled();
+        assert_eq!(reset, h.state().interface_size().percent() == 100);
+        h.get_by_role_and_label(Role::Button, choice).click();
+        h.run_steps(4);
+        assert_eq!(h.state().interface_size().percent(), percent, "{choice}");
+    }
+}

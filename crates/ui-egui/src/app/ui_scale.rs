@@ -20,7 +20,7 @@ pub(super) use nodecraft_engine::ui_scale_cmds::UiScale;
 const WEB_KEY: &str = "nodecraft.interface_size";
 
 /// The commands the shortcuts run, in the order they are checked.
-const COMMANDS: [&str; 3] = ["view.ui_scale.increase", "view.ui_scale.decrease", "view.ui_scale.reset"];
+pub(super) const COMMANDS: [&str; 3] = ["view.ui_scale.increase", "view.ui_scale.decrease", "view.ui_scale.reset"];
 
 /// The keys a shortcut spelling names: the engine writes `=`, `Plus`, `Minus` and `0`.
 fn shortcut_key(shortcut: &str) -> Option<(egui::Modifiers, egui::Key)> {
