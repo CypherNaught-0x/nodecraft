@@ -1,15 +1,30 @@
 use super::*;
-use crate::technique_cmds::{TechniqueIssue, TechniquePart, TechniqueSuggestion};
+use crate::technique_cmds::{self, TechniqueIssue, TechniquePart, TechniqueSuggestion};
 
 const PLACED: NodeId = NodeId::from_bytes([0x50; 16]);
 
 fn draft(s: &mut Session, params: Json) -> TechniqueSuggestion {
-    serde_json::from_value(s.dispatch("technique.draft", &params).unwrap()).unwrap()
+    let said: TechniqueSuggestion = serde_json::from_value(s.dispatch("technique.draft", &params).unwrap()).unwrap();
+    let nodes = params.get("nodes").map(|nodes| serde_json::from_value(nodes.clone()).unwrap()).unwrap_or_default();
+    assert_eq!(technique_cmds::suggestion(s, said.draft.canvas, nodes, said.draft.technique).unwrap(), said, "the app is told what the command says");
+    said
 }
 
 /// Sends a draft on as it is.
 fn check_draft(s: &mut Session, draft: &TechniqueSuggestion) -> Json {
-    s.dispatch("technique.check", &serde_json::to_value(&draft.draft).unwrap()).unwrap()
+    let said = s.dispatch("technique.check", &serde_json::to_value(&draft.draft).unwrap()).unwrap();
+    let found = technique_cmds::check(s, &draft.draft).unwrap();
+    let price = found.price.as_ref().map(|price| (price.totals.len(), price.complete, price.up_to));
+    let priced = |price: &Json| (price["totals"].as_object().unwrap().len(), price["complete"] == json!(true), price["up_to"] == json!(true));
+    assert_eq!(price, said["price"].is_object().then(|| priced(&said["price"])));
+    let found = json!({
+        "problems": found.problems, "issues": found.issues, "nodes": found.nodes, "jobs": found.jobs, "version": found.version,
+        "since": found.since, "changes": found.changes, "uses": found.uses,
+    });
+    for (field, value) in found.as_object().unwrap() {
+        assert_eq!(value, &said[field], "the app is told what the command says of {field}");
+    }
+    said
 }
 
 fn publish_draft(s: &mut Session, draft: &TechniqueSuggestion, technique: TechniqueId, published: CanvasId, seed: u8) -> Json {

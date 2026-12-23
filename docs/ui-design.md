@@ -925,7 +925,7 @@ can be the first click:
   picture or kind of its card (`object_picture`), its name to edit, and in a line below what it is and
   what is on the card now ("Text · for example “Lisbon”"). **Say what … is for** opens a line for a
   description, which the app's form shows. **Take out** removes a row; **Add an input**, **Add an output** and
-  **Add a setting** list what else there is and bring a removed row back as it was.
+  **Add a setting** (grouped by card) list what else there is and bring a removed row back as it was.
 - `technique.check` runs again whenever the draft or the document changes. What it finds stands
   below the field it is about; an input or a setting none of the outputs is made from says so and is left
   out. The footer says what one use does and costs ("Each use: 2 jobs · No charge"), or how many

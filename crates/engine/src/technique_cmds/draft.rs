@@ -347,7 +347,10 @@ fn suggest(c: &Context<'_>, p: &DraftParams, last: Option<&Last<'_>>) -> Result<
         .map(|edge| edge.from.node)
         .collect();
     let fed: BTreeSet<NodeId> = canvas.edges().values().map(|edge| edge.to.node).collect();
-    let fed_ports: BTreeSet<(NodeId, &str)> = canvas.edges().values().map(|edge| (edge.to.node, edge.to.port.as_str())).collect();
+    let mut fed_ports: BTreeSet<(NodeId, &str)> = BTreeSet::new();
+    for edge in canvas.edges().values() {
+        fed_ports.insert((edge.to.node, edge.to.port.as_str()));
+    }
 
     // A version published before shows every card, as its output may have moved to a new one.
     let offered = in_order(canvas, if last.is_some() { canvas.nodes().keys().copied().collect() } else { scope.clone() });
@@ -481,13 +484,28 @@ pub(super) fn draft(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         }
         return Ok(Effect::None { result: Json::Null });
     }
-    let last = match p.technique {
-        Some(technique) => {
-            Some(Last::of(c.document, technique, canvas).ok_or_else(|| Error::new(ErrorKind::NotFound, "that technique has no published version here"))?)
-        }
-        None => None,
-    };
-    let suggestion = suggest(c, &p, last.as_ref())?;
+    let suggestion = filled_in(c, &p)?;
     let result = serde_json::to_value(suggestion).map_err(|_| Error::new(ErrorKind::Internal, "a draft could not be described"))?;
     Ok(Effect::None { result })
+}
+
+fn filled_in(c: &Context<'_>, p: &DraftParams) -> Result<TechniqueSuggestion, Error> {
+    let last = match p.technique {
+        Some(technique) => Some(
+            Last::of(c.document, technique, source(c, p.canvas)?)
+                .ok_or_else(|| Error::new(ErrorKind::NotFound, "that technique has no published version here"))?,
+        ),
+        None => None,
+    };
+    suggest(c, p, last.as_ref())
+}
+
+/// `technique.draft` for a caller that has the session, as [`super::check`] is.
+pub fn suggestion(
+    session: &crate::session::Session,
+    canvas: CanvasId,
+    nodes: Vec<NodeId>,
+    technique: Option<TechniqueId>,
+) -> Result<TechniqueSuggestion, Error> {
+    filled_in(&session.context(Phase::Dispatch), &DraftParams { canvas, nodes, technique })
 }

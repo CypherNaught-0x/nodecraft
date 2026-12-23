@@ -6,6 +6,10 @@
   generation card a setting, named after their cards. It also lists what else could be chosen.
   The publish window, the CLI and an agent all start from the same draft, so none of them has
   rules of its own.
+- **The window asks in Rust, not in JSON.** It checks on every key press, so it calls
+  `technique_cmds::suggestion` and `technique_cmds::check`, which read the document and answer with
+  types. The two commands are the same functions with JSON around them, and the tests compare the
+  answers. Whatever changes the document (publishing, placing, upgrading) is dispatched as a command.
 - **A check says where a problem belongs.** `problems` stays as it was; `issues` has the same
   problems with the list and the place in it, so a window can show each beside its field.
   `price` is the cost of one whole use by the local catalog and the quotes already fetched. A

@@ -212,17 +212,16 @@ fn a_problem_stands_at_its_field_and_goes_when_it_is_fixed() {
 
 #[test]
 fn what_one_use_costs_is_said_as_far_as_it_is_known() {
-    let said = |jobs: serde_json::Value, price: serde_json::Value| {
-        let found = json!({"issues": [], "nodes": [], "jobs": jobs, "price": price, "version": 1, "since": null, "changes": [], "uses": []});
-        super::each_use(&serde_json::from_value(found).unwrap())
+    use nodecraft_engine::technique_cmds::{TechniqueCheck, TechniquePrice};
+    let usd = nodecraft_types::Money { currency: "USD".to_owned().try_into().unwrap(), micros: 120_000 };
+    let said = |jobs, complete: Option<bool>| {
+        let price = complete.map(|complete| TechniquePrice { totals: vec![usd], complete, up_to: false });
+        super::each_use(&TechniqueCheck { jobs, price, ..Default::default() })
     };
-    let usd = json!({"USD": {"currency": "USD", "micros": 120_000, "text": "$0.12"}});
-    let priced = said(json!(3), json!({"totals": usd, "complete": true, "up_to": false}));
-    assert!(priced.starts_with("Each use: 3 jobs · ") && priced.contains("$0.12"), "{priced}");
-    let partly = said(json!(3), json!({"totals": usd, "complete": false, "up_to": false}));
-    assert_ne!(partly, priced, "a part of the price isn't given as all of it");
-    assert_eq!(said(json!(1), json!(null)), "Each use: 1 job");
-    assert_eq!(said(json!(null), json!(null)), "");
+    assert_eq!(said(Some(3), Some(true)), "Each use: 3 jobs · 0.12 USD");
+    assert_eq!(said(Some(3), Some(false)), "Each use: 3 jobs · 0.12 USD so far", "a part of the price isn't given as all of it");
+    assert_eq!(said(Some(1), None), "Each use: 1 job");
+    assert_eq!(said(None, None), "");
 }
 
 #[test]
@@ -239,7 +238,6 @@ fn inputs_outputs_and_settings_are_taken_out_and_put_back() {
     click(&mut h, "Take out Place");
     assert!(!says(&h, "for example “Lisbon”"));
     click(&mut h, "Add a setting");
-    click(&mut h, "Soft photo");
     click(&mut h, "Strength");
     assert_eq!(value(&h, "Setting name"), "Strength");
     click(&mut h, "Publish");
@@ -420,7 +418,6 @@ fn pictures_of_publishing() {
     look_tests::at_every_size("publish-menu", postcard, (Role::Window, "Publish as Technique"), |h| {
         open(ALL)(h);
         click(h, "Add a setting");
-        click(h, "Soft photo");
     });
     look_tests::at_every_size("card-menu-publish", postcard, (Role::Window, "Shared parameters"), |h| {
         with_a_use(h);

@@ -24,7 +24,7 @@ mod draft;
 mod lineage;
 
 use draft::draft as draft_run;
-pub use draft::{TechniqueDraft, TechniqueDraftParam, TechniqueDraftPort, TechniqueParamChoice, TechniquePortChoice, TechniqueSuggestion};
+pub use draft::{TechniqueDraft, TechniqueDraftParam, TechniqueDraftPort, TechniqueParamChoice, TechniquePortChoice, TechniqueSuggestion, suggestion};
 use lineage::Last;
 pub(crate) use lineage::uses;
 pub use lineage::{TechniqueChange, TechniqueChangeKind, TechniquePart};
@@ -178,7 +178,7 @@ struct Built {
     /// Jobs one run makes, when it could be planned.
     jobs: Option<usize>,
     /// What those jobs cost, when it was asked for and the catalog is at hand.
-    price: Option<Json>,
+    price: Option<TechniquePrice>,
     version: u32,
     issues: Issues,
     /// The frozen copy, ready to add.
@@ -444,22 +444,28 @@ fn is_empty_source(kinds: &nodecraft_nodes::Registry, node: &Node) -> bool {
 
 /// What the jobs of `plan` cost by the local catalog and the quotes already fetched. Nothing is
 /// asked of a provider; `None` when this host has no catalog or the plan can't be priced.
-fn price_of(c: &Context<'_>, plan: &nodecraft_exec::planner::RunPlan, canvas: &Canvas) -> Option<Json> {
+fn price_of(c: &Context<'_>, plan: &nodecraft_exec::planner::RunPlan, canvas: &Canvas) -> Option<TechniquePrice> {
     let catalog = c.resources.get::<crate::run_cmds::RunCatalog>()?.catalog();
     let mut quote = nodecraft_exec::admission::quote(plan, canvas, c.kinds, catalog).ok()?;
     crate::comfy_partner_quotes::apply(c.resources, &c.routing.routing, canvas, &mut quote).ok()?;
     let found = crate::provider_quotes::found(plan, c.resources, c.routing.nonce).ok()?;
     crate::provider_quotes::apply(&mut quote, &found).ok()?;
     crate::custom_endpoints::apply(&c.routing.routing, &mut quote).ok()?;
-    let totals: serde_json::Map<String, Json> = quote.totals.values().map(|amount| (String::from(amount.currency), crate::run_cmds::money(*amount))).collect();
-    Some(json!({"totals": totals, "complete": quote.is_complete(), "up_to": !crate::run_cmds::up_to(catalog, &quote.steps).is_empty()}))
+    Some(TechniquePrice {
+        totals: quote.totals.values().copied().collect(),
+        complete: quote.is_complete(),
+        up_to: !crate::run_cmds::up_to(catalog, &quote.steps).is_empty(),
+    })
 }
 
 /// The frozen copy of a checked selection, validated as a technique canvas.
 fn copy(canvas: &Canvas, draft: &Draft<'_>, built: &Built, published: CanvasId, seed: NodeId) -> Result<Canvas, Error> {
     // Copies get new ids: ids are unique across a project's canvases. They say which card each was
     // made from, which is how the next version finds out what it changes.
-    let ids: BTreeMap<NodeId, NodeId> = built.nodes.iter().map(|id| (*id, lineage::copy_id(published, *id))).collect();
+    let mut ids: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+    for id in &built.nodes {
+        ids.insert(*id, lineage::copy_id(published, *id));
+    }
     let copy = |id: NodeId| ids.get(&id).copied().ok_or_else(|| Error::new(ErrorKind::Internal, "a traced node has no copy"));
     let mut nodes = Vec::with_capacity(ids.len());
     for (n, (id, new)) in ids.iter().enumerate() {
@@ -514,6 +520,97 @@ fn ports_json(ports: &[TechniquePort]) -> Json {
 
 // ---- technique.check ----
 
+/// What `technique.check` finds about a version, as far as this computer knows by itself.
+#[derive(Clone, Debug, Default)]
+pub struct TechniqueCheck {
+    /// The issues as `technique.check` has always worded them.
+    pub problems: Vec<String>,
+    pub issues: Vec<TechniqueIssue>,
+    /// Everything the outputs are made from, the outputs and inputs included.
+    pub nodes: BTreeSet<NodeId>,
+    pub inputs: Vec<TechniquePort>,
+    pub outputs: Vec<TechniquePort>,
+    /// How many jobs one use makes, when it could be planned.
+    pub jobs: Option<usize>,
+    pub price: Option<TechniquePrice>,
+    /// The number it would get.
+    pub version: u32,
+    /// The last version, and what this one changes.
+    pub since: Option<u32>,
+    pub changes: Vec<TechniqueChange>,
+    /// The cards that run the technique now.
+    pub uses: Vec<TechniqueUse>,
+}
+
+/// What the jobs of one use cost by the local catalog.
+#[derive(Clone, Debug, Default)]
+pub struct TechniquePrice {
+    /// One amount for each currency.
+    pub totals: Vec<nodecraft_types::Money>,
+    /// Whether that is all of it.
+    pub complete: bool,
+    /// Whether it can come to less.
+    pub up_to: bool,
+}
+
+fn checked(c: &Context<'_>, draft: &Draft<'_>) -> Result<TechniqueCheck, Error> {
+    // Built on a stand-in canvas: only whether it can be built matters here.
+    let built = build(c, draft, CanvasId::from_bytes([0; 16]), NodeId::from_bytes([0; 16]), true)?;
+    let source = source(c, draft.canvas)?;
+    let last = draft.technique.and_then(|technique| Last::of(c.document, technique, source));
+    let changes = match &last {
+        Some(last) if !built.outputs.is_empty() => lineage::changes(c.document, source, last, &built),
+        _ => Vec::new(),
+    };
+    Ok(TechniqueCheck {
+        problems: built.issues.problems,
+        issues: built.issues.list,
+        nodes: built.nodes,
+        inputs: built.inputs,
+        outputs: built.outputs,
+        jobs: built.jobs,
+        price: built.price,
+        version: built.version,
+        since: last.map(|last| last.info.version),
+        changes,
+        uses: draft.technique.map(|technique| uses(c.document, technique)).unwrap_or_default(),
+    })
+}
+
+/// `technique.check` for a caller that has the session: it can ask on every key press, as nothing
+/// is written as JSON and read again.
+pub fn check(session: &crate::session::Session, draft: &TechniqueDraft) -> Result<TechniqueCheck, Error> {
+    let ports = |ports: &[TechniqueDraftPort]| -> Vec<PortParams> {
+        let port = |port: &TechniqueDraftPort| PortParams {
+            node: port.node,
+            port: Some(port.port.clone()),
+            name: Some(port.name.clone()),
+            description: port.description.clone(),
+            key: port.key.clone(),
+        };
+        ports.iter().map(port).collect()
+    };
+    let param = |param: &TechniqueDraftParam| ParamParams {
+        node: param.node,
+        param: param.param.clone(),
+        name: Some(param.name.clone()),
+        description: param.description.clone(),
+        key: param.key.clone(),
+    };
+    let draft = Draft {
+        canvas: draft.canvas,
+        technique: draft.technique,
+        name: Some(&draft.name),
+        description: &draft.description,
+        category: &draft.category,
+        tags: &draft.tags,
+        inputs: &ports(&draft.inputs),
+        outputs: &ports(&draft.outputs),
+        params: &draft.params.iter().map(param).collect::<Vec<_>>(),
+    };
+    checked(&session.context(Phase::Dispatch), &draft)
+}
+
 fn run_check(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: CheckParams = params(value)?;
     if c.phase == Phase::Preview {
@@ -531,27 +628,26 @@ fn run_check(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         outputs: &p.outputs,
         params: &p.params,
     };
-    // Built on a stand-in canvas: only whether it can be built matters here.
-    let built = build(c, &draft, CanvasId::from_bytes([0; 16]), NodeId::from_bytes([0; 16]), true)?;
-    let last = p.technique.and_then(|technique| Last::of(c.document, technique, source(c, p.canvas).ok()?));
-    let changes = match &last {
-        Some(last) if !built.outputs.is_empty() => lineage::changes(c.document, source(c, p.canvas)?, last, &built),
-        _ => Vec::new(),
-    };
+    let found = checked(c, &draft)?;
+    let price = found.price.map(|price| {
+        let totals: serde_json::Map<String, Json> =
+            price.totals.iter().map(|amount| (String::from(amount.currency), crate::run_cmds::money(*amount))).collect();
+        json!({"totals": totals, "complete": price.complete, "up_to": price.up_to})
+    });
     Ok(Effect::None {
         result: json!({
-            "ok": built.issues.is_empty(),
-            "problems": built.issues.problems,
-            "issues": built.issues.list,
-            "nodes": built.nodes,
-            "inputs": ports_json(&built.inputs),
-            "outputs": ports_json(&built.outputs),
-            "jobs": built.jobs,
-            "price": built.price,
-            "version": built.version,
-            "since": last.map(|last| last.info.version),
-            "changes": changes,
-            "uses": p.technique.map(|technique| uses(c.document, technique)).unwrap_or_default(),
+            "ok": found.issues.is_empty(),
+            "problems": found.problems,
+            "issues": found.issues,
+            "nodes": found.nodes,
+            "inputs": ports_json(&found.inputs),
+            "outputs": ports_json(&found.outputs),
+            "jobs": found.jobs,
+            "price": price,
+            "version": found.version,
+            "since": found.since,
+            "changes": found.changes,
+            "uses": found.uses,
         }),
     })
 }

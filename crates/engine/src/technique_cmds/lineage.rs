@@ -41,8 +41,13 @@ impl<'a> Last<'a> {
             .filter_map(|canvas| Some((canvas, canvas.technique_info()?)))
             .filter(|(_, info)| info.id == technique && !info.retired)
             .max_by_key(|(_, info)| info.version)?;
-        let mut origins: BTreeMap<NodeId, NodeId> =
-            source.nodes().keys().map(|id| (copy_id(canvas.id(), *id), *id)).filter(|(copy, _)| canvas.nodes().contains_key(copy)).collect();
+        let mut origins: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+        for id in source.nodes().keys() {
+            let copy = copy_id(canvas.id(), *id);
+            if canvas.nodes().contains_key(&copy) {
+                origins.insert(copy, *id);
+            }
+        }
         if origins.is_empty() {
             // Published before copies' ids said where they came from: a card is the same one when
             // nothing else is of its kind, with its title, where it stood.
@@ -251,8 +256,9 @@ pub(super) fn changes(document: &Project, source: &Canvas, last: &Last<'_>, buil
     if let Some(message) = edited(source, last, &built.nodes) {
         say(TechniquePart::Cards, TechniqueChangeKind::Edited, message, 0);
     }
-    found.sort_by_key(|change| change.affected == 0);
-    found
+    let (mut first, rest): (Vec<_>, Vec<_>) = found.into_iter().partition(|change| change.affected > 0);
+    first.extend(rest);
+    first
 }
 
 /// What is different inside: cards added, taken away and changed, and their wires.
@@ -278,18 +284,13 @@ fn edited(source: &Canvas, last: &Last<'_>, nodes: &BTreeSet<NodeId>) -> Option<
         }
     }
     if said.is_empty() {
-        let mut before: Vec<_> = last
-            .canvas
-            .edges()
-            .values()
-            .map(|edge| (last.origin(edge.from.node), edge.from.port.as_str(), last.origin(edge.to.node), edge.to.port.as_str(), edge.order))
-            .collect();
-        let mut now: Vec<_> = source
-            .edges()
-            .values()
-            .filter(|edge| nodes.contains(&edge.from.node) && nodes.contains(&edge.to.node))
-            .map(|edge| (Some(edge.from.node), edge.from.port.as_str(), Some(edge.to.node), edge.to.port.as_str(), edge.order))
-            .collect();
+        // As text, so that they can be compared in any order.
+        let wire = |from: Option<NodeId>, to: Option<NodeId>, edge: &nodecraft_graph::Edge| {
+            format!("{from:?} {:?} {to:?} {:?} {}", edge.from.port, edge.to.port, edge.order)
+        };
+        let mut before: Vec<String> = last.canvas.edges().values().map(|edge| wire(last.origin(edge.from.node), last.origin(edge.to.node), edge)).collect();
+        let inside = |edge: &&nodecraft_graph::Edge| nodes.contains(&edge.from.node) && nodes.contains(&edge.to.node);
+        let mut now: Vec<String> = source.edges().values().filter(inside).map(|edge| wire(Some(edge.from.node), Some(edge.to.node), edge)).collect();
         before.sort();
         now.sort();
         return (before != now).then(|| "The cards inside are wired differently.".to_owned());

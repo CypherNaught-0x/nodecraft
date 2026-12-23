@@ -16,14 +16,12 @@ use egui::{Layout, Stroke, StrokeKind, Ui, vec2};
 use nodecraft_engine::Session;
 use nodecraft_engine::session::DocumentLineage;
 use nodecraft_engine::technique_cmds::{
-    TechniqueChange, TechniqueChangeKind, TechniqueDraft, TechniqueDraftParam, TechniqueDraftPort, TechniqueIssue, TechniqueParamChoice, TechniquePart,
-    TechniquePortChoice, TechniqueSuggestion, TechniqueUse,
+    self, TechniqueChangeKind, TechniqueCheck, TechniqueDraft, TechniqueDraftParam, TechniqueDraftPort, TechniqueParamChoice, TechniquePart,
+    TechniquePortChoice,
 };
 use nodecraft_graph::{Canvas, MAX_TECHNIQUE_NAME_BYTES, Node, Project};
 use nodecraft_types::{CanvasId, Error, ErrorKind, Modality, NodeId, PortType, TechniqueId, Value};
-use serde::Deserialize;
 use serde_json::{Value as Json, json};
-use std::collections::BTreeSet;
 
 /// What the command is called wherever it can be chosen.
 pub(super) const LABEL: &str = "Publish as Technique…";
@@ -59,63 +57,63 @@ impl Publishing {
 struct Form {
     /// What can be published from this canvas again: the technique, its name and last version.
     before: Vec<(TechniqueId, String, u32)>,
-    /// The draft as it is edited, and what else could be chosen.
-    of: TechniqueSuggestion,
+    /// The names of what the last version had and this canvas no longer has.
+    missing: Vec<String>,
+    /// The fields that aren't lists. The lists are in the three sections until it is checked.
+    of: TechniqueDraft,
     tags: String,
-    /// What was taken out, to be put back as it was.
-    out: Removed,
+    inputs: Section,
+    outputs: Section,
+    settings: Section,
     checked: Option<Checked>,
     /// Why the last try to publish failed.
     error: Option<String>,
 }
 
+/// The inputs, the outputs or the settings.
 #[derive(Default)]
-struct Removed {
-    inputs: Vec<TechniqueDraftPort>,
-    outputs: Vec<TechniqueDraftPort>,
-    params: Vec<TechniqueDraftParam>,
+struct Section {
+    rows: Vec<Line>,
+    /// What was taken out, to be put back as it was.
+    out: Vec<Line>,
+    choices: Vec<Choice>,
+}
+
+/// One input, output or setting: `of` names the port or the parameter of its card.
+#[derive(Clone)]
+struct Line {
+    node: NodeId,
+    of: String,
+    name: String,
+    description: String,
+    key: Option<String>,
+}
+
+/// Something that could be one.
+struct Choice {
+    node: NodeId,
+    of: String,
+    /// The name it would get, and what its card is called.
+    name: String,
+    card: String,
+    /// What it is, and what the card holds or is set to now.
+    what: String,
+    now: String,
+    /// None for a setting.
+    port_type: Option<PortType>,
 }
 
 /// The last check, and what it was a check of.
 struct Checked {
     revision: u64,
-    draft: TechniqueDraft,
-    tags: String,
-    sent: Sent,
-    found: Result<Check, String>,
-}
-
-/// The draft as the commands take it, and which of its rows are in it: an input or a setting none
-/// of the outputs is made from is left out.
-struct Sent {
-    draft: TechniqueDraft,
+    /// Everything that was filled in, whether or not it is used.
+    all: TechniqueDraft,
+    /// The draft as the commands take it: without an input or a setting none of the outputs is made from.
+    sent: TechniqueDraft,
+    /// The rows of `inputs` and `settings` that are in it.
     inputs: Vec<usize>,
-    params: Vec<usize>,
-}
-
-/// What `technique.check` answers.
-#[derive(Deserialize)]
-struct Check {
-    issues: Vec<TechniqueIssue>,
-    nodes: Vec<NodeId>,
-    jobs: Option<usize>,
-    price: Option<Price>,
-    version: u32,
-    since: Option<u32>,
-    changes: Vec<TechniqueChange>,
-    uses: Vec<TechniqueUse>,
-}
-
-#[derive(Deserialize)]
-struct Price {
-    totals: std::collections::BTreeMap<String, Amount>,
-    complete: bool,
-    up_to: bool,
-}
-
-#[derive(Deserialize)]
-struct Amount {
-    text: String,
+    settings: Vec<usize>,
+    found: Result<TechniqueCheck, String>,
 }
 
 /// A version that was just published.
@@ -151,10 +149,13 @@ pub(super) fn published_from(document: &Project, canvas: CanvasId) -> Vec<(Techn
         match found.iter_mut().find(|(id, ..)| *id == info.id) {
             Some(known) if known.2 < info.version => (known.1, known.2) = (info.name.clone(), info.version),
             Some(_) => {}
-            None => found.push((info.id, info.name.clone(), info.version)),
+            None => {
+                // By name; there are only ever a few.
+                let at = found.iter().position(|known| (&known.1, known.0) > (&info.name, info.id)).unwrap_or(found.len());
+                found.insert(at, (info.id, info.name.clone(), info.version));
+            }
         }
     }
-    found.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
     found.truncate(MAX_OFFERED);
     found
 }
@@ -182,87 +183,119 @@ fn unreadable() -> Error {
     Error::new(ErrorKind::Internal, "The Technique couldn't be read. Try again.")
 }
 
-fn draft(session: &mut Session, canvas: CanvasId, nodes: &[NodeId], technique: Option<TechniqueId>) -> Result<TechniqueSuggestion, Error> {
-    let mut params = json!({"canvas": canvas, "nodes": nodes});
-    if let (Some(fields), Some(technique)) = (params.as_object_mut(), technique) {
-        fields.insert("technique".into(), json!(technique));
+impl Section {
+    fn ports(rows: Vec<TechniqueDraftPort>, choices: Vec<TechniquePortChoice>, input: bool) -> Self {
+        let rows = rows.into_iter().map(|row| Line { node: row.node, of: row.port, name: row.name, description: row.description, key: row.key }).collect();
+        let choice = |choice: TechniquePortChoice| {
+            let now = match choice.example {
+                _ if !input => String::new(),
+                _ if !choice.fillable => "can only be wired, not filled in as an app".to_owned(),
+                Some(example) => format!("for example “{example}”"),
+                None => String::new(),
+            };
+            let what = kind_words(choice.port_type).to_owned();
+            Choice { node: choice.node, of: choice.port, name: choice.name, card: choice.card, what, now, port_type: Some(choice.port_type) }
+        };
+        Self { rows, out: Vec::new(), choices: choices.into_iter().map(choice).collect() }
     }
-    serde_json::from_value(session.dispatch(COMMAND, &params)?).map_err(|_| unreadable())
+
+    fn settings(rows: Vec<TechniqueDraftParam>, choices: Vec<TechniqueParamChoice>) -> Self {
+        let rows = rows.into_iter().map(|row| Line { node: row.node, of: row.param, name: row.name, description: row.description, key: row.key }).collect();
+        let choice = |choice: TechniqueParamChoice| {
+            let now = choice.example.map(|now| format!("now “{now}”")).unwrap_or_default();
+            Choice { node: choice.node, of: choice.param, name: choice.name, card: choice.card, what: choice.label, now, port_type: None }
+        };
+        Self { rows, out: Vec::new(), choices: choices.into_iter().map(choice).collect() }
+    }
+
+    fn draft(&self) -> Vec<TechniqueDraftPort> {
+        let port = |row: &Line| TechniqueDraftPort {
+            node: row.node,
+            port: row.of.clone(),
+            name: row.name.trim().to_owned(),
+            description: row.description.trim().to_owned(),
+            key: row.key.clone(),
+        };
+        self.rows.iter().map(port).collect()
+    }
 }
 
 impl Form {
-    fn new(session: &mut Session, canvas: CanvasId, nodes: &[NodeId], technique: Option<TechniqueId>) -> Result<Self, Error> {
-        let of = draft(session, canvas, nodes, technique)?;
-        let before = published_from(session.document(), canvas);
-        Ok(Self { before, tags: of.draft.tags.join(", "), of, out: Removed::default(), checked: None, error: None })
+    fn new(session: &Session, canvas: CanvasId, nodes: &[NodeId], technique: Option<TechniqueId>) -> Result<Self, Error> {
+        let suggestion = technique_cmds::suggestion(session, canvas, nodes.to_vec(), technique)?;
+        let mut of = suggestion.draft;
+        Ok(Self {
+            before: published_from(session.document(), canvas),
+            missing: suggestion.missing,
+            tags: of.tags.join(", "),
+            inputs: Section::ports(std::mem::take(&mut of.inputs), suggestion.inputs, true),
+            outputs: Section::ports(std::mem::take(&mut of.outputs), suggestion.outputs, false),
+            settings: Section::settings(std::mem::take(&mut of.params), suggestion.params),
+            of,
+            checked: None,
+            error: None,
+        })
     }
 
-    /// The draft without what none of its outputs is made from.
-    fn sent(&self, canvas: &Canvas) -> Sent {
-        let edited = &self.of.draft;
-        let made_from = nodecraft_graph::upstream_of(canvas, edited.outputs.iter().map(|output| output.node));
-        let used = |node: NodeId| made_from.contains(&node);
-        let port = |port: &TechniqueDraftPort| TechniqueDraftPort {
-            name: port.name.trim().to_owned(),
-            description: port.description.trim().to_owned(),
-            ..port.clone()
-        };
-        let inputs: Vec<usize> = edited.inputs.iter().enumerate().filter(|(_, input)| used(input.node)).map(|(at, _)| at).collect();
-        let params: Vec<usize> = edited.params.iter().enumerate().filter(|(_, param)| used(param.node)).map(|(at, _)| at).collect();
-        let mut tags = Vec::new();
+    /// Everything as it is filled in now.
+    fn draft(&self) -> TechniqueDraft {
+        let mut tags: Vec<String> = Vec::new();
         for tag in self.tags.split(',').map(str::trim).filter(|tag| !tag.is_empty()) {
             if !tags.iter().any(|known| known == tag) {
                 tags.push(tag.to_owned());
             }
         }
-        let draft = TechniqueDraft {
-            name: edited.name.trim().to_owned(),
-            description: edited.description.trim().to_owned(),
-            category: edited.category.trim().to_owned(),
+        let param =
+            |row: TechniqueDraftPort| TechniqueDraftParam { node: row.node, param: row.port, name: row.name, description: row.description, key: row.key };
+        TechniqueDraft {
+            canvas: self.of.canvas,
+            technique: self.of.technique,
+            name: self.of.name.trim().to_owned(),
+            description: self.of.description.trim().to_owned(),
+            category: self.of.category.trim().to_owned(),
             tags,
-            inputs: inputs.iter().filter_map(|at| edited.inputs.get(*at)).map(port).collect(),
-            outputs: edited.outputs.iter().map(port).collect(),
-            params: params
-                .iter()
-                .filter_map(|at| edited.params.get(*at))
-                .map(|param| TechniqueDraftParam { name: param.name.trim().to_owned(), description: param.description.trim().to_owned(), ..param.clone() })
-                .collect(),
-            ..edited.clone()
-        };
-        Sent { draft, inputs, params }
+            inputs: self.inputs.draft(),
+            outputs: self.outputs.draft(),
+            params: self.settings.draft().into_iter().map(param).collect(),
+        }
     }
 
     /// Checks it again when it, or the document, isn't what was last checked. Only local work:
     /// nothing is asked of a provider.
-    fn check(&mut self, session: &mut Session, canvas: CanvasId, nodes: &[NodeId]) {
+    fn check(&mut self, session: &Session, canvas: CanvasId, nodes: &[NodeId]) {
         let revision = session.revision();
-        let before = self.checked.as_ref().map(|checked| checked.revision);
-        if before == Some(revision) && self.checked.as_ref().is_some_and(|checked| checked.draft == self.of.draft && checked.tags == self.tags) {
-            return;
-        }
+        let mut all = self.draft();
+        let edited_since = match &self.checked {
+            Some(checked) if checked.revision == revision && checked.all == all => return,
+            Some(checked) => checked.revision != revision,
+            None => false,
+        };
         let Some(source) = session.document().canvases().get(&canvas) else { return };
-        if before.is_some_and(|before| before != revision) {
+        if edited_since {
             // Cards that went take what was said about them along.
-            let there = |node: NodeId| source.nodes().contains_key(&node);
-            self.of.draft.inputs.retain(|input| there(input.node));
-            self.of.draft.outputs.retain(|output| there(output.node));
-            self.of.draft.params.retain(|param| there(param.node));
-            let nodes: Vec<NodeId> = nodes.iter().copied().filter(|node| there(*node)).collect();
-            if let Ok(now) = draft(session, canvas, &nodes, self.of.draft.technique) {
-                (self.of.inputs, self.of.outputs, self.of.params) = (now.inputs, now.outputs, now.params);
+            let there = |node: &NodeId| source.nodes().contains_key(node);
+            let nodes: Vec<NodeId> = nodes.iter().copied().filter(there).collect();
+            let now = Self::new(session, canvas, &nodes, self.of.technique).ok();
+            let mut now = now.map(|now| [now.inputs, now.outputs, now.settings].map(|section| section.choices).into_iter());
+            for section in [&mut self.inputs, &mut self.outputs, &mut self.settings] {
+                section.rows.retain(|row| there(&row.node));
+                if let Some(choices) = now.as_mut().and_then(Iterator::next) {
+                    section.choices = choices;
+                }
             }
+            all = self.draft();
         }
-        let Some(source) = session.document().canvases().get(&canvas) else { return };
-        let sent = self.sent(source);
-        let found = serde_json::to_value(&sent.draft)
-            .map_err(|_| unreadable())
-            .and_then(|draft| session.dispatch("technique.check", &draft))
-            .and_then(|found| serde_json::from_value(found).map_err(|_| unreadable()))
-            .map_err(|error| crate::palette::sentence(&error.message));
-        self.checked = Some(Checked { revision, draft: self.of.draft.clone(), tags: self.tags.clone(), sent, found });
+        let made_from = nodecraft_graph::upstream_of(source, all.outputs.iter().map(|output| output.node));
+        let used =
+            |section: &Section| -> Vec<usize> { section.rows.iter().enumerate().filter(|(_, row)| made_from.contains(&row.node)).map(|(at, _)| at).collect() };
+        let mut sent = all.clone();
+        sent.inputs.retain(|row| made_from.contains(&row.node));
+        sent.params.retain(|row| made_from.contains(&row.node));
+        let found = technique_cmds::check(session, &sent).map_err(|error| crate::palette::sentence(&error.message));
+        self.checked = Some(Checked { revision, all, sent, inputs: used(&self.inputs), settings: used(&self.settings), found });
     }
 
-    fn found(&self) -> Option<&Check> {
+    fn found(&self) -> Option<&TechniqueCheck> {
         self.checked.as_ref()?.found.as_ref().ok()
     }
 
@@ -275,25 +308,34 @@ impl Form {
         }
     }
 
-    /// The first thing wrong with row `at` of `part`.
-    fn issue(&self, part: TechniquePart, at: usize) -> Option<&str> {
+    /// The first thing wrong with row `at` of `part`; of the section itself without one.
+    fn issue(&self, part: TechniquePart, at: Option<usize>) -> Option<&str> {
         let checked = self.checked.as_ref()?;
-        let sent = match part {
-            TechniquePart::Inputs => checked.sent.inputs.iter().position(|row| *row == at)?,
-            TechniquePart::Params => checked.sent.params.iter().position(|row| *row == at)?,
+        let sent = |rows: &[usize], at: usize| rows.iter().position(|row| *row == at);
+        let index = match (part, at) {
+            (TechniquePart::Inputs, Some(at)) => Some(sent(&checked.inputs, at)?),
+            (TechniquePart::Params, Some(at)) => Some(sent(&checked.settings, at)?),
             _ => at,
         };
         let found = checked.found.as_ref().ok()?;
-        found.issues.iter().find(|issue| issue.part == part && issue.index == Some(sent)).map(|issue| issue.message.as_str())
+        found.issues.iter().find(|issue| issue.part == part && issue.index == index).map(|issue| issue.message.as_str())
     }
 
     /// Whether row `at` counts: some output is made from its card.
     fn used(&self, part: TechniquePart, at: usize) -> bool {
         self.checked.as_ref().is_none_or(|checked| match part {
-            TechniquePart::Inputs => checked.sent.inputs.contains(&at),
-            TechniquePart::Params => checked.sent.params.contains(&at),
+            TechniquePart::Inputs => checked.inputs.contains(&at),
+            TechniquePart::Params => checked.settings.contains(&at),
             _ => true,
         })
+    }
+
+    fn section(&mut self, part: TechniquePart) -> &mut Section {
+        match part {
+            TechniquePart::Inputs => &mut self.inputs,
+            TechniquePart::Outputs => &mut self.outputs,
+            _ => &mut self.settings,
+        }
     }
 }
 
@@ -317,28 +359,24 @@ fn kind_words(port_type: PortType) -> &'static str {
     }
 }
 
-/// What stands under the name of an input or output: what it is, its card, and what is on it now.
-fn port_words(choice: Option<&TechniquePortChoice>, name: &str, input: bool) -> String {
-    let Some(choice) = choice else { return String::new() };
-    let mut words = kind_words(choice.port_type).to_owned();
-    if choice.card != name.trim() {
-        words.push_str(&format!(" · {}", choice.card));
+impl Choice {
+    /// What stands under the name: what it is, its card, and what is on it now.
+    fn words(&self, name: &str) -> String {
+        let port = self.port_type.is_some();
+        let mut words = String::new();
+        let parts = [(&self.what, port || self.what != name.trim()), (&self.card, !port || self.card != name.trim()), (&self.now, !self.now.is_empty())];
+        for (part, _) in parts.iter().filter(|(_, said)| *said) {
+            if !words.is_empty() {
+                words.push_str(" · ");
+            }
+            words.push_str(part);
+        }
+        words
     }
-    if input && !choice.fillable {
-        words.push_str(" · can only be wired, not filled in as an app");
-    } else if let Some(example) = choice.example.as_deref().filter(|_| input) {
-        words.push_str(&format!(" · for example “{example}”"));
-    }
-    words
-}
 
-fn param_words(choice: Option<&TechniqueParamChoice>, name: &str) -> String {
-    let Some(choice) = choice else { return String::new() };
-    let mut words = if choice.label == name.trim() { choice.card.clone() } else { format!("{} of {}", choice.label, choice.card) };
-    if let Some(now) = &choice.example {
-        words.push_str(&format!(" · now “{now}”"));
+    fn is(&self, row: &Line) -> bool {
+        self.node == row.node && self.of == row.of
     }
-    words
 }
 
 fn counted(n: usize, one: &str, many: &str) -> String {
@@ -346,14 +384,14 @@ fn counted(n: usize, one: &str, many: &str) -> String {
 }
 
 /// What one use does and costs, as far as this computer knows without asking anyone.
-fn each_use(check: &Check) -> String {
+fn each_use(check: &TechniqueCheck) -> String {
     let jobs = match check.jobs {
         None => return String::new(),
         Some(0) => return "Each use runs nothing".into(),
         Some(n) => counted(n, "job", "jobs"),
     };
     let price = check.price.as_ref().map(|price| {
-        let totals: Vec<String> = price.totals.values().map(|amount| amount.text.clone()).collect();
+        let totals: Vec<String> = price.totals.iter().map(|amount| nodecraft_exec::cost::format_money(*amount)).collect();
         super::generate::price_words(&totals, price.complete, price.up_to)
     });
     match price {
@@ -363,15 +401,7 @@ fn each_use(check: &Check) -> String {
 }
 
 /// The picture of what `node` gives at `port` now, or the sign of its kind.
-fn picture(
-    ui: &Ui,
-    t: &Tokens,
-    previews: &mut Previews,
-    session: &Session,
-    node: Option<&Node>,
-    port: &str,
-    port_type: Option<PortType>,
-) -> (Tile<'static>, String) {
+fn picture(ui: &Ui, t: &Tokens, previews: &mut Previews, session: &Session, node: Option<&Node>, port: &str, port_type: PortType) -> (Tile<'static>, String) {
     let shown = node.and_then(|node| {
         let at = node.outputs.iter().position(|output| output.name == port)?;
         let made = node.active.and_then(|id| node.history.iter().find(|generation| generation.id == id)).and_then(|generation| generation.outputs.get(at));
@@ -382,11 +412,10 @@ fn picture(
             _ => None,
         }
     });
-    if let Some(asset) = shown {
-        return super::library_browsers::thumbnail(ui.ctx(), t, previews, session, asset, "this card");
+    match shown {
+        Some(asset) => super::library_browsers::thumbnail(ui.ctx(), t, previews, session, asset, "this card"),
+        None => (super::library_browsers::kind_tile(t, Some(port_type.modality)), kind_words(port_type).to_owned()),
     }
-    let kind = port_type.map(|port_type| port_type.modality);
-    (super::library_browsers::kind_tile(t, kind), port_type.map_or("File", kind_words).to_owned())
 }
 
 /// One input, output or setting: its picture, its name to edit, and what it is.
@@ -462,212 +491,129 @@ fn field(ui: &mut Ui, t: &Tokens, value: &mut String, name: &str, empty: &str, l
     response
 }
 
-/// A quiet button that opens a menu of what else could be listed.
-fn add_menu(ui: &mut Ui, t: &Tokens, name: &str, why_not: Option<&str>, rows: impl FnOnce(&mut Ui)) {
-    let button = controls::button(name).look(Look::Quiet).size(Size::Card).icon(Icon::Plus).enabled(why_not).show(ui, t);
-    crate::stock::menu_popup(egui::Popup::menu(&button)).show(|ui| {
-        ui.set_min_width(t.file_menu_width);
-        ui.set_max_width(t.file_menu_width);
-        let tall = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.control_height);
-        egui::ScrollArea::vertical().max_height(tall).show(ui, rows);
-    });
-}
-
-fn same_port(port: &TechniqueDraftPort, choice: &TechniquePortChoice) -> bool {
-    port.node == choice.node && port.port == choice.port
-}
-
-/// Takes back what was `out`, else makes a row of `choice`, under a name that isn't `taken`.
-fn put_in(rows: &mut Vec<TechniqueDraftPort>, out: &mut Vec<TechniqueDraftPort>, choice: &TechniquePortChoice, taken: &BTreeSet<String>) {
-    let back = out.iter().position(|port| same_port(port, choice)).map(|at| out.remove(at));
-    rows.push(back.unwrap_or_else(|| TechniqueDraftPort {
-        node: choice.node,
-        port: choice.port.clone(),
-        name: free_name(&choice.name, taken),
-        description: String::new(),
-        key: None,
-    }));
-}
-
-fn free_name(name: &str, taken: &BTreeSet<String>) -> String {
+fn free_name(name: &str, taken: &[&str]) -> String {
     let mut own = name.to_owned();
     let mut n = 1u32;
-    while taken.contains(&own) {
+    while taken.contains(&own.as_str()) {
         n = n.saturating_add(1);
         own = format!("{name} {n}");
     }
     own
 }
 
-/// What cards that use the last version would lose by a change to `part`, said where it was made.
-fn losses(ui: &mut Ui, t: &Tokens, form: &Form, part: TechniquePart) {
-    for change in form.found().into_iter().flat_map(|found| &found.changes).filter(|change| change.part == part && change.affected > 0) {
-        remark(ui, t, Tone::Warning, &change.message);
-    }
-}
-
-/// The two sections of ports.
-fn ports(ui: &mut Ui, t: &Tokens, form: &mut Form, part: TechniquePart, source: &Canvas, session: &Session, previews: &mut Previews) {
-    let input = part == TechniquePart::Inputs;
-    let (what, title, about, none) = if input {
-        (
+/// The inputs, the outputs or the settings: what they are, a row for each, and what else could be one.
+fn section(ui: &mut Ui, t: &Tokens, form: &mut Form, part: TechniquePart, source: &Canvas, session: &Session, previews: &mut Previews) {
+    let (what, title, about, none, add, all_listed) = match part {
+        TechniquePart::Inputs => (
             "Input",
             "Inputs",
             "What someone gives it at each use, such as a photo or a text. What is on the card now is their example.",
             "It asks for nothing: each use makes what these cards make now.",
-        )
-    } else {
-        ("Output", "Outputs", "What someone gets back, to save it or to wire it on.", "")
+            "Add an input",
+            "Every card that could be one is listed. An input is a card nothing is wired into.",
+        ),
+        TechniquePart::Outputs => {
+            let about = "What someone gets back, to save it or to wire it on.";
+            ("Output", "Outputs", about, about, "Add an output", "Every result is listed")
+        }
+        _ => (
+            "Setting",
+            "Settings",
+            "What someone may change at each use. Every other setting stays as it is now.",
+            "Nothing else can be changed: the cards inside keep the settings they have now.",
+            "Add a setting",
+            "These cards have no other setting",
+        ),
     };
-    let count = if input { form.of.draft.inputs.len() } else { form.of.draft.outputs.len() };
-    controls::section_head(ui, t, title, &if count > 0 { count.to_string() } else { String::new() });
-    controls::note(ui, t, if count == 0 && !none.is_empty() { none } else { about });
+    // Taken out of the form for as long as it is edited.
+    let Section { mut rows, mut out, choices } = std::mem::take(form.section(part));
+    controls::section_head(ui, t, title, &if rows.is_empty() { String::new() } else { rows.len().to_string() });
+    controls::note(ui, t, if rows.is_empty() { none } else { about });
     ui.add_space(t.space_xs);
     let mut taken_out = None;
-    for at in 0..count {
-        let rows = if input { &form.of.draft.inputs } else { &form.of.draft.outputs };
-        let Some(mut port) = rows.get(at).cloned() else { continue };
-        let choices = if input { &form.of.inputs } else { &form.of.outputs };
-        let choice = choices.iter().find(|choice| same_port(&port, choice));
+    for (at, line) in rows.iter_mut().enumerate() {
+        let choice = choices.iter().find(|choice| choice.is(line));
+        let picture = match choice.and_then(|choice| choice.port_type) {
+            Some(port_type) => picture(ui, t, previews, session, source.nodes().get(&line.node), &line.of, port_type),
+            None => (Tile::Kind(Icon::Sliders, t.text_muted), what.to_owned()),
+        };
         let row = Row {
-            salt: egui::Id::new((what, port.node, &port.port)),
+            salt: egui::Id::new((what, line.node, &line.of)),
             what,
-            picture: picture(ui, t, previews, session, source.nodes().get(&port.node), &port.port, choice.map(|choice| choice.port_type)),
-            words: port_words(choice, &port.name, input),
-            error: form.issue(part, at),
+            picture,
+            words: choice.map(|choice| choice.words(&line.name)).unwrap_or_default(),
+            error: form.issue(part, Some(at)),
             used: form.used(part, at),
         };
-        if row.show(ui, t, &mut port.name, &mut port.description) {
+        if row.show(ui, t, &mut line.name, &mut line.description) {
             taken_out = Some(at);
         }
-        let rows = if input { &mut form.of.draft.inputs } else { &mut form.of.draft.outputs };
-        if let Some(row) = rows.get_mut(at) {
-            *row = port;
-        }
     }
-    if let Some(issue) = form.found().and_then(|found| found.issues.iter().find(|issue| issue.part == part && issue.index.is_none())) {
-        remark(ui, t, Tone::Error, &issue.message);
+    if let Some(issue) = form.issue(part, None) {
+        remark(ui, t, Tone::Error, issue);
     }
-    losses(ui, t, form, part);
-    let TechniqueSuggestion { draft, inputs, outputs, .. } = &mut form.of;
-    let taken: BTreeSet<String> = draft.inputs.iter().chain(&draft.outputs).map(|port| port.name.clone()).collect();
-    let made_from = nodecraft_graph::upstream_of(source, draft.outputs.iter().map(|output| output.node));
-    let gives: BTreeSet<NodeId> = draft.outputs.iter().map(|output| output.node).collect();
-    let asks: BTreeSet<NodeId> = draft.inputs.iter().map(|port| port.node).collect();
-    let (rows, out, choices) = if input { (&mut draft.inputs, &mut form.out.inputs, &*inputs) } else { (&mut draft.outputs, &mut form.out.outputs, &*outputs) };
+    // What cards that use the last version would lose, said where the change was made.
+    for change in form.found().into_iter().flat_map(|found| &found.changes).filter(|change| change.part == part && change.affected > 0) {
+        remark(ui, t, Tone::Warning, &change.message);
+    }
     if let Some(at) = taken_out.filter(|at| *at < rows.len()) {
         out.push(rows.remove(at));
     }
-    let others: Vec<&TechniquePortChoice> = choices.iter().filter(|choice| !rows.iter().any(|port| same_port(port, choice))).collect();
-    let (name, why_not) = match (input, others.is_empty()) {
-        (true, true) => ("Add an input", Some("Every card that could be one is listed. An input is a card nothing is wired into.")),
-        (true, false) => ("Add an input", None),
-        (false, true) => ("Add an output", Some("Every result is listed")),
-        (false, false) => ("Add an output", None),
-    };
-    add_menu(ui, t, name, why_not, |ui| {
-        for choice in others {
-            let why_not = match input {
-                true if gives.contains(&choice.node) => Some("It is an output already"),
-                true if !made_from.contains(&choice.node) => Some("None of the outputs is made from it"),
-                false if asks.contains(&choice.node) => Some("It is an input already"),
-                _ => None,
-            };
-            let several = choices.iter().filter(|other| other.node == choice.node).count() > 1;
-            let name = if several { format!("{}: {}", choice.card, choice.name) } else { choice.card.clone() };
-            let row = ui.menu_row(Icon::of(choice.port_type.modality), &super::sheet_view::line(&name), why_not);
-            if row.on_hover_text(port_words(Some(choice), &choice.card, input)).clicked() {
-                put_in(rows, out, choice, &taken);
-            }
-        }
-    });
-}
-
-fn settings(ui: &mut Ui, t: &Tokens, form: &mut Form) {
-    let count = form.of.draft.params.len();
-    controls::section_head(ui, t, "Settings", &if count > 0 { count.to_string() } else { String::new() });
-    controls::note(
-        ui,
-        t,
-        if count == 0 {
-            "Nothing else can be changed: the cards inside keep the settings they have now."
-        } else {
-            "What someone may change at each use. Every other setting stays as it is now."
-        },
-    );
-    ui.add_space(t.space_xs);
-    let mut taken_out = None;
-    for at in 0..count {
-        let Some(mut param) = form.of.draft.params.get(at).cloned() else { continue };
-        let choice = form.of.params.iter().find(|choice| choice.node == param.node && choice.param == param.param);
-        let row = Row {
-            salt: egui::Id::new(("Setting", param.node, &param.param)),
-            what: "Setting",
-            picture: (Tile::Kind(Icon::Sliders, t.text_muted), "Setting".into()),
-            words: param_words(choice, &param.name),
-            error: form.issue(TechniquePart::Params, at),
-            used: form.used(TechniquePart::Params, at),
-        };
-        if row.show(ui, t, &mut param.name, &mut param.description) {
-            taken_out = Some(at);
-        }
-        if let Some(row) = form.of.draft.params.get_mut(at) {
-            *row = param;
-        }
-    }
-    losses(ui, t, form, TechniquePart::Params);
-    let inside: BTreeSet<NodeId> = form.found().map(|found| found.nodes.iter().copied().collect()).unwrap_or_default();
-    let (rows, out) = (&mut form.of.draft.params, &mut form.out.params);
-    if let Some(at) = taken_out.filter(|at| *at < rows.len()) {
-        out.push(rows.remove(at));
-    }
-    let taken: BTreeSet<String> = rows.iter().map(|param| param.name.clone()).collect();
-    let mut cards: Vec<(NodeId, Vec<&TechniqueParamChoice>)> = Vec::new();
-    for choice in form.of.params.iter().filter(|choice| inside.contains(&choice.node)) {
-        if rows.iter().any(|param| param.node == choice.node && param.param == choice.param) {
-            continue;
-        }
-        match cards.iter_mut().find(|(node, _)| *node == choice.node) {
-            Some((_, choices)) => choices.push(choice),
-            None => cards.push((choice.node, vec![choice])),
-        }
-    }
-    let why_not = cards.is_empty().then_some("These cards have no other setting");
-    add_menu(ui, t, "Add a setting", why_not, |ui| {
-        let mut chosen = None;
-        for (node, choices) in &cards {
-            let card = choices.first().map_or("", |choice| choice.card.as_str());
-            ui.push_id(node, |ui| {
-                ui.submenu(Icon::Sliders, &super::sheet_view::line(card), t.file_menu_width, |ui| {
-                    for choice in choices {
-                        let row = ui.menu_row(Icon::Plus, &super::sheet_view::line(&choice.label), None);
-                        let row = match &choice.example {
-                            Some(now) => row.on_hover_text(format!("Now “{now}”")),
-                            None => row,
-                        };
-                        if row.clicked() {
-                            chosen = Some(*choice);
-                        }
+    let inside = form.found().map(|found| &found.nodes);
+    let made_from = nodecraft_graph::upstream_of(source, form.outputs.rows.iter().map(|output| output.node));
+    let listed = |section: &Section, node: NodeId| section.rows.iter().any(|row| row.node == node);
+    let others: Vec<&Choice> = choices
+        .iter()
+        .filter(|choice| choice.port_type.is_some() || inside.is_some_and(|inside| inside.contains(&choice.node)))
+        .filter(|choice| !rows.iter().any(|row| choice.is(row)))
+        .collect();
+    let button = controls::button(add).look(Look::Quiet).size(Size::Card).icon(Icon::Plus).enabled(others.is_empty().then_some(all_listed)).show(ui, t);
+    let mut chosen = None;
+    crate::stock::menu_popup(egui::Popup::menu(&button)).show(|ui| {
+        ui.set_min_width(t.file_menu_width);
+        ui.set_max_width(t.file_menu_width);
+        let tall = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.control_height);
+        egui::ScrollArea::vertical().max_height(tall).show(ui, |ui| {
+            let mut card = None;
+            for choice in others {
+                let why_not = match part {
+                    TechniquePart::Inputs if listed(&form.outputs, choice.node) => Some("It is an output already"),
+                    TechniquePart::Inputs if !made_from.contains(&choice.node) => Some("None of the outputs is made from it"),
+                    TechniquePart::Outputs if listed(&form.inputs, choice.node) => Some("It is an input already"),
+                    _ => None,
+                };
+                // A card's settings stand under its name; most cards have one result, which goes by it.
+                let (icon, name) = match choice.port_type {
+                    Some(port_type) => {
+                        let several = choices.iter().filter(|other| other.node == choice.node).count() > 1;
+                        (Icon::of(port_type.modality), if several { format!("{}: {}", choice.card, choice.name) } else { choice.card.clone() })
                     }
-                });
-            });
-        }
-        if let Some(choice) = chosen {
-            let back = out.iter().position(|param| param.node == choice.node && param.param == choice.param).map(|at| out.remove(at));
-            rows.push(back.unwrap_or_else(|| TechniqueDraftParam {
-                node: choice.node,
-                param: choice.param.clone(),
-                name: free_name(&choice.name, &taken),
-                description: String::new(),
-                key: None,
-            }));
-            ui.close();
-        }
+                    None => {
+                        if card.replace(choice.node) != Some(choice.node) {
+                            ui.menu_head(&super::sheet_view::line(&choice.card));
+                        }
+                        (Icon::Sliders, choice.what.clone())
+                    }
+                };
+                if ui.menu_row(icon, &super::sheet_view::line(&name), why_not).on_hover_text(choice.words(&choice.card)).clicked() {
+                    chosen = Some(choice);
+                }
+            }
+        });
     });
+    if let Some(choice) = chosen {
+        // Back as it was when it was taken out, else under a name no other has.
+        let back = out.iter().position(|row| choice.is(row)).map(|at| out.remove(at));
+        let ports = [&form.inputs, &form.outputs].into_iter().filter(|_| choice.port_type.is_some()).flat_map(|section| &section.rows);
+        let taken: Vec<&str> = rows.iter().chain(ports).map(|row| row.name.as_str()).collect();
+        let name = free_name(&choice.name, &taken);
+        rows.push(back.unwrap_or_else(|| Line { node: choice.node, of: choice.of.clone(), name, description: String::new(), key: None }));
+    }
+    *form.section(part) = Section { rows, out, choices };
 }
 
 /// What is different from the last version, and what that means for the cards that use it.
-fn since(ui: &mut Ui, t: &Tokens, found: &Check, missing: &[String]) {
+fn since(ui: &mut Ui, t: &Tokens, found: &TechniqueCheck, missing: &[String]) {
     let Some(last) = found.since else { return };
     controls::section_head(ui, t, &format!("Since version {last}"), "");
     if !missing.is_empty() {
@@ -692,7 +638,7 @@ fn since(ui: &mut Ui, t: &Tokens, found: &Check, missing: &[String]) {
 }
 
 /// How many cards it is made of, and which weren't picked.
-fn inside(ui: &mut Ui, t: &Tokens, found: &Check, picked: &[NodeId]) -> Option<Ask> {
+fn inside(ui: &mut Ui, t: &Tokens, found: &TechniqueCheck, picked: &[NodeId]) -> Option<Ask> {
     controls::section_head(ui, t, "Cards inside", &found.nodes.len().to_string());
     let more = found.nodes.iter().filter(|node| !picked.is_empty() && !picked.contains(node)).count();
     let words = match more {
@@ -708,7 +654,7 @@ fn inside(ui: &mut Ui, t: &Tokens, found: &Check, picked: &[NodeId]) -> Option<A
     controls::entry_buttons(ui, t, |ui| {
         let select = controls::button("Select them").look(Look::Quiet).size(Size::Card).show(ui, t);
         if select.on_hover_text("Select these cards on the canvas").clicked() {
-            ask = Some(Ask::Select(found.nodes.clone()));
+            ask = Some(Ask::Select(found.nodes.iter().copied().collect()));
         }
     });
     ask
@@ -719,22 +665,22 @@ impl Form {
     fn show(&mut self, ui: &mut Ui, t: &Tokens, picked: &[NodeId], source: &Canvas, session: &Session, previews: &mut Previews) -> Option<Ask> {
         let mut ask = None;
         ui.spacing_mut().item_spacing.y = t.space_s;
-        if self.of.draft.technique.is_none() {
+        if self.of.technique.is_none() {
             controls::note(ui, t, "A Technique is a few cards packed into one. Use it on any canvas, or open it as an app with a form to fill in.");
             ui.add_space(t.space_xs);
         }
         if !self.before.is_empty() {
-            let version = self.before.iter().find(|(id, ..)| Some(*id) == self.of.draft.technique);
+            let version = self.before.iter().find(|(id, ..)| Some(*id) == self.of.technique);
             let again = |name: &str, version: u32| format!("Version {} of “{}”", version.saturating_add(1), super::sheet_view::line(name));
             let shown = version.map_or_else(|| "A new Technique".to_owned(), |(_, name, version)| again(name, *version));
             Field { label: "Publish as", ..Default::default() }.choice(ui, t, &shown, |ui| {
                 for (id, name, version) in &self.before {
-                    let row = controls::MenuRow { name: &again(name, *version), chosen: Some(self.of.draft.technique == Some(*id)), ..Default::default() };
+                    let row = controls::MenuRow { name: &again(name, *version), chosen: Some(self.of.technique == Some(*id)), ..Default::default() };
                     if row.show(ui, t).clicked() {
                         ask = Some(Ask::Start(Some(*id)));
                     }
                 }
-                let row = controls::MenuRow { name: "A new Technique", chosen: Some(self.of.draft.technique.is_none()), ..Default::default() };
+                let row = controls::MenuRow { name: "A new Technique", chosen: Some(self.of.technique.is_none()), ..Default::default() };
                 if row.show(ui, t).clicked() {
                     ask = Some(Ask::Start(None));
                 }
@@ -746,12 +692,8 @@ impl Form {
         };
         let named = first(TechniquePart::Name);
         let limit = Some(MAX_TECHNIQUE_NAME_BYTES);
-        Field { label: "Name", error: named.as_deref(), limit, ..Default::default() }.text(ui, t, &mut self.of.draft.name);
-        Field { label: "What it does", empty: Some("Optional"), limit: Some(MAX_DESCRIPTION), ..Default::default() }.text(
-            ui,
-            t,
-            &mut self.of.draft.description,
-        );
+        Field { label: "Name", error: named.as_deref(), limit, ..Default::default() }.text(ui, t, &mut self.of.name);
+        Field { label: "What it does", empty: Some("Optional"), limit: Some(MAX_DESCRIPTION), ..Default::default() }.text(ui, t, &mut self.of.description);
         // What is wrong with a card is said before the rows, where it is seen.
         if let Some(found) = self.found() {
             for issue in found
@@ -769,21 +711,17 @@ impl Form {
                 }
             }
         }
-        ports(ui, t, self, TechniquePart::Inputs, source, session, previews);
-        ports(ui, t, self, TechniquePart::Outputs, source, session, previews);
-        settings(ui, t, self);
+        for part in [TechniquePart::Inputs, TechniquePart::Outputs, TechniquePart::Params] {
+            section(ui, t, self, part, source, session, previews);
+        }
         if let Some(Checked { found: Ok(found), .. }) = &self.checked {
-            since(ui, t, found, &self.of.missing);
+            since(ui, t, found, &self.missing);
             if !found.nodes.is_empty() {
                 ask = inside(ui, t, found, picked).or(ask);
             }
         }
         controls::fold(ui, t, "publish.filing", "Category and tags", |ui| {
-            Field { label: "Category", empty: Some("None"), limit: Some(MAX_TECHNIQUE_NAME_BYTES), ..Default::default() }.text(
-                ui,
-                t,
-                &mut self.of.draft.category,
-            );
+            Field { label: "Category", empty: Some("None"), limit: Some(MAX_TECHNIQUE_NAME_BYTES), ..Default::default() }.text(ui, t, &mut self.of.category);
             Field { label: "Tags", hint: Some("With commas between them"), limit: Some(MAX_DESCRIPTION), ..Default::default() }.text(ui, t, &mut self.tags);
         });
         if let Some(error) = &self.error {
@@ -909,7 +847,7 @@ impl NodeCraftApp {
 
     /// Opens the panel to publish `nodes` of `canvas`; whether it could.
     pub(super) fn open_publishing(&mut self, canvas: CanvasId, nodes: Vec<NodeId>, technique: Option<TechniqueId>) -> bool {
-        match Form::new(&mut self.session, canvas, &nodes, technique) {
+        match Form::new(&self.session, canvas, &nodes, technique) {
             Ok(form) => {
                 self.publishing = Some(Publishing { canvas, lineage: self.session.document_lineage(), nodes, stage: Stage::Fill(Box::new(form)) });
                 true
@@ -933,11 +871,10 @@ impl NodeCraftApp {
         }
         let panel_id = publishing.panel_id();
         let Publishing { canvas, nodes, stage, .. } = &mut publishing;
-        let (session, previews) = (&mut self.session, &mut self.previews);
+        let (session, previews) = (&self.session, &mut self.previews);
         if let Stage::Fill(form) = stage {
             form.check(session, *canvas, nodes);
         }
-        let session = &*session;
         let Some(source) = session.document().canvases().get(canvas) else { return };
         let library = session.enabled("library.list", &json!({})).is_ok();
         let here = session.document().canvases().get(&self.canvas).is_some_and(|canvas| canvas.kind() == nodecraft_graph::CanvasKind::Canvas);
@@ -945,7 +882,7 @@ impl NodeCraftApp {
         let (mut ask, mut foot) = (None, None);
         let width = t.dialog_width.min(crate::floating::body_width(ctx, t));
         let title = match stage {
-            Stage::Fill(form) if form.of.draft.technique.is_some() => "Publish new version",
+            Stage::Fill(form) if form.of.technique.is_some() => "Publish new version",
             Stage::Fill(_) => "Publish as Technique",
             Stage::Done(_) => "Published",
         };
@@ -988,7 +925,7 @@ impl NodeCraftApp {
                 self.selection.replace(nodes.into_iter().collect());
             }
             Ask::Show(node) => self.show_card(publishing.canvas, node),
-            Ask::Start(technique) => match Form::new(&mut self.session, publishing.canvas, &publishing.nodes, technique) {
+            Ask::Start(technique) => match Form::new(&self.session, publishing.canvas, &publishing.nodes, technique) {
                 Ok(form) => publishing.stage = Stage::Fill(Box::new(form)),
                 Err(error) => {
                     if let Stage::Fill(form) = &mut publishing.stage {
@@ -1038,7 +975,7 @@ impl NodeCraftApp {
 
     fn publish_form(&mut self, form: &Form) -> Result<Published, Error> {
         let checked = form.checked.as_ref().ok_or_else(unreadable)?;
-        let draft = &checked.sent.draft;
+        let draft = &checked.sent;
         let document = self.session.document();
         let canvas = ids::random_id(|bytes| document.canvases().contains_key(&CanvasId::from_bytes(*bytes))).map(CanvasId::from_bytes)?;
         let seed = ids::random_id(|_| false).map(NodeId::from_bytes)?;
