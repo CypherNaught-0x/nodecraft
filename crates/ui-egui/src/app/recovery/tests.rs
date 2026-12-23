@@ -503,6 +503,75 @@ fn incomplete_header_payload_and_checksum_damage_share_truthful_warning_and_pref
     }
 }
 
+/// Adds a whole, checksummed change that this version can't read to the end of a journal, and
+/// another after it.
+fn add_unreadable_change(journal: &Path) {
+    use std::io::Write;
+    let json = br#"{"from":"a newer version"}"#;
+    let mut payload = (json.len() as u64).to_le_bytes().to_vec();
+    payload.extend_from_slice(json);
+    payload.extend_from_slice(&0u64.to_le_bytes());
+    let mut file = std::fs::OpenOptions::new().append(true).open(journal).unwrap();
+    for _ in 0..2 {
+        file.write_all(&(payload.len() as u64).to_le_bytes()).unwrap();
+        file.write_all(blake3::hash(&payload).as_bytes()).unwrap();
+        file.write_all(&payload).unwrap();
+    }
+}
+
+fn save(h: &mut Harness<'static, NodeCraftApp>) {
+    h.state_mut().session.dispatch("file.save", &json!({})).unwrap();
+    h.run();
+    assert!(!h.state().session.file_status().dirty);
+}
+
+#[test]
+fn the_part_before_an_unreadable_change_is_offered_and_its_copy_outlives_the_save() {
+    let dir = Scratch::new("partial");
+    crash(&dir, true);
+    add_unreadable_change(&dir.journal());
+    let mut h = launch(&dir, None);
+    assert!(asked(&h));
+    assert!(h.query_by_label(PARTIAL).is_some(), "it says that this is only a part");
+    assert!(h.query_by_label_contains("1 unsaved change to a.ncraft can be recovered").is_some());
+    let kept = h.state().recovery.as_ref().unwrap().kept.clone();
+    let bytes = std::fs::read(&kept).unwrap();
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    assert!(has_added(&h), "what stands before that change is back");
+    assert!(h.state().notice.as_ref().is_some_and(|notice| notice.contains("Recovered a part of a.ncraft")));
+    save(&mut h);
+    assert_eq!(std::fs::read(&kept).unwrap(), bytes, "the rest is still there after saving");
+    drop(h);
+    let h = launch(&dir, None);
+    assert!(!asked(&h), "but it isn't asked about again");
+    assert_eq!(dir.kept_files(), 1);
+}
+
+#[test]
+fn a_partial_copy_outlives_a_save_made_after_another_crash() {
+    let dir = Scratch::new("partial-twice");
+    crash(&dir, true);
+    add_unreadable_change(&dir.journal());
+    let mut h = launch(&dir, None);
+    let partial = h.state().recovery.as_ref().unwrap().kept.clone();
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    let canvas = h.state().canvas;
+    h.state_mut().session.dispatch("node.create", &json!({"canvas":canvas,"id":nodecraft_types::NodeId::from_bytes([81; 16]),"kind":"source.text","pos":{"x":0.0,"y":400.0}})).unwrap();
+    h.run();
+    drop(h);
+    let mut h = launch(&dir, None);
+    assert_eq!(dir.kept_files(), 2);
+    assert!(h.query_by_label(PARTIAL).is_none(), "this session's own journal is whole");
+    h.get_by_label("Recover").click();
+    settle(&mut h);
+    save(&mut h);
+    assert_eq!(storage::kept_journals(&dir.journal()), [partial], "only the copy with nothing left to read went");
+    drop(h);
+    assert!(!asked(&launch(&dir, None)));
+}
+
 #[test]
 #[ignore = "manual public-safe #450 evidence; requires NODECRAFT_REVIEW_EVIDENCE and NODECRAFT_450_EXPECT_RETAINED"]
 fn render_recovery_safety450_evidence() {

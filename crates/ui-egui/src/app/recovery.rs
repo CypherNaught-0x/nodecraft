@@ -9,8 +9,10 @@
 //! these changes**. Nothing is lost silently: the kept copy stays on disk until the recovered
 //! work is saved (so quitting first, or crashing again, offers it again next time), and then
 //! goes together with the copies that work was itself recovered from (`origin`). A damaged
-//! journal offers what could be replayed and says so, and one that can't be read is left where
-//! it is, with its name, and not tried again by this version.
+//! journal offers what could be replayed and says so. One whose replay ended at a change this
+//! version can't read is offered as partial, and its copy stays even once the work is saved, for a
+//! version that can; one that can't be read at all is left where it is, with its name. Neither is
+//! asked about again by this version.
 //!
 //! While the question is open the session is held ([`Session::hold_for_recovery`]): nothing else
 //! may change the document its answer could replace.
@@ -19,7 +21,7 @@
 use super::{NodeCraftApp, NoticeKind, storage};
 use crate::controls::{self, Look};
 use crate::theme::Tokens;
-use nodecraft_format::{FileBaseline, FileChange, Snapshot, StorageLocation, asset_source::TransferCancel};
+use nodecraft_format::{FileBaseline, FileChange, Snapshot, StorageLocation, asset_source::TransferCancel, journal::RecoveryDamageReason};
 use nodecraft_types::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -35,6 +37,8 @@ pub struct Found {
     pub changes: u64,
     /// Replay stopped before an incomplete or damaged record.
     pub damaged: bool,
+    /// Replay stopped at a whole change this version can't read, so the copy holds more than this.
+    pub partial: bool,
 }
 
 /// The project file recovered work belongs to, as it is now.
@@ -163,6 +167,7 @@ impl RecoveryOffer {
             title: recovered.snapshot.project.title().to_owned(),
             changes: recovered.applied,
             damaged: recovered.damage.is_some() || recovered.truncated_tail,
+            partial: recovered.damage.is_some_and(|damage| damage.reason == RecoveryDamageReason::UnreadableChange),
             snapshot: recovered.snapshot,
         });
         let worked = super::when::written(&kept);
@@ -260,14 +265,20 @@ impl RecoveryOffer {
     }
 
     /// The copy and the older ones its work was recovered from, now that work is saved. Other
-    /// snapshots are not proven ancestors and stay.
+    /// snapshots are not proven ancestors and stay, and so does a partial copy, which holds more
+    /// than was saved.
     fn remove_saved(&self) -> std::io::Result<()> {
-        remove_copy(&self.kept)?;
-        for ancestor in self.from.iter().filter_map(|copy| copy.find(&self.kept)) {
-            log::info!("recovery: {} holds nothing the saved work doesn't", ancestor.display());
-            remove_copy(&ancestor)?;
+        release(&self.kept, self.partial())?;
+        for (ancestor, partial) in self.from.iter().filter_map(|copy| Some((copy.find(&self.kept)?, copy.is_partial()))) {
+            log::info!("recovery: {} holds nothing more this version can read", ancestor.display());
+            release(&ancestor, partial)?;
         }
         Ok(())
+    }
+
+    /// Whether the copy holds changes this version couldn't read.
+    fn partial(&self) -> bool {
+        self.found.as_ref().is_ok_and(|found| found.partial)
     }
 }
 
@@ -275,6 +286,16 @@ impl RecoveryOffer {
 /// Everything else (a cancel, a full drive, a file that can't be opened) may go better next time.
 fn unreadable(error: &nodecraft_types::Error) -> bool {
     matches!(error.kind, ErrorKind::InvalidInput | ErrorKind::Unsupported)
+}
+
+/// Removes a copy whose work is saved, or, when only a part of it could be read, keeps it without
+/// asking about it again until an update may read the rest.
+fn release(kept: &Path, partial: bool) -> std::io::Result<()> {
+    if partial {
+        origin::mark_unreadable(kept);
+        return Ok(());
+    }
+    remove_copy(kept)
 }
 
 fn remove_copy(kept: &Path) -> std::io::Result<()> {
@@ -337,7 +358,9 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
     };
     let since = if offer.earlier { "An older recovery copy is still here." } else { "NodeCraft ended with unsaved work last time." };
     ui.label(format!("{since} {what}"));
-    if found.damaged {
+    if found.partial {
+        crate::feedback::inline_error(ui, t, PARTIAL);
+    } else if found.damaged {
         let text = "Recovery stopped at an incomplete or damaged record. Only complete changes before that point are included.";
         crate::feedback::inline_error(ui, t, text);
     }
@@ -404,6 +427,10 @@ fn offer_found(ui: &mut egui::Ui, offer: &RecoveryOffer, found: &Found, t: &Toke
     }
     choice
 }
+
+/// What a partial offer says.
+const PARTIAL: &str =
+    "Only a part of this work can be recovered. A change in it can't be read by this version of NodeCraft, and nothing from that change on is included.";
 
 const DISCARD: &str = "Discard these changes";
 
@@ -659,6 +686,9 @@ impl NodeCraftApp {
         let title = offer.file_name().unwrap_or(title);
         let at_file = self.session.file_status().location.is_some();
         self.notice = self.notices.success(match (at_file, offer.location.is_some()) {
+            _ if offer.partial() => format!(
+                "Recovered a part of {title}. Save to keep it. The copy named {name} stays in the recovery folder even then, because a later version of NodeCraft may read the rest."
+            ),
             (true, _) => format!("Recovered {title}. Save to keep it; until then a copy stays in the recovery folder."),
             (false, true) => format!(
                 "Recovered the unsaved work on {title} as an untitled project: {title} has changed since, and saving this work can't replace it. Until it's saved, a copy stays in the recovery folder."
@@ -666,7 +696,9 @@ impl NodeCraftApp {
             (false, false) => format!("Recovered {title} as an untitled project. Until it's saved, a copy stays in the recovery folder."),
         });
         // Kept until the recovered work is saved (`track_recovery`).
-        let from = origin::KeptCopy::of(&offer.kept).into_iter().chain(offer.from.iter().cloned()).take(storage::MAX_KEPT as usize).collect();
+        let partial = offer.partial();
+        let this = origin::KeptCopy::of(&offer.kept).map(|copy| copy.partial(partial));
+        let from = this.into_iter().chain(offer.from.iter().cloned()).take(storage::MAX_KEPT as usize).collect();
         self.recovered = Some(RecoveredWork { offer, lineage: self.session.document_lineage(), from });
     }
 

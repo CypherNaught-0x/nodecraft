@@ -197,8 +197,12 @@ absent from the new checkpoint are re-emitted in later frames.
 
 Recovery rechecks copied checkpoint metadata/digest before state installation and verifies newly
 persistent references. Proven stored body mismatches are corruption and require a fresh
-checkpoint before append. Outer torn framing returns the validated prefix plus typed damage;
-semantic violations are hard errors. Operational I/O/cancellation/quota and foreign association
+checkpoint before append. Outer torn framing returns the validated prefix plus typed damage, and so
+does a whole frame whose change can't be read or applied (`UnreadableChange`: a newer NodeCraft wrote
+it, or it was wrong when written); nothing after it is replayed, and nothing of it stays. A checkpoint
+that can't be read is a hard error. The app offers such a prefix as partial and keeps the copy even
+after the work is saved. Frames are replayed onto one draft, with a copy from at most 64 frames
+earlier to go back to when one is refused. Operational I/O/cancellation/quota and foreign association
 errors are not classified by error message and do not blanket-latch all conflicts.
 
 Native operation serialization uses a nonblocking try_lock: overlapping operations return

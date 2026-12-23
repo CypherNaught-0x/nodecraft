@@ -1,8 +1,9 @@
 //! Recovery files contain a complete checkpoint followed by checksummed, sequential changesets.
-//! Physical frame damage stops at the validated prefix; later frames are never replayed.
-//! Checksum-valid semantic/compatibility violations remain hard errors.
+//! Replay stops at the first frame that is damaged, or that is whole but can't be read or applied
+//! by this build. What stands before it is returned with the reason; later frames are never
+//! replayed. A checkpoint that can't be read leaves nothing to return, so that is an error.
 use crate::{AssetStore, MAX_ARCHIVE_BYTES, MAX_ASSET_BYTES, MAX_ASSETS, Snapshot, encode, hash, invalid};
-use nodecraft_graph::Changeset;
+use nodecraft_graph::{Changeset, Replay};
 use nodecraft_types::{Blake3, Error};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -212,7 +213,7 @@ pub struct Recovered {
     /// one that was, or will be, at the same path.
     pub checkpoint: Blake3,
     pub applied: u64,
-    /// Physical frame damage stopped replay. Retained for existing hosts; `damage` gives detail.
+    /// Replay stopped before the end of the file. Retained for existing hosts; `damage` gives detail.
     /// The caller must preserve the original bytes and checkpoint before continuing.
     pub truncated_tail: bool,
     /// The host must atomically checkpoint the migrated snapshot before appending any v3 edit.
@@ -234,6 +235,9 @@ pub enum RecoveryDamageReason {
     InvalidFrameLength,
     IncompletePayload,
     ChecksumMismatch,
+    /// The frame is whole, but its change can't be read or doesn't fit the project: a newer
+    /// NodeCraft wrote it, or it was wrong when it was written.
+    UnreadableChange,
 }
 
 impl RecoveryDamageReason {
@@ -244,6 +248,7 @@ impl RecoveryDamageReason {
             Self::InvalidFrameLength => "invalid recovery frame length",
             Self::IncompletePayload => "incomplete recovery frame payload",
             Self::ChecksumMismatch => "recovery frame checksum mismatch",
+            Self::UnreadableChange => "stopped at an unreadable change",
         }
     }
 }
@@ -272,6 +277,7 @@ pub fn recover(bytes: &[u8]) -> Result<Recovered, Error> {
     if version != header_version && !(header_version == crate::archive::VERSION && version == crate::archive::VERSIONS_V5) {
         return Err(invalid("recovery header and archive version disagree"));
     }
+    let mut replay = Replay::new(snapshot.project.clone());
     let mut applied = 0_u64;
     let mut damage = None;
     while !input.is_empty() {
@@ -304,42 +310,68 @@ pub fn recover(bytes: &[u8]) -> Result<Recovered, Error> {
             damage = stopped(RecoveryDamageReason::ChecksumMismatch);
             break;
         }
-        let mut frame = payload;
-        let json_len = length(&mut frame, MAX_CHANGES_BYTES)?;
-        let json = take(&mut frame, json_len)?;
-        if version == 1 {
-            crate::legacy::validate(json)?;
-        } else if version == 2 {
-            crate::v2::validate(json)?;
-        }
-        let record: Record = serde_json::from_slice(json).map_err(|_| invalid("invalid recovery changeset"))?;
         let sequence = applied.checked_add(1).ok_or_else(|| invalid("recovery sequence overflow"))?;
-        if record.checkpoint != identity || record.sequence != sequence {
-            return Err(invalid("stale or out-of-order recovery changeset"));
+        // Everything in a frame came from its bytes, so any refusal here is about this change.
+        let Ok(assets) = replay_frame(payload, version, identity, sequence, &mut replay, &snapshot.assets) else {
+            damage = stopped(RecoveryDamageReason::UnreadableChange);
+            break;
+        };
+        if let Some(assets) = assets {
+            snapshot.assets = assets;
         }
-        let count = length(&mut frame, MAX_ASSETS)?;
-        let mut seen = BTreeSet::new();
-        for _ in 0..count {
-            let digest: [u8; 32] = take(&mut frame, 32)?.try_into().map_err(|_| invalid("invalid recovery digest"))?;
-            let digest = Blake3::from_bytes(digest);
-            if !seen.insert(digest) || snapshot.assets.get(&digest).is_some() {
-                return Err(invalid("duplicate recovery asset"));
-            }
-            let len = length(&mut frame, MAX_ASSET_BYTES)?;
-            let data = take(&mut frame, len)?;
-            if hash(data) != digest {
-                return Err(invalid("recovery asset checksum mismatch"));
-            }
-            snapshot.assets.insert(data)?;
-        }
-        if !frame.is_empty() {
-            return Err(invalid("unexpected recovery frame data"));
-        }
-        record.changes.apply(&mut snapshot.project)?;
-        snapshot.assets.validate_changed_assets(&snapshot.project, &record.changes)?;
         applied = sequence;
     }
+    snapshot.project = replay.into_document();
     Ok(Recovered { snapshot, checkpoint: identity, applied, truncated_tail: damage.is_some(), damage, legacy })
+}
+
+/// One checksummed frame, applied to `replay`. The assets it brought come back in a store of
+/// their own, so a refused frame leaves neither its change nor its media behind.
+fn replay_frame(
+    mut frame: &[u8],
+    version: u32,
+    identity: Blake3,
+    sequence: u64,
+    replay: &mut Replay,
+    assets: &AssetStore,
+) -> Result<Option<AssetStore>, Error> {
+    let json_len = length(&mut frame, MAX_CHANGES_BYTES)?;
+    let json = take(&mut frame, json_len)?;
+    if version == 1 {
+        crate::legacy::validate(json)?;
+    } else if version == 2 {
+        crate::v2::validate(json)?;
+    }
+    let record: Record = serde_json::from_slice(json).map_err(|_| invalid("invalid recovery changeset"))?;
+    if record.checkpoint != identity || record.sequence != sequence {
+        return Err(invalid("stale or out-of-order recovery changeset"));
+    }
+    let count = length(&mut frame, MAX_ASSETS)?;
+    let mut added = (count > 0).then(|| assets.clone());
+    for _ in 0..count {
+        let store = added.as_mut().ok_or_else(|| invalid("recovery asset store is unavailable"))?;
+        let digest: [u8; 32] = take(&mut frame, 32)?.try_into().map_err(|_| invalid("invalid recovery digest"))?;
+        let digest = Blake3::from_bytes(digest);
+        if store.get(&digest).is_some() {
+            return Err(invalid("duplicate recovery asset"));
+        }
+        let len = length(&mut frame, MAX_ASSET_BYTES)?;
+        let data = take(&mut frame, len)?;
+        if hash(data) != digest {
+            return Err(invalid("recovery asset checksum mismatch"));
+        }
+        store.insert(data)?;
+    }
+    if !frame.is_empty() {
+        return Err(invalid("unexpected recovery frame data"));
+    }
+    let changes = record.changes.clone();
+    replay.apply(record.changes, json_len)?;
+    if let Err(error) = added.as_ref().unwrap_or(assets).validate_changed_assets(replay.document(), &changes) {
+        replay.take_back()?;
+        return Err(error);
+    }
+    Ok(added)
 }
 
 fn take<'a>(bytes: &mut &'a [u8], len: usize) -> Result<&'a [u8], Error> {
@@ -425,7 +457,7 @@ mod tests {
         assert!(recovered.damage.is_none());
         assert_eq!(crate::assets::ASSET_NODE_VISITS.with(|visits| visits.get()), nodes as usize, "checkpoint only; moves never revisit node asset data");
         eprintln!(
-            "{nodes}-node/{frames}-frame recovery: {elapsed:?}; asset-node visits={nodes} (checkpoint only). Graph apply still clones/validates the project per frame."
+            "{nodes}-node/{frames}-frame recovery: {elapsed:?}; asset-node visits={nodes} (checkpoint only). Every frame is applied to one draft and validated."
         );
     }
 

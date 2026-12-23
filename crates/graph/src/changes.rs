@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Canvas, Comment, CommentPin, CommentReply, Edge, Field, Generation, Node, Position, Project, Skill, Tag, Version, validate};
 
+mod replay;
+pub use replay::Replay;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Change {

@@ -14,7 +14,7 @@ mod technique;
 mod validate;
 mod version;
 
-pub use changes::{Change, Changeset, NodeFieldAssignment, NodePosition, NodeTagAssignment, StagedChanges};
+pub use changes::{Change, Changeset, NodeFieldAssignment, NodePosition, NodeTagAssignment, Replay, StagedChanges};
 pub use model::{
     Canvas, CanvasKind, CatalogEntry, Comment, CommentPin, CommentReply, Edge, Endpoint, Field, FieldRect, Generation, Incomplete, ItemKey, ItemTag, JobInput,
     JobSettings, MAX_CATALOG_VERSION, MAX_SENT_KEY, MAX_SENT_SEEDS, MAX_SOURCE_VERSIONS, Missing, MissingItem, Node, Port, Position, Project, SentKey,
