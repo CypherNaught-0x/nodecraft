@@ -45,6 +45,13 @@ pub(super) struct SheetView {
     pub(super) renaming: Option<String>,
 }
 
+impl SheetView {
+    /// Another project took this one's place: nothing typed, chosen or remembered was about it.
+    pub(super) fn project_replaced(&mut self) {
+        *self = Self { open: self.open, ..Self::default() };
+    }
+}
+
 /// Image sources on a sheet with their titles, top to bottom.
 type Sources = Arc<Vec<(NodeId, String)>>;
 
@@ -440,10 +447,10 @@ impl NodeCraftApp {
 
     /// The document keys a sheet keeps: save and open, and undo and redo outside a text field.
     fn sheet_keys(&mut self, ui: &mut egui::Ui) {
-        let (save_as, save, open) =
-            ui.input_mut(|i| (consume_shortcut(i, "Command+Shift+S"), consume_shortcut(i, "Command+S"), consume_shortcut(i, "Command+O")));
-        if (save || save_as || open) && self.commit_sheet_drafts() {
-            self.notice = self.file_shortcut(ui.ctx(), save, save_as);
+        if let Some(id) = Self::take_file_key(ui)
+            && self.commit_sheet_drafts()
+        {
+            self.notice = self.file_shortcut(ui.ctx(), id);
         }
         if canvas::text_input_focused(ui.ctx()) {
             return;

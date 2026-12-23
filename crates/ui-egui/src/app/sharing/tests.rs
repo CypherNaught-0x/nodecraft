@@ -1705,3 +1705,38 @@ fn a_save_that_ends_while_the_room_is_being_opened_doesnt_stop_going_back() {
     assert_eq!(link(&owner), shared);
     until(&mut [&mut owner], |apps| goes_on(apps[0], dir.path()));
 }
+
+/// A new project ends live sharing (#1226): that is said before, the others keep theirs, nothing of
+/// the new one reaches them, and it is the person's own whatever the link let them do.
+#[test]
+fn a_new_project_says_it_ends_live_sharing_and_sends_nothing() {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let relay = relay();
+    let mut owner = app(&opened);
+    owner.session.attach_storage(Box::new(nodecraft_format::MemoryStorage::default())).unwrap();
+    owner.session.dispatch("share.start", &json!({"relay": relay})).unwrap();
+    until(&mut [&mut owner], |apps| chip(apps[0]) == "Live");
+    let mut joiner = app(&opened);
+    joiner.join_live(&egui::Context::default(), &link(&owner)).unwrap();
+    until(&mut [&mut owner, &mut joiner], |apps| chip(apps[1]) == "Live" && apps[0].session.document() == apps[1].session.document());
+    let shared = joiner.session.document().clone();
+    let full = |app: &mut NodeCraftApp| app.session.swap_resource::<nodecraft_engine::canvas_cmds::SharedLive>(None).is_some();
+    assert!(full(&mut owner) && full(&mut joiner), "canvases know the project is shared");
+
+    let before = owner.before_new(false);
+    assert!(before.asks() && before.shared == Some(true));
+    assert_eq!(joiner.before_new(false).shared, Some(false));
+    owner.session.set_access(Access::new(Role::View, None).unwrap());
+    assert!(owner.start_new_project(true), "{:?}", owner.notice);
+    assert_eq!(chip(&owner), "Share");
+    assert!(owner.notice.as_deref().is_some_and(|notice| notice.contains("Live sharing stopped")), "{:?}", owner.notice);
+    assert_ne!(owner.session.document().id(), shared.id());
+    owner.session.dispatch("canvas.create", &json!({"canvas": CanvasId::from_bytes([0x61; 16])})).expect("the new project is the person's own");
+    for _ in 0..20 {
+        owner.tick_sharing(&egui::Context::default());
+        joiner.tick_sharing(&egui::Context::default());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(joiner.session.document(), &shared);
+    assert!(!full(&mut owner));
+}

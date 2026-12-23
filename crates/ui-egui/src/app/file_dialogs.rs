@@ -1,4 +1,5 @@
 //! UI-only location acquisition. Every file mutation still goes through Session dispatch.
+use super::new_project::Answer;
 use super::*;
 use crate::controls::{self, Look};
 use crate::palette::sentence;
@@ -39,6 +40,8 @@ impl Stamp {
 /// What takes this project's place once its unsaved changes are saved or discarded.
 #[derive(Clone)]
 pub(super) enum Next {
+    /// A new project ([`super::new_project`]).
+    New,
     File(PathBuf),
     /// A kept state of a project, as an unsaved copy.
     Copy(super::versions::Kept),
@@ -47,7 +50,14 @@ impl Next {
     fn copy(&self) -> Option<&super::versions::Kept> {
         match self {
             Self::Copy(kept) => Some(kept),
-            Self::File(_) => None,
+            Self::New | Self::File(_) => None,
+        }
+    }
+    /// What to do about a project that didn't open because this one changed meanwhile.
+    fn again(&self) -> &'static str {
+        match self {
+            Self::New => "Start the new project again.",
+            Self::File(_) | Self::Copy(_) => "Open the project again.",
         }
     }
 }
@@ -319,18 +329,8 @@ impl NodeCraftApp {
             || self.navigation.drag.is_some()
             || ctx.input(|i| i.pointer.primary_down())
     }
-    pub(super) fn file_shortcut(&mut self, ctx: &egui::Context, save: bool, save_as: bool) -> Option<String> {
-        let id = if save_as {
-            "file.save_as"
-        } else if save {
-            "file.save"
-        } else {
-            "file.open"
-        };
-        self.begin_file(id, ctx);
-        self.notice.take()
-    }
-    /// Starts an open, save or save as; whether it started (a save, or a picker opened). A busy
+    /// Starts a new project, an open, a save or a save as; whether it started (a save, or a picker or
+    /// question opened). A busy
     /// file operation, unavailable storage or uncommitted edits refuse it.
     pub(super) fn begin_file(&mut self, id: &str, ctx: &egui::Context) -> bool {
         if self.files.pending.is_some() || self.file_busy(ctx) {
@@ -344,11 +344,15 @@ impl NodeCraftApp {
             return false;
         }
         if self.editors.values().any(EditorState::has_uncommitted) || self.bulk.has_uncommitted() || self.sheet_drafts_pending() {
-            self.notice = self.notices.warning("Finish or discard the current field edits before saving or opening a project.");
+            self.notice = self.notices.warning(if id == "file.new" {
+                "Finish or discard the current field edits before starting a new project."
+            } else {
+                "Finish or discard the current field edits before saving or opening a project."
+            });
             return false;
         }
         // A save goes ahead without them, and says so: a shader may not compile yet.
-        if id == "file.open" && !self.shaders_applied() {
+        if matches!(id, "file.new" | "file.open") && !self.shaders_applied() {
             return false;
         }
         if !self.commit_mesh_views(ctx, true) {
@@ -356,6 +360,10 @@ impl NodeCraftApp {
         }
         self.files.own_frame(ctx);
         self.notice = None;
+        if id == "file.new" {
+            ctx.request_repaint();
+            return self.choose_new();
+        }
         let status = self.session.file_status();
         if id == "file.save" && status.location.is_some() && !status.read_only {
             self.start_file_save(None, None, Stamp::capture(self), false);
@@ -495,6 +503,21 @@ impl NodeCraftApp {
         }
         self.choose_next(Next::File(path), stamp);
     }
+    /// Whether this window has work a new project would lose. The sample project nobody touched is
+    /// none, though no file holds it.
+    fn unsaved_work(&self) -> bool {
+        let status = self.session.file_status();
+        status.dirty && !(status.location.is_none() && self.recovered.is_none() && self.session.untouched())
+    }
+    /// Starts a new project, or asks first; whether either happened.
+    fn choose_new(&mut self) -> bool {
+        if self.before_new(self.unsaved_work()).asks() {
+            self.files.pending = Some(Pending { stamp: Stamp::capture(self), phase: Phase::Confirm(Next::New) });
+            true
+        } else {
+            self.start_new_project(true)
+        }
+    }
     fn choose_next(&mut self, next: Next, stamp: Stamp) {
         if self.session.file_status().dirty {
             self.files.pending = Some(Pending { stamp, phase: Phase::Confirm(next) });
@@ -504,6 +527,9 @@ impl NodeCraftApp {
     }
     fn open_next(&mut self, next: Next, discard: bool) {
         match next {
+            Next::New => {
+                self.start_new_project(discard);
+            }
             Next::File(path) => self.open_selected(path, discard),
             Next::Copy(kept) => self.start_copy(kept, discard),
         }
@@ -615,7 +641,8 @@ impl NodeCraftApp {
             return;
         }
         if !unchanged {
-            self.notice = self.notices.warning("The project changed while saving. Open the project again.");
+            let again = then_open.as_ref().map_or("Open the project again.", Next::again);
+            self.notice = self.notices.warning(format!("The project changed while saving. {again}"));
             return;
         }
         if let Err(error) = result {
@@ -786,7 +813,8 @@ impl NodeCraftApp {
                     self.files.pending = Some(Pending { stamp: pending.stamp, phase: Phase::Saving { then_open, saved_path } });
                     ctx.request_repaint_after(std::time::Duration::from_millis(16));
                 } else {
-                    self.notice = self.notices.warning("The project changed while saving. Open the project again.");
+                    let again = then_open.as_ref().map_or("Open the project again.", Next::again);
+                    self.notice = self.notices.warning(format!("The project changed while saving. {again}"));
                 }
                 self.file_progress(ctx);
             }
@@ -839,15 +867,30 @@ impl NodeCraftApp {
                     }
                 }
             }
+            Phase::Confirm(Next::New) if pending.stamp.same_document(self) => {
+                // Asked again about the project as it is now: a colleague's edits and results that
+                // come in don't take the question away.
+                let edited = pending.stamp.revision != self.session.revision();
+                let before = self.before_new(self.unsaved_work());
+                let answer = self.ask_before_new(ctx, &before, true, edited);
+                progressed = answer.is_some();
+                match answer {
+                    Some(Answer::Save) => self.save_then_open(Next::New, Stamp::capture(self)),
+                    Some(Answer::Go) => self.open_next(Next::New, true),
+                    Some(Answer::Stay) => {}
+                    None => self.files.pending = Some(Pending { stamp: pending.stamp, phase: Phase::Confirm(Next::New) }),
+                }
+            }
             Phase::Confirm(next) => {
                 if !pending.stamp.matches(self) {
-                    self.notice = self.notices.warning("The project changed while the confirmation was open. Open the project again.");
+                    self.notice = self.notices.warning(format!("The project changed while the confirmation was open. {}", next.again()));
                 } else {
                     let mut choice = None;
                     let t = *self.theme.tokens();
                     let id = egui::Id::new("file_dirty_confirmation");
                     crate::floating::ask(ctx, id, "Save changes before opening?", &t, |ui| {
                         let opens = match &next {
+                            Next::New => "a new project".to_owned(),
                             Next::File(_) => "the selected file".to_owned(),
                             Next::Copy(kept) => format!("{} as a copy", kept.name),
                         };
@@ -969,6 +1012,7 @@ impl NodeCraftApp {
             let copies = self.session.access().copies();
             let shortcut = |id: &str| self.session.registry().specs().find(|spec| spec.id == id).and_then(|spec| spec.shortcut);
             let entries = [
+                ("file.new", "New project", shortcut("file.new"), Some(Icon::File)),
                 ("file.open", "Open…", shortcut("file.open"), Some(Icon::Open)),
                 ("file.save", "Save", shortcut("file.save"), Some(Icon::Save)),
                 ("file.save_as", "Save as…", shortcut("file.save_as"), None),
@@ -986,7 +1030,7 @@ impl NodeCraftApp {
                     ui.separator();
                 }
                 let blocked = unavailable.as_deref();
-                let (first, rest) = entries.split_at(1);
+                let (first, rest) = entries.split_at(2);
                 for (id, label, key, icon) in first {
                     if item(ui, *icon, label, *key, blocked, t).clicked() {
                         action = Some(*id);

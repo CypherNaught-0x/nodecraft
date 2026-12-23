@@ -606,6 +606,20 @@ impl NodeCraftApp {
         self.notice = self.notices.error(format!("Couldn't share live: {}", error.message));
     }
 
+    /// Whether this project is shared live, and if so whether from this window.
+    pub(super) fn shared_from_here(&self) -> Option<bool> {
+        self.sharing.as_ref()?.live.as_ref().map(|live| live.from_here)
+    }
+
+    /// Ends live sharing because another project took the shared one's place; whether it was going on.
+    pub(super) fn leave_sharing(&mut self) -> bool {
+        let shared = self.shared_from_here().is_some();
+        if shared {
+            self.stop_sharing(None);
+        }
+        shared
+    }
+
     /// Leaves the shared session; the project stays here as it is, the person's own again.
     fn stop_sharing(&mut self, said: Option<(NoticeKind, String)>) {
         // How many files hadn't come, when what ended was joined.
@@ -615,13 +629,15 @@ impl NodeCraftApp {
             sharing.disk.reset();
             if let Some(live) = sharing.live.take() {
                 let (role, from_here, joining, missing) = (live.role, live.from_here, live.joining, live.missing());
+                let replaced = live.lineage.as_ref().is_some_and(|lineage| !self.session.is_current_document(lineage));
                 let links = sharing.desk.try_borrow().map(|desk| desk.links.kept()).ok();
                 // One the relay never took leaves the room before it to go back to.
                 sharing.last = links.and_then(|links| Last::of(live, links, &self.session)).or(sharing.last.take());
-                // One who hasn't taken the shared project up still has only their own here.
-                let own = from_here || joining;
+                // One who hasn't taken the shared project up still has only their own here, and so has
+                // one who opened another in its place.
+                let own = from_here || joining || replaced;
                 self.session.set_access(if own { Access::owner() } else { Access::left(role.unwrap_or(Role::View)) });
-                left = (!from_here && !joining).then_some(missing);
+                left = (!own).then_some(missing);
             }
             if let Ok(mut desk) = sharing.desk.try_borrow_mut() {
                 *desk = Desk::default();
@@ -695,6 +711,8 @@ impl NodeCraftApp {
                 shared.resumable = room.as_ref().is_some_and(|room| room.goes_on);
                 shared.not_resumable = room.filter(|room| !room.goes_on).and(resume::NOT_RESUMABLE);
             }
+            // Someone else in the room may undo what `canvas_cmds::SharedLive` keeps from being cleaned up.
+            self.session.swap_resource(sharing.live.is_some().then_some(nodecraft_engine::canvas_cmds::SharedLive));
             if sharing.live.is_some() {
                 // Local edits go out, and the reconnect countdown moves, without input.
                 ctx.request_repaint_after(Duration::from_millis(250));

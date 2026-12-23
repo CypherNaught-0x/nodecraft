@@ -373,3 +373,37 @@ fn work_that_arrived_from_others_is_unsaved_work() {
     });
     assert!(app.web_files.unsaved.get(), "so leaving the page asks");
 }
+
+/// A new project in the browser (#1226): unsaved changes and a save the browser didn't write are
+/// asked about, a saved project is not.
+#[test]
+fn a_new_project_in_the_browser_asks_about_what_would_be_lost() {
+    let ctx = egui::Context::default();
+    let (mut app, script) = app();
+    add_text(&mut app, 50);
+    save_as(&mut app, &script, &ctx, "forest.ncraft", Some(7));
+    let first = app.session.document().id();
+    choose(&mut app, &ctx, "file.new");
+    let second = app.session.document().id();
+    assert_ne!(first, second);
+    assert_eq!((app.session.file_status().location, app.web_files.busy()), (None, false));
+    assert!(!app.web_files.unsaved.get(), "nothing in it to lose yet");
+
+    add_text(&mut app, 51);
+    choose(&mut app, &ctx, "file.new");
+    assert!(app.web_files.busy(), "asks first");
+    small_frame(&mut app, &ctx, &[egui::Key::Enter]);
+    assert!(app.web_files.busy(), "Enter answers nothing");
+    assert!(!small_frame(&mut app, &ctx, &[egui::Key::Escape]), "Escape is the question's");
+    assert_eq!((app.session.document().id(), app.web_files.busy()), (second, false));
+
+    script.borrow_mut().writes.push_back(Err("The disk is full.".into()));
+    save_as(&mut app, &script, &ctx, "second.ncraft", Some(8));
+    choose(&mut app, &ctx, "file.new");
+    assert!(app.web_files.busy(), "the file doesn't have it");
+    app.web_new();
+    app.web_files.phase = None;
+    frame(&mut app, &ctx, |app, ctx| assert!(!app.web_files_frame(ctx)));
+    assert_ne!(app.session.document().id(), second);
+    assert!(!app.web_files.unsaved.get());
+}

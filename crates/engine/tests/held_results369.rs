@@ -631,3 +631,34 @@ fn a_canvas_stays_while_its_run_goes_and_while_a_result_is_held_for_it() {
     f.session.dispatch("canvas.remove", &remove).unwrap();
     assert!(!f.session.document().canvases().contains_key(&C));
 }
+
+/// A new project doesn't stop what the one before paid for, and never gets it (#1226): it is held
+/// for its own project, and placed there once that is open again.
+#[test]
+fn a_new_project_leaves_a_running_jobs_result_to_its_own_project() {
+    use nodecraft_engine::run_host::LeftFor;
+    let mut f = fixture();
+    f.session.attach_storage(Box::new(nodecraft_format::MemoryStorage::default())).unwrap();
+    f.session.dispatch("file.save_as", &json!({"location": "/projects/first.ncraft"})).unwrap();
+    let first = f.session.document().id();
+    f.canned.answer(vec![text("the sea")]);
+    f.canned.gated.store(true, Ordering::SeqCst);
+    start(&mut f, WRITER);
+    assert_eq!(f.host.left_for(first), LeftFor { jobs: 1, held: 0 }, "accepted, and not yet begun");
+    until_sent(&mut f);
+    f.session.dispatch("file.new", &json!({})).unwrap();
+    let new = f.session.document().clone();
+    f.host.install(&mut f.session);
+    assert_eq!((f.host.left_for(first), f.host.left_for(new.id())), (LeftFor { jobs: 1, held: 0 }, LeftFor::default()));
+    f.canned.gated.store(false, Ordering::SeqCst);
+    drive(&mut f);
+    assert_eq!(f.session.document(), &new, "nothing of the other project's lands here");
+    assert_eq!(f.host.left_for(first), LeftFor { jobs: 0, held: 1 });
+    assert_eq!(f.budget.log.lock().unwrap().entries().count(), 1, "charged once");
+
+    f.session.dispatch("file.open", &json!({"location": "/projects/first.ncraft", "discard_dirty": true})).unwrap();
+    let id = f.host.held_results()[0].id;
+    act(&mut f, "run.held_place", id);
+    assert_eq!(placed(&f), vec![("source.text".to_owned(), Value::Text("the sea".into()))]);
+    assert_eq!((f.canned.requests(), f.host.left_for(first)), (1, LeftFor::default()));
+}

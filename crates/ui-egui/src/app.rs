@@ -411,6 +411,7 @@ mod mesh_saved;
 mod metrics;
 mod models;
 mod navigation;
+mod new_project;
 mod notice_actions;
 mod notices;
 mod price_cache;
@@ -1219,18 +1220,31 @@ impl NodeCraftApp {
         Self::from_session(session, canvas)
     }
 
-    /// ⌘S, ⇧⌘S and ⌘O in the browser (#118).
-    #[cfg(target_arch = "wasm32")]
-    fn file_shortcut(&mut self, ctx: &egui::Context, save: bool, save_as: bool) -> Option<String> {
-        let id = if save_as {
-            "file.save_as"
-        } else if save {
-            "file.save"
-        } else {
-            "file.open"
-        };
-        self.notice = None;
-        self.web_file(id, ctx);
+    /// The file command whose key was pressed: ⌘S, ⇧⌘S, ⌘O, and ⌘N outside the browser, which opens
+    /// a window with it before the page hears of it.
+    fn take_file_key(ui: &mut egui::Ui) -> Option<&'static str> {
+        const KEYS: [(&str, &str); 4] =
+            [("Command+Shift+S", "file.save_as"), ("Command+S", "file.save"), ("Command+O", "file.open"), ("Command+N", "file.new")];
+        ui.input_mut(|input| {
+            let mut pressed = None;
+            for (key, id) in KEYS {
+                if (id != "file.new" || cfg!(not(target_arch = "wasm32"))) && consume_shortcut(input, key) {
+                    pressed = pressed.or(Some(id));
+                }
+            }
+            pressed
+        })
+    }
+
+    /// Runs the file command `id` from its key; what to say about it.
+    fn file_shortcut(&mut self, ctx: &egui::Context, id: &'static str) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.begin_file(id, ctx);
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.notice = None;
+            self.web_file(id, ctx);
+        }
         self.notice.take()
     }
 
@@ -1243,9 +1257,30 @@ impl NodeCraftApp {
         self.editors.clear();
         self.mesh_views.clear();
         self.centred = false;
+        self.sheet.project_replaced();
+        self.close_editors();
         if let Some(runs) = &self.runs {
             runs.project_opened(&mut self.session);
         }
+    }
+
+    /// Lets go of what was open on a card or about to be done to one, when its project is gone. A
+    /// shader's unapplied changes stay with that project ([`Self::shaders_applied`]).
+    fn close_editors(&mut self) {
+        self.palette = None;
+        self.turn_into = None;
+        self.model_choice = None;
+        self.run_confirm = None;
+        self.viewer = None;
+        self.reader = None;
+        self.mask_editor = None;
+        self.layer_editor = None;
+        self.presenter = None;
+        self.deck_editor = None;
+        self.timeline_editor = None;
+        self.app_mode = None;
+        self.comfy_mapping = None;
+        self.batch_review = None;
     }
 
     /// A kept state took the project's place, as a copy no file holds.
@@ -1725,14 +1760,14 @@ impl NodeCraftApp {
         let search_blocks = if model_blocks { true } else { self.search_overlay(ui) };
         let selected_before = self.selection.clone();
         let mut minimap_press = None;
-        // Save and open (#406) work from a text field too (no field uses them); not while the palette
+        // New, save and open (#406) work from a text field too (no field uses them); not while the palette
         // or "Turn into" is open. Without a file yet, saving needs a location: say how to give one.
-        if !model_blocks && self.palette.is_none() && self.turn_into.is_none() {
-            let (save_as, save, open) =
-                ui.input_mut(|i| (consume_shortcut(i, "Command+Shift+S"), consume_shortcut(i, "Command+S"), consume_shortcut(i, "Command+O")));
-            if save || save_as || open {
-                self.notice = self.file_shortcut(ui.ctx(), save, save_as);
-            }
+        if !model_blocks
+            && self.palette.is_none()
+            && self.turn_into.is_none()
+            && let Some(id) = Self::take_file_key(ui)
+        {
+            self.notice = self.file_shortcut(ui.ctx(), id);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.files.owns_input() {
@@ -2812,8 +2847,8 @@ impl NodeCraftApp {
                     palette::remember(ui.ctx(), &palette::Target::Command(id));
                 }
                 palette::Outcome::Chosen(palette::Target::Command(id)) => {
-                    // A file command runs once its file is picked; choosing it opens the picker.
-                    let ran = if matches!(id, "file.open" | "file.save" | "file.save_as") {
+                    // These ask first, for a file or about unsaved changes, as their menu entries do.
+                    let ran = if matches!(id, "file.new" | "file.open" | "file.save" | "file.save_as") {
                         #[cfg(not(target_arch = "wasm32"))]
                         let started = self.begin_file(id, ui.ctx());
                         #[cfg(target_arch = "wasm32")]
@@ -3527,10 +3562,11 @@ impl NodeCraftApp {
             if Self::is_navigation_command(spec.id) || spec.id == nodecraft_engine::shell_view_cmds::PALETTE {
                 continue;
             }
-            // They pick their file when chosen.
-            if matches!(spec.id, "file.open" | "file.save" | "file.save_as") {
+            // They ask for the rest when chosen.
+            if matches!(spec.id, "file.new" | "file.open" | "file.save" | "file.save_as") {
                 if self.session.file_status().available {
-                    entries.push(palette::Entry::command(spec, None));
+                    let entry = palette::Entry::command(spec, None);
+                    entries.push(palette::Entry { shortcut: shown_shortcut(spec).map(str::to_owned), ..entry });
                 }
                 continue;
             }
@@ -3659,6 +3695,11 @@ fn tag_world_clip(view: &CanvasView, viewport: Rect, parent_clip: Rect) -> Rect 
     let screen = viewport.intersect(parent_clip);
     Rect::from_min_max(view.to_world(viewport.min, screen.min), view.to_world(viewport.min, screen.max))
 }
+/// The key to show for a command: none for one the browser keeps to itself, as it does Ctrl+N.
+fn shown_shortcut(spec: &nodecraft_engine::commands::CommandSpec) -> Option<&'static str> {
+    spec.shortcut.filter(|_| cfg!(not(target_arch = "wasm32")) || spec.id != "file.new")
+}
+
 fn consume_shortcut(input: &mut egui::InputState, shortcut: &str) -> bool {
     consume_shortcut_with_policy(input, shortcut, false)
 }
@@ -3701,6 +3742,7 @@ fn consume_shortcut_with_policy(input: &mut egui::InputState, shortcut: &str, na
             "O" => key = Some(egui::Key::O),
             "C" => key = Some(egui::Key::C),
             "K" => key = Some(egui::Key::K),
+            "N" => key = Some(egui::Key::N),
             "Enter" => key = Some(egui::Key::Enter),
             "Escape" => key = Some(egui::Key::Escape),
             _ => return false,

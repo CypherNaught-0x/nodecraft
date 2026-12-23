@@ -191,14 +191,15 @@ pub fn takes(spec: &nodecraft_engine::commands::CommandSpec, params: &serde_json
 }
 
 /// Puts entries in their listing order: by section (actions by the media they work on), the
-/// commands that can run before those that can't, then by label.
+/// commands that can run before those that can't, New project first, then by label.
 pub fn sort(entries: &mut [Entry]) {
     entries.sort_by(|a, b| key(a).cmp(&key(b)).then_with(|| a.label.cmp(&b.label)));
 }
 
-fn key(entry: &Entry) -> (u8, u8, bool) {
+/// New project leads its section, as it does the project menu.
+fn key(entry: &Entry) -> (u8, u8, bool, bool) {
     let inner = if entry.section == Section::Action { modality_rank(entry.modality) } else { 0 };
-    (entry.section.rank(), inner, entry.unavailable.is_some())
+    (entry.section.rank(), inner, entry.unavailable.is_some(), entry.target != Target::Command("file.new"))
 }
 
 /// One line of the list: a section heading or an entry (by index), with its section on the right

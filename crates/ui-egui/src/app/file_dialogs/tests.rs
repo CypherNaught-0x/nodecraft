@@ -1730,3 +1730,159 @@ fn render_changed_on_disk_evidence() {
     }
     shot.render().unwrap().save(output.join("save-changed-on-disk.png")).unwrap();
 }
+
+/// Whether the project is one a first start shows, with nothing to undo.
+fn is_new(app: &NodeCraftApp) -> bool {
+    let kinds = nodecraft_engine::generation_catalog::default_registry().unwrap().0;
+    let starter = nodecraft_engine::starter::project(&kinds, app.session.document().id()).unwrap().0;
+    app.session.document() == &starter
+        && app.session.file_status().location.is_none()
+        && !app.session.can_undo()
+        && app.canvas == *starter.canvases().keys().next().unwrap()
+}
+
+/// New project (#1226) from its key, the menu and the palette: a saved project goes without a
+/// question, and the new one shows as at a first start.
+#[test]
+fn a_new_project_takes_a_saved_ones_place_from_every_way_in() {
+    for way in ["key", "menu", "palette", "sheet"] {
+        let dir = Scratch::new(&format!("new-{way}"));
+        let file = dir.file("first.ncraft");
+        let mut app = dir.app("journal");
+        add(&mut app, 41);
+        let calls = stub(&mut app, vec![]);
+        app.session.dispatch("file.save_as", &json!({"location": file.to_str().unwrap()})).unwrap();
+        if way == "sheet" {
+            let sheet = CanvasId::from_bytes([0x53; 16]);
+            app.session.dispatch("sheet.create", &json!({"canvas": sheet, "title": "Mugs"})).unwrap();
+            app.session.dispatch("file.save", &json!({})).unwrap();
+            app.open_canvas(sheet);
+        }
+        let id = app.session.document().id();
+        app.selection.only(NodeId::from_bytes([41; 16]));
+        let mut h = harness(app);
+        settle(&mut h);
+        match way {
+            "menu" => {
+                crate::app::topbar_tests::open_entry(&mut h, "File");
+                settle(&mut h);
+                let (new, open) = (h.get_by_label("New project (Ctrl+N)").rect(), h.get_by_label("Open… (Ctrl+O)").rect());
+                assert!(new.bottom() <= open.top(), "first in the menu");
+                h.get_by_label("New project (Ctrl+N)").click();
+            }
+            "palette" => {
+                h.state_mut().palette = Some(Palette::new(Pos2::ZERO, Pos2::new(200.0, 200.0)));
+                h.run();
+                h.event(egui::Event::Text("new project".into()));
+                h.run();
+                h.key_press(egui::Key::Enter);
+            }
+            _ => h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N),
+        }
+        settle(&mut h);
+        let app = h.state();
+        assert!(is_new(app), "{way}: {:?}", app.notice);
+        assert_ne!(app.session.document().id(), id, "{way}");
+        assert!(app.selection.is_empty() && app.notice.is_none() && app.files.pending.is_none(), "{way}: {:?}", app.notice);
+        assert_eq!(calls.get(), 0);
+        assert_eq!(app.files.projects.recent(), vec![file.to_str().unwrap()], "the one before is easy to go back to");
+        if way == "palette" {
+            assert_eq!(crate::palette::recent(&h.ctx), [crate::palette::Target::Command("file.new")]);
+        }
+    }
+}
+
+#[test]
+fn unsaved_changes_are_asked_about_before_a_new_project() {
+    for choice in ["Cancel", "Escape", "Discard", "Save"] {
+        let dir = Scratch::new(&format!("new-dirty-{choice}"));
+        let source = dir.file("source.ncraft");
+        let mut app = dir.app("journal");
+        add(&mut app, 45);
+        let expected = app.session.document().clone();
+        stub(&mut app, if choice == "Save" { vec![Some(source.clone())] } else { vec![] });
+        let mut h = harness(app);
+        settle(&mut h);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        settle(&mut h);
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Save changes before starting a new project?");
+        crate::app::panel_check::check_answers(&h, "Save", &["Cancel"], "Discard");
+        if choice == "Escape" {
+            h.key_press(egui::Key::Escape);
+        } else {
+            h.get_by_label(choice).click();
+        }
+        settle(&mut h);
+        assert!(h.state().files.pending.is_none(), "{choice}");
+        if matches!(choice, "Cancel" | "Escape") {
+            assert_eq!(h.state().session.document(), &expected);
+        } else {
+            assert!(is_new(h.state()), "{choice}: {:?}", h.state().notice);
+        }
+        assert_eq!(source.exists(), choice == "Save");
+        if choice == "Save" {
+            assert_eq!(nodecraft_format::decode(&std::fs::read(source).unwrap()).unwrap().project, expected);
+        }
+    }
+}
+
+/// A result or a colleague's edit that comes in while the question is up stays in the question.
+#[test]
+fn the_question_before_a_new_project_goes_on_about_the_project_as_it_is_now() {
+    let dir = Scratch::new("new-edited");
+    let source = dir.file("source.ncraft");
+    let mut app = dir.app("journal");
+    add(&mut app, 45);
+    stub(&mut app, vec![Some(source.clone())]);
+    let mut h = harness(app);
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    settle(&mut h);
+    add(h.state_mut(), 46);
+    settle(&mut h);
+    h.get_by_label_contains("those made since this question opened included");
+    let expected = h.state().session.document().clone();
+    h.get_by_label("Save").click();
+    settle(&mut h);
+    assert!(is_new(h.state()), "{:?}", h.state().notice);
+    assert_eq!(nodecraft_format::decode(&std::fs::read(source).unwrap()).unwrap().project, expected);
+}
+
+/// What would hold back an open holds back a new project too, and a cancelled save starts none.
+#[test]
+fn a_new_project_waits_for_field_edits_and_for_a_save_that_worked() {
+    let dir = Scratch::new("new-held-back");
+    let mut app = dir.app("journal");
+    add(&mut app, 45);
+    stub(&mut app, vec![None]);
+    let expected = app.session.document().clone();
+    let mut h = harness(app);
+    settle(&mut h);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Text").click();
+    settle(&mut h);
+    h.event(egui::Event::Text("not yet on the card ".into()));
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    settle(&mut h);
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.contains("before starting a new project")), "{:?}", h.state().notice);
+    assert!(h.state().files.pending.is_none());
+    h.state_mut().editors.clear();
+    settle(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    settle(&mut h);
+    h.get_by_label("Save").click();
+    settle(&mut h);
+    assert_eq!(h.state().session.document(), &expected, "no place was picked, so nothing went");
+}
+
+/// The sample project nobody touched is nothing to ask about, and stays an ordinary start.
+#[test]
+fn a_new_project_over_the_untouched_sample_asks_nothing() {
+    let dir = Scratch::new("new-sample");
+    let mut h = harness(dir.app("journal"));
+    settle(&mut h);
+    let id = h.state().session.document().id();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    settle(&mut h);
+    assert!(is_new(h.state()) && h.state().session.document().id() != id);
+}

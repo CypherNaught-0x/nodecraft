@@ -304,6 +304,13 @@ impl JobRunner for Either {
     }
 }
 
+/// See [`RunHost::left_for`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftFor {
+    pub jobs: usize,
+    pub held: usize,
+}
+
 struct Active {
     /// The run's number in start order, for [`JobKey`]s.
     seq: u64,
@@ -1134,6 +1141,16 @@ impl RunHost {
             || !lock(&self.inbox).waiting.is_empty()
             || self.held_preparation.is_busy()
             || lock(&self.results).is_saving()
+    }
+    /// What another project taking `project`'s place would leave waiting for it: the jobs still
+    /// going or followed, and the results held.
+    pub fn left_for(&self, project: ProjectId) -> LeftFor {
+        let waiting = lock(&self.inbox).waiting.iter().filter(|run| run.prepared.project() == project).count();
+        // A run between two of its jobs has none, and still goes on.
+        let going = self.runs.iter().filter(|active| active.project == project).map(|active| active.live.len().max(1));
+        let followed = self.parked.iter().chain(self.resumes.live.values().map(|(entry, _)| entry)).filter(|entry| entry.project == project).count();
+        let jobs = going.fold(waiting.saturating_add(followed), usize::saturating_add);
+        LeftFor { jobs, held: lock(&self.results).count_for(project) }
     }
     /// Local paid-result work must finish before a normal window close drops its runtime.
     /// Remote inference alone is resumable and does not require holding the window open.
