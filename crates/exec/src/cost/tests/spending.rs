@@ -24,7 +24,7 @@ fn shell<'a>(key: &'a str, at_ms: u64) -> UsageMetadata<'a> {
 }
 
 fn by(log: &UsageLog, by: GroupBy) -> Summary {
-    log.summary(Period::default(), by, 100, |ms| i64::try_from(ms / DAY).unwrap())
+    log.summary(Period::default(), by, 100, &|ms| i64::try_from(ms / DAY).unwrap())
 }
 
 fn saved(log: &UsageLog) -> serde_json::Value {
@@ -115,7 +115,7 @@ fn the_newest_jobs_without_a_price_are_kept_and_the_rest_counted() {
     assert_eq!(log.unpriced().next().unwrap().idempotency_key, "k3");
     let all = by(&log, GroupBy::Model);
     assert_eq!((all.total.unpriced, all.unlisted_unpriced), (MAX_UNPRICED as u64, 3));
-    let since = log.summary(Period { from_ms: Some(10), to_ms: None }, GroupBy::Model, 9, |_| 0);
+    let since = log.summary(Period { from_ms: Some(10), to_ms: None }, GroupBy::Model, 9, &|_| 0);
     assert_eq!((since.total.unpriced, since.unlisted_unpriced), (MAX_UNPRICED as u64 - 7, 0), "those are older than the period");
 }
 
@@ -236,7 +236,7 @@ fn spending_is_added_up_by_day_provider_model_and_project_within_each_currency()
 #[test]
 fn a_summary_keeps_to_its_period_its_rows_and_the_persons_calendar() {
     let log = spending();
-    let days = |period, limit| log.summary(period, GroupBy::Day, limit, |ms| i64::try_from(ms / DAY).unwrap());
+    let days = |period, limit| log.summary(period, GroupBy::Day, limit, &|ms| i64::try_from(ms / DAY).unwrap());
     let middle = days(Period { from_ms: Some(2 * DAY), to_ms: Some(3 * DAY) }, 10);
     assert_eq!(middle.rows.iter().map(|(group, _)| group.clone()).collect::<Vec<_>>(), [Group::Day(2)]);
     assert_eq!(middle.total.jobs(), 2);
@@ -245,12 +245,12 @@ fn a_summary_keeps_to_its_period_its_rows_and_the_persons_calendar() {
     assert_eq!(short.rows.first().map(|(group, _)| group.clone()), Some(Group::Day(3)));
     assert_eq!((short.rows.len(), short.more, short.rest.jobs()), (1, 2, 4));
     // Too many models: the largest stay.
-    let models = log.summary(Period::default(), GroupBy::Model, 2, |_| 0);
+    let models = log.summary(Period::default(), GroupBy::Model, 2, &|_| 0);
     assert_eq!((models.rows.len(), models.more, models.rest.jobs(), models.total.jobs()), (2, 3, 5, 7));
-    let none = log.summary(Period::default(), GroupBy::Model, 0, |_| 0);
+    let none = log.summary(Period::default(), GroupBy::Model, 0, &|_| 0);
     assert_eq!((none.rows.len(), none.more, none.rest.clone()), (0, 5, none.total));
     // An hour west, the third day's first charges are the second day's.
-    let west = log.summary(Period::default(), GroupBy::Day, 10, |ms| (i64::try_from(ms).unwrap() - 3_600_000).div_euclid(DAY as i64));
+    let west = log.summary(Period::default(), GroupBy::Day, 10, &|ms| (i64::try_from(ms).unwrap() - 3_600_000).div_euclid(DAY as i64));
     assert_eq!(west.rows.last().map(|(group, row)| (group.clone(), row.jobs())), Some((Group::Day(2), 3)));
     assert!(days(Period { from_ms: Some(9 * DAY), to_ms: None }, 10).total.is_empty());
 }
@@ -265,7 +265,7 @@ fn charges_that_left_the_list_are_given_apart() {
     let log: UsageLog = serde_json::from_value(file).unwrap();
     assert_eq!(by(&log, GroupBy::Day).unlisted, [(Currency::USD, usd(2_000_000))].into());
     assert_eq!(by(&log, GroupBy::Day).total, by(&spending(), GroupBy::Day).total, "never mixed into the rows");
-    let since = |from| log.summary(Period { from_ms: Some(from), to_ms: None }, GroupBy::Day, 9, |_| 0).unlisted.is_empty();
+    let since = |from| log.summary(Period { from_ms: Some(from), to_ms: None }, GroupBy::Day, 9, &|_| 0).unlisted.is_empty();
     assert!(since(2 * DAY), "a period the list covers has none");
     assert!(!since(DAY), "one that starts before the oldest listed charge may");
 }
@@ -301,7 +301,7 @@ fn a_model_charged_unlike_its_quote_again_and_again_is_named() {
     let expected = Drift { provider: "tripo".into(), model: "dearer".into(), jobs: 4, differing: 3, quoted: usd(300), charged: usd(460) };
     assert_eq!(drift, [expected]);
     // Judged by the period asked about.
-    assert!(log.summary(Period { from_ms: Some(n - 1), to_ms: None }, GroupBy::Model, 9, |_| 0).drift.is_empty());
+    assert!(log.summary(Period { from_ms: Some(n - 1), to_ms: None }, GroupBy::Model, 9, &|_| 0).drift.is_empty());
 }
 
 #[test]

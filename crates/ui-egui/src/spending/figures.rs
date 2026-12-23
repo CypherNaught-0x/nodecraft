@@ -238,7 +238,7 @@ impl Figures {
         let period = Period { from_ms: first.map(|day| calendar.start_of(day)), to_ms: None };
         // A clock set back leaves charges of days still to come: they count as today's.
         let day_of = |at_ms: u64| calendar.day_of(at_ms).min(today);
-        let daily = log.summary(period, GroupBy::Day, usize::MAX, day_of);
+        let daily = log.summary(period, GroupBy::Day, usize::MAX, &day_of);
 
         let mut currencies: Vec<_> = daily.total.amounts.iter().map(|(currency, tally)| (std::cmp::Reverse(tally.total().jobs), *currency)).collect();
         currencies
@@ -256,7 +256,7 @@ impl Figures {
         let counted = if ask.span == Span::All { older } else { 0 };
         let total = format_money(Money::new(currency, all.tally.total().micros.saturating_add(counted)));
 
-        let grouped = (ask.by != GroupBy::Day).then(|| log.summary(period, ask.by, usize::MAX, day_of));
+        let grouped = (ask.by != GroupBy::Day).then(|| log.summary(period, ask.by, usize::MAX, &day_of));
         let mut groups: Vec<_> = match &grouped {
             Some(grouped) => grouped.rows.iter().collect(),
             // The latest day first.

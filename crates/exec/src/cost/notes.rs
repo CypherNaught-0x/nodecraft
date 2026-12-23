@@ -166,8 +166,10 @@ impl UsageLog {
             return;
         }
         if self.notes.names.len() >= MAX_PROJECTS && !self.notes.names.contains_key(&project) {
-            let kept: BTreeSet<ProjectId> = self.notes.names.keys().copied().filter(|id| self.has_project(*id)).collect();
-            self.notes.names.retain(|id, _| kept.contains(id));
+            // Both go through the names in the same order.
+            let kept: Vec<bool> = self.notes.names.keys().map(|id| self.has_project(*id)).collect();
+            let mut kept = kept.into_iter();
+            self.notes.names.retain(|_, _| kept.next().unwrap_or(false));
             if self.notes.names.len() >= MAX_PROJECTS {
                 return;
             }

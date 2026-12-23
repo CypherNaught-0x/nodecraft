@@ -141,12 +141,12 @@ fn tally(currency: Currency, tally: &Tally) -> Value {
 }
 
 fn row(row: &SummaryRow) -> Map<String, Value> {
-    let mut amounts: Vec<_> = row.amounts.iter().collect();
+    let mut amounts: Vec<_> = row.amounts.iter().map(|(currency, tally)| (std::cmp::Reverse(tally.total().jobs), *currency)).collect();
     // The currencies most jobs were charged in first.
-    amounts.sort_by_key(|(currency, tally)| (std::cmp::Reverse(tally.total().jobs), **currency));
+    amounts.sort_unstable();
     let mut out = Map::new();
     out.insert("jobs".into(), row.jobs().into());
-    out.insert("amounts".into(), amounts.iter().take(MAX_CURRENCIES).map(|(currency, of)| tally(**currency, of)).collect());
+    out.insert("amounts".into(), amounts.iter().take(MAX_CURRENCIES).filter_map(|(_, currency)| Some(tally(*currency, row.amounts.get(currency)?))).collect());
     if let Some(more) = amounts.len().checked_sub(MAX_CURRENCIES).filter(|more| *more > 0) {
         out.insert("more_currencies".into(), more.into());
     }
@@ -182,7 +182,7 @@ fn named(log: &UsageLog, group: &Group, of: &SummaryRow) -> Value {
 }
 
 fn answer(log: &UsageLog, request: &Request, catalog: Option<&Catalog>, limit: usize) -> Value {
-    let summary = log.summary(request.period, request.by, limit, |at_ms| day_of(at_ms, request.offset_ms));
+    let summary = log.summary(request.period, request.by, limit, &|at_ms| day_of(at_ms, request.offset_ms));
     let by = match request.by {
         GroupBy::Day => "day",
         GroupBy::Provider => "provider",

@@ -175,7 +175,7 @@ impl UsageLog {
 
     /// What was spent in `period`, by `by`, in at most `limit` rows. `day_of` gives the day a time
     /// falls on, so that the days are the person's own. Read-only: budgets go by [`Self::spent`].
-    pub fn summary(&self, period: Period, by: GroupBy, limit: usize, day_of: impl Fn(u64) -> i64) -> Summary {
+    pub fn summary(&self, period: Period, by: GroupBy, limit: usize, day_of: &dyn Fn(u64) -> i64) -> Summary {
         let group = |at_ms: u64, provider: &str, model: &str, project: Option<ProjectId>| match by {
             GroupBy::Day => Group::Day(day_of(at_ms)),
             GroupBy::Provider => Group::Provider(provider.to_owned()),
@@ -237,11 +237,12 @@ impl UsageLog {
         let oldest = self.entries().next().map(|entry| entry.at_ms);
         let reaches_back = |oldest: Option<u64>| period.from_ms.is_none_or(|from| oldest.is_none_or(|oldest| from < oldest));
         let unlisted = if reaches_back(oldest) {
-            let missing = |(currency, all): (Currency, Money)| {
-                let micros = all.micros.saturating_sub(listed.get(&currency).map_or(0, |sum| sum.micros));
-                (micros > 0).then(|| (currency, Money::new(currency, micros)))
-            };
-            self.reported_spent("").project.into_iter().filter_map(missing).collect()
+            let mut missing = self.reported_spent("").project;
+            missing.retain(|currency, all| {
+                all.micros = all.micros.saturating_sub(listed.get(currency).map_or(0, |sum| sum.micros));
+                all.micros > 0
+            });
+            missing
         } else {
             Totals::new()
         };
