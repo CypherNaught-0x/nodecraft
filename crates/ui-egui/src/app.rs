@@ -489,6 +489,7 @@ mod wire_body;
 mod wire_rules;
 #[cfg(test)]
 mod wiring951_tests;
+mod wiring_paint;
 pub(crate) use export::card_unavailable as folder_saving_unavailable;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web_files::pick_package;
@@ -3602,7 +3603,7 @@ impl NodeCraftApp {
         let world = self.view.to_world(origin, pointer);
         let reach = card::PORT_HIT / self.view.zoom + t.port_radius;
         let on_canvas = self.viewport.contains(pointer) && ui.ctx().layer_id_at(pointer).is_none_or(|layer| layer == ui.layer_id());
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("wiring"))).with_clip_rect(self.viewport);
+        let painter = wiring_paint::painter(ui, self.viewport);
         // The nearest accepting input within reach wins; failing that, the nearest input explains why.
         let mut best: Option<(bool, f32, &Node, &nodecraft_graph::Port, Pos2)> = None;
         for (node, rect) in drop_targets(canvas, &self.painted) {
@@ -3634,14 +3635,13 @@ impl NodeCraftApp {
         if let Some((node, _, _)) = target.filter(|(node, input, _)| accepts(node, input).is_ok())
             && let Some(rect) = self.painted.get(&node.id).filter(|rect| rect.contains(world))
         {
-            painter.rect_stroke(
-                self.view.rect_to_screen(origin, *rect).expand(t.drop_ring_gap),
-                t.card_radius,
-                egui::Stroke::new(t.drop_ring_width, t.accent),
-                egui::StrokeKind::Outside,
-            );
+            wiring_paint::target(&painter, self.view.rect_to_screen(origin, *rect), self.view.zoom, t);
         }
-        let end = target.filter(|(node, input, _)| accepts(node, input).is_ok()).map_or(world, |(_, _, at)| at);
+        let taken = target.filter(|(node, input, _)| accepts(node, input).is_ok());
+        if let Some((_, input, at)) = taken {
+            wiring_paint::port(&painter, self.view.to_screen(origin, at), self.view.zoom, t.wire(input.port_type.modality), t);
+        }
+        let end = taken.map_or(world, |(_, _, at)| at);
         let points = noodle::bezier(start, end).map(|p| self.view.to_screen(origin, p));
         let stroke = egui::Stroke::new(t.wire_width, t.wire(wiring.port_type.modality));
         painter.add(egui::epaint::CubicBezierShape::from_points_stroke(points, false, egui::Color32::TRANSPARENT, stroke));

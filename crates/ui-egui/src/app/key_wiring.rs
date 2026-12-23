@@ -351,7 +351,7 @@ impl NodeCraftApp {
         }) else {
             return;
         };
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("key_wiring"))).with_clip_rect(self.viewport);
+        let painter = wiring_paint::painter(ui, self.viewport);
         let radius = match wiring.side {
             Side::Output => t.port_radius,
             Side::Input => t.handle_radius,
