@@ -8,11 +8,11 @@
 //! [`Shelf`], which `library.place` reads without touching storage.
 use crate::session::Session;
 use nodecraft_graph::{Canvas, Technique};
-use nodecraft_types::{Error, ErrorKind, TechniqueId, Value};
+use nodecraft_types::{Error, ErrorKind, NodeId, TechniqueId, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// The host service the `library.*` commands ask.
@@ -23,6 +23,8 @@ pub const LIBRARY_VERSION: u32 = 1;
 pub const MAX_LIBRARY_BYTES: usize = 64 * 1024 * 1024;
 /// Most versions the library holds.
 pub const MAX_LIBRARY_VERSIONS: usize = 1024;
+/// How many wires away [`content`] looks to tell two cards that look alike apart.
+const MAX_WIRES_APART: usize = 32;
 /// Largest version, as JSON, that a command hands to the service.
 pub const MAX_ENTRY_BYTES: usize = 1024 * 1024;
 
@@ -172,23 +174,52 @@ pub fn entry(canvas: &Canvas) -> Result<Canvas, Error> {
     checked(Canvas::technique(canvas.id(), canvas.title(), info, nodes, canvas.edges().values().cloned().collect())?)
 }
 
-/// What a version says and does, without its ids: a copy in another project has its own. Examples
-/// and where its cards stand are left out.
-fn content(canvas: &Canvas) -> Vec<String> {
-    let card = |id: &nodecraft_types::NodeId| {
-        canvas.nodes().get(id).map(|node| json!([node.kind, node.title, node.params, node.config]).to_string()).unwrap_or_default()
-    };
-    let mut said: Vec<String> = canvas.nodes().keys().map(card).collect();
-    said.extend(canvas.edges().values().map(|edge| json!([card(&edge.from.node), edge.from.port, card(&edge.to.node), edge.to.port, edge.order]).to_string()));
-    said.sort();
-    if let Some(info) = canvas.technique_info() {
-        let port =
-            |port: &nodecraft_graph::TechniquePort| json!([port.name, port.description, card(&port.node), port.port, port.port_type, port.key]).to_string();
-        said.push(json!([info.name, info.description, info.category, info.tags]).to_string());
-        said.extend(info.inputs.iter().chain(&info.outputs).map(port));
-        said.extend(info.params.iter().map(|param| json!([param.name, param.description, card(&param.node), param.param, param.key]).to_string()));
+/// What a version says and does, as one hash without its ids, which a copy in another project has of its
+/// own. Examples and where its cards stand are left out. Two versions with one number can be two things
+/// (see `docs/decisions/2026-12-22-publishing-a-technique.md`); this tells them apart.
+pub fn content(canvas: &Canvas) -> String {
+    let hash = |said: Json| blake3::hash(said.to_string().as_bytes()).to_hex().to_string();
+    let nodes = canvas.nodes();
+    let mut cards: BTreeMap<NodeId, String> = nodes.values().map(|node| (node.id, hash(json!([node.kind, node.title, node.params, node.config])))).collect();
+    let distinct = |cards: &BTreeMap<NodeId, String>| cards.values().collect::<BTreeSet<_>>().len();
+    // Cards that look alike are told apart by what they are wired to, one wire further each time.
+    for _ in 0..MAX_WIRES_APART {
+        let known = distinct(&cards);
+        if known == cards.len() {
+            break;
+        }
+        let mut wires: BTreeMap<NodeId, Vec<String>> = BTreeMap::new();
+        let name = |id: &NodeId| cards.get(id).map(String::as_str).unwrap_or_default();
+        for edge in canvas.edges().values() {
+            let (from, to) = (&edge.from, &edge.to);
+            wires.entry(to.node).or_default().push(json!(["in", to.port, name(&from.node), from.port, edge.order]).to_string());
+            wires.entry(from.node).or_default().push(json!(["out", from.port, name(&to.node), to.port, edge.order]).to_string());
+        }
+        let next = cards.iter().map(|(id, card)| {
+            let mut wires = wires.remove(id).unwrap_or_default();
+            wires.sort();
+            (*id, hash(json!([card, wires])))
+        });
+        let next: BTreeMap<_, _> = next.collect();
+        if distinct(&next) == known {
+            break;
+        }
+        cards = next;
     }
-    said
+    let card = |id: &NodeId| cards.get(id).map(String::as_str).unwrap_or_default();
+    let mut edges: Vec<String> =
+        canvas.edges().values().map(|e| json!([card(&e.from.node), e.from.port, card(&e.to.node), e.to.port, e.order]).to_string()).collect();
+    edges.sort();
+    let mut all: Vec<&String> = cards.values().collect();
+    all.sort();
+    let interface = canvas.technique_info().map(|info| {
+        let ports = |ports: &[nodecraft_graph::TechniquePort]| -> Vec<Json> {
+            ports.iter().map(|port| json!([port.name, port.description, card(&port.node), port.port, port.port_type, port.key])).collect()
+        };
+        let params: Vec<Json> = info.params.iter().map(|param| json!([param.name, param.description, card(&param.node), param.param, param.key])).collect();
+        json!([info.name, info.description, info.category, info.tags, ports(&info.inputs), ports(&info.outputs), params])
+    });
+    hash(json!([all, edges, interface]))
 }
 
 /// What the library says about one version.
@@ -196,7 +227,7 @@ pub fn summary(canvas: &Canvas) -> Json {
     let Some(info) = canvas.technique_info() else { return Json::Null };
     let names = |ports: &[nodecraft_graph::TechniquePort]| ports.iter().map(|port| port.name.clone()).collect::<Vec<_>>();
     json!({"technique": info.id, "version": info.version, "name": info.name, "description": info.description, "category": info.category,
-        "tags": info.tags, "inputs": names(&info.inputs), "outputs": names(&info.outputs), "nodes": canvas.nodes().len(),
+        "content": content(canvas), "tags": info.tags, "inputs": names(&info.inputs), "outputs": names(&info.outputs), "nodes": canvas.nodes().len(),
         // Cards naming a Soul ID keep it, but it runs only on the Higgsfield account that trained it.
         "account_bound": crate::soul_ids::canvas_handles(canvas).uses})
 }
@@ -397,7 +428,8 @@ pub fn handle(store: &dyn LibraryStore, shelf: &Shelf, request: &Json) -> Result
 
 /// Adds the versions in the library file `bytes`, from a backup, that `store` lacks. Two computers
 /// can each have published a version of one number. Cards name a technique by its number, so the one
-/// here stays, and the other is named as [`Merged::different`](crate::backup::Merged::different).
+/// here stays, and the other is named as [`Merged::different`](crate::backup::Merged::different). A copy
+/// of the one here is the same version, whatever its ids and its inputs' examples.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn restore(store: &dyn LibraryStore, bytes: &[u8]) -> Result<crate::backup::Merged, Error> {
     let theirs = Library::from_bytes(bytes)?;
@@ -405,7 +437,7 @@ pub(crate) fn restore(store: &dyn LibraryStore, bytes: &[u8]) -> Result<crate::b
     let mut library = read(store)?;
     let mut merged = crate::backup::Merged::default();
     for ((technique, version), canvas) in theirs.versions {
-        if library.get(technique, version).is_some_and(|here| *here != canvas) {
+        if library.get(technique, version).is_some_and(|here| content(here) != content(&canvas)) {
             let name = canvas.technique_info().map(|info| info.name.as_str()).unwrap_or_default();
             merged.different.push(format!("{name} (version {version})"));
         } else if library.insert(canvas) {

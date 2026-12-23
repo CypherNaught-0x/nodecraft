@@ -56,9 +56,15 @@
   sets it to. `technique.upgrade_all` counts those values in `dropped_params`.
 - **A number can be given out twice, but never kept twice.** Undoing, and restoring a named version of the
   project, remove a Technique's version whole, and the next one gets its number. Inside a project that
-  is consistent, as nothing there refers to the other. The library outlives it, so `library.add` compares what
-  the two hold, without their ids, and refuses another version of a number it has. Publishing again gives
-  the next number.
+  is consistent, as nothing there refers to the other. The library outlives it, so outside one project a
+  number isn't enough: `library::content` is a hash of what a version says and does, without ids, examples
+  and positions, and `library.list` gives it for each version. `library.add` refuses another version of a number the
+  library has (publishing again gives the next number), `library.place` refuses the library's where the
+  project has another one of that number, and a backup's copy counts as kept only when it is the same. The
+  Techniques panel says "In library" of the same content only, and of two that share a number that they
+  aren't the same. A card kept from before the undo names a version that is gone; `technique.upgrade_all` and
+  the card's menu take it to the one with its number. Placed cards name their version by its canvas, starter templates
+  and plugins by a digest, and a skill's `requires` only says what is missing, so those need no more.
 - **The panel floats; it is neither a question nor docked.** A question would lock the canvas, but filling this
   in goes back and forth with it: **Show the card**, **Select them**, a key or a server to set up. The
   [dock](2026-12-23-run-bar-dock-and-zoom-pill.md) has the panels the bars and the menu open, one at a time, and closes the one

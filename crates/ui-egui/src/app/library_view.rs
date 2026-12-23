@@ -19,6 +19,9 @@ pub(super) struct LibraryView {
     /// The last `library.list` answer; `None` reads it again on the next frame it shows.
     listed: Option<Result<Vec<Kept>, String>>,
     pub(super) templates: Option<Result<nodecraft_engine::templates::catalog::Listing, String>>,
+    /// What the project's versions say and do, as the library's are listed, at this revision: worked out for
+    /// those whose number the library has.
+    contents: (u64, BTreeMap<CanvasId, String>),
     template_owner: Option<std::sync::Arc<()>>,
     template_stamp: Option<u64>,
     pub(super) template_query: String,
@@ -82,8 +85,10 @@ fn kept_row(ui: &mut egui::Ui, t: &Tokens, icon: Icon, name: &str, hint: &str, b
     controls::Entry { picture, name, hint, whole: true, say: None }.show(ui, t, buttons);
 }
 
-fn place_button(ui: &mut egui::Ui, t: &Tokens, hover: &str) -> bool {
-    controls::button("Place").size(Size::Card).show(ui, t).on_hover_text(hover).clicked()
+/// **Place**, with what it does; or why it can't.
+fn place_button(ui: &mut egui::Ui, t: &Tokens, hover: Result<&str, &str>) -> bool {
+    let button = controls::button("Place").size(Size::Card).enabled(hover.err()).show(ui, t);
+    hover.map_or(button.clone(), |hover| button.on_hover_text(hover)).clicked()
 }
 
 fn remove_button(ui: &mut egui::Ui, t: &Tokens, hover: &str) -> bool {
@@ -105,6 +110,8 @@ struct Kept {
     name: String,
     #[serde(default)]
     description: String,
+    /// What it says and does, as a hash: two versions can have one number.
+    content: String,
     /// Cards in it that name a Soul ID, which works only on the account that trained it.
     #[serde(default)]
     account_bound: usize,
@@ -167,6 +174,7 @@ impl NodeCraftApp {
         if self.library.template_stamp != Some(stamp) || !self.library.template_owner.as_ref().is_some_and(|old| std::sync::Arc::ptr_eq(old, &identity)) {
             self.library.templates = None;
             self.library.template_owner = Some(identity);
+            self.library.contents = Default::default();
             self.library.template_stamp = Some(stamp);
         }
         if self.library.templates.is_none() {
@@ -212,8 +220,21 @@ impl NodeCraftApp {
             Some(Ok(kept)) => kept,
             _ => &[],
         };
-        let in_library = |technique: TechniqueId, version: u32| kept.iter().any(|k| k.technique == technique && k.version == version);
-        let in_project = |technique: TechniqueId, version: u32| own.iter().any(|o| o.1 == technique && o.2 == version);
+        // A number names one version in a project and one in the library, and going back to before a
+        // version was published frees it here only: they can be two things.
+        let revision = self.session.revision();
+        if self.library.contents.0 != revision {
+            self.library.contents = (revision, BTreeMap::new());
+        }
+        let mut same: BTreeMap<(TechniqueId, u32), bool> = BTreeMap::new();
+        for (id, technique, version, ..) in &own {
+            if let Some(kept) = kept.iter().find(|k| k.technique == *technique && k.version == *version)
+                && let Some(canvas) = self.session.document().canvases().get(id)
+            {
+                let content = self.library.contents.1.entry(*id).or_insert_with(|| nodecraft_engine::library::content(canvas));
+                same.insert((*technique, *version), *content == kept.content);
+            }
+        }
         let mut action = None;
         let mut open = self.library.open;
         // Escape answers a pending removal with Keep while its question is on screen, and is
@@ -257,15 +278,19 @@ impl NodeCraftApp {
                 let name = format!("{} · v{version}", sheet_view::line(name));
                 kept_row(ui, t, Icon::Technique, &name, &about(description), |ui| {
                     if library {
-                        let kept = in_library(*technique, *version);
-                        let (icon, label) = if kept { (Icon::Check, "In library") } else { (Icon::Plus, "Add to library") };
                         const COPY: &str = "Keep a copy for every project, without its example results";
-                        let add = ui.add_enabled_ui(!kept, |ui| controls::icon_button(ui, t, icon, label, None, Size::Card, false)).inner;
-                        if add.on_hover_text(COPY).on_disabled_hover_text(COPY).clicked() {
+                        let kept = same.get(&(*technique, *version));
+                        let (icon, label, why_not) = match kept {
+                            Some(true) => (Icon::Check, "In library", COPY),
+                            Some(false) => (Icon::Plus, "Add to library", "The library has another version of this number, and keeps it"),
+                            None => (Icon::Plus, "Add to library", COPY),
+                        };
+                        let add = ui.add_enabled_ui(kept.is_none(), |ui| controls::icon_button(ui, t, icon, label, None, Size::Card, false)).inner;
+                        if add.on_hover_text(COPY).on_disabled_hover_text(why_not).clicked() {
                             action = Some(Action::Add(*canvas));
                         }
                     }
-                    if place_button(ui, t, "A node running this version, in the middle of the view") {
+                    if place_button(ui, t, Ok("A node running this version, in the middle of the view")) {
                         action = Some(Action::Place(*canvas));
                     }
                     if let Some(source) = sources.iter().find(|(published, _)| published == canvas).map(|(_, source)| *source)
@@ -274,6 +299,10 @@ impl NodeCraftApp {
                         action = Some(Action::Publish(Some((*technique, source))));
                     }
                 });
+                if library && same.get(&(*technique, *version)) == Some(&false) {
+                    let other = format!("The library has a different version {version}, so this one can't be added. The next version you publish can.");
+                    controls::standing(ui, t, Icon::Info, t.text_muted, &other);
+                }
             }
             controls::entry_buttons(ui, t, |ui| {
                 let why_not = publishable.as_ref().err().map(String::as_str);
@@ -306,19 +335,24 @@ impl NodeCraftApp {
                     continue;
                 }
                 let name = format!("{} · v{}", sheet_view::line(&k.name), k.version);
+                let here = same.get(&(k.technique, k.version)).copied();
                 kept_row(ui, t, Icon::Technique, &name, &about(&k.description), |ui| {
                     if remove_button(ui, t, TAKEN_OUT) {
                         action = Some(Action::Ask(Confirm::Technique(k.technique, k.version)));
                     }
-                    let hint = if in_project(k.technique, k.version) {
-                        "This project has this version; a node running it, in the middle of the view"
-                    } else {
-                        "Copy this version into the project, and a node running it in the middle of the view"
+                    let hint = match here {
+                        Some(true) => Ok("This project has this version; a node running it, in the middle of the view"),
+                        Some(false) => Err("This project has another version of this number, and can't hold both"),
+                        None => Ok("Copy this version into the project, and a node running it in the middle of the view"),
                     };
                     if place_button(ui, t, hint) {
                         action = Some(Action::PlaceKept(k.technique, k.version));
                     }
                 });
+                if here == Some(false) {
+                    let other = format!("Not the version {} this project has. Place it in another project.", k.version);
+                    controls::standing(ui, t, Icon::Info, t.text_muted, &other);
+                }
                 if k.account_bound > 0 {
                     let bound = "Uses a Higgsfield Soul ID: it runs only on the account that trained it, in any project";
                     controls::standing(ui, t, Icon::Lock, t.text_muted, bound);
@@ -349,7 +383,7 @@ impl NodeCraftApp {
                         if remove_button(ui, t, "Take it and its versions out of the library; cards placed from it keep their shader") {
                             action = Some(Action::Ask(Confirm::Shader(name.clone())));
                         }
-                        if place_button(ui, t, "A custom shader card with its latest version, in the middle of the view") {
+                        if place_button(ui, t, Ok("A custom shader card with its latest version, in the middle of the view")) {
                             action = Some(Action::PlaceShader(name.clone()));
                         }
                     });

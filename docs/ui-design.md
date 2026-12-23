@@ -1066,7 +1066,9 @@ technique and shader libraries, starter templates), **Assets**, **History** and 
 `segmented` row that stays in view while the list below it scrolls. What the Library tab holds are
 `controls::Entry` rows under section heads: a name with its version, its description below, **Place**
 and an icon (**Add to library**, **Remove**) at the right end, and before them **Publish new version…** on
-the last version of a Technique whose canvas is here. **Publish as Technique…** ends the project's list. Remove asks in the row's place, with
+the last version of a Technique whose canvas is here. A version is **In library** when the library has the
+same one. Where it has another one of that number, both rows say so, and neither **Add to library** nor the
+library's **Place** can be used. **Publish as Technique…** ends the project's list. Remove asks in the row's place, with
 the focus on **Keep**. Each browser shows a page of 20 entries with Previous and Next, read with a read-only command when
 the tab opens and again whenever the document or a filter changes, so a large project never
 draws more than a page.
