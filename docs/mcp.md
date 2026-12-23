@@ -91,6 +91,20 @@ live-only (`mcp::LIVE_ONLY`): a standalone session lists them as not ready and r
 `view.theme.set {theme: "dark"|"light"}` and `view.motion.set {motion: "full"|"less"}` work the same
 way for the window's colours and how much of it moves; each returns the new value and `previous`.
 
+### Settings
+
+`settings.get {name?}` lists the settings of the app's Settings panel, or one: name, section, what it does,
+what it takes, its value and default, and `person_only`. `settings.set {name, value}` changes one, as live-only
+as the commands above, and returns `{name, value, previous}`. A number out of range is brought into it, a value of another
+kind is refused with what would do, and an unknown name with the names there are.
+
+An agent, an MCP client or the control channel may set `appearance.theme`, `appearance.motion`,
+`appearance.interface_size`, `canvas.scroll` and `canvas.zoom_speed`
+(`settings::schema::AGENTS_MAY_SET`), and nothing else. Whether exports hold their recipe, updates and the
+paths of FFmpeg and FFprobe are the person's: setting them is `forbidden`, and `settings.get` leaves out their
+values. Budgets, keys, servers and the automation settings aren't settings of this command at all.
+Opening the panel (`view.settings`) is human-only like every panel.
+
 ## Bridge to the running app
 
 ```sh
@@ -421,7 +435,7 @@ JSON-RPC 2.0. Batches aren't accepted, since MCP removed them in 2025-06-18.
 `canvas.minimap_toggle`, `canvas.prompt_overlays_toggle`, `canvas.pan_to`), search (`canvas.search_*`), the tag filter
 (`canvas.tag_filter_*`), the discussions panel (`canvas.comments_toggle`, `comment.open`) and
 Format selection (`canvas.auto_format`), the interface size (`view.ui_scale.*`, #1107), and the theme and
-motion (`view.theme.set`, `view.motion.set`). `canvas.fit_selection` also accepts an optional `nodes`
+motion (`view.theme.set`, `view.motion.set`), and the settings (`settings.get`, `settings.set`). `canvas.fit_selection` also accepts an optional `nodes`
 list (2..=MAX_CHANGES unique IDs on the shown canvas); it frames those cards, using collapsed
 field headers for hidden cards, without changing the person's selection. Without it, the command
 frames the selection. Format selection takes an optional `nodes` list, so an agent can arrange

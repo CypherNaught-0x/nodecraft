@@ -90,6 +90,12 @@ pub(in crate::app) fn storage_item(ui: &mut egui::Ui, controls: &[Control], t: &
         .on_hover_text("How full this project is, and removing media nothing uses")
 }
 
+/// Whether [`storage_item`] stands in the menu itself: once it says how full the project is. Before that
+/// it is needed rarely and stands under [`COPIES`], or the menu wouldn't fit a window 720 high.
+pub(in crate::app) fn storage_matters(controls: &[Control]) -> bool {
+    controls.iter().any(|control| control.entry == Entry::File && control.badge.is_some())
+}
+
 /// The File menu's entry for the Copy diagnostics panel.
 pub(in crate::app) fn diagnostics_item(ui: &mut egui::Ui, t: &Tokens) -> egui::Response {
     menu_item(ui, Some(Icon::Info), "Copy diagnostics…", None, None, t).on_hover_text("Shows what a bug report needs, for you to read and copy")
@@ -142,7 +148,7 @@ impl NodeCraftApp {
             rows(ui, Group::Tools);
         }
         ui.separator();
-        let storage = storage_item(ui, controls, t).clicked();
+        let storage = storage_matters(controls) && storage_item(ui, controls, t).clicked();
         rows(ui, Group::Setup);
         ui.separator();
         rows(ui, Group::View);
@@ -208,10 +214,13 @@ impl NodeCraftApp {
 /// An entry as a row of a menu.
 pub(in crate::app) fn entry_row(ui: &mut egui::Ui, control: &Control, t: &Tokens) -> egui::Response {
     let name = control.name(ui.ctx());
+    let keys =
+        (control.entry == Entry::Settings && ui.available_width() >= t.file_menu_width / 2.0).then(|| crate::shortcut::format_shortcut(ui.ctx(), "Command+,"));
     let row = crate::controls::MenuRow {
         icon: Some(control.entry.icon()),
         name: control.entry.label(),
         say: Some(&name),
+        keys: keys.as_deref(),
         detail: control.under_way.as_deref().or(control.badge.as_deref()),
         open: control.active,
         why_not: (!control.enabled).then_some(control.hint.as_str()),

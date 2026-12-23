@@ -11,7 +11,9 @@ paths through Timeline and video-action commands. The service calls no providers
 
 ## Tools and platforms
 
-The desktop host discovers installed **ffmpeg** and **ffprobe** once at startup: each absolute
+The desktop host discovers installed **ffmpeg** and **ffprobe** at startup, and again when a person presses
+**Check** or chooses a program in Settings › Media tools (then on a thread of its own, asking each its version with
+`video::tool_version`: 10 seconds and 64 KiB of answer at most): each absolute
 `NODECRAFT_FFMPEG` / `NODECRAFT_FFPROBE` override takes precedence over its absolute `[media]`
 setting, followed by the first executable on `PATH` (`.exe` on Windows). Empty and relative
 `PATH` directories are skipped; at most 256 entries and 64 KiB of path data are searched.
@@ -321,7 +323,7 @@ final cleanup before replacing services without bound.
 
 The desktop app compiles the service in and plays a video on its card: a `source.video` node's
 asset, or the first `video/*` result of a generation card. Install both tools on `PATH`, use the
-environment overrides above, or set their absolute paths in the settings file:
+environment overrides above, or choose them in Settings › Media tools, which keeps their absolute paths in the settings file:
 
 ```toml
 [media]

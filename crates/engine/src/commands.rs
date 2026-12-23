@@ -445,6 +445,7 @@ impl Registry {
             crate::migrate_cmds::specs,
             crate::ui_scale_cmds::specs,
             crate::appearance_cmds::specs,
+            crate::settings_cmds::specs,
             crate::update_checks::specs,
             crate::shell_view_cmds::specs,
             crate::diagnostics_cmds::specs,

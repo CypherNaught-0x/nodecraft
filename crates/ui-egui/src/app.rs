@@ -448,6 +448,7 @@ mod run_pictures;
 mod runs;
 mod search;
 mod server_token;
+pub mod settings_panel;
 mod shader_editor;
 mod sharing;
 mod sheet_view;
@@ -522,6 +523,8 @@ pub struct NodeCraftApp {
     ui_scale: ui_scale::UiScale,
     /// The size last applied to the window; `None` until the first frame applies one.
     ui_scale_applied: Option<nodecraft_engine::settings::InterfaceSize>,
+    /// The Settings panel, and the settings shared with the session's `settings.*` commands.
+    settings: settings_panel::SettingsPanel,
     #[cfg(not(target_arch = "wasm32"))]
     store: Option<nodecraft_engine::settings::SettingsStore>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -787,6 +790,8 @@ impl NodeCraftApp {
         }
         #[cfg(target_arch = "wasm32")]
         app.apply_interface_size(Self::browser_interface_size());
+        #[cfg(target_arch = "wasm32")]
+        app.apply_browser_settings();
         // No settings file remembers the accounts in the browser: list the ones with a stored key.
         #[cfg(target_arch = "wasm32")]
         for account in &accounts {
@@ -1276,6 +1281,8 @@ impl NodeCraftApp {
         nodecraft_engine::ui_scale_cmds::install(&mut session, ui_scale.clone())?;
         let look = appearance::Look::default();
         nodecraft_engine::appearance_cmds::install(&mut session, look.clone())?;
+        let desk = nodecraft_engine::settings_cmds::Desk::new(look.clone(), ui_scale.clone());
+        nodecraft_engine::settings_cmds::install(&mut session, desk.clone())?;
         let navigation_mailbox = Rc::new(RefCell::new(None));
         let mailbox = Rc::clone(&navigation_mailbox);
         session.register_host_service(nodecraft_engine::navigation_cmds::SERVICE, move |request| {
@@ -1345,6 +1352,7 @@ impl NodeCraftApp {
             look_applied: Some(Default::default()),
             ui_scale,
             ui_scale_applied: None,
+            settings: settings_panel::SettingsPanel::new(desk),
             #[cfg(not(target_arch = "wasm32"))]
             store: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1505,6 +1513,7 @@ impl NodeCraftApp {
         next.canvas_prefs = self.canvas_prefs.clone();
         next.navigation.visible = self.navigation.visible;
         next.recipes.include = self.recipes.include;
+        next.settings.carry(&mut self.settings);
         next.shell.keep_host(&self.shell);
         // Retain bounded dirty/orphan discussion drafts with their original Session token.
         // New host services and view caches belong to the replacement Session.
@@ -1541,6 +1550,7 @@ impl NodeCraftApp {
     }
 
     fn show_frame(&mut self, ui: &mut egui::Ui) {
+        self.settings_frame(ui.ctx());
         self.look_frame(ui);
         self.keep_canvas();
         // Before anything reads the keyboard: Ctrl+Alt+= must not also zoom the canvas.
@@ -1743,6 +1753,7 @@ impl NodeCraftApp {
             if save || save_as || open {
                 self.notice = self.file_shortcut(ui.ctx(), save, save_as);
             }
+            self.settings_key(ui);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.files.owns_input() {
@@ -2900,6 +2911,7 @@ impl NodeCraftApp {
         self.spending_panel(ctx, t);
         self.project_storage_panel(ctx, t);
         self.versions_panel(ctx, t);
+        self.settings_panel(ctx, t);
         self.automation_panel(ctx, t);
         self.diagnostics_panel(ctx, t);
         self.queue_panel(ctx, t);
@@ -3551,6 +3563,10 @@ impl NodeCraftApp {
             if spec.id == "export.results_zip_plan" {
                 continue;
             }
+            // The panel shows them.
+            if spec.id == nodecraft_engine::settings_cmds::GET {
+                continue;
+            }
             // Named like its row in the project menu, which opens the same window.
             if spec.id == "export.results_zip" {
                 entries.push(palette::Entry { label: shell::project_menu::RESULTS.trim_end_matches('…').to_owned(), ..palette::Entry::command(spec, None) });
@@ -3734,6 +3750,7 @@ fn consume_shortcut_with_policy(input: &mut egui::InputState, shortcut: &str, na
             "O" => key = Some(egui::Key::O),
             "C" => key = Some(egui::Key::C),
             "K" => key = Some(egui::Key::K),
+            "," => key = Some(egui::Key::Comma),
             "Enter" => key = Some(egui::Key::Enter),
             "Escape" => key = Some(egui::Key::Escape),
             _ => return false,

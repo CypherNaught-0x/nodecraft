@@ -7,13 +7,14 @@
 //! `%APPDATA%\nodecraft`). Opening never fails: a damaged file is moved aside and defaults are
 //! used, a bad section falls back to its defaults, and the [`LoadReport`] says what happened.
 //! Hand edits, comments and unknown keys survive saves, and so does what another open window
-//! changed ([`SettingsStore`]).
+//! changed ([`SettingsStore`]). What the Settings panel and the `settings.*` commands offer of
+//! them is in [`schema`].
 //!
 //! Values read from the file are hostile like any other input: use the accessor methods (such as
 //! [`CanvasSettings::zoom_speed`]), which clamp them, rather than the raw fields.
 //!
 //! This store is native only. Browser provider addresses and their salt use per-origin storage
-//! through `browser_providers`; other browser app settings still use in-memory defaults.
+//! through `browser_providers`, and the interface keeps the settings that work there the same way.
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,7 @@ mod agent;
 mod budgets;
 mod interface;
 mod projects;
+pub mod schema;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
 pub use agent::{AgentEndpoint, AgentMode, AgentSettings};
@@ -59,7 +61,7 @@ pub struct NodeCraftSettings {
 #[serde(default)]
 pub struct ExportSettings {
     /// Store how an image was made with it ([`crate::recipe`]). Off unless the person turns it on;
-    /// no command changes it.
+    /// agents can't.
     pub include_recipe: bool,
 }
 

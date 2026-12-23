@@ -75,8 +75,10 @@ impl NodeCraftApp {
 
 const LAYOUT: &str = "canvas.auto_format";
 
-/// The interface size (#1107), theme and motion commands, whose shared values the window applies on
-/// its next frame.
+/// The commands for the interface size (#1107), the theme, the motion and the other settings, whose
+/// shared values the window applies on its next frame.
 fn is_look_command(id: &str) -> bool {
+    use nodecraft_engine::settings_cmds::{GET, SET};
     matches!(id, "view.ui_scale.increase" | "view.ui_scale.decrease" | "view.ui_scale.reset" | "view.ui_scale.set" | "view.theme.set" | "view.motion.set")
+        || matches!(id, GET | SET)
 }

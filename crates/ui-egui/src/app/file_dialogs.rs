@@ -939,7 +939,8 @@ impl NodeCraftApp {
     /// and pointer while open. Its entries run the same flows the shortcuts and the palette do;
     /// an entry that can't run now stays listed, disabled, and says why on hover.
     pub(super) fn file_menu(&mut self, ui: &egui::Ui, t: &Tokens) -> bool {
-        use super::shell::{entries::Group, project_menu::menu_item as item};
+        use super::shell::entries::Group;
+        use super::shell::project_menu::{menu_item as item, storage_item, storage_matters};
         use crate::icons::Icon;
         if self.recovery.is_some() || self.files.pending.is_some() {
             self.files.menu_was_open = false;
@@ -1029,11 +1030,13 @@ impl NodeCraftApp {
                     }
                 }
                 let mut entry = self.entry_rows(ui, &controls, Group::File, t);
+                let mut storage = false;
                 // What is needed rarely has a menu of its own, so that all of this fits a window 720 high.
                 ui.submenu(Icon::Copy, super::shell::project_menu::COPIES, t.file_menu_width, |ui| {
                     let refused = copies.as_ref().err().map(|error| error.message.as_str());
                     save_copy = item(ui, Some(Icon::Copy), "Save a copy…", None, refused, t).clicked();
                     save_results = super::shell::project_menu::results_item(ui, t).clicked();
+                    storage = !storage_matters(&controls) && storage_item(ui, &controls, t).clicked();
                     ui.separator();
                     entry = entry.or(self.entry_rows(ui, &controls, Group::Copies, t));
                 });
@@ -1044,6 +1047,7 @@ impl NodeCraftApp {
                     log_folder = item(ui, Some(Icon::Open), "Open log folder", None, log_blocked.as_deref(), t).clicked();
                 });
                 shared.entry = shared.entry.or(entry);
+                shared.storage |= storage;
             });
             if !open {
                 self.files.menu_open = false;

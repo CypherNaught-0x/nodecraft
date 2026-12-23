@@ -170,7 +170,8 @@ See [`development.md`](development.md): `cargo run --release -p nodecraft`.
 ## Updates
 
 NodeCraft checks GitHub for a newer release at startup and links its release notes. Turn that off
-with **Don't check at startup** on the banner (there while the check is on), or **Check for updates at startup: off** in the
+with **Don't check at startup** on the banner (there while the check is on), in **Settings › Updates**, which also
+chooses whether early releases count, or with **Check for updates at startup: off** in the
 command palette (`[updates] check = false` in the settings file); **Check for updates at startup:
 on** turns it on again.
 
@@ -188,8 +189,15 @@ when you first install.
 
 ## Settings
 
-NodeCraft keeps its settings in `config.toml`, which you can edit by hand (comments and unknown
-keys are kept):
+**Settings** (⌘, or Ctrl+, or the project menu) has what you may want to change: theme, interface
+size, motion, scrolling and zoom speed, recipes in exports, update checks and the media tools. A
+change counts at once, nothing needs a restart, and **Reset** beside a setting takes it back to
+what NodeCraft starts with. The browser version shows the settings that work there and keeps them in
+that browser.
+
+The desktop app keeps its settings in `config.toml`, which you can edit by hand (comments and unknown
+keys are kept). Several windows can be open: each saves only what was changed in it, and takes over what the
+others and your own edits changed when you come back to it or open Settings. The file is in:
 
 | Platform | Folder |
 |---|---|
@@ -260,12 +268,13 @@ backups; save its project as a file instead.
 ## Optional FFmpeg tools
 
 The desktop app plays videos on cards with a user-installed FFmpeg and ffprobe; it does not
-bundle or install them. At startup it resolves each tool in this order: an absolute
+bundle or install them. **Settings › Media tools** chooses each program with a file dialog, and **Check**
+there says the version found; what it finds is used at once. At startup NodeCraft resolves each tool in this order: an absolute
 `NODECRAFT_FFMPEG` / `NODECRAFT_FFPROBE` environment override, an absolute path in `[media]`
 settings, then the first executable `ffmpeg` / `ffprobe` on `PATH` (`.exe` on Windows).
 On macOS it then checks `/opt/homebrew/bin` and `/usr/local/bin`, so Homebrew tools are found
 when Finder or the Dock starts the app without the shell’s `PATH`.
-For explicit settings:
+Choosing a program in Settings writes:
 
 ```toml
 [media]
@@ -274,8 +283,9 @@ ffprobe = "/usr/bin/ffprobe"
 ```
 
 An invalid explicit path does not fall back to another executable. Discovery skips empty and
-relative `PATH` entries, is bounded, and is not saved into settings; restart after changing
-tools or the environment. Without the tools a video card explains how to install or configure
+relative `PATH` entries, is bounded, and is not saved into settings. After installing FFmpeg while
+NodeCraft is open, press **Check**; a changed environment variable needs a restart. Only you can choose a program:
+a project can't name one, and agents may neither set these paths nor read them. Without the tools a video card explains how to install or configure
 them. The same pair serves sound playback, video actions and Timeline rendering.
 See [media-video.md](media-video.md) for capabilities, Flatpak/browser limitations and resource
 contracts. Installing NodeCraft alone does not install a video toolchain.

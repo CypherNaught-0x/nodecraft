@@ -190,6 +190,8 @@ impl NodeCraftApp {
         {
             store.update(|settings| settings.export.include_recipe = include);
         }
+        #[cfg(target_arch = "wasm32")]
+        self.keep_include_recipe();
     }
 
     /// [`Self::set_include_recipe`] from a menu, which closes: says what it means.

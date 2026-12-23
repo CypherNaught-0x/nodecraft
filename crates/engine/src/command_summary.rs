@@ -94,6 +94,8 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("view.comfyui", "Sets up and checks ComfyUI servers"),
     ("view.providers", "Server addresses this site uses"),
     ("view.automation", "Lets agents on this computer connect"),
+    ("settings.get", "Every setting and what it is set to"),
+    ("view.settings", "Theme, scrolling, updates and media tools"),
     ("view.plugins", "Installs and enables plugin packages"),
     ("view.agent", "Shows or hides the agent"),
     ("project.storage", "How full this project is, and making room"),

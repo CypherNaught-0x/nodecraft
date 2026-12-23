@@ -193,7 +193,7 @@ fn the_drawn_pieces_are_apart_and_whole_at_every_window_and_interface_size() {
 
 /// Every entry of the bars of before, by the name it had there, and whether what it opens is open.
 type Opened = fn(&NodeCraftApp) -> bool;
-const ENTRIES: [(&str, View, Opened); 12] = [
+const ENTRIES: [(&str, View, Opened); 13] = [
     ("Sheets", View::Sheets, |app| app.sheet.open),
     ("Techniques", View::Techniques, |app| app.library.open),
     ("Elements", View::Elements, |app| app.element_library.open),
@@ -205,6 +205,7 @@ const ENTRIES: [(&str, View, Opened); 12] = [
     ("ComfyUI", View::Comfy, |app| app.comfy_server.open),
     ("Plugins", View::Plugins, |app| app.plugin_panel.open),
     ("Automation", View::Automation, |app| app.automation.open),
+    ("Settings (Ctrl+,)", View::Settings, |app| app.settings.open),
     ("Share", View::Share, |app| app.sharing.as_ref().is_some_and(|sharing| sharing.panel.open)),
 ];
 
@@ -248,7 +249,7 @@ fn the_project_menu_fits_a_window_720_high() {
     open_entry(&mut h, "File");
     h.run_steps(8);
     let menu = egui::AreaState::load(&h.ctx, super::project_menu::file_popup_id()).unwrap().rect();
-    for name in ["Open… (Ctrl+O)", "Versions…", "Copies and backups", "Budgets", "Spending", "Automation", "Help"] {
+    for name in ["Open… (Ctrl+O)", "Versions…", "Copies and backups", "Budgets", "Spending", "Automation", "Settings (Ctrl+,)", "Help"] {
         let row = h.get_by_role_and_label(Role::Button, name).rect();
         assert!(menu.contains_rect(row) && h.state().viewport.contains_rect(row), "{name} {row:?} is outside {menu:?}");
     }
@@ -286,7 +287,7 @@ fn every_old_entry_opens_from_the_palette() {
         }
         let entries = h.state().palette_entries();
         let entry = entries.iter().find(|entry| entry.target == palette::Target::Command(view.id())).unwrap();
-        assert_eq!(entry.label, name.trim_end_matches('…'));
+        assert_eq!(entry.label, name.trim_end_matches('…').trim_end_matches(" (Ctrl+,)"));
         h.state_mut().session.dispatch(view.id(), &json!({})).unwrap();
         h.run_steps(6);
         let app = h.state();

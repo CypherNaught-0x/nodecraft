@@ -443,6 +443,7 @@ impl NodeCraftApp {
         if (save || save_as || open) && self.commit_sheet_drafts() {
             self.notice = self.file_shortcut(ui.ctx(), save, save_as);
         }
+        self.settings_key(ui);
         if canvas::text_input_focused(ui.ctx()) {
             return;
         }
