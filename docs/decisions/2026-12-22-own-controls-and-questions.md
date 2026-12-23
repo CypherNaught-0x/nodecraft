@@ -15,7 +15,10 @@ on now:
   Tab key, Cancel is beside it, and an answer that loses something stands `apart` at the far left. Only
   one can: Changed on disk has two, and its Save anyway stands beyond Cancel. Recover
   unsaved work has two that come and go with the file, so they stand below Recover, never in each
-  other's place, and wait a second after they change by themselves. A question that merely
+  other's place. In a narrow window they stand one below the other, where one can take the other's
+  place, and a double-click on Start from last save with a damaged file reached Discard these changes.
+  So the answers that lose the work wait until the question has stood unchanged for a second, however
+  it came to be there, its first opening included; Recover never waits. A question that merely
   confirms a loss that was asked for (Delete tag) has it as its main answer, in red. The
   row is laid out from the right, so the main answer is where the eye ends whatever the others say.
   What a run costs is in the facts box above the answers and again on the button that spends it. Which

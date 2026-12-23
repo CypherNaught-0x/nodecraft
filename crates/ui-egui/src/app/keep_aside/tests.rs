@@ -447,6 +447,8 @@ fn start_from_last_save_opens_beside_the_reused_replays_media() {
     let hashes = crash_with_media(&dir, Some(&file));
     let mut h = launch(&dir, &thread_spawn());
     settle(&mut h);
+    // An answer that loses the work waits until the question has been there for a second.
+    h.run_steps(5);
     h.get_by_label("Start from last save").click();
     h.step();
     until_idle(&mut h);

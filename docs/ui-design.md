@@ -983,8 +983,10 @@ panels do not position themselves. See the [decision](decisions/2026-10-28-float
   Save anyway, which replaces the other version: it stands beyond Cancel, never beside the main
   answer. Recover unsaved work has up to two, Discard these changes and Start from last save, which
   come and go as the file does: they are on a line of their own below Recover, each in its own place
-  even while the other is away (one below the other in a narrow window), and can't be pressed for a
-  second after they change by themselves. And where the question only confirms the one thing that was
+  even while the other is away (one below the other in a narrow window). No answer there that loses the
+  work can be pressed until the question has stood unchanged for a second, whether it has just opened,
+  is asked again after an answer failed or was cancelled, or changed with the file; Recover never
+  waits. And where the question only confirms the one thing that was
   asked for (Discard and open, Replace files, Delete tag), that thing is the main answer, in red
   (`DangerFinal`). A way back to
   the step before (Back to models) is `apart` as well. Answers are verbs ("Discard and open"), and one
