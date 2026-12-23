@@ -697,6 +697,103 @@ fn cards_deleted_and_undone_between_two_drafts_have_their_rows_back() {
     assert_eq!(rows(&h, "Input").len(), 0);
 }
 
+/// Publishes the greeting with an input and a setting that a person named and described, and opens its
+/// next version, whose rows have those names. A new Technique calls them after the card.
+fn next_of_one_with_words(h: &mut App) {
+    open_from_menu(h, &[PLACE, LINE]);
+    retype(h, "Name", "Greeting card");
+    retype(h, "Input name", "Town");
+    click(h, "Say what Town is for");
+    retype(h, "What Town is for", "Where it is sent from");
+    click(h, "Add a setting");
+    click(h, "Template");
+    retype(h, "Setting name", "Wording");
+    click(h, "Publish");
+    click(h, "Done");
+    h.state_mut().selection.replace([PLACE, LINE].into_iter().collect());
+    h.run_steps(4);
+    right_click(h, PLACE);
+    click(h, "Publish new version…");
+    its_own_words(h);
+}
+
+/// The next version has the words of the last one, nobody having typed others.
+fn its_own_words(h: &App) {
+    assert_eq!((rows(h, "Input"), rows(h, "Setting")), (vec!["Town".into()], vec!["Wording".into()]));
+    assert_eq!(value(h, "What Town is for"), "Where it is sent from");
+    assert_eq!(keys(h), [key("town"), key("greeting"), key("wording")]);
+}
+
+#[test]
+fn a_row_taken_out_of_one_draft_is_put_back_in_another_with_its_own_words() {
+    let mut h = harness(postcard());
+    next_of_one_with_words(&mut h);
+    choose_as(&mut h, NEW);
+    assert_eq!((rows(&h, "Input"), rows(&h, "Setting").len()), (vec!["Place".into()], 0));
+    click(&mut h, "Take out Place");
+    choose_as(&mut h, NEXT);
+    assert_eq!(rows(&h, "Input").len(), 0, "what a person takes out stays out");
+    click(&mut h, "Add an input");
+    click(&mut h, "Place");
+    its_own_words(&h);
+    // The other way round, a new one goes by the card.
+    click(&mut h, "Take out Town");
+    choose_as(&mut h, NEW);
+    click(&mut h, "Add an input");
+    click(&mut h, "Place");
+    assert_eq!((rows(&h, "Input"), value(&h, "What Place is for")), (vec!["Place".into()], String::new()));
+}
+
+#[test]
+fn a_row_whose_card_was_deleted_in_one_draft_is_back_in_another_with_its_own_words() {
+    let mut h = harness(postcard());
+    next_of_one_with_words(&mut h);
+    let remove = |h: &mut App| {
+        h.state_mut().session.dispatch("node.remove", &json!({"canvas": C, "id": PLACE})).unwrap();
+        h.run_steps(8);
+    };
+    let undo = |h: &mut App| {
+        h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+        h.run_steps(8);
+    };
+    choose_as(&mut h, NEW);
+    remove(&mut h);
+    choose_as(&mut h, NEXT);
+    undo(&mut h);
+    its_own_words(&h);
+    remove(&mut h);
+    choose_as(&mut h, NEW);
+    undo(&mut h);
+    assert_eq!(rows(&h, "Input"), ["Place"]);
+    // Taken out first, it stays out, and has the words of the draft it is put back in.
+    click(&mut h, "Take out Place");
+    remove(&mut h);
+    choose_as(&mut h, NEXT);
+    undo(&mut h);
+    assert_eq!(rows(&h, "Input").len(), 0);
+    click(&mut h, "Add an input");
+    click(&mut h, "Place");
+    its_own_words(&h);
+}
+
+#[test]
+fn a_row_added_to_one_draft_goes_by_what_another_calls_it() {
+    let mut h = harness(postcard());
+    next_of_one_with_words(&mut h);
+    choose_as(&mut h, NEW);
+    click(&mut h, "Add a setting");
+    click(&mut h, "Template");
+    assert_eq!(rows(&h, "Setting"), ["Template"]);
+    choose_as(&mut h, NEXT);
+    its_own_words(&h);
+    // Words a person typed are theirs in every draft, even where the last version says the same.
+    choose_as(&mut h, NEW);
+    retype(&mut h, "Input name", "Town");
+    choose_as(&mut h, NEXT);
+    choose_as(&mut h, NEW);
+    assert_eq!(rows(&h, "Input"), ["Town"]);
+}
+
 /// A project version from before the Technique, or before its second version, is a project without it.
 #[test]
 fn the_panel_follows_the_project_back_to_an_earlier_version_of_it() {
