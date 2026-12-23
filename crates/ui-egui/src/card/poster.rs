@@ -163,8 +163,17 @@ pub(super) fn show(
 }
 
 /// What the card's state is, over all the rest: how far a run is along the top edge, and an icon in the
-/// corner. Farther out, an outline says that something is wrong. `picture`: the card shows one.
-pub(super) fn state(ui: &egui::Ui, card: Rect, picture: bool, status: &super::states::Status, zoom: f32, intents: &mut Vec<super::Intent>, t: &Tokens) {
+/// corner. Farther out, an outline says that something is wrong. `picture`: the card shows one. A bypassed card says that in the
+/// corner too.
+pub(super) fn state(
+    ui: &egui::Ui,
+    card: Rect,
+    (picture, bypassed): (bool, bool),
+    status: &super::states::Status,
+    zoom: f32,
+    intents: &mut Vec<super::Intent>,
+    t: &Tokens,
+) {
     if let Some(share) = status.going.as_ref().and_then(|going| going.share).filter(|share| share.is_finite()) {
         let track = Rect::from_min_size(card.min, Vec2::new(card.width(), 3.0 / zoom));
         let (ground, ink) = if picture { (t.chip_fill, t.chip_text) } else { (t.control_stroke, t.accent) };
@@ -175,7 +184,13 @@ pub(super) fn state(ui: &egui::Ui, card: Rect, picture: bool, status: &super::st
         }
     }
     if zoom >= NAME_MIN_ZOOM {
-        super::states::corner(ui, card, picture, status, zoom, intents, t);
+        let beside = super::states::corner(ui, card, picture, status, zoom, intents, t);
+        if let Some(place) = beside.filter(|_| bypassed) {
+            // The card's name says it to a screen reader.
+            ui.painter().circle_filled(place.center(), place.width() / 2.0, if picture { t.chip_fill } else { t.control_fill });
+            let color = if picture { t.chip_text } else { t.text };
+            crate::icons::Icon::Bypass.paint(ui.ctx(), ui.painter(), Rect::from_center_size(place.center(), place.size() * 0.6), color, t);
+        }
         return;
     }
     if let Some(color) = status.marks.iter().find_map(|mark| mark.kind.outline(t)) {

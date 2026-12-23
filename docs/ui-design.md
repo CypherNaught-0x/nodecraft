@@ -515,7 +515,8 @@ Further out it is a poster. See the decisions on
   one it looks like the card's controls.
 - **Far out** (below 55 %) the state is its icon on a 20-point disc in the corner and 3 points of progress
   along the top; below 22 % a 2-point outline for what failed or needs attention. The disc covers nothing
-  that is written: on a poster too low for both, the sign or the words under it are left out.
+  that is written: on a poster too low for both, the sign or the words under it are left out. A bypassed card has
+  the bypass icon there.
 - **Selected.** An `accent` ring 2 screen points wide (`selection_ring`), outside the card and touching it, so
   it covers nothing. The keyboard's focus ring stands off, outside that one. Ports are painted over both.
 - **Under the pointer** the edge fades to `card_stroke_hover`, and stays while the pointer is over anything

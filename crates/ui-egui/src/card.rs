@@ -501,7 +501,9 @@ pub fn show(
     let parts = layout::share(rect, &now, t);
     let chips = now.slot.filter(|_| parts.slot.is_some()).map_or(layout::Chips::Elsewhere, |slot| slot.chips);
     let on_slot = chips == layout::Chips::Over;
-    let title_row = if framed { frame::head(rect, t) } else { poster::name_row(rect, status.marks.len(), view.zoom, t) };
+    // The icons in the corner of a card too small for words.
+    let signs = status.marks.len().saturating_add(usize::from(bypassed));
+    let title_row = if framed { frame::head(rect, t) } else { poster::name_row(rect, signs, view.zoom, t) };
     let mut response = ui.interact(rect, ui.id().with("card"), Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), format!("Node {}", title(node, descriptor))));
     if response.clicked() {
@@ -523,7 +525,10 @@ pub fn show(
         }
     }
     if bypassed {
-        bypass::outline(ui.painter(), rect, view.zoom, solid);
+        // Over a picture that covers the card it comes after it.
+        if framed {
+            bypass::outline(ui.painter(), rect, view.zoom, solid);
+        }
     } else {
         frame::ground(&ui, rect, &response, view.zoom, t);
     }
@@ -540,7 +545,10 @@ pub fn show(
         }
     } else {
         let picture = images.0.first().and_then(|row| row.first());
-        poster::show(&mut ui, rect, node, descriptor, picture, bypassed, status.marks.len(), view.zoom, t);
+        poster::show(&mut ui, rect, node, descriptor, picture, bypassed, signs, view.zoom, t);
+        if bypassed {
+            bypass::outline(ui.painter(), rect, view.zoom, solid);
+        }
     }
     // Where a button can be hit, one opens the menu a secondary click opens.
     let mut title_row = title_row;
@@ -694,7 +702,7 @@ pub fn show(
         }
     }
     if !framed {
-        poster::state(&ui, rect, poster::on_picture(images.0.first().and_then(|row| row.first())), status, view.zoom, &mut intents, t);
+        poster::state(&ui, rect, (poster::on_picture(images.0.first().and_then(|row| row.first())), bypassed), status, view.zoom, &mut intents, t);
         editor.mark_hidden();
     }
     let ports = ports.sockets(&ui, rect, selected, bypassed, view.zoom, solid);
