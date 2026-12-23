@@ -1154,7 +1154,8 @@ choice) is not a notice: it uses `feedback::inline_error`, the `Error` icon in `
 
 **Keyboard shortcuts** in the palette (`view.shortcuts`) lists every key: the commands' own
 `shortcut` metadata, each node kind's `quick_add` key, and the few keys the canvas handles itself
-(`app::shortcuts::CANVAS_KEYS`; add to it when adding such a key). ⌘/Ctrl+K opens the palette from
+(`app::shortcuts::CANVAS_KEYS`; add to it when adding such a key). What a key does stands left, its
+`key_cap`s right, with "or" between two that do the same. ⌘/Ctrl+K opens the palette from
 the keyboard. Tab stays focus navigation and never opens it.
 
 ## Custom shader drafts
