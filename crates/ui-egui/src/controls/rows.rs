@@ -124,6 +124,8 @@ pub struct MenuRow<'a> {
     pub say: Option<&'a str>,
     /// Something to know first, such as a price.
     pub detail: Option<&'a str>,
+    /// `detail` asks for something to be done.
+    pub alert: bool,
     /// The shortcut, as a person reads it.
     pub keys: Option<&'a str>,
     /// It opens another menu.
@@ -183,9 +185,10 @@ impl MenuRow<'_> {
             icon(Icon::Right, right - t.icon_size / 2.0);
             right -= t.icon_size + t.space_s;
         }
-        for galley in [self.keys.map(|text| keys(ui, t, text)), self.detail.map(|text| line(ui, text, Role::Hint.weight(400.0)))].into_iter().flatten() {
+        let detail = self.detail.map(|text| (line(ui, text, Role::Hint.weight(400.0)), if self.alert && !off { t.stale } else { quiet }));
+        for (galley, color) in [self.keys.map(|text| (keys(ui, t, text), quiet)), detail].into_iter().flatten() {
             right -= galley.size().x;
-            ui.painter().galley(pos2(right, rect.center().y - galley.size().y / 2.0), galley, quiet);
+            ui.painter().galley(pos2(right, rect.center().y - galley.size().y / 2.0), galley, color);
             right -= t.space_m;
         }
         let name = cut(ui, self.name, Role::Name.weight(500.0), (right - left).max(0.0));
@@ -406,10 +409,19 @@ pub fn section_height(t: &Tokens) -> f32 {
     t.space_m + Role::Caps.line_height() + t.space_xs
 }
 
+/// The [`section_head`] a panel starts with, without the room that sets one off from what is above it.
+pub fn first_head(ui: &mut Ui, t: &Tokens, title: &str) -> Response {
+    head(ui, t, title, "", section_height(t) - t.space_m)
+}
+
 /// The head of a part of a list, and a quiet word at its right end. A screen reader hears `title` as
 /// it is written; it is drawn in capitals.
 pub fn section_head(ui: &mut Ui, t: &Tokens, title: &str, aside: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), section_height(t)), Sense::hover());
+    head(ui, t, title, aside, section_height(t))
+}
+
+fn head(ui: &mut Ui, t: &Tokens, title: &str, aside: &str, height: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     response.widget_info(|| info(WidgetType::Label, true, title, None));
     if !aside.is_empty() {
         ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(aside));

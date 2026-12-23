@@ -28,12 +28,6 @@ struct Line<'a> {
     quoted: Option<Money>,
 }
 
-/// The number of `money`, without its currency.
-fn number(money: Money) -> String {
-    let text = format_money(money);
-    text.split_once(' ').map_or(text.as_str(), |(number, _)| number).to_owned()
-}
-
 impl UsageLog {
     fn csv_line(&self, line: &Line<'_>, scoped: bool) -> String {
         let mut cells = vec![
@@ -42,7 +36,7 @@ impl UsageLog {
             line.node.to_string(),
             cell(line.provider),
             cell(line.model),
-            line.cost.map(number).unwrap_or_default(),
+            line.cost.map(plain_amount).unwrap_or_default(),
             line.cost.map(|cost| String::from(cost.currency)).unwrap_or_default(),
             line.status.to_owned(),
             cell(line.key),
@@ -54,7 +48,7 @@ impl UsageLog {
             line.project.map(|project| project.to_string()).unwrap_or_default(),
             line.project.and_then(|project| self.project_name(project)).map(cell).unwrap_or_default(),
             line.basis.map(Basis::as_str).unwrap_or_default().to_owned(),
-            line.quoted.map(number).unwrap_or_default(),
+            line.quoted.map(plain_amount).unwrap_or_default(),
         ]);
         cells.join(",")
     }

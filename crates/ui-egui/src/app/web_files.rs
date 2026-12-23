@@ -388,10 +388,10 @@ impl NodeCraftApp {
         edited || self.web_recovered_unsaved() || self.web_files.unwritten || matches!(self.web_files.phase, Some(Phase::Writing { .. }))
     }
 
-    /// The browser's File menu (#1123): open, save and save as, below the top bar's File entry.
+    /// The browser's project menu (#1123): open, save and save as, and what it shares with the desktop's.
     /// Drawn at the top of the frame, as on the desktop, with the same open-state and input rules
-    /// (`topbar::begin_file_menu`). Returns whether the menu owns this frame's input; the caller
-    /// then clears it (`topbar::clear_menu_input`), so no key or click reaches the canvas.
+    /// (`project_menu::begin_file_menu`). Returns whether the menu owns this frame's input; the caller
+    /// then clears it (`project_menu::clear_menu_input`), so no key or click reaches the canvas.
     #[cfg(target_arch = "wasm32")]
     pub(super) fn web_file_menu(&mut self, ui: &egui::Ui, t: &crate::theme::Tokens) -> bool {
         if self.web_files.blocking() || self.model_choice.is_some() || self.model_frame_owned {
@@ -399,46 +399,34 @@ impl NodeCraftApp {
             self.web_files.menu_open = false;
             return false;
         }
-        let was_open = super::topbar::begin_file_menu(ui.ctx(), &mut self.web_files.menu_open, &mut self.web_files.menu_was_open);
+        let was_open = super::shell::project_menu::begin_file_menu(ui.ctx(), &mut self.web_files.menu_open, &mut self.web_files.menu_was_open);
         let shortcut = |id: &str| self.session.registry().specs().find(|spec| spec.id == id).and_then(|spec| spec.shortcut);
         let entries = [
             ("file.open", "Open…", shortcut("file.open"), Some(crate::icons::Icon::Open)),
             ("file.save", "Save", shortcut("file.save"), Some(crate::icons::Icon::Save)),
             ("file.save_as", "Save as…", shortcut("file.save_as"), None),
         ];
-        let anchor = self.topbar.file.unwrap_or_else(|| self.topbar_rect());
+        let anchor = self.shell_frame().project;
+        let controls = if self.web_files.menu_open { self.shell_entries(ui.ctx()) } else { Vec::new() };
         let mut chosen = None;
-        let mut storage = false;
-        let mut versions = false;
-        let mut appearance = None;
+        let mut shared = super::shell::project_menu::Chosen::default();
         let mut open = self.web_files.menu_open;
-        let mut diagnostics = false;
-        super::topbar::file_popup(ui.ctx(), anchor, &mut open, t, |ui| {
-            for (id, label, key, icon) in entries {
-                if super::topbar::menu_item(ui, icon, label, key, None, t).clicked() {
+        super::shell::project_menu::file_popup(ui.ctx(), anchor, &mut open, t, |ui| {
+            for (at, (id, label, key, icon)) in entries.into_iter().enumerate() {
+                if at == 1 {
+                    ui.separator();
+                }
+                if super::shell::project_menu::menu_item(ui, icon, label, key, None, t).clicked() {
                     chosen = Some(id);
                 }
             }
-            versions = super::topbar::versions_item(ui, t).clicked();
-            ui.separator();
-            appearance = self.appearance_menu(ui);
-            storage = super::topbar::storage_item(ui, t).clicked();
-            diagnostics = super::topbar::diagnostics_item(ui, t).clicked();
+            let versions = self.entry_rows(ui, &controls, super::shell::entries::Group::File, t);
+            shared = self.shared_rows(ui, &controls, t, |_| ());
+            shared.entry = shared.entry.or(versions);
         });
-        self.web_files.menu_open = open && chosen.is_none() && !versions && !storage && appearance.is_none() && !diagnostics;
-        let owns = was_open || self.web_files.menu_open || chosen.is_some() || versions || storage || appearance.is_some() || diagnostics;
-        if versions {
-            self.versions.open();
-        }
-        if storage {
-            self.project_storage.open();
-        }
-        if let Some(choice) = appearance {
-            self.set_appearance(choice);
-        }
-        if diagnostics {
-            self.open_diagnostics();
-        }
+        self.web_files.menu_open = open && chosen.is_none() && !shared.any();
+        let owns = was_open || self.web_files.menu_open || chosen.is_some() || shared.any();
+        self.open_chosen(shared, ui.ctx());
         if let Some(id) = chosen {
             self.web_file(id, ui.ctx());
         }

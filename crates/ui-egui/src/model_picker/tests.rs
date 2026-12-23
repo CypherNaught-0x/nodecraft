@@ -130,7 +130,7 @@ fn model_rates_distinguish_free_usage_and_unit_prices_without_a_run_quote() {
     assert_eq!(price_label(&model), "Usage based (USD)");
     model.pricing = Pricing::PerUnit { unit: Unit::ThousandTokens, price: "0.002 USD".parse().unwrap(), count: None, default_count: None };
     assert_eq!(price_label(&model), "0.002 USD / 1,000 tokens");
-    assert_eq!(amount(Money::new(Currency::USD, 1)), "0.000001 USD");
+    assert_eq!(nodecraft_exec::cost::format_money(Money::new(Currency::USD, 1)), "0.000001 USD");
     // Priced per second of source (#179): the cheapest rate, since the setting picks one.
     let prices = [("480p", "0.318 USD"), ("720p", "0.681 USD")].map(|(k, v)| (k.to_owned(), v.parse().unwrap())).into();
     model.pricing = Pricing::PerSourceSecond { param: "resolution".into(), prices };
@@ -145,7 +145,7 @@ fn model_rates_distinguish_free_usage_and_unit_prices_without_a_run_quote() {
         prices,
         input_fee: None,
     };
-    assert_eq!(price_label(&model), "From 0.1 USD / second");
+    assert_eq!(price_label(&model), "From 0.10 USD / second");
 }
 
 #[test]
@@ -499,7 +499,7 @@ fn a_price_that_is_a_bound_says_up_to() {
         ("kling.v2_5_turbo", "Up to 0.07 USD / second"),
         ("kling.image_v2_1", "Up to 0.014 USD / call"),
         ("fal.esrgan", "Usage based (USD)"),
-        ("google-veo.veo-3.1", "From 0.4 USD / second"),
+        ("google-veo.veo-3.1", "From 0.40 USD / second"),
     ] {
         assert_eq!(price_label(catalog.get(id).unwrap()), label, "{id}");
     }
@@ -513,7 +513,7 @@ fn a_rows_price_says_when_it_depends_or_is_a_bound() {
         ("fal.flux-schnell", "Up to 0.003 USD", "per megapixel"),
         ("fal.kokoro", "Up to 0.02 USD", "per 1,000 characters"),
         ("fal.esrgan", "Usage based", ""),
-        ("google-veo.veo-3.1", "From 0.4 USD", "per second"),
+        ("google-veo.veo-3.1", "From 0.40 USD", "per second"),
         ("higgsfield.genjutsu-object-swap", "From 0.318 USD", "per source second"),
         ("openai-audio.realtime-mini", "Up to 0.67 USD", "by text length"),
         (nodecraft_nodes::comfy_workflow::MODEL_ID, "Not known", "partner nodes may cost"),

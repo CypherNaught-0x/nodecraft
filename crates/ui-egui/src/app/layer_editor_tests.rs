@@ -40,7 +40,7 @@ fn with_editor(h: &mut Harness<'static, NodeCraftApp>) {
 }
 
 /// Opens the editor from the Layer Editor card's menu.
-fn opened() -> Harness<'static, NodeCraftApp> {
+pub(super) fn opened() -> Harness<'static, NodeCraftApp> {
     let mut h = harness();
     with_editor(&mut h);
     // A slow runner can drop the menu click when a background result lands in the same frame,

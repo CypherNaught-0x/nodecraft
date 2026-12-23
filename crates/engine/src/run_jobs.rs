@@ -142,7 +142,7 @@ pub struct JobCharge {
     pub reported: bool,
     /// What it may have been billed besides, at its estimate, until a person decides.
     pub unresolved: Option<Money>,
-    /// A person found that it was never billed.
+    /// It was never billed: a person found so, it wasn't sent, or its provider proved that it took nothing.
     pub released: bool,
     /// A newer job followed it to its end, and has its charge.
     pub moved: bool,

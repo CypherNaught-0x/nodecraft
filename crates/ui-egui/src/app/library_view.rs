@@ -242,7 +242,7 @@ impl NodeCraftApp {
         let mut tab = self.library.browsers.tab;
         let mut ticked = self.library.browsers.ticked(&self.session, self.canvas);
         // The tabs stay above what scrolls, where there is the room.
-        let pinned = crate::floating::has_footer(ctx, t);
+        let pinned = crate::floating::roomy(ctx, t);
         let footer_below = ticked.is_some();
         let mut rest = |ui: &mut egui::Ui| {
             if self.library.browsers.tab != super::library_browsers::Tab::Library {

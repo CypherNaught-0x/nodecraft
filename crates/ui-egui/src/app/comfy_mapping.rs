@@ -257,7 +257,7 @@ impl NodeCraftApp {
         let broken = editor.fields.is_none() || editor.error.is_some();
         let ready = editor.fields.is_some();
         // Only the list scrolls, where there is the room.
-        let pinned = crate::floating::has_footer(ctx, t);
+        let pinned = crate::floating::roomy(ctx, t);
         let body = |ui: &mut Ui| {
             controls::note(ui, t, "Choose what appears on this card.");
             controls::segmented(ui, t, "Fields", &mut editor.tab, &[(Tab::Media, "Media inputs"), (Tab::Parameters, "Parameters"), (Tab::Results, "Results")]);

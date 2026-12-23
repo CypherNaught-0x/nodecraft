@@ -926,26 +926,26 @@ impl NodeCraftApp {
         answer
     }
     pub(super) fn clear_file_input(&self, ctx: &egui::Context) {
-        super::topbar::clear_menu_input(ctx);
+        super::shell::project_menu::clear_menu_input(ctx);
     }
-    /// The top bar's File entry (#1123): opens the File menu, or closes it when it was open as
-    /// this frame began (the click that reaches the entry also closed it as a click outside).
+    /// The project bar's click (#1123): opens the project menu, or closes it when it was open as this
+    /// frame began (the click that reaches the bar also closed it as a click outside).
     pub(super) fn toggle_file_menu(&mut self, ctx: &egui::Context) {
         self.files.menu_open = !self.files.menu_was_open;
         self.files.own_frame(ctx);
         ctx.request_repaint();
     }
-    /// The File menu (#1123), drawn before the canvas reads input so it owns the frame's keys
+    /// The project menu (#1123), drawn before the canvas reads input so it owns the frame's keys
     /// and pointer while open. Its entries run the same flows the shortcuts and the palette do;
     /// an entry that can't run now stays listed, disabled, and says why on hover.
     pub(super) fn file_menu(&mut self, ui: &egui::Ui, t: &Tokens) -> bool {
-        use super::topbar::menu_item as item;
+        use super::shell::{entries::Group, project_menu::menu_item as item};
         use crate::icons::Icon;
         if self.recovery.is_some() || self.files.pending.is_some() {
             self.files.menu_was_open = false;
             return self.files.pending.is_some();
         }
-        let was_open = super::topbar::begin_file_menu(ui.ctx(), &mut self.files.menu_open, &mut self.files.menu_was_open);
+        let was_open = super::shell::project_menu::begin_file_menu(ui.ctx(), &mut self.files.menu_open, &mut self.files.menu_was_open);
         if was_open {
             self.files.own_frame(ui.ctx());
         }
@@ -956,13 +956,8 @@ impl NodeCraftApp {
         let mut import_folder = false;
         let mut save_results = false;
         let mut save_copy = false;
-        let mut versions = false;
-        let mut recovery = false;
-        let mut backup = [false; 2];
         let mut focus_owner = false;
-        let mut storage = false;
-        let mut appearance = None;
-        let mut diagnostics = false;
+        let mut shared = super::shell::project_menu::Chosen::default();
         let mut log_folder = false;
         if self.files.menu_open {
             let log_blocked = self.log_folder_blocked();
@@ -978,9 +973,10 @@ impl NodeCraftApp {
                 ("file.save", "Save", shortcut("file.save"), Some(Icon::Save)),
                 ("file.save_as", "Save as…", shortcut("file.save_as"), None),
             ];
-            let anchor = self.topbar.file.unwrap_or_else(|| self.topbar_rect());
+            let anchor = self.shell_frame().project;
+            let controls = self.shell_entries(ui.ctx());
             let mut open = true;
-            super::topbar::file_popup(ui.ctx(), anchor, &mut open, t, |ui| {
+            super::shell::project_menu::file_popup(ui.ctx(), anchor, &mut open, t, |ui| {
                 if let Some(message) = &unavailable {
                     ui.menu_problem(message);
                     if owner_busy {
@@ -1029,28 +1025,30 @@ impl NodeCraftApp {
                             .clicked();
                     });
                 });
+                ui.separator();
                 for (id, label, key, icon) in rest {
                     if item(ui, *icon, label, *key, blocked, t).clicked() {
                         action = Some(*id);
                     }
                 }
-                let refused = copies.as_ref().err().map(|error| error.message.as_str());
-                save_copy = item(ui, Some(Icon::Copy), "Save a copy…", None, refused, t).clicked();
-                versions = super::topbar::versions_item(ui, t).clicked();
-                recovery = super::topbar::recovery_item(ui, t).clicked();
-                backup = super::topbar::backup_items(ui, t);
-                ui.separator();
-                save_results = item(ui, Some(Icon::Download), "Save workflow results…", None, super::folder_saving_unavailable(), t)
-                    .on_hover_text("Save all history for selected nodes, or all nodes when none are selected")
-                    .clicked();
+                let mut entry = self.entry_rows(ui, &controls, Group::File, t);
+                // What is needed rarely has a menu of its own, so that all of this fits a window 720 high.
+                ui.submenu(Icon::Copy, super::shell::project_menu::COPIES, t.file_menu_width, |ui| {
+                    let refused = copies.as_ref().err().map(|error| error.message.as_str());
+                    save_copy = item(ui, Some(Icon::Copy), "Save a copy…", None, refused, t).clicked();
+                    save_results = item(ui, Some(Icon::Download), "Save workflow results…", None, super::folder_saving_unavailable(), t)
+                        .on_hover_text("Save all history for selected nodes, or all nodes when none are selected")
+                        .clicked();
+                    ui.separator();
+                    entry = entry.or(self.entry_rows(ui, &controls, Group::Copies, t));
+                });
                 import_folder = item(ui, Some(Icon::Plus), "Import folder…", None, importing.then_some("A folder is being imported"), t)
                     .on_hover_text("Add a folder's files as one Folder card")
                     .clicked();
-                ui.separator();
-                appearance = self.appearance_menu(ui);
-                storage = super::topbar::storage_item(ui, t).clicked();
-                diagnostics = super::topbar::diagnostics_item(ui, t).clicked();
-                log_folder = item(ui, Some(Icon::Open), "Open log folder", None, log_blocked.as_deref(), t).clicked();
+                shared = self.shared_rows(ui, &controls, t, |ui| {
+                    log_folder = item(ui, Some(Icon::Open), "Open log folder", None, log_blocked.as_deref(), t).clicked();
+                });
+                shared.entry = shared.entry.or(entry);
             });
             if !open {
                 self.files.menu_open = false;
@@ -1062,18 +1060,7 @@ impl NodeCraftApp {
                 Err(error) => self.notice = self.notices.error(error.message),
             }
         }
-        let chosen = action.is_some()
-            || recent.is_some()
-            || import_folder
-            || save_results
-            || save_copy
-            || versions
-            || recovery
-            || backup.contains(&true)
-            || storage
-            || appearance.is_some()
-            || diagnostics
-            || log_folder;
+        let chosen = action.is_some() || recent.is_some() || import_folder || save_results || save_copy || shared.any() || log_folder;
         let owns = was_open || self.files.menu_open || chosen;
         if chosen || focus_owner {
             self.files.menu_open = false;
@@ -1081,26 +1068,7 @@ impl NodeCraftApp {
         if save_copy {
             self.start_save_copy();
         }
-        if versions {
-            self.versions.open();
-        }
-        if recovery {
-            self.open_recovery_window(ui.ctx());
-        }
-        match backup {
-            [true, _] => self.open_back_up(),
-            [_, true] => self.open_restore_backup(),
-            _ => {}
-        }
-        if storage {
-            self.project_storage.open();
-        }
-        if let Some(choice) = appearance {
-            self.set_appearance(choice);
-        }
-        if diagnostics {
-            self.open_diagnostics();
-        }
+        self.open_chosen(shared, ui.ctx());
         if log_folder {
             self.open_log_folder();
         }

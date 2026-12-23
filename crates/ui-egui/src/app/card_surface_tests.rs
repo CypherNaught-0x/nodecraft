@@ -251,8 +251,6 @@ fn pictures_of_every_kind_of_card() {
             columns[column] += card::world_size(node, Some(contract.descriptor()), crate::theme::ThemeKind::Dark.tokens()).y + 60.0;
         }
         pictured(&format!("kinds-{page}"), Vec2::new(2140.0, 1300.0), app, |h| {
-            let ctx = h.ctx.clone();
-            h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
             h.state_mut().view = CanvasView { zoom: 1.0, pan: Vec2::new(30.0, 120.0) };
             h.run_steps(20);
         });

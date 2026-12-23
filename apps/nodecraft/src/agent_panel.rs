@@ -185,13 +185,16 @@ impl AgentPanel {
     pub fn logic(&mut self, app: &mut NodeCraftApp, ctx: &egui::Context) {
         // A dialog keeps its keys: Cmd+/ and Esc mean nothing to the sidebar while one is open.
         let modal = ctx.memory(|m| m.top_modal_layer()).is_some() || egui::Popup::is_any_open(ctx);
-        if !modal && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Slash)) {
+        let key = !modal && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Slash));
+        // Its button in the tool rail and its command in the palette ask the same.
+        if app.take_agent_toggle() || key {
             self.open = !self.open;
             // Only take focus that nobody else holds, so a half-typed edit elsewhere stays put.
             self.focus_input = self.open && ctx.memory(|m| m.focused()).is_none();
             let open = self.open;
             app.update_agent_settings(|s| s.open = open);
         }
+        app.set_agent_open(self.open);
         // Esc stops the agent only from the sidebar's own text field; elsewhere it keeps its
         // meaning (closing a dialog, cancelling a drag on the canvas).
         // egui drops focus as Esc arrives, so the input counts as focused if it was last frame.
@@ -362,9 +365,9 @@ impl AgentPanel {
         egui::Panel::right("nodecraft-agent").frame(frame).resizable(true).default_size(default).size_range(range).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = t.space_s;
             let status = self.agent.status();
-            // A window too short for a panel's footer keeps only the message at the bottom: the rest
+            // A window too short for a list between fixed parts keeps only the message at the bottom: the rest
             // scrolls, down to what waits for an answer.
-            let short = !nodecraft_ui_egui::floating::has_footer(ui.ctx(), t);
+            let short = !nodecraft_ui_egui::floating::roomy(ui.ctx(), t);
             self.title(ui, status, &mut intents, t);
             if !short {
                 self.head(ui, status, &mut intents, t);

@@ -64,6 +64,13 @@ fn open(h: &mut Harness<'static, NodeCraftApp>) {
     assert!(h.state().app_mode.is_some(), "{:?}", h.state().notice);
 }
 
+/// The form of a placed Technique, open.
+pub(super) fn opened() -> Harness<'static, NodeCraftApp> {
+    let mut h = with_app();
+    open(&mut h);
+    h
+}
+
 fn form(h: &mut Harness<'static, NodeCraftApp>) -> serde_json::Value {
     let canvas = h.state().canvas;
     h.state_mut().session.dispatch("app.form", &json!({"canvas": canvas, "id": PLACED})).unwrap()

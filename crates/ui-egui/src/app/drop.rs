@@ -186,34 +186,33 @@ impl NodeCraftApp {
                 self.drop_acquisition.pointer_owned = false;
             }
             if self.drop_acquisition.pending.is_some() {
-                let shown = egui::Area::new(ui.id().with("pending_drop"))
-                    .order(egui::Order::Foreground)
-                    .anchor(egui::Align2::LEFT_BOTTOM, egui::Vec2::new(t.card_padding, -t.card_padding))
-                    .show(ui.ctx(), |ui| {
-                        crate::theme::panel_frame(t)
-                            .show(ui, |ui| {
-                                ui.label(crate::type_roles::Role::Name.text("Reading dropped files…", t.text));
-                                let why_not = other_owner.then_some("Finish the text edit, menu or gesture first");
-                                let button = crate::controls::button("Cancel file reading").size(crate::controls::Size::Card).enabled(why_not).show(ui, t);
-                                // egui can report a click from the previous pointer position
-                                // when release precedes PointerMoved in this input frame.
-                                // Refuse ambiguous bursts and any actual outside release.
-                                let release_inside = ui.input(|i| {
-                                    i.events.len() <= 64
-                                        && i.events.iter().all(|event| {
-                                            !matches!(event,
+                let shown = super::shell::notice_place::above(ui.ctx(), ui.id().with("pending_drop"), t, |ui, width| {
+                    crate::theme::bar_frame(t)
+                        .inner_margin(egui::Vec2::splat(t.space_m))
+                        .show(ui, |ui| {
+                            ui.set_max_width(width);
+                            ui.label(crate::type_roles::Role::Name.text("Reading dropped files…", t.text));
+                            let why_not = other_owner.then_some("Finish the text edit, menu or gesture first");
+                            let button = crate::controls::button("Cancel file reading").size(crate::controls::Size::Card).enabled(why_not).show(ui, t);
+                            // egui can report a click from the previous pointer position
+                            // when release precedes PointerMoved in this input frame.
+                            // Refuse ambiguous bursts and any actual outside release.
+                            let release_inside = ui.input(|i| {
+                                i.events.len() <= 64
+                                    && i.events.iter().all(|event| {
+                                        !matches!(event,
                                         egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. }
                                             if !button.rect.contains(*pos))
-                                        })
-                                });
-                                let cancel = button.clicked() && release_inside;
-                                if let Some(notice) = &self.notice {
-                                    ui.add(egui::Label::new(crate::type_roles::Role::Hint.text(notice, t.text_muted)).wrap());
-                                }
-                                cancel
-                            })
-                            .inner
-                    });
+                                    })
+                            });
+                            let cancel = button.clicked() && release_inside;
+                            if let Some(notice) = &self.notice {
+                                ui.add(egui::Label::new(crate::type_roles::Role::Hint.text(notice, t.text_muted)).wrap());
+                            }
+                            cancel
+                        })
+                        .inner
+                });
                 self.drop_acquisition.rect = shown.response.rect;
                 if shown.inner {
                     self.drop_acquisition.pending = None;

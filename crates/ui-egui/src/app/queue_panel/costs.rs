@@ -1,6 +1,8 @@
 //! What the queue says jobs cost: the settled charge once the usage log has one, the run's estimate
-//! until then. A job that may have reached its provider is never shown as refunded or free, and an
-//! amount nobody but NodeCraft stands for is called an estimate.
+//! until then. A job that may have been billed is never shown as refunded or free, and an amount nobody
+//! but NodeCraft stands for is called an estimate. A row says each thing once: the price column how
+//! much, and [`status`] that nobody knows yet whether it was billed.
+use super::is_open;
 use nodecraft_engine::run_jobs::{JobCharge, JobState, JobView};
 use nodecraft_exec::cost::format_money;
 use nodecraft_types::{Currency, Money};
@@ -24,7 +26,7 @@ impl Filter {
             Self::All => true,
             Self::Running => !view.state.is_final(),
             Self::Failed => matches!(view.state, JobState::Failed { .. }),
-            Self::Unresolved => is_unresolved(view),
+            Self::Unresolved => is_open(view),
         }
     }
 
@@ -50,20 +52,6 @@ impl Filter {
     }
 }
 
-/// It ended, and may have been billed although nobody knows.
-fn is_unresolved(view: &JobView) -> bool {
-    match view.charge {
-        Some(charge) if charge.moved || charge.released => false,
-        Some(charge) => charge.unresolved.is_some() || (charge.settled.is_none() && lost(view)),
-        None => lost(view),
-    }
-}
-
-/// It ended after it was sent, without a result that says it was billed.
-fn lost(view: &JobView) -> bool {
-    view.priced && view.sent && matches!(view.state, JobState::Failed { .. } | JobState::Cancelled)
-}
-
 /// The price column.
 pub(super) fn price(view: &JobView) -> String {
     if view.skipped {
@@ -79,14 +67,14 @@ pub(super) fn price(view: &JobView) -> String {
             JobCharge { released: true, .. } => return "Not charged".into(),
             JobCharge { settled: Some(settled), reported: true, .. } => return format!("{} charged", format_money(settled)),
             JobCharge { settled: Some(settled), .. } => return guess(view, settled),
-            JobCharge { unresolved: Some(unresolved), .. } if view.state.is_final() => return format!("{}, unresolved", guess(view, unresolved)),
+            JobCharge { unresolved: Some(unresolved), .. } if view.state.is_final() => return guess(view, unresolved),
             _ => {}
         }
     }
     match (&view.state, estimate) {
-        (JobState::Cancelled | JobState::Failed { .. }, _) if !view.sent => "Not charged".into(),
-        (JobState::Cancelled | JobState::Failed { .. }, Some(estimate)) => format!("{estimate}, unresolved"),
-        (JobState::Cancelled | JobState::Failed { .. }, None) => "Unresolved".into(),
+        (JobState::Cancelled | JobState::Failed { .. }, _) if !is_open(view) && !view.may_have_been_charged() => "Not charged".into(),
+        // Its provider asks nothing for it, as a ComfyUI on this computer doesn't.
+        _ if !view.priced => "Free".into(),
         (_, Some(estimate)) => estimate,
         (_, None) => "Unpriced".into(),
     }
@@ -99,9 +87,22 @@ fn guess(view: &JobView, amount: Money) -> String {
     if view.up_to && view.estimate == Some(amount) { format!("Up to {amount_words}") } else { format!("{amount_words} est.") }
 }
 
+/// The run host's own words for a stopped job. It doesn't learn that a person settled the charge.
+const UNRESOLVED: &str = "cost unresolved";
+
+/// How a job stands, in a few words, with what is to be known about its cost.
+pub(super) fn status(view: &JobView) -> String {
+    let said = view.status();
+    let said = said.strip_suffix(&format!(" ({UNRESOLVED})")).unwrap_or(&said);
+    match beside(view).or_else(|| is_open(view).then(|| UNRESOLVED.to_owned())) {
+        Some(more) => format!("{said} ({more})"),
+        None => said.to_owned(),
+    }
+}
+
 /// What the price column has no room for: the quote a charge differs from, and what an earlier try
 /// of the job may have cost besides.
-pub(super) fn beside(view: &JobView) -> Option<String> {
+fn beside(view: &JobView) -> Option<String> {
     let charge = view.charge.filter(|charge| !charge.moved && !charge.released)?;
     let settled = charge.settled?;
     let quoted = view.estimate.filter(|estimate| *estimate != settled).map(|estimate| {
@@ -130,7 +131,8 @@ pub(super) fn totals<'a>(jobs: impl Iterator<Item = &'a JobView>) -> Vec<String>
     for view in jobs.filter(|view| view.priced && !view.skipped) {
         let ended = view.state.is_final();
         let charge = view.charge.unwrap_or_default();
-        if charge.moved || charge.released || (ended && !view.sent) {
+        let stopped = matches!(view.state, JobState::Failed { .. } | JobState::Cancelled);
+        if charge.moved || charge.released || (ended && !view.sent) || (stopped && charge.settled.is_none() && !is_open(view)) {
             continue;
         }
         let mut add = |amount: Option<Money>, part: fn(&mut Sum) -> &mut u64| {
@@ -201,24 +203,51 @@ mod tests {
     #[test]
     fn a_settled_charge_takes_the_place_of_the_estimate() {
         let says = |view: &JobView| (price(view), beside(view));
-        assert_eq!(says(&job(JobState::Done, None)), ("0.5 USD est.".into(), None));
-        assert_eq!(says(&job(JobState::Done, settled(500_000, true))), ("0.5 USD charged".into(), None));
-        assert_eq!(says(&job(JobState::Done, settled(350_000, true))), ("0.35 USD charged".into(), Some("est. 0.5 USD".into())));
-        assert_eq!(says(&job(JobState::Done, settled(500_000, false))), ("0.5 USD est.".into(), None));
+        assert_eq!(says(&job(JobState::Done, None)), ("0.50 USD est.".into(), None));
+        assert_eq!(says(&job(JobState::Done, settled(500_000, true))), ("0.50 USD charged".into(), None));
+        assert_eq!(says(&job(JobState::Done, settled(350_000, true))), ("0.35 USD charged".into(), Some("est. 0.50 USD".into())));
+        assert_eq!(says(&job(JobState::Done, settled(500_000, false))), ("0.50 USD est.".into(), None));
         // Of a price that is only a maximum the charge says more than the bound.
         let bound = |charge| with(job(JobState::Done, charge), |job| job.up_to = true);
-        assert_eq!(says(&bound(settled(500_000, false))), ("Up to 0.5 USD".into(), None));
-        assert_eq!(says(&bound(settled(1_100, false))), ("0.0011 USD est.".into(), Some("est. up to 0.5 USD".into())));
-        assert_eq!(says(&bound(settled(1_100, true))), ("0.0011 USD charged".into(), Some("est. up to 0.5 USD".into())));
+        assert_eq!(says(&bound(settled(500_000, false))), ("Up to 0.50 USD".into(), None));
+        assert_eq!(says(&bound(settled(1_100, false))), ("0.0011 USD est.".into(), Some("est. up to 0.50 USD".into())));
+        assert_eq!(says(&bound(settled(1_100, true))), ("0.0011 USD charged".into(), Some("est. up to 0.50 USD".into())));
 
         let open = JobCharge { unresolved: Some(usd(500_000)), ..JobCharge::default() };
-        assert_eq!(says(&job(failed(), Some(open))), ("0.5 USD est., unresolved".into(), None));
+        assert_eq!(says(&job(failed(), Some(open))), ("0.50 USD est.".into(), None));
         let twice = JobCharge { unresolved: Some(usd(500_000)), ..settled(500_000, true).unwrap() };
-        assert_eq!(says(&job(JobState::Done, Some(twice))), ("0.5 USD charged".into(), Some("an earlier try, 0.5 USD, is unresolved".into())));
+        assert_eq!(says(&job(JobState::Done, Some(twice))), ("0.50 USD charged".into(), Some("an earlier try, 0.50 USD, is unresolved".into())));
         let released = JobCharge { released: true, ..JobCharge::default() };
         assert_eq!(says(&job(failed(), Some(released))), ("Not charged".into(), None));
         let moved = JobCharge { moved: true, ..JobCharge::default() };
         assert_eq!(says(&job(JobState::Cancelled, Some(moved))), ("With its newer job".into(), None));
+        let free = with(job(JobState::Done, None), |job| (job.priced, job.estimate) = (false, Some(usd(0))));
+        assert_eq!(says(&free), ("Free".into(), None));
+    }
+
+    /// Each thing once: the price says how much, the status that nobody knows whether it was billed.
+    #[test]
+    fn a_row_says_once_that_a_charge_is_open_and_never_that_it_is_settled_too() {
+        let open = Some(JobCharge { unresolved: Some(usd(500_000)), ..JobCharge::default() });
+        let gone = Some(JobCharge { released: true, ..JobCharge::default() });
+        let twice = Some(JobCharge { unresolved: Some(usd(500_000)), ..settled(350_000, true).unwrap() });
+        let unknown = with(job(failed(), None), |job| job.estimate = None);
+        let cases = [
+            (job(failed(), None), "0.50 USD est.", "Failed (cost unresolved)"),
+            (job(failed(), open), "0.50 USD est.", "Failed (cost unresolved)"),
+            (job(JobState::Cancelled, open), "0.50 USD est.", "Cancelled after it was sent (cost unresolved)"),
+            (unknown, "Unpriced", "Failed (cost unresolved)"),
+            // The run host still says that it doesn't know: a person did, since.
+            (job(JobState::Cancelled, gone), "Not charged", "Cancelled after it was sent"),
+            (job(JobState::Cancelled, settled(500_000, true)), "0.50 USD charged", "Cancelled after it was sent"),
+            (job(JobState::Done, twice), "0.35 USD charged", "Done (est. 0.50 USD; an earlier try, 0.50 USD, is unresolved)"),
+        ];
+        for (view, amount, said) in cases {
+            assert_eq!((price(&view).as_str(), status(&view).as_str()), (amount, said), "{view:?}");
+            assert!((amount.to_owned() + said).matches("unresolved").count() <= 1);
+            let marked = said.contains("unresolved");
+            assert_eq!(is_open(&view), marked, "what is said to be open is what is counted: {view:?}");
+        }
     }
 
     #[test]
@@ -272,7 +301,7 @@ mod tests {
         ];
         assert_eq!(
             totals(jobs.iter()),
-            ["0.07 EUR running", "0.39 USD charged, 0.02 USD estimated, 0.5 USD running, 0.9 USD unresolved", "1 job without a known price"]
+            ["0.07 EUR running", "0.39 USD charged, 0.02 USD estimated, 0.50 USD running, 0.90 USD unresolved", "1 job without a known price"]
         );
         assert!(totals([with(job(JobState::Done, None), |job| job.priced = false)].iter()).is_empty());
         let most = job(JobState::Done, settled(u64::MAX, true));

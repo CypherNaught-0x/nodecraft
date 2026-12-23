@@ -253,6 +253,7 @@ fn a_picker_failure_shows_in_the_picker_panel_that_keeps_its_layout() {
 fn the_picker_opens_above_the_map() {
     for size in [Vec2::new(1000.0, 700.0), Vec2::new(1440.0, 900.0)] {
         let mut h = Harness::builder().with_size(size).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app());
+        h.state_mut().navigation.visible = true;
         h.run();
         open_small(&mut h);
         let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).overlay;

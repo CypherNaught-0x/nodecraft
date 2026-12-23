@@ -356,9 +356,7 @@ fn results966_folder_preview_progress_cancel_and_quit_share_the_engine_receipt()
         }
         let dir = tempfile::tempdir().unwrap();
         h.state_mut().exports.answer = Some(dir.path().to_path_buf());
-        crate::app::topbar_tests::open_entry(&mut h, "File");
-        h.run_steps(2);
-        h.get_by_label("Save workflow results…").click();
+        crate::app::topbar_tests::open_entry(&mut h, "Save workflow results…");
         h.run_steps(3);
         assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Save workflow results").is_some());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "folder choice is only authority, never implicit execution");

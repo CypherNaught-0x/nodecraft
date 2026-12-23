@@ -1,14 +1,8 @@
 //! What a model costs, from its catalog rate: in full, and in the two short parts a row has room for.
 //! These are rates, never a run's price: that is quoted when it is started.
 use nodecraft_catalog::{ModelDescriptor, Pricing, pricing::Unit};
+use nodecraft_exec::cost::format_money as amount;
 use nodecraft_types::Money;
-
-pub(super) fn amount(money: Money) -> String {
-    let fraction = format!("{:06}", money.micros % 1_000_000);
-    let fraction = fraction.trim_end_matches('0');
-    let whole = money.micros / 1_000_000;
-    if fraction.is_empty() { format!("{whole} {}", String::from(money.currency)) } else { format!("{whole}.{fraction} {}", String::from(money.currency)) }
-}
 
 /// The whole rate, in one line.
 pub(super) fn price_label(model: &ModelDescriptor) -> String {

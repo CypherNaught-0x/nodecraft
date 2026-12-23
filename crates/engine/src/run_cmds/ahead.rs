@@ -14,21 +14,23 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// The response of `run.quote` for `request`, in mode `selected`, priced as if the providers of its
-/// nodes were set up as `settings` say. Nodes that are routed already are quoted as they are. The
-/// `token` is empty.
+/// The response of `run.quote` for `request`, in mode `selected` or `pending` (what `run.changed`
+/// quotes), priced as if the providers of its nodes were set up as `settings` say. Nodes that are
+/// routed already are quoted as they are. The `token` is empty.
 pub fn quote_ahead(session: &crate::Session, request: &Value, settings: &ProviderSettings) -> Result<Value, Error> {
     crate::session::guard(|| {
         crate::commands::validate_json(request)?;
         check_requested(request)?;
         let p: super::RunParams = params(request)?;
-        if !matches!(mode_of(&p)?, RunMode::Selected) {
-            return Err(Error::new(ErrorKind::Unsupported, "only a run of named nodes can be priced before its providers are set up"));
+        if !matches!(mode_of(&p)?, RunMode::Selected | RunMode::Pending) {
+            return Err(Error::new(ErrorKind::Unsupported, "only a run of named nodes, or of what changed, can be priced before its providers are set up"));
         }
         let c = session.context(Phase::Preview);
         let canvas = run_canvas(c.document, p.canvas)?;
         let expanded = nodecraft_exec::technique::expand(c.document.canvases(), canvas, c.kinds)?;
-        let assumed = assumed(&c, &expanded, |id| p.nodes.contains(&id), settings)?;
+        // A run of what changed may reach any node: only its plan says which.
+        let whole = matches!(mode_of(&p)?, RunMode::Pending);
+        let assumed = assumed(&c, &expanded, |id| whole || p.nodes.contains(&id), settings)?;
         let mut priced = match &assumed {
             Some(routing) => priced_in(&Context { routing, ..session.context(Phase::Preview) }, &p)?,
             None => priced_in(&c, &p)?,

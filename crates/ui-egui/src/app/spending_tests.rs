@@ -1,4 +1,4 @@
-//! The Spending view in the app: opened from the top bar and the palette, driven by pointer and
+//! The Spending view in the app: opened from the project menu and the palette, driven by pointer and
 //! keys, and saved as a file.
 use super::super::appearance::look_tests::{Shell, at_every_size};
 use super::super::topbar_tests::open_entry;
@@ -171,11 +171,11 @@ fn mixed(open: ProjectId) -> UsageLog {
 fn spending_is_told_apart_by_how_sure_it_is_and_never_adds_currencies() {
     let mut h = harness(mixed, Vec2::new(1000.0, 1200.0));
     open(&mut h);
-    h.get_by_label("6.2 USD");
+    h.get_by_label("6.20 USD");
     h.get_by_label("in the last 30 days, 4 of 6 jobs");
     h.get_by_label("Charged, 5.35 USD, 2 jobs, What the provider says, or you confirmed");
     h.get_by_label("Running, 0.25 USD, 1 job, Held at the estimate until they finish");
-    h.get_by_label("May have been billed, 0.6 USD, 1 job, Counted at the estimate until you decide");
+    h.get_by_label("May have been billed, 0.60 USD, 1 job, Counted at the estimate until you decide");
     h.get_by_label("No known price, 1 job, Finished; not in the amounts here");
     assert!(h.query_by_label_contains("Estimated, ").is_none(), "the only estimate that finished is in euros");
 
@@ -191,7 +191,7 @@ fn spending_is_told_apart_by_how_sure_it_is_and_never_adds_currencies() {
     h.run_steps(2);
     h.key_press(egui::Key::Space);
     h.run_steps(8);
-    h.get_by_label("1.2 USD");
+    h.get_by_label("1.20 USD");
     h.get_by_label("in the last 7 days, 3 of 5 jobs");
 }
 
@@ -201,19 +201,19 @@ fn the_tables_list_models_providers_projects_and_days() {
     open(&mut h);
     let model = h.state().session.generation_catalog().unwrap().run_catalog().catalog().get("bfl.flux-2-pro").unwrap().label.clone();
     h.get_by_label(&format!("{model}, 5.35 USD, 2 jobs, Black Forest Labs · charged"));
-    h.get_by_label("Runway Gen-4.5, 0.85 USD, 2 jobs, Runway · 0.25 USD running, 0.6 USD may have been billed");
+    h.get_by_label("Runway Gen-4.5, 0.85 USD, 2 jobs, Runway · 0.25 USD running, 0.60 USD may have been billed");
     h.get_by_label("fal.some-sound, No price, 1 job, fal · 1 job without a known price");
     choose(&mut h, "Provider");
     h.get_by_label("Black Forest Labs, 5.35 USD, 2 jobs, charged");
     choose(&mut h, "Project");
-    h.get_by_label("Harbour film, 5 USD, 1 job, charged · 1 job without a known price");
-    h.get_by_label_contains("This project, 1.2 USD, 3 jobs, open now · ");
+    h.get_by_label("Harbour film, 5.00 USD, 1 job, charged · 1 job without a known price");
+    h.get_by_label_contains("This project, 1.20 USD, 3 jobs, open now · ");
     choose(&mut h, "Day");
     h.get_by_label("Today, 0.25 USD, 1 job, running · 1 job without a known price · also 0.07 EUR");
     // The chart says the same of each day it has a bar for.
     let bars = h.query_all_by_label_contains(" job (").count();
     let whole = h.get_by_label_contains("Spending per day. The highest is ").accesskit_node().label().unwrap();
-    assert!(whole.contains(": 5 USD, 1 job (charged)"), "{whole}");
+    assert!(whole.contains(": 5.00 USD, 1 job (charged)"), "{whole}");
     assert_eq!(bars, 4 + 1, "one for each day something was spent, and the whole");
 }
 
@@ -228,12 +228,12 @@ fn an_open_charge_leads_to_its_review() {
 #[test]
 fn the_palettes_command_opens_the_view_and_its_entry_closes_it() {
     let mut h = harness(mixed, Vec2::new(1000.0, 1200.0));
-    assert!(h.state_mut().dispatch_palette_command("usage.summary"));
+    h.state_mut().session.dispatch("view.spending", &json!({})).unwrap();
     h.run_steps(8);
-    h.get_by_label("6.2 USD");
+    h.get_by_label("6.20 USD");
     open_entry(&mut h, "Spending");
     h.run_steps(8);
-    assert!(h.query_by_label("6.2 USD").is_none() && !h.state().spending.open());
+    assert!(h.query_by_label("6.20 USD").is_none() && !h.state().spending.open());
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn a_log_without_jobs_says_what_will_be_here() {
         h.get_by_label("Nothing spent in these days");
         assert!(h.get_by_label("Save CSV…").accesskit_node().is_disabled());
         choose(&mut h, "All");
-        h.get_by_label("0.3 USD");
+        h.get_by_label("0.30 USD");
         h.get_by_label("Each bar is 7 days");
     }
 }

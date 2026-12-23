@@ -517,7 +517,7 @@ impl ModelPicker {
         let mut show_all = false;
         // The footer is drawn after the list, which a search may have changed.
         let left_out = std::cell::Cell::new(0);
-        let footer_below = crate::floating::has_footer(ctx, t);
+        let footer_below = crate::floating::roomy(ctx, t);
         // A tool the person works in, so a floating panel (#1116); its keys are read above.
         let id = egui::Id::new("model_picker157");
         let cards = self.cards;
@@ -606,7 +606,7 @@ use {
     details::model_details,
     nodecraft_catalog::pricing::Unit,
     nodecraft_types::{Modality, Money},
-    price::{amount, price_label},
+    price::price_label,
 };
 
 #[cfg(test)]

@@ -346,11 +346,11 @@ impl NodeCraftApp {
             // Its media went to let the copy open. It is asked about again at the next start.
             self.hold_while_asking();
             let why = self.notice.clone().unwrap_or_default();
-            self.notice = self.notices.warning(format!("{why} The unsaved work stays under File > Recovery copies.").trim());
+            self.notice = self.notices.warning(format!("{why} The unsaved work stays under File > Copies and backups.").trim());
         } else if offer.kept != opened {
             log::info!("recovery: another copy was opened; {} stays", offer.kept_name());
             let opened = self.notice.as_deref().unwrap_or_default().to_owned();
-            self.notice = self.notices.success(format!("{opened} The other unsaved work stays under File > Recovery copies.").trim());
+            self.notice = self.notices.success(format!("{opened} The other unsaved work stays under File > Copies and backups.").trim());
         }
     }
 }

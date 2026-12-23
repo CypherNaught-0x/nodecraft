@@ -1,5 +1,5 @@
-//! Backing up and restoring (rec-14): File > Back up… asks what goes in and for a passphrase, then
-//! where to save it, and is written like any export. File > Restore a backup… asks for the file,
+//! Backing up and restoring (rec-14): File > Copies and backups > Back up… asks what goes in and for a passphrase, then
+//! where to save it, and is written like any export. Restore a backup… asks for the file,
 //! its passphrase and a folder, and says what came of it.
 //!
 //! `backup.*` does the work, on the export worker. The passphrase is in these fields and in the

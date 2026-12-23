@@ -758,8 +758,10 @@ fn template(id: &str) -> (Session, Value) {
         "app.check_updates" | "app.update_checks_on" | "app.update_checks_off" | "app.update_status" | "app.install_update" | "app.restart_to_update" => {
             json!({})
         }
-        // Nor is there a window: opening the palette or the shortcuts must be refused cleanly.
-        "view.palette" | "view.shortcuts" => json!({}),
+        // Nor is there a window: opening the palette, the shortcuts or a panel must be refused cleanly.
+        "view.palette" | "view.shortcuts" | "view.project_menu" | "view.sheets" | "view.techniques" | "view.elements" | "view.app" | "view.queue"
+        | "view.share" | "view.budgets" | "view.spending" | "view.versions" | "view.api_keys" | "view.comfyui" | "view.providers" | "view.automation"
+        | "view.plugins" | "view.agent" => json!({}),
         "app.diagnostics" | "app.open_log_folder" => json!({}),
         // No MCP server host here either (#116): refused cleanly, never started.
         "automation.mcp_server_set" => json!({"enabled": true}),
@@ -1154,6 +1156,22 @@ fn typed_template_panic_hunt() {
                             | "app.restart_to_update"
                             | "view.palette"
                             | "view.shortcuts"
+                            | "view.project_menu"
+                            | "view.sheets"
+                            | "view.techniques"
+                            | "view.elements"
+                            | "view.app"
+                            | "view.queue"
+                            | "view.share"
+                            | "view.budgets"
+                            | "view.spending"
+                            | "view.versions"
+                            | "view.api_keys"
+                            | "view.comfyui"
+                            | "view.providers"
+                            | "view.automation"
+                            | "view.plugins"
+                            | "view.agent"
                             | "node.model_preview"
                             | "canvas.search_open"
                             | "canvas.search_query"
