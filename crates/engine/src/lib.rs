@@ -104,6 +104,7 @@ pub mod provider_quotes;
 pub mod recipe;
 pub mod recovery_cmds;
 pub mod resolve_cmds;
+pub mod result_settings;
 pub mod results_export;
 pub mod run_job_cmds;
 mod save_copy_cmds;

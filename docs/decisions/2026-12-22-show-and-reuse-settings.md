@@ -1,0 +1,53 @@
+## 2026-12-22 · Showing and reusing a result's settings (#1232)
+
+A result's settings, seed, inputs, time and cost can be read and put back on its card or on a new
+one. Everything comes from the record a run keeps with its result
+([settings record](2026-10-20-generation-settings.md)). Nothing is worked out afterwards.
+
+**One reading, shared with recipes.** `result_settings` uses the same functions as
+[recipes](2026-12-22-recipes-in-images.md) for which catalog model a call names, how a recorded
+value fits a model's contract, how inputs are wired again and what is taken out of texts. A change
+to one of those rules changes both. Details show more than a recipe holds (a setting with a name
+the catalog doesn't know, the card an input came from, the cost), because they stay in the project.
+They still never show a key, an address, a file path, or which account or server made the result.
+
+**Shown texts are cleaned, restored ones aren't.** Putting settings back writes the recorded prompt
+as it was, since it stays in the same project where it already stands. The answer of the command
+names settings and never repeats their values.
+
+**A vanished model or setting is named, never replaced.** A model that is gone or switched off
+refuses the whole restore: settings without their model would be a guess. The seed alone still goes
+back. A setting the model no longer has, or whose value it no longer takes, is left out and named,
+and the card keeps what it has there. A changed catalog version is only a remark: it also changes
+when NodeCraft describes a model in more detail.
+
+**A setting that wasn't sent** goes back to its default only when every mode of the model would
+have sent it. Otherwise nobody knows what the card had, so it stays.
+
+**The result says which seeds were drawn.** `JobSettings.drawn` lists the settings whose seed the
+run chose. An empty list means the person had set them; no list at all is a result from before
+this, where nobody knows. "Use these settings" clears a fixed seed when the result's was drawn,
+because that is what the card had: no fixed seed. A drawn number becomes a fixed seed only through
+**Reuse this seed** (`what: "seed"`) or `what: "both"`. When who chose it isn't known, the card's
+seed is left alone and the answer says so.
+
+**Wires stay.** Restoring changes parameters only. A prompt that comes through a wire isn't
+replaced, and neither is an input: the answer says so. A model whose inputs don't fit the wires is
+refused, with a new card as the way to have it. A new card is wired to what the recorded inputs
+came from while that still holds the same thing, and to a new source card otherwise.
+
+**A running card** can be changed, as by hand: a run works on the settings it was admitted with.
+Restoring is refused wherever the same edit by hand is.
+
+**Cost is for the whole result.** Charges are kept per run on this computer, outside the project,
+so they are matched to the result by the run that made it, and are absent on another computer. "No
+charge recorded on this computer" is never shown as free. An estimate, an open charge and a call
+whose price isn't known are each said.
+
+**One panel, many ways in.** Result details is a panel in the dock, not a window per place. It
+shows one result; comparing two is a separate task. `result_settings::differences` already lists
+which recorded settings differ between two results, by the same reading, for that.
+
+**The history search reads prompts.** `library.history` matches the cleaned text, so a search can't
+confirm what was taken out. It no longer fills in the card's model now for a result that recorded
+none: `recorded` is false and `model` is null.

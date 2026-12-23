@@ -587,6 +587,55 @@ fn a_job_sent_again_under_its_old_key_keeps_its_seed() {
     }
 }
 
+/// What `history.settings` says about the active result (#1232).
+fn details(f: &mut Fixture, call: usize) -> nodecraft_engine::result_settings::Details {
+    let generation = active(f).id;
+    let said = f.session.dispatch("history.settings", &json!({"canvas": C, "id": PAINTER, "generation": generation, "call": call})).unwrap();
+    serde_json::from_value(said).unwrap()
+}
+
+/// A result says which seeds its run drew and what the run was charged (#1232), and putting its
+/// seed back sends the same number again.
+#[test]
+fn a_result_knows_its_drawn_seeds_and_what_it_cost() {
+    use nodecraft_engine::result_settings::Chosen;
+    let mut f = fixture_of(seeded_catalog());
+    run(&mut f);
+    let result = active(&f);
+    assert!(result.settings.iter().all(|job| job.drawn == Some(vec!["seed".to_owned()])), "{:?}", result.settings);
+    let owl = details(&mut f, 1);
+    assert_eq!((owl.calls, owl.item, owl.items, owl.prompt.unwrap().text.as_str()), (2, Some(1), 2, "an owl"));
+    assert_eq!(owl.settings[0].seed, Some(Chosen::Run));
+    assert_eq!((owl.cost.calls, owl.cost.says.as_str()), (2, "0.02 USD, estimated"), "both of its jobs, at the price they were quoted");
+
+    // Another run's charges stay with that run's result.
+    let first = result.id;
+    let restore = json!({"canvas": C, "id": PAINTER, "generation": first, "call": 1, "what": "seed"});
+    f.session.dispatch("history.restore_settings", &restore).unwrap();
+    let sent = f.keeper.sent().len();
+    assert!(!f.host.is_busy() && f.keeper.billed() == 2, "putting a seed back runs nothing");
+    run(&mut f);
+    let seeds = f.keeper.seeds.lock().unwrap().clone();
+    assert!(seeds.iter().skip(sent).all(|seed| seed.map(|seed| seed.to_string()) == Some(owl.settings[0].value.clone())), "{seeds:?}");
+    assert_eq!(active(&f).settings[0].drawn, Some(vec![]), "the card chose this one");
+    let now = details(&mut f, 0);
+    assert_eq!((now.settings[0].seed, now.cost.says.as_str()), (Some(Chosen::Card), "0.02 USD, estimated"));
+
+    // Two variations share what their run was charged, and it says so.
+    let mut f = fixture_on(&Keeper::default(), "a fox");
+    f.session.dispatch("node.variations_set", &json!({"canvas": C, "id": PAINTER, "count": 2})).unwrap();
+    run(&mut f);
+    assert_eq!(details(&mut f, 0).cost.says, "0.02 USD, estimated, for all 2 model calls of its run");
+
+    // A charge nobody has settled is said to be open: the owl's reply was lost.
+    let mut f = fixture();
+    f.keeper.set("an owl", Mode::LoseReply);
+    run(&mut f);
+    let partial = details(&mut f, 0);
+    assert!(partial.cost.open && partial.cost.says.contains("not settled yet"), "{:?}", partial.cost);
+    assert!(partial.says.iter().any(|said| said.starts_with("1 of its 2 items")), "{:?}", partial.says);
+}
+
 #[test]
 fn a_job_the_provider_reported_failed_runs_under_a_fresh_key() {
     let mut f = fixture();

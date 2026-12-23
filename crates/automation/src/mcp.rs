@@ -203,6 +203,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "history.delete",
     "history.clear",
     "history.extract",
+    "history.settings",
+    "history.restore_settings",
     "export.status",
     "canvas.fit_all",
     "canvas.fit_selection",
