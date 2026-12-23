@@ -167,3 +167,20 @@ fn project_storage_visual() {
         h.render().unwrap().save(out.join(format!("project-storage-running-{name}.png"))).unwrap();
     }
 }
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_storage() {
+    let full = || {
+        let mut app = NodeCraftApp::with_services(Default::default()).unwrap();
+        fill(&mut app, 850);
+        delete(&mut app, 850);
+        app.project_storage.open();
+        app
+    };
+    crate::app::appearance::look_tests::at_every_size("storage", full, (Role::Button, "Remove for good"), |h| {
+        h.run_steps(8);
+        press(h, "Remove unused media…");
+        h.run_steps(20);
+    });
+}

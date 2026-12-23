@@ -12,7 +12,6 @@
 7 crates/ui-egui/src/app/library_saved.rs
 11 crates/ui-egui/src/app/library_view.rs
 9 crates/ui-egui/src/app/mask_editor.rs
-4 crates/ui-egui/src/app/project_storage.rs
 7 crates/ui-egui/src/app/reader.rs
 1 crates/ui-egui/src/app/search.rs
 10 crates/ui-egui/src/app/shader_editor.rs

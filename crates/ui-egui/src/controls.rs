@@ -467,12 +467,18 @@ pub fn stepper(ui: &mut Ui, t: &Tokens, value: u32, range: std::ops::RangeInclus
 
 /// How far something is, as a thin line. The words beside it say the same.
 pub fn progress(ui: &mut Ui, t: &Tokens, fraction: f32) {
+    meter(ui, t, fraction, t.accent);
+}
+
+/// How full something is, as a thin line in `color`. The words beside it say the same.
+pub fn meter(ui: &mut Ui, t: &Tokens, fraction: f32, color: Color32) -> Response {
     let done = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), t.focus_ring_width), Sense::hover());
     response.widget_info(|| WidgetInfo { value: Some(f64::from(done * 100.0).floor()), ..WidgetInfo::new(WidgetType::ProgressIndicator) });
     ui.painter().rect_filled(rect, rect.height() / 2.0, t.control_fill_pressed);
     let made = Rect::from_min_size(rect.min, vec2(rect.width() * done, rect.height()));
-    ui.painter().rect_filled(made, rect.height() / 2.0, t.accent);
+    ui.painter().rect_filled(made, rect.height() / 2.0, color);
+    response
 }
 
 /// How wide a [`key_cap`] is.
