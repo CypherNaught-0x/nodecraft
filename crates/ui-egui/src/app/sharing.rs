@@ -824,8 +824,10 @@ impl NodeCraftApp {
         if turn && !live.joining && !live.in_flight {
             live.turn(&self.session)?;
         }
-        // A joiner shows the shared project's first canvas once it has one.
-        if replaced || !self.session.document().canvases().contains_key(&self.canvas) {
+        // A joiner shows the shared project's first canvas once it has one. One that was open here and
+        // that someone removed is `keep_canvas`'s to leave, which says so.
+        let never_here = self.sheet.present != Some(self.canvas) && !self.session.document().canvases().contains_key(&self.canvas);
+        if replaced || never_here {
             if let Some(canvas) = sheet_view::home_canvas(self.session.document()) {
                 self.canvas = canvas;
             }

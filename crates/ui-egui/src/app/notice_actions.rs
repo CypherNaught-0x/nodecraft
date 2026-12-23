@@ -22,6 +22,7 @@ impl NodeCraftApp {
             }
             Target::Keys(account) => self.keys.open_for(&account),
             Target::Comfy => self.open_comfy_setup(),
+            Target::UndoCanvas(canvas) => self.undo_canvas(canvas),
         }
     }
 

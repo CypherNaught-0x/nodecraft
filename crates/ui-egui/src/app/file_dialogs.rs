@@ -1083,12 +1083,12 @@ impl NodeCraftApp {
                     save_results = item(ui, Some(Icon::Download), "Save workflow results…", None, super::folder_saving_unavailable(), t)
                         .on_hover_text("Save all history for selected nodes, or all nodes when none are selected")
                         .clicked();
+                    import_folder = item(ui, Some(Icon::Plus), "Import folder…", None, importing.then_some("A folder is being imported"), t)
+                        .on_hover_text("Add a folder's files as one Folder card")
+                        .clicked();
                     ui.separator();
                     entry = entry.or(self.entry_rows(ui, &controls, Group::Copies, t));
                 });
-                import_folder = item(ui, Some(Icon::Plus), "Import folder…", None, importing.then_some("A folder is being imported"), t)
-                    .on_hover_text("Add a folder's files as one Folder card")
-                    .clicked();
                 shared = self.shared_rows(ui, &controls, t, |ui| {
                     log_folder = item(ui, Some(Icon::Open), "Open log folder", None, log_blocked.as_deref(), t).clicked();
                 });

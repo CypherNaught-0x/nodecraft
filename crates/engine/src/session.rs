@@ -421,6 +421,17 @@ impl Session {
     pub fn can_undo(&self) -> bool {
         !self.undo.entries.is_empty()
     }
+    /// Whether the next `edit.undo` puts canvas `id` back, or takes it away again: a notice that
+    /// offers Undo for one of those must not take back something else.
+    pub fn undoes_canvas(&self, id: CanvasId) -> bool {
+        self.undo.entries.back().is_some_and(|entry| {
+            entry.inverse.changes.iter().any(|change| match change {
+                nodecraft_graph::Change::AddCanvas { canvas } => canvas.id() == id,
+                nodecraft_graph::Change::RemoveCanvas { id: gone } => *gone == id,
+                _ => false,
+            })
+        })
+    }
     pub fn can_redo(&self) -> bool {
         !self.redo.entries.is_empty()
     }

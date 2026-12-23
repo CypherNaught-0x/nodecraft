@@ -1,9 +1,6 @@
-//! Batch Generate sheets (#163): a sheet canvas opens as a table, one row per Generate card, and
-//! the "Sheets" panel switches between the project's canvases and makes new sheets. Every edit
-//! dispatches a `sheet.*` or node command; running rows quotes them first like Generate does.
+//! Batch Generate sheets (#163): a sheet canvas opens as a table, one row per Generate card. The
+//! Canvases panel (`canvases`) makes and opens them. Every edit dispatches a `sheet.*` or node command; running rows quotes them first like Generate does.
 use super::*;
-use crate::controls;
-use crate::icons::Icon;
 use crate::stock::{Field as _, StockChoice as _};
 use nodecraft_types::GenerationId;
 use serde_json::Value as Json;
@@ -14,16 +11,16 @@ const LINE_CHARS: usize = 80;
 /// The sheet view's own state: which panel is open, the new sheet's title, and unsaved prompts.
 #[derive(Default)]
 pub(super) struct SheetView {
-    /// The canvas and sheets panel is open.
+    /// The Canvases panel is open.
     pub(super) open: bool,
-    /// The title typed for a new sheet.
-    title: String,
+    /// What that panel is in the middle of.
+    pub(super) list: super::canvases::List,
     /// Prompts being edited, by row, committed when the field loses focus.
     drafts: BTreeMap<NodeId, String>,
     /// The last `sheet.rows` result, with the canvas and revision it describes.
     rows: Option<(CanvasId, u64, Arc<Rows>)>,
     /// The open canvas, when it was last seen in the document.
-    present: Option<CanvasId>,
+    pub(super) present: Option<CanvasId>,
     /// Only rows whose prompt holds this text are shown (ignoring case).
     pub(super) filter: String,
     /// Only rows in this state are shown.
@@ -302,8 +299,6 @@ pub(super) fn home_canvas(project: &Project) -> Option<CanvasId> {
 
 /// What a click asked for, applied after the frame is drawn.
 enum Action {
-    Open(CanvasId),
-    Create(String),
     Add,
     Duplicate(Vec<NodeId>),
     Remove(Vec<NodeId>),
@@ -356,6 +351,7 @@ impl NodeCraftApp {
         self.canvas = canvas;
         // Like a menu, the panel closes once it has done its job.
         self.sheet.open = false;
+        self.sheet.list.left = None;
         self.selection.clear();
         self.editors.clear();
         self.sheet.drafts.clear();
@@ -368,19 +364,6 @@ impl NodeCraftApp {
         self.palette = None;
         self.turn_into = None;
         self.centred = false;
-    }
-
-    /// Goes back to the project's home canvas when the open one is removed, as by undoing the
-    /// `sheet.create` that made it.
-    pub(super) fn keep_canvas(&mut self) {
-        let document = self.session.document();
-        if document.canvases().contains_key(&self.canvas) {
-            self.sheet.present = Some(self.canvas);
-        } else if self.sheet.present == Some(self.canvas)
-            && let Some(home) = home_canvas(document)
-        {
-            self.open_canvas(home);
-        }
     }
 
     /// Whether row `id` has a prompt typed but not yet committed.
@@ -469,61 +452,6 @@ impl NodeCraftApp {
         }
     }
 
-    /// The panel listing the project's canvases and sheets, with a field to make a new sheet.
-    pub(super) fn sheets_panel(&mut self, ctx: &egui::Context, t: &Tokens) {
-        if !self.sheet.open {
-            return;
-        }
-        let canvases: Vec<(CanvasId, String, bool, usize)> = self
-            .session
-            .document()
-            .canvases()
-            .values()
-            .filter(|canvas| canvas.kind() != nodecraft_graph::CanvasKind::Technique)
-            .map(|canvas| {
-                let sheet = canvas.kind() == nodecraft_graph::CanvasKind::Sheet;
-                let title = if canvas.title().trim().is_empty() { if sheet { "Untitled sheet" } else { "Canvas" }.to_owned() } else { line(canvas.title()) };
-                (canvas.id(), title, sheet, canvas.nodes().len())
-            })
-            .collect();
-        let mut open = true;
-        let mut action = None;
-        let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
-        let panel = crate::floating::panel(ctx, "Sheets", egui::Id::new("nodecraft.sheets"), crate::floating::Home::RightTop, t);
-        panel.open(&mut open).default_width(width).show(ctx, |ui| {
-            let why_not = self.sheet.title.trim().is_empty().then_some("Type a title first");
-            let mut made = false;
-            // As tall as the field: its label, the gap below that and its line.
-            let label = crate::type_roles::Role::Label.line_height() + t.space_xs;
-            let row = Vec2::new(ui.available_width(), label + t.control_height);
-            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Max), |ui| {
-                ui.spacing_mut().item_spacing.x = t.space_s;
-                made = controls::button("New sheet").enabled(why_not).show(ui, t).clicked();
-                let field = controls::Field { label: "Title", empty: Some("New sheet"), ..Default::default() }.text(ui, t, &mut self.sheet.title);
-                made |= field.lost_focus() && why_not.is_none() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            });
-            if made {
-                action = Some(Action::Create(self.sheet.title.trim().to_owned()));
-            }
-            controls::section_head(ui, t, "This project", "");
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for (id, title, sheet, count) in &canvases {
-                let (icon, kind, one, say) =
-                    if *sheet { (Icon::Table, "Sheet", "row", format!("{title} (sheet)")) } else { (Icon::Apps, "Canvas", "card", title.clone()) };
-                let hint = format!("{kind} · {count} {one}{}", if *count == 1 { "" } else { "s" });
-                let tile = controls::Tile::Kind(icon, t.text_muted);
-                let row = controls::ChoiceRow { tile, name: title, say: Some(&say), hint: &hint, lit: *id == self.canvas, ..Default::default() };
-                if row.show(ui, t).clicked() {
-                    action = Some(Action::Open(*id));
-                }
-            }
-        });
-        self.sheet.open = open;
-        if let Some(action) = action {
-            self.sheet_action(action);
-        }
-    }
-
     /// The open sheet as a table, drawn over the whole viewport in place of the node graph. Only
     /// the rows in view are laid out, so a full sheet costs what a screenful does.
     pub(super) fn sheet_table(&mut self, ui: &mut egui::Ui, viewport: Rect, t: &Tokens, blocked: bool) {
@@ -561,7 +489,7 @@ impl NodeCraftApp {
                         }
                         None => {
                             ui.title(&title);
-                            if ui.low_button("Rename").on_hover_text("Name this batch; the Sheets panel lists it by name").clicked() {
+                            if ui.low_button("Rename").on_hover_text("Name this batch; the Canvases panel lists it by name").clicked() {
                                 self.sheet.renaming = Some(title.clone());
                             }
                         }
@@ -1244,11 +1172,6 @@ impl NodeCraftApp {
     fn sheet_action(&mut self, action: Action) -> bool {
         let canvas = self.canvas;
         let result = match action {
-            Action::Open(id) => {
-                self.open_canvas(id);
-                Ok(())
-            }
-            Action::Create(title) => self.create_sheet(title),
             Action::Add => self.sheet_seed().and_then(|seed| self.dispatch_sheet("sheet.rows_add", json!({"canvas": canvas, "seed": seed, "prompts": [""]}))),
             Action::Duplicate(rows) => {
                 self.sheet_seed().and_then(|seed| self.dispatch_sheet("sheet.rows_duplicate", json!({"canvas": canvas, "seed": seed, "rows": rows})))
@@ -1385,15 +1308,6 @@ impl NodeCraftApp {
     /// A fresh seed for the ids a multi-node sheet command makes.
     fn sheet_seed(&self) -> Result<NodeId, Error> {
         ids::random_id(|_| false).map(NodeId::from_bytes)
-    }
-
-    fn create_sheet(&mut self, title: String) -> Result<(), Error> {
-        let document = self.session.document();
-        let id = ids::random_id(|bytes| document.canvases().contains_key(&CanvasId::from_bytes(*bytes))).map(CanvasId::from_bytes)?;
-        self.dispatch_sheet("sheet.create", json!({"canvas": id, "title": title}))?;
-        self.sheet.title.clear();
-        self.open_canvas(id);
-        Ok(())
     }
 }
 

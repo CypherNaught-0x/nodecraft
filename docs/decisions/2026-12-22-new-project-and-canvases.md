@@ -16,6 +16,11 @@ A program that needs an empty project starts a session of its own.
 `canvas.remove` are one undo step each and are open to agents, because undo takes every one of them
 back. Sheets are canvases, so all but the first work on them too; `sheet.create` and `sheet.rename` stay.
 
+The Sheets panel is the Canvases panel, with sheets in the same list. Its place in the dock and its command
+(`view.sheets`) keep their ids, so a kept layout and scripts go on working, and the palette still finds "Sheets".
+Removing asks nothing, since undo takes it back; the notice's Undo button only undoes that removal. "Import folder…" moved into the
+project menu's "Copies and backups", which made the room for New project in a window 720 high.
+
 **A copy owes nothing to its original.** Everything on it gets an id derived from the copy's id, in the
 order of the old ids, because rows, wires at one place and mentions fall back on that order. An id written
 in a text (an `@mention`, a deck's or a layer's source, the settings a result was made with) is replaced

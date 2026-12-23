@@ -815,15 +815,16 @@ replays are deterministic. Cells are card parameters, so bulk edits use
 refuse to grow a sheet past 1000 rows (`MAX_ROWS`) and add at most 100 at a time. See
 [the decision](decisions/2026-10-20-batch-sheets.md).
 
-In the desktop shell (`ui-egui` `app/sheet_view.rs`), the "Sheets" panel switches between the
-project's canvases and creates sheets. When the open canvas is a sheet, the shell draws it as a
-table in place of the node graph. Each row has an editable prompt, which is committed with
+In the desktop shell, the Canvases panel (`ui-egui` `app/canvases.rs`, #1226) lists the project's
+canvases and sheets and makes, opens, renames, copies and removes them. When the open canvas is a
+sheet, the shell (`app/sheet_view.rs`) draws it as a table in place of the node graph. Each row has an editable prompt, which is committed with
 `node.param_set` when the field loses focus, plus its model, references, result, live run status,
 and buttons to move and run it. The toolbar adds, duplicates, removes and runs rows. Running
 rows, whether selected, one or all, quotes them together in one price confirmation, the same one
 Generate uses (`request_runs`). A prompt still being typed is committed before the save and
 open keys act, and when a dialog takes the input; a project opens on its first plain canvas
-(`home_canvas`), and the view goes back to it if an undo removes the open sheet. The table lays
+(`home_canvas`). When the open canvas or sheet goes, by an undo, an agent or someone sharing the
+project, the view goes to the plain canvas open before it, or else home, and back if an undo brings it back. The table lays
 out only the rows in view, so a full 1000-row sheet draws in about the time a screenful does. "From template" opens a panel to write a template, its
 variables (one value per line) and copies, with a live dry-run count and the first prompts;
 Expand stays disabled until the expansion fits. A prompt filter (ignoring case) and a status

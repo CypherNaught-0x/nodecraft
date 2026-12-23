@@ -348,6 +348,7 @@ mod backup;
 mod batch_review;
 mod browser_providers;
 mod budget_caps;
+mod canvases;
 #[cfg(test)]
 mod card_controls1114_tests;
 mod card_menu;
@@ -740,7 +741,7 @@ pub struct NodeCraftApp {
     /// The quarantined-charge review, when open (#362).
     #[cfg(not(target_arch = "wasm32"))]
     ownership: Option<ownership_panel::OwnershipReview>,
-    /// The sheets panel and the open sheet's table (#163).
+    /// The Canvases panel (#1226) and the open sheet's table (#163).
     sheet: sheet_view::SheetView,
     /// The Techniques panel (#96).
     library: library_view::LibraryView,
@@ -2921,7 +2922,7 @@ impl NodeCraftApp {
         self.share_panel(ctx, t);
         #[cfg(not(target_arch = "wasm32"))]
         self.ownership_panel(ctx, t);
-        self.sheets_panel(ctx, t);
+        self.canvases_panel(ctx, t);
         self.techniques_panel(ctx, t);
         self.elements_panel(ctx, t);
         self.shortcuts_panel(ctx, t);

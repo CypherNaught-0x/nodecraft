@@ -11,7 +11,7 @@ use egui_kittest::Harness;
 const SIZES: [Vec2; 2] = [Vec2::new(1000.0, 700.0), Vec2::new(1600.0, 900.0)];
 
 /// Each top-bar entry that opens a floating panel, by its label.
-const PANELS: &[&str] = &["Sheets", "Techniques", "Elements", "Budgets", "Spending", "API keys"];
+const PANELS: &[&str] = &["Canvases", "Techniques", "Elements", "Budgets", "Spending", "API keys"];
 
 /// Panels whose entry is disabled in a window without their service (ComfyUI servers, the plugin
 /// store: the top-bar test checks that), opened here through the same state their entry toggles.

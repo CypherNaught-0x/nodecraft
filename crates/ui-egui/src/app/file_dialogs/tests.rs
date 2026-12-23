@@ -1886,3 +1886,40 @@ fn a_new_project_over_the_untouched_sample_asks_nothing() {
     settle(&mut h);
     assert!(is_new(h.state()) && h.state().session.document().id() != id);
 }
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_a_new_project() {
+    use crate::app::appearance::look_tests::{save_both, shell};
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(PathBuf::from) else { return };
+    for (size, percent, at) in [(Vec2::new(1280.0, 800.0), 100, ""), (Vec2::new(640.0, 400.0), 100, "-small"), (Vec2::new(640.0, 400.0), 200, "-small-200")] {
+        let dir = Scratch::new(&format!("new-pictures{at}"));
+        let mut app = dir.app("journal");
+        add(&mut app, 45);
+        let mut h = shell(app, size, crate::theme::ThemeKind::Dark);
+        h.state_mut().session.dispatch("view.ui_scale.set", &json!({"percent": percent})).unwrap();
+        h.run_steps(8);
+        crate::app::topbar_tests::open_entry(&mut h, "File");
+        h.run_steps(8);
+        save_both(&mut h, &folder, &format!("new-project-menu{at}"));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        h.run_steps(8);
+        save_both(&mut h, &folder, &format!("new-project-question{at}"));
+        // As it says it with jobs under way in a project that is shared.
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        let mut before = h.state().before_new(true);
+        (before.left, before.shared) = (nodecraft_engine::run_host::LeftFor { jobs: 2, held: 1 }, Some(true));
+        let mut most = Harness::builder().with_size(size / (percent as f32 / 100.0)).with_pixels_per_point(2.0).wgpu().build_ui_state(
+            move |ui, app: &mut NodeCraftApp| {
+                crate::theme::apply(ui.ctx(), app.theme);
+                app.ask_before_new(ui.ctx(), &before, true, true);
+            },
+            h.into_state(),
+        );
+        most.run_steps(8);
+        most.render().unwrap().save(folder.join(format!("new-project-question-all{at}.png"))).unwrap();
+    }
+}

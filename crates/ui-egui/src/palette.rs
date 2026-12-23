@@ -266,7 +266,15 @@ pub fn rows(items: &[Item]) -> Vec<usize> {
 /// together is better), then inside the summary. Within a tier a shorter label wins. Work is
 /// bounded by `QUERY_CHARS` × `LABEL_CHARS`, and the same input always scores the same.
 pub fn score(query: &str, entry: &Entry) -> Option<u32> {
-    let label: String = entry.label.chars().take(LABEL_CHARS).collect::<String>().to_lowercase();
+    // What was "Sheets" before (#1226) is still found by that name.
+    if entry.target == Target::Command("view.sheets") && "sheets".starts_with(query) {
+        return score_as(query, "Sheets", entry);
+    }
+    score_as(query, &entry.label, entry)
+}
+
+fn score_as(query: &str, label: &str, entry: &Entry) -> Option<u32> {
+    let label: String = label.chars().take(LABEL_CHARS).collect::<String>().to_lowercase();
     let extra = label.chars().count().saturating_sub(query.chars().count()).min(99);
     let tie = 99u32.saturating_sub(u32::try_from(extra).unwrap_or(99));
     let id = match &entry.target {

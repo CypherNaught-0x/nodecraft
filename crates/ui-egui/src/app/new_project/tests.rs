@@ -32,6 +32,6 @@ fn only_unsaved_work_and_live_sharing_are_asked_about() {
     // Without a file there is nothing to open again.
     let mut never_saved = before(true, false, None);
     never_saved.left.jobs = 1;
-    assert!(never_saved.also()[0].ends_with("save it to be able to."), "{:?}", never_saved.also());
+    assert!(never_saved.also()[0].ends_with("save it, or it can't be opened again."), "{:?}", never_saved.also());
     assert!(never_saved.words(true, true).contains("since this question opened included"));
 }

@@ -162,7 +162,7 @@ fn the_drawn_pieces_are_apart_and_whole_at_every_window_and_interface_size() {
                     inside("+ Add node", frame.rail.unwrap());
                 }
                 if frame.room != Room::Tiny {
-                    for name in ["Search (Ctrl+F)", "Techniques", "Elements", "Sheets", "Comments"] {
+                    for name in ["Search (Ctrl+F)", "Techniques", "Elements", "Canvases", "Comments"] {
                         inside(name, frame.rail.unwrap());
                     }
                 }
@@ -194,7 +194,7 @@ fn the_drawn_pieces_are_apart_and_whole_at_every_window_and_interface_size() {
 /// Every entry of the bars of before, by the name it had there, and whether what it opens is open.
 type Opened = fn(&NodeCraftApp) -> bool;
 const ENTRIES: [(&str, View, Opened); 12] = [
-    ("Sheets", View::Sheets, |app| app.sheet.open),
+    ("Canvases", View::Sheets, |app| app.sheet.open),
     ("Techniques", View::Techniques, |app| app.library.open),
     ("Elements", View::Elements, |app| app.element_library.open),
     ("Queue", View::Queue, |app| app.queue_open),
@@ -248,7 +248,7 @@ fn the_project_menu_fits_a_window_720_high() {
     open_entry(&mut h, "File");
     h.run_steps(8);
     let menu = egui::AreaState::load(&h.ctx, super::project_menu::file_popup_id()).unwrap().rect();
-    for name in ["Open… (Ctrl+O)", "Versions…", "Copies and backups", "Budgets", "Spending", "Automation", "Help"] {
+    for name in ["New project (Ctrl+N)", "Open… (Ctrl+O)", "Versions…", "Copies and backups", "Budgets", "Spending", "Automation", "Help"] {
         let row = h.get_by_role_and_label(Role::Button, name).rect();
         assert!(menu.contains_rect(row) && h.state().viewport.contains_rect(row), "{name} {row:?} is outside {menu:?}");
     }

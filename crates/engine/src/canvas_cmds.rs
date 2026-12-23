@@ -91,6 +91,11 @@ fn unused(document: &Project, base: &str) -> String {
     title
 }
 
+/// What a new sheet is called when nobody says.
+pub fn new_sheet_title(document: &Project) -> String {
+    unused(document, "Sheet")
+}
+
 /// What a new canvas is called when nobody says.
 pub fn new_title(document: &Project) -> String {
     unused(document, crate::starter::CANVAS_TITLE)

@@ -95,6 +95,8 @@ pub(crate) enum Target {
     Keys(String),
     /// Opens where ComfyUI servers are set up.
     Comfy,
+    /// Takes back what was last done to this canvas, unless something else came after it.
+    UndoCanvas(nodecraft_types::CanvasId),
 }
 
 /// A button on a notice.

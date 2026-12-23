@@ -132,6 +132,9 @@ impl NodeCraftApp {
         }
     }
     pub(super) fn palette_command_params(&self, id: &str) -> serde_json::Value {
+        if let Some(params) = self.canvas_command_params(id) {
+            return params;
+        }
         if matches!(id, "canvas.stale" | "run.changed" | "run.workflow") { json!({"canvas": self.canvas}) } else { json!({}) }
     }
     /// Runs a command chosen in the palette; whether it ran (the notice says why not).
@@ -139,6 +142,9 @@ impl NodeCraftApp {
         // A run of the whole canvas opens its price confirmation; nothing starts from here.
         if matches!(id, "run.changed" | "run.workflow") {
             return self.run_whole_command(id);
+        }
+        if let Some(done) = self.canvas_command(id) {
+            return done;
         }
         // The text is shown before it is copied (rec-6).
         if id == nodecraft_engine::diagnostics_cmds::REPORT {

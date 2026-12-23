@@ -1,5 +1,5 @@
 //! Naming a Batch Generate sheet (`sheet.rename`) and choosing which rows "retry failed" runs
-//! (#163). A sheet is reopened from the Sheets panel or `sheet.list` by its title, so the title
+//! (#163). A sheet is reopened from the Canvases panel or `sheet.list` by its title, so the title
 //! is what a person names a batch by.
 use super::{MAX_TITLE_BYTES, edit, rows, schema, sheet, uuid};
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};

@@ -77,7 +77,7 @@ impl Before {
         }
         if let Some(mut waiting) = waiting(self.left, "this project") {
             if !self.saved {
-                waiting.push_str(" It has no file yet, so save it to be able to.");
+                waiting.push_str(" It has no file yet: save it, or it can't be opened again.");
             }
             also.push(waiting);
         }

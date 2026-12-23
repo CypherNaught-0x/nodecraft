@@ -75,7 +75,7 @@ impl Entry {
             Self::Search => Icon::Search,
             Self::Techniques => Icon::Technique,
             Self::Elements => Icon::Elements,
-            Self::Sheets => Icon::Table,
+            Self::Sheets => Icon::Canvas,
             Self::Comments => Icon::Comments,
             Self::Agent => Icon::Agent,
             Self::OpenApp => Icon::Apps,
@@ -109,7 +109,7 @@ impl Entry {
             Self::Search => "Search",
             Self::Techniques => "Techniques",
             Self::Elements => "Elements",
-            Self::Sheets => "Sheets",
+            Self::Sheets => "Canvases",
             Self::Comments => "Comments",
             Self::Agent => "Agent",
             Self::OpenApp => "Open as app",
@@ -282,7 +282,7 @@ impl NodeCraftApp {
                 None,
                 "Place an Element saved in the library".to_owned(),
             ),
-            (Sheets, true, self.sheet.open, None, "Switch canvas, or make a batch Generate sheet".to_owned()),
+            (Sheets, true, self.sheet.open, None, "Open, add, rename or remove this project's canvases and sheets".to_owned()),
             (Comments, !sheet && !comments.blocked, self.comments.open, None, "Discussions pinned to this canvas".to_owned()),
         ];
         if let Some(open) = self.agent_open() {

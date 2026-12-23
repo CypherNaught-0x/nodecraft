@@ -171,14 +171,18 @@ fn the_palette_opened_at_the_bottom_right_corner_is_fully_on_screen() {
     }
 }
 
-/// Every command the palette lists, greyed or not, takes no parameters beyond the active canvas,
-/// and the ones that edit a node or a noodle (which need ids) never appear.
+/// Every command the palette lists, greyed or not, takes no parameters beyond the active canvas and
+/// what the shell makes up for it (a new canvas's id and name), and the ones that edit a node or a noodle (which need ids) never appear.
 pub(super) fn lists_no_command_needing_parameters(app: &NodeCraftApp) {
     let entries = app.palette_entries();
     for entry in &entries {
         let palette::Target::Command(id) = entry.target else { continue };
         // Choosing these opens a window that asks for the file and the rest.
         if matches!(id, "backup.create" | "backup.restore") {
+            continue;
+        }
+        // The copy's id is made, and the panel asks for the name.
+        if app.canvas_command_params(id).is_some() {
             continue;
         }
         let spec = app.session.registry().get(id).unwrap();
