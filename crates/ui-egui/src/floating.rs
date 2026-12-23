@@ -115,6 +115,12 @@ pub fn occupy(ctx: &Context, id: Id) {
     });
 }
 
+/// Says that this panel gives way to another one, which then opens where it likes and not below
+/// the header of the one that is gone.
+pub fn gives_way(ctx: &Context, id: Id) {
+    ctx.data_mut(|data| data.get_temp_mut_or_default::<Shown>(shown_id()).retain(|(shown, _)| *shown != id));
+}
+
 fn header_id(id: Id) -> Id {
     id.with("nodecraft.floating.header")
 }
@@ -918,6 +924,13 @@ pub fn panel<'open>(ctx: &Context, title: impl Into<egui::WidgetText>, id: Id, h
             Some(cascade(start, Align2::LEFT_TOP, size, &others, bounds.area, step))
         }
         _ => moved,
+    };
+    let window = match (pos, start) {
+        // One that opens lower than its home still ends above the minimap.
+        (Some(pos), Some(start)) if pos.y > start.y && bounds.opens < bounds.area.height() => {
+            window.max_height((bounds.area.top() + bounds.opens - pos.y).max(t.card_width / 2.0))
+        }
+        _ => window,
     };
     let window = match pos {
         Some(pos) => window.current_pos(pos),

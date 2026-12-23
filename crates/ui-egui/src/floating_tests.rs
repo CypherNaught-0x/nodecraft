@@ -66,6 +66,27 @@ fn long_panel(size: Vec2, lines: usize) -> (Harness<'static, f32>, Rect) {
 
 /// The bar has the margin for itself: what scrolls is as wide as what doesn't, and a panel stays as
 /// wide and as tall as it opened. One that opens down to the map ends exactly where it may.
+/// The map is drawn over panels, so a panel's footer has to stay clear of it wherever it opens.
+#[test]
+fn a_panel_opened_below_anothers_header_still_ends_above_the_map() {
+    let map = 560.0;
+    let mut h = window(Vec2::new(900.0, 700.0), false, move |ctx, t, second: &mut bool| {
+        let area = Rect::from_min_max(Pos2::new(0.0, 52.0), ctx.content_rect().max);
+        set_bounds(ctx, Bounds { area, home: area.right_top(), opens: map - area.top() });
+        let lines = |ui: &mut egui::Ui| (0..60).for_each(|line| drop(ui.label(format!("Line {line}"))));
+        panel(ctx, "First", Id::new("first"), Home::CenterTop, t).default_width(300.0).show(ctx, lines);
+        if *second {
+            panel(ctx, "Second", Id::new("second"), Home::CenterTop, t).default_width(300.0).show(ctx, lines);
+        }
+    });
+    *h.state_mut() = true;
+    h.run_steps(8);
+    let at = |name| shown(&h.ctx).into_iter().find(|(id, _)| *id == Id::new(name)).unwrap().1;
+    let (first, second) = (at("first"), at("second"));
+    assert!(second.top() > first.top() + 20.0, "{second:?} covers the header of {first:?}");
+    assert!(first.bottom() <= map + 1.0 && second.bottom() <= map + 1.0, "{first:?} {second:?}");
+}
+
 #[test]
 fn a_panels_scroll_bar_takes_nothing_from_its_content() {
     let ((short, narrow), (long, tall)) = (long_panel(Vec2::new(900.0, 600.0), 2), long_panel(Vec2::new(900.0, 600.0), 60));
