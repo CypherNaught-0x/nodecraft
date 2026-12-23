@@ -39,7 +39,11 @@ fn all_states() -> (NodeCraftApp, Vec<NodeId>) {
         app.session.dispatch("node.remove", &json!({"canvas": canvas, "id": id})).unwrap();
     }
     let hash = app.session.import_asset(&picture()).unwrap();
-    let image = Value::Media(nodecraft_types::AssetRef { hash, mime: "image/png".parse().unwrap(), meta: Default::default() });
+    let image = Value::Media(nodecraft_types::AssetRef {
+        hash,
+        mime: "image/png".parse().unwrap(),
+        meta: nodecraft_types::MediaMeta { width: Some(480), height: Some(270), ..Default::default() },
+    });
     let words = Value::Text("The desert keeps its own time.\n\nBy noon the ridge has moved a hand's width, and nobody has seen it go. By dusk it has moved back, and the sand is smooth again.".into());
     let ids: Vec<NodeId> = (0..TITLES.len()).map(|i| NodeId::from_bytes([i as u8 + 1; 16])).collect();
     for (i, (id, title)) in ids.iter().zip(TITLES).enumerate() {

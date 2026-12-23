@@ -265,7 +265,7 @@ fn pictures_of_cards_with_prices() {
     let picture = Value::Media(nodecraft_types::AssetRef {
         hash: app.session.import_asset(&super::super::card_surface_tests::picture()).unwrap(),
         mime: "image/png".parse().unwrap(),
-        meta: Default::default(),
+        meta: nodecraft_types::MediaMeta { width: Some(480), height: Some(270), ..Default::default() },
     });
     let answer = text("Low sun over a long ridge. The wind has just dropped, and the haze sits in the hollows between the dunes.");
     let cards = [
