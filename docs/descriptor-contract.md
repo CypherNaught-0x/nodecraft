@@ -129,8 +129,9 @@ default resolves the node's instance contract and keeps the result as `into_reso
   value or a failed check blocks only a run (`ready`), so paste and migration accept a state a
   run would refuse. So does a value off a list the host has fetched (see
   [Option sources](#option-sources)); a value whose list is unknown does not. The edit commands
-  (`node.param_set`, bulk edits, model swaps) still refuse any issue. Each blocked node names the
-  first issue.
+  (`node.param_set`, bulk edits, model swaps) still refuse any issue, except that
+  `node.param_set` and bulk edits let a check pass that the stored values failed already, so a card
+  saved before the check existed can be edited. Each blocked node names the first issue.
 - **Disabled values** take no part in checks, but a stored value is always type- and
   bounds-checked, enabled or not.
 - **Random seeds.** A catalog model's seed whose effective setting is `random_seed` is drawn when

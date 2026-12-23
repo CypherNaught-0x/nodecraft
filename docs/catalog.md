@@ -113,6 +113,9 @@ default = { type = "unsigned", value = "1" }
   Each names a setting the model has. The values a card holds are hashed either way, so another value
   still makes its result stale. Keep the entry through later changes of the same setting. It can't
   cover a setting that was added or removed.
+- **Limits that depend on another setting (#1221).** Put them in `parameter_contract.checks` (see the
+  [contract](descriptor-contract.md)), so the card and the quote refuse them before an upstream step
+  is paid for. Tripo's face limit per version is an example. Checks aren't part of the input hash.
 - **Parameters** use the node parameter schema (`ParamControl` in `crates/types`): resolutions,
   aspect ratios and durations are `choice` or numeric controls. Integer values are written as
   strings (`"28"`) so 64-bit values survive JSON.

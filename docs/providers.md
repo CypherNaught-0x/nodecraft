@@ -1538,7 +1538,8 @@ low-poly). They are estimates: a finished task is charged the `credits_consumed`
 [status](https://developers.tripo3d.ai/en/docs/task-query) names, at
 [0.01 USD each](https://developers.tripo3d.ai/en/docs/billing), or the estimate when it names none.
 The amount of a queued or running task is only reserved, and is ignored. A face limit over the chosen
-version's is refused before anything is sent.
+version's is refused on the card and in the quote, so before anything upstream of it is paid for; the
+adapter checks it once more before sending.
 
 **v2.5 is gone.** Tripo switched `v2.5-20250123` off on 2026-12-01 and refuses it. A card saved with
 it opens as it was, says so, and can't run; **Update card** (`node.migrate`) gives it v3.1, which

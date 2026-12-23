@@ -8,8 +8,8 @@
 # has it at v3.1's price.
 # Tripo switched v2.5 off on 2026-12-01. Its replacement here is v3.1, which costs what v2.5 was
 # estimated at, not the dearer default.
-# `face_limit` spans every version; the adapter refuses more triangles than the chosen one makes
-# before anything is sent.
+# `face_limit` spans every version; the contract's checks refuse more triangles than the chosen one
+# makes before anything is quoted, and the adapter refuses them again.
 # `hashed_params` holds the two settings as they were before version 3, so results made then stay
 # current.
 
@@ -59,6 +59,61 @@ label="Face limit (optional)"
 control={type="unsigned",min="1000",max="2000000",step="1000"}
 
 [[model.params.params]]
+name="negative_prompt"
+label="Negative prompt"
+control={type="text",multiline=false,max_bytes=1020}
+default={type="text",value=""}
+
+[model.parameter_contract]
+namespace="tripo.text-to-3d"
+owner="model"
+
+[[model.parameter_contract.checks]]
+id="faces_v3_1"
+when={op="all",of=[{op="equals",param="model_version",value={type="text",value="v3.1-20260211"}},{op="present",param="face_limit"}]}
+require={op="compare",param="face_limit",cmp="lte",value=1500000.0}
+message="Model version v3.1 makes at most 1,500,000 faces. Lower the face limit, or choose another version."
+
+[[model.parameter_contract.checks]]
+id="faces_v3_0"
+when={op="all",of=[{op="equals",param="model_version",value={type="text",value="v3.0-20250812"}},{op="present",param="face_limit"}]}
+require={op="compare",param="face_limit",cmp="lte",value=1000000.0}
+message="Model version v3.0 makes at most 1,000,000 faces. Lower the face limit, or choose another version."
+
+[[model.parameter_contract.checks]]
+id="faces_p2"
+when={op="all",of=[{op="equals",param="model_version",value={type="text",value="P2-20260801"}},{op="present",param="face_limit"}]}
+require={op="compare",param="face_limit",cmp="lte",value=50000.0}
+message="Model version P2 makes at most 50,000 faces. Lower the face limit, or choose another version."
+
+[[model.parameter_contract.checks]]
+id="faces_p1"
+when={op="all",of=[{op="equals",param="model_version",value={type="text",value="P1-20260311"}},{op="present",param="face_limit"}]}
+require={op="compare",param="face_limit",cmp="lte",value=20000.0}
+message="Model version P1 makes at most 20,000 faces. Lower the face limit, or choose another version."
+
+[[model.parameter_contract.schema.params]]
+name="model_version"
+label="Model version"
+control={type="choice",options=[{value="v3.5-20261108",label="v3.5"},{value="v3.1-20260211",label="v3.1"},{value="v3.0-20250812",label="v3.0"},{value="P2-20260801",label="P2 (low poly)"},{value="P1-20260311",label="P1 (low poly)"}]}
+default={type="text",value="v3.5-20261108"}
+
+[[model.parameter_contract.schema.params]]
+name="model_seed"
+label="Shape seed (optional)"
+control={type="unsigned",min="0",max="4294967295",step="1"}
+
+[[model.parameter_contract.schema.params]]
+name="texture_seed"
+label="Texture seed (optional)"
+control={type="unsigned",min="0",max="4294967295",step="1"}
+
+[[model.parameter_contract.schema.params]]
+name="face_limit"
+label="Face limit (optional)"
+control={type="unsigned",min="1000",max="2000000",step="1000"}
+
+[[model.parameter_contract.schema.params]]
 name="negative_prompt"
 label="Negative prompt"
 control={type="text",multiline=false,max_bytes=1020}
@@ -120,6 +175,55 @@ name="face_limit"
 label="Face limit (optional)"
 control={type="unsigned",min="1000",max="2000000",step="1000"}
 
+[model.parameter_contract]
+namespace="tripo.image-to-3d"
+owner="model"
+
+[[model.parameter_contract.checks]]
+id="faces_v3_1"
+when={op="all",of=[{op="equals",param="model_version",value={type="text",value="v3.1-20260211"}},{op="present",param="face_limit"}]}
+require={op="compare",param="face_limit",cmp="lte",value=1500000.0}
+message="Model version v3.1 makes at most 1,500,000 faces. Lower the face limit, or choose another version."
+
+[[model.parameter_contract.checks]]
+id="faces_v3_0"
+when={op="all",of=[{op="equals",param="model_version",value={type="text",value="v3.0-20250812"}},{op="present",param="face_limit"}]}
+require={op="compare",param="face_limit",cmp="lte",value=1000000.0}
+message="Model version v3.0 makes at most 1,000,000 faces. Lower the face limit, or choose another version."
+
+[[model.parameter_contract.checks]]
+id="faces_p2"
+when={op="all",of=[{op="equals",param="model_version",value={type="text",value="P2-20260801"}},{op="present",param="face_limit"}]}
+require={op="compare",param="face_limit",cmp="lte",value=50000.0}
+message="Model version P2 makes at most 50,000 faces. Lower the face limit, or choose another version."
+
+[[model.parameter_contract.checks]]
+id="faces_p1"
+when={op="all",of=[{op="equals",param="model_version",value={type="text",value="P1-20260311"}},{op="present",param="face_limit"}]}
+require={op="compare",param="face_limit",cmp="lte",value=20000.0}
+message="Model version P1 makes at most 20,000 faces. Lower the face limit, or choose another version."
+
+[[model.parameter_contract.schema.params]]
+name="model_version"
+label="Model version"
+control={type="choice",options=[{value="v3.5-20261108",label="v3.5"},{value="v3.1-20260211",label="v3.1"},{value="v3.0-20250812",label="v3.0"},{value="P2-20260801",label="P2 (low poly)"},{value="P1-20260311",label="P1 (low poly)"}]}
+default={type="text",value="v3.5-20261108"}
+
+[[model.parameter_contract.schema.params]]
+name="model_seed"
+label="Shape seed (optional)"
+control={type="unsigned",min="0",max="4294967295",step="1"}
+
+[[model.parameter_contract.schema.params]]
+name="texture_seed"
+label="Texture seed (optional)"
+control={type="unsigned",min="0",max="4294967295",step="1"}
+
+[[model.parameter_contract.schema.params]]
+name="face_limit"
+label="Face limit (optional)"
+control={type="unsigned",min="1000",max="2000000",step="1000"}
+
 [[model.hashed_params.params]]
 name="model_version"
 label="Model version"
@@ -172,6 +276,55 @@ label="Texture seed (optional)"
 control={type="unsigned",min="0",max="4294967295",step="1"}
 
 [[model.params.params]]
+name="face_limit"
+label="Face limit (optional)"
+control={type="unsigned",min="1000",max="2000000",step="1000"}
+
+[model.parameter_contract]
+namespace="tripo.multiview-to-3d"
+owner="model"
+
+[[model.parameter_contract.checks]]
+id="faces_v3_1"
+when={op="all",of=[{op="equals",param="model_version",value={type="text",value="v3.1-20260211"}},{op="present",param="face_limit"}]}
+require={op="compare",param="face_limit",cmp="lte",value=1500000.0}
+message="Model version v3.1 makes at most 1,500,000 faces. Lower the face limit, or choose another version."
+
+[[model.parameter_contract.checks]]
+id="faces_v3_0"
+when={op="all",of=[{op="equals",param="model_version",value={type="text",value="v3.0-20250812"}},{op="present",param="face_limit"}]}
+require={op="compare",param="face_limit",cmp="lte",value=1000000.0}
+message="Model version v3.0 makes at most 1,000,000 faces. Lower the face limit, or choose another version."
+
+[[model.parameter_contract.checks]]
+id="faces_p2"
+when={op="all",of=[{op="equals",param="model_version",value={type="text",value="P2-20260801"}},{op="present",param="face_limit"}]}
+require={op="compare",param="face_limit",cmp="lte",value=50000.0}
+message="Model version P2 makes at most 50,000 faces. Lower the face limit, or choose another version."
+
+[[model.parameter_contract.checks]]
+id="faces_p1"
+when={op="all",of=[{op="equals",param="model_version",value={type="text",value="P1-20260311"}},{op="present",param="face_limit"}]}
+require={op="compare",param="face_limit",cmp="lte",value=20000.0}
+message="Model version P1 makes at most 20,000 faces. Lower the face limit, or choose another version."
+
+[[model.parameter_contract.schema.params]]
+name="model_version"
+label="Model version"
+control={type="choice",options=[{value="v3.5-20261108",label="v3.5"},{value="v3.1-20260211",label="v3.1"},{value="v3.0-20250812",label="v3.0"},{value="P2-20260801",label="P2 (low poly)"},{value="P1-20260311",label="P1 (low poly)"}]}
+default={type="text",value="v3.5-20261108"}
+
+[[model.parameter_contract.schema.params]]
+name="model_seed"
+label="Shape seed (optional)"
+control={type="unsigned",min="0",max="4294967295",step="1"}
+
+[[model.parameter_contract.schema.params]]
+name="texture_seed"
+label="Texture seed (optional)"
+control={type="unsigned",min="0",max="4294967295",step="1"}
+
+[[model.parameter_contract.schema.params]]
 name="face_limit"
 label="Face limit (optional)"
 control={type="unsigned",min="1000",max="2000000",step="1000"}

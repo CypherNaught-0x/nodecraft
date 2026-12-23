@@ -325,6 +325,22 @@ fn a_task_of_an_older_nodecraft_is_followed_on_version_2_and_charged_once() {
     assert!(journal.saved().unwrap().submitted.is_empty());
 }
 
+/// A provider whose name a route needs; nothing may reach it.
+struct Untouched(&'static str);
+impl Provider for Untouched {
+    fn id(&self) -> &str {
+        self.0
+    }
+    fn submit<'a>(&'a self, _: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+        panic!("nothing may be submitted")
+    }
+    fn poll<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
+        panic!("nothing may be polled")
+    }
+    fn cancel<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+        panic!("nothing may be cancelled")
+    }
+}
 fn text(value: &str) -> Value {
     Value::Text(value.into())
 }
@@ -385,5 +401,66 @@ fn a_model_made_before_the_change_stays_current_and_is_not_bought_again() {
                 assert_eq!(stale(&mut session), json!([CARD]), "{model} {version}");
             }
         }
+    }
+}
+
+/// The versions make different numbers of faces. One over its version's number is refused while
+/// nothing has run: not after the picture feeding the card was bought.
+#[test]
+fn a_face_limit_the_version_cannot_make_is_refused_before_anything_upstream_runs() {
+    let kinds = GenerationCatalog::builtin().unwrap().registry().unwrap();
+    let picture = NodeId::from_bytes([2; 16]);
+    let quote = |version: &str, faces: u64| {
+        let image = "bfl.flux-2-pro";
+        let mut card = made(&kinds, MESH_KIND, CARD, &[("model", text("tripo.image-to-3d")), ("model_version", text(version))]);
+        card.params.insert("face_limit".into(), Value::Unsigned(Unsigned(faces)));
+        let saved = project([
+            Change::AddNode { canvas: C, node: made(&kinds, "generation.image", picture, &[("model", text(image)), ("prompt", text("A red chair"))]) },
+            Change::AddNode { canvas: C, node: card },
+            wire(3, picture, CARD, "image"),
+        ]);
+        let http = Arc::new(Now::default());
+        let Launch { mut session, .. } = now(&http, saved, &MemoryJournal::default());
+        let mut routing = ProviderRouting::new();
+        for (node, id) in [(picture, "bfl"), (CARD, "tripo")] {
+            let binding = routing.bind_default(Arc::new(Untouched(id))).unwrap();
+            routing.select(node, id, binding.target()).unwrap();
+        }
+        session.set_provider_routing(routing).unwrap();
+        let quote = session.dispatch("run.quote", &json!({"canvas": C, "mode": "with_upstream", "nodes": [CARD]})).unwrap();
+        (session, quote)
+    };
+    for (version, name, most, said) in [
+        ("v3.5-20261108", "v3.5", 2_000_000, ""),
+        ("v3.1-20260211", "v3.1", 1_500_000, "1,500,000"),
+        ("v3.0-20250812", "v3.0", 1_000_000, "1,000,000"),
+        ("P2-20260801", "P2", 50_000, "50,000"),
+        ("P1-20260311", "P1", 20_000, "20,000"),
+    ] {
+        let (_, fits) = quote(version, most);
+        assert_eq!(fits["allowed"], true, "{version}: {fits}");
+        assert_eq!(fits["steps"].as_array().unwrap().len(), 2, "the picture and the model: {fits}");
+        if said.is_empty() {
+            continue; // The control itself ends there.
+        }
+        let (mut session, over) = quote(version, most + 1_000);
+        assert_eq!((&over["allowed"], &over["steps"]), (&json!(false), &json!([])), "{version}: {over}");
+        let why = format!("Model version {name} makes at most {said} faces. Lower the face limit, or choose another version.");
+        assert!(over.to_string().contains(&why), "{over}");
+        // Cards saved like that can still be edited, and put right.
+        let mut copy = card(&session).clone();
+        copy.id = NodeId::from_bytes([4; 16]);
+        session.dispatch("canvas.paste", &json!({"canvas": C, "nodes": [copy]})).unwrap();
+        let one = |name: &str, value: Value| json!({"canvas": C, "id": CARD, "name": name, "value": value});
+        let both = |session: &Session, name: &str, value: Value| json!({"canvas": C, "ids": [CARD, copy.id], "revision": session.revision(), "name": name, "value": value});
+        session.dispatch("node.param_set", &one("model_seed", Value::Unsigned(Unsigned(7)))).unwrap();
+        for (name, value) in [("texture_seed", Value::Unsigned(Unsigned(7))), ("model_version", text("v3.5-20261108"))] {
+            let edit = both(&session, name, value);
+            session.dispatch("node.params_set_bulk", &edit).unwrap();
+        }
+        // Going back is refused where it is chosen, with the same words.
+        assert_eq!(session.dispatch("node.param_set", &one("model_version", text(version))).unwrap_err().message, why);
+        let back = both(&session, "model_version", text(version));
+        assert_eq!(session.dispatch("node.params_set_bulk", &back).unwrap_err().message, why);
     }
 }
