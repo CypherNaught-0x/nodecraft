@@ -219,7 +219,8 @@ impl RecoveryOffer {
                 Ok(_) => return Ok(Some(Self::from_replay(candidate, replayed, true, cancel))),
                 Err(error) if TransferCancel::is_cancellation(error) => return Err(error.clone()),
                 Err(error) if unreadable(error) => origin::mark_unreadable(&candidate),
-                Err(_) => {}
+                // It may work another time (in use, a folder that can't be written): it stays.
+                Err(error) => log::warn!("recovery: a kept copy couldn't be looked at: {}", error.message),
             }
         }
         Ok(None)
@@ -573,8 +574,13 @@ fn too_soon(ui: &egui::Ui, shown: Shown) -> Option<&'static str> {
 
 impl NodeCraftApp {
     /// At startup, with storage over `journal`: asks about unsaved work (`kept`, this launch's
-    /// copy of it, or work recovered earlier and never saved) and records the open file.
+    /// copy of it, or work recovered earlier and never saved) and records the open file. While the
+    /// keep-aside runs the question is its to bring: looking at the copies here as well would hold
+    /// their locks, so that it found them in use and nothing was asked.
     pub(super) fn attach_recovery(&mut self, journal: PathBuf, kept: Option<PathBuf>) {
+        if self.keeping_aside() {
+            return;
+        }
         let offer = RecoveryOffer::at_startup(&journal, kept);
         self.attach_recovery_offer(journal, offer);
     }
