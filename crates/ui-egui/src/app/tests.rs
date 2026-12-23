@@ -2941,10 +2941,13 @@ fn emitted_tag_marker_and_outline_use_world_clip_then_respect_tighter_screen_par
         let t = app.theme.tokens();
         let world = app.painted[&id];
         assert!(world.min.x < 0.0 && world.min.y < 0.0);
-        let marker = Rect::from_min_size(
-            card::under_head(world, zoom, t).min + Vec2::splat(t.navigation_gap),
-            Vec2::new(t.tag_marker_width, t.tag_row_height.min(world.height())),
-        );
+        let marker = if zoom < card::BODY_MIN_ZOOM {
+            Rect::from_min_size(world.min + Vec2::splat(t.navigation_gap), Vec2::new(t.tag_marker_width, t.tag_row_height.min(world.height())))
+        } else {
+            // In the title row, between the card's edge and its tile.
+            let top = card::object(world, zoom, t).top();
+            Rect::from_center_size(Pos2::new(world.left() + 4.0, (top + world.top() + t.space_s) / 2.0), Vec2::new(t.tag_marker_width, 14.0))
+        };
         let expected = app.view.rect_to_screen(app.viewport.min, marker);
         let outline = app.view.rect_to_screen(app.viewport.min, card::object(world, zoom, t).expand(t.tag_marker_width));
         let parent = app.viewport.shrink(40.0);

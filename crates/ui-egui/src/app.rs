@@ -2296,10 +2296,7 @@ impl NodeCraftApp {
                         );
                     }
                     if let Some(tag) = node.tag.and_then(|id| canvas.tags().get(&id)) {
-                        let marker = Rect::from_min_size(
-                            card::under_head(r.rect, self.view.zoom, t).min + Vec2::splat(t.navigation_gap),
-                            Vec2::new(t.tag_marker_width, t.tag_row_height.min(r.rect.height())),
-                        );
+                        let marker = card::tag_marker(r.rect, self.view.zoom, t);
                         tag_painter.rect_filled(marker, t.tag_marker_width, t.tag_color(tag.color.as_deref()));
                         let name = format!("Tag: {}", crate::tags::label(&tag.title));
                         let response = ui.interact(self.view.rect_to_screen(viewport.min, marker), ui.id().with(("tag_marker", node.id)), Sense::hover());

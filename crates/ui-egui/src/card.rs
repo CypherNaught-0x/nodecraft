@@ -36,7 +36,7 @@ mod slot;
 pub(crate) mod states;
 mod title;
 pub use frame::{PORT_HIT, PeerTitles, PortLinks, cull_margin, outer_insets};
-pub(crate) use frame::{object, under_head};
+pub(crate) use frame::{object, tag_marker, under_head};
 pub use generate::Roles;
 pub use listed::Listed;
 pub(crate) use settings::control_with_mode;

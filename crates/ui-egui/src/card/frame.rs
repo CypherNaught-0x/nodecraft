@@ -69,6 +69,16 @@ pub(crate) fn under_head(body: Rect, zoom: f32, t: &Tokens) -> Rect {
     if zoom >= BODY_MIN_ZOOM { Rect::from_min_max(Pos2::new(body.left(), body.top() + t.space_s), body.max) } else { body }
 }
 
+/// Where a card's tag is marked: beside the tile in its title row, or in the corner of a card without one.
+pub(crate) fn tag_marker(body: Rect, zoom: f32, t: &Tokens) -> Rect {
+    if zoom >= BODY_MIN_ZOOM {
+        let row = head(object(body, zoom, t), body, t);
+        let size = Vec2::new(t.tag_marker_width, t.icon_small_size);
+        return Rect::from_center_size(Pos2::new(row.left() + t.space_s / 2.0, row.center().y), size);
+    }
+    Rect::from_min_size(body.min + Vec2::splat(t.navigation_gap), Vec2::new(t.tag_marker_width, t.tag_row_height.min(body.height())))
+}
+
 /// The card as a solid object: its shadows, its ground, its title row and its edge.
 pub(super) fn ground(ui: &egui::Ui, body: Rect, response: &egui::Response, zoom: f32, t: &Tokens) {
     let painter = ui.painter();
