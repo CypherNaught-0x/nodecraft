@@ -185,6 +185,10 @@ fn pictures_of_the_cards() {
         let (app, ids) = film();
         pictured(&format!("cards-{:.0}", zoom * 100.0), window, app, |h| {
             h.state_mut().view = CanvasView { zoom, pan: Vec2::new(70.0, 150.0) };
+            // One with a tag, one with words that aren't saved, one selected.
+            h.state_mut().selection.only(ids[6]);
+            h.state_mut().apply_tag_action(super::tags::TagAction::Palette(5)).unwrap();
+            h.state_mut().editors.entry(ids[0]).or_default().hidden_dirty = true;
             h.state_mut().selection.only(ids[1]);
             h.run_steps(20);
             let over = body(h, ids[2]);
