@@ -33,7 +33,8 @@ pub(super) fn screen(app: &NodeCraftApp) -> Rect {
 /// Where a card is on screen: as painted, or else where it would be.
 pub(super) fn card_on_screen(app: &NodeCraftApp, id: NodeId) -> Rect {
     let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
-    app.view.rect_to_screen(app.viewport.min, card_geometry(&app.painted, app.session.kinds(), node, app.theme.tokens()))
+    let rect = app.painted.get(&id).copied().unwrap_or_else(|| payload_rect(&app.session, app.canvas, node, app.theme.tokens()));
+    app.view.rect_to_screen(app.viewport.min, rect)
 }
 /// Where to take hold of a card shown at `card` on screen: the margin at its foot, clear of its title,
 /// its ports and everything it holds.
@@ -60,7 +61,7 @@ pub(super) fn port_at(app: &NodeCraftApp, id: NodeId, side: noodle::Side, port: 
         noodle::Side::Output => &node.outputs,
     };
     let index = ports.iter().position(|p| p.name == port).unwrap();
-    let rect = card_geometry(&app.painted, app.session.kinds(), node, app.theme.tokens());
+    let rect = port_geometry(&app.painted, node, app.theme.tokens());
     app.view.to_screen(app.viewport.min, noodle::anchor(rect, side, index, ports.len()))
 }
 fn click(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2) {
@@ -1109,7 +1110,7 @@ fn box_select_uses_painted_geometry_not_the_evictable_schema_cache() {
     h.state_mut().schemas.clear();
     let (origin, view) = (h.state().viewport.min, h.state().view);
     let lower = Rect::from_min_max(Pos2::new(painted.min.x - 20.0, static_rect.max.y + 4.0), Pos2::new(painted.max.x + 20.0, painted.max.y - 4.0));
-    let geometry = card_geometry(&h.state().painted, h.state().session.kinds(), node(h.state()), h.state().theme.tokens());
+    let geometry = port_geometry(&h.state().painted, node(h.state()), h.state().theme.tokens());
     assert_eq!(geometry, painted);
     box_drag(&mut h, view.to_screen(origin, lower.min), view.to_screen(origin, lower.max), egui::Modifiers::SHIFT);
     assert_eq!(h.state().selection.nodes(), &[id].into_iter().collect());
@@ -1119,7 +1120,7 @@ fn box_select_uses_painted_geometry_not_the_evictable_schema_cache() {
 pub(super) fn port_point(h: &Harness<'static, NodeCraftApp>, n: u8, side: noodle::Side) -> Pos2 {
     let app = h.state();
     let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&chain_id(n)).unwrap();
-    let rect = card_geometry(&app.painted, app.session.kinds(), node, app.theme.tokens());
+    let rect = port_geometry(&app.painted, node, app.theme.tokens());
     app.view.to_screen(app.viewport.min, noodle::anchor(rect, side, 0, 1))
 }
 pub(super) fn wire_drag(h: &mut Harness<'static, NodeCraftApp>, from: Pos2, to: Pos2) {
@@ -1443,7 +1444,7 @@ fn noodles_follow_a_card_while_it_is_dragged_and_commit_on_release() {
     let start = |h: &Harness<'static, NodeCraftApp>| {
         let app = h.state();
         let canvas = app.session.document().canvases().get(&app.canvas).unwrap();
-        let curves = curves(canvas, &app.painted, &BTreeMap::new(), app.session.kinds(), app.theme.tokens(), &app.input_ports);
+        let curves = curves(canvas, &app.painted, &BTreeMap::new(), app.theme.tokens(), &app.input_ports);
         let edge = canvas.edges().values().find(|e| e.from.node == chain_id(2)).unwrap().id;
         curves.iter().find(|(id, ..)| *id == edge).map(|(_, curve, _)| curve[0]).unwrap()
     };
@@ -2412,7 +2413,7 @@ fn crossing_noodles_and_culled_wiring_origin_keep_fallback_geometry() {
     assert!(h.state().wiring.is_some());
     let app = h.state();
     let canvas = app.session.document().canvases().get(&app.canvas).unwrap();
-    let lines = curves(canvas, &app.painted, &BTreeMap::new(), app.session.kinds(), app.theme.tokens(), &app.input_ports);
+    let lines = curves(canvas, &app.painted, &BTreeMap::new(), app.theme.tokens(), &app.input_ports);
     let first = lines.iter().find(|(id, ..)| *id == EdgeId::from_bytes([10; 16])).unwrap();
     assert!(first.1.first().unwrap().x < 360.0 && first.1.last().unwrap().x > 360.0, "crossing edge still spans viewport boundary");
     let target = port_point(&h, 3, noodle::Side::Input);

@@ -338,10 +338,9 @@ impl NodeCraftApp {
     pub(super) fn key_wiring_paint(&self, ui: &egui::Ui, canvas: &Canvas, t: &Tokens) {
         let Some(pending) = &self.key_wiring else { return };
         let wiring = &pending.wiring;
-        let kinds = self.session.kinds();
         let origin = self.viewport.min;
         let Some(anchor) = canvas.nodes().get(&wiring.anchor.node).and_then(|node| {
-            let rect = card_geometry(&self.painted, kinds, node, t);
+            let rect = port_geometry(&self.painted, node, t);
             match wiring.side {
                 Side::Output => noodle::port_anchor(node, rect, Side::Output, &wiring.anchor.port),
                 Side::Input => {

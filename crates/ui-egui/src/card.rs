@@ -365,7 +365,8 @@ pub fn show(
     let draw_composer = composer.filter(|_| prompt_overlay || !media_card(descriptor));
     let origin = parent.max_rect().min;
     let basis = Basis::on(links.map(|links| links.canvas), links.map(|links| links.wires), node, descriptor, roles, visible);
-    let plan = layout::Plan::of(node, &basis, &settings::Settings::of(node, &basis), t);
+    let mut settings = settings::Settings::of(node, &basis);
+    let plan = layout::Plan::of(node, &basis, &settings, t);
     let mut place = place(node.pos, Vec2::new(t.card_width, plan.height(t)), t);
     if let Some(pos) = preview_pos {
         place = place.translate(Vec2::new(pos.x - node.pos.x, pos.y - node.pos.y));
@@ -410,7 +411,6 @@ pub fn show(
     }
     // The run button is where a run stops too, while it is there and takes clicks.
     let run_button = draw_composer.is_some() && view.zoom >= edit_min_zoom(t);
-    let mut settings = settings::Settings::of(node, &basis);
     settings.enabled = enabled;
     settings.listed = listed_params;
     settings.lists = lists;

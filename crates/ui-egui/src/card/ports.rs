@@ -21,26 +21,36 @@ const LEAST: f32 = 24.0;
 /// How much taller than a round one the socket of a port that takes several is, up and down each.
 const TALLER: f32 = 2.0;
 
+/// A port of a canvas: its card, its side and its name.
+type At<'a> = (NodeId, Side, &'a str);
+
 /// The wires of a canvas by the port they end at, in input order. Built once a frame rather than once
-/// a card.
-pub struct Wires<'a>(BTreeMap<(NodeId, Side), BTreeMap<&'a str, Vec<&'a Edge>>>);
+/// a card, so it is two lists: a map for each port of a large canvas costs far more.
+pub struct Wires<'a> {
+    /// Those of one port side by side.
+    edges: Vec<&'a Edge>,
+    /// Where the ones of each port are, by port.
+    ports: Vec<(At<'a>, std::ops::Range<usize>)>,
+}
 
 impl<'a> Wires<'a> {
     pub fn of(canvas: &'a Canvas) -> Self {
-        let mut wires: BTreeMap<_, BTreeMap<_, Vec<&Edge>>> = BTreeMap::new();
-        for edge in canvas.edges().values() {
-            for (end, side) in [(&edge.to, Side::Input), (&edge.from, Side::Output)] {
-                wires.entry((end.node, side)).or_default().entry(end.port.as_str()).or_default().push(edge);
+        let ends = |edge: &'a Edge| [(&edge.to, Side::Input), (&edge.from, Side::Output)].map(|(end, side)| ((end.node, side, end.port.as_str()), edge));
+        let mut ends: Vec<_> = canvas.edges().values().flat_map(ends).collect();
+        ends.sort_by(|(a, first), (b, second)| a.cmp(b).then(first.order.cmp(&second.order)));
+        let mut ports: Vec<(At<'a>, std::ops::Range<usize>)> = Vec::new();
+        for (n, (port, _)) in ends.iter().enumerate() {
+            match ports.last_mut() {
+                Some((last, range)) if last == port => range.end = n.saturating_add(1),
+                _ => ports.push((*port, n..n.saturating_add(1))),
             }
         }
-        for edges in wires.values_mut().flat_map(BTreeMap::values_mut) {
-            edges.sort_by_key(|edge| edge.order);
-        }
-        Self(wires)
+        Self { edges: ends.into_iter().map(|(_, edge)| edge).collect(), ports }
     }
 
     pub fn at(&self, node: NodeId, side: Side, port: &str) -> &[&'a Edge] {
-        self.0.get(&(node, side)).and_then(|ports| ports.get(port)).map_or(&[], Vec::as_slice)
+        let found = self.ports.binary_search_by(|(at, _)| at.cmp(&(node, side, port))).ok();
+        found.and_then(|n| self.ports.get(n)).and_then(|(_, range)| self.edges.get(range.clone())).unwrap_or_default()
     }
 }
 

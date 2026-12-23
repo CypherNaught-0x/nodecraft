@@ -13,7 +13,7 @@ impl NodeCraftApp {
         let Some(target) = canvas.nodes().get(&wiring.anchor.node) else { return (None, None, None) };
         let inputs = self.input_ports.get(target);
         let Some((index, input)) = inputs.iter().enumerate().find(|(_, input)| input.name == wiring.anchor.port) else { return (None, None, None) };
-        let rect = card_geometry(&self.painted, self.session.kinds(), target, t);
+        let rect = port_geometry(&self.painted, target, t);
         let end = noodle::anchor(rect, Side::Input, index, inputs.len());
         let mut rules = wire_rules::FromOutputs::new(canvas, self.session.kinds(), wiring, input.port_type);
         let mut accepts = |node: &Node, output: &nodecraft_graph::Port| rules.accepts(node, output);

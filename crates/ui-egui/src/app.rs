@@ -279,7 +279,6 @@ fn curves(
     canvas: &Canvas,
     painted: &BTreeMap<NodeId, Rect>,
     folded: &BTreeMap<NodeId, Rect>,
-    kinds: &nodecraft_nodes::Registry,
     t: &Tokens,
     inputs: &input_ports::Cache,
 ) -> Vec<(EdgeId, [Pos2; 4], Modality)> {
@@ -291,7 +290,7 @@ fn curves(
             let to = canvas.nodes().get(&edge.to.node)?;
             let place = |node: &Node, side, index, count| match folded.get(&node.id) {
                 Some(header) => fields::anchor(*header, side, index, count),
-                None => noodle::anchor(card_geometry(painted, kinds, node, t), side, index, count),
+                None => noodle::anchor(port_geometry(painted, node, t), side, index, count),
             };
             let (index, port) = from.outputs.iter().enumerate().find(|(_, port)| port.name == edge.from.port)?;
             let a = place(from, Side::Output, index, from.outputs.len());
@@ -322,10 +321,12 @@ fn quick_add_key(spec: &str) -> Option<(egui::Modifiers, egui::Key)> {
     egui::Key::from_name(&single.to_ascii_uppercase().to_string()).map(|key| (modifiers, key))
 }
 
-/// Noodle endpoints use painted rectangles when available. The static fallback preserves
-/// crossing noodles and an active wiring source culled after pan/zoom; selection never uses it.
-fn card_geometry(painted: &BTreeMap<NodeId, Rect>, kinds: &nodecraft_nodes::Registry, node: &nodecraft_graph::Node, t: &theme::Tokens) -> Rect {
-    painted.get(&node.id).copied().unwrap_or_else(|| card::world_rect(node, kinds.get(&node.kind).ok().map(|kind| kind.descriptor()), t))
+/// What the places of `node`'s ports are counted from. Of a card that isn't painted it is the title row alone:
+/// how tall the rest is moves no port, and working that out for every wire of a large canvas in every frame
+/// is dear. It keeps crossing noodles and an active wiring source that a pan or zoom took out of sight;
+/// selection never uses it.
+fn port_geometry(painted: &BTreeMap<NodeId, Rect>, node: &nodecraft_graph::Node, t: &theme::Tokens) -> Rect {
+    painted.get(&node.id).copied().unwrap_or_else(|| card::place(node.pos, Vec2::new(t.card_width, t.card_head_height), t))
 }
 
 /// Cards a dragged noodle can drop on, with their world rects: only cards drawn this frame. A
@@ -2459,10 +2460,10 @@ impl NodeCraftApp {
             // Noodles follow this frame's painted cards (drag previews, resolved heights). They are
             // painted on the canvas layer, which stays under the card layers.
             let curves = if hidden.is_empty() {
-                curves(canvas, &self.painted, &BTreeMap::new(), kinds, t, &self.input_ports)
+                curves(canvas, &self.painted, &BTreeMap::new(), t, &self.input_ports)
             } else {
                 let folded = fields::stand_ins(canvas, hidden, t, self.view.zoom, field_shift).collect();
-                let mut curves = curves(canvas, &self.painted, &folded, kinds, t, &self.input_ports);
+                let mut curves = curves(canvas, &self.painted, &folded, t, &self.input_ports);
                 curves.retain(|(id, _, _)| canvas.edges().get(id).is_none_or(|edge| !fields::inside_collapsed(canvas, hidden, edge.from.node, edge.to.node)));
                 curves
             };
@@ -3583,12 +3584,11 @@ impl NodeCraftApp {
         if wiring.side == Side::Input {
             return self.wire_from_input(ui, canvas, wiring, pointer, t);
         }
-        let kinds = self.session.kinds();
         let origin = self.viewport.min;
         let Some(start) = canvas
             .nodes()
             .get(&wiring.anchor.node)
-            .and_then(|source| noodle::port_anchor(source, card_geometry(&self.painted, kinds, source, t), Side::Output, &wiring.anchor.port))
+            .and_then(|source| noodle::port_anchor(source, port_geometry(&self.painted, source, t), Side::Output, &wiring.anchor.port))
         else {
             return (None, None, None);
         };

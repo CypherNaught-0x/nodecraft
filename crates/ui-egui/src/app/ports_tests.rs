@@ -85,7 +85,7 @@ fn a_port_is_painted_where_it_takes_the_pointer_and_where_its_wire_ends() {
             let h = shell(wide(count), CanvasView { zoom, pan: Vec2::new(150.0, 400.0 - down * zoom) });
             let app = h.state();
             let canvas = &app.session.document().canvases()[&C];
-            let curves = curves(canvas, &app.painted, &BTreeMap::new(), app.session.kinds(), app.theme.tokens(), &app.input_ports);
+            let curves = curves(canvas, &app.painted, &BTreeMap::new(), app.theme.tokens(), &app.input_ports);
             let (_, curve, _) = curves[0];
             for (id, side, port, end) in [(FROM, Side::Output, "out", curve[0]), (TO, Side::Input, "in", curve[3])] {
                 let at = port_at(app, id, side, &format!("{port}{last}"));
@@ -97,6 +97,39 @@ fn a_port_is_painted_where_it_takes_the_pointer_and_where_its_wire_ends() {
                 // Too far out for rows there are no dots either.
                 assert_eq!(dot_at(&h, at), zoom >= card::BODY_MIN_ZOOM, "{count} at {zoom}");
             }
+        }
+    }
+}
+
+#[test]
+fn a_wire_ends_at_the_same_place_whether_its_card_is_painted_or_not() {
+    let session = wide(5);
+    let t = ThemeKind::Dark.tokens();
+    for node in session.document().canvases()[&C].nodes().values() {
+        let whole = payload_rect(&session, C, node, t);
+        let away = port_geometry(&BTreeMap::new(), node, t);
+        for side in [Side::Input, Side::Output] {
+            for index in 0..5 {
+                assert_eq!(noodle::anchor(away, side, index, 5), noodle::anchor(whole, side, index, 5));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_wires_of_a_port_are_found_in_their_order() {
+    let app = wired_film();
+    let canvas = &app.session.document().canvases()[&app.canvas];
+    let wires = card::Wires::of(canvas);
+    for node in canvas.nodes().values() {
+        for (side, ports) in [(Side::Input, &node.inputs), (Side::Output, &node.outputs)] {
+            for port in ports {
+                let end = |edge: &&nodecraft_graph::Edge| if side == Side::Input { edge.to.clone() } else { edge.from.clone() };
+                let mut expected: Vec<_> = canvas.edges().values().filter(|edge| end(edge).node == node.id && end(edge).port == port.name).collect();
+                expected.sort_by_key(|edge| edge.order);
+                assert_eq!(wires.at(node.id, side, &port.name), expected, "{} {}", node.kind, port.name);
+            }
+            assert!(wires.at(node.id, side, "no such port").is_empty());
         }
     }
 }
@@ -203,7 +236,7 @@ fn the_wires_of_a_collapsed_field_are_spread_over_its_header() {
     let app = h.state();
     let canvas = &app.session.document().canvases()[&C];
     let folded: BTreeMap<_, _> = fields::stand_ins(canvas, &BTreeSet::from([TO]), app.theme.tokens(), 1.0, None).collect();
-    let curves = curves(canvas, &app.painted, &folded, app.session.kinds(), app.theme.tokens(), &app.input_ports);
+    let curves = curves(canvas, &app.painted, &folded, app.theme.tokens(), &app.input_ports);
     assert_eq!(curves[0].1[3], fields::anchor(folded[&TO], Side::Input, 2, 3));
     assert!(folded[&TO].contains(curves[0].1[3]));
 }
