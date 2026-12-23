@@ -126,3 +126,21 @@ fn a_double_click_still_places_the_card_at_the_pointer() {
     let centre = h.state().painted.get(&added).unwrap().center();
     assert!((centre - world).length() < 1.0, "{centre:?} {world:?}");
 }
+
+/// The tip follows its card but never goes under the bars, the rail or the map.
+#[test]
+fn the_tip_stays_clear_of_the_frame() {
+    let mut h = super::tests::harness();
+    h.state_mut().guidance = true;
+    h.run();
+    for by in [Vec2::new(300.0, 300.0), Vec2::new(-500.0, -320.0)] {
+        let before = h.state().view.pan;
+        h.state_mut().view.pan = before + by;
+        h.run();
+        let tip = h.get_by_label("Drag from + to connect to a model").rect();
+        let free = h.state().usable_canvas(h.state().theme.tokens());
+        assert!(free.expand(1.0).contains_rect(tip), "{tip:?} in {free:?}");
+        h.state_mut().view.pan = before;
+        h.run();
+    }
+}

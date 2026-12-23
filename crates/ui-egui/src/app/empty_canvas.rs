@@ -95,6 +95,12 @@ impl NodeCraftApp {
         self.turn_into = None;
     }
 
+    /// The canvas between the bars, the rail and the map, or all of it in a window with no room there.
+    fn clear_of_the_frame(&self, viewport: Rect, t: &Tokens) -> Rect {
+        let free = self.usable_canvas(t);
+        if free.width() >= t.field_min_width && free.height() >= t.bar_height * 2.0 { free } else { viewport }
+    }
+
     /// The quiet panel in the middle of an empty canvas.
     fn empty_hint(&mut self, ctx: &egui::Context, viewport: Rect, blocked: bool, t: &Tokens) {
         let mut add = false;
@@ -103,7 +109,7 @@ impl NodeCraftApp {
             .order(egui::Order::Background)
             .pivot(egui::Align2::CENTER_CENTER)
             .fixed_pos(viewport.center())
-            .constrain_to(viewport)
+            .constrain_to(self.clear_of_the_frame(viewport, t))
             .interactable(!blocked)
             .show(ctx, |ui| {
                 crate::theme::panel_frame(t).show(ui, |ui| {
@@ -136,7 +142,7 @@ impl NodeCraftApp {
             .order(egui::Order::Background)
             .pivot(egui::Align2::LEFT_CENTER)
             .fixed_pos(card.right_center() + Vec2::new(t.handle_radius * 2.0 + t.control_gap * 2.0, 0.0))
-            .constrain_to(viewport)
+            .constrain_to(self.clear_of_the_frame(viewport, t))
             .show(ctx, |ui| {
                 crate::theme::bar_frame(t).inner_margin(t.control_gap * 2.0).show(ui, |ui| {
                     ui.horizontal(|ui| {
