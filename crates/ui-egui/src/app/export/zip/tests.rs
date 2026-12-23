@@ -324,6 +324,23 @@ fn a_download_the_browser_refuses_is_never_called_saved() {
 }
 
 #[test]
+fn only_the_places_there_are_get_named() {
+    assert_eq!(super::places(), "to a folder or as one ZIP");
+    let _windows = NoFolders::new();
+    assert_eq!(super::places(), "as one ZIP");
+    let mut h = show(app(&png(), "image/png", true));
+    crate::app::topbar_tests::open_entry(&mut h, "File");
+    h.run_steps(2);
+    h.get_by_label("Save workflow results…").hover();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.query_by_label_contains("when none are selected, as one ZIP").is_none() {
+        h.step();
+        assert!(std::time::Instant::now() < end, "the hover text names what this computer can do");
+    }
+    assert!(h.query_by_label_contains("to a folder").is_none());
+}
+
+#[test]
 fn the_palette_opens_the_window_instead_of_asking_for_parameters() {
     let mut h = show(app(&png(), "image/png", true));
     let entries = h.state().palette_entries();

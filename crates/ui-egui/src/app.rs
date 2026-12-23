@@ -480,7 +480,7 @@ mod wire_rules;
 #[cfg(test)]
 mod wiring951_tests;
 pub(crate) use export::card_unavailable as folder_saving_unavailable;
-pub(crate) use export::zip_button_label;
+pub(crate) use export::{zip_button_label, zip_places};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web_files::pick_package;
 #[cfg(any(test, target_arch = "wasm32"))]

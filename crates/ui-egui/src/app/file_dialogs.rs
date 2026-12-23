@@ -1041,7 +1041,7 @@ impl NodeCraftApp {
                 backup = super::topbar::backup_items(ui, t);
                 ui.separator();
                 save_results = item(ui, Some(Icon::Download), "Save workflow results…", None, None, t)
-                    .on_hover_text("Save all history for selected nodes, or all nodes when none are selected, to a folder or as one ZIP")
+                    .on_hover_text(format!("Save all history for selected nodes, or all nodes when none are selected, {}", super::zip_places()))
                     .clicked();
                 import_folder = item(ui, Some(Icon::Plus), "Import folder…", None, importing.then_some("A folder is being imported"), t)
                     .on_hover_text("Add a folder's files as one Folder card")

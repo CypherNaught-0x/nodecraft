@@ -26,6 +26,11 @@ pub(crate) fn button_label() -> &'static str {
     if cfg!(target_arch = "wasm32") { "Download as ZIP" } else { "Save as ZIP…" }
 }
 
+/// Where results can be saved here, for the end of a sentence.
+pub(crate) fn places() -> &'static str {
+    if super::card_unavailable().is_none() { "to a folder or as one ZIP" } else { "as one ZIP" }
+}
+
 /// Why the ZIP `plan` describes can't be made here, if it can't.
 pub(super) fn too_large(plan: &Value) -> Option<String> {
     let limit = plan["limit"].as_u64().filter(|_| plan["fits"] == json!(false))?;

@@ -624,9 +624,9 @@ impl NodeCraftApp {
                     let hint = match &export.problem {
                         Some(problem) => problem.clone(),
                         None if some && export.label == "Export all" => {
-                            "None of the selected rows has a result: save every row's result to a folder or as one ZIP".to_owned()
+                            format!("None of the selected rows has a result: save every row's result {}", super::zip_places())
                         }
-                        None => "Save these rows' results to a folder or as one ZIP".to_owned(),
+                        None => format!("Save these rows' results {}", super::zip_places()),
                     };
                     if ui
                         .add_enabled(export.problem.is_none(), egui::Button::new(export.label))

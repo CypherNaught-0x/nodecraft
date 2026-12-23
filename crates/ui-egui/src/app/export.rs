@@ -23,7 +23,7 @@ mod close;
 mod results_save;
 mod work;
 mod zip;
-pub(crate) use zip::button_label as zip_button_label;
+pub(crate) use zip::{button_label as zip_button_label, places as zip_places};
 
 type Pick = Pin<Box<dyn Future<Output = Option<PathBuf>>>>;
 
