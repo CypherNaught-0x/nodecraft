@@ -312,21 +312,31 @@ pub(super) fn chip_ground(painter: &egui::Painter, chip: Rect, picture: bool, t:
 /// The bar along the bottom of a picture that is being made.
 const BAR: f32 = 4.0;
 
+/// How far along a run is, where that is drawn as a bar.
+fn bar(status: &Status) -> Option<f32> {
+    status.going.as_ref().and_then(|going| going.share).filter(|share| share.is_finite())
+}
+
+/// How much of a picture's foot that bar takes: the chips stand on it, all at one height.
+pub(super) fn bar_room(status: &Status, t: &Tokens) -> f32 {
+    if bar(status).is_some() { BAR + t.space_s } else { 0.0 }
+}
+
 /// What is said on the picture in `area` while it is made, or once it is out of date. `taken` of its
 /// width, at the right, is another chip's. `picture`: there is one; an empty place keeps the card's own
 /// colours.
 pub(super) fn over(ui: &egui::Ui, area: Rect, picture: bool, status: &Status, taken: f32, t: &Tokens) {
     let (behind, ink) = if picture { (t.chip_fill, t.chip_text) } else { (t.control_fill_pressed, t.text) };
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-    let mut bottom = area.bottom() - t.space_s;
-    if let Some(share) = status.going.as_ref().and_then(|going| going.share).filter(|share| share.is_finite()) {
+    let bottom = area.bottom() - t.space_s;
+    if let Some(share) = bar(status) {
         let track = Rect::from_min_max(Pos2::new(area.left() + t.space_s, bottom - BAR), Pos2::new(area.right() - t.space_s, bottom));
         painter.rect_filled(track, BAR / 2.0, behind);
         let mut done = track;
         done.set_width((track.width() * share.clamp(0.0, 1.0)).max(BAR));
         painter.rect_filled(done, BAR / 2.0, ink);
-        bottom = track.top() - t.space_s;
     }
+    let bottom = bottom - bar_room(status, t);
     let Some(note) = &status.note else { return };
     let room = area.width() - t.space_s * 2.0 - NOTE_PADDING * 2.0 - if taken > 0.0 { taken + t.space_s } else { 0.0 };
     let mut job = egui::text::LayoutJob::single_section(note.clone().into_owned(), Role::Label.weight(500.0).format(ink));

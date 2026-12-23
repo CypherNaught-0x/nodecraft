@@ -226,6 +226,23 @@ fn every_state_says_its_word_in_the_title_row_and_its_detail_below() {
 }
 
 #[test]
+fn the_results_of_a_card_that_runs_again_stand_on_its_bar() {
+    let (mut h, ids) = shown(1.0);
+    let (several, half_done) = (ids[5], h.state().card_states.posed[&ids[2]].clone());
+    let note = half_done.note.clone().unwrap();
+    let level = |h: &egui_kittest::Harness<'static, NodeCraftApp>, note: &str| {
+        let (_, texts) = on_card(h, several);
+        let at = |wanted: &str| texts.iter().find(|(text, _)| text == wanted).unwrap_or_else(|| panic!("no {wanted:?}: {texts:?}")).1;
+        assert!((at("3 of 3").center().y - at(note).center().y).abs() < 1.5, "both chips at one height: {texts:?}");
+        at("3 of 3").center().y
+    };
+    let rest = level(&h, "The prompt changed");
+    h.state_mut().card_states.posed.insert(several, half_done);
+    h.run_steps(3);
+    assert!(rest - level(&h, &note) >= 4.0, "above the bar, not on it");
+}
+
+#[test]
 fn a_card_far_away_is_a_poster_and_farther_away_a_colour() {
     let (h, ids) = shown(0.4);
     for (id, title) in ids.iter().zip(TITLES) {

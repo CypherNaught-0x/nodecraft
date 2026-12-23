@@ -525,7 +525,9 @@ pub fn show(
                     states::over(&ui, floor, on_picture, status, chip, t);
                 }
                 if on_slot {
-                    let corner = floor.right_bottom() - Vec2::splat(t.space_s);
+                    // Words have no bar at their foot.
+                    let bar = if words && drawn.is_none() { 0.0 } else { states::bar_room(status, t) };
+                    let corner = floor.right_bottom() - Vec2::new(t.space_s, t.space_s + bar);
                     intents.extend(results::chip(&mut ui, corner, on_picture, node, response.has_focus(), t).map(Intent::History));
                 }
             }
