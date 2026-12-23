@@ -135,6 +135,31 @@ fn shown(app: NodeCraftApp, zoom: f32) -> egui_kittest::Harness<'static, NodeCra
 }
 
 #[test]
+fn beside_a_selection_the_wires_it_does_not_touch_stand_back() {
+    let mut h = shown(everything(), 0.5);
+    let colors = |h: &egui_kittest::Harness<'static, NodeCraftApp>| {
+        let wire = |clipped: &egui::epaint::ClippedShape| match &clipped.shape {
+            egui::Shape::CubicBezier(curve) => match curve.stroke.color {
+                egui::epaint::ColorMode::Solid(color) => Some(color),
+                egui::epaint::ColorMode::UV(_) => None,
+            },
+            _ => None,
+        };
+        h.output().shapes.iter().filter_map(wire).collect::<Vec<_>>()
+    };
+    let t = h.state().theme.tokens();
+    let (full, rest) = (t.wire(Modality::Image), t.canvas_bg.lerp_to_gamma(t.wire(Modality::Image), t.wire_rest));
+    let count = |colors: &[egui::Color32], color| colors.iter().filter(|seen| **seen == color).count();
+    // The seventh card is selected; one of the eight wires for pictures goes from it.
+    let beside = colors(&h);
+    assert_eq!((count(&beside, full), count(&beside, rest)), (1, 7), "{beside:?}");
+    h.state_mut().selection.clear();
+    h.run_steps(2);
+    let alone = colors(&h);
+    assert_eq!((count(&alone, full), count(&alone, rest)), (8, 0));
+}
+
+#[test]
 fn a_comment_pin_keeps_clear_of_the_toolbar_and_goes_back() {
     let mut h = shown(everything(), 0.15);
     let pin = |h: &egui_kittest::Harness<'static, NodeCraftApp>, n: u8| {

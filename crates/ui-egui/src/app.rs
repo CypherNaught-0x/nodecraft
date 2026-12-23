@@ -2559,7 +2559,16 @@ impl NodeCraftApp {
                 } else {
                     t.wire_width
                 };
-                let color = if hovered { theme::State::Hovered.tint(t.wire(*modality), t.card_stroke_selected) } else { t.wire(*modality) };
+                let color = t.wire(*modality);
+                // Beside a selection the wires it has nothing to do with stand back.
+                let touched = self.selection.is_empty()
+                    || self.selection.contains_edge(*id)
+                    || canvas.edges().get(id).is_some_and(|edge| [&edge.from, &edge.to].iter().any(|end| self.selection.contains(end.node)));
+                let color = match (hovered, touched) {
+                    (true, _) => theme::State::Hovered.tint(color, t.card_stroke_selected),
+                    (false, true) => color,
+                    (false, false) => t.canvas_bg.lerp_to_gamma(color, t.wire_rest),
+                };
                 painter.add(egui::epaint::CubicBezierShape::from_points_stroke(points, false, egui::Color32::TRANSPARENT, egui::Stroke::new(width, color)));
             }
             if visibility.is_some() {
