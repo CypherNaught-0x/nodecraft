@@ -254,6 +254,28 @@ fn the_project_menu_fits_a_window_720_high() {
     }
 }
 
+/// A menu of the project menu opens beside it or over it, never over the bar above.
+#[test]
+fn the_project_menus_own_menus_leave_the_bar_free() {
+    for size in [Vec2::new(1280.0, 720.0), Vec2::new(640.0, 400.0), Vec2::new(480.0, 320.0), Vec2::new(320.0, 240.0)] {
+        for name in ["Appearance", "Help"] {
+            let mut h = harness(size, ThemeKind::Dark);
+            open_entry(&mut h, "File");
+            h.run_steps(8);
+            h.get_by_role_and_label(Role::Button, name).scroll_to_me();
+            h.run_steps(30);
+            h.get_by_role_and_label(Role::Button, name).click();
+            h.run_steps(8);
+            let first = if name == "Help" { (Role::Button, "Keyboard shortcuts") } else { (Role::RadioButton, "Dark theme") };
+            let row = h.get_by_role_and_label(first.0, first.1).rect();
+            let bar = h.state().shell_frame().project;
+            // With the edge of the menu around it.
+            assert!(row.top() - 5.0 >= bar.bottom(), "{name} at {size:?}: {row:?} lies over the bar {bar:?}");
+            assert!(h.ctx.content_rect().contains_rect(row), "{name} at {size:?}: {row:?}");
+        }
+    }
+}
+
 #[test]
 fn every_old_entry_opens_from_the_palette() {
     let mut h = harness(WINDOWS[0], ThemeKind::Dark);

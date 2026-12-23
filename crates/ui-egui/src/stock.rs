@@ -150,12 +150,18 @@ impl StockUi for Ui {
             return None;
         }
         let config = MenuConfig::find(self).style(menu_rows);
-        let room = (self.ctx().content_rect().width() - t.navigation_margin * 2.0).max(t.control_height);
+        let screen = self.ctx().content_rect();
+        let room = (screen.width() - t.navigation_margin * 2.0).max(t.control_height);
+        // A menu that hangs from a bar at the top has its own no higher than itself: in a low window
+        // one with more rows came to lie over the bar.
+        let top = self.clip_rect().top();
+        let around = egui::Frame::menu(self.style()).total_margin().sum().y + t.space_s;
+        let below = if top < screen.center().y { screen.bottom() - top - around } else { f32::INFINITY };
         let shown = SubMenu::new().config(config).show(self, &row, |ui| {
             ui.set_min_width(width.min(room));
             ui.set_max_width(width.min(room));
             // As tall as the window at most, as `context_menu`.
-            let tall = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.control_height);
+            let tall = (screen.height() - t.navigation_margin * 2.0).min(below).max(t.control_height);
             egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).show(ui, contents).inner
         });
         over_parent(self, shown.as_ref());

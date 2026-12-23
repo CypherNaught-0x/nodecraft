@@ -992,38 +992,35 @@ impl NodeCraftApp {
                         action = Some(*id);
                     }
                 }
-                // Up to 16 projects and Clear: the list scrolls in a short window.
-                let recent_room = (ui.ctx().content_rect().height() - t.navigation_margin * 2.0).max(t.navigation_toolbar_height);
+                // Up to 16 projects and Clear: the menu scrolls in a short window.
                 ui.submenu(Icon::Clock, "Open recent", t.file_menu_width, |ui| {
-                    egui::ScrollArea::vertical().max_height(recent_room).min_scrolled_height(recent_room).show(ui, |ui| {
-                        if paths.is_empty() {
-                            ui.menu_note("No recent projects");
-                        }
-                        for path in &paths {
-                            let name = Path::new(path)
-                                .file_name()
-                                .map(|x| x.to_string_lossy().chars().filter(|c| !c.is_control()).take(80).collect::<String>())
-                                .unwrap_or_default();
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = t.space_xs;
-                                // A long name gives way to its Remove button.
-                                let room = egui::vec2(ui.available_width() - t.card_row_height - t.space_xs, t.control_height);
-                                let row = controls::MenuRow { icon: Some(Icon::File), name: &name, why_not: blocked, ..Default::default() };
-                                if ui.allocate_ui(room, |ui| row.show(ui, t)).inner.clicked() {
-                                    recent = Some(PathBuf::from(path));
-                                }
-                                let forget = controls::icon_button(ui, t, Icon::Close, "Remove", None, controls::Size::Panel, false);
-                                if forget.on_hover_text("Forget this project; the file stays where it is").clicked() {
-                                    remove = Some(path.clone());
-                                }
-                            });
-                        }
-                        ui.separator();
-                        clear = ui
-                            .menu_row(Icon::Trash, "Clear recent projects", paths.is_empty().then_some("There are no recent projects to clear"))
-                            .on_hover_text("Forget every project in this list; the files stay where they are")
-                            .clicked();
-                    });
+                    if paths.is_empty() {
+                        ui.menu_note("No recent projects");
+                    }
+                    for path in &paths {
+                        let name = Path::new(path)
+                            .file_name()
+                            .map(|x| x.to_string_lossy().chars().filter(|c| !c.is_control()).take(80).collect::<String>())
+                            .unwrap_or_default();
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = t.space_xs;
+                            // A long name gives way to its Remove button.
+                            let room = egui::vec2(ui.available_width() - t.card_row_height - t.space_xs, t.control_height);
+                            let row = controls::MenuRow { icon: Some(Icon::File), name: &name, why_not: blocked, ..Default::default() };
+                            if ui.allocate_ui(room, |ui| row.show(ui, t)).inner.clicked() {
+                                recent = Some(PathBuf::from(path));
+                            }
+                            let forget = controls::icon_button(ui, t, Icon::Close, "Remove", None, controls::Size::Panel, false);
+                            if forget.on_hover_text("Forget this project; the file stays where it is").clicked() {
+                                remove = Some(path.clone());
+                            }
+                        });
+                    }
+                    ui.separator();
+                    clear = ui
+                        .menu_row(Icon::Trash, "Clear recent projects", paths.is_empty().then_some("There are no recent projects to clear"))
+                        .on_hover_text("Forget every project in this list; the files stay where they are")
+                        .clicked();
                 });
                 ui.separator();
                 for (id, label, key, icon) in rest {
