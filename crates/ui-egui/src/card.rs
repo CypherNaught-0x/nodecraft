@@ -43,6 +43,7 @@ pub use generate::Roles;
 pub use layout::Basis;
 pub(crate) use layout::{SLIDES, slide_width, slides_foot};
 pub use listed::Listed;
+pub(crate) use ports::dots_again;
 pub use ports::{PICTURE, PICTURES, PORT_HIT, PortLinks, Wired, Wires};
 pub(crate) use settings::control_with_mode;
 pub use settings::folder_summary;

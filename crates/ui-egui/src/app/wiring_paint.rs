@@ -10,12 +10,8 @@ pub(super) fn painter(ui: &egui::Ui, viewport: Rect) -> egui::Painter {
     ui.ctx().layer_painter(layer).with_clip_rect(viewport)
 }
 
-/// The outline of `card`, on screen, that takes the wire: that of a selected one, which touches it.
+/// The outline of `card`, on screen, that takes the wire: that of a selected one, which touches it. Its
+/// ports stand over it.
 pub(super) fn target(painter: &egui::Painter, card: Rect, zoom: f32, t: &Tokens) {
     painter.rect_stroke(card, f32::from(t.card_radius) * zoom, egui::Stroke::new(t.selection_ring, t.accent), egui::StrokeKind::Outside);
-}
-
-/// The port at `at`, on screen, that takes it, over that outline: filled, as it is once wired.
-pub(super) fn port(painter: &egui::Painter, at: Pos2, zoom: f32, color: egui::Color32, t: &Tokens) {
-    painter.circle_filled(at, (t.port_radius * zoom).max(t.port_min_radius), color);
 }

@@ -300,6 +300,29 @@ fn recess(painter: &egui::Painter, center: Pos2, side: Side, many: bool, out: f3
     painter.add(egui::Shape::line(arc, Stroke::new(t.stroke_hairline / zoom, t.panel_stroke)));
 }
 
+/// The dots of the ports of `node` again, over what was painted on its edges: `card` and the painter are on
+/// screen. `taken` is the one input a wire is about to go into.
+pub(crate) fn dots_again(painter: &egui::Painter, card: Rect, (node, inputs): (&Node, &[Port]), canvas: &Canvas, taken: &str, zoom: f32, t: &Tokens) {
+    let mut wired = BTreeSet::from([(true, taken)]);
+    for edge in canvas.edges().values() {
+        for (into, end) in [(true, &edge.to), (false, &edge.from)] {
+            if end.node == node.id {
+                wired.insert((into, end.port.as_str()));
+            }
+        }
+    }
+    let world = Rect::from_min_size(Pos2::ZERO, card.size() / zoom);
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(card.expand(t.handle_radius * zoom.max(1.0))));
+    for (side, ports) in [(Side::Input, inputs), (Side::Output, node.outputs.as_slice())] {
+        for (index, port) in ports.iter().enumerate() {
+            let at = card.min + noodle::anchor(world, side, index, ports.len()).to_vec2() * zoom;
+            let radius = (t.port_radius * zoom).max(t.port_min_radius);
+            let filled = wired.contains(&(side == Side::Input, port.name.as_str()));
+            dot(&painter, at, port.port_type.many, filled, radius, t.wire(port.port_type.modality), t);
+        }
+    }
+}
+
 /// A port's dot: a ring while nothing is wired to it, and longer where it takes several.
 fn dot(painter: &egui::Painter, center: Pos2, many: bool, wired: bool, radius: f32, color: egui::Color32, t: &Tokens) {
     let size = Vec2::splat(radius * 2.0) + Vec2::new(0.0, if many { TALLER * 2.0 * radius / t.port_radius } else { 0.0 });

@@ -3632,14 +3632,15 @@ impl NodeCraftApp {
                 })
             })
             .flatten();
-        if let Some((node, _, _)) = target.filter(|(node, input, _)| accepts(node, input).is_ok())
+        let taken = target.filter(|(node, input, _)| accepts(node, input).is_ok());
+        if let Some((node, input, _)) = taken
             && let Some(rect) = self.painted.get(&node.id).filter(|rect| rect.contains(world))
         {
-            wiring_paint::target(&painter, self.view.rect_to_screen(origin, *rect), self.view.zoom, t);
-        }
-        let taken = target.filter(|(node, input, _)| accepts(node, input).is_ok());
-        if let Some((_, input, at)) = taken {
-            wiring_paint::port(&painter, self.view.to_screen(origin, at), self.view.zoom, t.wire(input.port_type.modality), t);
+            let card = self.view.rect_to_screen(origin, *rect);
+            wiring_paint::target(&painter, card, self.view.zoom, t);
+            if self.view.zoom >= card::BODY_MIN_ZOOM {
+                card::dots_again(&painter, card, (node, self.input_ports.get(node)), canvas, &input.name, self.view.zoom, t);
+            }
         }
         let end = taken.map_or(world, |(_, _, at)| at);
         let points = noodle::bezier(start, end).map(|p| self.view.to_screen(origin, p));
