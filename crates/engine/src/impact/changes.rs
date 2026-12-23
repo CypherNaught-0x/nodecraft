@@ -106,6 +106,10 @@ impl Namer<'_> {
             let what = if new.variation_cards() { "on cards beside their source" } else { "in the card's history" };
             said.line(format!("Puts extra variations {what}"), false);
         }
+        if old.card_layout() != new.card_layout() {
+            let what = if new.card_layout().is_compact() { "Keeps the cards of this canvas low" } else { "Makes every card as tall as what it shows" };
+            said.line(what.to_owned(), false);
+        }
         self.cards(old, new, said);
         self.wires(old, new, said);
         named(said, "field", old.fields(), new.fields(), |field| &field.title);

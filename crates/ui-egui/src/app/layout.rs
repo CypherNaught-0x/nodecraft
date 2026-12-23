@@ -137,6 +137,7 @@ impl NodeCraftApp {
             selection,
             extents,
             gap: f64::from(t.layout_gap),
+            card_layout: self.session.document().canvases().get(&self.canvas).map(nodecraft_graph::Canvas::card_layout).unwrap_or_default(),
             blocked,
         }
     }

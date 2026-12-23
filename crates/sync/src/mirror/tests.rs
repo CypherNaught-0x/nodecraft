@@ -1,5 +1,5 @@
 use super::*;
-use nodecraft_graph::{Change, Changeset, Endpoint, Port};
+use nodecraft_graph::{CardLayout, Change, Changeset, Endpoint, Port};
 use nodecraft_types::{EdgeId, Modality, NodeId, PortType};
 use proptest::prelude::*;
 
@@ -75,6 +75,23 @@ fn a_joiner_gets_the_whole_project() {
     edit(&mut project, vec![Change::Connect { canvas: cid(), edge: edge(1, 1, 2) }]);
     let (_, mut b) = joined(&project);
     assert_eq!(b.materialize().unwrap().unwrap().project, project);
+}
+
+#[test]
+fn how_tall_cards_may_be_is_shared_and_one_that_is_not_known_is_the_default() {
+    let mut project = start();
+    let shared = |project: &Project| project.canvases()[&cid()].card_layout();
+    edit(&mut project, vec![Change::SetCanvasCardLayout { canvas: cid(), layout: CardLayout::Roomy }]);
+    let (mut a, mut b) = joined(&project);
+    assert_eq!(take(&mut b, &mut a), project);
+    let mut here = project.clone();
+    edit(&mut here, vec![Change::SetCanvasCardLayout { canvas: cid(), layout: CardLayout::Compact }]);
+    a.publish(&here).unwrap().unwrap();
+    exchange(&mut a, &mut b);
+    assert_eq!(shared(&take(&mut b, &mut a)), CardLayout::Compact);
+    let newer = serde_json::json!({"header": {"title": "Main", "kind": "canvas", "card_layout": "towering"}});
+    as_written_by_another(&mut b, &[("canvases", cid().to_string(), newer)]);
+    assert_eq!(shared(&b.materialize().unwrap().unwrap().project), CardLayout::Compact);
 }
 
 #[test]

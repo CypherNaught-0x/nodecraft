@@ -53,7 +53,12 @@ fn project(shape: &Shape) -> Project {
     let mut parts = Parts { title: format!("Title {}", shape.title), ..Parts::default() };
     for (id, title, sheet) in &shape.canvases {
         let kind = if *sheet { CanvasKind::Sheet } else { CanvasKind::Canvas };
-        parts.canvases.push(CanvasPart::Header { id: c(*id), title: format!("Canvas {title}"), kind });
+        parts.canvases.push(CanvasPart::Header {
+            id: c(*id),
+            title: format!("Canvas {title}"),
+            kind,
+            card_layout: if title % 2 == 0 { crate::CardLayout::Compact } else { crate::CardLayout::Roomy },
+        });
     }
     for (canvas, id, title, list, field, tag) in &shape.nodes {
         let mut node = Node::new(n(*id), "test.text");

@@ -1,7 +1,7 @@
 //! Atomic selected-node layout using a revision-stamped, scoped host geometry capability.
 use crate::commands::{CommandSpec, Context, Effect, Phase, params};
 use nodecraft_graph::{
-    Change, Changeset, MAX_CHANGES,
+    CardLayout, Change, Changeset, MAX_CHANGES,
     layout::{self, Extent, Mode},
 };
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, ProjectId};
@@ -19,6 +19,8 @@ pub struct LayoutContext {
     pub selection: Vec<NodeId>,
     pub extents: Vec<Extent>,
     pub gap: f64,
+    /// The card layout the extents were measured for.
+    pub card_layout: CardLayout,
     pub blocked: bool,
 }
 #[derive(Deserialize)]
@@ -37,6 +39,14 @@ struct Params {
     /// host builds its geometry for exactly these; absent means the host's current selection.
     #[serde(default, deserialize_with = "nodes")]
     nodes: Option<Vec<NodeId>>,
+    /// How tall the canvas's cards may be from then on, set in the same step as they are arranged for
+    /// it. The host measures them so.
+    #[serde(default)]
+    card_layout: Option<CardLayout>,
+}
+/// The card layout a trusted host should measure for, when the params ask for one.
+pub fn requested_card_layout(value: &Value) -> Option<CardLayout> {
+    serde_json::from_value(value.get("card_layout")?.clone()).ok()
 }
 /// The explicit `nodes` a trusted host should measure, when the params name them. The engine
 /// checks them again against the host's geometry; this only tells the host what to measure.
@@ -53,7 +63,9 @@ fn nodes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<NodeId>>, 
 fn columns<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<usize>, D::Error> {
     usize::deserialize(d).map(Some)
 }
-fn preflight<'a>(c: &'a Context<'_>, value: &Value) -> Result<(&'a LayoutContext, &'a nodecraft_graph::Canvas, Mode, Option<usize>), Error> {
+/// A checked request: what the host measured, the canvas, and what to do.
+type Checked<'a> = (&'a LayoutContext, &'a nodecraft_graph::Canvas, Mode, Option<usize>, Option<CardLayout>);
+fn preflight<'a>(c: &'a Context<'_>, value: &Value) -> Result<Checked<'a>, Error> {
     c.editable()?;
     let p: Params = params(value)?;
     let host = c.resources.require::<LayoutContext>()?;
@@ -83,17 +95,25 @@ fn preflight<'a>(c: &'a Context<'_>, value: &Value) -> Result<(&'a LayoutContext
     if metrics != selected {
         return Err(conflict("layout geometry does not match selection"));
     }
+    let layout = p.card_layout.filter(|layout| *layout != canvas.card_layout());
+    if p.card_layout.unwrap_or(canvas.card_layout()) != host.card_layout {
+        return Err(conflict("layout geometry was measured for other card heights"));
+    }
+    // It changes every card's height, so none may be left where it was.
+    if layout.is_some() && n != canvas.nodes().len() {
+        return Err(conflict("card heights change on the whole canvas: name all of its nodes, or leave out card_layout"));
+    }
     let mode = match p.mode {
         LayoutMode::Grid => Mode::Grid,
         LayoutMode::Layered => Mode::Layered,
     };
     layout::validate_input(canvas, &host.extents, mode, p.columns, host.gap)?;
-    Ok((host, canvas, mode, p.columns))
+    Ok((host, canvas, mode, p.columns, layout))
 }
 #[cfg(test)]
 thread_local! { static ARRANGEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 fn run(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
-    let (host, canvas, mode, columns) = preflight(c, value)?;
+    let (host, canvas, mode, columns, card_layout) = preflight(c, value)?;
     if c.phase == Phase::Preview {
         // Availability admits structure only; Dispatch retains normal staged persistence admission.
         return Ok(Effect::None { result: Value::Null });
@@ -102,10 +122,11 @@ fn run(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     ARRANGEMENTS.with(|n| n.set(n.get() + 1));
     let positions = layout::arrange(canvas, &host.extents, mode, columns, host.gap)?;
     let result = json!({"moved":positions.len()});
-    if positions.is_empty() {
+    if positions.is_empty() && card_layout.is_none() {
         return Ok(Effect::None { result });
     }
-    let changes = Changeset::new(positions.into_iter().map(|(id, pos)| Change::MoveNode { canvas: host.canvas, id, pos }).collect());
+    let heights = card_layout.map(|layout| Change::SetCanvasCardLayout { canvas: host.canvas, layout });
+    let changes = Changeset::new(heights.into_iter().chain(positions.into_iter().map(|(id, pos)| Change::MoveNode { canvas: host.canvas, id, pos })).collect());
     Ok(Effect::Edit { changes, result, gesture: None })
 }
 fn enabled(c: &Context<'_>, v: &Value) -> Result<(), Error> {
@@ -115,7 +136,7 @@ fn enabled(c: &Context<'_>, v: &Value) -> Result<(), Error> {
     Ok(())
 }
 fn schema() -> Value {
-    json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"mode":{"type":"string","enum":["grid","layered"]},"columns":{"type":"integer","minimum":1,"maximum":MAX_CHANGES},"nodes":{"type":"array","items":{"type":"string","format":"uuid"},"minItems":2,"maxItems":MAX_CHANGES,"uniqueItems":true,"description":"Nodes on the shown canvas to arrange; absent means the current selection"}},"required":["mode"],"additionalProperties":false,"allOf":[{"if":{"properties":{"mode":{"const":"layered"}}},"then":{"not":{"required":["columns"]}}}]})
+    json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"mode":{"type":"string","enum":["grid","layered"]},"columns":{"type":"integer","minimum":1,"maximum":MAX_CHANGES},"nodes":{"type":"array","items":{"type":"string","format":"uuid"},"minItems":2,"maxItems":MAX_CHANGES,"uniqueItems":true,"description":"Nodes on the shown canvas to arrange; absent means the current selection"},"card_layout":{"type":"string","enum":["compact","roomy"],"description":"How tall the cards of the canvas may be from then on; needs all of its nodes"}},"required":["mode"],"additionalProperties":false,"allOf":[{"if":{"properties":{"mode":{"const":"layered"}}},"then":{"not":{"required":["columns"]}}}]})
 }
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
@@ -124,7 +145,7 @@ pub fn specs() -> Vec<CommandSpec> {
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: schema,
-        params_doc: "{mode:grid|layered,columns?:integer,nodes?:[uuid]}; atomic layout of `nodes` on the shown canvas (agents: name them rather than relying on the selection), else of the selection, using current host geometry; columns is grid-only.",
+        params_doc: "{mode:grid|layered,columns?:integer,nodes?:[uuid],card_layout?:compact|roomy}; atomic layout of `nodes` on the shown canvas (agents: name them rather than relying on the selection), else of the selection, using current host geometry; columns is grid-only. card_layout also sets how tall this canvas's cards may be (see canvas.set_card_layout) and arranges them for that, in the same undo step; it needs every node of the canvas.",
         enabled,
         run,
     }]
@@ -150,6 +171,7 @@ mod tests {
             selection: ids.clone(),
             extents: ids.iter().map(|id| Extent { id: *id, width: 320.0, height: 220.0, left: 0.0, top: 24.0, right: 16.0, bottom: 8.0 }).collect(),
             gap: 64.0,
+            card_layout: CardLayout::Compact,
             blocked: false,
         }));
         ARRANGEMENTS.with(|n| n.set(0));
@@ -180,6 +202,7 @@ mod tests {
             selection: measured.to_vec(),
             extents: measured.iter().map(|id| Extent { id: *id, width: 320.0, height: 220.0, left: 0.0, top: 24.0, right: 16.0, bottom: 8.0 }).collect(),
             gap: 64.0,
+            card_layout: CardLayout::Compact,
             blocked: false,
         }));
         // A host that measured something else than the caller named must not move either set.
@@ -193,5 +216,43 @@ mod tests {
         assert_eq!(requested_nodes(&json!({"nodes":[ids[1]]})), Some(vec![ids[1]]));
         assert_eq!(requested_nodes(&json!({"nodes":["not an id"]})), None);
         assert_eq!(requested_nodes(&json!({"mode":"grid"})), None);
+    }
+    #[test]
+    fn tidying_a_whole_canvas_changes_its_card_heights_in_the_same_step() {
+        let canvas = CanvasId::from_bytes([1; 16]);
+        let mut project = Project::new(ProjectId::from_bytes([2; 16]), "Tidy").unwrap();
+        Change::AddCanvas { canvas: Canvas::new(canvas, "Canvas") }.apply(&mut project).unwrap();
+        let ids: Vec<_> = (0u128..3).map(|n| NodeId::from_bytes(n.to_le_bytes())).collect();
+        Changeset::new(ids.iter().map(|id| Change::AddNode { canvas, node: Node::new(*id, "test.text") }).collect()).apply(&mut project).unwrap();
+        let mut session = Session::new(project).unwrap();
+        let measured = |session: &Session, ids: &[NodeId], card_layout| LayoutContext {
+            project: session.document().id(),
+            canvas,
+            revision: session.revision(),
+            selection: ids.to_vec(),
+            extents: ids.iter().map(|id| Extent { id: *id, width: 320.0, height: 220.0, left: 0.0, top: 24.0, right: 16.0, bottom: 8.0 }).collect(),
+            gap: 64.0,
+            card_layout,
+            blocked: false,
+        };
+        let ask = json!({"mode": "grid", "card_layout": "roomy"});
+        assert_eq!(requested_card_layout(&ask), Some(CardLayout::Roomy));
+        assert_eq!(requested_card_layout(&json!({"card_layout": 3})), None);
+        // Part of the canvas, or heights measured for the other layout: nothing changes.
+        for (some, layout) in [(&ids[..2], CardLayout::Roomy), (&ids[..], CardLayout::Compact)] {
+            let host = measured(&session, some, layout);
+            session.swap_resource(Some(host));
+            assert_eq!(session.dispatch("canvas.auto_format", &ask).unwrap_err().kind, ErrorKind::Conflict);
+        }
+        assert_eq!(session.revision(), 0);
+        let host = measured(&session, &ids, CardLayout::Roomy);
+        session.swap_resource(Some(host));
+        session.dispatch("canvas.auto_format", &ask).unwrap();
+        let now = |session: &Session| session.document().canvases().get(&canvas).unwrap().clone();
+        assert_eq!((now(&session).card_layout(), session.revision()), (CardLayout::Roomy, 1));
+        assert!(now(&session).nodes().values().any(|node| node.pos != Default::default()));
+        session.dispatch("edit.undo", &json!({})).unwrap();
+        assert_eq!(now(&session).card_layout(), CardLayout::Compact);
+        assert!(now(&session).nodes().values().all(|node| node.pos == Default::default()), "one step takes back both");
     }
 }

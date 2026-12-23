@@ -42,6 +42,7 @@ pub fn layout_context(session: &nodecraft_engine::Session) -> nodecraft_engine::
         extents: selection.iter().map(|id| Extent { id: *id, width: 320.0, height: 220.0, left: 0.0, top: 22.5, right: 10.0, bottom: 10.0 }).collect(),
         selection,
         gap: 64.0,
+        card_layout: Default::default(),
         blocked: false,
     }
 }
