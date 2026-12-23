@@ -9,6 +9,9 @@
 //! - With no API key and no ComfyUI server, a generation card's submit tooltip and the run quote
 //!   name the missing setup ([`NodeCraftApp::providers_ready`]).
 use super::*;
+use crate::controls::{self, Size};
+use crate::icons::Icon;
+use crate::type_roles::Role;
 
 /// Where the "nobody has set up a provider" flag is published for the cards each frame.
 pub(crate) fn providers_ready_id() -> egui::Id {
@@ -22,6 +25,17 @@ fn callout_dismissed_id() -> egui::Id {
 
 /// What a generation card says when no provider is set up yet (#1119).
 pub(crate) const NO_PROVIDER: &str = "No provider is set up yet: add an API key, or a ComfyUI server, before generating";
+
+/// How large area `id` was when it was last drawn.
+fn size_of(ctx: &egui::Context, id: egui::Id) -> Vec2 {
+    egui::AreaState::load(ctx, id).map(|state| state.rect().size()).filter(|size| size.is_finite()).unwrap_or_default()
+}
+
+/// The corner of `rect` once it is moved into `free`. An area told to stay in there would end there
+/// itself, and cut off its own shadow.
+fn kept_in(free: Rect, rect: Rect) -> Pos2 {
+    rect.min.min(free.max - rect.size()).max(free.min)
+}
 
 impl NodeCraftApp {
     /// Is any way to generate set up: a stored API key account, a ComfyUI server, a LiteLLM proxy
@@ -49,7 +63,7 @@ impl NodeCraftApp {
     }
 
     /// Can this window add nodes? A shared-room viewer who isn't editing gets no prompts to.
-    fn can_add_nodes(&self) -> bool {
+    pub(super) fn can_add_nodes(&self) -> bool {
         let probe = json!({"canvas": self.canvas, "id": NodeId::from_bytes([0; 16]), "kind": "source.text", "pos": {"x": 0.0, "y": 0.0}});
         !matches!(self.session.enabled("node.create", &probe), Err(error) if error.kind == ErrorKind::Forbidden)
     }
@@ -58,7 +72,6 @@ impl NodeCraftApp {
     /// and the providers flag the cards read.
     pub(super) fn empty_canvas(&mut self, ui: &egui::Ui, viewport: Rect, blocked: bool, t: &Tokens) {
         // Programmatic and test windows without guidance pay nothing; the cards then assume ready.
-        self.add_node_rect = None;
         if !self.guidance {
             return;
         }
@@ -67,7 +80,6 @@ impl NodeCraftApp {
         if !self.can_add_nodes() {
             return;
         }
-        self.add_node_button(ui.ctx(), viewport, blocked, t);
         let Some(canvas) = self.session.document().canvases().get(&self.canvas) else { return };
         if canvas.nodes().is_empty() {
             self.empty_hint(ui.ctx(), viewport, blocked, t);
@@ -97,50 +109,69 @@ impl NodeCraftApp {
         self.turn_into = None;
     }
 
-    /// The always-there way to add a node without double-clicking (#1119): a floating button in
-    /// the canvas's lower-left corner that opens the quick-add palette in the middle.
-    fn add_node_button(&mut self, ctx: &egui::Context, viewport: Rect, blocked: bool, t: &Tokens) {
-        let mut add = false;
-        let button = egui::Area::new(egui::Id::new("nodecraft.add_node"))
-            .order(egui::Order::Foreground)
-            .pivot(egui::Align2::LEFT_BOTTOM)
-            .fixed_pos(viewport.left_bottom() + Vec2::new(t.card_padding, -t.card_padding))
-            .constrain_to(viewport)
-            .interactable(!blocked)
-            .show(ctx, |ui| {
-                crate::theme::bar_frame(t).inner_margin(t.card_padding * 0.5).show(ui, |ui| {
-                    add = ui
-                        .button("+ Add node")
-                        .on_hover_text(crate::shortcut::with_shortcut(ctx, "Open the quick-add palette in the middle of the canvas", "Command+K"))
-                        .clicked();
-                });
-            });
-        self.add_node_rect = Some(button.response.rect);
-        if add {
-            self.open_palette_in_middle(viewport);
+    /// The canvas between the bars, the rail and the map; in the smallest windows what is left beside
+    /// the button that adds a node, where that is more than above it.
+    fn clear_of_the_frame(&self, viewport: Rect, t: &Tokens) -> Rect {
+        let mut free = self.usable_canvas(t);
+        let frame = self.shell_frame();
+        if frame.room == shell::Room::Tiny
+            && let Some(add) = frame.rail
+        {
+            let beside = Rect::from_min_max(Pos2::new(add.right() + t.space_s, free.top()), viewport.max - Vec2::splat(t.space_s));
+            if beside.is_positive() && beside.area() > free.area() {
+                free = beside;
+            }
         }
+        if free.width() >= t.field_min_width && free.height() >= t.bar_height { free } else { viewport }
     }
 
-    /// The quiet panel in the middle of an empty canvas.
+    /// The quiet panel in the middle of an empty canvas. With little room it is its two buttons.
     fn empty_hint(&mut self, ctx: &egui::Context, viewport: Rect, blocked: bool, t: &Tokens) {
+        let free = self.clear_of_the_frame(viewport, t);
+        let small = free.height() < t.card_width / 2.0;
+        let (padding, size) = if small { (t.space_s, Size::Card) } else { (t.space_l, Size::Panel) };
+        let frame = if small { crate::theme::bar_frame(t) } else { crate::theme::panel_frame(t) };
         let mut add = false;
         let mut techniques = false;
-        egui::Area::new(egui::Id::new("nodecraft.empty_canvas"))
+        let id = egui::Id::new("nodecraft.empty_canvas");
+        let middle = if small { free.center() } else { viewport.center() };
+        egui::Area::new(id)
             .order(egui::Order::Background)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .fixed_pos(viewport.center())
-            .constrain_to(viewport)
+            .fixed_pos(kept_in(free, Rect::from_center_size(middle, size_of(ctx, id))))
+            .constrain(false)
             .interactable(!blocked)
             .show(ctx, |ui| {
-                crate::theme::panel_frame(t).show(ui, |ui| {
-                    ui.set_max_width(t.dialog_width.min(viewport.width() - t.card_padding * 4.0).max(t.field_min_width));
+                frame.inner_margin(padding).show(ui, |ui| {
+                    let most = (free.width() - (padding + t.stroke_hairline) * 2.0).max(1.0);
+                    let buttons = ["Add a node", "Open a Technique…"].map(|words| controls::button(words).size(size));
+                    let [first, second] = buttons.each_ref().map(|button| button.width(ui, t));
+                    let across = first + t.space_s + second <= most;
+                    let wide = if across { first + t.space_s + second } else { first.max(second) };
+                    ui.set_max_width(most.min(t.file_menu_width.max(wide)));
                     ui.vertical_centered(|ui| {
-                        ui.label(crate::type_roles::Role::Name.text("This canvas is empty", t.text));
-                        ui.label(egui::RichText::new("Double-click anywhere to add a node").color(t.text_muted));
-                        add = ui.button("Add a node").on_hover_text("Open the quick-add palette in the middle of the canvas").clicked();
-                        ui.label(egui::RichText::new("Drop images, video or a folder here").color(t.text_muted));
-                        techniques = ui.button("Open a Technique…").on_hover_text("Place a saved Technique or a starter template").clicked();
+                        ui.spacing_mut().item_spacing = Vec2::splat(t.space_xs);
+                        ui.add(egui::Label::new(Role::Name.text("This canvas is empty", t.text)).wrap());
+                        if !small {
+                            for line in ["Double-click anywhere to add a node", "Drop images, video or a folder here"] {
+                                ui.add(egui::Label::new(Role::Hint.text(line, t.text_muted)).wrap());
+                            }
+                            ui.add_space(t.space_s);
+                        }
                     });
+                    let [first, second] = buttons;
+                    let both = |ui: &mut egui::Ui| {
+                        ui.spacing_mut().item_spacing = Vec2::splat(if across { t.space_s } else { t.space_xs });
+                        add = first.show(ui, t).on_hover_text("Open the quick-add palette in the middle of the canvas").clicked();
+                        techniques = second.show(ui, t).on_hover_text("Place a saved Technique or a starter template").clicked();
+                    };
+                    if across {
+                        ui.horizontal(|ui| {
+                            ui.add_space(((ui.available_width() - wide) / 2.0).max(0.0));
+                            both(ui);
+                        });
+                    } else {
+                        ui.vertical_centered(both);
+                    }
                 });
             });
         if add {
@@ -151,26 +182,30 @@ impl NodeCraftApp {
         }
     }
 
-    /// The one-time callout beside the sample card.
+    /// The one-time callout beside the sample card's +, while there is room for it there.
     fn sample_callout(&mut self, ctx: &egui::Context, viewport: Rect, card: Rect, t: &Tokens) {
         let card = self.view.rect_to_screen(viewport.min, card);
         if !card.is_finite() || !viewport.intersects(card) {
             return;
         }
+        let id = egui::Id::new("nodecraft.sample_callout");
+        let (free, size) = (self.clear_of_the_frame(viewport, t), size_of(ctx, id));
+        let beside = card.right_center() + Vec2::new(t.handle_radius * 2.0 + t.control_gap * 2.0, 0.0);
+        if beside.x < free.left() || beside.x + size.x > free.right() || !free.y_range().contains(beside.y) {
+            return;
+        }
         let mut dismiss = false;
-        egui::Area::new(egui::Id::new("nodecraft.sample_callout"))
-            .order(egui::Order::Background)
-            .pivot(egui::Align2::LEFT_CENTER)
-            .fixed_pos(card.right_center() + Vec2::new(t.handle_radius * 2.0 + t.control_gap * 2.0, 0.0))
-            .constrain_to(viewport)
-            .show(ctx, |ui| {
+        egui::Area::new(id).order(egui::Order::Background).fixed_pos(kept_in(free, egui::Align2::LEFT_CENTER.anchor_size(beside, size))).constrain(false).show(
+            ctx,
+            |ui| {
                 crate::theme::bar_frame(t).inner_margin(t.control_gap * 2.0).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Drag from + to connect to a model").color(t.text));
-                        dismiss = crate::history::named(ui.low_button("×"), "Dismiss the tip").on_hover_text("Don't show this tip again").clicked();
+                        dismiss = controls::icon_button(ui, t, Icon::Close, "Dismiss the tip", None, Size::Card, false).clicked();
                     });
                 });
-            });
+            },
+        );
         if dismiss {
             ctx.data_mut(|data| data.insert_temp(callout_dismissed_id(), true));
         }

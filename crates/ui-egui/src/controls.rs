@@ -27,7 +27,7 @@ pub use entry::{Entry, entry, entry_buttons, entry_row, fold, note, standing};
 pub use field::{Field, Setting, search_field, setting_row, slider_row};
 pub(crate) use field::{select_all, typed_row};
 pub use price::{KeyState, Price, price_key, price_key_height, price_key_width};
-pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, name_link, rows_in_view, section_head, section_height, tile};
+pub use rows::{ChoiceRow, MenuRow, ObjectRow, Tile, first_head, name_link, rows_in_view, section_head, section_height, tile};
 
 /// What a button is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,6 +257,11 @@ impl Look {
     }
 }
 
+/// The ground of a button that draws what is in it itself. Returns what its words are written in.
+pub(crate) fn ground(ui: &Ui, response: &Response, rect: Rect, look: Look, off: bool, t: &Tokens) -> Color32 {
+    look.paint(ui, response, rect, off, t)
+}
+
 /// A button that is only `icon`. `name` is what a screen reader hears and, with `keys` (a shortcut as
 /// the engine writes it, "Command+D"), what the tooltip says. `on` while what it opens is open.
 pub fn icon_button(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, keys: Option<&str>, size: Size, on: bool) -> Response {
@@ -284,6 +289,27 @@ fn glyph(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, size: Size, on: bool, 
         };
         icon.paint(ui.ctx(), ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(mark)), ink, t);
         ring(ui, &response, rect, f32::from(t.control_radius), t);
+    }
+    response
+}
+
+/// A tool of the rail: an icon in a square of `side`. `lit` for the one that is used most, `on` while
+/// what it opens is open, `off` painted as what can't be used now.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tool(ui: &mut Ui, t: &Tokens, icon: Icon, name: &str, side: f32, lit: bool, on: bool, off: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), on, name));
+    if ui.is_rect_visible(rect) {
+        let look = if lit { Look::Primary } else { Look::Quiet };
+        let ink = if on && !off {
+            ui.painter().rect_filled(rect, t.control_radius, fill(ui, &response, t.control_fill, t.control_fill_hover, t.control_fill_pressed));
+            t.text
+        } else {
+            look.paint(ui, &response, rect, off, t)
+        };
+        icon.paint(ui.ctx(), ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(t.icon_rail_size)), ink, t);
+        // On the lit one a ring of the same light would not show.
+        if lit { ring(ui, &response, rect, f32::from(t.control_radius), t) } else { ring_inside(ui, &response, rect, f32::from(t.control_radius), t) }
     }
     response
 }
@@ -581,7 +607,7 @@ fn state(ui: &Ui, response: &Response) -> State {
 }
 
 /// A control's ground, which fades to `over` as the pointer arrives and answers a press at once.
-fn fill(ui: &Ui, response: &Response, rest: Color32, over: Color32, pressed: Color32) -> Color32 {
+pub(crate) fn fill(ui: &Ui, response: &Response, rest: Color32, over: Color32, pressed: Color32) -> Color32 {
     let state = state(ui, response);
     let near = ui.ctx().animate_bool_with_time(response.id.with("near"), state != State::Rest, ui.style().animation_time);
     if state == State::Pressed { pressed } else { rest.lerp_to_gamma(over, near) }
@@ -600,6 +626,13 @@ pub(crate) fn ring(ui: &Ui, response: &Response, rect: Rect, radius: f32, t: &To
     }
 }
 
+/// [`ring`] just inside `rect`, for a control of a bar or the rail: outside it there is no room between
+/// its neighbours and the bar's edge.
+pub(crate) fn ring_inside(ui: &Ui, response: &Response, rect: Rect, radius: f32, t: &Tokens) {
+    let inset = t.focus_ring_gap + t.focus_ring_width;
+    ring(ui, response, rect.shrink(inset), (radius - inset).max(0.0), t);
+}
+
 /// `text` on one line, whatever its width; its colour is given when it is painted.
 fn line(ui: &Ui, text: &str, role: StyledRole) -> Arc<Galley> {
     wrapped(ui, text, role, f32::INFINITY)
@@ -613,18 +646,19 @@ fn wrapped(ui: &Ui, text: &str, role: StyledRole, width: f32) -> Arc<Galley> {
 }
 
 /// `text` on one line of at most `width`, ending in … when it is longer.
-fn cut(ui: &Ui, text: &str, role: StyledRole, width: f32) -> Arc<Galley> {
+pub(crate) fn cut(ui: &Ui, text: &str, role: StyledRole, width: f32) -> Arc<Galley> {
     let mut job = LayoutJob::single_section(text.to_owned(), role.format(Color32::PLACEHOLDER));
     job.wrap = TextWrapping::truncate_at_width(width);
     ui.painter().layout_job(job)
 }
 
-/// A shortcut, as [`key_cap`] and the rows of a menu write it.
+/// A shortcut, as [`key_cap`] and the rows of a menu write it: "Equals" and "Minus" are for ears.
 fn keys(ui: &Ui, t: &Tokens, text: &str) -> Arc<Galley> {
     let mut format = Role::Caps.format(Color32::PLACEHOLDER);
     format.font_id.size = t.key_cap_size;
     format.extra_letter_spacing = 0.0;
-    ui.painter().layout_job(LayoutJob::single_section(text.to_owned(), format))
+    let text = text.replace("Equals", "=").replace("Minus", "−");
+    ui.painter().layout_job(LayoutJob::single_section(text, format))
 }
 
 /// How wide [`small_choice`] is.

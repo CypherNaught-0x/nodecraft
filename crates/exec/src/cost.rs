@@ -182,17 +182,18 @@ impl Block {
     }
 }
 
-/// A money amount as text, e.g. `0.25 USD` (trailing zeros trimmed, at most six decimals).
+/// A money amount as text, with two decimals or as many as it needs, up to six: `0.10 USD`, `0.0025 USD`.
 pub fn format_money(money: Money) -> String {
-    let whole = money.micros / 1_000_000;
-    let fraction = money.micros % 1_000_000;
-    let currency = String::from(money.currency);
-    if fraction == 0 {
-        format!("{whole} {currency}")
-    } else {
-        let digits = format!("{fraction:06}");
-        format!("{whole}.{} {currency}", digits.trim_end_matches('0'))
-    }
+    let (cents, rest) = (money.micros / 10_000, money.micros % 10_000);
+    let rest = format!("{rest:04}");
+    format!("{}.{:02}{} {}", cents / 100, cents % 100, rest.trim_end_matches('0'), String::from(money.currency))
+}
+
+/// The number alone, without zeros at its end: what a spending log's CSV has always held (`0.1`, `2`).
+fn plain_amount(money: Money) -> String {
+    let text = format_money(money);
+    let number = text.split_once(' ').map_or(text.as_str(), |(number, _)| number);
+    number.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// The result of checking a quote against the caps.
@@ -1332,8 +1333,7 @@ impl UsageLog {
 fn write_entries_csv<'a>(entries: impl Iterator<Item = &'a UsageEntry>, out: &mut impl std::io::Write) -> std::io::Result<()> {
     out.write_all(b"time_ms,session,node,provider,model,amount,currency,status,idempotency_key\r\n")?;
     for e in entries {
-        let amount = format_money(e.cost);
-        let amount = amount.split_once(' ').map_or(amount.as_str(), |(n, _)| n).to_owned();
+        let amount = plain_amount(e.cost);
         let row = [
             e.at_ms.to_string(),
             cell(&e.session),

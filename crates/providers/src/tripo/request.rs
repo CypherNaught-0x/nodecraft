@@ -1,12 +1,23 @@
-//! A job checked and shaped into Tripo's task body. Nothing here touches the network.
+//! A job checked and shaped into Tripo's request. Nothing here touches the network.
 use super::*;
 use crate::JobInput;
 use serde_json::{Map, Value, json};
 
 /// The views a multiview task takes, in Tripo's order; the front is required.
 pub(super) const VIEWS: [&str; 4] = ["front", "left", "back", "right"];
-/// The model versions offered (Tripo's H3 and H2 lines, which share a price).
-pub(super) const VERSIONS: [&str; 3] = ["v3.1-20260211", "v3.0-20250812", "v2.5-20250123"];
+/// Fewest triangles offered, whatever the version.
+const MIN_FACES: u64 = 1_000;
+/// The model versions offered, what a person calls them, and the most triangles each makes at
+/// standard geometry quality.
+const VERSIONS: [(&str, &str, u64); 5] = [
+    ("v3.5-20261108", "v3.5", 2_000_000),
+    ("v3.1-20260211", "v3.1", 1_500_000),
+    ("v3.0-20250812", "v3.0", 1_000_000),
+    ("P2-20260801", "P2", 50_000),
+    ("P1-20260311", "P1", 20_000),
+];
+/// A version Tripo switched off on 2026-12-01; it refuses it with code 2015.
+const RETIRED: &str = "v2.5-20250123";
 
 pub(super) struct Image<'a> {
     /// The role it came in on: `image`, or one of [`VIEWS`].
@@ -15,13 +26,6 @@ pub(super) struct Image<'a> {
     pub bytes: &'a [u8],
 }
 impl Image<'_> {
-    fn kind(&self) -> &'static str {
-        match self.mime {
-            "image/png" => "png",
-            "image/webp" => "webp",
-            _ => "jpg",
-        }
-    }
     pub fn file_name(&self) -> &'static str {
         match self.mime {
             "image/png" => "image.png",
@@ -49,18 +53,26 @@ fn chars(text: &str, max: usize) -> bool {
 }
 fn options(job: &ProviderJob, task: &str, l: Limits) -> Result<Map<String, Value>, ProviderError> {
     let mut out = Map::new();
+    // Tripo takes no task without a version, and each has its own price: never guess one.
+    let version = job.params.get("model_version").and_then(Value::as_str).ok_or_else(|| invalid("choose a Tripo model version"))?;
+    if version == RETIRED {
+        return Err(invalid("Tripo switched off its v2.5 model on 1 December 2026; choose another model version on the card, then run again"));
+    }
+    let (version, label, most) =
+        VERSIONS.iter().copied().find(|(id, ..)| *id == version).ok_or_else(|| invalid("unknown Tripo model version; choose one the card offers"))?;
+    out.insert("model".into(), json!(version));
     for (name, value) in &job.params {
         match name.as_str() {
-            "model_version" => {
-                let version = value.as_str().filter(|v| VERSIONS.contains(v)).ok_or_else(|| invalid("unknown Tripo model version"))?;
-                out.insert(name.clone(), json!(version));
-            }
+            "model_version" => {}
             "model_seed" | "texture_seed" => {
                 let seed = value.as_u64().filter(|n| *n <= u64::from(u32::MAX)).ok_or_else(|| invalid("a Tripo seed must fit 32 bits"))?;
                 out.insert(name.clone(), json!(seed));
             }
             "face_limit" => {
-                let faces = value.as_u64().filter(|n| (1_000..=1_500_000).contains(n)).ok_or_else(|| invalid("Tripo face limit must be 1000 to 1500000"))?;
+                let faces = value
+                    .as_u64()
+                    .filter(|n| (MIN_FACES..=most).contains(n))
+                    .ok_or_else(|| invalid(format!("Tripo {label} takes a face limit of {MIN_FACES} to {most}; change it on the card, then run again")))?;
                 out.insert(name.clone(), json!(faces));
             }
             "negative_prompt" if task == TEXT => {
@@ -139,32 +151,37 @@ pub(super) fn prepare(job: &ProviderJob, l: Limits) -> Result<Prepared<'_>, Prov
     Ok(Prepared { task, prompt, options: options(job, task, l)?, images })
 }
 impl Prepared<'_> {
+    /// The endpoint that creates this task, under [`API`].
+    pub fn path(&self) -> &'static str {
+        match self.task {
+            IMAGE => "generation/image-to-model",
+            MULTIVIEW => "generation/multiview-to-model",
+            _ => "generation/text-to-model",
+        }
+    }
     /// The task body, given each image's upload token (in `images` order).
     pub fn body(&self, tokens: &[String]) -> Result<Value, ProviderError> {
         if tokens.len() != self.images.len() {
             return Err(malformed("Tripo upload count disagrees with the job"));
         }
-        let file = |image: &Image<'_>, token: &str| json!({"type": image.kind(), "file_token": token});
         let mut body = self.options.clone();
-        body.insert("type".into(), json!(self.task));
         if let Some(prompt) = self.prompt {
             body.insert("prompt".into(), json!(prompt));
         }
         match self.task {
             IMAGE => {
-                let (image, token) = self.images.first().zip(tokens.first()).ok_or_else(|| malformed("Tripo image missing"))?;
-                body.insert("file".into(), file(image, token));
+                let token = tokens.first().ok_or_else(|| malformed("Tripo image missing"))?;
+                body.insert("input".into(), json!(token));
             }
             MULTIVIEW => {
-                // Four slots in Tripo's order; a missing view is an object without a token.
-                let files: Vec<Value> = VIEWS
-                    .iter()
-                    .map(|view| match self.images.iter().zip(tokens).find(|(image, _)| image.role == *view) {
-                        Some((image, token)) => file(image, token),
-                        None => json!({}),
-                    })
-                    .collect();
-                body.insert("files".into(), Value::Array(files));
+                // One object per view sent, named by its side, in Tripo's order.
+                let views = VIEWS.iter().filter_map(|view| {
+                    let (_, token) = self.images.iter().zip(tokens).find(|(image, _)| image.role == *view)?;
+                    let mut named = Map::new();
+                    named.insert((*view).into(), json!(token));
+                    Some(Value::Object(named))
+                });
+                body.insert("inputs".into(), Value::Array(views.collect()));
             }
             _ => {}
         }

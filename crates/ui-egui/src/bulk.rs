@@ -279,6 +279,10 @@ impl Panel {
             *self = Self::default();
             return (false, None);
         }
+        // A docked panel has the whole of a small window: this one waits below it, as it is.
+        if crate::floating::filled(ui.ctx()) {
+            return (false, None);
+        }
         let current = self.snapshot.as_ref().is_some_and(|snapshot| snapshot.matches(session, canvas, ids))
             || self.refused.as_ref().is_some_and(|refused| refused.matches(session, canvas, ids));
         if !current {

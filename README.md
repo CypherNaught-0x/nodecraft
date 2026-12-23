@@ -184,10 +184,10 @@ Notes are cards too, so the brief travels with the work it describes.
 
 ![The dawn treatment framed with the app shell: dot grid, top bar, cards with previews, minimap and zoom badge.](assets/readme/chrome.png)
 
-The shell around the canvas: a minimap with zoom-to-fit and zoom-to-selection, a zoom badge, and a
-top bar of the same commands the shortcuts and the palette drive. Notices — what went wrong, or why
-a key did nothing — are painted into the bottom-left corner, and only when there is something to
-report, so an honest frame has none in it.
+The shell around the canvas: a project bar, a rail of tools, a bar that says what runs and what a run would cost, and a
+small zoom pill with a map to open, all driving the same commands as the shortcuts and the palette.
+Notices — what went wrong, or why a key did nothing — stand at the bottom centre, and only when there
+is something to report. (The picture shows an earlier arrangement.)
 
 </details>
 

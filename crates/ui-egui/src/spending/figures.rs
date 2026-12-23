@@ -486,7 +486,7 @@ mod tests {
             let figures = read(&log, span, GroupBy::Model);
             assert_eq!((figures.bars.len(), figures.days_per_bar), (bars, each), "{span:?}");
             assert_eq!(figures.bars.iter().map(Bar::total).sum::<u64>(), held * 1_000_000, "{span:?}");
-            assert_eq!(figures.total, format!("{held} USD"));
+            assert_eq!(figures.total, format!("{held}.00 USD"));
             assert_eq!(figures.bars.last().unwrap().last, TODAY);
             assert!(figures.bars.windows(2).all(|pair| pair[0].last + 1 == pair[1].first), "no day is missing or in two bars");
         }
@@ -531,10 +531,10 @@ mod tests {
         let started = std::time::Instant::now();
         let (all, week) = (read(&log, Span::All, GroupBy::Provider), read(&log, Span::Week, GroupBy::Provider));
         println!("two readings of {kept} charges: {:?}", started.elapsed());
-        assert_eq!((all.total, week.total.clone()), (format!("{} USD", kept + 2), format!("{kept} USD")));
+        assert_eq!((all.total, week.total.clone()), (format!("{}.00 USD", kept + 2), format!("{kept}.00 USD")));
         assert_eq!((all.behind, week.behind.clone()), (format!("{kept} jobs and older charges"), format!("{kept} jobs")));
-        assert_eq!(older(&week), ("Not in the amount above; their days are no longer kept", "2 USD".to_owned()));
-        assert_eq!(older(&read(&log, Span::All, GroupBy::Provider)).1, "2 USD");
+        assert_eq!(older(&week), ("Not in the amount above; their days are no longer kept", "2.00 USD".to_owned()));
+        assert_eq!(older(&read(&log, Span::All, GroupBy::Provider)).1, "2.00 USD");
     }
 
     #[test]

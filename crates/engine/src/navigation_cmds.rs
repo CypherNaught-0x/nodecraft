@@ -148,7 +148,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Shift+M"),
             alternate_shortcuts: &[],
             input_schema: empty_schema,
-            params_doc: "{}; toggle the live canvas minimap; session-local view state.",
+            params_doc: "{}; toggle the live canvas minimap; view state, remembered with this app's settings.",
             enabled: |c, v| toggle(c, v).map(|_| ()),
             run: toggle,
         },

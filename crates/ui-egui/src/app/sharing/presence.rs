@@ -1,15 +1,15 @@
 //! Who else is in a shared project, and where (#120). Each frame says where this person is (the
 //! open canvas, the pointer over it and the selected cards) when that has changed, at most every
 //! [`SAY_EVERY`]; the others are drawn on the same canvas: a pointer with their name, an outline
-//! round each card they have selected, and their initials beside the Share chip, which take you
+//! round each card they have selected, and their initials in the bar beside Share, which take you
 //! to them.
 use super::*;
 use nodecraft_sync::{MAX_SELECTION, Person, Presence};
 
 /// How often this person says where they are, at most.
 const SAY_EVERY: Duration = Duration::from_millis(50);
-/// The most initials shown beside the Share chip; the rest are counted.
-const MAX_AVATARS: usize = 5;
+/// The most initials shown in the Share panel; the rest are counted.
+pub(super) const MAX_AVATARS: usize = 5;
 /// The most of a name drawn on a pointer.
 const MAX_NAME_CHARS: usize = 24;
 
@@ -121,20 +121,34 @@ impl NodeCraftApp {
         }
     }
 
-    /// Each other person's initial, beside the Share chip; clicking one goes to where they are.
-    pub(super) fn people_avatars(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+    /// How many others are here now.
+    pub(in crate::app) fn people_here(&self) -> usize {
+        let live = self.sharing.as_ref().and_then(|sharing| sharing.live.as_ref()).filter(|live| matches!(live.state, State::Connected(_)));
+        live.map_or(0, |live| live.status.people.len())
+    }
+
+    /// The one other person here, and what they may do.
+    pub(super) fn only_person(&self) -> Option<String> {
+        let live = self.sharing.as_ref()?.live.as_ref().filter(|live| matches!(live.state, State::Connected(_)))?;
+        let [person] = live.status.people.as_slice() else { return None };
+        Some(format!("{} {}", short(&person.name), may(person.role)))
+    }
+
+    /// Each other person's initial, `most` of them in circles of `side`; clicking one goes to where
+    /// they are.
+    pub(in crate::app) fn people_avatars(&mut self, ui: &mut egui::Ui, most: usize, side: f32, t: &Tokens) {
         let Some(live) = self.sharing.as_ref().and_then(|sharing| sharing.live.as_ref()).filter(|live| matches!(live.state, State::Connected(_))) else {
             return;
         };
         let people = &live.status.people;
         let mut go = None;
-        for person in people.iter().take(MAX_AVATARS) {
-            let side = t.presence_avatar;
+        for person in people.iter().take(most) {
             // The hit square is at least `min_target`, the painted circle stays `side` (#1114).
             let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(side.max(t.min_target)), egui::Sense::click());
             let color = color(t, person);
             ui.painter().circle_filled(rect.center(), side * 0.5, color);
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initial(&person.name), egui::FontId::proportional(t.label_size), t.presence_ink);
+            controls::ring(ui, &response, Rect::from_center_size(rect.center(), egui::Vec2::splat(side)), side * 0.5, t);
             let role = may(person.role);
             let hint = if person.presence.canvas.is_some() { "click to go to them" } else { "not on a canvas" };
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, short(&person.name)));
@@ -142,12 +156,8 @@ impl NodeCraftApp {
                 go = Some(person.presence.clone());
             }
         }
-        // One alone has the room to be called by name.
-        if let [person] = people.as_slice() {
-            ui.add(egui::Label::new(Type::Hint.text(format!("{} {}", short(&person.name), may(person.role)), t.text_muted)).truncate());
-        }
-        if people.len() > MAX_AVATARS {
-            ui.label(egui::RichText::new(format!("+{}", people.len() - MAX_AVATARS)).color(t.text_muted));
+        if people.len() > most {
+            ui.label(Type::Hint.text(format!("+{}", people.len() - most), t.text_muted));
         }
         if let Some(presence) = go {
             self.go_to(&presence);

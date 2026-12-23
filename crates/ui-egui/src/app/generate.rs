@@ -860,14 +860,20 @@ impl NodeCraftApp {
         }
         let t = self.theme.tokens();
         let screen = self.view.rect_to_screen(viewport.min, rect);
-        // Painted includes the cull margin; a card out of view gets no floating toolbar.
-        if !screen.intersects(viewport) {
+        // Painted includes the cull margin; a card out of view, or behind what stands beside the canvas or
+        // fills it, gets no floating toolbar.
+        let frame = self.shell_frame();
+        let free = frame.content;
+        if !screen.intersects(free) || (frame.dock.is_some() && !frame.beside) {
             return intents;
         }
         let above = card::outer_insets(t, self.view.zoom, false).1 * self.view.zoom + t.toolbar_gap + t.toolbar_height;
-        // Held below the application row, which spans the canvas's top at most widths (#1115).
-        let top = viewport.top().max(self.topbar_rect().bottom() + t.navigation_gap).min(viewport.bottom());
-        let pos = Pos2::new(screen.left(), (screen.top() - above).max(top));
+        // Held below the bars (#1115), and between the rail and the dock or the window's edge. It is as
+        // wide as it was last drawn: the first time it is only measured.
+        let area = egui::Id::new(("generation_toolbar", id));
+        let width = egui::AreaState::load(ui.ctx(), area).map_or(0.0, |state| state.rect().width());
+        let left = screen.left().min(free.right() - width).max(free.left());
+        let pos = Pos2::new(left, (screen.top() - above).max(free.top()));
         let shown = |name: &str| cached.visible.contains(name);
         let editable = |name: &str| cached.enabled.as_ref().is_none_or(|names| names.contains(name));
         let canvas = self.session.document().canvases().get(&self.canvas);
@@ -886,7 +892,7 @@ impl NodeCraftApp {
         let downloads = result.as_ref().ok().and_then(Option::as_deref).unwrap_or_default();
         let mut download_all = false;
         let mut save_intent = None;
-        egui::Area::new(egui::Id::new(("generation_toolbar", id))).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
+        egui::Area::new(area).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
             crate::stock::live_ui(ui, interactive, |ui| {
                 crate::theme::bar_frame(t).inner_margin(t.control_gap)
                     .show(ui, |ui| {

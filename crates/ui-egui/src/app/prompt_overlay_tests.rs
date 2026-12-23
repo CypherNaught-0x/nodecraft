@@ -236,7 +236,7 @@ fn unscoped_palette_helpers_never_grant_live_navigation_capabilities() {
         h.state_mut().dispatch_palette_command(id);
         assert!(h.state().notice.is_some(), "raw palette dispatch also refuses {id}");
     }
-    assert!(h.state().navigation.visible, "minimap stayed visible");
+    assert!(!h.state().navigation.visible, "the map stayed closed");
     assert!(h.state().prompt_overlays, "overlays stayed visible");
 }
 
@@ -440,6 +440,7 @@ fn a_marquee_in_flight_owns_h_until_it_is_released() {
 #[test]
 fn a_held_minimap_owns_h_until_the_pointer_is_released() {
     let mut h = image();
+    h.state_mut().navigation.visible = true;
     let at = map(&h).center();
     raw(&mut h, [egui::Event::PointerMoved(at), pointer(at, true)]);
     assert!(h.state().navigation.pointer_owned, "the minimap owns this press");

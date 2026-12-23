@@ -23,9 +23,6 @@ fn add_cube(h: &mut Harness<'static, NodeCraftApp>) -> NodeId {
     let id = NodeId::from_bytes([60; 16]);
     let at = nodecraft_graph::Position { x: 100.0, y: -190.0 };
     import_files(&mut h.state_mut().session, canvas, at, 300.0, &[Incoming { name: "cube.obj", bytes: CUBE }], &[id]).unwrap();
-    // The map would lie over the card's buttons.
-    let ctx = h.ctx.clone();
-    h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
     id
 }
 
@@ -467,7 +464,7 @@ fn click_until(
 fn mesh569_real_format_control_selects_stl_and_undoes_in_both_themes() {
     for theme in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Light] {
         let mut h = harness();
-        // Tall enough that Fit all, which keeps clear of the application row, shows the controls.
+        // Tall enough that Fit all, which keeps clear of the bars, shows the controls.
         h.set_size(Vec2::new(1000.0, 1000.0));
         h.run_steps(2);
         h.state_mut().theme = theme;

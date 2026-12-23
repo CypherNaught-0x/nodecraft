@@ -143,6 +143,12 @@ impl StockUi for Ui {
         let id = SubMenu::id_from_widget_id(self.next_auto_id());
         let open = MenuState::from_ui(self, |state, _| state.open_item == Some(id));
         let row = MenuRow { icon: Some(icon), name, submenu: true, open, ..Default::default() }.show(self, t);
+        // egui opens it under the pointer wherever the row is, also scrolled out of the menu's list: then
+        // it came up over the rows by itself while the pointer still stood on the button of the menu.
+        let pointed = self.ctx().pointer_latest_pos().is_some_and(|pos| self.clip_rect().contains(pos));
+        if !(open || pointed || row.clicked() || row.has_focus()) {
+            return None;
+        }
         let config = MenuConfig::find(self).style(menu_rows);
         let room = (self.ctx().content_rect().width() - t.navigation_margin * 2.0).max(t.control_height);
         let shown = SubMenu::new().config(config).show(self, &row, |ui| {
@@ -179,9 +185,12 @@ impl StockUi for Ui {
 
     fn menu_problem(&mut self, text: &str) {
         let t = tokens(self);
-        note(self, t, |ui| {
+        // Its sign stands where the rows have theirs, and its words where they have their names.
+        egui::Frame::NONE.inner_margin(egui::vec2(t.space_s, t.space_xs)).show(self, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.style_mut().override_text_style = Some(egui::TextStyle::Small);
-            crate::feedback::inline_error(ui, t, text)
+            ui.spacing_mut().item_spacing.x = t.space_s;
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| crate::feedback::inline_error(ui, t, text));
         });
     }
 
@@ -276,6 +285,8 @@ pub(crate) fn menu_rows(style: &mut egui::Style) {
     menu_style(style);
     let [_, wide] = t.shadow_float;
     style.visuals.popup_shadow = wide;
+    style.visuals.menu_corner_radius = t.panel_radius.into();
+    style.spacing.menu_margin = t.space_xs.into();
     style.spacing.button_padding = egui::vec2(t.space_s, 0.0);
     style.spacing.item_spacing.y = 0.0;
     style.spacing.interact_size.y = t.control_height;
@@ -543,16 +554,19 @@ mod tests {
         assert!(inks.into_iter().all(|ink| ink == t.text), "the words stay the colour of all words");
     }
 
-    /// A tooltip is too low for the wide shadow, which egui would draw with lines through its corners.
+    /// A tooltip is too low for the wide shadow, which egui would draw with lines through its corners, and
+    /// its words need more room around them than the rows of a menu.
     #[test]
-    fn menus_cast_the_wide_shadow_and_tooltips_the_near_one() {
+    fn menus_and_tooltips_have_their_own_shadow_and_margin() {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx, ThemeKind::Light);
         let mut style = (*ctx.global_style()).clone();
         let [near, wide] = ThemeKind::Light.tokens().shadow_float;
         assert_eq!(style.visuals.popup_shadow, near);
+        assert_eq!((style.spacing.menu_margin, style.visuals.menu_corner_radius), (egui::Margin::symmetric(10, 6), 8.into()));
         menu_rows(&mut style);
         assert_eq!(style.visuals.popup_shadow, wide);
+        assert_eq!((style.spacing.menu_margin, style.visuals.menu_corner_radius), (4.into(), 12.into()));
     }
 
     /// A menu at the pointer is as wide as the others, not as wide as what it was opened on, and never

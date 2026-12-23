@@ -147,6 +147,10 @@ pub struct PluginsPanel {
 /// Publisher claims shown before the rest fold away.
 const SHOWN_CLAIMS: usize = 6;
 
+fn panel_id() -> egui::Id {
+    egui::Id::new("nodecraft.plugins")
+}
+
 /// The publisher's claims in a rights answer, as lines to show.
 fn claim_lines(v: Option<&Value>) -> Vec<String> {
     let mut lines = Vec::new();
@@ -477,9 +481,9 @@ impl PluginsPanel {
         }
         let mut open = self.open;
         let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
-        let panel = crate::floating::panel(ctx, "Plugins", egui::Id::new("nodecraft.plugins"), crate::floating::Home::RightTop, t);
+        let panel = crate::floating::panel(ctx, "Plugins", panel_id(), crate::floating::Home::RightTop, t);
         // Answered below what scrolls, where there is the room, so that the answers are in sight.
-        let footer = crate::floating::has_footer(ctx, t);
+        let footer = crate::floating::has_footer(ctx, panel_id(), t);
         let question = self.question();
         let mut answer = None;
         let below = question.as_ref().filter(|_| footer).map(|question| |ui: &mut egui::Ui| answer = question.answers(ui, t));
@@ -722,7 +726,7 @@ impl PluginsPanel {
 
     /// The answers under the question itself, in a window too short for a footer.
     fn answers_here(&mut self, ui: &mut egui::Ui, session: &mut Session, t: &Tokens) {
-        if crate::floating::has_footer(ui.ctx(), t) {
+        if crate::floating::has_footer(ui.ctx(), panel_id(), t) {
             return;
         }
         if let Some(question) = self.question() {

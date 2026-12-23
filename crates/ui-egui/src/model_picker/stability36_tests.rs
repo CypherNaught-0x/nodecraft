@@ -33,7 +33,7 @@ fn stability36_picker_selects_image_audio_and_mesh_with_per_call_rates_in_both_t
         for (id, label, output, rate) in [
             ("stability.image-core", "Stable Image Core", Modality::Image, "0.03 USD / call"),
             ("stability.audio3", "Stable Audio 3 Large", Modality::Audio, "0.08 USD / call"),
-            ("stability.fast-3d", "Stable Fast 3D", Modality::Mesh, "0.1 USD / call"),
+            ("stability.fast-3d", "Stable Fast 3D", Modality::Mesh, "0.10 USD / call"),
         ] {
             let wiring = if output == Modality::Mesh { Wiring::new(output).with(Modality::Image, 1) } else { Wiring::new(output).with_inline_prompt() };
             let mut h = scene(Harness::builder(), theme, true, wiring);

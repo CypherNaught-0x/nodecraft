@@ -63,6 +63,17 @@ pub(super) fn tag_menu(ui: &mut egui::Ui, canvas: &Canvas, selection: &Selection
     })
     .flatten()
 }
+/// What the panel holds; in a `short` one all of it scrolls, not only the tags.
+fn whole(ui: &mut egui::Ui, rect: Rect, short: bool, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::NONE.inner_margin(t.space_s).show(ui, |ui| {
+        if !short {
+            return add(ui);
+        }
+        let room = (rect.height() - t.space_s * 2.0).max(1.0);
+        egui::ScrollArea::vertical().id_salt("tag_filter").min_scrolled_height(room).max_height(room).show(ui, add).inner
+    });
+}
+
 impl NodeCraftApp {
     fn sync_tag_session(&mut self) {
         let identity = self.session.view_identity();
@@ -111,36 +122,23 @@ impl NodeCraftApp {
     }
     pub(super) fn tag_rect(&self) -> Rect {
         let t = self.theme.tokens();
-        let available = (self.viewport.width() - 2.0 * t.navigation_margin).max(1.0);
-        let left = self.viewport.min.x + t.navigation_margin;
-        let width_limit = if self.tag_filter.open && self.comments.open { ((available - t.navigation_gap) / 2.0).max(1.0) } else { available };
-        let width = if self.tag_filter.open { t.tag_panel_width } else { t.search_button_width }
-            .min(width_limit)
-            .min((self.viewport.max.x - t.navigation_margin - left).max(1.0));
-        let top = if !self.tag_filter.open {
-            self.topbar_rect().top() + t.navigation_gap
-        } else if self.search.open {
-            self.search_rect().bottom() + t.navigation_gap
-        } else {
-            self.topbar_rect().bottom() + t.navigation_gap
-        };
-        let height =
-            if self.tag_filter.open { t.tag_panel_height } else { t.navigation_toolbar_height }.min((self.viewport.max.y - top - t.navigation_margin).max(1.0));
+        let frame = self.shell_frame();
+        let left = self.panel_left();
+        let width = t.tag_panel_width.min((frame.actions.right().min(frame.content.right()) - left).max(1.0));
+        let top = if self.search.open { self.search_rect().bottom() + t.navigation_gap } else { frame.content.top() };
+        let height = t
+            .tag_panel_height
+            .min((self.viewport.max.y - top - frame.room.margin(t).max(self.notices.strip().min((self.viewport.max.y - top) / 2.0))).max(1.0));
         Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, height))
     }
-    fn tag_context(&mut self, ctx: &egui::Context) -> TagFilterContext {
-        self.tag_context_scoped(ctx, None)
-    }
-    /// The filter's context, with the popup `owner` (the top bar's More menu, which lists the
-    /// Tag filter entry when the row has no room for it) not counting as a blocking popup.
-    pub(super) fn tag_context_scoped(&mut self, ctx: &egui::Context, owner: Option<egui::Id>) -> TagFilterContext {
+    pub(super) fn tag_context(&mut self, ctx: &egui::Context) -> TagFilterContext {
         self.sync_tag_session();
         self.tag_filter.sync(self.session.document(), self.canvas, self.session.revision());
         TagFilterContext {
             canvas: self.canvas,
             viewport_available: canvas::valid_rect(self.viewport) && self.viewport.width() > 0.0 && self.viewport.height() > 0.0,
             blocked: self.tag_definition.is_some()
-                || (egui::Popup::is_any_open(ctx) && !owner.is_some_and(|id| egui::Popup::is_id_open(ctx, id)))
+                || egui::Popup::is_any_open(ctx)
                 || canvas::text_input_focused(ctx)
                 || (self.text_focused && !self.tag_owns_focus(ctx))
                 || self.drag.is_some()
@@ -239,7 +237,7 @@ impl NodeCraftApp {
             ctx.request_repaint();
         }
         if !self.tag_filter.open {
-            // Closed, the filter is the top bar's Tag filter entry (#1123); a filter still applies.
+            // Closed, the filter is in the project menu (#1123) and, while it applies, a chip beside the project bar.
             // The panel's area stays alive, empty and inert, so opening it keeps its place in the
             // stacking order instead of jumping above a popup opened before it.
             egui::Area::new(ui.id().with("tag_filter_overlay"))
@@ -255,6 +253,7 @@ impl NodeCraftApp {
         }
         let rect = self.tag_rect();
         let t = self.theme.tokens();
+        let short = rect.height() < t.tag_panel_height * 0.65;
         let allowed = !self.tag_context(&ctx).blocked;
         if !allowed {
             self.tag_focus_pending = false;
@@ -285,7 +284,7 @@ impl NodeCraftApp {
                 ui.set_max_size(rect.size());
                 crate::theme::paint_panel(ui.painter(), rect, t);
                 ui.set_clip_rect(rect);
-                egui::Frame::NONE.inner_margin(t.space_s).show(ui, |ui| {
+                whole(ui, rect, short, t, |ui| {
                     crate::stock::live_ui(ui, allowed, |ui| {
                         ui.spacing_mut().item_spacing = Vec2::splat(t.space_xs);
                         let mut keep = |r: &egui::Response| {
@@ -365,7 +364,7 @@ impl NodeCraftApp {
                             return;
                         }
                         let hint = Type::Hint.line_height() + t.space_xs;
-                        let room = (rect.bottom() - ui.cursor().min.y - t.space_s - hint).max(1.0);
+                        let room = (rect.bottom() - ui.cursor().min.y - t.space_s - hint).max(if short { t.control_height * 3.0 } else { 1.0 });
                         egui::ScrollArea::vertical().id_salt("filter_tags").min_scrolled_height(room).max_height(room).auto_shrink([false; 2]).show_rows(
                             ui,
                             t.control_height,
@@ -657,6 +656,10 @@ mod tests {
     fn actual_disabled_button_preserves_dirty_parameter_and_title_and_restores_focus_policy() {
         for title in [false, true] {
             let mut h = harness();
+            // The chip of an active filter is the button in the frame.
+            let ctx = h.ctx.clone();
+            h.state_mut().dispatch_tag_filter(&ctx, "canvas.tag_filter_set", &json!({"tags": [], "untagged": true})).unwrap();
+            h.run();
             if title {
                 let rect = *h.state().painted.values().next().unwrap();
                 let point = h.state().view.rect_to_screen(h.state().viewport.min, rect).left_top() + Vec2::new(50.0, -12.0);
@@ -678,7 +681,7 @@ mod tests {
             let owner = h.ctx.memory(|m| m.focused()).unwrap();
             let policy = h.ctx.options(|o| o.input_options.surrender_focus_on);
             let original = h.state().session.document().clone();
-            let point = h.get_by_role_and_label(Role::Button, "Tag filter").rect().center();
+            let point = h.get_by_role_and_label(Role::Button, &format!("Tag filter ({} matches)", h.state().tag_filter.results.len())).rect().center();
             press_at(&mut h, point, egui::PointerButton::Primary);
             assert_eq!(h.ctx.memory(|m| m.focused()), Some(owner));
             assert!(!h.state().tag_filter.open);

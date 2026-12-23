@@ -6,6 +6,10 @@ use std::collections::BTreeSet;
 
 const FIT_CLAMP_NOTICE: &str = "Nodes are too spread out to fit at minimum zoom; the view is centered at 10%.";
 
+/// Where the browser keeps whether the map is open.
+#[cfg(target_arch = "wasm32")]
+const WEB_MAP: &str = "nodecraft.minimap";
+
 /// Screen space kept free around fitted cards: their titles and handles keep a least size.
 fn fit_padding(t: &Tokens) -> f32 {
     t.fit_padding + t.title_min_screen_px + t.handle_min_screen_radius
@@ -17,13 +21,24 @@ impl NodeCraftApp {
     pub fn is_navigation_command(id: &str) -> bool {
         matches!(id, "canvas.fit_all" | "canvas.fit_selection" | "canvas.minimap_toggle" | "canvas.prompt_overlays_toggle" | "canvas.pan_to")
     }
-    /// The canvas no floating chrome covers: below the application row, and above the minimap and
-    /// the "+ Add node" button.
+    /// The canvas without the panel docked beside it, whose lower right corner the map and its row keep.
+    pub(super) fn beside_dock(&self) -> Rect {
+        let frame = self.shell_frame();
+        match frame.dock.filter(|_| frame.beside) {
+            Some(dock) => self.viewport.with_max_x(dock.left().max(self.viewport.left())),
+            None => self.viewport,
+        }
+    }
+    /// The canvas no floating chrome covers: below the bars, right of the rail and above the minimap.
     pub(super) fn usable_canvas(&self, t: &Tokens) -> Rect {
-        let mut usable = self.navigation.usable(self.viewport, t);
-        usable.min.y = usable.min.y.max(self.topbar_rect().bottom() + t.navigation_gap);
-        if let Some(button) = self.add_node_rect {
-            usable.max.y = usable.max.y.min(button.top() - t.navigation_gap);
+        let mut usable = self.navigation.usable(self.beside_dock(), t);
+        let frame = self.shell_frame();
+        usable.min = usable.min.max(frame.content.min);
+        usable.max.x = usable.max.x.min(frame.content.max.x);
+        if frame.room == super::shell::Room::Tiny
+            && let Some(add) = frame.rail
+        {
+            usable.max.y = usable.max.y.min(add.top() - t.navigation_gap);
         }
         usable
     }
@@ -31,10 +46,10 @@ impl NodeCraftApp {
     /// short for that, everything above the minimap, so fitting stays available there.
     fn fit_area(&self, t: &Tokens) -> Rect {
         let clear = self.usable_canvas(t);
-        if clear.height() > 2.0 * fit_padding(t) { clear } else { self.navigation.usable(self.viewport, t) }
+        if clear.height() > 2.0 * fit_padding(t) { clear } else { self.navigation.usable(self.beside_dock(), t) }
     }
     /// The world point that 100% zoom puts in the middle of the canvas: the middle of the cards,
-    /// or a little above it when the topmost card would otherwise sit under the application row
+    /// or a little above it when the topmost card would otherwise sit under the bars
     /// and there is room below to move down into.
     pub(super) fn home_clear_of_row(&self, cards: Rect) -> Pos2 {
         let t = self.theme.tokens();
@@ -202,7 +217,10 @@ impl NodeCraftApp {
                     .ok_or_else(|| Error::new(ErrorKind::Conflict, "canvas is too small to fit nodes"))?
                     .clamped;
             }
-            Some("minimap_toggle") => self.navigation.visible = !self.navigation.visible,
+            Some("minimap_toggle") => {
+                self.navigation.visible = !self.navigation.visible;
+                self.keep_map(self.navigation.visible);
+            }
             Some("prompt_overlays_toggle") => self.prompt_overlays = !self.prompt_overlays,
             Some("pan_to") => {
                 let x = intent.get("x").and_then(Json::as_f64).ok_or_else(|| Error::new(ErrorKind::InvalidInput, "pan target is unavailable"))?;
@@ -226,6 +244,33 @@ impl NodeCraftApp {
         }
         Ok(json!({"zoom":self.view.zoom,"minimap_visible":self.navigation.visible,"prompt_overlays_visible":self.prompt_overlays,"clamped":clamped}))
     }
+    /// Remembers whether the map is open, for this window and the next.
+    fn keep_map(&mut self, open: bool) {
+        self.canvas_prefs.minimap = open;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(store) = &mut self.store
+            && store.get().canvas.minimap != open
+        {
+            store.update(|settings| settings.canvas.minimap = open);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            use nodecraft_engine::secrets::OriginStorage;
+            if let Err(error) = crate::web_storage::LocalStorage.set(WEB_MAP, if open { "open" } else { "closed" }) {
+                log::warn!("{WEB_MAP} wasn't kept in this browser: {error}");
+            }
+        }
+    }
+    /// Whether the map was open when this window was last used.
+    pub(super) fn map_was_open(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            use nodecraft_engine::secrets::OriginStorage;
+            crate::web_storage::LocalStorage.get(WEB_MAP).ok().flatten().as_deref() == Some("open")
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.canvas_prefs.minimap
+    }
     pub(super) fn minimap_input_owned(&mut self, ctx: &egui::Context) -> bool {
         if self.navigation.pointer_owned || self.navigation.drag.is_some() {
             return true;
@@ -235,23 +280,20 @@ impl NodeCraftApp {
         if !self.navigation.visible || !ctx.input(|i| i.pointer.primary_pressed()) {
             return false;
         }
-        // Right-side discussion chrome may cover the minimap in a short viewport. Its
+        // A panel that fills a small window covers the minimap. Its
         // foreground press must not also admit a map pan before the overlays are drawn.
-        let discussion_press = ctx.input(|input| {
+        let press = ctx.input(|input| {
             input.events.iter().find_map(|event| match event {
                 egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
                 _ => None,
             })
         });
-        // Area remembers the actual content-shrunk response bounds, not the panel's
-        // maximum scrolling budget. Before its first draw retain conservative ownership.
-        let panel = ctx.memory(|memory| memory.area_rect(egui::Id::new("discussions_panel"))).unwrap_or_else(|| self.discussion_rect());
-        if discussion_press.is_some_and(|pos| self.comments_toolbar_rect().contains(pos) || self.comments.open && panel.contains(pos)) {
+        if press.is_some_and(|pos| self.shell_frame().pieces().any(|(_, rect)| rect.contains(pos))) {
             return false;
         }
         let context = self.navigation_context(ctx, "canvas.pan_to", &json!({"x":0,"y":0}));
         let pan = self.navigation_enabled_with_context(context, "canvas.pan_to", &json!({"x":0,"y":0})).is_ok() && !self.navigation.geometry.error;
-        self.navigation.press_pending(ctx, self.viewport, pan, self.theme.tokens())
+        self.navigation.press_pending(ctx, self.beside_dock(), pan, self.theme.tokens())
     }
     pub(super) fn navigation_overlay(&mut self, ui: &mut egui::Ui, press_admitted: Option<bool>) -> bool {
         // Decide ownership/availability before consuming any key. An editor, popup,
@@ -296,11 +338,18 @@ impl NodeCraftApp {
         });
         // The minimap shows a collapsed field as its header, as the canvas does (#707).
         let (membership, collapsed) = self.collapsed_fields(self.view.zoom);
+        let t = self.theme.tokens();
+        let nodes = self.session.document().canvases().get(&self.canvas).map(|canvas| canvas.nodes());
+        let color = |id: NodeId| {
+            let output = nodes.and_then(|nodes| nodes.get(&id)).and_then(|node| node.outputs.first());
+            output.map_or(t.text_muted, |port| t.wire(port.port_type.modality))
+        };
         let (blocked, actions) = self.navigation.show(
             ui,
             crate::navigation::OverlayInput {
                 view: self.view,
                 viewport: self.viewport,
+                corner: self.beside_dock(),
                 selection: &self.selection,
                 all_enabled: all,
                 selection_enabled: selected,
@@ -310,6 +359,7 @@ impl NodeCraftApp {
                 preview,
                 hidden: &membership.hidden,
                 collapsed: &collapsed,
+                color: &color,
                 canvas_gesture: self.wiring.is_some()
                     || self.drag.is_some()
                     || self.marquee.is_some()
@@ -319,7 +369,8 @@ impl NodeCraftApp {
                 tokens: self.theme.tokens(),
             },
         );
-        for (id, params) in actions {
+        let asked = if reset_blocked { None } else { self.shell.view_asked.take() };
+        for (id, params) in actions.into_iter().chain(asked.map(|id| (id, json!({})))) {
             // Reset is a view-only action rather than an engine command; share admission.
             if id == "reset" && reset_blocked {
                 continue;
@@ -528,9 +579,9 @@ mod tests {
         h.run();
         assert_eq!(h.state().navigation.visible, !visible);
         use egui_kittest::kittest::Queryable;
-        h.get_by_role_and_label(egui::accesskit::Role::Button, "Show map").click();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, if visible { "Show map" } else { "Hide map" }).click();
         h.run();
-        assert!(h.state().navigation.visible);
+        assert_eq!(h.state().navigation.visible, visible);
         assert_eq!(h.state().session.document(), &original);
         assert_eq!(h.state().session.revision(), 0);
         assert!(!h.state().session.can_undo());
@@ -543,6 +594,7 @@ mod tests {
         h.state_mut().notice = Some("Provider failed earlier".into());
         h.state_mut().selection.only(NodeId::from_bytes([3; 16]));
         let selection = h.state().selection.clone();
+        h.state_mut().navigation.visible = true;
         let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
         let from = map.center() + Vec2::new(30.0, 0.0);
         button(&mut h, from, true);
@@ -618,8 +670,8 @@ mod tests {
         let decorated = crate::navigation::decorated(actual, app.theme.tokens());
         assert!(app.usable_canvas(app.theme.tokens()).contains_rect(app.view.rect_to_screen(app.viewport.min, decorated)));
     }
-    /// Every card, with its title and handles, is clear of the application row, the minimap and
-    /// the "+ Add node" button after Fit all and Fit selected.
+    /// Every card, with its title and handles, is clear of the bars, the rail and the minimap
+    /// after Fit all and Fit selected.
     #[test]
     fn fitted_cards_stay_clear_of_the_floating_chrome() {
         for (size, map) in [(Vec2::new(1440.0, 900.0), true), (Vec2::new(1440.0, 900.0), false), (Vec2::new(1000.0, 700.0), true)] {
@@ -628,7 +680,7 @@ mod tests {
             let mut h = Harness::builder().with_size(size).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), base);
             h.run();
             let ctx = h.ctx.clone();
-            if !map {
+            if map {
                 h.state_mut().dispatch_navigation(&ctx, "canvas.minimap_toggle", &json!({})).unwrap();
                 h.run();
             }
@@ -640,14 +692,14 @@ mod tests {
                 let app = h.state();
                 let t = app.theme.tokens();
                 let overlay = crate::navigation::layout(app.viewport, map, t).overlay;
-                let button = app.add_node_rect.expect("the button is drawn");
-                let row = app.topbar_rect();
-                assert!(row.is_positive() && button.is_positive());
+                let frame = app.shell_frame();
                 for (id, rect) in &app.navigation.geometry.rects {
                     let card = app.view.rect_to_screen(app.viewport.min, crate::navigation::decorated(*rect, t));
                     assert!(app.viewport.contains_rect(card), "{command} {id:?} {card:?}");
-                    assert!(card.top() > row.bottom(), "{command} at {size:?}: {card:?} is under the row {row:?}");
-                    assert!(!card.intersects(overlay) && !card.intersects(button), "{command} at {size:?}: {card:?} {overlay:?} {button:?}");
+                    for (name, piece) in frame.pieces() {
+                        assert!(piece.is_positive() && !card.intersects(piece), "{command} at {size:?}: {card:?} is under {name} {piece:?}");
+                    }
+                    assert!(!card.intersects(overlay), "{command} at {size:?}: {card:?} {overlay:?}");
                 }
             }
         }
@@ -758,7 +810,7 @@ mod tests {
     fn active_box_gesture_cannot_be_stolen_by_the_minimap() {
         let mut h = harness();
         let original = h.state().view;
-        let from = Pos2::new(50.0, 180.0); // Clear canvas below the reserved Tag control.
+        let from = Pos2::new(120.0, 180.0); // Clear canvas beside the tools.
         h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
         h.hover_at(from);
         h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::SHIFT });
@@ -803,6 +855,8 @@ mod tests {
     fn small_viewport_hides_its_map_and_fit_enabled_matches_dispatch_padding() {
         let mut h = Harness::builder().with_size(Vec2::new(1000.0, 240.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app());
         let ctx = h.ctx.clone();
+        h.state_mut().navigation.visible = true;
+        h.run();
         // Too short for the map (#1115): it hides itself, so Fit has the canvas above the toolbar.
         assert!(h.state().navigation.visible);
         assert!(!crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map_shown);
@@ -814,7 +868,7 @@ mod tests {
         // Fit padding includes minimum screen-sized title and handles, not only base padding.
         let t = h.state().theme.tokens();
         let boundary = 2.0 * (t.fit_padding + t.title_min_screen_px + t.handle_min_screen_radius);
-        let reserved = t.navigation_toolbar_height + t.navigation_margin + t.navigation_gap;
+        let reserved = t.zoom_pill_height + t.space_s + t.navigation_gap;
         h.state_mut().viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, reserved + boundary));
         assert!(h.state_mut().navigation_enabled(&ctx, "canvas.fit_all", &json!({})).is_err());
         assert!(h.state_mut().dispatch_navigation(&ctx, "canvas.fit_all", &json!({})).is_err());

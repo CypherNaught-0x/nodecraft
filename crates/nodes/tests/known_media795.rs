@@ -25,6 +25,8 @@ fn kind(modes: Vec<GenerationMode>, video: bool) -> GenerationKind {
         parameters: Contract::from_schema(MODEL, ParamOwner::Model, ParamSchema::default()),
         modes,
         style_family: None,
+        retired_values: Vec::new(),
+        hashed_params: Default::default(),
     };
     if video { GenerationKind::video(vec![model], [95; 32]).unwrap() } else { GenerationKind::text(vec![model], [95; 32]).unwrap() }
 }

@@ -283,12 +283,14 @@ fn the_sidebar_opens_with_the_shortcut_beside_a_narrower_canvas_and_sends_on_ent
     panel.open = false;
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(frame, shell(panel));
     h.run_steps(2);
-    assert!(h.query_by_label("Agent").is_none());
+    // The rail's button is there; the sidebar isn't.
+    let sidebar = |h: &Harness<'_, crate::shell::Shell>| h.query_all_by_role_and_label(egui::accesskit::Role::Label, "Agent").count();
+    assert_eq!(sidebar(&h), 0);
     let full = canvas_width(h.state());
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Slash);
     h.run_steps(2);
     assert!(h.state().agent.open);
-    h.get_by_label("Agent");
+    assert_eq!(sidebar(&h), 1);
     let tokens = h.state().app.theme.tokens();
     assert!((full - canvas_width(h.state()) - tokens.agent_width).abs() < 1.0, "{full} vs {}", canvas_width(h.state()));
     // The input has focus on opening. Enter sends from mid-text too, without a newline.
@@ -323,6 +325,21 @@ fn the_sidebar_opens_with_the_shortcut_beside_a_narrower_canvas_and_sends_on_ent
     h.run_steps(2);
     assert!(!h.state().agent.open);
     assert!((canvas_width(h.state()) - full).abs() < 1.0);
+}
+
+#[test]
+fn the_rails_button_shows_and_hides_the_sidebar() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let (mut panel, _script) = panel(AgentSettings::default());
+    panel.open = false;
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(frame, shell(panel));
+    h.run_steps(3);
+    for open in [true, false] {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Agent").click();
+        h.run_steps(4);
+        assert_eq!(h.state().agent.open, open);
+        assert_eq!(h.state().app.agent_open(), Some(open), "the button shows it");
+    }
 }
 
 #[test]

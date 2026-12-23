@@ -144,12 +144,6 @@ impl NodeCraftApp {
         if id == nodecraft_engine::diagnostics_cmds::REPORT {
             return self.open_diagnostics();
         }
-        // The figures are read in their panel.
-        if id == "usage.summary" {
-            self.spending.open_panel();
-            self.notice = None;
-            return true;
-        }
         // The review is read a page at a time in its panel.
         #[cfg(not(target_arch = "wasm32"))]
         if id == "usage.ownership" || id == "usage.unresolved" {
@@ -227,7 +221,7 @@ impl NodeCraftApp {
             }
         }
     }
-    pub(super) fn show_notices(&mut self, ui: &egui::Ui, viewport: Rect, t: &Tokens) {
+    pub(super) fn show_notices(&mut self, ui: &egui::Ui, t: &Tokens) {
         if let Some(snapshot) = self.stale_snapshot.take()
             && snapshot.matches(self)
         {
@@ -242,18 +236,17 @@ impl NodeCraftApp {
             .values()
             .any(|editor| editor.hidden_dirty)
             .then_some("Unsaved draft in a hidden node or field. Zoom or pan back to edit it, or discard drafts.");
-        // A pending drop shows its own progress in this corner.
+        let ground = self.notice_ground(ui.ctx());
+        // A pending drop shows its own progress here.
         if (offer || !self.notices.is_empty() || hidden.is_some() || self.stale_snapshot.is_some()) && !self.drop_pending() {
             self.notices.begin(ui.ctx());
             let mut dismiss_check = false;
             let mut shown = notices::Shown::default();
             let notice_id = ui.id().with("notice");
             let previous_size = egui::AreaState::load(ui.ctx(), notice_id).map(|state| state.rect().size());
-            let place = self.notices.make_room(ui.ctx(), viewport, previous_size, t);
-            let area = egui::Area::new(notice_id)
-                .order(egui::Order::Foreground)
-                .anchor(egui::Align2::LEFT_BOTTOM, Vec2::new(t.card_padding, -t.card_padding))
-                .show(ui.ctx(), |ui| {
+            let place = self.notices.make_room(ui.ctx(), &ground, previous_size, t);
+            let area =
+                egui::Area::new(notice_id).order(egui::Order::Foreground).pivot(egui::Align2::CENTER_BOTTOM).fixed_pos(place.foot).show(ui.ctx(), |ui| {
                     crate::theme::bar_frame(t).inner_margin(Vec2::new(t.space_m, t.space_s)).show(ui, |ui| {
                         ui.set_max_width(place.width);
                         let mut add = |ui: &mut egui::Ui| {
@@ -283,7 +276,7 @@ impl NodeCraftApp {
                         match place.height {
                             // Below a panel: the newest in sight, the others a scroll away.
                             Some(height) => {
-                                egui::ScrollArea::vertical().id_salt("notices").max_height(height).show(ui, add);
+                                egui::ScrollArea::vertical().id_salt("notices").min_scrolled_height(height).max_height(height).show(ui, add);
                             }
                             None => add(ui),
                         }
@@ -293,6 +286,8 @@ impl NodeCraftApp {
             if previous_size != Some(area.response.rect.size()) {
                 ui.ctx().request_repaint();
             }
+            let taken = area.response.rect.height() + t.space_s;
+            shell::notice_place::publish(ui.ctx(), shell::notice_place::Place { foot: place.foot - Vec2::new(0.0, taken), ..place });
             if dismiss_check {
                 self.stale_snapshot = None;
             }
@@ -310,6 +305,9 @@ impl NodeCraftApp {
             }
         } else {
             self.notices.idle();
+            let tall = shell::notice_place::height_above(ui.ctx());
+            let place = ground.beside(tall, 0.0, t).unwrap_or_else(|| ground.below(tall, t));
+            shell::notice_place::publish(ui.ctx(), place);
         }
     }
 }

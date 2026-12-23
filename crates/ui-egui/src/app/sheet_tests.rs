@@ -251,11 +251,11 @@ fn run_all_quotes_every_row_in_one_price_then_records_each() {
     assert_eq!(h.query_all_by_label("Done").count(), 2);
 }
 
+/// Pressing what is switched off in a bar doesn't take the focus, and the text, from a row's prompt.
 #[test]
-fn disabled_narrow_sheet_more_preserves_prompt_focus_and_uncommitted_text() {
+fn a_disabled_entry_leaves_a_sheets_prompt_its_focus_and_uncommitted_text() {
     let mut h = scene(&["a fox"]);
     h.state_mut().open_canvas(S);
-    h.set_size(Vec2::new(480.0, 700.0));
     h.run();
     let prompt = h.query_all_by_role(Role::MultilineTextInput).next().unwrap();
     prompt.focus();
@@ -264,19 +264,17 @@ fn disabled_narrow_sheet_more_preserves_prompt_focus_and_uncommitted_text() {
     h.event(egui::Event::Text(" at dusk".into()));
     h.run();
     let document = h.state().session.document().clone();
-    let revision = h.state().session.revision();
     let focus = h.ctx.memory(|m| m.focused());
     let draft = h.query_all_by_role(Role::MultilineTextInput).next().unwrap().value().unwrap();
     assert!(h.state().sheet_drafts_pending());
-    assert!(h.get_by_role_and_label(Role::Button, "More").accesskit_node().is_disabled());
-    let at = h.get_by_role_and_label(Role::Button, "More").rect().center();
+    let share = h.get_by_role_and_label(Role::Button, "Share");
+    assert!(share.accesskit_node().is_disabled());
+    let at = share.rect().center();
     click(&mut h, at);
     assert_eq!(h.state().session.document(), &document);
-    assert_eq!(h.state().session.revision(), revision);
     assert_eq!(h.query_all_by_role(Role::MultilineTextInput).next().unwrap().value().unwrap(), draft);
     assert!(h.state().sheet_drafts_pending());
     assert_eq!(h.ctx.memory(|m| m.focused()), focus);
-    assert!(!egui::Popup::is_id_open(&h.ctx, topbar::popup_id()));
 }
 
 /// Clicks into the prompt field showing `prompt` and types `more` at its end.
@@ -342,16 +340,19 @@ fn press_only(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
 /// and showed nothing until a canvas was open again.
 #[test]
 fn every_top_bar_panel_opens_on_a_sheet() {
-    use super::topbar::Entry;
+    use super::shell::entries::Entry;
     let mut h = on_sheet(&["A red square"]);
     super::automation::tests::install_fake(h.state_mut());
     h.run();
     let ctx = h.ctx.clone();
     let mut opened = Vec::new();
-    let controls = h.state_mut().topbar_controls(&ctx);
+    let controls = h.state_mut().shell_entries(&ctx);
     for control in controls {
         // These open a menu, a part of the canvas or the technique form, not a panel.
-        if !control.enabled || matches!(control.entry, Entry::File | Entry::Tags | Entry::OpenApp | Entry::Search | Entry::Comments) {
+        if !control.enabled || matches!(control.entry, Entry::File | Entry::Tags | Entry::OpenApp | Entry::Search | Entry::Comments)
+            // Questions, over everything as they are on a canvas.
+            || matches!(control.entry, Entry::BackUp | Entry::RestoreBackup | Entry::RecoveryCopies)
+        {
             continue;
         }
         let label = control.entry.label();
@@ -377,7 +378,8 @@ fn every_top_bar_panel_opens_on_a_sheet() {
     assert_eq!(crate::floating::shown(&h.ctx).len(), before + 2, "Copy diagnostics opens");
     h.state_mut().versions.open();
     h.run();
-    assert_eq!(crate::floating::shown(&h.ctx).len(), before + 3, "Versions opens");
+    assert!(h.state().versions.open && !h.state().dockable_open(super::shell::dock::Dockable::Storage), "Versions opens, in the dock");
+    assert_eq!(crate::floating::shown(&h.ctx).len(), before + 2, "in place of Project storage");
 }
 
 #[test]

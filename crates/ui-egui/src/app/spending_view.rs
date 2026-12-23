@@ -30,11 +30,11 @@ impl Spending {
     pub(super) fn open(&self) -> bool {
         self.panel.open
     }
-    pub(super) fn open_panel(&mut self) {
-        self.panel.open = true;
-    }
     pub(super) fn toggle(&mut self) {
         self.panel.open = !self.panel.open;
+    }
+    pub(super) fn close(&mut self) {
+        self.panel.open = false;
     }
 }
 

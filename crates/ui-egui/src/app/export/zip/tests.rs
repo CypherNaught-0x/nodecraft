@@ -65,9 +65,7 @@ fn wait(h: &mut App, title: &str) {
 }
 
 fn open_results(h: &mut App) {
-    crate::app::topbar_tests::open_entry(h, "File");
-    h.run_steps(2);
-    press(h, "Save workflow results…");
+    crate::app::topbar_tests::open_entry(h, "Save workflow results…");
     h.run_steps(4);
     assert!(dialog(h, "Save workflow results"));
 }
@@ -329,8 +327,7 @@ fn only_the_places_there_are_get_named() {
     let _windows = NoFolders::new();
     assert_eq!(super::places(), "as one ZIP");
     let mut h = show(app(&png(), "image/png", true));
-    crate::app::topbar_tests::open_entry(&mut h, "File");
-    h.run_steps(2);
+    crate::app::topbar_tests::reveal(&mut h, "Save workflow results…");
     h.get_by_label("Save workflow results…").hover();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while h.query_by_label_contains("when none are selected, as one ZIP").is_none() {

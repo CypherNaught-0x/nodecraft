@@ -45,7 +45,7 @@ fn of_kind(h: &Harness<'static, NodeCraftApp>, kind: &str) -> Option<nodecraft_g
 }
 
 /// Opens the editor from the image card's menu.
-fn opened() -> Harness<'static, NodeCraftApp> {
+pub(super) fn opened() -> Harness<'static, NodeCraftApp> {
     let mut h = with_image();
     right_click(&mut h, IMAGE);
     h.get_by_label_contains("Image tools").hover();
