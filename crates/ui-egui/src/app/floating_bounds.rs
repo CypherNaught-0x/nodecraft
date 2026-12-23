@@ -45,13 +45,12 @@ impl NodeCraftApp {
     /// before the canvas is drawn, and again once the panels are (`drawn`), which asks for another
     /// frame when that changed.
     pub(super) fn cover_navigation(&mut self, ctx: &egui::Context, drawn: bool) {
-        let bounds = self.floating_bounds();
         let overlay = crate::navigation::layout(self.viewport, self.navigation.visible, self.theme.tokens()).overlay;
         let frame = self.shell_frame();
         // In the smallest windows the button that adds a node stands in the other corner.
         let corner = frame.rail.filter(|_| frame.room == super::shell::Room::Tiny);
         let reached = || [Some(overlay), corner].into_iter().flatten().any(|rect| crate::floating::reaches(ctx, rect, !drawn));
-        let covered = !self.on_sheet() && (self.notices.strip() > 0.0 || bounds.opens >= bounds.area.height() && reached());
+        let covered = !self.on_sheet() && (self.notices.strip() > 0.0 || reached());
         if !drawn {
             self.navigation.covered = covered;
         } else if self.navigation.covered != covered {
