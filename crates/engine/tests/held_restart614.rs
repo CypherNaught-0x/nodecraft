@@ -672,10 +672,13 @@ fn hold_one(f: &mut Fixture) {
     other.params.insert("prompt".into(), Value::Text("a hen".into()));
     f.canned.answer("a hen", vec![image()]);
     f.session.dispatch("node.add", &json!({"canvas": C, "node": other})).unwrap();
-    let held = f.host.held_results().len();
+    let (held, sent) = (f.host.held_results().len(), f.canned.requests());
+    // The answer waits for the card to go: one that came within a pump would be recorded on it.
+    f.canned.gated.store(true, Ordering::SeqCst);
     start_node(f, OTHER);
-    f.host.pump(&mut f.session);
+    pump_until(f, "the hen was never sent", |f| f.canned.requests() > sent);
     f.session.dispatch("node.remove", &json!({"canvas": C, "id": OTHER})).unwrap();
+    f.canned.gated.store(false, Ordering::SeqCst);
     pump_until(f, "the hen was never held", |f| f.host.held_results().len() > held);
 }
 
