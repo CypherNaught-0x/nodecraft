@@ -177,7 +177,12 @@ enum Entry {
 #[derive(Clone, Copy)]
 pub enum Preview {
     /// `mean`: its average colour, for what lies beside it; clear for a picture one can see through.
-    Ready { texture: egui::TextureId, size: [u32; 2], source_size: [u32; 2], mean: Color32 },
+    Ready {
+        texture: egui::TextureId,
+        size: [u32; 2],
+        source_size: [u32; 2],
+        mean: Color32,
+    },
     Pending,
     Unavailable(&'static str),
 }
@@ -702,7 +707,9 @@ impl Previews {
         let started = if self.entries.contains_key(&wanted) || busy { Start::Tried } else { self.start(ctx, wanted, source) };
         match self.entries.get(&wanted) {
             // Decoded inline just now.
-            Some(Entry::Ready { texture, size, source_size, mean, .. }) => Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean },
+            Some(Entry::Ready { texture, size, source_size, mean, .. }) => {
+                Preview::Ready { texture: texture.id(), size: *size, source_size: *source_size, mean: *mean }
+            }
             Some(Entry::Failed { why, .. }) => show.unwrap_or(Preview::Unavailable(why)),
             Some(Entry::Pending { .. }) => show.unwrap_or(Preview::Pending),
             // Nothing started: the data is missing, the cache is full, or decoding is busy until a

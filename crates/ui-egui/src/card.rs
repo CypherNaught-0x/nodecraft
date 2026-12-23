@@ -407,6 +407,7 @@ pub fn show(
         stop: !run_button,
         on_picture: !framed && poster::on_picture(images.0.first().and_then(|row| row.first())),
         zoom: view.zoom,
+        solid,
     };
     let title = title::show(&mut ui, title_row, framed, head, &response, editor, &mut intents, t);
     // A click on the title is a click on its card. One from the keyboard is the title's own.
@@ -512,11 +513,8 @@ pub fn show(
             if let Some(area) = content {
                 let words = slot.is_words();
                 // Words keep a line free for what would lie on a picture.
-                let foot = if words && on_slot && (!node.history.is_empty() || status.note.is_some() || status.going.is_some()) {
-                    states::CHIP + t.space_s
-                } else {
-                    0.0
-                };
+                let foot =
+                    if on_slot && (!node.history.is_empty() || status.note.is_some() || status.going.is_some()) { states::CHIP + t.space_s } else { 0.0 };
                 let (floor, on_picture) = slot.floor(area, t);
                 let drawn = sketch.and_then(|sketch| sketch(&ui, area));
                 let (floor, on_picture) = drawn.map_or((floor, on_picture), |picture| (slot::on(area, picture), true));
@@ -563,6 +561,7 @@ pub fn show(
                 price,
                 selected,
                 going: status.going.as_ref(),
+                live: run_button,
             };
             runs = true;
             composer::show(&mut ui, area, composer, editor, &mut intents, t);

@@ -157,12 +157,13 @@ pub(super) fn show(
 /// corner. Farther out, an outline says that something is wrong. `picture`: the card shows one.
 pub(super) fn state(ui: &egui::Ui, card: Rect, picture: bool, status: &super::states::Status, zoom: f32, intents: &mut Vec<super::Intent>, t: &Tokens) {
     if let Some(share) = status.going.as_ref().and_then(|going| going.share).filter(|share| share.is_finite()) {
-        let side = f32::from(t.card_radius).min(card.width() / 4.0);
-        let track = Rect::from_min_size(Pos2::new(card.left() + side, card.top()), Vec2::new(card.width() - side * 2.0, 3.0 / zoom));
+        let track = Rect::from_min_size(card.min, Vec2::new(card.width(), 3.0 / zoom));
         let (ground, ink) = if picture { (t.chip_fill, t.chip_text) } else { (t.control_stroke, t.accent) };
-        ui.painter().rect_filled(track, 0.0, ground);
         let done = track.with_max_x(track.left() + track.width() * share.clamp(0.0, 1.0));
-        ui.painter().rect_filled(done, 0.0, ink);
+        // A strip of the card itself, so that it keeps to its round corners.
+        for (part, color) in [(track, ground), (done, ink)] {
+            ui.painter().with_clip_rect(part.intersect(ui.clip_rect())).rect_filled(card, t.card_radius, color);
+        }
     }
     if zoom >= NAME_MIN_ZOOM {
         super::states::corner(ui, card, picture, status, zoom, intents, t);

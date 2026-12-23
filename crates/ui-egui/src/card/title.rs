@@ -96,6 +96,8 @@ pub(super) struct Head<'a> {
     /// Too far out for a title row, the title lies on the card's picture.
     pub on_picture: bool,
     pub zoom: f32,
+    /// The colours of a card that isn't see-through, for the word that says why this one is.
+    pub solid: &'a Tokens,
 }
 
 /// Shows the title in `row`, or the field that edits it, with the card's tile before it and its state
@@ -112,7 +114,7 @@ pub(super) fn show(
     intents: &mut Vec<Intent>,
     t: &Tokens,
 ) -> Option<egui::Response> {
-    let Head { node, descriptor, composes, bypassed, status, stop, on_picture, zoom } = head;
+    let Head { node, descriptor, composes, bypassed, status, stop, on_picture, zoom, solid } = head;
     let size = if framed { title_size(zoom, t) } else { poster::NAME / zoom };
     let mut row = row;
     if framed {
@@ -169,7 +171,7 @@ pub(super) fn show(
             room.max.x = states::marks(ui, room, status, stop, size, zoom, intents, t);
         }
         if framed && bypassed {
-            room.max.x = state(ui, room, crate::icons::Icon::Bypass, t.text, bypass::BYPASSED, size, t);
+            room.max.x = state(ui, room, crate::icons::Icon::Bypass, solid.text, bypass::BYPASSED, size, solid);
         }
         if editor.hidden_dirty && zoom >= poster::NAME_MIN_ZOOM {
             room.max.x = state(ui, room, crate::icons::Icon::Warning, t.stale, UNSAVED, size, t);

@@ -49,7 +49,7 @@ pub(super) fn want(node: &Node, descriptor: Option<&NodeDescriptor>, metrics: &l
 }
 
 /// Draws it in `area`, which is `spare` where nothing has asked for it yet. Words leave the last `foot`
-/// of it free. What takes the pointer itself joins `context`, so that its secondary click opens the
+/// of it free, for what is said there. What takes the pointer itself joins `context`, so that its secondary click opens the
 /// card's menu too.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show(
@@ -94,7 +94,7 @@ pub(super) fn show(
         if several && grid.is_none() {
             *save_hit = gallery(ui, area, &images.0, images.1, save_pointer, t);
         } else {
-            picture(ui, area, first, grid, (0, 0), t);
+            picture(ui, area, foot, first, grid, (0, 0), t);
         }
     } else if let Some(video) = video {
         show_video(ui, area, video, intents, t);
@@ -149,7 +149,7 @@ pub(super) fn show(
             icon(descriptor).paint(ui.ctx(), ui.painter(), Rect::from_center_size(clear.center(), Vec2::splat(t.icon_large_size)), t.text_muted, t);
         }
     } else {
-        picture(ui, area, &crate::preview::Preview::Unavailable(NO_PREVIEW), None, (0, 0), t);
+        picture(ui, area, foot, &crate::preview::Preview::Unavailable(NO_PREVIEW), None, (0, 0), t);
     }
 }
 
@@ -215,8 +215,18 @@ fn empty_over(ui: &egui::Ui, area: Rect, sign: Icon, words: &str, below: f32, t:
     bottom
 }
 
-/// A picture in a slot: whole, with the slot's corners, on its ground where it leaves some free.
-fn picture(ui: &mut egui::Ui, area: Rect, image: &crate::preview::Preview, grid: Option<(u32, u32, Option<[u32; 2]>)>, tile: (usize, usize), t: &Tokens) {
+/// A picture in a slot: whole, with the slot's corners, on its ground where it leaves some free. What is
+/// said while there is none keeps clear of the last `foot` of a low slot.
+#[allow(clippy::too_many_arguments)]
+fn picture(
+    ui: &mut egui::Ui,
+    area: Rect,
+    foot: f32,
+    image: &crate::preview::Preview,
+    grid: Option<(u32, u32, Option<[u32; 2]>)>,
+    tile: (usize, usize),
+    t: &Tokens,
+) {
     use crate::preview::Preview;
     let response = ui.interact(area, ui.id().with("image").with(tile), Sense::hover());
     let said = match image {
@@ -239,7 +249,8 @@ fn picture(ui: &mut egui::Ui, area: Rect, image: &crate::preview::Preview, grid:
                 Preview::Unavailable(why) => *why,
                 _ => "Loading preview…",
             };
-            empty(ui, area, Icon::Image, words, t);
+            let low = area.height() < foot * 2.0 + Role::Hint.line_height();
+            empty_over(ui, area, Icon::Image, words, if low { foot } else { 0.0 }, t);
             words.to_owned()
         }
     };
@@ -310,7 +321,7 @@ fn gallery(
         for (c, image) in row.iter().enumerate() {
             let min = area.min + Vec2::new(c as f32 * (tile.x + gap), r as f32 * (tile.y + gap));
             let rect = Rect::from_min_size(min, tile);
-            picture(ui, rect, image, None, (r, c), t);
+            picture(ui, rect, 0.0, image, None, (r, c), t);
             if pointer.is_some_and(|point| rect.contains(point)) {
                 hit = Some(crate::result_save::Hit::Image(r, c));
             }

@@ -48,6 +48,8 @@ pub(super) struct Composer<'a> {
     pub selected: bool,
     /// Its run, while that goes on: the button stops it.
     pub going: Option<&'a states::Going>,
+    /// The button takes clicks. Too far out it doesn't, and the title row has what stops a run.
+    pub live: bool,
 }
 
 /// Something about a run that is said above the footer.
@@ -104,7 +106,7 @@ fn footer_room(t: &Tokens) -> f32 {
 
 /// Draws the block in `area`. What it holds is left out of the card's rows.
 pub(super) fn show(ui: &mut egui::Ui, area: Rect, composer: Composer<'_>, editor: &mut EditorState, intents: &mut Vec<Intent>, t: &Tokens) {
-    let Composer { node, wired, descriptor, roles, visible, enabled, elements, mentions, blocked, variations, price, selected, going } = composer;
+    let Composer { node, wired, descriptor, roles, visible, enabled, elements, mentions, blocked, variations, price, selected, going, live } = composer;
     let shown = |name: &str| visible.is_some_and(|names| names.contains(name));
     let editable = |name: &str| enabled.is_none_or(|names| names.contains(name));
     let param = |name: &str| descriptor.params.params.iter().find(|spec| spec.name == name).filter(|spec| shown(&spec.name));
@@ -128,7 +130,7 @@ pub(super) fn show(ui: &mut egui::Ui, area: Rect, composer: Composer<'_>, editor
     let aspect = aspect(ui, node, descriptor, roles, visible, t);
     // While it runs the button says what that run costs, not what the next one would.
     let price = going.map_or(price, |going| going.cost.price());
-    let run = Footer { node, aspect, counted, variations, price, selected, going };
+    let run = Footer { node, aspect, counted, variations, price, selected, going, live };
     let steps = run.counts(ui, footer.width(), t);
     let mut notes = Vec::new();
     // What a run costs more for comes first: it is what must not be cut.
@@ -350,6 +352,7 @@ struct Footer<'a> {
     price: Price<'a>,
     selected: bool,
     going: Option<&'a states::Going>,
+    live: bool,
 }
 
 impl Footer<'_> {
@@ -393,7 +396,7 @@ impl Footer<'_> {
         let sliders = controls::icon_button(ui, t, Icon::Sliders, RUN_SETTINGS, None, controls::Size::Card, open);
         let popup = crate::stock::lasting_menu_popup(egui::Popup::menu(&sliders)).id(ui.id().with("run settings")).width(t.card_width);
         // Sentences, not a menu's rows: those are set flush on both sides.
-        let popup = popup.layout(egui::Layout::top_down(egui::Align::Min)).frame(egui::Frame::popup(ui.style()).inner_margin(t.space_s));
+        let popup = popup.layout(egui::Layout::top_down(egui::Align::Min)).gap(t.space_s).frame(egui::Frame::popup(ui.style()).inner_margin(t.space_s));
         popup.show(|ui| self.settings(ui, steps, editable, intents, t));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.key(ui, intents, t));
     }
@@ -401,7 +404,7 @@ impl Footer<'_> {
     /// The run button.
     fn key(&self, ui: &mut egui::Ui, intents: &mut Vec<Intent>, t: &Tokens) {
         if let Some(going) = self.going {
-            return states::stop_key(ui, going, intents, t);
+            return states::stop_key(ui, going, self.live, intents, t);
         }
         // With nothing set up to generate, the tooltip names the missing setup (#1119).
         let ready = ui.ctx().data(|data| data.get_temp::<bool>(crate::app::empty_canvas::providers_ready_id())).unwrap_or(true);
@@ -435,7 +438,7 @@ impl Footer<'_> {
         ui.set_width(ui.available_width());
         // In line with the names in the rows.
         let said = |ui: &mut egui::Ui, text: egui::RichText| {
-            egui::Frame::NONE.inner_margin(Vec2::new(t.space_s, 0.0)).show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
+            egui::Frame::NONE.inner_margin(Vec2::new(t.space_s + t.inset, 0.0)).show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
             ui.add_space(t.space_xs);
         };
         said(ui, Role::Name.text(RUN_SETTINGS, t.text));

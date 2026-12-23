@@ -279,9 +279,19 @@ fn stop_button(ui: &mut egui::Ui, place: Rect, going: &Going, zoom: f32, t: &Tok
     response.on_hover_text(if going.stoppable { STOP_ABOUT } else { STOPPING }).clicked()
 }
 
-/// The run button while its run goes on: what that run costs, and a square that stops it.
-pub(super) fn stop_key(ui: &mut egui::Ui, going: &Going, intents: &mut Vec<Intent>, t: &Tokens) {
+/// The run button while its run goes on: what that run costs, and a square that stops it. One that isn't
+/// `live` says only the price: a square there would be a second one that does nothing.
+pub(super) fn stop_key(ui: &mut egui::Ui, going: &Going, live: bool, intents: &mut Vec<Intent>, t: &Tokens) {
     let price = going.cost.price();
+    if !live {
+        if let Some(words) = price.words() {
+            // As high as the button, which comes back when the card is near enough.
+            ui.set_min_height(controls::price_key_height(t));
+            ui.add_space(t.space_s);
+            ui.label(Role::Name.weight(500.0).text(words, t.text));
+        }
+        return;
+    }
     let response = crate::stock::waiting(ui, true, |ui| {
         ui.add_enabled_ui(going.stoppable, |ui| {
             let response = controls::price_key(ui, t, price, controls::KeyState::Stop);
@@ -392,8 +402,8 @@ fn about(ui: &egui::Ui, message: &Message, width: f32, lines: usize, t: &Tokens)
 
 /// How tall `message` is in all its lines in a place this wide.
 pub(super) fn height(ui: &egui::Ui, message: &Message, width: f32, t: &Tokens) -> f32 {
-    let words = about(ui, message, width - t.space_m * 2.0, LINES, t);
-    t.space_m * 2.0 + Role::Name.line_height() + t.space_xs + words.size().y + buttons_height(message, t)
+    let words = about(ui, message, width - t.space_s * 2.0, LINES, t);
+    t.space_s * 2.0 + Role::Name.line_height() + t.space_xs + words.size().y + buttons_height(message, t)
 }
 
 fn buttons_height(message: &Message, t: &Tokens) -> f32 {
@@ -409,7 +419,9 @@ pub(super) fn split(area: Rect, full: f32, holds: bool, t: &Tokens) -> (Option<R
         let row = t.card_row_height + t.space_xs;
         return match area.height() {
             height if height >= full => (None, Some((area, Form::Full))),
-            height if height >= row => (None, Some((area, if height >= full - t.space_l * 2.0 { Form::Full } else { Form::Row }))),
+            height if height >= row => {
+                (None, Some((area, if height >= full - Role::Hint.line_height() * (LINES as f32 - 1.0) { Form::Full } else { Form::Row })))
+            }
             _ => (Some(area), None),
         };
     }
@@ -439,7 +451,7 @@ pub(super) fn say(ui: &mut egui::Ui, area: Rect, form: Form, message: &Message, 
         response
     };
     if form == Form::Row {
-        let inner = area.shrink2(Vec2::new(t.space_m, 0.0));
+        let inner = area.shrink2(Vec2::new(t.space_s, 0.0));
         let widths = buttons_width(ui, message, t);
         let name = title(ui, inner.width() - widths - t.space_s);
         let place = Rect::from_min_size(Pos2::new(inner.left(), inner.center().y - name.size().y / 2.0), name.size());
@@ -452,13 +464,13 @@ pub(super) fn say(ui: &mut egui::Ui, area: Rect, form: Form, message: &Message, 
         buttons(ui, row, message, intents, t);
         return;
     }
-    let inner = area.shrink2(Vec2::new(t.space_m, 0.0));
+    // Where the words of the prompt and of a setting start, too.
+    let inner = area.shrink(t.space_s);
     let name = title(ui, inner.width());
     let fixed = Role::Name.line_height() + t.space_xs + buttons_height(message, t);
-    let lines = ((area.height() - t.space_s * 2.0 - fixed) / Role::Hint.line_height()).floor().clamp(1.0, LINES as f32) as usize;
+    let lines = ((inner.height() - fixed) / Role::Hint.line_height()).floor().clamp(1.0, LINES as f32) as usize;
     let words = about(ui, message, inner.width(), lines, t);
-    let tall = fixed + words.size().y;
-    let mut top = area.center().y - tall / 2.0;
+    let mut top = inner.top();
     let place = Rect::from_min_size(Pos2::new(inner.left(), top), Vec2::new(inner.width(), Role::Name.line_height()));
     ui.painter().galley(place.min, name, t.text);
     label(ui, place, "title", &message.title);
