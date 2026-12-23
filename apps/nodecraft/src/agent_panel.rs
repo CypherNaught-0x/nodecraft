@@ -399,10 +399,7 @@ impl AgentPanel {
                 }
                 if status == Status::Thinking {
                     ui.add_space(t.space_s);
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(t.icon_size));
-                        ui.label(Role::Body.text("Thinking…", t.text_muted));
-                    });
+                    controls::busy(ui, t, "Thinking…");
                 }
                 if status == Status::Waiting && short {
                     ui.add_space(t.space_s);
@@ -471,7 +468,8 @@ impl AgentPanel {
                 ui.spacing_mut().item_spacing = egui::Vec2::splat(t.space_xs);
                 for id in &self.mentions {
                     let name = canvas.and_then(|c| c.nodes().get(id)).map_or_else(|| "a removed node".to_owned(), |n| node_name(&n.title, &n.kind));
-                    let mention = controls::button(format!("@{name} ×")).size(Size::Card).show(ui, t);
+                    let (words, say) = (format!("@{name}"), format!("@{name} ×"));
+                    let mention = controls::button(words).name(&say).icon_after(Icon::Close).size(Size::Card).show(ui, t);
                     if mention.on_hover_text("Don't mention this node").clicked() {
                         intents.push(Intent::Unmention(*id));
                     }
@@ -517,7 +515,8 @@ impl AgentPanel {
                 if (enter && can_ask) || send {
                     intents.push(Intent::Ask);
                 }
-                if status == Status::Thinking && controls::button("Cancel").look(Look::Quiet).show(ui, t).on_hover_text("Esc").clicked() {
+                // It ends the whole answer, so it isn't among the answers to a step.
+                if status != Status::Idle && controls::button("Cancel").look(Look::Quiet).show(ui, t).on_hover_text("Esc").clicked() {
                     intents.push(Intent::Cancel);
                 }
             });
@@ -536,7 +535,7 @@ impl AgentPanel {
             })
             .collect();
         ui.add(egui::Label::new(Role::Body.text(waiting_text(&planned), t.text)).wrap());
-        controls::entry_buttons(ui, t, |ui| {
+        nodecraft_ui_egui::floating::answers(ui, t, |ui| {
             let busy = app.session.file_status().operation.is_some() || app.keeping_aside();
             let why_not = busy.then_some("Available once the project has finished saving or opening");
             let mut approve = |ui: &mut egui::Ui, label: String, look: Look, hint: &str, intent: Intent| {
@@ -552,9 +551,6 @@ impl AgentPanel {
             }
             if controls::button("Decline").size(Size::Card).show(ui, t).clicked() {
                 intents.push(Intent::Decline);
-            }
-            if controls::button("Cancel").look(Look::Quiet).size(Size::Card).show(ui, t).on_hover_text("Esc").clicked() {
-                intents.push(Intent::Cancel);
             }
         });
     }
@@ -585,7 +581,9 @@ fn tool_row(ui: &mut egui::Ui, id: egui::Id, tool: &ToolStep, t: &Tokens) {
     ui.spacing_mut().item_spacing.y = t.space_xs;
     let what = tool.impact.as_ref().map(impact_text).unwrap_or_default();
     ui.horizontal_wrapped(|ui| {
-        ui.label(Role::Name.text(format!("→ {}", tool.label), t.text));
+        ui.spacing_mut().item_spacing.x = t.space_xs;
+        controls::mark(ui, t, Icon::Agent, t.text_muted, Role::Name.line_height());
+        ui.label(Role::Name.text(&tool.label, t.text));
         if !what.is_empty() {
             ui.label(Role::Hint.text(what, t.text_muted));
         }
@@ -660,7 +658,11 @@ fn effect_lines(ui: &mut egui::Ui, impact: &Impact, t: &Tokens) {
         Impact::Run(run) => &run.effects,
     };
     for line in &effects.lines {
-        ui.add(egui::Label::new(Role::Label.text(&line.text, if line.removes { t.danger } else { t.text })).wrap());
+        if line.removes {
+            controls::standing(ui, t, Icon::Trash, t.danger, &line.text);
+        } else {
+            ui.add(egui::Label::new(Role::Label.text(&line.text, t.text)).wrap());
+        }
     }
     if effects.more > 0 {
         ui.label(Role::Label.text(format!("and {} more changes", effects.more), t.text));
@@ -725,7 +727,7 @@ fn settings_form(ui: &mut egui::Ui, draft: &mut Draft, idle: bool, intents: &mut
         if let Some(problem) = &draft.problem {
             feedback::inline_error(ui, t, problem);
         }
-        controls::entry_buttons(ui, t, |ui| {
+        nodecraft_ui_egui::floating::answers(ui, t, |ui| {
             let why_not = (!idle).then_some("Available once the agent has finished");
             let look = if idle { Look::Primary } else { Look::Secondary };
             if controls::button("Save").look(look).size(Size::Card).enabled(why_not).show(ui, t).clicked() {

@@ -469,6 +469,14 @@ fn a_waiting_removal_names_its_cards_before_it_is_approved() {
     h.run_steps(3);
     h.get_by_label("Removes 1 card: “Harbour at dawn”");
     h.get_by_label_contains("2 steps wait for your approval");
+    // The answers to the step are on one row, the main one far right. Cancel ends more than the step: it
+    // stands by the message, as it does while the agent thinks.
+    let place = |name: &str| h.get_by_role_and_label(egui::accesskit::Role::Button, name).rect();
+    let answers = ["Approve next", "Approve all 2", "Decline"].map(place);
+    for pair in answers.windows(2) {
+        assert!(pair[1].right() < pair[0].left() && pair[1].center().y == pair[0].center().y, "{answers:?}");
+    }
+    assert!(place("Cancel").top() > answers[0].bottom() && place("Cancel").right() < place("Send").left());
     if let Some(dir) = std::env::var_os("NODECRAFT_SHOTS") {
         h.render().unwrap().save(std::path::Path::new(&dir).join("agent-approval-removal.png")).unwrap();
     }
